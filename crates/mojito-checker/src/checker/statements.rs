@@ -4408,15 +4408,17 @@ impl Checker {
         // clause of an origin's `mut=` binder is no application's.
         let clauses_apply =
             ParamDecl::mutability_binders(&decls).all(|binder| binder.constraints().is_empty());
+        let view_return = self.view_return_origins(
+            value_result(ret_anno.as_ref(), ret_reference.as_ref()),
+            &decls,
+            regular,
+            0,
+            None,
+            None,
+        );
+        super::origins::check_member_view_return(&view_return, &ret_ty, false)?;
         let origin_signature = CallableOriginSignature {
-            view_return: self.view_return_origins(
-                value_result(ret_anno.as_ref(), ret_reference.as_ref()),
-                &decls,
-                regular,
-                0,
-                None,
-                None,
-            ),
+            view_return,
             unavailable: unavailable.clone(),
             default_solves: params
                 .iter()

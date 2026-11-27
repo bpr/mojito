@@ -592,8 +592,9 @@ impl Checker {
         Ok(())
     }
 
-    /// The origin slots a struct-typed return annotation binds to the
-    /// callee's places (`-> P[origin_of(xs)]`, `-> Wrap[origin_of(self.xs)]`),
+    /// The origin slots a struct-typed or associated-application return
+    /// annotation binds to the callee's places (`-> P[origin_of(xs)]`,
+    /// `-> Wrap[origin_of(self.xs)]`, `-> C.IteratorType[origin_of(items)]`),
     /// one [`ViewReturnOrigin`] per resolvable slot. Each slot's argument
     /// lowers like a `ref [...]` clause; its mutability is the callee's own
     /// capability over the named place — a `mut` parameter or `mut self`
@@ -611,20 +612,6 @@ impl Checker {
         self_ref: Option<&mojito_types::origin::RefSig>,
     ) -> Vec<ViewReturnOrigin> {
         use mojito_types::origin::{SigMutability, SigOrigin};
-        let Some((name, arguments)) = ret
-            .and_then(Expr::bracket_application)
-            .filter(|(name, _)| *name != "Self")
-        else {
-            return Vec::new();
-        };
-        let Some(info) = self.structs.get(name) else {
-            return Vec::new();
-        };
-        let origin_id = |decl: &ParamDecl| match decl {
-            ParamDecl::Origin { origin, .. } if !is_origin_set(decl) => Some(*origin),
-            _ => None,
-        };
-        let explicit: Vec<&ParamDecl> = info.explicit_params().collect();
         // The capability the callee itself holds over the place a lowered
         // origin names.
         let place_mutability = |origin: &SigOrigin| -> Option<SigMutability> {
@@ -647,6 +634,63 @@ impl Checker {
         // through it, as a call binds it.
         let ref_params =
             lower_ref_param_sigs(decls, params, struct_params, self).unwrap_or_default();
+        // A slot's argument as a contract. A struct's own origin binder
+        // (`Self.origin`) names no place of the callee, so it is no view
+        // slot.
+        let contract = |expression: &Expr| -> Option<mojito_types::origin::RefSig> {
+            if matches!(&expression.kind, ExprKind::Identifier(name) if name == "_" || name == "...")
+                || expression.self_member().is_some()
+            {
+                return None;
+            }
+            let spec: mojito_ast::ast::OriginSpec = vec![expression.clone()];
+            let sig = lower_ref_sig(&spec, decls, params, struct_params, self).ok()?;
+            let mut sig =
+                bind_ref_binders_with_receiver(self_ref, &ref_params, Some(&sig), &|_| true).1?;
+            if sig.mutability == SigMutability::Infer
+                && let Some(mutability) = place_mutability(&sig.origin)
+            {
+                sig.mutability = mutability;
+            }
+            Some(sig)
+        };
+        // An associated application (`-> C.IteratorType[origin_of(items)]`):
+        // each explicit origin argument, which a free call binds before the
+        // member resolves (`check_member_view_return` rejects the rest).
+        if let Some((object, arguments)) = ret.and_then(Expr::bracket_operands)
+            && let ExprKind::Member { object: base, .. } = &object.kind
+            && !matches!(&base.kind, ExprKind::Identifier(name) if name == "Self")
+        {
+            return arguments
+                .iter()
+                .enumerate()
+                .filter_map(|(position, argument)| match argument {
+                    mojito_ast::ast::ParamArg::Value(expression)
+                        if crate::checker::type_resolution::syntactic_origin_argument(argument) =>
+                    {
+                        contract(expression).map(|sig| ViewReturnOrigin {
+                            slot: ViewReturnSlot::Member(position),
+                            sig,
+                        })
+                    }
+                    _ => None,
+                })
+                .collect();
+        }
+        let Some((name, arguments)) = ret
+            .and_then(Expr::bracket_application)
+            .filter(|(name, _)| *name != "Self")
+        else {
+            return Vec::new();
+        };
+        let Some(info) = self.structs.get(name) else {
+            return Vec::new();
+        };
+        let origin_id = |decl: &ParamDecl| match decl {
+            ParamDecl::Origin { origin, .. } if !is_origin_set(decl) => Some(*origin),
+            _ => None,
+        };
+        let explicit: Vec<&ParamDecl> = info.explicit_params().collect();
         let mut slots = Vec::new();
         let mut positional = explicit.iter();
         for argument in arguments.iter() {
@@ -674,31 +718,79 @@ impl Checker {
                     (slot, expression)
                 }
             };
-            // A struct's own origin binder (`Self.origin`) names no place of
-            // the callee, so it is no view slot.
-            if matches!(&expression.kind, ExprKind::Identifier(name) if name == "_" || name == "...")
-                || expression.self_member().is_some()
-            {
-                continue;
+            if let Some(sig) = contract(expression) {
+                slots.push(ViewReturnOrigin {
+                    slot: ViewReturnSlot::Struct(slot),
+                    sig,
+                });
             }
-            let spec: mojito_ast::ast::OriginSpec = vec![expression.clone()];
-            let Ok(sig) = lower_ref_sig(&spec, decls, params, struct_params, self) else {
-                continue;
-            };
-            let Some(mut sig) =
-                bind_ref_binders_with_receiver(self_ref, &ref_params, Some(&sig), &|_| true).1
-            else {
-                continue;
-            };
-            if sig.mutability == SigMutability::Infer
-                && let Some(mutability) = place_mutability(&sig.origin)
-            {
-                sig.mutability = mutability;
-            }
-            slots.push(ViewReturnOrigin { slot, sig });
         }
         slots
     }
+}
+
+/// Reject a result that is itself an associated application over an
+/// argument's place the call cannot bind at the member's arguments, before
+/// the member resolves ([`ViewReturnSlot::Member`]): a concrete base's member
+/// over a parameter's origin (`-> List[Int].IteratorType[origin_of(xs)]`,
+/// which resolves at the declaration), and a method's member over a
+/// non-receiver argument's origin or, over an abstract base, a receiver
+/// field's (`-> Self.C.IteratorType[origin_of(self.items)]`). Only a
+/// top-level result is judged. The pin binds each; no program the corpus or
+/// the library holds spells one, so each names a free-function spelling that
+/// runs (`docs/non-goals.md`).
+pub(in crate::checker) fn check_member_view_return(
+    contract: &[ViewReturnOrigin],
+    ret: &Ty,
+    method: bool,
+) -> Result<(), TypeError> {
+    use mojito_types::origin::SigOrigin;
+    // Whether `origin` roots at a parameter, and whether at a projection of
+    // the receiver.
+    fn roots(origin: &SigOrigin) -> (bool, bool) {
+        match origin {
+            SigOrigin::Param(_) => (true, false),
+            SigOrigin::Projected(base, path) => match base.as_ref() {
+                SigOrigin::Self_ => (false, !path.is_empty()),
+                base => roots(base),
+            },
+            SigOrigin::Union(members) => members.iter().map(roots).fold(
+                (false, false),
+                |(param, field), (member_param, member_field)| {
+                    (param || member_param, field || member_field)
+                },
+            ),
+            _ => (false, false),
+        }
+    }
+    let (param, field) = contract
+        .iter()
+        .filter(|origin| matches!(origin.slot, ViewReturnSlot::Member(_)))
+        .map(|origin| roots(&origin.sig.origin))
+        .fold(
+            (false, false),
+            |(param, field), (member_param, member_field)| {
+                (param || member_param, field || member_field)
+            },
+        );
+    let member = matches!(ret.kind(), TyKind::Assoc { .. });
+    let message = if method && param {
+        "a method result type that is an associated member over an argument's origin \
+         (`-> C.IteratorType[origin_of(other)]`); declare a free function generic over the \
+         base instead: `def f[C: Iterable](ref xs: C) -> C.IteratorType[origin_of(xs)]`"
+    } else if method && field && member {
+        "a method result type that is an associated member over a receiver field's origin \
+         (`-> Self.C.IteratorType[origin_of(self.items)]`); declare a free function over the \
+         receiver instead: `def view[C: Iterable](ref h: Holder[C]) -> \
+         C.IteratorType[origin_of(h.items)]`"
+    } else if param && !member {
+        "a result type that is a concrete base's associated member over a parameter's origin \
+         (`-> List[Int].IteratorType[origin_of(xs)]`); declare the function generic over the \
+         base instead: `def f[C: Iterable](ref xs: C) -> C.IteratorType[origin_of(xs)]`"
+    } else {
+        return Ok(());
+    };
+    Err(TypeError::Unsupported(message.to_string()))
 }
 
 /// The name of a callable's `read` heterogeneous collector (`*args: *Ts`),

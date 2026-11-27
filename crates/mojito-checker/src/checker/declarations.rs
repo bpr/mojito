@@ -782,7 +782,7 @@ impl Checker {
                 })
             })
             .collect();
-        Ok(MethodSig {
+        let sig = MethodSig {
             availability,
             declared: decls,
             has_self: method.has_self,
@@ -882,7 +882,9 @@ impl Checker {
             nested_origins: NestedOrigins::of(&method.decorators),
             overload: None,
             self_ref,
-        })
+        };
+        super::origins::check_member_view_return(&sig.view_return, &sig.ret, true)?;
+        Ok(sig)
     }
 
     /// The refined result type an initializer's `out self` annotation

@@ -32,6 +32,7 @@ mod solve;
 mod subst;
 mod transfer;
 
+pub(in crate::checker) use actuals::mentions_origin_param;
 pub(in crate::checker) use binders::origin_construction;
 pub(in crate::checker) use construct::{
     CallValues, CalleeBinders, ConstructorOriginBindings, StructApplication,

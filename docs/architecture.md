@@ -2400,10 +2400,11 @@ than the caller-open `$origin_mut` read (`Mutability::of_mut_argument`),
 since the elaborator substitutes neither, a `__copyinit__` or
 `__moveinit__` call's application included. A placeholder nested in a type
 argument (`types::nested_placeholder` finds one) is not yet rejected: the
-producers still writing one are an associated result over a parameter's
-origin (R2653), a `for` element over its iterator's own binder (R2655),
-and an omitted infer-only origin of a pack struct (R2670); R2669 turns the
-rule on once they close. An argument
+producers still writing one are an associated projection the
+pre-elaboration inliner closes, which leaves the member's own `mut=`
+binder deferred (R2672), a `for` element over its iterator's own binder
+(R2655), and an omitted infer-only origin of a pack struct (R2670); R2669
+turns the rule on once they close. An argument
 whose view conversion the solve's type binders decide (`List[Int]` at
 `elems: Span[T, _]`) and a compile-time argument a conversion builds (a
 list display at `Span[Scalar[dtype], _]`, over compile-time memory's
@@ -6703,7 +6704,10 @@ generic body, the enclosing struct's or the function's own, as upstream
 does; a dereference's `!lit.ref` by `pointer_write_capability`: a pointer field's `Origin[mut=m]` binder resolves
 through the holder's construction-time origins — for a call result, the
 origins its callee's view-return contract (`ViewReturnOrigin`, resolved into
-`call_result_origins` at the call) bound with the callee's own capability —
+`call_result_origins` at the call; a free call's associated result
+(`-> C.IteratorType[origin_of(items)]`) binds its member arguments from the
+same contract before the member resolves, so the member's own `mut=` follows
+the bound origin) bound with the callee's own capability —
 and the dereference place carries that capability rather than the holder
 binding's), and returns that
 would escape the origin

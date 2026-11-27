@@ -301,6 +301,23 @@ spelling that runs, given beside it.
   (formerly R2664). R2666 shares the cause for the implicit `mut=` binders
   the library reads. If fixing it makes this shape run, the shape leaves
   this list.
+- A result that is itself an associated application over an argument's
+  place, where no call binds the member's arguments before it resolves,
+  is unsupported at its declaration (`check_member_view_return`, R2653):
+  a concrete base's member over a parameter's origin (`-> List[Int].
+  IteratorType[origin_of(xs)]`, which resolves at the declaration), a
+  method's member over a non-receiver argument's origin (`-> C.
+  IteratorType[origin_of(other)]`), and a method's member of an abstract
+  base over a receiver field's origin (`-> Self.C.IteratorType[origin_of(
+  self.items)]`). Only a top-level result is judged. Declare a free
+  function generic over the base instead, `def f[C: Iterable](ref xs: C)
+  -> C.IteratorType[origin_of(xs)]` or `def view[C: Iterable](ref h:
+  Holder[C]) -> C.IteratorType[origin_of(h.items)]`
+  (`assets/type_error/assoc_result_*.mojo`). The concrete base's route is
+  a struct-slot contract: the member's origin binder at a top-level origin
+  slot of its `ParameterizedMember` template, recorded as an ordinary
+  `ViewReturnSlot::Struct`. The methods' route is the member contract on
+  the method path (`method_calls/call_contract.rs`).
 - Reopen a shape when a library or user program the corpus needs
   spells it, and only then. Its fix must not reach any other shape.
 

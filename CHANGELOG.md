@@ -8,6 +8,18 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- A free call's associated result over an argument's origin now binds
+  that origin, and with it the member's own `mut=` binder, at the call
+  before the member resolves, as upstream substitutes the callee's
+  origin binder into the member's list: `iter(xs)` is
+  `List[Int].IteratorType[origin_of(xs)]`, where it was an iterator over
+  `_` that no annotated binding accepted (R2653). A call's origin
+  substitution now reaches an associated application's arguments, and an
+  `ImmOrigin` binder binds immutably whatever its place, so `map`'s nested
+  iterator no longer keeps the callee's own binder. A concrete base's
+  member over a parameter's origin, and a method's member over a
+  non-receiver argument's or a receiver field's origin, are rejected with
+  a spelling that runs.
 - The elaborator now binds a call's compile-time parameters from the
   call's recorded application alone, substituted under the enclosing
   instance, as upstream's `ElaborateGenerators` evaluates a call's

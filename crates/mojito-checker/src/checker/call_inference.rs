@@ -1602,6 +1602,7 @@ impl Checker {
                 (
                     name,
                     signature.map_or(&[][..], |signature| &signature.default_solves),
+                    signature.map_or(&[][..], |signature| &signature.view_return),
                 ),
                 &bound,
                 (param_args, explicit),
@@ -1820,20 +1821,12 @@ impl Checker {
                 true,
             )
             .map_err(|error| name_ref_origin_mismatch(error, name, &names))?;
-        let copied_reads = slots
-            .iter()
-            .enumerate()
-            .map(|(index, slot)| {
-                let expression = match slot {
-                    ArgSlot::Positional(position) => &args[*position],
-                    ArgSlot::Keyword(position) => &kwargs[*position].value,
-                    ArgSlot::Default => return Ok(false),
-                };
-                let convention = effective_conventions.get(index).copied().flatten();
-                let ty = self.infer_with_expected(expression, &params[index], true)?;
-                Ok(self.argument_is_independent_copy(convention, expression, &ty))
-            })
-            .collect::<Result<Vec<_>, TypeError>>()?;
+        let copied_reads = self.free_call_copied_reads(
+            (&slots, &effective_conventions, &params),
+            args,
+            kwargs,
+            &|ty: &Ty| Ok(ty.clone()),
+        )?;
         let collected = self.collected_arguments(name, collected);
         self.check_free_call_aliasing(
             &self.free_callee(name, &names, &declared, &params, Some(&collected)),
@@ -1892,7 +1885,7 @@ impl Checker {
     fn infer_generic_call(
         &self,
         span: &SourceSpan,
-        (name, default_solves): (&str, &[Option<Ty>]),
+        (name, default_solves, view_return): (&str, &[Option<Ty>], &[super::ViewReturnOrigin]),
         generic: &Ty,
         (param_args, explicit): (&[mojito_ast::ast::ParamArg], ExplicitTypes),
         args: &[Expr],
@@ -2143,25 +2136,12 @@ impl Checker {
                 true,
             )
             .map_err(|error| name_ref_origin_mismatch(error, name, names))?;
-        let copied_reads = slots
-            .iter()
-            .enumerate()
-            .map(|(index, slot)| {
-                let expression = match slot {
-                    ArgSlot::Positional(position) => &args[*position],
-                    ArgSlot::Keyword(position) => &kwargs[*position].value,
-                    ArgSlot::Default => return Ok(false),
-                };
-                let convention = effective_conventions.get(index).copied().flatten();
-                // Contextual, as the argument was just checked: a bare
-                // inference would re-record a display as an `Array`.
-                let ty = match resolve(&params[index]) {
-                    Ok(expected) => self.infer_with_expected(expression, &expected, true)?,
-                    Err(_) => self.infer(expression)?,
-                };
-                Ok(self.argument_is_independent_copy(convention, expression, &ty))
-            })
-            .collect::<Result<Vec<_>, TypeError>>()?;
+        let copied_reads = self.free_call_copied_reads(
+            (&slots, &effective_conventions, params),
+            args,
+            kwargs,
+            &resolve,
+        )?;
         let bound: Vec<Ty> = params
             .iter()
             .map(|parameter| resolve(parameter).unwrap_or_else(|_| parameter.clone()))
@@ -2180,6 +2160,7 @@ impl Checker {
         let gathered = self.gathered_arguments(name, &overflow);
         self.record_call_conventions(span, &slots, &effective_conventions, &facts, gathered);
         self.record_argument_borrows(&slots, &effective_conventions, gathered, args, kwargs, None);
+        let ret = self.bind_member_result_origins(&ret, view_return, &slots, args, kwargs);
         let mut referent = resolve(&ret)?;
         if forwarded_pack.is_some() {
             // A result naming the callee's pack elements (`Us[i]`) closes
@@ -2219,6 +2200,95 @@ impl Checker {
             attributes,
             generic.clone(),
         ))
+    }
+
+    /// Whether each argument slot of a free call passes an independent copy
+    /// under its effective convention, the argument typed against its
+    /// parameter as `resolve` closes it. Contextual, as the argument was just
+    /// checked: a bare inference would re-record a display as an `Array`.
+    fn free_call_copied_reads(
+        &self,
+        (slots, conventions, params): (&[ArgSlot], &[Option<ArgConvention>], &[Ty]),
+        args: &[Expr],
+        kwargs: &[mojito_ast::ast::KwArg],
+        resolve: &dyn Fn(&Ty) -> Result<Ty, TypeError>,
+    ) -> Result<Vec<bool>, TypeError> {
+        slots
+            .iter()
+            .enumerate()
+            .map(|(index, slot)| {
+                let expression = match slot {
+                    ArgSlot::Positional(position) => &args[*position],
+                    ArgSlot::Keyword(position) => &kwargs[*position].value,
+                    ArgSlot::Default => return Ok(false),
+                };
+                let convention = conventions.get(index).copied().flatten();
+                let ty = match resolve(&params[index]) {
+                    Ok(expected) => self.infer_with_expected(expression, &expected, true)?,
+                    Err(_) => self.infer(expression)?,
+                };
+                Ok(self.argument_is_independent_copy(convention, expression, &ty))
+            })
+            .collect()
+    }
+
+    /// `ret` with each associated-application origin argument its callee's
+    /// view-return contract names (`-> C.IteratorType[origin_of(items)]`,
+    /// [`super::ViewReturnSlot::Member`]) bound to the call's actual place,
+    /// before the member resolves: the member's own `mut=` binder then
+    /// follows the bound origin, as upstream's call substitutes the
+    /// callee's implicit origin binder into the member's list. A slot the
+    /// callee holds immutably binds as an `Origin[mut=False]` value.
+    fn bind_member_result_origins(
+        &self,
+        ret: &Ty,
+        contract: &[super::ViewReturnOrigin],
+        slots: &[ArgSlot],
+        args: &[Expr],
+        kwargs: &[mojito_ast::ast::KwArg],
+    ) -> Ty {
+        use mojito_types::origin::{Origin, SigMutability};
+        let TyKind::Assoc {
+            base,
+            name,
+            args: members,
+        } = ret.kind()
+        else {
+            return ret.clone();
+        };
+        let mut positions = contract
+            .iter()
+            .filter_map(|origin| match origin.slot {
+                super::ViewReturnSlot::Member(position) => Some((position, &origin.sig)),
+                super::ViewReturnSlot::Struct(_) => None,
+            })
+            .peekable();
+        if positions.peek().is_none() {
+            return ret.clone();
+        }
+        let actual = self.call_slot_origins(slots, args, kwargs);
+        let mut members = members.clone();
+        for (position, sig) in positions {
+            let Some(slot @ TyArg::Origin(Origin::Unbound)) = members.get_mut(position) else {
+                continue;
+            };
+            let origin = super::origins::substitute_sig_origin(&sig.origin, &actual);
+            if matches!(&origin, Origin::Union(members) if members.is_empty())
+                || super::origins::mentions_origin_param(&origin)
+            {
+                continue;
+            }
+            *slot = TyArg::Origin(if sig.mutability == SigMutability::Immutable {
+                Origin::immutable(origin)
+            } else {
+                origin
+            });
+        }
+        ret.reusing(TyKind::Assoc {
+            base: base.clone(),
+            name: name.clone(),
+            args: members,
+        })
     }
 
     /// A free call's result: `referent`, read through the reference it
@@ -2564,6 +2634,7 @@ impl Checker {
             .filter(|origins| !origins.is_empty())
             .map(|mut origins| {
                 origins.bound.govern(decls);
+                origins.fix_declared_mutabilities(decls);
                 origins
             })
         };

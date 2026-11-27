@@ -7708,6 +7708,36 @@ fn bound_projection_answers_its_declared_bound_methods() {
 }
 
 #[test]
+fn free_call_associated_result_binds_the_argument_origin() {
+    // As the pin: `iter(xs)`'s `IterableType.IteratorType[origin_of(iterable)]`
+    // binds `origin_of(xs)` at the call, so it is
+    // `List[Int].IteratorType[origin_of(xs)]` and not another place's.
+    ok_std(
+        "def main():\n    var xs: List[Int] = [1, 2]\n    var it: List[Int].IteratorType[origin_of(xs)] = iter(xs)\n    _ = it^\n",
+    );
+    let error = err_std(
+        "def main():\n    var xs: List[Int] = [1, 2]\n    var ys: List[Int] = [3]\n    var it: List[Int].IteratorType[origin_of(ys)] = iter(xs)\n    _ = it^\n",
+    );
+    assert!(
+        error.to_string().contains("cannot implicitly convert"),
+        "got {error:?}"
+    );
+}
+
+#[test]
+fn a_concrete_associated_result_over_a_parameter_origin_is_rejected() {
+    // The member resolves at the declaration, before a call could bind the
+    // origin, so the checker names the generic spelling that runs.
+    let error = err_std(
+        "def f(ref xs: List[Int]) -> List[Int].IteratorType[origin_of(xs)]:\n    return xs.__iter__()\n",
+    );
+    assert!(
+        matches!(&error, TypeError::Unsupported(message) if message.contains("concrete base's associated member")),
+        "got {error:?}"
+    );
+}
+
+#[test]
 fn bound_projection_origin_converts_to_no_binder() {
     // As the pin: `origin_of(items)` for `ref[o] items` is not `o` inside an
     // associated application, unlike a struct's origin tail.

@@ -496,6 +496,7 @@ assets/ok/forwarded_parameter_instances.mojo	main	exe-differential	sanitized
 assets/ok/free_function_origin_binder_result.mojo	main	exe-differential	sanitized
 assets/ok/free_function_origin_binders.mojo	main	exe-differential	sanitized
 assets/ok/free_function_origin_only_generic.mojo	main	exe-differential	sanitized
+assets/ok/free_iter_associated_result_annotated.mojo	main	exe-differential	sanitized
 assets/ok/free_iter_function.mojo	main	exe-differential	sanitized
 assets/ok/func_styles.mojo	main	exe-differential	sanitized
 assets/ok/function_bracket_explicit_origin_mut.mojo	main	exe-differential	sanitized

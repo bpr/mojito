@@ -4202,16 +4202,28 @@ impl MethodCallResolution {
     }
 }
 
-/// One origin slot of a struct-typed view return (`-> P[origin_of(xs)]`):
-/// the returned struct's origin parameter and the contract its argument
-/// lowers to, whose mutability is the callee's own capability over that
-/// place (`mut xs` writes, a read parameter or receiver does not). A call
-/// site substitutes its actual places to learn what the result's pointer
-/// fields designate.
+/// One origin slot of a view return (`-> P[origin_of(xs)]`,
+/// `-> C.IteratorType[origin_of(items)]`): the slot and the contract its
+/// argument lowers to, whose mutability is the callee's own capability over
+/// that place (`mut xs` writes, a read parameter or receiver does not). A
+/// call site substitutes its actual places to learn what the result's
+/// pointer fields designate.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct ViewReturnOrigin {
-    slot: mojito_types::origin::OriginParamId,
+    slot: ViewReturnSlot,
     sig: mojito_types::origin::RefSig,
+}
+
+/// Where a [`ViewReturnOrigin`]'s origin lands in the result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+enum ViewReturnSlot {
+    /// The returned struct's origin binder (`-> P[origin_of(xs)]`).
+    Struct(mojito_types::origin::OriginParamId),
+    /// The returned associated application's explicit argument at this
+    /// position (`-> C.IteratorType[origin_of(items)]`), bound before the
+    /// member resolves, as upstream substitutes the callee's own origin
+    /// binder into the member's parameter list.
+    Member(usize),
 }
 
 /// The initializer's own list an explicit `T.__init__[ks](…)` spells, with

@@ -5,6 +5,17 @@
 use super::*;
 use mojito_types::types::TyKind;
 
+/// Whether a substituted origin still names a signature origin parameter.
+pub(in crate::checker) fn mentions_origin_param(origin: &mojito_types::origin::Origin) -> bool {
+    use mojito_types::origin::Origin;
+    match origin {
+        Origin::Param(_) => true,
+        Origin::Union(members) => members.iter().any(mentions_origin_param),
+        Origin::MutCast(inner, _) | Origin::Projected(inner, _) => mentions_origin_param(inner),
+        _ => false,
+    }
+}
+
 impl Checker {
     /// Convert a source place into the stable, projection-sensitive identity
     /// used by checked origins. Index values are intentionally abstracted: the
@@ -449,6 +460,40 @@ impl Checker {
         TyKind::Struct(name.clone(), arguments).into()
     }
 
+    /// The origin each argument slot of a call supplies to a view-return
+    /// contract ([`ViewReturnOrigin`]): a place argument's origin, or the
+    /// origins a view value that is no place carries (`id_view(s.rstrip())`'s
+    /// argument binds the owned interior below `s`, not a temporary), so the
+    /// result keeps borrowing what the argument borrowed.
+    pub(in crate::checker) fn call_slot_origins(
+        &self,
+        slots: &[ArgSlot],
+        args: &[Expr],
+        kwargs: &[mojito_ast::ast::KwArg],
+    ) -> Vec<Option<mojito_types::origin::Origin>> {
+        slots
+            .iter()
+            .map(|slot| {
+                let expression = match slot {
+                    ArgSlot::Positional(position) => &args[*position],
+                    ArgSlot::Keyword(position) => &kwargs[*position].value,
+                    ArgSlot::Default => return None,
+                };
+                if !crate::checker::places::is_place_expr(expression) {
+                    let carried = self.carried_argument_origins(expression);
+                    match carried.len() {
+                        0 => {}
+                        1 => return carried.into_iter().next(),
+                        _ => return Some(mojito_types::origin::Origin::Union(carried)),
+                    }
+                }
+                self.reference_actual(expression)
+                    .ok()
+                    .map(|reference| reference.origin)
+            })
+            .collect()
+    }
+
     /// Resolve a view-returning call's [`ViewReturnOrigin`] contract against
     /// the call's actual places and record the result's origin slots
     /// (`call_result_origins`): `make(xs)` over `-> P[origin_of(xs)]` binds
@@ -471,31 +516,7 @@ impl Checker {
         if contract.is_empty() {
             return;
         }
-        let actual: Vec<Option<Origin>> = slots
-            .iter()
-            .map(|slot| {
-                let expression = match slot {
-                    ArgSlot::Positional(position) => &args[*position],
-                    ArgSlot::Keyword(position) => &kwargs[*position].value,
-                    ArgSlot::Default => return None,
-                };
-                // A view value that is not a place (`id_view(s.rstrip())`'s
-                // argument) binds the origins it carries — the owned interior
-                // below `s`, not a temporary — so the result keeps borrowing
-                // what the argument borrowed.
-                if !crate::checker::places::is_place_expr(expression) {
-                    let carried = self.carried_argument_origins(expression);
-                    match carried.len() {
-                        0 => {}
-                        1 => return carried.into_iter().next(),
-                        _ => return Some(Origin::Union(carried)),
-                    }
-                }
-                self.reference_actual(expression)
-                    .ok()
-                    .map(|reference| reference.origin)
-            })
-            .collect();
+        let actual = self.call_slot_origins(slots, args, kwargs);
         // A receiver place, or a temporary receiver the view-result rule has
         // already materialized; a temporary is never materialized here, so
         // the slot's capability stays what its borrower needs.
@@ -505,7 +526,10 @@ impl Checker {
                 .map(|reference| reference.origin)
         });
         let mut resolved = Vec::new();
-        for ViewReturnOrigin { slot, sig } in contract {
+        for (slot, sig) in contract.iter().filter_map(|origin| match origin.slot {
+            ViewReturnSlot::Struct(slot) => Some((slot, &origin.sig)),
+            ViewReturnSlot::Member(_) => None,
+        }) {
             let origin = super::subst::substitute_sig_origin_with_self(
                 &sig.origin,
                 &actual,
@@ -538,7 +562,7 @@ impl Checker {
             } else {
                 origin
             };
-            resolved.push((*slot, origin, mutability));
+            resolved.push((slot, origin, mutability));
         }
         if resolved.is_empty() {
             return;
@@ -1236,17 +1260,6 @@ fn origin_at_receiver(
         }
         Origin::Param(_) => None,
         _ => origin.pointer_loan_origin(),
-    }
-}
-
-/// Whether a substituted origin still names a signature origin parameter.
-fn mentions_origin_param(origin: &mojito_types::origin::Origin) -> bool {
-    use mojito_types::origin::Origin;
-    match origin {
-        Origin::Param(_) => true,
-        Origin::Union(members) => members.iter().any(mentions_origin_param),
-        Origin::MutCast(inner, _) | Origin::Projected(inner, _) => mentions_origin_param(inner),
-        _ => false,
     }
 }
 

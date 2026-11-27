@@ -241,6 +241,27 @@ impl ConstructorOriginBindings {
         substitute_struct_origins(ty, &bound)
     }
 
+    /// Bind each bound binder `decls` declares immutable (`o: ImmOrigin`)
+    /// at `mut=False`, whatever its place's storage, as upstream converts the
+    /// argument's origin to the binder's `Origin[mut=False]` type. A binder
+    /// declared mutable over a read-only place is an error the fixed-mutability
+    /// check reports, so it keeps what its place decides.
+    pub(in crate::checker) fn fix_declared_mutabilities(&mut self, decls: &[ParamDecl]) {
+        for decl in decls {
+            if let ParamDecl::Origin {
+                origin,
+                mutability: mojito_types::types::OriginMutability::Fixed(false),
+                ..
+            } = decl
+                && self.bound.origins.contains_key(origin)
+            {
+                self.bound
+                    .mutabilities
+                    .insert(*origin, CtValue::Bool(false));
+            }
+        }
+    }
+
     /// [`Self::substitute_result`] over a parameter list: a parameter over
     /// a bare `o: Origin` reads its `mut` as `o`'s `$origin_mut`, which the
     /// bound origin decides.

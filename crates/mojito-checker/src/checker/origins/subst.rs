@@ -128,6 +128,25 @@ impl OriginBindings {
         })
     }
 
+    /// An associated application's origin argument with what this binds
+    /// substituted. A binder bound at `mut=False` (an `ImmOrigin` binder)
+    /// binds as the `ImmOrigin(...)` of its origin, as upstream passes a
+    /// value of the binder's `Origin[mut=False]` type, so the member infers
+    /// its own `mut=` binder (`iterable_mut`) `False` from it.
+    fn bind_member_origin(
+        &self,
+        origin: &mojito_types::origin::Origin,
+    ) -> mojito_types::origin::Origin {
+        use mojito_types::origin::Origin;
+        match origin {
+            Origin::Param(id) if self.mutabilities.get(id) == Some(&CtValue::Bool(false)) => self
+                .origins
+                .get(id)
+                .map_or_else(|| origin.clone(), |bound| Origin::immutable(bound.clone())),
+            _ => self.bind_origin(origin, &[]),
+        }
+    }
+
     /// A `mut` argument reading a binder's `mut` this binds, substituted:
     /// the `$origin_mut` read of a bound binder, or the read of the `mut=`
     /// binder governing one ([`Self::govern`]).
@@ -771,6 +790,18 @@ pub(in crate::checker) fn substitute_struct_origins(ty: &Ty, bindings: &OriginBi
             .into()
         }
         TyKind::Tuple(elements) => TyKind::Tuple(elements.iter().map(recur).collect()).into(),
+        TyKind::Assoc { base, name, args } => ty.reusing(TyKind::Assoc {
+            base: recur(base),
+            name: name.clone(),
+            args: args
+                .iter()
+                .map(|argument| match argument {
+                    TyArg::Ty(ty) => TyArg::Ty(recur(ty)),
+                    TyArg::Origin(origin) => TyArg::Origin(bindings.bind_member_origin(origin)),
+                    TyArg::Val(value) => TyArg::Val(bindings.bind_mut_argument(value)),
+                })
+                .collect(),
+        }),
         _ => ty.clone(),
     }
 }

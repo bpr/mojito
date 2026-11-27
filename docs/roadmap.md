@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2672**.
+Next free ID: **R2673**.
 
 ## Ordered Work
 
@@ -73,9 +73,9 @@ slice.
     `placeholder_kind` calling it after its top-level match, with the
     finding's kind from the walk.
   - Every corpus producer R2640 found is closed but three: an associated
-    result over a parameter's origin (R2653: `free_iter_function`,
-    `std_iter_map`, and the bundled `map`'s `rebind_var` and
-    `forget_deinit` calls over `IterableType.IteratorType[_]`), a `for`
+    projection the pre-elaboration inliner closes, its member's own `mut=`
+    deferred (R2672: `std_iter_map`'s `forget_deinit` and
+    `_MapIterator.__init__` calls), a `for`
     element over its iterator's own binder (R2655:
     `for_destructuring_lifetimes`, `for_destructuring_targets`), and an
     omitted infer-only origin of a pack struct (R2670:
@@ -87,7 +87,7 @@ slice.
   - Docs: `docs/architecture.md` §verify and `docs/mir-text-format.md`
     state the nested rule as pending; `docs/call-application-plan.md`
     B1e closes.
-  - Depends on R2653, R2655, and R2670.
+  - Depends on R2672, R2655, and R2670.
   - Model: Fable, Planned.
 
 - [ ] **R2670 An omitted infer-only origin of a pack struct is not
@@ -11648,42 +11648,44 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on R2650, R2651, R2517, R1300, R2652, R2515.
   - Model: Fable, Planned.
 
-- [ ] **R2653 A free call's associated result over a parameter's origin
-  binds neither that origin nor its `mut=` at the call**
+- [ ] **R2672 An associated projection the inliner closes leaves its
+  member's own `mut=` binder deferred, since an `Assoc` carries only its
+  explicit arguments**
 
-  `var it: List[Int].IteratorType[origin_of(xs)] = iter(xs)` over `var xs:
-  List[Int]` fails with "cannot implicitly convert '_ListIter[iterable_mut,
-  SIMD[DType.int, 1], _]'", where the pin binds it and iterates `1 2`.
-  - `iter`'s result is `IterableType.IteratorType[origin_of(iterable)]`.
-    `lower_assoc_application_arg` (`type_resolution.rs`) lowers
-    `origin_of(iterable)` to `Origin::Unbound` in the signature, and the
-    `Assoc` carries no slot for the member's infer-only `iterable_mut`.
-  - `view_return_origins` (`origins/sig.rs`) records a `ViewReturnOrigin`
-    contract only for a struct-named bracket application, so
-    `record_free_call_result_origins` binds nothing for an associated
-    result, and `bound_callee_result` (`call_inference.rs`) leaves the
-    origin `_`.
-  - Lever: carry the member's whole list, as upstream's
-    `IteratorType[iterable_is_mut, iterable_is_origin]` does: supply the
-    `mut=` beside the origin when lowering the application
-    (`member_application`), from `argument_mutability` of the origin's
-    root, and record the contract for an associated result so the call
-    substitutes both, as `bind_call_result_origins` does for a struct.
-  - Probe: `map[inc](l)` over `var l = [1, 2, 3]`
-    (`assets/ok/std_iter_map.mojo`) types `main`'s locals as
-    `_MapIterator[Int, _ArrayIter[iterable_mut, Int, 3, origin_param(0)]]`
-    (`emit-mir`): the nested iterator keeps the callee's own binder and
-    origin.
-  - Probe: the nested-placeholder rule (R2669) finds, in `main` of
-    `assets/ok/free_iter_function.mojo` and `std_iter_map.mojo`, `next`'s
-    `IteratorType = _ListIter[iterable_mut, Int, _]`, `forget_deinit`'s
-    `T` and `_MapIterator.__init__`'s `InnerIteratorType` over
-    `_ArrayIter[iterable_mut, Int, 3, _]`, and in the bundled `map` the
-    `rebind_var` and `forget_deinit` calls over
-    `IterableType.IteratorType[_]`.
-  - Found while landing R2517 (2026-11-27).
+  `map[inc](l)` over `var l = [1, 2, 3]` (`assets/ok/std_iter_map.mojo`)
+  records `main`'s `forget_deinit` `T` and `_MapIterator.__init__`
+  `InnerIteratorType` as `_ArrayIter[iterable_mut, Int, 3, …]` with
+  `iterable_mut` `ct_deferred` (14 calls each), where the pin's member is
+  `IteratorType[False, ImmOrigin(l)]`.
+  - `MOJITO_PRE_ELABORATION=0` records none: the producer is
+    `ClosedProjections` (`analysis/inline_parametric.rs`) closing
+    `IterableType.IteratorType[o]` through
+    `MirDeclarations::associated_type`, whose checked fact
+    (`ParameterizedMember::checked_fact`, `checker.rs`) binds no `mut=`
+    binder of the member's own and defers each read of one.
+  - Lever, upstream's whole-list type: an `Assoc` carries every member
+    parameter, the infer-only `mut=` binders included, as
+    `resolve_parameterized_member`'s `every` branch already accepts.
+  - `parameterized_assoc_application` (`type_resolution.rs`) builds the
+    whole list, each `mut=` the `origin_mutability_slot` of its governed
+    origin argument: a closed `Bool`, a declared binder's read, or an
+    argument's `$origin_mut`.
+  - `checked_fact` lists the infer-only binders and stops deferring their
+    reads; `AssociatedParameter::Value` (`mojito-checked`) is keyed by
+    binder, and `StructDeclaration::associated_member` binds value
+    parameters (today `AssociatedLookupError::ValueParameter`).
+  - MIR text `value_param` (`mir/text/write.rs`, `parse/decls.rs`,
+    `docs/mir-text-format.md`), `ClosedProjections`, and mono's
+    `declared_associated_type` (`mono/substitute.rs`) substitute value
+    arguments, not only types.
+  - The call's `bind_member_result_origins` (`call_inference.rs`) then
+    sets the `mut` beside the origin, and `bind_member_origin`'s
+    `ImmOrigin` cast (`origins/subst.rs`) becomes unnecessary.
+  - `Assoc` comparisons keyed on `args.len()` (`generics.rs` `unify`,
+    `origins/solve.rs` reconcile) and the `Assoc` display follow.
+  - Found while landing R2653 (2026-11-27).
   - Depends on nothing.
-  - Model: Opus, Planned.
+  - Model: Fable, Not Planned.
 
 - [ ] **R2655 A `for` loop's element reference keeps its iterator's own
   origin binder instead of the iterator instance's origin**

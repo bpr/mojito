@@ -916,7 +916,17 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   rewrites a fitting origin to the signature origin the declared return names),
   the call-result origins (`origins/actuals.rs`:
   `bind_call_result_origins` writes the `call_result_origins` a view-returning
-  call resolved into the result's origin arguments),
+  call resolved into the result's origin arguments, and `call_slot_origins`
+  reads the origin each argument slot supplies a contract; a contract's
+  `ViewReturnSlot` (`checker.rs`) is a returned struct's origin binder or an
+  associated result's explicit argument, which
+  `bind_member_result_origins` (`call_inference.rs`) binds in a free call's
+  result before the member resolves, and `check_member_view_return`
+  (`origins/sig.rs`) rejects the member shapes no call binds; a call's
+  `substitute_struct_origins` (`origins/subst.rs`) reaches an associated
+  application's arguments through `OriginBindings::bind_member_origin`,
+  and `ConstructorOriginBindings::fix_declared_mutabilities`
+  (`origins/construct.rs`) binds an `ImmOrigin` binder at `mut=False`),
   the annotation-demand verdict for locals (`check_storage_origin_demands`,
   replayed on reassignment from the per-binding
   `storage_origin_demand_scopes` table),
