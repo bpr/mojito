@@ -2402,7 +2402,9 @@ fn lower_function(
         names.push(result.name.clone());
     }
     let param_decls = signature.parameters.clone();
-    let enclosing_binders = EnclosingBinders::of(signature.argument_binders());
+    // Every binder but an origin, each origin's `mut=` binder among them,
+    // which the body's types and lifted expressions read.
+    let enclosing_binders = EnclosingBinders::of(value_and_type_binders(&signature.parameters));
     let ptys = caller_params
         .iter()
         .map(|p| {
@@ -2634,10 +2636,8 @@ fn lower_struct_member<P: DeclaredParam>(
     // `mut=` binder among them, which a member's types and lifted
     // expressions read.
     let enclosing_binders = EnclosingBinders::of(
-        struct_declared
-            .iter()
-            .filter(|decl| !decl.is_origin())
-            .chain(signature.argument_binders()),
+        value_and_type_binders(struct_declared)
+            .chain(value_and_type_binders(&signature.parameters)),
     );
     let defaults = regular
         .iter()
@@ -2897,7 +2897,7 @@ fn lower_requirement_defaults(
 ) {
     let overloads = checked.overloads();
     let binders = EnclosingBinders::of(&[TraitDeclaration::self_binder(name)])
-        .with(m.signature.argument_binders());
+        .with(value_and_type_binders(&m.signature.parameters));
     let regular: Vec<(usize, &mojito_checked::checked::CheckedFnParam)> = m
         .params
         .iter()
@@ -3543,6 +3543,13 @@ fn constant_param_value(adjustments: &[mojito_checked::checked::SemanticAdjustme
 fn origin_bearing_pointer(ty: Option<&Ty>) -> bool {
     ty.and_then(Ty::pointer_lit_ref)
         .is_some_and(|reference| reference.origin.single_place())
+}
+
+/// Every binder of a declared list but an origin, each origin's `mut=`
+/// binder among them: what a body's types and lifted expressions read, as
+/// upstream's instance binds every declared parameter.
+fn value_and_type_binders(declarations: &[ParamDecl]) -> impl Iterator<Item = &ParamDecl> {
+    declarations.iter().filter(|decl| !decl.is_origin())
 }
 
 /// The application the check lifted an expression as, among the

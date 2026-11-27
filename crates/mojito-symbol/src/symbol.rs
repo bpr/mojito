@@ -168,30 +168,18 @@ impl CallableLookup for MemberCandidates<'_> {
     }
 }
 
-/// A type or value argument as a specialization clone spells it.
+/// A type pack's inferred element as the call's application records it:
+/// the argument's type, as upstream's inferred pack element is.
 ///
 /// Numeric literal types materialize, so two applications differing only
 /// in literal-ness share one clone instead of minting two symbol-equivalent
 /// overloads. A string literal, whose target its struct's
-/// `@__nonmaterializable(String)` declares, arrives materialized.
-pub fn materialized_instantiation_argument(argument: &TyArg) -> TyArg {
-    use mojito_types::types::erase_origin_arguments;
-    match argument {
-        TyArg::Ty(ty) => TyArg::Ty(erase_origin_arguments(&erase_capture_environment(
-            &default_literal(ty),
-        ))),
-        // A checker-inferred type pack records its element types the same way.
-        TyArg::Val(CtValue::Tuple(elements)) => TyArg::Val(CtValue::Tuple(
-            elements
-                .iter()
-                .map(|element| match element {
-                    CtValue::Type(ty) => CtValue::Type(erase_origin_arguments(ty)),
-                    other => other.clone(),
-                })
-                .collect(),
-        )),
-        other => other.clone(),
-    }
+/// `@__nonmaterializable(String)` declares, arrives materialized. A
+/// callable's capture environment erases ([`erase_capture_environment`]).
+/// The element's origins stay: a clone's name spells every origin alike
+/// ([`mangle`]), so keeping one mints no instance.
+pub fn materialized_pack_element(ty: &Ty) -> Ty {
+    erase_capture_environment(&default_literal(ty))
 }
 
 /// A method symbol split at its receiver separator (`Box` and

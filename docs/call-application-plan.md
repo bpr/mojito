@@ -1,7 +1,8 @@
 # Complete Call Applications: Staged Plan
 
 **Status:** plan recorded 2026-11-26. B1a–B1d (R2625, R2626, R2627,
-R2631) have landed, and B1e (R2640) is the last slice before B2 (R2628).
+R2631) have landed; B1e's producers (R2640) have, and its nested rule
+(R2669) is the last slice before B2 (R2628).
 The scheduled tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir` track,
 one entry per slice below, chained by their Depends bullets. This document
 is their design record; update it as slices land.
@@ -55,8 +56,8 @@ The facts below are as of `2e7247278`.
 - **Every call carries one argument per binder (B1c, B1d).** A
   subscript's accessor call included. No top-level argument is a
   placeholder (`ct_deferred`, `origin_unbound`), which the verifier
-  enforces (B1e, R2639); one nested in a type argument still can be
-  (R2640).
+  enforces (B1e, R2639); one nested in a type argument still can be, at
+  the three producers R2669 waits on (R2653, R2655, R2670).
 - **The elaborator re-derives bindings anyway.**
   - `Specializer::infer_call` (`native/mono/infer.rs`) seeds its bindings
     from `bind_instantiated_arguments`. That function skips every recorded
@@ -188,7 +189,7 @@ are in dependency order.
 - `remove-unused-params` drops a removed binder's entry from a subscript's
   application in its analysis view, as it does for a method call.
 
-### B1e. No argument is a placeholder (R2640; R2639, conversions, R2633, R2634, R2635, R2636, R2637, R2638, and R2646 landed)
+### B1e. No argument is a placeholder (R2669; R2639, R2640, conversions, R2633, R2634, R2635, R2636, R2637, R2638, and R2646 landed)
 
 - **Landed: the top-level rule (R2639).** The verifier rejects a
   top-level `origin_unbound` slot, and a top-level `ct_deferred` one
@@ -213,10 +214,18 @@ are in dependency order.
     while `T` is open: `resolve_call_params` now converts it again at the
     parameter the first solve substitutes and solves once more, as it
     does a compile-time one.
-  - A copy or move constructor's call restates its copied register
-    type's arguments, so a placeholder there is the type's: the rule
-    skips it (R2640; `std_iter_map`'s lowered `_ArrayIter.__moveinit__`,
-    R2653).
+  - A copy or move constructor's call is a call: the rule reaches its
+    application too (R2640; the corpus sweep found no such site left).
+  - **Landed: the nested producers (R2640).** A pack element's record
+    keeps its origin (`materialized_pack_element`); a compile-time
+    parameter's type reads its own list's `mut=` binder
+    (`Checker::classify_params_in_scope`, `in_def_context`), which a call
+    binds with the origin (`OriginBindings::govern`), and a lifted
+    `comptime` function and the MIR body scope declare
+    (`binders_in_scope`, `value_and_type_binders`); a
+    bare `o: Origin`'s `mut` is its `$origin_mut` read
+    (`origin_mutability_slot`), decided when the origin binds
+    (`ConstructorOriginBindings::substitute_result_all`).
   - A call through a generic callable whose omitted callable default
     repeats an earlier omitted one (`fallback = primary` in
     `conformance/fixtures/generic_anonymous_callables.mojo`) left it
@@ -331,8 +340,12 @@ are in dependency order.
     function's symbol, which folds to the closed symbol once the instance
     binds `j` (R2646 landed).
   - A default reading a binder the use leaves unbound stays deferred.
-- **What remains.** A placeholder nested in a type argument, which the
-  top-level rule does not reach and B2 does (R2640).
+- **What remains.** The nested rule itself (R2669:
+  `types::nested_placeholder` is written; `placeholder_kind` adopts it),
+  after the three producers still writing one close: an associated result
+  over a parameter's origin (R2653), a `for` element over its iterator's
+  own binder (R2655), and an omitted infer-only origin of a pack struct
+  (R2670).
 
 ### B2. The elaborator substitutes the record and never unifies (R2628)
 

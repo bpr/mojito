@@ -2562,6 +2562,10 @@ impl Checker {
                 super::origins::CalleeBinders::Declared(open.to_vec()),
             )?)
             .filter(|origins| !origins.is_empty())
+            .map(|mut origins| {
+                origins.bound.govern(decls);
+                origins
+            })
         };
         if let Some(origins) = &origins {
             self.check_bracket_fixed_mutability(
@@ -2584,7 +2588,11 @@ impl Checker {
         reject_uninferred_origins(name, decls, bracket.1, origins.as_ref(), &named)?;
         let substituted = origins.as_ref().map_or_else(
             || patterns.to_vec(),
-            |origins| origins.substitute_all(patterns),
+            |origins| {
+                origins.substitute_result_all(patterns, &|_, origin| {
+                    self.bound_origin_mutability(origin)
+                })
+            },
         );
         // A compile-time argument is checked against its parameter's type
         // with the origins the call bound, as a run-time one is, and one
@@ -2604,11 +2612,16 @@ impl Checker {
                         let ty = self
                             .view_target(ty, &unsolved)
                             .unwrap_or_else(|| ty.clone());
-                        decl.with_value_type(
-                            origins
-                                .as_ref()
-                                .map_or_else(|| ty.clone(), |origins| origins.substitute(&ty)),
-                        )
+                        // The `mut=` binder its type reads binds with the
+                        // origin, as a result's does.
+                        decl.with_value_type(origins.as_ref().map_or_else(
+                            || ty.clone(),
+                            |origins| {
+                                origins.substitute_result(&ty, &|_, origin| {
+                                    self.bound_origin_mutability(origin)
+                                })
+                            },
+                        ))
                     }
                     _ => decl.clone(),
                 })
@@ -3314,11 +3327,19 @@ impl Checker {
         origins: Option<&super::origins::ConstructorOriginBindings>,
         use_params: &[Ty],
     ) -> GenericCalleeOrigins {
+        let binder_mutability =
+            |_, origin: &mojito_types::origin::Origin| self.bound_origin_mutability(origin);
         let bind = |tys: &[Ty]| {
-            origins.map_or_else(|| tys.to_vec(), |origins| origins.substitute_all(tys))
+            origins.map_or_else(
+                || tys.to_vec(),
+                |origins| origins.substitute_result_all(tys, &binder_mutability),
+            )
         };
         let variadic = func.variadic.as_ref().map(|element| {
-            origins.map_or_else(|| element.clone(), |origins| origins.substitute(element))
+            origins.map_or_else(
+                || element.clone(),
+                |origins| origins.substitute_result(element, &binder_mutability),
+            )
         });
         let (ret, ref_return) =
             self.bound_callee_result(origins, &func.ret, func.ref_return.as_deref());

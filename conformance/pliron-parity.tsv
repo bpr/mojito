@@ -287,6 +287,7 @@ assets/ok/comptime_match_forms.mojo	main	exe-differential	sanitized
 assets/ok/comptime_match_patterns.mojo	main	exe-differential	sanitized
 assets/ok/comptime_module_constant_parameter_values.mojo	main	exe-differential	sanitized
 assets/ok/comptime_module_sized_scalar_constant.mojo	main	exe-differential	sanitized
+assets/ok/comptime_parameter_sibling_mut_binder.mojo	main	exe-differential	sanitized
 assets/ok/comptime_pow_applies_dunder.mojo	main	exe-differential	sanitized
 assets/ok/comptime_scalar_constant_method_call.mojo	main	exe-differential	sanitized
 assets/ok/comptime_self_construction_argument.mojo	main	exe-differential	sanitized

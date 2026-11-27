@@ -3,7 +3,7 @@
 use super::constraints::LACKING_EVIDENCE;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-pub(super) use mojito_symbol::symbol::materialized_instantiation_argument;
+pub(super) use mojito_symbol::symbol::materialized_pack_element;
 use mojito_types::origin::{RefSig, SigOrigin};
 use mojito_types::types::TyKind;
 use mojito_types::types::{FuncTy, GenericFuncTy};
@@ -1351,8 +1351,14 @@ impl Checker {
             // A collector's pack origin is `Origin[mut=elt_is_mutable]`, which
             // a `read` collector, the only `VariadicPack` one, binds `False`.
             Origin::Param(id) if id.is_pack_binder() => Some(Mutability::Immutable),
+            // A sibling of the list being classified is declared already.
             Origin::Param(id) => self
-                .origin_binder_at(&self.enclosing_type_params, id.0 as usize)
+                .classifying_param_decls
+                .borrow()
+                .iter()
+                .find(|decl| matches!(decl, ParamDecl::Origin { origin, .. } if origin == id))
+                .cloned()
+                .or_else(|| self.origin_binder_at(&self.enclosing_type_params, id.0 as usize))
                 .filter(|decl| !decl.is_origin_set())
                 .map(|decl| origin_binder_mutability(&decl, *id)),
             Origin::Unbound => None,

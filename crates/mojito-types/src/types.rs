@@ -8310,6 +8310,88 @@ pub fn referenced_binders(ty: &Ty) -> Vec<ParamId> {
     collector.output
 }
 
+/// The MIR text spelling of a placeholder nested in a call's compile-time
+/// argument, or `None`.
+///
+/// A placeholder is an unbound origin (`origin_unbound`) in a struct's or
+/// reference's origin slot, or a deferred slot (`ct_deferred`) other than
+/// a caller-open `$origin_mut` read
+/// ([`crate::origin::Mutability::of_mut_argument`]), anywhere below the
+/// argument's own top level: in struct arguments, bound packs, tuples,
+/// variants, references and the types a value embeds. A closed level is
+/// walked too, since an unbound origin counts as closed.
+pub fn nested_placeholder(argument: &TyArg) -> Option<&'static str> {
+    struct Finder(Option<&'static str>);
+    impl Finder {
+        fn origin(&mut self, origin: &crate::origin::Origin) {
+            if self.0.is_none() && origin_nests_unbound(origin) {
+                self.0 = Some("origin_unbound");
+            }
+        }
+    }
+    impl TyRewrite for Finder {
+        fn whole(&mut self, ty: &Ty) -> Option<Ty> {
+            match ty.kind() {
+                TyKind::Struct(_, arguments)
+                | TyKind::Assoc {
+                    args: arguments, ..
+                } => {
+                    for argument in arguments {
+                        if let TyArg::Origin(origin) = argument {
+                            self.origin(origin);
+                        }
+                    }
+                }
+                TyKind::Ref(reference) => self.origin(&reference.origin),
+                _ => {}
+            }
+            None
+        }
+
+        fn expr(&mut self, expr: &ParamExpr) -> Result<ParamExpr, ParamError> {
+            Ok(expr.clone())
+        }
+
+        fn value(&mut self, value: &CtValue) {
+            if self.0.is_none()
+                && let CtValue::Deferred(binder) = value
+                && crate::origin::Mutability::of_mut_argument(binder).is_none()
+            {
+                self.0 = Some("ct_deferred");
+            }
+        }
+
+        fn visits_closed(&self) -> bool {
+            true
+        }
+    }
+    let mut finder = Finder(None);
+    // The finder never fails; the rebuilt argument is discarded. The
+    // argument's own top level is the caller's to judge.
+    match argument {
+        TyArg::Ty(ty) => {
+            let _ = rewrite_ty(ty, &mut finder);
+        }
+        TyArg::Val(CtValue::Deferred(_)) | TyArg::Origin(crate::origin::Origin::Unbound) => {}
+        TyArg::Val(value) => {
+            let _ = rewrite_value(value, &mut finder);
+        }
+        TyArg::Origin(origin) => finder.origin(origin),
+    }
+    finder.0
+}
+
+/// Whether `origin` is, or is built over, the unbound placeholder.
+fn origin_nests_unbound(origin: &crate::origin::Origin) -> bool {
+    use crate::origin::Origin;
+    match origin {
+        Origin::Unbound => true,
+        Origin::Union(origins) => origins.iter().any(origin_nests_unbound),
+        Origin::MutCast(base, _) | Origin::Projected(base, _) => origin_nests_unbound(base),
+        _ => false,
+    }
+}
+
 /// Whether a deferred slot ([`CtValue::Deferred`]) occurs in a value
 /// argument anywhere in `ty`.
 pub fn mentions_deferred_value(ty: &Ty) -> bool {
@@ -11518,6 +11600,84 @@ mod generic_callable_identity_tests {
         let bool_result = signature("max_fn", "width", Ty::int(), Ty::bool());
         assert!(!same_generic_callable(&add, &bool_result));
         assert!(!same_generic_callable(&Ty::int(), &Ty::int()));
+    }
+}
+
+#[cfg(test)]
+mod nested_placeholder_tests {
+    use super::*;
+    use crate::origin::{Mutability, Origin, OriginParamId};
+
+    fn span(mutability: CtValue, origin: Origin) -> Ty {
+        TyKind::Struct(
+            "Span".into(),
+            vec![
+                TyArg::Val(mutability),
+                TyArg::Ty(Ty::int()),
+                TyArg::Origin(origin),
+            ],
+        )
+        .into()
+    }
+
+    fn list(element: Ty) -> Ty {
+        TyKind::Struct("List".into(), vec![TyArg::Ty(element)]).into()
+    }
+
+    /// `List[Span[Int, _]]` nests an unbound origin.
+    #[test]
+    fn nested_unbound_origin_is_a_placeholder() {
+        let ty = list(span(CtValue::Bool(false), Origin::Unbound));
+        assert_eq!(nested_placeholder(&TyArg::Ty(ty)), Some("origin_unbound"));
+    }
+
+    /// `Span[mut, Int, origin_of(x)]` nests the struct's own deferred binder.
+    #[test]
+    fn nested_deferred_own_binder_is_a_placeholder() {
+        let deferred = CtValue::Deferred(ParamRef {
+            id: ParamId::new("Span", 0),
+            name: "mut".into(),
+        });
+        let ty = list(span(deferred, Origin::Static));
+        assert_eq!(nested_placeholder(&TyArg::Ty(ty)), Some("ct_deferred"));
+    }
+
+    /// A caller-open `$origin_mut` read is open over the caller's binders.
+    #[test]
+    fn nested_origin_mut_read_is_accepted() {
+        let origin = OriginParamId(2);
+        let ty = span(
+            Mutability::Param(origin).mut_argument(),
+            Origin::Param(origin),
+        );
+        assert_eq!(nested_placeholder(&TyArg::Ty(ty)), None);
+    }
+
+    #[test]
+    fn nested_closed_origin_is_accepted() {
+        let ty = list(span(CtValue::Bool(true), Origin::Static));
+        assert_eq!(nested_placeholder(&TyArg::Ty(ty)), None);
+    }
+
+    /// A type pack bound whole (`Ts.values`) holds type positions.
+    #[test]
+    fn pack_element_placeholder_is_found() {
+        let element = CtValue::Type(span(CtValue::Bool(false), Origin::Unbound));
+        assert_eq!(
+            nested_placeholder(&TyArg::Val(CtValue::Tuple(vec![element]))),
+            Some("origin_unbound")
+        );
+    }
+
+    /// The argument's own top level is the caller's to judge.
+    #[test]
+    fn top_level_placeholders_are_not_nested() {
+        assert_eq!(nested_placeholder(&TyArg::Origin(Origin::Unbound)), None);
+        let deferred = CtValue::Deferred(ParamRef {
+            id: ParamId::new("S", 0),
+            name: "n".into(),
+        });
+        assert_eq!(nested_placeholder(&TyArg::Val(deferred)), None);
     }
 }
 

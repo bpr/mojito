@@ -224,11 +224,13 @@ impl ConstructorOriginBindings {
         substitute_struct_origins(ty, &self.bound)
     }
 
-    /// [`Self::substitute`] for a declared result: a binder this call bound
-    /// only through a struct argument's origin tail (`v: View[o]` over
-    /// `-> Pointer[T, o]`) takes its `mut` from `binder_mutability` too
-    /// ([`OriginBindings::infer_mutabilities`]), as upstream infers `m`
-    /// with `o`, so the result's pointers over it bind.
+    /// [`Self::substitute`] for a declared result, or a compile-time
+    /// parameter's type checked against its argument: a binder this call
+    /// bound only through a struct argument's origin tail (`v: View[o]`
+    /// over `-> Pointer[T, o]`) takes its `mut` from `binder_mutability`
+    /// too ([`OriginBindings::infer_mutabilities`]), as upstream infers `m`
+    /// with `o`, so the type's pointers over it, and its reads of the
+    /// `mut=` binder governing it, bind.
     pub(in crate::checker) fn substitute_result(
         &self,
         ty: &Ty,
@@ -239,9 +241,19 @@ impl ConstructorOriginBindings {
         substitute_struct_origins(ty, &bound)
     }
 
-    /// [`Self::substitute`] over a parameter list.
-    pub(in crate::checker) fn substitute_all(&self, tys: &[Ty]) -> Vec<Ty> {
-        tys.iter().map(|ty| self.substitute(ty)).collect()
+    /// [`Self::substitute_result`] over a parameter list: a parameter over
+    /// a bare `o: Origin` reads its `mut` as `o`'s `$origin_mut`, which the
+    /// bound origin decides.
+    pub(in crate::checker) fn substitute_result_all(
+        &self,
+        tys: &[Ty],
+        binder_mutability: &dyn Fn(OriginParamId, &Origin) -> Option<Mutability>,
+    ) -> Vec<Ty> {
+        let mut bound = self.bound.clone();
+        bound.infer_mutabilities(binder_mutability);
+        tys.iter()
+            .map(|ty| substitute_struct_origins(ty, &bound))
+            .collect()
     }
 
     /// Whether the call bound no binder.
@@ -310,6 +322,9 @@ impl ConstructorOriginBindings {
         id: OriginParamId,
         owner_mutability: &dyn Fn(mojito_types::origin::OwnerId) -> Mutability,
     ) -> Option<Mutability> {
+        if let Some(CtValue::Bool(mutable)) = self.bound.mutabilities.get(&id) {
+            return Some(Mutability::of(*mutable));
+        }
         if let Some((origin, mutability)) = self.pointer_binding(id) {
             return mutability.known().map(Mutability::of).or_else(|| {
                 (matches!(
@@ -517,8 +532,12 @@ impl Checker {
             }
             // A bare `ref` argument's implicit binder, which no `mut=`
             // binder in scope names, holds as its own read, as upstream's
-            // instance holds the argument's `self_is_mut`.
-            Some(Mutability::Param(id)) if id.is_reference_binder() => {
+            // instance holds the argument's `self_is_mut`; so does a bare
+            // `o: Origin` binder's, upstream's inferred `Origin[mut=_]`
+            // parameter.
+            Some(Mutability::Param(id))
+                if id.is_reference_binder() || self.is_bare_origin_binder(id) =>
+            {
                 Mutability::Param(id).mut_argument()
             }
             Some(Mutability::Param(_)) | None => origin.symbolic_cast_mutability().map_or_else(
@@ -1185,15 +1204,37 @@ impl Checker {
         }
     }
 
+    /// Whether the enclosing origin binder `id` is a bare `o: Origin`,
+    /// whose mutability is upstream's inferred `Origin[mut=_]` parameter
+    /// that no sibling names; a sibling of the list being classified
+    /// counts as enclosing.
+    fn is_bare_origin_binder(&self, id: OriginParamId) -> bool {
+        let classifying = self.classifying_param_decls.borrow();
+        self.enclosing_param_decls
+            .iter()
+            .chain(classifying.iter())
+            .any(|decl| match decl {
+                ParamDecl::Origin {
+                    origin,
+                    mutability: mojito_types::types::OriginMutability::Binder(binder),
+                    ..
+                } => *origin == id && binder.is_unbound(),
+                _ => false,
+            })
+    }
+
     /// The read of the `mut=` binder the enclosing origin binder `id`
     /// declares as its mutability (`o: Origin[mut=mut]`), when that binder
-    /// is a value parameter in scope.
+    /// is a value parameter in scope; a sibling of the list being
+    /// classified counts as enclosing.
     pub(in crate::checker) fn origin_mutability_binder_read(
         &self,
         id: OriginParamId,
     ) -> Option<ParamExpr> {
+        let classifying = self.classifying_param_decls.borrow();
         self.enclosing_param_decls
             .iter()
+            .chain(classifying.iter())
             .find_map(|decl| match decl {
                 ParamDecl::Origin {
                     origin,
@@ -1531,6 +1572,18 @@ fn bind_callable_tail_pattern(
                     }
                     (TyArg::Origin(Origin::Param(id)), TyArg::Origin(actual)) => {
                         bindings.bind_origin(*id, actual, conflict)?;
+                    }
+                    // The actual's closed `mut` binds the `mut=` binder the
+                    // pattern's slot reads, as upstream unifies the two
+                    // applications ([`OriginBindings::govern`]).
+                    (TyArg::Val(CtValue::Expr(read)), TyArg::Val(CtValue::Bool(mutable))) => {
+                        if let Some(reference) = read.as_decl_ref() {
+                            bindings
+                                .bound
+                                .read_mutabilities
+                                .entry(reference.id.clone())
+                                .or_insert(CtValue::Bool(*mutable));
+                        }
                     }
                     _ => {}
                 }

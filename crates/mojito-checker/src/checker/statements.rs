@@ -3227,12 +3227,14 @@ impl Checker {
         };
         let enclosing = self.enclosing_type_params.len();
         let enclosing_decls = self.enclosing_param_decls.len();
-        // A list that fails to classify is rejected by the signature check.
+        // The list classifies with its own origin binders in scope, as its
+        // signature lowered (`c: Span[T, o]` names its sibling `o`). A list
+        // that fails to classify is rejected by the signature check.
+        self.enclosing_type_params
+            .extend(type_params.iter().cloned());
         let classified = self
             .classify_param_list_after(name, type_params, enclosing)
             .unwrap_or_default();
-        self.enclosing_type_params
-            .extend(type_params.iter().cloned());
         self.enclosing_param_decls.extend(classified);
         let saved_self_mutable = self.self_mutable;
         if params.iter().any(|param| param.name == "self") {

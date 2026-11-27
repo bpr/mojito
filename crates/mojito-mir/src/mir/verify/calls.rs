@@ -313,10 +313,10 @@ pub(super) fn verify_call_instruction(
 /// generator already applied. Each argument is closed or open only over
 /// the caller's own binders, which the caller's instance closes: an
 /// unbound origin, or a deferred slot other than the caller-open
-/// `$origin_mut` read ([`Mutability::of_mut_argument`]), is neither. A
-/// copy or move constructor's call restates the copied type's arguments,
-/// so a placeholder there is the type's, which this rule does not reach
-/// (R2640).
+/// `$origin_mut` read ([`Mutability::of_mut_argument`]), is neither, a
+/// copy or move constructor's application included. A placeholder nested
+/// in an argument's own type ([`mojito_types::types::nested_placeholder`])
+/// is rejected once every producer closes it (R2669).
 pub(super) fn verify_application(
     prefix: &str,
     callee: &str,
@@ -336,16 +336,10 @@ pub(super) fn verify_application(
         });
         return;
     }
-    if mojito_symbol::symbol::lifecycle_constructor(callee)
-        .is_some_and(|(_, lifecycle)| lifecycle != "__init__")
-    {
-        return;
-    }
     errors.extend(
         declarations
             .iter()
             .zip(instantiated)
-
             .filter_map(|(declaration, argument)| {
                 placeholder_kind(argument).map(|kind| {
                     format!(
@@ -1787,10 +1781,10 @@ mod tests {
         );
     }
 
-    /// A move constructor's application restates its type's arguments: a
-    /// placeholder there is the type's (R2640).
+    /// A move constructor's application is a call's: a placeholder in it
+    /// is rejected like any other.
     #[test]
-    fn application_leaves_a_restated_type_argument_to_the_type() {
+    fn application_rejects_a_move_constructor_placeholder() {
         let mut errors = Vec::new();
         verify_application(
             "f",
@@ -1802,7 +1796,12 @@ mod tests {
             ],
             &mut errors,
         );
-        assert!(errors.is_empty());
+        assert_eq!(
+            errors,
+            [
+                "f: call of 'S.__moveinit__' leaves its compile-time argument `o` a placeholder (origin_unbound)"
+            ]
+        );
     }
 
     #[test]

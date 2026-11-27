@@ -777,6 +777,12 @@ pub struct Checker {
     /// origin binder numbered by its position in the concatenation. Origin
     /// signatures read their binders from it, never from the spelling.
     enclosing_param_decls: Vec<ParamDecl>,
+    /// The binders classified so far of the parameter list being classified
+    /// ([`Self::classify_params_in_scope`]), in the same domain, while a
+    /// later binder's type resolves: `c: Span[T, o]` reads its sibling
+    /// `o: Origin[mut=m]` and `m` before the list joins
+    /// `enclosing_param_decls`.
+    classifying_param_decls: std::cell::RefCell<Vec<ParamDecl>>,
     /// The `Ty` denoted by a bare `Self` while checking a struct's members (the
     /// struct type) or a trait's requirements (`TyKind::SelfType`). `None` elsewhere.
     self_ty: Option<Ty>,
@@ -1210,6 +1216,7 @@ impl Checker {
             comptime_positions: std::rc::Rc::default(),
             enclosing_type_params: Vec::new(),
             enclosing_param_decls: Vec::new(),
+            classifying_param_decls: std::cell::RefCell::default(),
             self_ty: None,
             trait_self_comptime: Vec::new(),
             comptimes: declaration_table::DeclarationTable::default(),

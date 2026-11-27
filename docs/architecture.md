@@ -1255,9 +1255,10 @@ expression (`Checker::lifted_application`, from `eval_associated_ct` and
 `SemanticAdjustment::ComptimeApplication`): the function is applied to the
 binders the expression reads (`binders_read`), or to every binder in scope
 but an origin when those are not known (`binders_in_scope`), an origin's
-`mut=` binder being an ordinary `Bool` binder of a function that declares
-no origin, which MIR's scope of a declaration's binders
-(`ParamDecl::instance_binders`) declares too; two occurrences of one
+`mut=` binder among them as an ordinary `Bool` binder the instance binds
+(`c: Span[Scalar[dtype], o]` reads its sibling `m`), which MIR's scope of a
+declaration's binders (`value_and_type_binders`) declares too; two
+occurrences of one
 expression over the same bindings share it, as the pin identifies them by
 structure, and arithmetic over applications stays arithmetic. MIR lifts each
 such function once the body that spells its expression is lowered
@@ -2396,9 +2397,13 @@ and a call naming an instance, which declares none, carries none. Each
 top-level argument is closed or open only over the caller's own binders:
 the rule rejects an `origin_unbound` slot, and a `ct_deferred` one other
 than the caller-open `$origin_mut` read (`Mutability::of_mut_argument`),
-since the elaborator substitutes neither. A placeholder nested in a type
-argument is not yet rejected, nor one a `__copyinit__` or `__moveinit__`
-call restates from its copied type's arguments (R2640). An argument
+since the elaborator substitutes neither, a `__copyinit__` or
+`__moveinit__` call's application included. A placeholder nested in a type
+argument (`types::nested_placeholder` finds one) is not yet rejected: the
+producers still writing one are an associated result over a parameter's
+origin (R2653), a `for` element over its iterator's own binder (R2655),
+and an omitted infer-only origin of a pack struct (R2670); R2669 turns the
+rule on once they close. An argument
 whose view conversion the solve's type binders decide (`List[Int]` at
 `elems: Span[T, _]`) and a compile-time argument a conversion builds (a
 list display at `Span[Scalar[dtype], _]`, over compile-time memory's

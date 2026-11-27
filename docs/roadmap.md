@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2669**.
+Next free ID: **R2671**.
 
 ## Ordered Work
 
@@ -58,36 +58,65 @@ which names the upstream pass each one follows. Each is measured by the
 
 Upstream's elaborator also never infers a binding: each call names its
 callee with the complete parameter application, which it substitutes.
-R2625–R2640 stage that, in
+R2625–R2640 and R2669 stage that, in
 [`docs/call-application-plan.md`](call-application-plan.md), one entry per
 slice.
 
-- [ ] **R2640 A call's type argument nests a placeholder**
+- [ ] **R2669 The verifier rejects a placeholder nested in a call's
+  type argument**
 
-  A slot is a type whose own arguments still hold `ct_deferred` or
-  `origin_unbound`, which B2's substitution (R2628) cannot close.
-  - Probe: `len[T: Sized]`'s `T = Span[mut, SIMD[…], origin_of(place)]`,
-    a `mut=` left deferred beside a place origin (17 stdlib functions).
-  - Probe: `Writer.write`'s `Ts = StringSpan[mut, _]` from a converted
-    literal in `print`. A conversion's result type is still the expected
-    type (`implicit_conversion_type`), not the instance its application
-    builds.
-  - Probe: `assets/ok/{iterator_bounds,free_iter_function,
-    string_span_equatable,list_from_iterable,std_iter_map,
-    rebind_var_forget_deinit,sequence_starred_forms,
-    pack_element_temporaries}.mojo`.
-  - R2517 (a member over `origin_of(self)`) and R2376 (an unparameterized
-    `StringSpan` parameter) cause some of these. Re-probe after them and
-    fix what remains.
-  - Probe: `verify_application` (`mir/verify/calls.rs`) skips the
-    placeholder check for a `__copyinit__` or `__moveinit__` call, whose
-    application restates the copied register type's arguments. In
-    `std_iter_map`'s `main`, after `inline-parametric` splices `map`, the
-    lowered `_ArrayIter.__moveinit__` restates `iterable_mut` as
-    `ct_deferred` (R2653's associated result). Drop the exemption when
-    types hold no placeholder.
-  - Depends on R2517, R2376, and R2653.
+  A slot whose own arguments hold `ct_deferred` or `origin_unbound`
+  (`T = Span[mut, Int, _]`) is neither closed nor open over the caller's
+  binders, which B2's substitution (R2628) cannot close, and
+  `verify_application` (`mir/verify/calls.rs`) checks only the top level.
+  - `types::nested_placeholder` (`mojito-types`) finds one; the rule is
+    `placeholder_kind` calling it after its top-level match, with the
+    finding's kind from the walk.
+  - Every corpus producer R2640 found is closed but three: an associated
+    result over a parameter's origin (R2653: `free_iter_function`,
+    `std_iter_map`, and the bundled `map`'s `rebind_var` and
+    `forget_deinit` calls over `IterableType.IteratorType[_]`), a `for`
+    element over its iterator's own binder (R2655:
+    `for_destructuring_lifetimes`, `for_destructuring_targets`), and an
+    omitted infer-only origin of a pack struct (R2670:
+    `variadic_pack_read_collector_destroy_order`).
+  - Re-probe before turning the rule on: a stderr line per nested
+    placeholder in `verify_application` over `scripts/smoke` and the
+    fixtures above. Any new line is a producer to fix, never a filter in
+    the rule.
+  - Docs: `docs/architecture.md` §verify and `docs/mir-text-format.md`
+    state the nested rule as pending; `docs/call-application-plan.md`
+    B1e closes.
+  - Depends on R2653, R2655, and R2670.
   - Model: Fable, Planned.
+
+- [ ] **R2670 An omitted infer-only origin of a pack struct is not
+  auto-parameterized**
+
+  `p: VariadicPack[element_trait=Writable, False, *Ts]` keeps
+  `elt_is_mutable` deferred and `origin` unbound in the body
+  (`assets/ok/variadic_pack_read_collector_destroy_order.mojo`'s `count`,
+  `len(p)`'s record), where upstream's `addImplicitTypeParams`
+  parameterizes every parameter the type leaves unbound.
+  - `bind` (`comptime/auto_parameterize.rs`) returns early for a pack
+    struct applied to any argument, `Slots::of` marks an omitted slot
+    `Absent`, and `bind` skips an unbound infer-only origin (`if
+    parameter.infer_only { continue }`): the rewritten annotation would
+    have to spell the binder as a keyword argument for an infer-only
+    parameter, which the checker's bracket binding refuses ("unexpected
+    keyword parameter"). Marking the slot `Unbound` and letting a spelled
+    `*Ts` spread fill the pack (probed while landing R2640) changes
+    nothing until that skip goes.
+  - Lever: let the rewrite bind an infer-only origin binder (and the
+    `mut=` sibling it names) the way a positional `_` binds, through the
+    bracket's origin binding rather than `resolve_param_arg`, as upstream's
+    implicit parameters need no spelling.
+  - `bound_origin_mutability`'s collector special case (a `read`
+    collector's pack origin binds `False`) stays for the collector
+    register itself.
+  - Found while landing R2640 (2026-11-27).
+  - Depends on nothing.
+  - Model: Opus, Planned.
 
 - [ ] **R2666 With the pre-elaboration pipeline off, an instance body's
   implicit `mut=` binder of an unbound-origin parameter is unresolved**
@@ -100,9 +129,10 @@ slice.
     `Span[T, _]` or a bare `StringSpan`. Something in the instance body,
     likely a lifted `comptime` evaluation whose applied binders leave out
     origin and `mut=` binders (`binders_in_scope`), reads it unbound.
-  - Probe: `assets/ok/simd_pow_dunders.mojo` and
-    `assets/ok/comptime_pow_applies_dunder.mojo` (`_horner_evaluate`'s
-    `$mut_coefficients`, from `polynomial_evaluate`).
+  - Probe: `assets/ok/simd_pow_dunders.mojo` (`_horner_evaluate`'s
+    `len(coefficients)` application, "VM CTFE failed for `len$ov$T$Sized`:
+    frozen pointer", since R2640 reads `$mut_coefficients` in its type);
+    `assets/ok/comptime_pow_applies_dunder.mojo` runs since R2640.
   - Probe: `assets/ok/string_span_literal.mojo` (`StringSpan.__ne__`'s
     `$mut_rhs`).
   - Present at R2376's landing commit (028c53067), before R2639.
@@ -147,8 +177,8 @@ slice.
     `Mutability::RECEIVER` (`OriginParamId(0)`) shares its id with a
     struct's first origin binder, a latent hazard of the same
     substitution; no recorded slot holds it today.
-  - Depends on R2631, R2632, R2639, and R2640 (every call must carry a
-    complete record).
+  - Depends on R2631, R2632, R2639, R2640, and R2669 (every call must
+    carry a complete record).
   - Model: Fable, Planned.
 
 - [ ] **R2629 A call may record no operand conventions, and the loan check
@@ -11638,6 +11668,13 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `_MapIterator[Int, _ArrayIter[iterable_mut, Int, 3, origin_param(0)]]`
     (`emit-mir`): the nested iterator keeps the callee's own binder and
     origin.
+  - Probe: the nested-placeholder rule (R2669) finds, in `main` of
+    `assets/ok/free_iter_function.mojo` and `std_iter_map.mojo`, `next`'s
+    `IteratorType = _ListIter[iterable_mut, Int, _]`, `forget_deinit`'s
+    `T` and `_MapIterator.__init__`'s `InnerIteratorType` over
+    `_ArrayIter[iterable_mut, Int, 3, _]`, and in the bundled `map` the
+    `rebind_var` and `forget_deinit` calls over
+    `IterableType.IteratorType[_]`.
   - Found while landing R2517 (2026-11-27).
   - Depends on nothing.
   - Model: Opus, Planned.
@@ -11658,6 +11695,12 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - A caller declaring its own origin binder at the leaked index would
     read that binder's `$origin_mut`, so the fix is the substitution, not
     a check at the call.
+  - Probe: the nested-placeholder rule (R2669) finds `len(rest)`'s `T =
+    Span[mut, D, origin_of(self).element.element]` in `main` of
+    `assets/ok/for_destructuring_lifetimes.mojo` and
+    `for_destructuring_targets.mojo`, over `for [x, *rest] in rows`: the
+    element's `List.__getitem__(slice)` result keeps `Span`'s own `mut`
+    and the receiver origin.
   - Found while landing R2517 (2026-11-27).
   - Depends on nothing.
   - Model: Opus, Planned.

@@ -1103,8 +1103,12 @@ impl Checker {
                 continue;
             }
             if let Some(value_type) = &tp.value_type {
-                let ty = self.ty_from_anno(value_type)?;
-                let decl = self.value_param_decl(tp, binder_id(decls.len()), ty)?;
+                // The type reads the siblings classified so far: an origin
+                // binder's `mut=` decides a `Span[T, o]` slot in place.
+                let outer = self.classifying_param_decls.replace(decls.clone());
+                let ty = self.ty_from_anno(value_type);
+                self.classifying_param_decls.replace(outer);
+                let decl = self.value_param_decl(tp, binder_id(decls.len()), ty?)?;
                 self.push_value_param(&mut decls, decl);
                 continue;
             }
@@ -6724,10 +6728,7 @@ impl Checker {
     /// `String`). A seam linking no `StringLiteral` declaration keeps the
     /// literal.
     fn materialize_pack_element(&self, ty: &Ty) -> Ty {
-        match materialized_instantiation_argument(&TyArg::Ty(self.deduced_ty(ty))) {
-            TyArg::Ty(ty) => ty,
-            _ => unreachable!("a type argument materializes to a type"),
-        }
+        materialized_pack_element(&self.deduced_ty(ty))
     }
 
     /// The argument a type pack `id` takes from the runtime arguments its

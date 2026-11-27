@@ -24,6 +24,15 @@ pub(in crate::checker) struct OriginBindings {
     pub(in crate::checker) origins:
         HashMap<mojito_types::origin::OriginParamId, mojito_types::origin::Origin>,
     pub(in crate::checker) mutabilities: HashMap<mojito_types::origin::OriginParamId, CtValue>,
+    /// The `mut=` binder of the bound list that governs each origin binder
+    /// (`m` in `o: Origin[mut=m]`), whose read in a type binds with its
+    /// origin ([`Self::govern`]).
+    governing: HashMap<mojito_types::param_expr::ParamId, mojito_types::origin::OriginParamId>,
+    /// The closed `mut` an argument's application bound to each `mut=`
+    /// binder its parameter's slot reads (`Span[m, T, o]` against
+    /// `Span[True, Int, origin_of(xs)]` binds `m` to `True`), by binder,
+    /// until [`Self::govern`] learns which origin each governs.
+    pub(in crate::checker) read_mutabilities: HashMap<mojito_types::param_expr::ParamId, CtValue>,
 }
 
 impl OriginBindings {
@@ -35,6 +44,29 @@ impl OriginBindings {
         Self {
             origins,
             mutabilities: HashMap::new(),
+            governing: HashMap::new(),
+            read_mutabilities: HashMap::new(),
+        }
+    }
+
+    /// Know each `mut=` binder of the bound list `decls` by the origin
+    /// binder it governs, so a type reading that binder (`Span[m, T, o]`
+    /// over `o: Origin[mut=m]`) takes the `mut` the origin binds with, as
+    /// upstream substitutes `m` with `o`.
+    pub(in crate::checker) fn govern(&mut self, decls: &[ParamDecl]) {
+        self.governing
+            .extend(decls.iter().filter_map(|decl| match decl {
+                ParamDecl::Origin {
+                    origin,
+                    mutability: mojito_types::types::OriginMutability::Binder(binder),
+                    ..
+                } => Some((binder.id.clone(), *origin)),
+                _ => None,
+            }));
+        for (binder, value) in std::mem::take(&mut self.read_mutabilities) {
+            if let Some(origin) = self.governing.get(&binder) {
+                self.mutabilities.entry(*origin).or_insert(value);
+            }
         }
     }
 
@@ -96,7 +128,9 @@ impl OriginBindings {
         })
     }
 
-    /// A `mut` argument reading a binder's `mut` this binds, substituted.
+    /// A `mut` argument reading a binder's `mut` this binds, substituted:
+    /// the `$origin_mut` read of a bound binder, or the read of the `mut=`
+    /// binder governing one ([`Self::govern`]).
     fn bind_mut_argument(&self, value: &CtValue) -> CtValue {
         match value {
             CtValue::Deferred(binder)
@@ -105,6 +139,16 @@ impl OriginBindings {
             {
                 self.mutabilities
                     .get(&id)
+                    .cloned()
+                    .unwrap_or_else(|| value.clone())
+            }
+            CtValue::Expr(read)
+                if let Some(id) = read
+                    .as_decl_ref()
+                    .and_then(|reference| self.governing.get(&reference.id)) =>
+            {
+                self.mutabilities
+                    .get(id)
                     .cloned()
                     .unwrap_or_else(|| value.clone())
             }

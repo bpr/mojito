@@ -8,6 +8,21 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- A compile-time parameter's type now reads its own list's sibling `mut=`
+  binder (`c: Span[Scalar[dtype], o]` beside `o: Origin[mut=m]` is
+  `Span[m, …, o]` in the body, as a run-time parameter's is), a bare `o:
+  Origin`'s `mut` is its own inferred parameter, and a type pack's
+  inferred element keeps its origin, so the records of `len(c)`,
+  `Writer.write`'s `Ts`, and a forwarding `last[c](x)` carry no nested
+  placeholder (R2640). A call binds the sibling binder with the origin,
+  from a struct argument's own `mut` slot too, so `c.mut` of a compile-time
+  `Span` parameter reads where it was "not a compile-time constant", and a
+  def's body sees its own classified binders, which a lifted `comptime`
+  evaluation and the MIR body scope now declare
+  (`assets/ok/comptime_parameter_sibling_mut_binder.mojo`). The verifier's
+  placeholder rule now reaches a `__copyinit__` or `__moveinit__` call's
+  application; a placeholder nested in a type argument stays for R2669,
+  after R2653, R2655, and R2670.
 - The MIR verifier now rejects a call whose compile-time application
   leaves a top-level slot a placeholder, an `origin_unbound` origin or a
   `ct_deferred` value other than the caller-open `$origin_mut` read, as
