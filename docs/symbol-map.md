@@ -1775,9 +1775,9 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   binder binds to the actual's length (`simd_length_value` of a known
   width), and an `Int` binder is solved by `solve_applied_args` from the
   `SIMDLength.__init__(Int)` construction that spelled the actual's width,
-  never from a known width or an unspelled length (the elaborator's
-  `mono/unify.rs` binds the slot's binder, or its lane count's, from a
-  concrete actual), and a `!kgen.simd` storage pattern solves a slot
+  never from a known width or an unspelled length (the elaborator binds
+  both from the call's record alone, `mono/infer.rs`), and a `!kgen.simd`
+  storage pattern solves a slot
   only where the actual's slot is still a binder, as the pin's unifier
   does (`solve_simd_slot_values`);
   `substitute_variadic_at` types a member's struct-pack collector
@@ -2196,7 +2196,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   (`Specializer::instantiate_nested_bodies`, `nested_bindings`,
   `binder_scope`) instantiates a nested body under its enclosing instance,
   a direct call's `infer_call` binding the enclosing binders from the
-  calling scope before the declared result unifies, and a bracket's
+  calling scope before the call's record, and a bracket's
   closure (`closure.make` with `arguments`, from MIR lowering's
   `nested_bracket_callable` through `emit_nested_instance_closure`)
   naming the full instance `Specializer::nested_value_instance` binds,
@@ -2556,8 +2556,8 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   storage's origin binders. The MIR verifier checks a member call at the
   owner instance its `Self`-typed operand carries
   (`verify/calls.rs:owner_instance_param_types`, over
-  `types::struct_instance_types`), and the elaborator's unification lets an
-  erased `_REMOVED_ARG` solution bind nothing (`unify::bind_value`).
+  `types::struct_instance_types`), and the elaborator lets an erased
+  `_REMOVED_ARG` solution bind nothing (`unify::bind_value`).
   `checker/origins/transfer.rs` owns the
   carried source (`SigOrigin::Carried`, recorded by
   `record_transfer_effect` and closed by `replay_transfer_effects` with the
@@ -3346,7 +3346,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   (`call_inference.rs`); `verify_param_arguments` (`verify/subscripts.rs`)
   and `mir::matched_parameter_arguments` (`mir/ir.rs`) let a pack take every
   compile-time argument naming it (`MirParamArg::declaration_index`); `bind_pack` (`mono/unify.rs`) binds the
-  pack from the call's `TyArg::Val(CtValue::Tuple)` or the overflow's types,
+  pack from the call's `TyArg::Val(CtValue::Tuple)` or forwarded `RuntimePack`,
   `ct_bindings` (`mono/symbolic.rs`) carries the solution, value binders'
   constants and closed type binders' types, into `eval_ct` and
   `substitute_ty` (a `Dependent` element closes through
@@ -3676,7 +3676,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `_mlir_type`, `infer_storage_construction` (`call_inference.rs`) demands
   it of `mlir_value=`, and `method_calls/pop_ops.rs` types `pop` operands
   and results by it. Inference solves it as its vector
-  (`generics::solve_value_args`, mono's `unify`/`substitute_ty`).
+  (`generics::solve_value_args`; mono's `substitute_ty` substitutes it).
   The same reader resolves ``!kgen.simd<length, address>`` to
   `TyKind::KgenAddressSimd`, a vector of addresses whose only slot is the
   width, which those same arms solve and close as an `int` vector's;
@@ -4058,9 +4058,10 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `ParamContext::build_literal_attribute` and folded by
   `fold::fold_literal_attribute`. A bare `IntLiteral` or `FloatLiteral`
   parameter is auto-parameterized like any bare struct
-  (`auto_parameterize.rs`), and both unifiers (`generics.rs`'s
-  `solve_value_args`, `mono/unify.rs`) bind a `FloatLiteral[v]` binder
-  from an integer literal through `types::int_literal_as_float`.
+  (`auto_parameterize.rs`), and the checker's unifier (`generics.rs`'s
+  `solve_value_args`) binds a `FloatLiteral[v]` binder from an integer
+  literal through `types::int_literal_as_float`; the elaborator binds it
+  from the call's record.
 - Upstream's `` __mlir_type.`!kgen.string` `` is `TyKind::KgenString`
   (displayed `types::KGEN_STRING_TYPE_SPELLING`), the type of a
   `StringLiteral`'s `value` parameter, and its values are

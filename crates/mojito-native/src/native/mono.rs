@@ -25,7 +25,6 @@ use unify::*;
 use availability::Availability;
 use catalog::{Catalog, StructCatalog};
 use infer::{DroppedOperands, ReceiverCall, SubscriptOperands};
-use mojito_ast::call::{ArgSlot, CallVariadics, match_call_slots};
 use mojito_checked::checked::CheckedConst;
 use mojito_mir::mir::text::package::PackageBodies;
 use mojito_mir::mir::{
@@ -453,7 +452,6 @@ struct Bindings {
     types: HashMap<ParamRef, Ty>,
     /// Each value binder's solution, keyed by identity as `types` is.
     values: HashMap<ParamRef, CtValue>,
-    associated: HashMap<String, Ty>,
     /// When materializing a generic struct's method: the owner's template name
     /// and its concrete instance type, the receiver's `Self` at the call's
     /// bindings, which keys the instance on its owner.
@@ -461,8 +459,8 @@ struct Bindings {
     /// Each source struct's parameters, unparameterized associated types,
     /// and fields. Substitution renames a concrete application of a generic
     /// template to its instance symbol, and solves `C.Element` from them
-    /// once `C` is bound to an instance, where no signature spelled the
-    /// member for unification, and a reflection query reads the fields.
+    /// once `C` is bound to an instance, and a reflection query reads the
+    /// fields.
     structs: Rc<StructCatalog>,
     /// What answers a layout application (`size_of[T]()`) or the current
     /// target a type of the instance carries: the target, and the struct
@@ -501,7 +499,6 @@ impl Bindings {
     fn erase_origins(&mut self) {
         self.types
             .values_mut()
-            .chain(self.associated.values_mut())
             .chain(self.self_instance.iter_mut().map(|(_, ty)| ty))
             .for_each(|ty| *ty = erase_origins(ty));
         self.values

@@ -245,7 +245,7 @@ pub(super) fn ty_equal_modulo_origins(a: &Ty, b: &Ty) -> bool {
 /// Materialize literal types nested inside a solution (`Tuple[IntLiteral,
 /// IntLiteral]` → `[Int, Int]`): instance symbols spell them materialized, so
 /// two solutions differing only there are one instance, not a symbol
-/// collision. The top-level literal case is `bind_type`'s merge rule.
+/// collision. A top-level literal is the record's own spelling and stays.
 pub(super) fn materialize_nested_literals(ty: &Ty) -> Ty {
     fn leaf(ty: &Ty) -> Ty {
         match ty.kind() {

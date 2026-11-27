@@ -1,26 +1,12 @@
-//! Argument binding: ordering, defaults, and pattern/actual type
-//! unification into `Bindings`.
+//! Argument binding into `Bindings`: a call's record and a struct
+//! instance's arguments bind the binders they name, defaults fill the
+//! rest, and the bound instance arguments name the instance. No binder is
+//! inferred from an operand or result type.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_types::types::CallableDefault;
 use mojito_types::types::TyKind;
-use mojito_types::types::{CallableDefault, FuncTy};
-
-/// An owner's parameter (`Self.T` in a method signature) is absent from
-/// the method's `param_decls`, yet on a static path with no owner instance
-/// (`bindings.self_instance`) to carry its binding, each binding selects a
-/// different body, so it joins the instance identity. A pack's element
-/// type (`*values: Self.T`) selects a body the same way a parameter's
-/// does, so it joins beside the parameter types.
-pub(super) fn push_owner_parameter_arguments(
-    declaration: &MirFunctionDeclaration,
-    bindings: &Bindings,
-    arguments: &mut Vec<InstanceArg>,
-) {
-    if bindings.self_instance.is_none() {
-        push_bound_sugar(declaration, bindings, arguments);
-    }
-}
 
 pub(super) fn ordered_arguments(
     decls: &[ParamDecl],
@@ -454,401 +440,6 @@ pub(super) fn bind_ty_args(
     Ok(())
 }
 
-/// Whether a spread over the struct `pattern` names the same declaration
-/// as `actual`, named `instance`: one template, or the public `Tuple`
-/// against a specialization of it.
-fn spreads_into(pattern: &str, instance: &str, actual: &Ty) -> bool {
-    nominal_template(pattern) == nominal_template(instance)
-        || (pattern == mojito_types::types::TUPLE_TYPE_NAME
-            && mojito_types::types::tuple_elements(actual).is_some())
-}
-
-pub(super) fn unify(pattern: &Ty, actual: &Ty, bindings: &mut Bindings) -> Result<(), String> {
-    match pattern.kind() {
-        TyKind::Param { binder, .. } => bind_type(binder, actual, bindings),
-        TyKind::Assoc { .. } => {
-            let key = pattern.to_string();
-            match bindings.associated.get(&key) {
-                // Origins erase from the runtime ABI, as for a type binder.
-                Some(known) if known != actual && !ty_equal_modulo_origins(known, actual) => {
-                    Err(format!(
-                        "conflicting solutions for associated type `{key}`: `{known}` and `{actual}`"
-                    ))
-                }
-                Some(_) => Ok(()),
-                None => {
-                    bindings.associated.insert(key, actual.clone());
-                    Ok(())
-                }
-            }
-        }
-        // A literal's text binds a `StringLiteral[v]` pattern's binder, and
-        // its value an `IntLiteral[v]` or `FloatLiteral[v]` one's.
-        kind if let Some(CtValue::Expr(expr)) = kind.string_literal_value()
-            && let Some(binder) = expr.as_decl_ref()
-            && let Some(text) = actual.kind().string_literal_value() =>
-        {
-            bind_value(binder, text, bindings)
-        }
-        kind if let Some(CtValue::Expr(expr)) = kind.numeric_literal_slot()
-            && let Some(binder) = expr.as_decl_ref()
-            && let Some(value) = actual.kind().numeric_literal_slot()
-            && pattern.is_int_literal() == actual.is_int_literal() =>
-        {
-            bind_value(binder, value, bindings)
-        }
-        kind if let Some(CtValue::Expr(expr)) = kind.float_literal_slot()
-            && let Some(binder) = expr.as_decl_ref()
-            && let Some(value) = mojito_types::types::int_literal_as_float(actual) =>
-        {
-            bind_value(binder, &value, bindings)
-        }
-        // A literal-typed register materializes into whatever concrete
-        // storage the checker admitted (`MaterializeLiteral` converts the
-        // value at the boundary); the pattern constrains nothing here.
-        _ if (actual.is_string_literal() || actual.kind().is_numeric_literal())
-            && pattern != actual =>
-        {
-            Ok(())
-        }
-        // A vector's lane dtype or width that is a bare binder binds from the
-        // argument's slot (`Scalar[dt]` against a `Float32`, `SIMD[dt, n]`
-        // against a four-lane vector); a compound expression (`2 * n`) is
-        // bound from the call's recorded arguments, as the pin binds it from
-        // the brackets, and only its evaluation is compared.
-        kind if let Some((dtype, width)) = kind.as_simd() => {
-            let Some((actual_dtype, actual_width)) = mojito_types::types::simd_slots(actual) else {
-                return Err(format!("expected `{pattern}`, found `{actual}`"));
-            };
-            unify_simd_slot(
-                dtype.is_expr().then(|| slot_expr(&dtype)).flatten(),
-                dtype.known().map(mojito_types::types::dtype_value),
-                actual_dtype.known().map(mojito_types::types::dtype_value),
-                pattern,
-                actual,
-                bindings,
-            )?;
-            // A `SIMDLength` binder binds to the length of the argument's
-            // lanes; an `Int` one the slot converted (`SIMDLength(n)`) is its
-            // lane count.
-            if let Some(length) = width_expr(&width).and_then(ParamExpr::as_decl_ref)
-                && let Some(lanes) = actual_width.known()
-            {
-                return bind_value(
-                    length,
-                    &mojito_types::types::simd_length_value(lanes),
-                    bindings,
-                );
-            }
-            let lanes =
-                width_expr(&width).and_then(|_| width.lanes(&ParamContext::detached()).ok());
-            unify_simd_slot(
-                lanes.as_ref(),
-                width.known().map(CtValue::Int),
-                actual_width.known().map(CtValue::Int),
-                pattern,
-                actual,
-                bindings,
-            )
-        }
-        struct_ty if let Some((pn, pa)) = struct_ty.as_non_simd_struct() => {
-            unify_struct(pattern, pn, pa, actual, bindings)
-        }
-        TyKind::Tuple(p) | TyKind::RuntimePack(p) | TyKind::Variant(p) => match actual.kind() {
-            // Storage spreading a pack (`Tuple[*Ts]`,
-            // `VariadicPack._loaded_kgen_pack_type`) binds the pack to the
-            // actual's elements, and
-            // one spreading a list computed from packs solves nothing.
-            TyKind::Tuple(a) | TyKind::RuntimePack(a) | TyKind::Variant(a)
-                if let Some(TyKind::Param { binder, .. }) =
-                    mojito_types::types::pack_spread(p).map(Ty::kind) =>
-            {
-                match bindings.types.get(binder).map(Ty::kind) {
-                    Some(TyKind::RuntimePack(bound)) => unify(
-                        &TyKind::Tuple(bound.clone()).into(),
-                        &TyKind::Tuple(a.clone()).into(),
-                        bindings,
-                    ),
-                    Some(_) => Err(format!("expected `{pattern}`, found `{actual}`")),
-                    None => {
-                        bind_pack(binder, a.clone(), bindings);
-                        Ok(())
-                    }
-                }
-            }
-            TyKind::Tuple(_) | TyKind::RuntimePack(_) | TyKind::Variant(_) if matches!(p.as_slice(), [spread] if mojito_types::types::list_spread(spread).is_some()) => {
-                Ok(())
-            }
-            TyKind::Tuple(a) | TyKind::RuntimePack(a) | TyKind::Variant(a)
-                if p.len() == a.len() =>
-            {
-                p.iter().zip(a).try_for_each(|(p, a)| unify(p, a, bindings))
-            }
-            _ => Err(format!("expected `{pattern}`, found `{actual}`")),
-        },
-        TyKind::ComptimeList(p) | TyKind::VariadicPack(p) => match actual.kind() {
-            TyKind::ComptimeList(a) | TyKind::VariadicPack(a) => unify(p, a, bindings),
-            _ => Err(format!("expected `{pattern}`, found `{actual}`")),
-        },
-        TyKind::ParamList(p) => match actual.kind() {
-            TyKind::ParamList(a) => unify(p, a, bindings),
-            _ => Err(format!("expected `{pattern}`, found `{actual}`")),
-        },
-        // A pointer's or a reference's address space binds a bare
-        // `AddressSpace` binder (`Pointer[T, _, address_space=a]`) from the
-        // argument's space; two known spaces must agree. Origins and their
-        // mutability erase from the instance, as a pointer's do.
-        kind if let Some((p, pattern_space)) = kind.address_parts() => {
-            let Some((a, actual_space)) = actual.kind().address_parts() else {
-                return Err(format!("expected `{pattern}`, found `{actual}`"));
-            };
-            if pattern.is_pointer() != actual.is_pointer()
-                || std::mem::discriminant(pattern.kind()) != std::mem::discriminant(actual.kind())
-            {
-                return Err(format!("expected `{pattern}`, found `{actual}`"));
-            }
-            if !unify_address_space(&pattern_space, &actual_space, bindings)? {
-                return Err(format!("expected `{pattern}`, found `{actual}`"));
-            }
-            unify(p, a, bindings)
-        }
-        TyKind::LitRefPack { elements: p, .. } => match actual.kind() {
-            TyKind::LitRefPack { elements: a, .. } => unify(
-                &TyKind::Tuple(p.clone()).into(),
-                &TyKind::Tuple(a.clone()).into(),
-                bindings,
-            ),
-            _ => Err(format!("expected `{pattern}`, found `{actual}`")),
-        },
-        // A vector's storage binds as the vector it stores.
-        TyKind::KgenSimd { .. } => {
-            match (
-                mojito_types::types::storage_simd(pattern),
-                mojito_types::types::storage_simd(actual),
-            ) {
-                (Some(pattern), Some(actual)) => unify(&pattern, &actual, bindings),
-                _ => Err(format!("expected `{pattern}`, found `{actual}`")),
-            }
-        }
-        // A vector of addresses binds its width as an `int` vector would.
-        TyKind::KgenAddressSimd { width } => match actual.kind() {
-            TyKind::KgenAddressSimd {
-                width: actual_width,
-            } => unify(
-                &Ty::simd(SimdDtype::Known(mojito_ast::ast::Dtype::Int), width.clone()),
-                &Ty::simd(
-                    SimdDtype::Known(mojito_ast::ast::Dtype::Int),
-                    actual_width.clone(),
-                ),
-                bindings,
-            ),
-            _ => Err(format!("expected `{pattern}`, found `{actual}`")),
-        },
-        // Callable contracts unify on their runtime structure — parameters,
-        // return, raising — never on the environment (`thin` vs
-        // `capturing[...]`) or origin spellings, which erase from the ABI.
-        TyKind::Func(func) => {
-            let FuncTy {
-                params: p_params,
-                ret: p_ret,
-                required: p_required,
-                variadic: p_variadic,
-                kw_variadic: p_kw_variadic,
-                positional_only: p_positional_only,
-                keyword_only: p_keyword_only,
-                raises: p_raises,
-                error: p_error,
-                ..
-            } = &**func;
-            match actual.kind() {
-                TyKind::Func(func)
-                    if let FuncTy {
-                        params: a_params,
-                        ret: a_ret,
-                        required: a_required,
-                        variadic: a_variadic,
-                        kw_variadic: a_kw_variadic,
-                        positional_only: a_positional_only,
-                        keyword_only: a_keyword_only,
-                        raises: a_raises,
-                        error: a_error,
-                        ..
-                    } = &**func
-                        && p_params.len() == a_params.len()
-                        && p_required == a_required
-                        && p_positional_only == a_positional_only
-                        && p_keyword_only == a_keyword_only
-                        && p_raises == a_raises =>
-                {
-                    let unify_option = |p: &Option<Ty>,
-                                        a: &Option<Ty>,
-                                        bindings: &mut Bindings|
-                     -> Result<(), String> {
-                        match (p, a) {
-                            (Some(p), Some(a)) => unify(p, a, bindings),
-                            (None, None) => Ok(()),
-                            _ => Err(format!("expected `{pattern}`, found `{actual}`")),
-                        }
-                    };
-                    p_params
-                        .iter()
-                        .zip(a_params)
-                        .try_for_each(|(p, a)| unify(p, a, bindings))?;
-                    unify(p_ret, a_ret, bindings)?;
-                    unify_option(p_variadic, a_variadic, bindings)?;
-                    unify_option(p_kw_variadic, a_kw_variadic, bindings)?;
-                    unify_option(p_error, a_error, bindings)
-                }
-                _ => Err(format!("expected `{pattern}`, found `{actual}`")),
-            }
-        }
-        _ if pattern == actual => Ok(()),
-        // A type computed from parameters (`Ts[index]`) solves nothing: it
-        // closes once the parameters it reads are bound.
-        TyKind::Dependent(_) => Ok(()),
-        _ => Err(format!("expected `{pattern}`, found `{actual}`")),
-    }
-}
-
-/// Unify a callee's declared result against the caller's checked result type.
-/// The declared result is the referent of a `ref` result; when the caller's
-/// result `holds_reference` (the callee returns by its `ref` result
-/// convention and no adapter copies the referent out), the caller holds the
-/// reference to it, whose one layer is peeled. Any other result, a
-/// reference-typed value included, unifies as it stands.
-pub(super) fn unify_result(
-    pattern: &Ty,
-    actual: &Ty,
-    holds_reference: bool,
-    bindings: &mut Bindings,
-) -> Result<(), String> {
-    let actual = match actual.kind() {
-        TyKind::Ref(reference) if holds_reference => &reference.referent,
-        _ if holds_reference => {
-            return Err(format!(
-                "a `ref` result of `{pattern}` held by a non-reference destination `{actual}`"
-            ));
-        }
-        _ => actual,
-    };
-    unify(pattern, actual, bindings)
-}
-
-pub(super) fn unify_arg(
-    pattern: &TyArg,
-    actual: &TyArg,
-    bindings: &mut Bindings,
-) -> Result<(), String> {
-    match (pattern, actual) {
-        // A type pack's list slot spreading the pack binds it to the
-        // actual's list, beside the visible binder's `TypeList`.
-        (TyArg::Ty(p), TyArg::Val(CtValue::Tuple(values)))
-            if let Some(TyKind::Param { binder, .. }) =
-                mojito_types::types::pack_spread(std::slice::from_ref(p)).map(Ty::kind) =>
-        {
-            let elements = values
-                .iter()
-                .map(|value| match value {
-                    CtValue::Type(ty) => Some(ty.clone()),
-                    _ => None,
-                })
-                .collect::<Option<Vec<_>>>()
-                .ok_or_else(|| "generic application arguments disagree".to_string())?;
-            if !bindings.types.contains_key(binder) {
-                bind_pack(binder, elements, bindings);
-            }
-            Ok(())
-        }
-        // A spread of a list computed from packs solves nothing.
-        (TyArg::Ty(p), _) if mojito_types::types::list_spread(p).is_some() => Ok(()),
-        (TyArg::Ty(p), TyArg::Ty(a)) => unify(p, a, bindings),
-        // An erased argument stands in for a type binder the instance does
-        // not hold, which it binds to nothing, as a receiver's does.
-        (TyArg::Ty(p), TyArg::Val(CtValue::RemovedArg))
-            if let TyKind::Param { binder, .. } = p.kind()
-                && !bindings.types.contains_key(binder) =>
-        {
-            if !bindings.removed.contains(binder) {
-                bindings.removed.push(binder.clone());
-            }
-            Ok(())
-        }
-        // A deferred value (an unbound origin's `mut=`) agrees with any and
-        // binds nothing, as an unbound origin does.
-        (TyArg::Val(CtValue::Deferred(_)), TyArg::Val(_))
-        | (TyArg::Val(_), TyArg::Val(CtValue::Deferred(_))) => Ok(()),
-        // An erased value stands in for a value binder the instance does not
-        // hold, which it binds to nothing, as an erased type argument does.
-        (TyArg::Val(CtValue::Expr(expr)), TyArg::Val(CtValue::RemovedArg))
-            if let Some(binder) = expr.as_decl_ref() =>
-        {
-            if !bindings.values.contains_key(binder) && !bindings.removed.contains(binder) {
-                bindings.removed.push(binder.clone());
-            }
-            Ok(())
-        }
-        // An erased value agrees with any, as upstream's `_REMOVED_ARG`
-        // stands for every argument its generator does not bind.
-        (TyArg::Val(CtValue::RemovedArg), TyArg::Val(_))
-        | (TyArg::Val(_), TyArg::Val(CtValue::RemovedArg)) => Ok(()),
-        // A direct reference binds; any other residual must already agree
-        // with the actual once the environment closes it.
-        (TyArg::Val(CtValue::Expr(expr)), TyArg::Val(value)) => match expr.as_decl_ref() {
-            Some(reference) => bind_value(reference, value, bindings),
-            None => match closed_argument(expr, bindings) {
-                Ok(closed) if mojito_types::param_expr::identity_eq(&closed, value) => Ok(()),
-                Ok(_) => Err("generic application arguments disagree".to_string()),
-                Err(_) if struct_value_agrees(expr, value, bindings) => Ok(()),
-                Err(error) => Err(error.construct),
-            },
-        },
-        (TyArg::Val(p), TyArg::Val(a)) if p == a => Ok(()),
-        // A pack bound as one list of types (`Pair[T, Int]`) unifies type by
-        // type.
-        (TyArg::Val(CtValue::Tuple(p)), TyArg::Val(CtValue::Tuple(a))) if p.len() == a.len() => {
-            p.iter().zip(a).try_for_each(|pair| match pair {
-                (CtValue::Type(p), CtValue::Type(a)) => unify(p, a, bindings),
-                (p, a) if p == a => Ok(()),
-                _ => Err("generic application arguments disagree".to_string()),
-            })
-        }
-        (TyArg::Origin(_), TyArg::Origin(_)) => Ok(()),
-        _ => Err("generic application arguments disagree".to_string()),
-    }
-}
-
-/// Whether `expr`, a struct value a builtin `__init__` folds to whose
-/// construction no substitution has run yet, has the fields of the frozen
-/// `value`: a struct value's identity is its fields. An `Int` or a `UInt`
-/// created from its storage agrees with the frozen scalar its
-/// `_mlir_value` holds.
-fn struct_value_agrees(expr: &ParamExpr, value: &CtValue, bindings: &Bindings) -> bool {
-    let ParamKind::StructValue { fields, .. } = expr.kind() else {
-        return false;
-    };
-    let agrees = |field: &ParamExpr, frozen: &CtValue| {
-        eval_ct(field, bindings)
-            .is_ok_and(|field| mojito_types::param_expr::identity_eq(&field, frozen))
-    };
-    match (fields.as_slice(), value) {
-        ([(name, field)], CtValue::Int(_) | CtValue::UInt(_))
-            if name == mojito_types::ct::MLIR_VALUE_FIELD =>
-        {
-            agrees(field, value)
-        }
-        (_, CtValue::Struct { fields: frozen, .. }) => {
-            fields.len() == frozen.len()
-                && fields
-                    .iter()
-                    .zip(frozen)
-                    .all(|((name, field), (frozen_name, frozen_value))| {
-                        name == frozen_name && agrees(field, frozen_value)
-                    })
-        }
-        _ => false,
-    }
-}
-
 /// Bind the type pack `binder` to `elements`: as the runtime pack every
 /// spelling of the pack substitutes to, and as the element tuple the
 /// parameter expressions over it (`Ts[i]`, the pack's length) fold under.
@@ -873,144 +464,49 @@ pub(super) fn bind_pack(binder: &ParamRef, elements: Vec<Ty>, bindings: &mut Bin
         .insert(binder.clone(), TyKind::RuntimePack(elements).into());
 }
 
+/// Bind the type binder `binder` to `ty`, unless `bindings` already bind
+/// it: a binder has one source, the call's record or the struct instance's
+/// arguments, and the first binding stands, as upstream substitutes each
+/// parameter once. A symbolic solution is no binding.
 pub(super) fn bind_type(binder: &ParamRef, ty: &Ty, bindings: &mut Bindings) -> Result<(), String> {
-    let name = &binder.name;
     if is_symbolic(ty) {
-        return Err(format!("solution for `{name}` is not concrete: `{ty}`"));
+        return Err(format!(
+            "solution for `{}` is not concrete: `{ty}`",
+            binder.name
+        ));
     }
     // Solutions join instance identity: erase capture-set spellings so the
-    // `capturing[origin@N]` variants of one contract are one instance.
-    let ty = &materialize_nested_literals(&canonicalize_callable(ty));
-    let literal = |ty: &Ty| ty.is_string_literal() || ty.is_numeric_literal();
-    match bindings.types.get(binder) {
-        // A literal-typed actual materializes into whatever concrete storage
-        // is already bound, and a concrete solution upgrades an earlier
-        // literal-only binding — mirroring `unify`'s literal escape. Binding
-        // order varies by call shape (receiver-first vs result-last), so the
-        // merge must be order-independent.
-        Some(old) if literal(ty) && !literal(old) => Ok(()),
-        Some(old) if literal(old) && !literal(ty) => {
-            bindings.types.insert(binder.clone(), ty.clone());
-            Ok(())
-        }
-        // Origins erase from the runtime ABI, so solutions differing only in
-        // `ref`/pointer origins are one instance — the first spelling wins.
-        // `Ty`'s `Display` collapses distinct types (`IntLiteral` renders as
-        // `Int`), so the conflict text carries the structural form too.
-        Some(old) if old != ty && !ty_equal_modulo_origins(old, ty) => Err(format!(
-            "conflicting solutions for `{name}`: `{old}` ({old:?}) and `{ty}` ({ty:?})"
-        )),
-        Some(_) => Ok(()),
-        None => {
-            bindings.types.insert(binder.clone(), ty.clone());
-            Ok(())
-        }
-    }
+    // `capturing[origin@N]` variants of one contract are one instance, and
+    // store a literal-typed element materialized.
+    bindings
+        .types
+        .entry(binder.clone())
+        .or_insert_with(|| materialize_nested_literals(&canonicalize_callable(ty)));
+    Ok(())
 }
 
+/// Bind the value binder `binder` to `value`, unless `bindings` already
+/// bind it; an erased earlier binding ([`CtValue::RemovedArg`]) names no
+/// value, as upstream's `_REMOVED_ARG` keys nothing, so a value replaces it
+/// and never yields to it.
 pub(super) fn bind_value(
     binder: &ParamRef,
     value: &CtValue,
     bindings: &mut Bindings,
 ) -> Result<(), String> {
-    let name = &binder.name;
     // A closed application keys the instance unevaluated
-    // ([`closed_argument`]); two solutions agree as the expressions do.
+    // ([`closed_argument`]).
     if matches!(value, CtValue::Expr(_) | CtValue::Deferred(_)) && !is_closed_residual(value) {
-        return Err(format!("solution for `{name}` is not constant"));
+        return Err(format!("solution for `{}` is not constant", binder.name));
     }
     match bindings.values.get(binder) {
-        // An erased argument names no value, as upstream's `_REMOVED_ARG`
-        // keys nothing: it yields to any solution and never overrides one.
-        Some(_) if matches!(value, CtValue::RemovedArg) => Ok(()),
-        Some(CtValue::RemovedArg) => {
+        Some(_) if matches!(value, CtValue::RemovedArg) => {}
+        Some(CtValue::RemovedArg) | None => {
             bindings.values.insert(binder.clone(), value.clone());
-            Ok(())
         }
-        // As in `bind_type`, `Display` can collapse distinct values (an Int
-        // and a UInt render alike), so the conflict text carries the
-        // structural forms.
-        // One site kept a checked expression's application and another
-        // evaluated it: the application keys the instance, unless its
-        // answer is known to differ.
-        Some(old) if is_closed_residual(old) != is_closed_residual(value) => {
-            let (residual, evaluated) = if is_closed_residual(old) {
-                (old, value)
-            } else {
-                (value, old)
-            };
-            if answered_residual(residual, bindings).is_some_and(|answer| answer != *evaluated) {
-                return Err(format!(
-                    "conflicting solutions for `{name}`: `{old}` ({old:?}) and `{value}` ({value:?})"
-                ));
-            }
-            let residual = residual.clone();
-            bindings.values.insert(binder.clone(), residual);
-            Ok(())
-        }
-        Some(old) if old != value => Err(format!(
-            "conflicting solutions for `{name}`: `{old}` ({old:?}) and `{value}` ({value:?})"
-        )),
-        Some(_) => Ok(()),
-        None => {
-            bindings.values.insert(binder.clone(), value.clone());
-            Ok(())
-        }
+        Some(_) => {}
     }
-}
-
-/// The value the elaboration has already answered for the residual
-/// application `residual` ([`Applications::answer`]), if any.
-fn answered_residual(residual: &CtValue, bindings: &Bindings) -> Option<CtValue> {
-    let CtValue::Expr(expr) = residual else {
-        return None;
-    };
-    let ParamKind::Apply { function, args } = expr.kind() else {
-        return None;
-    };
-    bindings
-        .applications
-        .as_ref()?
-        .answered
-        .borrow()
-        .get(&(function.clone(), args.clone()))
-        .cloned()
-}
-
-/// One slot of a vector pattern against the argument's: a bare binder
-/// binds the known value, a known slot must match, and any other expression
-/// is left to the recorded arguments.
-fn unify_simd_slot(
-    expr: Option<&ParamExpr>,
-    known: Option<CtValue>,
-    actual: Option<CtValue>,
-    pattern: &Ty,
-    actual_ty: &Ty,
-    bindings: &mut Bindings,
-) -> Result<(), String> {
-    match (expr.map(ParamExpr::kind), known, actual) {
-        (Some(ParamKind::DeclRef(reference)), _, Some(value)) => {
-            bind_value(reference, &value, bindings)
-        }
-        (None, Some(known), Some(value)) if known != value => {
-            Err(format!("expected `{pattern}`, found `{actual_ty}`"))
-        }
-        _ => Ok(()),
-    }
-}
-
-const fn slot_expr(dtype: &SimdDtype) -> Option<&ParamExpr> {
-    match dtype {
-        SimdDtype::Expr(expr) => Some(expr),
-        SimdDtype::Known(_) => None,
-    }
-}
-
-const fn width_expr(width: &SimdWidth) -> Option<&ParamExpr> {
-    match width {
-        SimdWidth::Expr(expr) => Some(expr),
-        SimdWidth::Known(_) => None,
-    }
+    Ok(())
 }
 
 /// The callable a callable parameter's default names under `bindings`: a
@@ -1036,140 +532,5 @@ fn resolve_callable_default(
             CtValue::Bool(false) => resolve_callable_default(else_value, bindings),
             _ => Ok(None),
         },
-    }
-}
-
-/// Push the binding of each parameter type of `declaration` bound to a
-/// binder its `param_decls` do not declare; a builtin string binding keeps
-/// the unsuffixed spelling.
-fn push_bound_sugar(
-    declaration: &MirFunctionDeclaration,
-    bindings: &Bindings,
-    arguments: &mut Vec<InstanceArg>,
-) {
-    for ty in declaration.param_types.iter().chain(&declaration.variadic) {
-        if let TyKind::Param { binder, .. } = peel_refs(ty).kind()
-            && !declaration
-                .argument_binders()
-                .any(|decl| *decl.id() == binder.id)
-            && let Some(bound) = bindings.types.get(binder)
-            && !bound.is_string_literal()
-        {
-            arguments.push(InstanceArg::Ty(bound.clone()));
-        }
-    }
-}
-
-/// [`unify`] of the struct pattern `pattern`, the template `pn` applied to
-/// `pa`, against `actual`.
-fn unify_struct(
-    pattern: &Ty,
-    pn: &str,
-    pa: &[TyArg],
-    actual: &Ty,
-    bindings: &mut Bindings,
-) -> Result<(), String> {
-    match actual.kind() {
-            // A type pack's visible `TypeList` beside its spread binds
-            // nothing; an elementwise actual spells none.
-            struct_ty
-                if let Some((an, _)) = struct_ty.as_non_simd_struct()
-                    && pa.iter().any(|argument| {
-                        matches!(argument, TyArg::Val(value) if ParamDecl::is_pack_value(value))
-                    })
-                    && mojito_types::types::binds_pack_elementwise(nominal_template(an)) =>
-            {
-                let spread: Vec<TyArg> = pa
-                    .iter()
-                    .filter(|argument| {
-                        !matches!(argument, TyArg::Val(value) if ParamDecl::is_pack_value(value))
-                    })
-                    .cloned()
-                    .collect();
-                unify(
-                    &TyKind::Struct(pn.to_string(), spread).into(),
-                    actual,
-                    bindings,
-                )
-            }
-            // A spread of a list computed from packs solves nothing: it
-            // closes once the packs it reads are bound.
-            struct_ty
-                if let Some((an, _)) = struct_ty.as_non_simd_struct()
-                    && spreads_into(pn, an, actual)
-                    && mojito_types::types::list_spread_argument(pa).is_some() =>
-            {
-                Ok(())
-            }
-            // A spread of a pack binds it to the actual's whole element
-            // list, unless the call's recorded arguments already did.
-            struct_ty
-                if let Some((an, aa)) = struct_ty.as_non_simd_struct()
-                    && spreads_into(pn, an, actual)
-                    && let Some(TyKind::Param { binder, .. }) =
-                        (mojito_types::types::pack_spread_argument(pa)).map(Ty::kind) =>
-            {
-                let elements = match aa.as_slice() {
-                    [TyArg::Val(CtValue::Tuple(values))] => values
-                        .iter()
-                        .map(|value| match value {
-                            CtValue::Type(ty) => Some(ty.clone()),
-                            _ => None,
-                        })
-                        .collect::<Option<Vec<_>>>(),
-                    arguments => arguments
-                        .iter()
-                        .map(|argument| match argument {
-                            TyArg::Ty(ty) => Some(ty.clone()),
-                            TyArg::Val(_) | TyArg::Origin(_) => None,
-                        })
-                        .collect(),
-                };
-                match elements {
-                    Some(elements) if !bindings.types.contains_key(binder) => {
-                        bind_pack(binder, elements, bindings);
-                        Ok(())
-                    }
-                    Some(_) => Ok(()),
-                    None => Err(format!("expected `{pattern}`, found `{actual}`")),
-                }
-            }
-            // A folded pointer is upstream's `Pointer[mut, T, origin,
-            // address_space]` application, so a pattern that stays nominal
-            // (its `mut` a symbolic cast's) binds through those parts.
-            kind if !kind.is_simd()
-                && let Some((an, aa)) = mojito_types::types::nominal_parts(actual)
-                && nominal_template(pn) == nominal_template(an)
-                && pa.len() == aa.len() =>
-            {
-                pa.iter()
-                    .zip(aa.iter())
-                    .try_for_each(|(p, a)| unify_arg(p, a, bindings))
-            }
-            _ => Err(format!("expected `{pattern}`, found `{actual}`")),
-    }
-}
-
-/// Bind a binder address space (`address_space=a`, `ref[_, a]`) from the
-/// actual's known space; `false` when two known spaces disagree.
-fn unify_address_space(
-    pattern: &mojito_types::types::AddressSpaceSlot,
-    actual: &mojito_types::types::AddressSpaceSlot,
-    bindings: &mut Bindings,
-) -> Result<bool, String> {
-    match (
-        pattern.expr().and_then(ParamExpr::as_decl_ref),
-        actual.known(),
-    ) {
-        (Some(binder), Some(space)) => {
-            bind_value(
-                binder,
-                &mojito_types::types::address_space_value(space),
-                bindings,
-            )?;
-            Ok(true)
-        }
-        (None, Some(space)) => Ok(pattern.known().is_none_or(|known| known == space)),
-        _ => Ok(true),
     }
 }

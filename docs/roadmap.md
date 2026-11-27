@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2671**.
+Next free ID: **R2672**.
 
 ## Ordered Work
 
@@ -144,43 +144,6 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2628 The elaborator infers a call's bindings by unifying types
-  instead of substituting the call's record**
-
-  `Specializer::infer_call` (`native/mono/infer.rs`) skips every recorded
-  argument still open over the caller's binders, unifies argument, result,
-  pack, and keyword types instead, and rebuilds the instance's identity
-  from what it found. Upstream's elaborator substitutes the call's
-  parameter list under the enclosing instance.
-  - When the two answers disagree, elaboration fails with "conflicting
-    solutions". When the identities differ, one instance gets two
-    spellings (R2167's `Pointer` bullet).
-  - Substitute the record under the caller's bindings, including an open
-    one. Delete the unification of call operands, the sugar-argument
-    pushes, and the "conflicting solutions" errors.
-  - Slice B2 of `docs/call-application-plan.md`.
-  - Probe: `assets/ok/lit_ref_of_reference_result.mojo` and
-    `assets/ok/lit_ref_struct_field_initializer.mojo` with
-    `MOJITO_PRE_ELABORATION=0` (a regression probe), and
-    `scripts/instantiation-report --check` for instance growth.
-  - Probe: a subscript's readers still re-derive the accessor's bindings
-    from its operand registers although `MirSubscriptCall::instantiated_args`
-    now records them: `Specializer::rewrite_subscript_call`
-    (`infer_receiver_call`), `inline_parametric`'s
-    `subscript_parameter_arguments`, and `call_defaults.rs`'s subscript
-    sites, which pass `bindings_of` no application.
-  - A `mut=` slot over a receiver's or bare `ref` parameter's origin
-    records `$origin_mut` of `OriginParamId::reference_binder(slot)`, an id
-    no declared list holds. Until R2516 declares `self_is_mut`, the
-    substitution binds it from the call's receiver or argument mutability,
-    as `inline_parametric`'s `argument_mutabilities` already does.
-    `Mutability::RECEIVER` (`OriginParamId(0)`) shares its id with a
-    struct's first origin binder, a latent hazard of the same
-    substitution; no recorded slot holds it today.
-  - Depends on R2631, R2632, R2639, R2640, and R2669 (every call must
-    carry a complete record).
-  - Model: Fable, Planned.
-
 - [ ] **R2629 A call may record no operand conventions, and the loan check
   then reads the callee's declaration**
 
@@ -207,6 +170,27 @@ slice.
   - Slice B3b of `docs/call-application-plan.md`.
   - Depends on R2628 (the elaborator must stop binding by slot) and R2629.
   - Model: Fable, Planned.
+
+- [ ] **R2671 A subscript's analysis-layer readers re-derive the
+  accessor's value arguments from its operand registers**
+
+  `MirSubscriptCall::instantiated_args` records the arguments the check
+  solved for a subscript's accessor (B1d of
+  `docs/call-application-plan.md`), and the elaborator binds from it
+  alone (R2628). `inline_parametric`'s `subscript_parameter_arguments`
+  and `call_defaults.rs`'s three `bindings_of` subscript sites still bind
+  the accessor's value binders from `param_arg_regs`, passing
+  `bindings_of` no application. Upstream's rewritten call carries the
+  application alone.
+  - Read the record at each site and delete the register-derived binding;
+    `remove-unused-params` already drops a removed binder's entry from
+    the record.
+  - Probe: `assets/ok/tuple_one_element.mojo` (`Tuple.__getitem_param__`),
+    `dunder_setitem.mojo`, and `parametric_setitem_store.mojo` with
+    `MOJITO_PRE_ELABORATION=1` and `=0`, whose output must not change.
+  - Found while landing R2628 (2026-11-27).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2167 With the pre-elaboration pipeline off, an intrinsic's
   immediate operand reaches Pliron as a load of a slot**
@@ -237,12 +221,17 @@ slice.
     precompiled without them. The pin's levels are recorded in
     `docs/pre-elaboration-optimization-plan.md` §What Mojo does.
   - Also seen: `Mem2Reg` directly after `lower-arg-conventions`, as the
-    pin runs it at every level, makes concrete MIR fail to verify. One
-    `Pointer` instance is spelled two ways (`Span$mono$Vfalse$TPointer$UInt8`
-    bound to a slot of `Span$mono$Vfalse$TPointer$Vfalse$UInt8`). That is
-    the elaborator rebuilding an instance's identity from unified bindings,
-    which `docs/call-application-plan.md` removes. Do not add that pass
-    here.
+    pin runs it at every level, makes concrete MIR fail to verify: a
+    value of `Span$mono$Vfalse$TPointer$UInt8` is bound to a slot of
+    `Span$mono$Vfalse$TPointer$Vfalse$UInt8` in `len` and
+    `Array.__init__`, for `UInt8`, `Int32`, `Float32`, and `Int`. Re-probed
+    on 2026-11-27 with R2628 landed: the elaborator unifies nothing now,
+    and the two spellings remain, so unification was not their cause.
+    They differ in the nested `Pointer` argument's `mut` slot, closed
+    `false` in the slot's type and erased in the value's instance symbol,
+    for a pointer whose `ImmStaticOrigin` decides it; which spelling
+    erases a slot an origin decides is the question to answer first. Do
+    not add that pass here.
   - Probe: the fixture above with `MOJITO_PRE_ELABORATION=0` and
     `--backend pliron`, or `mojito compile --backend pliron --emit ll`,
     whose verifier error lists each failing call.
@@ -11638,6 +11627,23 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     whose open bugs then stopped the library packaging (R2650, R2651) and
     failed 50 of a 387-fixture `assets/ok` sample (R2517, R1300, R2652).
     R2515 is the same path through an implicit conversion.
+  - Probe: a view a `ref self` method constructs (`List.__iter__`'s
+    `_ListIter`, `Array.__iter__`'s `_ArrayIter`, `Dict.items`'s
+    `_DictEntryIter`, `String.as_bytes`'s `Span`,
+    `StaticTuple._unsafe_ref`'s `Pointer`, `String.__getitem__`'s and
+    `String.__iter__`'s `StringSpan`, and the `View`, `Pane`, `Cursor`,
+    `Counted`, `Offset`, and `EntryIter` constructors of `assets/ok`)
+    records `$origin_mut` of `OriginParamId::reference_binder(0)` in its
+    `mut=` slot (`emit-mir`: `ct_deferred(binder { owner: "$origin_mut",
+    slot: 65536 })`), an id no declared list holds, so the elaborator
+    binds nothing for it and the instance erases the slot
+    (`unify::owner_argument`). A body such a method inlines into carries
+    the slot in its register types too: `$comptime$main$c2` of
+    `assets/ok/comptime_struct_value_field_arguments.mojo` types its
+    `_DictEntryIter.__iter__` receiver over it where the body's result
+    spells `false`. Declaring `self_is_mut` closes both from the caller's
+    instance, as `inline_parametric`'s `argument_mutabilities` binds it
+    at a caller today (found while landing R2628, 2026-11-27).
   - Found while landing R2375 (2026-11-21).
   - Depends on R2650, R2651, R2517, R1300, R2652, R2515.
   - Model: Fable, Planned.

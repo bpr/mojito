@@ -1,8 +1,8 @@
 # Complete Call Applications: Staged Plan
 
 **Status:** plan recorded 2026-11-26. B1a–B1d (R2625, R2626, R2627,
-R2631) have landed; B1e's producers (R2640) have, and its nested rule
-(R2669) is the last slice before B2 (R2628).
+R2631) and B2 (R2628) have landed; B1e's producers (R2640) have, and its
+nested rule (R2669) is open. B3a (R2629) and B3b (R2630) remain.
 The scheduled tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir` track,
 one entry per slice below, chained by their Depends bullets. This document
 is their design record; update it as slices land.
@@ -58,28 +58,40 @@ The facts below are as of `2e7247278`.
   placeholder (`ct_deferred`, `origin_unbound`), which the verifier
   enforces (B1e, R2639); one nested in a type argument still can be, at
   the three producers R2669 waits on (R2653, R2655, R2670).
-- **The elaborator re-derives bindings anyway.**
-  - `Specializer::infer_call` (`native/mono/infer.rs`) seeds its bindings
-    from `bind_instantiated_arguments`. That function skips every recorded
-    argument that is still symbolic, i.e. one over the caller's own binders,
-    with the note "unification leaves [it] as it stands".
-  - `infer_call` then unifies every argument's type, the result type, a
-    pack's overflow, and `**kwargs` elements against the declaration
-    (`unify`, `unify_result`, `bind_pack`).
-  - It rebuilds the instance's identity from those bindings
-    (`own_arguments`, `mutability_arguments`, `push_sugar_arguments`).
-  - `unify.rs` (1,200 lines) and `infer.rs` (1,091 lines) are this
-    machinery.
-- **What fails because of it.**
-  - When unification's answer disagrees with the check's, elaboration fails
-    with "conflicting solutions for `…`". R2440's two fixtures failed this
-    way on a `Pointer` initializer's `mut` until B1b. There the record was
-    wrong, not unification: the construction's `mut=` slot was worked out
-    again from the origin's owner instead of read from the instance the
-    check built.
-  - When the identity it rebuilds differs from the one a type spells, one
-    instance gets two spellings. R2167 records `Span[…, Pointer[UInt8, …]]`
-    spelled both with and without its `mut` argument.
+- **The elaborator substitutes the record (B2, landed 2026-11-27).**
+  - `materialize_body` (`native/mono/specializer.rs`) substitutes an
+    instance's whole body under its bindings before it walks the calls,
+    so every record `Specializer::infer_call` reads is closed, or holds
+    only a placeholder nested in a type argument, which B1e's open rule
+    (R2669) still admits and which binds nothing: origins erase from the
+    instance and an undecided `mut=` erases with them.
+  - `infer_call` and `infer_receiver_call` (`native/mono/infer.rs`) bind,
+    in order, a nested body's enclosing scope, a static call's spelled
+    owner, the record (`bind_instantiated_arguments`), the receiver's
+    struct arguments for the binders a method call's record does not
+    restate, the explicit value operands, and defaults, and name the
+    instance from those bindings. A trait member's `Self` is its
+    receiver's value type (`bind_trait_self`). No operand, result,
+    pack-overflow, or keyword type is read, and a binder has one source:
+    `bind_type` and `bind_value` keep the first binding, so no
+    "conflicting solutions" error exists.
+  - `native/mono/unify.rs` keeps what struct-instance keying needs:
+    `ordered_arguments`, `owner_argument`, `bound_argument`,
+    `owner_instance_ty`, `bind_explicit_value_arguments`,
+    `apply_defaults`, `bind_pack_values`, `bind_mutability_args`,
+    `bind_ty_args`, `bind_pack`, `bind_type`, `bind_value`, and
+    `resolve_callable_default`. `Bindings` keeps no associated-type map:
+    `substitute_ty` resolves `C.Element` from the struct catalog
+    (`declared_associated_type`).
+  - Before B2 landed, a corpus probe showed the deleted unification bound
+    nothing the record had not, apart from trait `_Self` (now
+    `bind_trait_self`) and associated types (now the catalog). R2167's
+    two `Span` spellings survive it, so their cause is elsewhere (its
+    entry says where to look).
+  - A `mut=` slot over a `ref self` receiver's mutability records
+    `$origin_mut` of `OriginParamId::reference_binder(0)`, an id no
+    declared list holds; the record binds nothing for it and the instance
+    erases the slot until R2516 declares `self_is_mut` (R2516's probe).
 - **Keyword operands survive into MIR.** `kwargs` remain on `Call`,
   `MethodCall`, and `CallIndirect`. The elaborator, the VM, and Pliron each
   match them to parameter slots (`mojito_ast::call::match_call_slots`).
@@ -347,22 +359,32 @@ are in dependency order.
   own binder (R2655), and an omitted infer-only origin of a pack struct
   (R2670).
 
-### B2. The elaborator substitutes the record and never unifies (R2628)
+### B2. The elaborator substitutes the record and never unifies (R2628, landed)
 
-- `infer_call` and `infer_receiver_call` bind every declared binder by
-  substituting the call's record under the enclosing instance's bindings,
-  including a record open over the caller's binders. The instance's
-  identity is the substituted record.
-- Delete the argument, result, pack-overflow, and keyword unification.
-  Delete `push_sugar_arguments` / `push_existential_arguments` and the
-  "conflicting solutions" errors. `unify.rs` keeps only what struct-instance
-  keying still needs, and the slice records what that is here.
+- `infer_call` and `infer_receiver_call` bind every declared binder from
+  the call's record, which `materialize_body` has already substituted
+  under the enclosing instance's bindings. The instance's identity is the
+  substituted record (plus the receiver's struct arguments for the
+  binders a method call's record does not restate).
+- Landed: the argument, result, pack-overflow, and keyword unification,
+  `push_owner_parameter_arguments`/`push_bound_sugar`, `unify`,
+  `unify_result`, `unify_arg`, `unify_struct`, and the "conflicting
+  solutions" errors are deleted; `ReceiverCall` carries no checked
+  parameter or result types; `Bindings.associated` is gone. What
+  `unify.rs` keeps is listed under "What Mojito does".
 - Acceptance:
-  - R2440's fixtures run with the pipeline off (true since B1b; they stay
-    a regression probe).
-  - Re-probe R2167 (its entry says how).
+  - R2440's fixtures (`assets/ok/lit_ref_of_reference_result.mojo`,
+    `lit_ref_struct_field_initializer.mojo`) run with the pipeline on and
+    off, as do the twenty-two other fixtures the landing compared, with
+    the same `emit-mir` function-name sets as before.
+  - R2167 re-probed: its two `Span` spellings remain, so unification was
+    not their cause; the entry now names the `Pointer` argument's `mut`
+    slot.
   - The `measure` counters do not grow
     (`scripts/instantiation-report --check` in the nightly gate).
+- Residue: `inline_parametric` and `call_defaults.rs` still re-derive a
+  subscript accessor's value arguments from registers (R2671); a `ref
+  self` method's view construction records a deferred `mut=` (R2516).
 
 ### B3a. Every call carries its conventions (R2629)
 

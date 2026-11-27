@@ -491,14 +491,12 @@ pub(super) fn substitute_ty(ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoErro
                 bindings,
             )?
         }
-        TyKind::Assoc { base, name, args } => match bindings.associated.get(&ty.to_string()) {
-            Some(solved) => solved.clone(),
-            None => declared_associated_type(base, name, args, bindings)?.ok_or_else(|| {
+        TyKind::Assoc { base, name, args } => declared_associated_type(base, name, args, bindings)?
+            .ok_or_else(|| {
                 unsupported(format!(
                     "associated type `{ty}` has no concrete MIR declaration fact"
                 ))
             })?,
-        },
         // A generic callable remains as a transient storage type until its
         // statically named producer and dependent call sites are rewritten.
         // `ensure_concrete_function` rejects it if any executable use survives.

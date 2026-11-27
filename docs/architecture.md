@@ -3484,9 +3484,9 @@ the free-call tails of `infer_callable_ty`/`infer_generic_call`) and types
 the expression as the referent; a getter's view and interior facts, an
 element call, and a `ref` binding read that recorded convention. The
 iteration plan (`iteration_binding_plan`) reads
-`CheckedIteratorCall::reference_result`, and the elaborator's
-`unify_result` peels a destination's reference only when the callee
-returns one and no result adapter copies the referent out. The executable
+`CheckedIteratorCall::reference_result`; the elaborator reads no
+destination type, binding a call from its record alone (`infer_call`).
+The executable
 result types (`CheckedCallContract::result_ty`,
 `MirSubscriptCall::result_ty`, a call's destination register) stay the
 reference value, as upstream's `lit.call` returns `!lit.ref`; no reader
@@ -3675,8 +3675,9 @@ binder the generator removed, to `_REMOVED_ARG` (`CtValue::RemovedArg`),
 as upstream's generator spells a parameter it does not bind. A parameter
 typed by a struct with an unbound origin (`Span[T, _]`) declares that
 origin's binder pair, so its instance keys the slot. A closed instance
-still meets an erased one where a generator removed the binder: `unify_arg`
-agrees `_REMOVED_ARG` with any value, the verifier's `erased_struct_agrees`
+still meets an erased one where a generator removed the binder: the
+elaborator's `bind_value` lets `_REMOVED_ARG` yield to any value, the
+verifier's `erased_struct_agrees`
 admits the edge, and the VM thaws a frozen value of the closed instance as
 the erased one its parameter declares. The MIR
 verifier rejects an instance of a struct declaring an origin binder that holds
@@ -5244,10 +5245,9 @@ as parentless.
 A struct's unparameterized associated types ride the same way:
 `MirStructDeclaration.associated_types` holds each member's type over the
 struct's own binders (`ConformanceFacts::associated`, text schema 1.12). The
-elaborator unifies a signature's `C.Element` against a call's types first
-(`mono/unify.rs`); one no signature spells it substitutes from the member of
-the struct `C` is bound to (`declared_associated_type`,
-`mono/substitute.rs`). A parameterized member rides in
+elaborator substitutes a signature's `C.Element` from the member of the
+struct `C` is bound to (`declared_associated_type`,
+`mono/substitute.rs`), never from a call's types. A parameterized member rides in
 `MirStructDeclaration.parameterized_associated_types`
 (`ConformanceFacts::parameterized_associated`, text schema 1.46): its
 template plus its explicit parameters, each keyed as the template names it.
@@ -5315,9 +5315,15 @@ A generic `def` call carries the compile-time arguments the checker solved,
 in declaration order and in the caller's binder scope
 (`MirInstr::Call::instantiated_args`, text schema 1.13, from
 `SemanticAdjustment::InstantiatedArguments`). The elaborator binds the
-callee's own type parameters from them before unifying the runtime
-arguments, so a parameter no runtime parameter or result spells is bound
-too. Elaborated MIR carries none.
+callee's own parameters from them alone, substituted under the enclosing
+instance's bindings (`infer_call`, `bind_instantiated_arguments`,
+`mono/infer.rs`); it reads no operand, result, pack, or keyword type, as
+upstream's `ElaborateGenerators` evaluates a call's parameter list and
+never unifies (R2628). The receiver's struct arguments bind only the
+struct binders a method call's record does not restate, and a trait
+member's `Self` is its receiver's value type (`bind_trait_self`); a
+binder has one source, so `bind_type` and `bind_value` keep the first
+binding. Elaborated MIR carries none.
 
 `mir::verify` is the standalone semantic verifier of record. From MIR plus
 `MirDeclarations` alone it checks place completeness and projection
@@ -8708,8 +8714,8 @@ point where a slot declared in a loop is uninitialized again.
   arguments leading its own (`S.st$mono`, `Specializer::enqueue`), so it
   names no owner instance, and its receiver's `Self` substitutes each
   removed argument as `_REMOVED_ARG` (`Box$mono$V$REMOVED$ARG`), which
-  binds nothing in unification and so agrees with every receiver's
-  instance. A destructor, copy, or move
+  binds nothing (`bind_ty_args` records it in `Bindings::removed`) and so
+  agrees with every receiver's instance. A destructor, copy, or move
   constructor is such a generator too: each concrete struct declaration's
   member table (`StructDeclaration::members`) names the instance its drops,
   copies, and moves run, which the elaborator records as it demands it
@@ -8886,8 +8892,8 @@ point where a slot declared in a loop is uninitialized again.
   arguments are erased before its arguments go, and the operands stay for
   the elaborator to drop at each call. A borrowed collector is a candidate too (R1014): the reduced
   declaration collects nothing, its call drops every overflow operand of
-  that kind, and `infer_call` still binds the parameters the elements
-  spell but keys no arity, while an owned `var *args` or `**kwargs` is
+  that kind, and the call's record still binds the element type its
+  parameters spell but keys no arity, while an owned `var *args` or `**kwargs` is
   used by its drop, which runs code. A nested body's captures are its
   leading arguments, candidates like any other (R1014). A call of a
   nested body by name is a direct call of it (R1037), which names the

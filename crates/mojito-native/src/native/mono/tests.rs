@@ -270,26 +270,6 @@ fn parameterized_associated_type_resolves_from_the_conformer_member() {
 }
 
 #[test]
-fn structural_inference_rejects_conflicting_solutions() {
-    let parameter = Ty::new(TyKind::Param {
-        binder: mojito_types::param_expr::ParamRef {
-            id: mojito_types::param_expr::ParamId::new("$test:T", 0),
-            name: "T".into(),
-        },
-        bounds: vec![],
-        callable_bound: None,
-        trait_param: None,
-    });
-    let mut bindings = Bindings::default();
-    unify(&parameter, &Ty::int(), &mut bindings).unwrap();
-    assert!(
-        unify(&parameter, &Ty::bool(), &mut bindings)
-            .unwrap_err()
-            .contains("conflicting")
-    );
-}
-
-#[test]
 fn dependent_lambda_calls_specialize_once_per_index_and_element_type() {
     let source = include_str!("../../../../../assets/ok/lambda_generic_comptime.mojo");
     let specialized = specialized_main(source);
@@ -326,8 +306,8 @@ fn same_spelled_binders_of_two_declarations_bind_apart() {
         })
     };
     let mut bindings = Bindings::default();
-    unify(&parameter("outer"), &Ty::int(), &mut bindings).unwrap();
-    unify(&parameter("contract"), &Ty::bool(), &mut bindings).unwrap();
+    bind_type(&binder("outer"), &Ty::int(), &mut bindings).unwrap();
+    bind_type(&binder("contract"), &Ty::bool(), &mut bindings).unwrap();
     assert_eq!(
         substitute_ty(&parameter("outer"), &bindings).unwrap(),
         Ty::int()
@@ -340,53 +320,60 @@ fn same_spelled_binders_of_two_declarations_bind_apart() {
 }
 
 #[test]
-fn literal_actuals_merge_with_concrete_bindings_in_either_order() {
+fn a_binder_keeps_its_first_binding() {
+    // A binder has one source, the call's record; a second binding of the
+    // same binder (a struct prefix the receiver restates) is not a second
+    // answer to reconcile, and the first stands.
     let mut bindings = Bindings::default();
-    // Receiver-first: `T := Int` from the concrete receiver, then a
-    // literal-typed actual (`0 : IntLiteral[0]`) — compatible, keeps `Int`.
     bind_type(&test_binder("T"), &Ty::int(), &mut bindings).unwrap();
-    bind_type(
-        &test_binder("T"),
-        &Ty::int_literal_of(&0.into()),
-        &mut bindings,
-    )
-    .unwrap();
+    bind_type(&test_binder("T"), &Ty::float64(), &mut bindings).unwrap();
     assert_eq!(bindings.types.get(&test_binder("T")), Some(&Ty::int()));
-
-    // Result-last: the literal actual binds first, the concrete result
-    // type upgrades it.
+    // A symbolic solution is no binding.
+    let parameter = Ty::new(TyKind::Param {
+        binder: test_binder("U"),
+        bounds: vec![],
+        callable_bound: None,
+        trait_param: None,
+    });
+    assert!(bind_type(&test_binder("V"), &parameter, &mut bindings).is_err());
+    // A value binder keeps its first value too, unless that was an erased
+    // argument, which names no value.
     let mut bindings = Bindings::default();
-    bind_type(
-        &test_binder("T"),
-        &Ty::int_literal_of(&0.into()),
-        &mut bindings,
-    )
-    .unwrap();
-    bind_type(&test_binder("T"), &Ty::int(), &mut bindings).unwrap();
-    assert_eq!(bindings.types.get(&test_binder("T")), Some(&Ty::int()));
-
-    // Genuinely distinct concrete solutions still conflict, and the
-    // message carries the structural forms.
-    let mut bindings = Bindings::default();
-    bind_type(&test_binder("T"), &Ty::int(), &mut bindings).unwrap();
-    let error = bind_type(&test_binder("T"), &Ty::float64(), &mut bindings).unwrap_err();
-    assert!(error.contains("conflicting"), "{error}");
-    // Two different literal kinds conflict too.
-    let mut bindings = Bindings::default();
-    bind_type(
-        &test_binder("T"),
-        &Ty::int_literal_of(&0.into()),
-        &mut bindings,
-    )
-    .unwrap();
-    assert!(
-        bind_type(
-            &test_binder("T"),
-            &Ty::float_literal_of(&mojito_common::literal::FloatLiteral::from_int(&0.into())),
-            &mut bindings
-        )
-        .is_err()
+    bind_value(&test_binder("n"), &CtValue::RemovedArg, &mut bindings).unwrap();
+    bind_value(&test_binder("n"), &CtValue::Int(2), &mut bindings).unwrap();
+    bind_value(&test_binder("n"), &CtValue::Int(3), &mut bindings).unwrap();
+    bind_value(&test_binder("n"), &CtValue::RemovedArg, &mut bindings).unwrap();
+    assert_eq!(
+        bindings.values.get(&test_binder("n")),
+        Some(&CtValue::Int(2))
     );
+}
+
+#[test]
+fn a_trait_member_binds_its_self_from_the_receiver_alone() {
+    // A trait member's receiver parameter is typed by the trait's `_Self`
+    // binder: the receiver's value type is that binder's one argument. A
+    // struct method's receiver pattern binds nothing here; its arguments
+    // bound the struct's binders.
+    let self_binder = test_binder("_Self");
+    let pattern = Ty::new(TyKind::Ref(mojito_types::origin::RefTy {
+        referent: Ty::new(TyKind::Param {
+            binder: self_binder.clone(),
+            bounds: vec![],
+            callable_bound: None,
+            trait_param: None,
+        }),
+        origin: mojito_types::origin::Origin::Static,
+        mutability: mojito_types::origin::Mutability::Mutable,
+        address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
+    }));
+    let mut bindings = Bindings::default();
+    super::infer::bind_trait_self(&pattern, &Ty::bool(), &mut bindings).unwrap();
+    assert_eq!(bindings.types.get(&self_binder), Some(&Ty::bool()));
+    let mut bindings = Bindings::default();
+    let list = Ty::new(TyKind::Struct("List".into(), vec![TyArg::Ty(Ty::int())]));
+    super::infer::bind_trait_self(&list, &list, &mut bindings).unwrap();
+    assert!(bindings.types.is_empty());
 }
 
 #[test]
@@ -686,15 +673,9 @@ fn binding_solutions_ignore_reference_origins() {
     let mut bindings = Bindings::default();
     bind_type(&test_binder("T"), &first, &mut bindings).unwrap();
     bind_type(&test_binder("T"), &second, &mut bindings).unwrap();
-    // First solution wins; a mutability disagreement still conflicts.
+    // The first solution stands; the instance erases its origins at
+    // `enqueue`.
     assert_eq!(bindings.types.get(&test_binder("T")), Some(&first));
-    let mutable = Ty::new(TyKind::Ref(mojito_types::origin::RefTy {
-        referent: Ty::int(),
-        origin: mojito_types::origin::Origin::Static,
-        mutability: mojito_types::origin::Mutability::Mutable,
-        address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
-    }));
-    assert!(bind_type(&test_binder("T"), &mutable, &mut bindings).is_err());
 }
 
 #[test]

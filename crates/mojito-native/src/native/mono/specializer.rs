@@ -3475,9 +3475,7 @@ impl<'a> Specializer<'a> {
                             function,
                             &func.0,
                             receiver,
-                            (*dest, false),
-                            (args, *spread),
-                            kwargs,
+                            *dest,
                             param_arg_regs,
                             instantiated_args,
                             Some(
@@ -3516,7 +3514,6 @@ impl<'a> Specializer<'a> {
                     param_arg_regs,
                     param_decls,
                     instantiated_args,
-                    spread,
                     conventions,
                     ..
                 } => {
@@ -3632,9 +3629,7 @@ impl<'a> Specializer<'a> {
                         function,
                         &target,
                         Some(*recv),
-                        (*dest, result_adapter.is_some()),
-                        (args, *spread),
-                        kwargs,
+                        *dest,
                         param_arg_regs,
                         instantiated_args,
                         None,
@@ -3771,9 +3766,7 @@ impl<'a> Specializer<'a> {
                                 function,
                                 &target,
                                 receiver,
-                                (*dest, false),
-                                (args, *spread),
-                                kwargs,
+                                *dest,
                                 param_arg_regs,
                                 &contract_values,
                                 scope.cloned().as_ref(),
@@ -3983,17 +3976,15 @@ impl<'a> Specializer<'a> {
                 MirInstr::Index {
                     dest,
                     base,
-                    index,
                     call: Some(contract),
                     ..
                 } => {
-                    let (dest, base, index) = (*dest, *base, *index);
+                    let (dest, base) = (*dest, *base);
                     let dropped = self.rewrite_subscript_call(
                         owner,
                         function,
                         base,
                         SubscriptOperands {
-                            registers: &[index],
                             positional: 1,
                             keywords: &[],
                         },
@@ -4020,7 +4011,6 @@ impl<'a> Specializer<'a> {
                         function,
                         object,
                         SubscriptOperands {
-                            registers: &[],
                             positional: args.len(),
                             keywords: &keywords,
                         },
@@ -4053,7 +4043,6 @@ impl<'a> Specializer<'a> {
                         function,
                         receiver,
                         SubscriptOperands {
-                            registers: &[],
                             positional: args.len(),
                             keywords: &keywords,
                         },

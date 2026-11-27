@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- The elaborator now binds a call's compile-time parameters from the
+  call's recorded application alone, substituted under the enclosing
+  instance, as upstream's `ElaborateGenerators` evaluates a call's
+  parameter list (R2628). It no longer unifies operand, result,
+  pack-overflow, or keyword types against the callee's declaration,
+  pushes no sugar arguments, and raises no "conflicting solutions" error:
+  a binder has one source and keeps its first binding, a trait member's
+  `Self` is its receiver's value type, and an associated type resolves
+  from the struct catalog. `mono/unify.rs` keeps only the binding
+  helpers struct-instance keying needs. No fixture's output or instance
+  set changes.
 - A compile-time parameter's type now reads its own list's sibling `mut=`
   binder (`c: Span[Scalar[dtype], o]` beside `o: Origin[mut=m]` is
   `Span[m, …, o]` in the body, as a run-time parameter's is), a bare `o:
