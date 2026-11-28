@@ -441,7 +441,7 @@ impl Checker {
             if let Some(Some(types)) = self.in_struct_scope(statement, |checker| {
                 fields
                     .iter()
-                    .map(|field| Some((field.name.clone(), checker.field_ty(field).ok()?)))
+                    .map(|field| Some((field.name.clone(), checker.ty_from_anno(&field.ty).ok()?)))
                     .collect::<Option<Vec<_>>>()
             }) {
                 resolved.insert(name.clone(), types);
@@ -949,7 +949,7 @@ impl Checker {
         };
         fields
             .iter()
-            .map(|field| Some((field.name.clone(), self.field_ty(field).ok()?)))
+            .map(|field| Some((field.name.clone(), self.ty_from_anno(&field.ty).ok()?)))
             .collect()
     }
 

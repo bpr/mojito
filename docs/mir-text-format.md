@@ -1,4 +1,4 @@
-# Mojito Textual MIR Format, Version 1.225
+# Mojito Textual MIR Format, Version 1.241
 
 This document is the normative specification of Mojito's textual verified-MIR
 artifact. The Rust data model in `crates/mojito-mir/src/mir.rs` and
@@ -7,7 +7,7 @@ is its stable inspection and interchange boundary. `docs/vm-instruction-set.md`
 explains execution semantics, while this document defines syntax and
 serialized data.
 
-Version 1.225 is implemented end to end for inspection and loading: canonical
+Version 1.241 is implemented end to end for inspection and loading: canonical
 in-memory disassembly, full-grammar assembly parsing, and artifact-loading
 verification (`mir::text::load_artifact`, which reports canonical-verifier
 findings at artifact source spans). Lossless print → parse → print round trips
@@ -25,10 +25,10 @@ which may be generic; it is always elaborated before it runs.
 Every artifact begins with exactly:
 
 ```text
-mojito-mir 1.240
+mojito-mir 1.241
 ```
 
-The writer emits 1.240. The reader accepts 1.0 through 1.240; *Schema 1.0*
+The writer emits 1.241. The reader accepts 1.0 through 1.241; *Schema 1.0*
 below says how a 1.0 artifact is read, and *Binder identity* under *Types*
 how a binder without an identity is.
 
@@ -1286,9 +1286,9 @@ Schema 1.214 declares a closure storage's origin binders in its list
 reference field, after the enclosing binders, so its instance's captured
 origins sit at their binders and the verifier's instance rule holds for it
 as for any struct. An older storage declares its enclosing binders alone,
-which reads with those origin binders appended
-(`nested::upgrade_closure_storage_origins`). The package format moves to
-`mojito-package 242`.
+which read with those origin binders appended (removed in 1.241: an older
+storage's reference fields were declared `ref`, which the reader now
+rejects). The package format moves to `mojito-package 242`.
 
 Schema 1.217 gives the reference type `ref` and the callable contract
 `ref_sig` the same optional `address_space` field: the space a reference's
@@ -1371,7 +1371,7 @@ recorded no such fact, reads with every field typed by the `ref` tag (not
 `lit_ref`) as a `ref` field, since a field was then typed `ref` exactly
 when it was declared so. The checked field and capture records gain
 `reference` and `binds_reference`, so the package format moves to
-`mojito-package 259` (R2506).
+`mojito-package 259` (R2506). (Removed in 1.241, with the `ref` field.)
 
 Schema 1.224 gives a function header the optional `ref_bindings: [$vN,
 ...]` list after `returns_reference`, the slots that bind a reference
@@ -1412,7 +1412,7 @@ as it loads, into a load of the handle into a fresh register and a
 `ref.write` of the stored value through it, destroying nothing, as the
 older store did not (`call_addresses::split_stored_handle_stores`, after
 every other upgrade). The syntax is unchanged. The package format moves to
-`mojito-package 282` (R2589).
+`mojito-package 282` (R2589). (Removed in 1.241, with the `ref` field.)
 
 Schema 1.236 adds `atomic { dest, op, reference, operands, ordering,
 failure_ordering, syncscope }`, `std.atomic`'s atomic `pop` ops (R2611): a
@@ -1463,6 +1463,19 @@ parameters. An older row names a value parameter by spelling, which no
 lookup binds, and reads as absent. The package format moves to
 `mojito-package 287` (R2672).
 
+Schema 1.241 removes the `ref` field, as upstream has none: a struct record
+writes no `ref_fields`, and a field typed by a reference record is an
+ordinary `!lit.ref` value field, whose `place.load` yields the reference
+and whose `place.store` stores one. A reader rejects a 1.241 record that
+spells `ref_fields`, and an older struct that declares a `ref` field (a
+non-empty `ref_fields` list from 1.225, or before it a field typed with
+the `ref` tag) with a diagnostic naming the fields: its loads, stores, and
+borrows of such a field have no value-field reading. The 1.214
+closure-origin upgrade and the 1.232, 1.233, and 1.235 `ref`-field
+upgrades are gone with it. The checked field and interface records drop
+their `ref`-field facts, so the package format moves to
+`mojito-package 288` (R2668).
+
 Schema 1.238 gives a converted default its conversion's application:
 `checked_construct`'s optional `arguments: [<ty_arg>...]`, one per binder
 the converting constructor declares, over the binders of the declaration
@@ -1499,7 +1512,7 @@ as it loads, into a load of the handle into a fresh register and a
 `ref.read` of it into the original destination
 (`call_addresses::split_stored_handle_loads`, after every other upgrade).
 The syntax is unchanged. The package format moves to `mojito-package 280`
-(R2582).
+(R2582). (Removed in 1.241, with the `ref` field.)
 
 Schema 1.232 gives a `ref.make` one meaning: a borrow of the storage its
 place designates. A place ending at a `ref` field designates the field's
@@ -1511,7 +1524,8 @@ instead; an older artifact's such `ref.make`s are split as it loads, into a
 fresh borrow of the slot and a `ref.read` of it into the original
 destination (`call_addresses::split_stored_handle_forwards`, after every
 other upgrade). The syntax is unchanged. The package format moves to
-`mojito-package 279` (R2494).
+`mojito-package 279` (R2494). The `ref`-field half was removed in 1.241,
+with the `ref` field.
 
 Schema 1.231 gives a `param` type record the optional `trait_param:
 binder {...}` after `callable_bound`, written only for an existential
@@ -1608,6 +1622,7 @@ The package format moves to `mojito-package 258` (R2490): a struct's
 interface residue carries the fields its declaration marks `ref`
 (`StructInfo::ref_fields`), which decide a field's read-through and its
 fieldwise parameter's `ref` convention. The MIR schema is unchanged.
+(Removed in 1.241, with the `ref` field.)
 
 The package format moves to `mojito-package 256` (R2468): a packaged
 method's checked signature carries its custom receiver type under

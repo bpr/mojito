@@ -403,9 +403,9 @@ fn unkept_census(
 /// fields named by position: upstream's loaded `!kgen.pack` is such a
 /// value, which `mem-2-reg` promotes and canonicalization extracts from,
 /// so a constant passed through the pack folds. A struct with a
-/// pointer or `ref` field is never one: the VM reads a place on
+/// pointer or `!lit.ref` field is never one: the VM reads a place on
 /// a whole slot that holds a reference handle through the handle, and a
-/// place past a `ref` field's own slot would need that slot as its
+/// place past such a field's own slot would need that slot as its
 /// `through`, which the rewrite does not give it, so the field's own slot
 /// would not read as the field did.
 fn splittable_type<'a>(ty: &Ty, declarations: &'a MirDeclarations) -> Option<Fields<'a>> {

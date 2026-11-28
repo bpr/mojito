@@ -101,26 +101,6 @@ impl<'a> Flatten<'a> {
         self.constant_at(location, ty, k)
     }
 
-    /// `value`, a lowered expression, as a value: a direct `ref` field's load,
-    /// which [`Self::member_expr`] leaves holding its handle, is read
-    /// through with a `ref.read`, as upstream loads through the field's
-    /// `!lit.ref`.
-    pub(in crate::mir) fn field_referent(&mut self, value: Reg) -> Reg {
-        let loads_field = matches!(
-            self.f.body.instrs.last(),
-            Some(MirInstr::LoadPlace { dest, place })
-                if *dest == value && self.place_holds_reference(place)
-        );
-        if loads_field
-            && let Some(TyKind::Ref(reference)) = self.f.reg_types.get(&value.0).map(Ty::kind)
-            && let Some((location, root)) = self.f.spans.0.get(&value.0)
-        {
-            let (referent, location, root) = (reference.referent.clone(), location.clone(), *root);
-            return self.read_field_handle(location, root, value, referent);
-        }
-        value
-    }
-
     /// Read member node `e`, `object.field`.
     pub(super) fn member_expr(&mut self, e: Node<'a>, object: Node<'a>, field: &str) -> Reg {
         let node = e.checked;
@@ -204,10 +184,6 @@ impl<'a> Flatten<'a> {
             // visible here so a nested lifecycle field runs its
             // `__copyinit__` instead of merely duplicating an owning
             // Pointer.
-            let loaded = match self.field_load(e, loaded) {
-                FieldLoad::Handle => return loaded,
-                FieldLoad::Value(value) => value,
-            };
             if copies_place_value(node) {
                 // The copy has the loaded register's exact type (a
                 // public tuple field can keep a literal element where
@@ -261,10 +237,6 @@ impl<'a> Flatten<'a> {
                     field: field.to_owned(),
                 });
                 d
-            };
-            let d = match self.field_load(e, d) {
-                FieldLoad::Handle => return d,
-                FieldLoad::Value(value) => value,
             };
             // The same checked value-copy boundary as the place-read
             // branch above: a field selected for a consuming value
@@ -624,34 +596,6 @@ impl<'a> Flatten<'a> {
         dest
     }
 
-    /// How member read `e` goes on from `loaded`, its load: a load of the
-    /// handle a declared `ref` field stores stays that handle for a method
-    /// receiver or a place operation, and a value use, a copy or a read
-    /// argument, reads through it with a `ref.read`, as upstream loads the
-    /// field's `!lit.ref` and then loads through it. A load of any other
-    /// storage, off a named local or a temporary alike, is the value.
-    fn field_load(&mut self, e: Node<'a>, loaded: Reg) -> FieldLoad {
-        let node = e.checked;
-        let loads_reference = matches!(
-            self.f.body.instrs.last(),
-            Some(MirInstr::LoadPlace { dest, place })
-                if *dest == loaded && self.place_holds_reference(place)
-        );
-        let Some(TyKind::Ref(reference)) = self.f.reg_types.get(&loaded.0).map(Ty::kind) else {
-            return FieldLoad::Value(loaded);
-        };
-        if !loads_reference {
-            return FieldLoad::Value(loaded);
-        }
-        if copies_place_value(node) || reads_argument(node) {
-            let referent = reference.referent.clone();
-            let root = self.f.spans.0.get(&loaded.0).and_then(|(_, root)| *root);
-            FieldLoad::Value(self.read_field_handle(e.location(), root, loaded, referent))
-        } else {
-            FieldLoad::Handle
-        }
-    }
-
     /// The checked value-copy boundary of place read `e`, whose borrowed
     /// value is `loaded`: a read selected for a consuming value context
     /// runs its `__copyinit__`; any other read stays the borrow.
@@ -758,28 +702,11 @@ impl<'a> Flatten<'a> {
     }
 }
 
-/// How a member read goes on from its load ([`Flatten::field_load`]).
-enum FieldLoad {
-    /// The load is the read: the handle a declared `ref` field stores,
-    /// kept for a method receiver or a place operation.
-    Handle,
-    /// The register the read goes on with as a value: a `ref` field's
-    /// referent, read through its handle, or any other storage's load.
-    Value(Reg),
-}
-
 /// Whether `node` carries the checked value-copy boundary.
 fn copies_place_value(node: &CheckedExpr) -> bool {
     node.adjustments
         .iter()
         .any(|adjustment| matches!(adjustment, SemanticAdjustment::CopyPlaceValue))
-}
-
-/// Whether the checker bound `node` to a read parameter, read where it lies.
-fn reads_argument(node: &CheckedExpr) -> bool {
-    node.adjustments
-        .iter()
-        .any(|adjustment| matches!(adjustment, SemanticAdjustment::BorrowReadArgument))
 }
 
 /// The alternative index and alternatives of the `Variant` projection

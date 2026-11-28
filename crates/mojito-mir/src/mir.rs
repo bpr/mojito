@@ -88,7 +88,7 @@ pub use constructor_calls::{
 mod copies;
 pub use copies::{Relocated, StructDeclarations, relocated_structs};
 mod copy_calls;
-pub use copy_calls::{DeclaresRefField, FunctionDeclarations, lower_copies_and_moves};
+pub use copy_calls::{FunctionDeclarations, lower_copies_and_moves};
 mod teardown_calls;
 pub use teardown_calls::name_teardown_destructors;
 mod destroys;
@@ -156,7 +156,6 @@ pub fn lower_cfg(cfg: &Cfg) -> MirFunction {
         HashMap::new(),
         &HashMap::new(),
         &std::sync::Arc::default(),
-        OwnRefFields::default(),
         false,
         &[],
         &[],
@@ -520,15 +519,6 @@ impl MirDeclarations {
             })
             .collect::<Option<Vec<_>>>()
             .map(Cow::Owned)
-    }
-
-    /// Whether a value of the struct type `ty` declares its field `field`
-    /// `ref` ([`MirStructDeclaration::declares_ref_field`]), through the
-    /// same instance lookup as [`Self::field_types`]; false for any other
-    /// type.
-    pub fn declares_ref_field(&self, ty: &Ty, field: &str) -> bool {
-        self.struct_instance(ty)
-            .is_some_and(|(declaration, _)| declaration.declares_ref_field(field))
     }
 
     /// Whether a copy of a value of `ty` is the value itself, as upstream's
@@ -1319,12 +1309,6 @@ pub fn lower_unit(
                     .iter()
                     .filter_map(|field| Some((field.name.clone(), field.ty.clone()?)))
                     .collect();
-                let ref_fields: Vec<String> = declaration
-                    .fields
-                    .iter()
-                    .filter(|field| field.reference)
-                    .map(|field| field.name.clone())
-                    .collect();
                 let member = match unit {
                     LoweringUnit::CopyConstructor { .. } => SynthesizedMember::Copy,
                     LoweringUnit::MoveConstructor { .. } => SynthesizedMember::Move,
@@ -1339,7 +1323,7 @@ pub fn lower_unit(
                     .unwrap_or_default();
                 lower_synthesized_member(
                     (&declaration.name, &parameters),
-                    (&fields, &ref_fields),
+                    &fields,
                     member,
                     functions,
                     declarations,
@@ -1466,88 +1450,44 @@ pub fn mir_place_handle_ty(
 /// goes through and a borrow forwards.
 ///
 /// It is MIR's form of the checker's `place_reference_storage`, decided
-/// from declarations as upstream decides it. A whole root holds one when it is a `ref` binding (`binds_root`)
-/// and the place designates its slot, of reference type, rather than the
-/// referent read through it; a member does when its field is declared `ref`
-/// (`declares_ref_field`, given the struct type the step applies to). No
-/// element holds one by declaration.
-pub fn place_holds_reference(
-    place: &MirPlace,
-    binds_root: bool,
-    declares_ref_field: impl Fn(&Ty, &str) -> bool,
-) -> bool {
-    let Some(last) = place.proj.last() else {
-        return binds_root
-            && place
-                .ty
-                .as_ref()
-                .is_some_and(|ty| matches!(ty.kind(), TyKind::Ref(_)));
-    };
-    matches!(last, Proj::Field(_))
-        && place_step_holds_reference(place, place.proj.len() - 1, declares_ref_field)
+/// from the binding as upstream decides it: a whole root holds one when it
+/// is a `ref` binding (`binds_root`, upstream's `!lit.ref` binding) and the
+/// place designates its slot, of reference type, rather than the referent
+/// read through it. No member or element holds one by declaration: a
+/// `!lit.ref` field holds a reference value.
+pub fn place_holds_reference(place: &MirPlace, binds_root: bool) -> bool {
+    binds_root
+        && place.proj.is_empty()
+        && place
+            .ty
+            .as_ref()
+            .is_some_and(|ty| matches!(ty.kind(), TyKind::Ref(_)))
 }
 
-/// Whether step `step` of `place` lands on a reference its field
-/// declaration stores: a [`Proj::Field`] that the struct type it applies
-/// to declares `ref` (`declares_ref_field`).
-///
-/// It is [`place_holds_reference`]'s member rule at any step, so a walk
-/// over a place chases a stored handle exactly where a declaration put
-/// one. No element step holds one by declaration.
-pub fn place_step_holds_reference(
-    place: &MirPlace,
-    step: usize,
-    declares_ref_field: impl Fn(&Ty, &str) -> bool,
-) -> bool {
-    let Some(Proj::Field(field)) = place.proj.get(step) else {
-        return false;
-    };
-    let base = match step {
-        0 => verify::place_base_ty(place),
-        n => place.projection_tys.get(n - 1),
-    };
-    base.map(|base| match base.kind() {
-        TyKind::Ref(reference) => &reference.referent,
-        _ => base,
-    })
-    .is_some_and(|base| declares_ref_field(base, field))
-}
-
-/// Whether `place` reaches storage through a handle stored below its root:
-/// a non-final step of its storage that lands on a declared `ref` field
-/// ([`place_step_holds_reference`]) or on a pointer.
+/// Whether `place` reaches storage through a pointer stored below its
+/// root: a non-final step of its storage that lands on a pointer.
 ///
 /// Such a place is not its root's own storage; a backend reaches it by
-/// chasing each stored handle. The final step names the slot an access
+/// chasing each stored pointer. The final step names the slot an access
 /// lands on, not a step through it, so it never counts.
-pub fn place_crosses_declared_reference(
-    place: &MirPlace,
-    declares_ref_field: impl Fn(&Ty, &str) -> bool,
-) -> bool {
+pub fn place_crosses_pointer(place: &MirPlace) -> bool {
     let storage = place.storage();
     let steps = storage.proj.len().min(storage.projection_tys.len());
-    (0..steps.saturating_sub(1)).any(|step| {
-        storage.projection_tys[step].is_pointer_layout()
-            || place_step_holds_reference(&storage, step, &declares_ref_field)
-    })
+    storage.projection_tys[..steps.saturating_sub(1)]
+        .iter()
+        .any(|ty| ty.is_pointer_layout())
 }
 
 /// The value an operand read or addressed at `place` passes.
 ///
 /// It is the place's type, or the referent of the reference the place
-/// holds by declaration ([`place_holds_reference`]), which a call forwards
-/// rather than addresses again.
+/// holds as a `ref` binding ([`place_holds_reference`]), which a call
+/// forwards rather than addresses again.
 #[must_use]
-pub fn place_value_ty(
-    place: &MirPlace,
-    binds_root: bool,
-    declares_ref_field: impl Fn(&Ty, &str) -> bool,
-) -> Option<&Ty> {
+pub fn place_value_ty(place: &MirPlace, binds_root: bool) -> Option<&Ty> {
     let ty = place.ty.as_ref()?;
     Some(match ty.kind() {
-        TyKind::Ref(reference) if place_holds_reference(place, binds_root, declares_ref_field) => {
-            &reference.referent
-        }
+        TyKind::Ref(reference) if place_holds_reference(place, binds_root) => &reference.referent,
         _ => ty,
     })
 }
@@ -1617,7 +1557,6 @@ fn lower_program(
             HashMap::new(),
             &HashMap::new(),
             overloads,
-            OwnRefFields::of(&declarations),
             false,
             &[],
             &[],
@@ -1729,11 +1668,10 @@ enum SynthesizedMember {
 /// fields' through its body. A field whose copy is the value itself
 /// (`types::trivially_register_passable_leaf`) is stored as read. The copy
 /// and move constructors restate the struct's `parameters` as a written
-/// one does, each an `__init__` overload upstream. `ref_fields` names the
-/// fields declared `ref`.
+/// one does, each an `__init__` overload upstream.
 fn lower_synthesized_member(
     (name, parameters): (&str, &[ParamDecl]),
-    (fields, ref_fields): (&[(String, Ty)], &[String]),
+    fields: &[(String, Ty)],
     member: SynthesizedMember,
     functions: &mut Vec<(String, MirFunction)>,
     declarations: &mut MirDeclarations,
@@ -1776,34 +1714,6 @@ fn lower_synthesized_member(
         reg
     };
     for (field, ty) in fields {
-        // A `ref` field holds a reference: its copy and its move both store
-        // the handle the source field holds, read through a reference to
-        // the field, since a load of the field reads through the handle.
-        if ref_fields.contains(field)
-            && let TyKind::Ref(reference) = ty.kind()
-            && !matches!(member, SynthesizedMember::Destroy)
-        {
-            let field_ref: Ty = TyKind::Ref(mojito_types::origin::RefTy {
-                referent: ty.clone(),
-                ..reference.clone()
-            })
-            .into();
-            let field_ref = register(&field_ref, &mut reg_types);
-            instrs.push(MirInstr::MakeRef {
-                dest: field_ref,
-                place: field_place(1, field, ty),
-            });
-            let handle = register(ty, &mut reg_types);
-            instrs.push(MirInstr::ReadRef {
-                dest: handle,
-                reference: field_ref,
-            });
-            instrs.push(MirInstr::StoreRef {
-                place: field_place(0, field, ty),
-                reference: handle,
-            });
-            continue;
-        }
         match member {
             SynthesizedMember::Copy => {
                 let read = register(ty, &mut reg_types);
@@ -1915,12 +1825,7 @@ fn lower_synthesized_member(
 /// named after it, with the convention the check recorded, and an
 /// `out self` it stores each argument into. An owned (`var`) argument
 /// moves in by its type's move constructor, which [`name_constructors`]
-/// names, and a read one is copied as the value itself. A `ref` field's
-/// parameter is the `ref` one of its referent type a written
-/// `ref [Self.o] field: T` declares, its contract the check's
-/// ([`mojito_checked::checked::CheckedField::fieldwise_ref`]), and the
-/// field stores a reference to it, as the written constructor's
-/// `self.field = field` does.
+/// names, and a read one is copied as the value itself.
 fn lower_fieldwise_constructor(
     declaration: &mojito_checked::checked::CheckedStruct,
     parameters: &[ParamDecl],
@@ -1941,14 +1846,7 @@ fn lower_fieldwise_constructor(
         .collect();
     let conventions: Vec<Option<ArgConvention>> =
         fields.iter().map(|field| field.convention).collect();
-    let fieldwise_refs: Vec<Option<mojito_types::origin::RefSig>> = declaration
-        .fields
-        .iter()
-        .filter(|field| field.ty.is_some())
-        .map(|field| field.fieldwise_ref.clone())
-        .collect();
-    let param_writes =
-        mojito_checked::checked::DeclarationEffect::param_writes(&conventions, &fieldwise_refs);
+    let param_writes = mojito_checked::checked::DeclarationEffect::param_writes(&conventions, &[]);
     lower_fieldwise_members(
         (&declaration.name, parameters),
         &fields,
@@ -2168,15 +2066,6 @@ fn struct_declaration(
                 )
             })
             .collect(),
-        ref_fields: {
-            let mut ref_fields: Vec<String> = fields
-                .iter()
-                .filter(|field| field.reference)
-                .map(|field| field.name.clone())
-                .collect();
-            ref_fields.sort();
-            ref_fields
-        },
         fieldwise_init: *fieldwise_init,
         param_decls: checked
             .generic_parameters_at(&GenericSite::Struct {
@@ -2287,7 +2176,6 @@ fn inflated_function_declarations(checked: &CheckedProgram) -> Vec<MirStructDecl
             name,
             module: String::new(),
             fields: Vec::new(),
-            ref_fields: Vec::new(),
             fieldwise_init: false,
             explicit_destructors: HashMap::new(),
             provided_defaults: Vec::new(),
@@ -3629,25 +3517,6 @@ struct WalrusYield {
     copy: Option<Reg>,
 }
 
-/// The fields each of the program's own structs declares `ref`
-/// ([`MirStructDeclaration::ref_fields`]), for a struct that declares
-/// any, read by body lowering while it holds the declarations mutably.
-#[derive(Clone, Default)]
-struct OwnRefFields(std::sync::Arc<HashMap<String, Vec<String>>>);
-
-impl OwnRefFields {
-    fn of(declarations: &MirDeclarations) -> Self {
-        Self(std::sync::Arc::new(
-            declarations
-                .structs
-                .iter()
-                .filter(|declaration| !declaration.ref_fields.is_empty())
-                .map(|declaration| (declaration.name.clone(), declaration.ref_fields.clone()))
-                .collect(),
-        ))
-    }
-}
-
 /// Flattens nested `Expr`s into the instruction list of the region being
 /// built, which `f.body` holds while it builds.
 struct Flatten<'a> {
@@ -3669,9 +3538,6 @@ struct Flatten<'a> {
     /// overloaded call's lowered symbol, and a fieldwise constructor's
     /// parameters; shared by every function lowered from one program.
     overloads: std::sync::Arc<mojito_checked::package::ProgramOverloads>,
-    /// The fields the program's own structs declare `ref`; a package
-    /// struct's are its declaration's ([`Self::declares_ref_field`]).
-    own_ref_fields: OwnRefFields,
     /// The program's checked tables, shared with HIR construction.
     checked: &'a std::sync::Arc<mojito_checked::checked::CheckedTables>,
     /// The HIR being lowered, whose blocks a region op's regions name.
@@ -3831,43 +3697,16 @@ impl<'a> Flatten<'a> {
         self.f.ref_bindings.insert(var);
     }
 
-    /// Whether the struct type `base` declares its field `field` `ref`:
-    /// one of the program's own structs as its declaration records, a
-    /// package struct as the package's declaration does.
-    fn declares_ref_field(&self, base: &Ty, field: &str) -> bool {
-        let Some((name, _)) = base.kind().as_non_simd_struct() else {
-            return false;
-        };
-        self.own_ref_fields.0.get(name).map_or_else(
-            || {
-                self.overloads
-                    .package_structure(name)
-                    .is_some_and(|declaration| declaration.declares_ref_field(field))
-            },
-            |fields| fields.iter().any(|declared| declared == field),
-        )
-    }
-
-    /// Whether the storage `place` designates holds a reference by
-    /// declaration ([`place_holds_reference`]).
+    /// Whether the storage `place` designates holds a reference as a `ref`
+    /// binding ([`place_holds_reference`]).
     fn place_holds_reference(&self, place: &MirPlace) -> bool {
-        place_holds_reference(place, self.f.binds_reference(place.root), |base, field| {
-            self.declares_ref_field(base, field)
-        })
+        place_holds_reference(place, self.f.binds_reference(place.root))
     }
 
-    /// Whether `place` ends at a field declared `ref`, whose slot stores
-    /// the handle a read of it loads. A place reached through a `ref`
-    /// binding (`r.src` over `ref r = w`) is one too: the binding names
-    /// the holder's storage, and the field's slot still stores the handle.
-    fn place_is_ref_field(&self, place: &MirPlace) -> bool {
-        !place.proj.is_empty() && self.place_holds_reference(place)
-    }
-
-    /// Load the handle the `ref` field `place` stores, as upstream loads
-    /// the field's `!lit.ref`: a `ref.make` of the field's slot, typed
-    /// `ref (ref T)`, and a `ref.read` of that borrow, typed as the field
-    /// declares its handle.
+    /// Load the handle the `!lit.ref` field `place` stores, as upstream
+    /// loads a by-reference capture out of closure storage: a `ref.make` of
+    /// the field's slot, typed `ref (ref T)`, and a `ref.read` of that
+    /// borrow, typed as the field's `!lit.ref`.
     fn load_field_handle(&mut self, location: SourceSpan, place: MirPlace) -> Reg {
         let root = place.root;
         let slot_ty = mir_place_handle_ty(
@@ -3885,43 +3724,8 @@ impl<'a> Flatten<'a> {
         self.read_stored_handle(location, root, borrow, handle)
     }
 
-    /// Read the value the `ref` field `place` refers to, as upstream loads
-    /// the field's `!lit.ref` and then loads through it: a `place.load` of
-    /// the handle the field's slot stores, typed as the field declares it,
-    /// and a `ref.read` of that handle typed `referent`.
-    fn load_field_value(&mut self, location: SourceSpan, place: MirPlace, referent: Ty) -> Reg {
-        let root = Some(place.root);
-        let handle = self.fresh_typed(
-            location.clone(),
-            root,
-            place.ty.clone().unwrap_or_else(Ty::error),
-        );
-        self.emit(MirInstr::LoadPlace {
-            dest: handle,
-            place,
-        });
-        self.read_field_handle(location, root, handle, referent)
-    }
-
-    /// Emit a `ref.read` of `handle`, a `ref` field's loaded handle in
-    /// `root`, typed `referent`: the value it refers to.
-    fn read_field_handle(
-        &mut self,
-        location: SourceSpan,
-        root: Option<VarId>,
-        handle: Reg,
-        referent: Ty,
-    ) -> Reg {
-        let read = self.fresh_typed(location, root, referent);
-        self.emit(MirInstr::ReadRef {
-            dest: read,
-            reference: handle,
-        });
-        read
-    }
-
-    /// Emit a `ref.read` of `borrow`, a borrow of a `ref` field's slot in
-    /// `root`, typed `handle`: the handle the field stores.
+    /// Emit a `ref.read` of `borrow`, a borrow of a `!lit.ref` field's slot
+    /// in `root`, typed `handle`: the reference the field stores.
     fn read_stored_handle(
         &mut self,
         location: SourceSpan,
@@ -3939,36 +3743,18 @@ impl<'a> Flatten<'a> {
 
     /// The value an operand at `place` passes ([`place_value_ty`]).
     fn place_value_ty<'p>(&self, place: &'p MirPlace) -> Option<&'p Ty> {
-        place_value_ty(place, self.f.binds_reference(place.root), |base, field| {
-            self.declares_ref_field(base, field)
-        })
+        place_value_ty(place, self.f.binds_reference(place.root))
     }
 
     /// [`Self::place_holds_reference`] for a HIR place, before it lowers:
-    /// a whole `ref` binding of reference type, or a member whose field is
-    /// declared `ref`.
+    /// a whole `ref` binding of reference type.
     fn hir_place_holds_reference(&self, place: &hir::HirPlace) -> bool {
-        match place.projections.last() {
-            None => {
-                matches!(place.ty.kind(), TyKind::Ref(_))
-                    && self
-                        .owner_vars
-                        .get(&place.owner)
-                        .is_some_and(|var| self.f.binds_reference(*var))
-            }
-            Some(hir::HirPlaceProjection {
-                kind: hir::HirPlaceProjectionKind::Field(field),
-                base_ty,
-                ..
-            }) => self.declares_ref_field(
-                match base_ty.kind() {
-                    TyKind::Ref(reference) => &reference.referent,
-                    _ => base_ty,
-                },
-                field,
-            ),
-            Some(_) => false,
-        }
+        place.projections.is_empty()
+            && matches!(place.ty.kind(), TyKind::Ref(_))
+            && self
+                .owner_vars
+                .get(&place.owner)
+                .is_some_and(|var| self.f.binds_reference(*var))
     }
 
     /// Whether a variable's slot is typed as a pointer, so a projected
@@ -5263,7 +5049,6 @@ fn lower_cfg_nested(
     declared: HashMap<VarId, Ty>,
     nested: &HashMap<mojito_types::origin::OwnerId, NestedInfo>,
     overloads: &std::sync::Arc<mojito_checked::package::ProgramOverloads>,
-    own_ref_fields: OwnRefFields,
     returns_reference: bool,
     reference_parameters: &[bool],
     inferred_reference_parameters: &[bool],
@@ -5326,7 +5111,6 @@ fn lower_cfg_nested(
             comptime_thunks: std::mem::take(comptime_thunks),
             parameter_reads: enclosing_binders.loop_bindings.iter().cloned().collect(),
             overloads: std::sync::Arc::clone(overloads),
-            own_ref_fields,
             checked: &cfg.checked,
             cfg,
             next_label: cfg.labels,
@@ -5641,18 +5425,11 @@ fn close_register_types(
                     }
                     None
                 }
-                // A whole `ref` binding's slot reads its referent; a `ref`
-                // field's place loads the handle it stores.
+                // A whole `ref` binding's slot reads its referent.
                 MirInstr::LoadPlace { dest, place } => Some((
                     dest,
                     place.ty.clone().map(|ty| {
-                        if place.proj.is_empty()
-                            && place_holds_reference(
-                                place,
-                                ref_bindings.contains(&place.root),
-                                |base, field| declarations.declares_ref_field(base, field),
-                            )
-                        {
+                        if place_holds_reference(place, ref_bindings.contains(&place.root)) {
                             deref(ty)
                         } else {
                             ty
@@ -5709,15 +5486,9 @@ fn close_register_types(
                     dest, base, field, ..
                 } => Some((
                     dest,
-                    reg_types.get(&base.0).and_then(|base| {
-                        struct_field(declarations, base, field).map(|ty| {
-                            if declarations.declares_ref_field(base, field) {
-                                deref(ty)
-                            } else {
-                                ty
-                            }
-                        })
-                    }),
+                    reg_types
+                        .get(&base.0)
+                        .and_then(|base| struct_field(declarations, base, field)),
                 )),
                 MirInstr::Index {
                     dest, base, index, ..

@@ -621,11 +621,6 @@ impl Checker {
                 .lookup_ref_binding(name)
                 .cloned()
                 .or_else(|| self.lookup_reference_parameter(name)),
-            ExprKind::Member { object, field } => {
-                let object_ty = self.infer(object).ok()?;
-                let (name, _) = object_ty.kind().as_non_pointer_struct()?;
-                super::indexing::declared_field_reference(self.structs.get(name)?, field).cloned()
-            }
             _ if expr.bracket_application().is_some() && self.is_variant_projection(expr) => self
                 .fact(&expr.source_span(), |facts| {
                     facts.interior_reference.as_ref()
@@ -671,39 +666,11 @@ impl Checker {
     }
 
     /// Infer the type stored by `expr` when the surrounding context expects a
-    /// reference-bearing value.  Normal expression inference intentionally reads
-    /// through a `ref`; a slot `declared_ref` (a `ref` field, as its
-    /// declaration says) instead binds the handle.  Keeping this contextual
-    /// and recursive avoids changing ordinary expression semantics for
-    /// tuples/lists which merely contain references.
-    pub(super) fn infer_storage_value(
-        &self,
-        expr: &Expr,
-        expected: &Ty,
-        declared_ref: bool,
-    ) -> Result<Ty, TypeError> {
+    /// reference-bearing value. Keeping this contextual and recursive avoids
+    /// changing ordinary expression semantics for tuples/lists which merely
+    /// contain references.
+    pub(super) fn infer_storage_value(&self, expr: &Expr, expected: &Ty) -> Result<Ty, TypeError> {
         match expected.kind() {
-            TyKind::Ref(_) if declared_ref => {
-                // Record ordinary read-through facts (expression/place types)
-                // for the argument span before resolving the handle: MIR place
-                // builders need them to type a ref-field projection such as
-                // `View(self.src, 0)`.
-                let _ = self.infer(expr);
-                // An owned place auto-borrows into a reference slot exactly as
-                // the equivalent `ref` binding would; a non-place argument (a
-                // temporary) materializes as an anonymous owned binding whose
-                // lifetime extends to the borrower's, upstream's rule.
-                self.infer_reference_value(expr)
-                    .or_else(|| self.materialized_reference_actual(expr).ok())
-                    .map(|reference| TyKind::Ref(reference).into())
-                    .ok_or_else(|| TypeError::TypeMismatch {
-                        expected: expected.to_string(),
-                        found: self
-                            .infer(expr)
-                            .map_or_else(|_| "<error>".to_string(), |ty| ty.to_string()),
-                        context: "reference-valued aggregate element".to_string(),
-                    })
-            }
             _ if tuple_elements(expected).is_some() => {
                 let expected_elements = tuple_elements(expected).expect("tuple elements");
                 let values = match &expr.kind {
@@ -722,7 +689,7 @@ impl Checker {
                     let actual = values
                         .iter()
                         .zip(expected_elements)
-                        .map(|(value, expected)| self.infer_storage_value(value, expected, false))
+                        .map(|(value, expected)| self.infer_storage_value(value, expected))
                         .collect::<Result<Vec<_>, _>>()
                         .map(nominal_tuple_type)?;
                     self.record_display_construction(expr, expected, true)?;
@@ -740,7 +707,7 @@ impl Checker {
                 };
                 if let Some(values) = values {
                     for value in values {
-                        let actual = self.infer_storage_value(value, expected_element, false)?;
+                        let actual = self.infer_storage_value(value, expected_element)?;
                         if !Self::storage_value_coerces(&actual, expected_element) {
                             return Err(TypeError::TypeMismatch {
                                 expected: expected_element.to_string(),
@@ -2941,7 +2908,7 @@ impl Checker {
                 .clone();
             for (i, arg) in args.iter().enumerate() {
                 let aty = if self.type_contains_reference(&elem) {
-                    self.infer_storage_value(arg, &elem, false)?
+                    self.infer_storage_value(arg, &elem)?
                 } else {
                     self.infer(arg)?
                 };
@@ -3002,7 +2969,7 @@ impl Checker {
         }
         for (index, (argument, expected)) in args.iter().zip(&elements).enumerate() {
             let actual = if self.type_contains_reference(expected) {
-                self.infer_storage_value(argument, expected, false)?
+                self.infer_storage_value(argument, expected)?
             } else {
                 self.infer(argument)?
             };

@@ -13,7 +13,6 @@ use mojito_symbol::symbol::{OverloadLookup, TRAIT_DISPATCH, qualified_method_sym
 use mojito_types::conformance::{
     Conformance, LIFECYCLE_TRAITS, StructTraitRule, struct_trait_rule,
 };
-use mojito_types::origin::{Mutability, Origin, RefSig, SigMutability, SigOrigin};
 use mojito_types::types::{TYPE_OF_ALL_TYPES, TyKind};
 
 /// How a consuming position takes its value: an ownership **move** into new
@@ -918,16 +917,10 @@ impl Checker {
                     .iter()
                     .map(|field| field.name.clone())
                     .collect(),
-                ref_fields: declaration
-                    .fields
-                    .iter()
-                    .filter(|field| field.reference.is_some())
-                    .map(|field| field.name.clone())
-                    .collect(),
                 declared_field_types: declaration
                     .fields
                     .iter()
-                    .map(|field| (field.ty.clone(), field.reference.clone()))
+                    .map(|field| field.ty.clone())
                     .collect(),
                 field_origin_arguments: HashMap::new(),
                 associated: HashMap::new(),
@@ -1344,10 +1337,6 @@ impl Checker {
             } else {
                 self.resolve_storage_annotation(&f.ty, super::StorageStrictness::Full)
             }
-            .and_then(|referent| match &f.reference {
-                Some(spec) => self.reference_field_ty(spec, referent),
-                None => Ok(referent),
-            })
             .map_err(|error| match error {
                 TypeError::NoSuchAssociatedType {
                     object_type,
@@ -3196,11 +3185,6 @@ impl Checker {
             .filter(|(_, info)| info.fieldwise_init)
             .map(|(name, info)| (name.clone(), self.fieldwise_conventions(info)))
             .collect();
-        let fieldwise_ref_params = own
-            .iter()
-            .filter(|(_, info)| info.fieldwise_init)
-            .map(|(name, info)| (name.clone(), Self::fieldwise_ref_params(info)))
-            .collect();
         let witness_tables = own
             .iter()
             .filter(|(_, info)| !info.witness_tables.is_empty())
@@ -3215,7 +3199,6 @@ impl Checker {
             associated_values,
             parameterized_values,
             fieldwise_conventions,
-            fieldwise_ref_params,
             witness_tables,
         }
     }
@@ -3225,75 +3208,16 @@ impl Checker {
     /// declares them from each field type's register passability: a read
     /// for a register-passable-trivial field (`ImmReg`), whose copy is the
     /// value itself, and `var` (`OwnedMem`) for any other, so a copy
-    /// happens in the caller, where a transfer or temporary elides it. A
-    /// field declared `ref` has a `ref` parameter, as a written
-    /// constructor's `ref [Self.o] field: T` is, binding the argument's
-    /// place.
+    /// happens in the caller, where a transfer or temporary elides it.
     pub(super) fn fieldwise_conventions(
         &self,
         info: &StructInfo,
     ) -> Vec<Option<mojito_ast::ast::ArgConvention>> {
         info.fields
             .iter()
-            .map(|(name, ty)| {
-                if info.declares_ref_field(name) {
-                    Some(mojito_ast::ast::ArgConvention::Ref)
-                } else {
-                    (!self.is_trivial_register_passable(ty))
-                        .then_some(mojito_ast::ast::ArgConvention::Var)
-                }
-            })
-            .collect()
-    }
-
-    /// The `ref` contract of each parameter of the fieldwise `__init__`
-    /// synthesized for `info`, as `lower_ref_sig` lowers a written
-    /// `ref [Self.o] field: T`: for a field declared `ref` whose origin is
-    /// the struct's binder `o`, the union of the parameters whose `ref`
-    /// fields name `o`, with
-    /// `o`'s declared mutability; for a concrete origin, that origin and
-    /// the field's mutability. Every other field's is absent.
-    pub(super) fn fieldwise_ref_params(info: &StructInfo) -> Vec<Option<RefSig>> {
-        info.fields
-            .iter()
-            .map(|(name, _)| {
-                let reference = super::indexing::declared_field_reference(info, name)?;
-                if let Origin::Param(binder) = &reference.origin {
-                    let mut members = info
-                        .fields
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, (other_name, _))| {
-                            super::indexing::declared_field_reference(info, other_name)
-                                .is_some_and(|other| other.origin == reference.origin)
-                        })
-                        .map(|(index, _)| SigOrigin::Param(index))
-                        .collect::<Vec<_>>();
-                    let origin = if members.len() == 1 {
-                        members.remove(0)
-                    } else {
-                        SigOrigin::union(members)
-                    };
-                    let mutability = info
-                        .origin_decl(*binder)
-                        .map_or(SigMutability::Infer, |decl| {
-                            super::origins::origin_decl_mutability(decl, &info.params)
-                        });
-                    return Some(RefSig {
-                        origin,
-                        mutability,
-                        address_space: reference.address_space.clone(),
-                    });
-                }
-                Some(RefSig {
-                    origin: concrete_sig_origin(&reference.origin),
-                    mutability: match reference.mutability {
-                        Mutability::Mutable => SigMutability::Mutable,
-                        Mutability::Immutable => SigMutability::Immutable,
-                        Mutability::Param(_) => SigMutability::Infer,
-                    },
-                    address_space: reference.address_space.clone(),
-                })
+            .map(|(_, ty)| {
+                (!self.is_trivial_register_passable(ty))
+                    .then_some(mojito_ast::ast::ArgConvention::Var)
             })
             .collect()
     }
@@ -5110,24 +5034,6 @@ fn reads_type_member(value_type: &Expr) -> bool {
         return false;
     }
     matches!(args.as_slice(), [mojito_ast::ast::ParamArg::Value(_)]) || foreign_member(object)
-}
-
-/// The contract origin a `ref` field's concrete (non-binder) origin
-/// declares, as `lower_ref_sig` lowers the same origin spelled in a
-/// parameter's clause.
-fn concrete_sig_origin(origin: &Origin) -> SigOrigin {
-    match origin {
-        Origin::Static => SigOrigin::Static,
-        Origin::Untracked { mutable } => SigOrigin::Untracked { mutable: *mutable },
-        Origin::UnsafeAny { mutable } => SigOrigin::UnsafeAny { mutable: *mutable },
-        Origin::Union(members) => SigOrigin::union(members.iter().map(concrete_sig_origin)),
-        Origin::MutCast(inner, _) => concrete_sig_origin(inner),
-        Origin::Param(_)
-        | Origin::SelfParam
-        | Origin::Projected(..)
-        | Origin::Place(_)
-        | Origin::Unbound => SigOrigin::Infer,
-    }
 }
 
 /// `Copyable`'s non-overridable `copy(self) -> Self` default: the

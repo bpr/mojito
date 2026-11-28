@@ -481,19 +481,11 @@ impl VmBackend {
             },
             through: place.through,
         };
-        // A parent reached through a `ref`-typed field (`self.src.data[i]`
-        // with `src: ref[origin] Optional[T]`) or a pointer element
+        // A parent reached through a pointer element
         // (`self.data[i].storage[1]`) is not raw storage: read it through
         // the reference walk, which chases stored handles mid-projection,
         // exactly like a plain `LoadPlace` does.
-        let recv = if prog.crosses_reference(&parent)
-            || parent.proj.last().is_some_and(|_| {
-                mojito_mir::mir::place_step_holds_reference(
-                    &parent,
-                    parent.proj.len() - 1,
-                    |ty, field| prog.mir.declarations.declares_ref_field(ty, field),
-                )
-            }) {
+        let recv = if mojito_mir::mir::place_crosses_pointer(&parent) {
             let composed = Value::Ref {
                 frame: frame_id.0,
                 slot: parent.root as usize,

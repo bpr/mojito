@@ -164,7 +164,7 @@ import (every compilation that links the bundled library):
   `def`, one struct method (with its struct's name and the symbol it
   lowers to), an inherited default's wrapper, a struct's synthesized
   fieldwise constructor (`CheckedProgram::synthesizes_fieldwise_constructor`:
-  an `@fieldwise_init` struct declaring no `__init__` and no `ref` field),
+  an `@fieldwise_init` struct declaring no `__init__`),
   destructor, copy constructor, or move constructor
   (`CheckedProgram::{synthesizes_destructor, synthesizes_copy_constructor,
   synthesizes_move_constructor}`: a struct declaring no `__deinit__`,
@@ -2144,8 +2144,7 @@ projection inside it (`Checker::materialize_borrow_place` over
 `temporary_field_chain`), as upstream's `!lit.ref` field projection of an
 rvalue: MIR's `lower_projected_reference_place` projects the field off
 `materialized_temporary_base_place`, so the temporary lives as long as the
-borrower. A chain stops at a `ref` field, whose referent is not the
-temporary's storage. A subscript view temporary
+borrower. A subscript view temporary
 (`MultiIndex`/`Slice`/`Index` with a `BorrowViewResult`) in any argument
 list or operator operand anchors in `$arg_loan_r` like a loan-carrying call
 temporary in a plain call — no consumer channel retains it, so the anchor
@@ -2691,40 +2690,28 @@ other temporary (`Flatten::materialize_operand`), as upstream passes the
 `!lit.ref` of its callable-bound `read` parameter; that immutable address
 does not rebind the slot, so `callable_targets` still resolves the
 callable it holds (`rebound_variables`). A retained place that holds a
-reference (a `ref` field, a `ref` binding's slot) passes the reference it
-holds, as upstream passes the `!lit.ref` the field or binding is
+reference, a `ref` binding's slot, passes the reference it holds, as
+upstream passes the `!lit.ref` the binding is
 (`Flatten::forward_stored_handle`, `mir::call_addresses::stored_handle`,
-`StoredHandle`): the read through a `ref` field becomes a `ref.make` of
-the field's slot, typed `ref (ref T)`, and a `ref.read` of that borrow,
-typed as the field declares its handle, as upstream loads the field's
-`!lit.ref`; the read through a `ref` binding becomes a `ref.make` of its
-slot through itself; and a subscript store's setter takes the same
-reference of its base. A `ref.make` therefore always borrows the storage
-its place designates and never forwards a handle that storage holds: a
-`ref s = self.src` binding and a `for x in self.src` loop's retained
-source load the stored handle the same way (`Flatten::bind_stored_handle`,
-`borrow_iteration_source`), and so does a closure body's by-reference
-capture, from its storage's `!lit.ref` value field, declared no `ref`
-(`capture_storage_prologue`). A value read of a `ref` field is the
-field's `place.load`, typed as the handle its slot stores, and a `ref.read`
-of that handle, as upstream loads the field's `!lit.ref` and then loads
-through it (`Flatten::load_field_value`, `Flatten::field_load`,
-`Flatten::field_referent`); the verifier rejects a `place.load` of a `ref`
-field typed otherwise (`verify_reference_instruction`). A write of a
-`ref` field's referent is likewise the field's `place.load` of its handle,
-the destruction of the referent it replaces, and a `ref.write` through the
-handle, as upstream loads the field's `!lit.ref` and stores through it
-(`Flatten::write_field_referent`, `lower_stmt.rs`); a `place.store` to a
-`ref` field stores the handle it is given, and the verifier rejects one
-whose source is typed otherwise. Neither backend reads or writes through a
-projected place's stored handle: only a whole `ref` binding's slot reads
-and writes its referent (the VM's `load_place_value` and `Store` arm,
-Pliron's `LoadPlace` arm and `aliased_receiver_address`). The operand is the only record of the storage a
-call names: no call-shaped instruction carries a place table beside its
-operands, as upstream's `lit.call` carries none. The inliner binds a
-parameter passed a `ref` field to the handle it stores (`place_binding`),
-and one passed a reference register with no place, a loaded field
-handle among them, to that register (`HandleSource::Register`).
+`StoredHandle`): the read through it becomes a `ref.make` of its slot
+through itself, and a subscript store's setter takes the same reference
+of its base. No field holds a reference by declaration, as upstream has
+no `ref` field: a field typed `!lit.ref` holds a reference value, which a
+`place.load` of the field yields and a `place.store` stores, as upstream's
+`lit.ref.load` and `lit.ref.store` of the field do. A `ref.make`
+therefore always borrows the storage its place designates and never
+forwards a handle that storage holds. A closure body's by-reference
+capture loads the reference its storage's `!lit.ref` value field holds,
+a `ref.make` of the field's slot and a `ref.read` of that borrow
+(`capture_storage_prologue`, `Flatten::load_field_handle`). Neither
+backend reads or writes through a projected place's stored reference:
+only a whole `ref` binding's slot reads and writes its referent (the VM's
+`load_place_value` and `Store` arm, Pliron's `LoadPlace` arm and
+`aliased_receiver_address`). The operand is the only record of the
+storage a call names: no call-shaped instruction carries a place table
+beside its operands, as upstream's `lit.call` carries none. The inliner
+binds a parameter passed a reference register with no place to that
+register (`HandleSource::Register`).
 Backends read the operand: the VM binds the reference, and Pliron passes
 its pointer as upstream's LLVM lowering passes a `!lit.ref`
 (`call_operand_value`, `by_address_operand`, `lower/abi.rs`); a reference
@@ -2825,17 +2812,12 @@ substitution made concrete) binds nothing and is not yet checked
 (R2328, R2329, R2330). A MIR text
 artifact older than 1.192 is upgraded as it loads
 (`call_addresses::upgrade_call_operands`), and one older than 1.198 has its
-operands over a place holding a reference forwarded
-(`call_addresses::upgrade_stored_handles`), and one older than 1.232 has
-each `ref.make` that forwarded a `ref` field's stored handle split into a
-borrow of the slot and a `ref.read` of it
-(`call_addresses::split_stored_handle_forwards`), and one older than 1.233
-has each `place.load` of a `ref` field typed as its referent split into a
-load of the stored handle and a `ref.read` of it
-(`call_addresses::split_stored_handle_loads`), and one older than 1.235
-has each `place.store` of a referent into a `ref` field split into a load
-of the stored handle and a `ref.write` through it
-(`call_addresses::split_stored_handle_stores`). Every load-time upgrade reads an
+operands over a `ref` binding's slot forwarded
+(`call_addresses::upgrade_stored_handles`). A struct an artifact older
+than 1.241 declares with a `ref` field (a `ref_fields` list, or before
+1.225 a `ref`-tagged field) is rejected at load, as upstream has no such
+field and its older loads and stores have no value-field reading
+(`parse/decls.rs`). Every load-time upgrade reads an
 older call's operand places from the reader's side table
 (`mir/legacy_places.rs`, `LegacyOperandTables`), paired with the
 call-shaped instructions of each function in decode order, as an MLIR
@@ -3428,58 +3410,48 @@ other declaration is a value binding. The binding's published type stays
 A module-scope `ref` binding has no interface carrier, so a package refuses
 to export one.
 
-A struct field is a reference by the same rule: a `ref` field is its
-declaration's fact, `StructInfo::ref_fields`, recorded at shell
-registration from the field's `ref` annotation. A field read reads through
-(`infer_member`, `infer_reference_value` via `declared_field_reference`;
-MIR spells that read as the field's handle load and a `ref.read` of it),
-a field place stores a reference (`place_reference_storage`), and a
-fieldwise parameter is `ref` (`fieldwise_conventions`,
-`fieldwise_ref_params`, the fieldwise tail of `infer_construction`) only
-when the field is recorded, never because its type is `TyKind::Ref`; a
-`!lit.ref` field holds a reference value. The field's stored type stays
-`TyKind::Ref`, as upstream's storage is `!lit.ref`, and MIR's fieldwise
-constructor (`lower_fieldwise_members`) takes a `ref` parameter from the
-published `CheckedField::fieldwise_convention`.
+No struct field is a reference by declaration, as upstream has no `ref`
+field: the pin rejects `var src: ref[o] T` at parse
+(`assets/parse_error/ref_struct_field.mojo`), and Mojito's parser rejects
+it with the pin's words. A field whose type is a reference is an ordinary
+`!lit.ref` value field: a read of it yields the reference value, a store
+stores one, and a fieldwise parameter's convention is its type's
+(`fieldwise_conventions`).
 
 MIR lowering decides by the same declarations. Whether a place holds a
 reference that a read goes through and a borrow forwards is
 `place_holds_reference`, MIR's `place_reference_storage`: a whole root
-holds one when it is a `ref` binding (`MirFunction::binds_reference`), a
-member when its field is declared `ref` (`MirStructDeclaration::ref_fields`,
-published from `CheckedField::reference`; `MirDeclarations::declares_ref_field`
-after lowering, `Flatten::declares_ref_field` during it, a package struct's
-read from the package scope), and no element ever does. A handle's type
-(`mir_place_handle_ty`), a stored handle's load (`stored_handle`), a
-`ref`-field store or augmented assignment, register-type closure's
-read-through, and the synthesized copy and move of a `ref` field all ask it,
-never a place's `TyKind::Ref` type. A capture reads through only a captured
-`ref` binding (`CheckedCapture::binds_reference`). A closure storage's
-by-reference capture (`CheckedStorageField::reference`, upstream's
-`isByReferenceCapture`) is a `!lit.ref` value field over the storage's
-origin parameter, declared no `ref`: its `__init__` takes the capture as a
-`ref` parameter and stores the reference with a `place.store`, and the
-body loads it with a `ref.make` of the field and a `ref.read`, as
-upstream's `ClosureEmitter` spells `lit.ref.store` and
-`lit.ref.struct.ger` + `lit.ref.load`.
+holds one when it is a `ref` binding (`MirFunction::binds_reference`),
+and no member or element ever does. A handle's type
+(`mir_place_handle_ty`), a stored handle's forward (`stored_handle`), an
+augmented assignment, and register-type closure's read-through all ask
+it, never a place's `TyKind::Ref` type. A capture reads through only a
+captured `ref` binding (`CheckedCapture::binds_reference`). A closure
+storage's by-reference capture (`CheckedStorageField::reference`,
+upstream's `isByReferenceCapture`) is a `!lit.ref` value field over the
+storage's origin parameter: its `__init__` takes the capture as a `ref`
+parameter and stores the reference with a `place.store`, and the body
+loads it with a `ref.make` of the field and a `ref.read`, as upstream's
+`ClosureEmitter` spells `lit.ref.store` and `lit.ref.struct.ger` +
+`lit.ref.load`.
 
 Both backends decide by the same declarations. The VM and Pliron read
 through or write through a stored handle only where
 `place_holds_reference` says a place holds one (`Prog::holds_reference`,
-Pliron's `holds_reference`), and re-borrow one only from a whole `ref`
-binding's slot: a `ref.make` of a `ref` field's place is the slot's
-address, whose handle a `ref.read` loads; a walk chases a handle mid-place only at a
-step `place_step_holds_reference` names, a field declared `ref`
-(`place_crosses_declared_reference`, the VM's `place_crosses_reference`),
-and a whole slot holds an address only when `MirFunction::binds_address`
-says so (a `ref` binding, or a parameter slot typed as a reference to the
-value it declares). A call passes an operand as its `!lit.ref` pointer only
-when `addressed_registers` names it, upstream's `LowerArgConventions` fact:
-a `ref<P>` against the `P` its parameter takes, so a `!lit.ref` value passed
-at a `!lit.ref` parameter is passed by value. The VM holds a reference of
-either tag as a `Value::Ref` (`address_as`), and reads a root slot's handle
-through only where the slot's declaration makes it an address (a `ref`
-binding, or a parameter `mir::address_parameters` passes by address).
+Pliron's `LoadPlace`, receiver, and `ref.make` arms), and re-borrow one
+only from a whole `ref` binding's slot: a `ref.make` of a `!lit.ref`
+field's place is the slot's address, whose reference a `ref.read` loads;
+a walk chases a handle mid-place only at a non-final pointer step
+(`place_crosses_pointer`), and a whole slot holds an address only when
+`MirFunction::binds_address` says so (a `ref` binding, or a parameter
+slot typed as a reference to the value it declares). A call passes an
+operand as its `!lit.ref` pointer only when `addressed_registers` names
+it, upstream's `LowerArgConventions` fact: a `ref<P>` against the `P` its
+parameter takes, so a `!lit.ref` value passed at a `!lit.ref` parameter is
+passed by value. The VM holds a reference of either tag as a `Value::Ref`
+(`address_as`), and reads a root slot's handle through only where the
+slot's declaration makes it an address (a `ref` binding, or a parameter
+`mir::address_parameters` passes by address).
 
 A call's result is a reference by the same rule: the callee's `ref`
 result convention, never its result type. The check records
@@ -3755,7 +3727,7 @@ is satisfiable and conformance succeeds. The borrowed `Iterable` proof protocol
 uses this origin-parameterized member, and the bundled List/Set iterator
 carries its origin in place (with an infer-only `Bool` binding its
 `mut=`, which erases), iterates itself through upstream's
-`IteratorType[...] = Self` alias, borrows its source through a `ref` field, and
+`IteratorType[...] = Self` alias, borrows its source through a `Pointer` field, and
 yields element references whose mutability the checker resolves from the
 source at each loop site. Concrete List/Set/Dict borrowed iteration
 keeps its checker-attached interior `element` loan; the mapping iterators
@@ -6344,7 +6316,7 @@ slot (`MoveContext::setup_owners`), so a move of an owner before that read
 makes it a use of the moved value. A by-value call operand's reference result
 holds setup loans in its hidden `$call_ref_r` slot until the call's setup
 reads it, since Mojo judges argument exclusivity at the call itself. A `ref`
-binding's own slot (a declared `ref`, a destructuring `ref` leaf, and the
+binding's own slot (a `ref` binding, a destructuring `ref` leaf, and the
 hidden `match` subject, element, and sequence references) holds setup loans
 for its whole life, since upstream's `ref` binding names an origin rather
 than borrowing its owner: the owner may be read, written, or referenced
@@ -7034,15 +7006,11 @@ of the source into `self`'s through a `value.copy` naming the field's
 constructor or a `place.move`, as
 upstream synthesizes a fieldwise `__copyinit__` and `__moveinit__` for
 every struct that declares none; a copy or move of the struct names it and
-reaches its fields' constructors through its body. A `ref` field's copy and
-move both store the handle the source field holds (`ref.make` of the
-source field, `place.store_ref` into `self`'s), since a load of such a
-field reads through it; the VM's `MakeRef` of a `ref`-typed place is the
-handle that place's storage holds, as the native address of such a place
-is the stored pointer's. A closure storage's by-reference capture field is
-a `!lit.ref` value declared no `ref`, so its copy and move are the
-reference value's `place.load` or `place.move` and `place.store`, as
-upstream copies a `!lit.ref` trivially. Captures, variant
+reaches its fields' constructors through its body. A `!lit.ref` field,
+such as a closure storage's by-reference capture, holds a reference value,
+so its copy and move are the reference value's `place.load` or
+`place.move` and `place.store`, as upstream copies a `!lit.ref`
+trivially. Captures, variant
 payloads (moved in, MIR text 1.101), reference-read results, and
 `T(copy=x)` still find their constructor from the type (`mir::relocated_structs`, which closes over the
 fields only of a struct recording no such member).
@@ -7058,23 +7026,13 @@ parameter's convention once (`Checker::fieldwise_conventions`, recorded as
 `ConformanceFacts::fieldwise_conventions` and carried on each
 `CheckedField::fieldwise_convention` into the unit): a read for a
 register-passable-trivial field (upstream's `ImmReg`) and `var` for any
-other (`OwnedMem`), whose body moves the argument in. A `ref` field's
-parameter, which upstream has no counterpart of, is the `ref [Self.o]
-field: T` a written constructor spells: `ref`, of the referent type, its
-contract the one `lower_ref_sig` gives that spelling
-(`Checker::fieldwise_ref_params`: the union of the parameters whose fields
-name the same origin binder, with the binder's declared mutability),
-recorded as `ConformanceFacts::fieldwise_ref_params` and carried on each
-`CheckedField::fieldwise_ref`; its body stores a `ref.make` of the
-parameter into the field. The fieldwise tail of
+other (`OwnedMem`), whose body moves the argument in. The fieldwise tail of
 `Checker::infer_construction` names `S.__init__` as the construction's
 `overload_target` and binds the arguments as that `__init__`'s call
 (`record_constructor_call` over `ConstructorBinding::fieldwise`), so a
 copied place is copied in the caller and moved in, a transfer or temporary
 is moved in once, as the pin runs them
-(`assets/ok/fieldwise_init_owned_arguments.mojo`), and a `ref` field's
-argument retains its place, lends it to the value, and is alias-checked as
-a written constructor's. The constructor inlines like any `nodebug` one,
+(`assets/ok/fieldwise_init_owned_arguments.mojo`). The constructor inlines like any `nodebug` one,
 so `sroa` and `mem-2-reg` see its field stores and an unread struct
 parameter leaves the caller's instance key
 (`assets/ok/fieldwise_constructor_instances.mojo`).
@@ -7094,8 +7052,8 @@ the call alone over its register, or, where its block read the register
 through a reference with nothing written since, over that reference, or,
 where its block loaded the register from a place with nothing written
 since, over a `ref.make` of that place, as upstream's `copy: Self` takes
-the source's `!lit.ref`; a place holding a declared `ref` field's handle,
-read through to its referent, passes the handle itself, loaded again. Ending
+the source's `!lit.ref`; a `ref` binding, read through to its referent,
+passes the handle itself, loaded again. Ending
 a reference binding, or any slot that runs no destructor, writes nothing:
 drop elaboration may end the slot a loaded place lies in or goes through
 at the load, its last use, and the call then ends it after itself instead,
@@ -7366,11 +7324,7 @@ current Mojo:
   `load_temporary_field` leaves alone, projects that reference's place
   (`lower_projected_reference_place`, from `Flatten::member_expr`), so its
   copy passes the field's place as upstream's copy of a `!lit.ref` field
-  does. A declared `ref` field's load is its stored handle, off a
-  temporary as off a named local (`Flatten::field_load`): a value use
-  reads the referent through it with a `ref.read`, and a method receiver
-  or a place operation keeps the handle. Only a base no
-  storage holds keeps the register `GetField`.
+  does. Only a base no storage holds keeps the register `GetField`.
 - A scalar `LoadPlace` borrows its owner for the one instruction consuming
   the loaded register (the register-loan dataflow's single-hop retention).
   A scalar read through a reference — a `ReadRef`, or a `LoadPlace` through
@@ -8212,13 +8166,7 @@ point where a slot declared in a loop is uninitialized again.
   pointer-typed root read `through` itself designates, in
   `verify::place_base_ty`, the VM's `hold_register_fields`, and Pliron's
   place walker. A `mut` or `ref` parameter
-  is the caller's place the call passes, except a `ref` field reached
-  directly (a projected place of a `ref` type with no `through`), whose
-  address is the handle the field stores: the parameter is then its own
-  slot, which the call's block initializes with that handle (a `ref.make`
-  of the field and a `ref.read`, as the synthesized copy of a `ref` field
-  reads it), and each callee place on it goes `through` that slot, as the
-  VM and Pliron bind such an argument at a call (R1277). A `read` argument with no
+  is the caller's place the call passes. A `read` argument with no
   such place, an owned temporary such as a call's result, binds as a value
   when its parameter type's drop runs no code
   (`MirDeclarations::drop_runs_no_code`), as upstream substitutes a
@@ -9263,7 +9211,7 @@ upstream's nested pipeline.
   parameter carries that parameter's inferred binder, so a `ref self`
   accessor inlines at a mutable caller (R1339).
 - **Backends.** An inlined reference reached through a handle a slot
-  stores (a `to=` pointer or `ref` field) outlives that slot: the VM roots
+  stores (a `to=` pointer field) outlives that slot: the VM roots
   a `ref.make` at the handle's referent as it makes it
   (`canonical_reference_parts`), as the native address does, where it had
   re-rooted a reference only when a frame returned it. An inlined
@@ -9497,10 +9445,8 @@ concrete verifier rejects a reference slot read as its handle.
   by address (`ref.make`) to a parameter of a value type binds the place,
   not the address (`passes_address`: the call's `ref<P>` operand at a `P`
   parameter, `mir::addressed_operand`). A parameter bound to a handle
-  (`Binding::Handle`) takes it from a field declared `ref`
-  (`mir::place_holds_reference` against the struct's `ref_fields`) or from
-  such a by-address register, never from a place's or register's
-  `TyKind::Ref` type, and a bound place is a caller's reference, for the
+  (`Binding::Handle`) takes it from such a by-address register, never from
+  a place's or register's `TyKind::Ref` type, and a bound place is a caller's reference, for the
   inferred `mut` binder and for a store in place, when its root is a `ref`
   binding (`MirFunction::binds_reference`).
 
@@ -9545,9 +9491,7 @@ value's `field.get` are the identity, and a `Proj::Field` over it
 addresses offset 0, the field's storage. Three VM rules narrow the VM's
 representation, each decided in `build_structs`, and are the VM's alone:
 
-- A struct declaring a `ref` field stays boxed, a filter no struct
-  reaches since closure storage declares none (R2668 deletes it). A
-  closure storage of one by-reference capture is held as its `!lit.ref`
+- A closure storage of one by-reference capture is held as its `!lit.ref`
   field, as at the pin: its slot holds the reference value, and a
   `ref.make` of its whole place is the slot's own address, never the
   handle it holds, as upstream's `struct_gep` of a one-element struct is

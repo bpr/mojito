@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2677**.
+Next free ID: **R2678**.
 
 ## Ordered Work
 
@@ -13136,49 +13136,21 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on R1946.
   - Model: Opus, Not Planned.
 
-- [ ] **R2668 The `ref`-field machinery outlives its last producer**
+- [ ] **R2677 `MirInstr::StoreRef` outlives its last producer**
 
-  Once closure storage declares no `ref` field (R2667), nothing does, but
-  the facts and paths for one remain.
-  - Delete the facts first, so the build lists every reader:
-    `StructInfo::ref_fields` (`checker.rs`), `ref_fields` and the field's
-    `reference` in `mojito-checked/src/declaration.rs`,
-    `MirStructDeclaration::ref_fields` (and its MIR text field, with a
-    schema bump), `MirDeclarations::declares_ref_field`,
-    `Flatten::declares_ref_field`, and `OwnRefFields` (`mir.rs`).
-  - Then delete each reader's `ref`-field branch: the VM's
-    `StoredHandle` (`vm/references.rs`) and `build_structs` filter, the
-    `ref.read` and `ref.write` lowering of a field read and write
-    (`docs/architecture.md`, "a `ref` field"), the interior-origin
-    branch (`checker/origins/interior.rs`), and the parser's
-    `Param::reference` for a field.
-  - The readers R2667 left behind, each firing for no struct since
-    closure storage holds its by-reference captures as `!lit.ref` value
-    fields:
-    - `lower_synthesized_member`'s `ref_fields` branch and the
-      `MirInstr::StoreRef` producers of a `ref` field (`mir.rs`,
-      `lower_stmt.rs`).
-    - `lower_copies_and_moves`'s declared-ref argument (`analysis.rs`,
-      `inline_parametric.rs`, `native/mono/specializer.rs`), and
-      `stored_field_handle` (`inline_parametric.rs`).
-    - `place_step_holds_reference` (`mir.rs`, the VM's `references.rs`,
-      Pliron's `lower/places.rs`) and Pliron's `holds_reference`
-      (`lower/abi.rs`).
-    - The checker's `fieldwise_initializer_sig` guard
-      (`method_calls/type_receivers.rs`).
-  - Keep `CheckedStorageField::reference`: it is upstream's
-    `isByReferenceCapture`, the capture's convention, not a declared
-    `ref` field.
-  - Update `docs/architecture.md`'s `ref`-field passages and
-    `docs/symbol-map.md` with the deletion.
-  - Depends on R2667.
+  Since R2668 no lowering emits `place.store_ref`, and upstream has no such op: its `lit.ref.store` of a reference into a `!lit.ref` field is a plain `place.store`.
+  - Delete the variant (`crates/mojito-mir/src/mir/ir.rs`) and every arm: `verify.rs`, `verify/{instr,places,regs}.rs`, `visit.rs`, `param_uses.rs`, `text.rs`, `text/write.rs`, `text/parse/instrs.rs`, the analysis `interior.rs`, `moves.rs`, `loans.rs`, and `scan.rs`, the VM's `exec.rs`, and Pliron's `lower/{instr,support}.rs` and `capability.rs`.
+  - Drop its rows from `conformance/pliron-capability.tsv`, `docs/vm-instruction-set.md`, `docs/mir-text-format.md`, and `docs/notes/pliron-stage4.md`.
+  - Check first that every older artifact spelling `place.store_ref` declares a `ref` field, which the 1.241 reader rejects; if one does not, bump the schema and reject the op at load.
+  - Tests: `tests/verify_test.rs`'s `verifier_checks_store_ref_source_type_and_permission`, the `parse/tests.rs` sample instruction, and `tests/mir_test.rs`'s `StoreRef` assertion.
+  - Depends on R2668.
   - Model: Opus, Planned.
 
 - [ ] **R538 Storage paths for reference-valued elements outlive the last spelling of one**
 
   Problem: the checker, MIR, VM, and native backend keep paths for an element whose type is itself `ref[o] T`, though `List[ref[o] T]` and `Tuple[ref[o] T]` are now rejected at parse, as at the pin.
   - Sites: `infer_list_construction` and the `Tuple` arm of `infer_storage_value` in the checker, the element-slot comments in `crates/mojito-mir/src/mir/lower_stmt.rs` and `mir/verify/instr.rs`, `MirInstr`'s element-handle note in `mir.rs`, and `lower_make_ref` in `crates/mojito-pliron/src/lower/ctors.rs`.
-  - Some of these served closure capture storage's `ref` fields until R2667. Delete only a branch whose sole trigger is a top-level reference element, and the rest with R2668.
+  - Some of these served closure capture storage's `ref` fields until R2667. Delete only a branch whose sole trigger is a top-level reference element; the `ref`-field ones went with R2668.
   - A bare `List[ref Int]` is a parse error too since R2537, so no source spelling forms a `Ty::Ref` element type.
   - Probe: the checker's element peels over an aggregate element type (`indexing.rs`'s element arms, `infer_reference_value`'s `Index` arm, `statements.rs`'s element read) fire on no corpus fixture. Once `!lit.ref` merges into `TyKind::Ref` (R2511) they would read through a `!lit.ref` alias element.
   - Depends on nothing.

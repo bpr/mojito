@@ -19,8 +19,8 @@ use mojito_checked::checked::CheckedConst;
 use mojito_common::timing;
 use mojito_hir::hir::VarId;
 use mojito_mir::mir::{
-    ConcreteMir, Const, MirBlock, MirDeclarations, MirFunction, MirInstr, MirIntrinsicSubscript,
-    MirPlace, MirProgram, MirResultAdapter, MirSubscriptArg, MirTerm, Proj, Raises, Reg,
+    ConcreteMir, Const, MirBlock, MirFunction, MirInstr, MirIntrinsicSubscript, MirPlace,
+    MirProgram, MirResultAdapter, MirSubscriptArg, MirTerm, Proj, Raises, Reg,
 };
 use mojito_native_core::target::NativeTarget;
 use mojito_types::ct::CtValue;
@@ -1356,21 +1356,14 @@ impl Prog {
         }
     }
 
-    /// Whether `place` of `function` holds a reference by declaration
+    /// Whether `place` of `function` holds a reference by its binding
     /// ([`mojito_mir::mir::place_holds_reference`]): its root's `ref`
-    /// binding, whose load and store go through it, or a field declared
-    /// `ref`, whose slot stores the handle. Only a place of reference type
-    /// can, which spares the declaration lookup elsewhere.
+    /// binding, whose load and store go through it.
     fn holds_reference(&self, function: usize, place: &MirPlace) -> bool {
-        place
-            .ty
-            .as_ref()
-            .is_some_and(|ty| matches!(ty.kind(), mojito_types::types::TyKind::Ref(_)))
-            && mojito_mir::mir::place_holds_reference(
-                place,
-                self.mir.functions[function].1.binds_reference(place.root),
-                |ty, field| self.mir.declarations.declares_ref_field(ty, field),
-            )
+        mojito_mir::mir::place_holds_reference(
+            place,
+            self.mir.functions[function].1.binds_reference(place.root),
+        )
     }
 
     /// Whether slot `var` of `function` holds an address a read goes
@@ -1383,12 +1376,6 @@ impl Prog {
                 .get(var as usize)
                 .copied()
                 .unwrap_or(false)
-    }
-
-    /// Whether `place` reaches storage through a handle stored below its
-    /// root, by declaration ([`mojito_mir::mir::place_crosses_declared_reference`]).
-    fn crosses_reference(&self, place: &MirPlace) -> bool {
-        references::place_crosses_reference(place, &self.mir.declarations)
     }
 
     /// Whether `function`'s calls pass `register` as a reference to the
@@ -1990,8 +1977,7 @@ struct ContinuationAdapter {
 
 /// Build the VM registry from declaration metadata carried by MIR. Every
 /// instance of a template is held or none is: each has the template's
-/// unconditional register-passability, which the declared-`ref` field
-/// filter, reaching no struct, never splits, and an erased instance
+/// unconditional register-passability, and an erased instance
 /// (`B$mono$V$REMOVED$ARG`) lays out as every instance agreeing on its
 /// kept arguments.
 fn build_structs(declarations: &mojito_mir::mir::MirDeclarations) -> HashMap<String, StructDef> {
@@ -2010,7 +1996,6 @@ fn build_structs(declarations: &mojito_mir::mir::MirDeclarations) -> HashMap<Str
                         .collect(),
                     register_field: declarations
                         .register_field(&declaration.name)
-                        .filter(|(field, _)| !declaration.declares_ref_field(field))
                         .map(|(field, _)| field.clone()),
                 },
             )
@@ -2359,7 +2344,6 @@ mod held_struct_tests {
             fields: (0..fields)
                 .map(|at| (format!("f{at}"), Ty::int()))
                 .collect(),
-            ref_fields: Vec::new(),
             fieldwise_init: true,
             param_decls: Vec::new(),
             explicit_destructors: HashMap::new(),

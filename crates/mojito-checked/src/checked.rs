@@ -3109,14 +3109,6 @@ pub struct CheckedField {
     /// fieldwise `__init__` ([`ConformanceFacts::fieldwise_conventions`]);
     /// absent for a read, and for a struct with no such constructor.
     pub fieldwise_convention: Option<ArgConvention>,
-    /// The `ref` contract of a `ref` field's parameter in that `__init__`
-    /// ([`ConformanceFacts::fieldwise_ref_params`]); absent for any other
-    /// field.
-    pub fieldwise_ref: Option<mojito_types::origin::RefSig>,
-    /// The field is declared `ref`: its storage holds a reference that a
-    /// read goes through, as upstream decides from the field declaration.
-    #[serde(default)]
-    pub reference: bool,
 }
 
 /// A struct's associated `comptime` member.
@@ -4853,14 +4845,8 @@ pub struct ConformanceFacts {
     /// `StructEmitter::synthesizeFieldwiseInit` declares them from each
     /// field type's register passability: a read (`None`, upstream's
     /// `ImmReg`) for a register-passable-trivial field, and `var`
-    /// (`OwnedMem`) for any other. A `ref` field's parameter is `ref`, as a
-    /// written constructor's `ref [Self.o] field: T` is.
+    /// (`OwnedMem`) for any other.
     pub fieldwise_conventions: HashMap<String, Vec<Option<ArgConvention>>>,
-    /// The `ref` contract of each parameter of a struct's synthesized
-    /// fieldwise `__init__`, aligned with
-    /// [`Self::fieldwise_conventions`]: a `ref` field's is the one a written
-    /// `ref [Self.o]` parameter declares, and every other field's is absent.
-    pub fieldwise_ref_params: HashMap<String, Vec<Option<mojito_types::origin::RefSig>>>,
     /// Each own struct's witness tables; see
     /// [`crate::declaration::StructDeclaration::witness_tables`].
     pub witness_tables: HashMap<String, Vec<crate::declaration::WitnessTable>>,
@@ -5505,7 +5491,6 @@ pub(crate) struct Signatures<'a> {
     pub(crate) generic_parameters: &'a HashMap<GenericSite, Vec<mojito_types::types::ParamDecl>>,
     pub(crate) declaration_effects: &'a HashMap<AnnotationSite, DeclarationEffect>,
     pub(crate) fieldwise_conventions: &'a HashMap<String, Vec<Option<ArgConvention>>>,
-    pub(crate) fieldwise_ref_params: &'a HashMap<String, Vec<Option<mojito_types::origin::RefSig>>>,
     pub(crate) declaration_symbols: &'a HashMap<GenericSite, String>,
 }
 
@@ -5678,19 +5663,15 @@ impl Signatures<'_> {
         &self,
         module: Option<&String>,
         structure: &str,
-        declared: impl Iterator<Item = (String, bool)>,
+        declared: impl Iterator<Item = String>,
     ) -> Vec<CheckedField> {
         let conventions = self.fieldwise_conventions.get(structure);
-        let ref_params = self.fieldwise_ref_params.get(structure);
         declared
             .enumerate()
-            .map(|(field, (name, reference))| CheckedField {
+            .map(|(field, name)| CheckedField {
                 name,
-                reference,
                 fieldwise_convention: conventions
                     .and_then(|conventions| conventions.get(field).copied().flatten()),
-                fieldwise_ref: ref_params
-                    .and_then(|ref_params| ref_params.get(field).cloned().flatten()),
                 ty: self
                     .checked_types
                     .get(&AnnotationSite::StructField {

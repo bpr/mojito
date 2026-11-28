@@ -1035,13 +1035,11 @@ impl Checker {
     /// Bind the struct origin binders a `@fieldwise_init` construction's
     /// field types name from the arguments filling those fields, checking
     /// them against the explicitly applied origins like a hand-written
-    /// constructor's parameters. A field declared `ref` binds from the
-    /// argument's place, as its `ref` parameter retains it.
+    /// constructor's parameters.
     pub(in crate::checker) fn bind_fieldwise_origins(
         &self,
         struct_name: &str,
         info: &crate::checker::StructInfo,
-        args: &[Expr],
         arg_tys: &[Ty],
         explicit: &[super::super::BoundOrigin],
     ) -> Result<ConstructorOriginBindings, TypeError> {
@@ -1052,29 +1050,8 @@ impl Checker {
         };
         let mut bindings = ConstructorOriginBindings::default();
         let params = &info.params;
-        for (((field, pattern), expression), actual) in info.fields.iter().zip(args).zip(arg_tys) {
+        for ((field, pattern), actual) in info.fields.iter().zip(arg_tys) {
             let context = || format!("field '{field}' of '{struct_name}'");
-            // A reference field binds from the argument's origin when the
-            // argument's own type carries no reference.
-            let reference_actual;
-            let actual = match (pattern.kind(), actual.kind()) {
-                (TyKind::Ref(_), TyKind::Ref(_)) => actual,
-                (TyKind::Ref(declared), _) if info.declares_ref_field(field) => {
-                    match self.reference_argument_origin(expression) {
-                        Some(origin) => {
-                            reference_actual = Ty::new(TyKind::Ref(mojito_types::origin::RefTy {
-                                referent: declared.referent.clone(),
-                                origin,
-                                mutability: declared.mutability,
-                                address_space: declared.address_space.clone(),
-                            }));
-                            &reference_actual
-                        }
-                        None => actual,
-                    }
-                }
-                _ => actual,
-            };
             Self::bind_origin_pattern(
                 struct_name,
                 &context,
@@ -1282,19 +1259,13 @@ impl Checker {
             })
     }
 
-    /// The origin an argument lends to a `ref [o]` parameter or reference
-    /// field: a reference-valued place (a `ref [o]` parameter of the enclosing
+    /// The origin an argument lends to a `ref [o]` parameter: a
+    /// reference-valued place (a `ref [o]` parameter of the enclosing
     /// signature, a `ref` binding) carries its declared origin, any other
-    /// place its own storage, and a temporary the hidden slot it materializes
-    /// into.
-    fn reference_argument_origin(&self, expression: &Expr) -> Option<Origin> {
-        self.reference_argument(expression)
-            .map(|(origin, _)| origin)
-    }
-
-    /// [`Self::reference_argument_origin`], with the capability the
-    /// argument lends where its reference records one: a pointer
-    /// dereference lends the pointer's, not its holder's.
+    /// place its own storage, and a temporary the hidden slot it
+    /// materializes into; beside it, the capability the argument lends
+    /// where its reference records one: a pointer dereference lends the
+    /// pointer's, not its holder's.
     pub(in crate::checker) fn reference_argument(
         &self,
         expression: &Expr,

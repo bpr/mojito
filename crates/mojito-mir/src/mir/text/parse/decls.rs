@@ -123,9 +123,9 @@ impl Decoder {
                 &legacy,
             );
         } else if self.minor < 198 {
-            // Schema 1.198 passes the reference a place holds (a `ref`
-            // field, a `ref` binding's slot) as its by-address operand; an
-            // older call reads the value through it.
+            // Schema 1.198 passes the reference a `ref` binding's slot holds
+            // as its by-address operand; an older call reads the value
+            // through it.
             crate::mir::call_addresses::upgrade_stored_handles(
                 &mut functions,
                 &declarations,
@@ -135,11 +135,7 @@ impl Decoder {
         // Schema 1.199 passes a `def(...)` bound's callee to its
         // `__call__` requirement by address; an older call passes the value.
         if self.minor < 199 {
-            crate::mir::bound_calls::upgrade_bound_receivers(
-                &mut functions,
-                &declarations,
-                &legacy,
-            );
+            crate::mir::bound_calls::upgrade_bound_receivers(&mut functions, &legacy);
         }
         // Schema 1.200 passes a `deinit` receiver as the call consumes it:
         // a memory-only one by address, a register-passable one moved out
@@ -183,27 +179,6 @@ impl Decoder {
         // parameter, upstream's `Self`; an older member spells it bare.
         if self.minor < 213 {
             crate::mir::nested::upgrade_bare_owner_spellings(&mut functions, &mut declarations);
-        }
-        // Schema 1.214 declares a closure storage's origin parameters in
-        // its list; an older storage declares its enclosing binders alone.
-        if self.minor < 214 {
-            crate::mir::nested::upgrade_closure_storage_origins(&mut declarations);
-        }
-        // Schema 1.232 loads a `ref` field's stored handle out of its slot
-        // borrow; an older `ref.make` of the field typed as that handle
-        // forwarded it.
-        if self.minor < 232 {
-            crate::mir::call_addresses::split_stored_handle_forwards(&mut functions, &declarations);
-        }
-        // Schema 1.233 loads only the handle a `ref` field's place stores;
-        // an older load of it typed as the referent read through it.
-        if self.minor < 233 {
-            crate::mir::call_addresses::split_stored_handle_loads(&mut functions, &declarations);
-        }
-        // Schema 1.235 stores only the handle a `ref` field's place is
-        // given; an older store of the referent wrote through it.
-        if self.minor < 235 {
-            crate::mir::call_addresses::split_stored_handle_stores(&mut functions, &declarations);
         }
         if self.diagnostics.is_empty() {
             Ok((
@@ -483,22 +458,33 @@ impl Decoder {
                     .collect()
             })
             .unwrap_or_default();
-        // Schema 1.225 names the fields declared `ref`; an older artifact
-        // wrote no other field with the `ref` type tag, so its `ref` fields
-        // are the fields that tag types.
+        // Schema 1.225 through 1.240 name the fields declared `ref`, and an
+        // older artifact's are the fields the `ref` type tag types. Schema
+        // 1.241 removed the `ref` field, which upstream has no form of, and
+        // an older one has no value-field reading: the declaration is
+        // rejected.
         let ref_fields = if self.minor < 225 {
-            ref_tagged_fields.sort();
             ref_tagged_fields
-        } else {
-            let mut ref_fields: Vec<String> = self
-                .field(fields, "ref_fields")
+        } else if self.minor < 241 {
+            self.field(fields, "ref_fields")
                 .ok()
                 .and_then(|names| self.list(names).ok())
                 .map(|names| names.iter().filter_map(|name| self.symbol(name)).collect())
-                .unwrap_or_default();
-            ref_fields.sort();
-            ref_fields
+                .unwrap_or_default()
+        } else {
+            Vec::new()
         };
+        if !ref_fields.is_empty() {
+            self.error(
+                value.span,
+                format!(
+                    "struct `{name}` declares `ref` field(s) `{}`, which MIR 1.241 removed \
+                     with the `ref` field; re-emit the artifact",
+                    ref_fields.join("`, `")
+                ),
+            );
+            return None;
+        }
         let provided_defaults = self
             .field(fields, "provided_defaults")
             .map_or_else(|()| Vec::new(), |entries| self.provided_defaults(entries));
@@ -546,14 +532,13 @@ impl Decoder {
             .copied()
             .filter(|field| self.minor < 199 || *field != "mut_self_methods")
             .filter(|field| self.minor < 206 || *field != "origin_params")
-            .filter(|field| self.minor >= 225 || *field != "ref_fields")
+            .filter(|field| (225..241).contains(&self.minor) || *field != "ref_fields")
             .collect();
         self.unknown(fields, &known);
         Some(MirStructDeclaration {
             name,
             module,
             fields: struct_fields,
-            ref_fields,
             fieldwise_init,
             param_decls,
             explicit_destructors,

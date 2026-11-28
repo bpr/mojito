@@ -287,8 +287,7 @@ impl FnLowering<'_> {
 
     /// The storage a `mut`/`ref` receiver aliases: the place's address,
     /// dereferenced once when the place is a whole `ref` binding's slot,
-    /// whose read reaches its referent. A `ref` field's place loads the
-    /// handle it stores, a pointer no borrower aliases.
+    /// whose read reaches its referent.
     pub(super) fn aliased_receiver_address(
         &mut self,
         ctx: &mut Context,
@@ -296,8 +295,7 @@ impl FnLowering<'_> {
         anchor: Reg,
     ) -> Result<Value, PlironError> {
         let (address, ty) = self.place_address(ctx, place, anchor)?;
-        if place.proj.is_empty()
-            && self.holds_reference(place)
+        if mojito_mir::mir::place_holds_reference(place, self.func.binds_address(place.root))
             && matches!(ty.kind(), TyKind::Ref(_))
         {
             let handle = self.pointer_handle(ctx, &ty, anchor)?;

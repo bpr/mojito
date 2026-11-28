@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- No struct field is a reference by declaration any longer, as upstream
+  has no `ref` field: the declared-`ref` facts (`StructInfo::ref_fields`,
+  `CheckedField::{reference, fieldwise_ref}`,
+  `MirStructDeclaration::ref_fields`) and every branch that read them are
+  gone from the checker, MIR lowering and verification, the inliner, the
+  VM, and Pliron, so `place_holds_reference` is the `ref`-binding rule
+  alone and a `!lit.ref` field is an ordinary value field. `var f: ref[o]
+  T` stays a parse error in the pin's words. MIR text moves to 1.241,
+  whose reader rejects an older artifact declaring a `ref` field, and the
+  package format to `mojito-package 288` (R2668).
 - A closure's storage now holds each by-reference capture as a `!lit.ref`
   value field, as upstream's `ClosureEmitter` declares the captured
   value's own type: its `__init__` stores the reference with a plain

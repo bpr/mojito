@@ -909,7 +909,6 @@ impl<'a> Flatten<'a> {
         }
         self.bind_call_operands(node, 0, &[value], &[]);
         let ra = self.lower_operator_operand(node, value);
-        let ra = self.field_referent(ra);
         let d = self.fresh(node.location(), None);
         let raises = self.call_raises(node, node.raises());
         self.emit(MirInstr::UnOp {

@@ -98,8 +98,8 @@ impl Checker {
     /// semantic referent rather than their syntactic storage path:
     ///
     /// * `pointer[0]` replaces the origin-bearing pointer's proven source place;
-    /// * assigning through a reference-valued aggregate field replaces the
-    ///   place(s) whose handles the aggregate retains.
+    /// * assigning through a reference-valued place (a `ref` binding)
+    ///   replaces the place(s) whose handles it retains.
     pub(in crate::checker) fn record_place_write_invalidation(
         &self,
         site: SourceSpan,
@@ -124,12 +124,6 @@ impl Checker {
         }
 
         if self.place_reference_storage(place).is_some() {
-            // An `out self` initializer stores the incoming reference handle;
-            // subsequent assignments write through that established handle.
-            if self.self_initializing && place_root_name(place) == Some("self") {
-                return;
-            }
-
             let mut origins = self.aggregate_origins(place).into_iter().peekable();
             if origins.peek().is_some() {
                 for origin in origins {
@@ -432,19 +426,10 @@ impl Checker {
                     return self.call_result_field_origins(expression);
                 };
                 let fields = info.fields.clone();
-                let ref_fields = info.ref_fields.clone();
                 let mut result = HashMap::new();
                 if info.fieldwise_init {
                     for ((field_name, field_ty), argument) in fields.into_iter().zip(args) {
-                        let origins = if ref_fields.contains(&field_name) {
-                            // An owned place auto-borrows into a ref field;
-                            // synthesize its place origin like the equivalent
-                            // `ref` binding would.
-                            self.infer_reference_value(argument)
-                                .or_else(|| self.reference_actual(argument).ok())
-                                .map(|reference| vec![reference.origin])
-                                .unwrap_or_default()
-                        } else if self.type_may_carry_loans(&field_ty) {
+                        let origins = if self.type_may_carry_loans(&field_ty) {
                             self.aggregate_origins(argument)
                         } else {
                             Vec::new()

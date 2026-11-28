@@ -11,8 +11,8 @@
 //! a copy of a value read through a reference passes the reference, and a
 //! copy of a value loaded from a place with nothing written since passes a
 //! reference to the place, as upstream's `copy: Self` takes the source's
-//! `!lit.ref` (the handle a declared `ref` field stores, for a value read
-//! through one); a reference binding the place goes through then ends after
+//! `!lit.ref` (the handle a `ref` binding holds, for a value read through
+//! one); a reference binding the place goes through then ends after
 //! the call rather than at the load. Any other register copy passes its
 //! register. A move forwards the slot, which ends it and hands its storage
 //! to the callee as Mojo's owned argument convention does, and passes it
@@ -36,18 +36,14 @@ use std::collections::{HashMap, HashSet};
 /// A function's declaration, by the function's name.
 pub type FunctionDeclarations<'d> = dyn Fn(&str) -> Option<&'d MirFunctionDeclaration> + 'd;
 
-/// Whether a struct type declares a field `ref`, by the type and the
-/// field's name.
-pub type DeclaresRefField<'d> = dyn Fn(&Ty, &str) -> bool + 'd;
-
 /// Lower every copy and move of `function` naming its constructor to a
 /// call of that constructor.
 ///
 /// Regions are lowered too. The constructor's declaration, which
 /// `declarations` answers, decides how the call passes the value: a read
 /// of the source and the call, or the call alone for a register copy.
-/// `declares_ref_field` names the fields whose storage is a reference, so
-/// a copy of a value loaded through one passes the stored handle.
+/// A copy of a value loaded through a `ref` binding passes the handle it
+/// holds.
 /// `applied` says whether the constructors the uses name are generators,
 /// as in parametric MIR, whose call carries the copied type's arguments
 /// for the struct parameters it restates, or instances, as the elaborator
@@ -56,17 +52,10 @@ pub type DeclaresRefField<'d> = dyn Fn(&Ty, &str) -> bool + 'd;
 pub fn lower_copies_and_moves(
     function: &mut MirFunction,
     declarations: &FunctionDeclarations<'_>,
-    declares_ref_field: &DeclaresRefField<'_>,
     applied: bool,
 ) {
     let mut blocks = std::mem::take(&mut function.body);
-    lower_blocks(
-        &mut blocks,
-        function,
-        declarations,
-        declares_ref_field,
-        applied,
-    );
+    lower_blocks(&mut blocks, function, declarations, applied);
     function.body = blocks;
 }
 
@@ -74,7 +63,6 @@ fn lower_blocks(
     block: &mut MirBlock,
     function: &mut MirFunction,
     declarations: &FunctionDeclarations<'_>,
-    declares_ref_field: &DeclaresRefField<'_>,
     applied: bool,
 ) {
     let spread: HashSet<u32> = block
@@ -99,14 +87,13 @@ fn lower_blocks(
     let mut loaded = HashMap::new();
     for mut instruction in std::mem::take(&mut block.instrs) {
         for region in instruction_regions_mut(&mut instruction) {
-            lower_blocks(region, function, declarations, declares_ref_field, applied);
+            lower_blocks(region, function, declarations, applied);
         }
         let kept = matches!(&instruction,
             MirInstr::UseVar { dest, .. } if spread.contains(&dest.0));
         let sources = Sources {
             read_through: &read_through,
             loaded: &loaded,
-            declares_ref_field,
             applied,
         };
         let call = (!kept)
@@ -233,21 +220,17 @@ fn call_of(
                 && let Some(storage) = place.ty.clone()
             {
                 let binds_root = function.binds_reference(place.root);
-                let stored_handle = crate::mir::place_holds_reference(
-                    place,
-                    binds_root,
-                    sources.declares_ref_field,
-                );
+                let stored_handle = crate::mir::place_holds_reference(place, binds_root);
                 let value_ty = if stored_handle {
-                    crate::mir::place_value_ty(place, binds_root, sources.declares_ref_field)
+                    crate::mir::place_value_ty(place, binds_root)
                 } else {
                     Some(&storage)
                 };
                 if value_ty.is_some() && value_ty == function.reg_types.get(&value.0) {
                     let span = function.spans.0.get(&dest.0).map(|(span, _)| span.clone());
-                    // A value read through a declared `ref` field is copied
-                    // from the handle the field stores, which a load typed
-                    // as the handle keeps; any other place lends its own.
+                    // A value read through a `ref` binding is copied from
+                    // the handle the binding holds, which a load typed as
+                    // the handle keeps; any other place lends its own.
                     let (source, reference) = if stored_handle {
                         let source = fresh_register(function, storage, span.as_ref());
                         let load = MirInstr::LoadPlace {
@@ -456,7 +439,6 @@ fn end_after_call(lowered: &mut Vec<MirInstr>, load: usize, binding: VarId) -> V
 struct Sources<'s> {
     read_through: &'s HashMap<u32, Reg>,
     loaded: &'s HashMap<u32, (MirPlace, usize)>,
-    declares_ref_field: &'s DeclaresRefField<'s>,
     applied: bool,
 }
 

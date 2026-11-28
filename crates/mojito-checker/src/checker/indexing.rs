@@ -70,21 +70,6 @@ pub(super) fn unwritable_reference(
     })
 }
 
-/// The reference a `ref` field of `info` declares, at the declaration's own
-/// binders: `None` for any other field, a `!lit.ref` one included.
-pub(super) fn declared_field_reference<'a>(info: &'a StructInfo, field: &str) -> Option<&'a RefTy> {
-    if !info.declares_ref_field(field) {
-        return None;
-    }
-    info.fields
-        .iter()
-        .find(|(name, _)| name == field)
-        .and_then(|(_, ty)| match ty.kind() {
-            TyKind::Ref(reference) => Some(reference),
-            _ => None,
-        })
-}
-
 impl Checker {
     /// The getter a subscript of a value of type `obj_ty` reads through: a
     /// struct's `__getitem_param__` when it declares one, else its
@@ -131,25 +116,13 @@ impl Checker {
     }
 
     /// The reference a place's storage holds: a named place's when its
-    /// declaration is a `ref` binding ([`Self::lookup_ref_binding`]), a
-    /// field's when its declaration is a `ref` field
-    /// ([`declared_field_reference`]), an element's when its storage type is
-    /// a reference.
+    /// declaration is a `ref` binding ([`Self::lookup_ref_binding`]), an
+    /// element's when its storage type is a reference. A field holds none,
+    /// as upstream declares no `ref` field.
     pub(super) fn place_reference_storage(&self, place: &Expr) -> Option<RefTy> {
         match &place.kind {
             ExprKind::Identifier(name) => self.lookup_ref_binding(name).cloned(),
-            ExprKind::Member { object, field } => {
-                let base = self.infer(object).ok()?;
-                let (name, _) = base.kind().as_non_pointer_struct()?;
-                self.structs
-                    .get(name)
-                    .filter(|info| info.declares_ref_field(field))?;
-                self.place_storage_ty(place)
-                    .and_then(|ty| match ty.into_kind() {
-                        TyKind::Ref(reference) => Some(reference),
-                        _ => None,
-                    })
-            }
+            ExprKind::Member { .. } => None,
             _ => self
                 .place_storage_ty(place)
                 .and_then(|ty| match ty.into_kind() {
@@ -1871,13 +1844,7 @@ impl Checker {
             {
                 // The receiver's arguments — origin tail included — bind the
                 // field's declared type (`Cell[Self.o]` on a `Wrap[origin_of(xs)]`).
-                let value = self.substitute_at_instance(fty, info, targs);
-                return Ok(match value.kind() {
-                    TyKind::Ref(reference) if info.declares_ref_field(field) => {
-                        reference.referent.clone()
-                    }
-                    _ => value,
-                });
+                return Ok(self.substitute_at_instance(fty, info, targs));
             }
             // A compile-time value member or a value parameter read through
             // an instance (`args.size`, `h.w.n`) is the member of the

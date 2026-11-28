@@ -284,7 +284,6 @@ fn parses_struct_with_field_and_method() {
             conformance_opt_outs: vec![],
             where_clauses: Vec::new(),
             fields: vec![Param {
-                reference: None,
                 name: "x".into(),
                 ty: *ident("Int")
             }],
@@ -480,7 +479,6 @@ fn annotation_slots_store_the_annotation_expression() {
         panic!("expected a struct");
     };
     assert_eq!(fields[0].ty.kind, ExprKind::Identifier("Int".into()));
-    assert_eq!(fields[0].reference, None);
     assert!(matches!(fields[1].ty.kind, ExprKind::Index { .. }));
 }
 
@@ -930,7 +928,6 @@ fn parses_generic_struct_header_and_self_param_field() {
             where_clauses: Vec::new(),
             fields: vec![
                 Param {
-                    reference: None,
                     name: "left".into(),
                     ty: Expr::from(ExprKind::Member {
                         object: ident("Self"),
@@ -938,7 +935,6 @@ fn parses_generic_struct_header_and_self_param_field() {
                     })
                 },
                 Param {
-                    reference: None,
                     name: "right".into(),
                     ty: Expr::from(ExprKind::Member {
                         object: ident("Self"),

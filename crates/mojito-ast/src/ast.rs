@@ -880,12 +880,8 @@ pub const DTYPE_INTEGER_MASK: u8 = 128;
 pub struct Param {
     pub name: String,
     /// The field's annotation expression, which the checker converts in its
-    /// type context; a `ref` field's referent.
+    /// type context.
     pub ty: Expr,
-    /// The kept direct-`ref`-field extension's `ref[...]` convention
-    /// (`docs/non-goals.md`): `Some` stores a reference to `ty` under these
-    /// origins.
-    pub reference: Option<OriginSpec>,
 }
 
 /// A function/method parameter, e.g. `a: Int`, `b: Int = 2`, `*rest: Int`,
@@ -3651,7 +3647,6 @@ pub fn rekey_syntax(statements: &mut [Stmt]) {
                     }
                     for field in fields {
                         self.expr(&mut field.ty);
-                        self.origins(&mut field.reference);
                     }
                     for ty in enum_cases
                         .iter_mut()

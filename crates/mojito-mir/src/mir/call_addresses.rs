@@ -41,7 +41,7 @@ use mojito_ast::call::{ArgSlot, CallVariadics, match_call_slots};
 use mojito_hir::hir::VarId;
 use mojito_symbol::symbol::is_initializer_symbol;
 use mojito_types::origin::{Mutability, OriginParamId, RefTy};
-use mojito_types::types::{FuncTy, Ty, TyKind, erase_origins};
+use mojito_types::types::{FuncTy, Ty, TyKind};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// The regular parameter each operand of a direct call of `declaration`
@@ -599,61 +599,36 @@ pub fn same_storage(left: &MirPlace, right: &MirPlace) -> bool {
         })
 }
 
-/// How a place holding a reference lends the reference it holds
-/// ([`stored_handle`]).
+/// How a `ref` binding lends the reference it holds ([`stored_handle`]):
+/// a `ref.make` of `place`, the binding's slot reached through itself,
+/// typed `handle` is the binding's own handle.
 #[derive(Clone, Debug)]
-pub enum StoredHandle {
-    /// A `ref` binding's slot, reached through itself: a `ref.make` of
-    /// `place` typed `handle` is the binding's own handle.
-    Binding { place: MirPlace, handle: Ty },
-    /// A `ref` field: a `ref.make` of `slot` typed `slot_ty` borrows the
-    /// field's slot, and a `ref.read` of that borrow typed `handle`, the
-    /// field's declared type, loads the handle the field stores, as
-    /// upstream loads a field's `!lit.ref`.
-    Field {
-        slot: MirPlace,
-        slot_ty: Ty,
-        handle: Ty,
-    },
+pub struct StoredHandle {
+    pub place: MirPlace,
+    pub handle: Ty,
 }
 
 /// How `place` lends the reference it holds to a callee wanting it as
 /// mutable as `mutability`; `None` when `place` holds no reference.
 ///
-/// Whether `place` holds one is decided from declarations
+/// Whether `place` holds one is decided from the binding
 /// ([`place_holds_reference`]): `binds_root` says whether its root is a
-/// `ref` binding, and `declares_ref_field` whether a struct type declares
-/// a field `ref`. A `ref` field's handle is read out of its slot at the
-/// type the field declares, whose mutability a call's operand rule weakens
-/// to the callee's; a `ref` binding's slot is reached through itself, as
-/// a runtime alias's read forms it, and lends its own handle as mutable as
+/// `ref` binding, whose slot is reached through itself, as a runtime
+/// alias's read forms it, and lends its own handle as mutable as
 /// `mutability`.
 pub fn stored_handle(
     place: &MirPlace,
     binds_root: bool,
-    declares_ref_field: impl Fn(&Ty, &str) -> bool,
     mutability: Mutability,
 ) -> Option<StoredHandle> {
-    if !place_holds_reference(place, binds_root, declares_ref_field) {
+    if !place_holds_reference(place, binds_root) {
         return None;
     }
-    let handle = place
-        .ty
-        .clone()
-        .filter(|ty| matches!(ty.kind(), TyKind::Ref(_)))?;
-    if place.proj.is_empty() {
-        let mut handle_place = place.clone();
-        handle_place.through = place.through.or(Some(place.root));
-        let handle = mir_place_handle_ty(&handle_place, binds_root, Some(mutability))?;
-        return Some(StoredHandle::Binding {
-            place: handle_place,
-            handle,
-        });
-    }
-    let slot_ty = mir_place_handle_ty(place, binds_root, Some(Mutability::Immutable))?;
-    Some(StoredHandle::Field {
-        slot: place.clone(),
-        slot_ty,
+    let mut handle_place = place.clone();
+    handle_place.through = place.through.or(Some(place.root));
+    let handle = mir_place_handle_ty(&handle_place, binds_root, Some(mutability))?;
+    Some(StoredHandle {
+        place: handle_place,
         handle,
     })
 }
@@ -685,8 +660,8 @@ pub fn upgrade_call_operands(
 /// lowering forwarded the reference a place holds, whose operand places
 /// the reader kept in `legacy`.
 ///
-/// A place holding a reference is a `ref` field or a `ref` binding's slot,
-/// and an older call passed the value read through it as a by-address
+/// A place holding a reference is a `ref` binding's slot, and an older
+/// call passed the value read through it as a by-address
 /// operand: each such operand its contract binds forwards the stored
 /// handle, as lowering forwards it ([`stored_handle`]).
 pub fn upgrade_stored_handles(
@@ -695,66 +670,6 @@ pub fn upgrade_stored_handles(
     legacy: &LegacyOperandTables,
 ) {
     address_call_operands(functions, declarations, legacy, Operands::StoredHandles);
-}
-
-/// Split each `ref.make` of `functions`, read from an artifact written
-/// before a `ref` field's stored handle was loaded out of its slot, that
-/// forwarded the handle: a fresh borrow of the field's slot, then a
-/// `ref.read` of it into the original destination, retyped as the handle
-/// the field declares ([`StoredHandle::Field`]).
-///
-/// A `ref.make` forwarded when its place ended at a `ref` field and its
-/// destination was typed as the stored handle rather than a borrow of the
-/// slot ([`forwards_stored_handle`]).
-pub fn split_stored_handle_forwards(
-    functions: &mut [(String, MirFunction)],
-    declarations: &MirDeclarations,
-) {
-    for (_, function) in functions {
-        let mut body = std::mem::take(&mut function.body);
-        split_stored_handle_forwards_in(&mut body, function, declarations);
-        function.body = body;
-    }
-}
-
-/// Split each `place.load` of `functions`, read from an artifact written
-/// before a `ref` field's place loaded only the handle it stores, that read
-/// through that handle: a load of the handle into a fresh register typed
-/// as the field declares it, then a `ref.read` of it into the original
-/// destination, the referent.
-///
-/// Such a load's place ends at a `ref` field and its destination is typed
-/// as the referent, or not at all, which schema 1.232 inferred as the
-/// referent, rather than as the stored handle.
-pub fn split_stored_handle_loads(
-    functions: &mut [(String, MirFunction)],
-    declarations: &MirDeclarations,
-) {
-    for (_, function) in functions {
-        let mut body = std::mem::take(&mut function.body);
-        split_stored_handle_loads_in(&mut body, function, declarations);
-        function.body = body;
-    }
-}
-
-/// Split each `place.store` of `functions`, read from an artifact written
-/// before a `ref` field's place stored only the handle it is given, that
-/// wrote through that handle: a load of the handle into a fresh register
-/// typed as the field declares it, then a `ref.write` of the stored value
-/// through it.
-///
-/// Such a store's place ends at a `ref` field and its source is typed as
-/// the referent, or not at all, rather than as the stored handle. The
-/// upgrade keeps the older meaning, which destroyed no replaced referent.
-pub fn split_stored_handle_stores(
-    functions: &mut [(String, MirFunction)],
-    declarations: &MirDeclarations,
-) {
-    for (_, function) in functions {
-        let mut body = std::mem::take(&mut function.body);
-        split_stored_handle_stores_in(&mut body, function, declarations);
-        function.body = body;
-    }
 }
 
 /// [`addressed_registers`] over one body, its regions included, whose
@@ -1394,187 +1309,6 @@ enum Operands {
     StoredHandles,
 }
 
-/// The legacy form of `stored`: one `ref.make` of the field's place typed
-/// as its stored handle, which an artifact older than schema 1.232 read as
-/// a forward and [`split_stored_handle_forwards`] splits.
-pub(super) fn legacy_stored_handle(stored: StoredHandle) -> (MirPlace, Ty) {
-    match stored {
-        StoredHandle::Binding { place, handle }
-        | StoredHandle::Field {
-            slot: place,
-            handle,
-            ..
-        } => (place, handle),
-    }
-}
-
-/// Whether a `ref.make` of `place` whose destination is typed `made`
-/// forwarded the reference `place` stores under schema 1.231: `place`
-/// ends at a `ref` field (`holds_reference`) and `made` is that stored
-/// handle's type, its referent compared without origins, which erase from
-/// the runtime ABI.
-fn forwards_stored_handle(place: &MirPlace, made: &Ty, holds_reference: bool) -> bool {
-    if !holds_reference || place.proj.is_empty() {
-        return false;
-    }
-    match (place.ty.as_ref().map(Ty::kind), made.kind()) {
-        (Some(TyKind::Ref(stored)), TyKind::Ref(made)) => {
-            erase_origins(&made.referent) == erase_origins(&stored.referent)
-        }
-        _ => false,
-    }
-}
-
-fn split_stored_handle_forwards_in(
-    block: &mut MirBlock,
-    function: &mut MirFunction,
-    declarations: &MirDeclarations,
-) {
-    let mut index = 0;
-    while index < block.instrs.len() {
-        for region in instruction_regions_mut(&mut block.instrs[index]) {
-            split_stored_handle_forwards_in(region, function, declarations);
-        }
-        let MirInstr::MakeRef { dest, place } = &block.instrs[index] else {
-            index += 1;
-            continue;
-        };
-        let (dest, place) = (*dest, place.clone());
-        let binds_root = function.binds_reference(place.root);
-        let holds_reference = place_holds_reference(&place, binds_root, |base, field| {
-            declarations.declares_ref_field(base, field)
-        });
-        let forwards = function
-            .reg_types
-            .get(&dest.0)
-            .is_some_and(|made| forwards_stored_handle(&place, made, holds_reference));
-        let split = forwards
-            .then(|| stored_handle(&place, binds_root, |_, _| true, Mutability::Immutable))
-            .flatten();
-        let Some(StoredHandle::Field {
-            slot,
-            slot_ty,
-            handle,
-        }) = split
-        else {
-            index += 1;
-            continue;
-        };
-        let span = function.spans.0.get(&dest.0).map(|(span, _)| span.clone());
-        let borrow = crate::mir::fresh_register(function, slot_ty, span.as_ref());
-        function.reg_types.insert(dest.0, handle);
-        block.instrs[index] = MirInstr::MakeRef {
-            dest: borrow,
-            place: slot,
-        };
-        block.instrs.insert(
-            index + 1,
-            MirInstr::ReadRef {
-                dest,
-                reference: borrow,
-            },
-        );
-        index += 2;
-    }
-}
-
-fn split_stored_handle_loads_in(
-    block: &mut MirBlock,
-    function: &mut MirFunction,
-    declarations: &MirDeclarations,
-) {
-    let mut index = 0;
-    while index < block.instrs.len() {
-        for region in instruction_regions_mut(&mut block.instrs[index]) {
-            split_stored_handle_loads_in(region, function, declarations);
-        }
-        let MirInstr::LoadPlace { dest, place } = &mut block.instrs[index] else {
-            index += 1;
-            continue;
-        };
-        let value = *dest;
-        let loads_handle = function
-            .reg_types
-            .get(&value.0)
-            .is_some_and(|ty| matches!(ty.kind(), TyKind::Ref(_)));
-        let split = (!loads_handle
-            && !place.proj.is_empty()
-            && place_holds_reference(place, false, |base, field| {
-                declarations.declares_ref_field(base, field)
-            }))
-        .then(|| place.ty.clone())
-        .flatten()
-        .and_then(|handle| match handle.kind() {
-            TyKind::Ref(stored) => Some((stored.referent.clone(), handle.clone())),
-            _ => None,
-        });
-        let Some((referent, handle_ty)) = split else {
-            index += 1;
-            continue;
-        };
-        let span = function.spans.0.get(&value.0).map(|(span, _)| span.clone());
-        let handle = crate::mir::fresh_register(function, handle_ty, span.as_ref());
-        *dest = handle;
-        function.reg_types.entry(value.0).or_insert(referent);
-        block.instrs.insert(
-            index + 1,
-            MirInstr::ReadRef {
-                dest: value,
-                reference: handle,
-            },
-        );
-        index += 2;
-    }
-}
-
-fn split_stored_handle_stores_in(
-    block: &mut MirBlock,
-    function: &mut MirFunction,
-    declarations: &MirDeclarations,
-) {
-    let mut index = 0;
-    while index < block.instrs.len() {
-        for region in instruction_regions_mut(&mut block.instrs[index]) {
-            split_stored_handle_stores_in(region, function, declarations);
-        }
-        let MirInstr::Store { place, src } = &block.instrs[index] else {
-            index += 1;
-            continue;
-        };
-        let (place, value) = (place.clone(), *src);
-        let stores_handle = function
-            .reg_types
-            .get(&value.0)
-            .is_some_and(|ty| matches!(ty.kind(), TyKind::Ref(_)));
-        let handle_ty = (!stores_handle
-            && !place.proj.is_empty()
-            && place_holds_reference(&place, false, |base, field| {
-                declarations.declares_ref_field(base, field)
-            }))
-        .then(|| place.ty.clone())
-        .flatten()
-        .filter(|handle| matches!(handle.kind(), TyKind::Ref(_)));
-        let Some(handle_ty) = handle_ty else {
-            index += 1;
-            continue;
-        };
-        let span = function.spans.0.get(&value.0).map(|(span, _)| span.clone());
-        let handle = crate::mir::fresh_register(function, handle_ty, span.as_ref());
-        block.instrs[index] = MirInstr::LoadPlace {
-            dest: handle,
-            place,
-        };
-        block.instrs.insert(
-            index + 1,
-            MirInstr::WriteRef {
-                reference: handle,
-                value,
-            },
-        );
-        index += 2;
-    }
-}
-
 /// The place an operand addressing `place` makes its reference of, as
 /// mutable as `mutability`, and that reference's type: the stored handle a
 /// place holding one forwards ([`stored_handle`]), else the place's own
@@ -1583,17 +1317,10 @@ fn operand_handle(
     place: MirPlace,
     mutability: Mutability,
     parameters: &ParameterKinds,
-    declarations: &MirDeclarations,
 ) -> (MirPlace, Ty) {
     let binds_root = parameters.ref_bindings.contains(&place.root);
-    let stored = stored_handle(
-        &place,
-        binds_root,
-        |base, field| declarations.declares_ref_field(base, field),
-        mutability,
-    );
-    if let Some(stored) = stored {
-        return legacy_stored_handle(stored);
+    if let Some(StoredHandle { place, handle }) = stored_handle(&place, binds_root, mutability) {
+        return (place, handle);
     }
     let handle =
         mir_place_handle_ty(&place, binds_root, Some(mutability)).unwrap_or_else(Ty::error);
@@ -1683,12 +1410,7 @@ fn address_function_operands(
             },
             _ => continue,
         };
-        let (place, handle) = operand_handle(
-            addressed,
-            mutability,
-            context.parameters,
-            context.declarations,
-        );
+        let (place, handle) = operand_handle(addressed, mutability, context.parameters);
         rewrites.insert(
             operand.0,
             Rewrite {
@@ -1856,10 +1578,8 @@ fn by_address_operands(
     let mut addressed = Vec::new();
     let value_ty = |place: &MirPlace| -> Option<Ty> {
         let binds_root = ref_bindings.contains(&place.root);
-        let declares_ref_field =
-            |base: &Ty, field: &str| declarations.declares_ref_field(base, field);
-        (operands == Operands::All || place_holds_reference(place, binds_root, declares_ref_field))
-            .then(|| place_value_ty(place, binds_root, declares_ref_field).cloned())
+        (operands == Operands::All || place_holds_reference(place, binds_root))
+            .then(|| place_value_ty(place, binds_root).cloned())
             .flatten()
     };
     if let Some(register) = bound.receiver
@@ -2025,8 +1745,7 @@ fn address_remaining_in(
                     continue;
                 };
                 let mutability = context.parameters.place_mutability(&place, wanted);
-                let (place, handle) =
-                    operand_handle(place, mutability, context.parameters, context.declarations);
+                let (place, handle) = operand_handle(place, mutability, context.parameters);
                 let address = Reg(*next);
                 *next += 1;
                 types.push((address.0, handle, register.0));
@@ -2063,16 +1782,14 @@ fn forward_read_addresses(
     retained_operands(&function.body, &mut cursor, &mut pairs);
     for (operand, place) in pairs {
         let binds_root = parameters.ref_bindings.contains(&place.root);
-        let declares_ref_field =
-            |base: &Ty, field: &str| declarations.declares_ref_field(base, field);
         let addressed = function
             .reg_types
             .get(&operand.0)
-            .zip(place_value_ty(&place, binds_root, declares_ref_field))
+            .zip(place_value_ty(&place, binds_root))
             .is_some_and(|(ty, value)| addressed_operand(ty, value).is_some());
         if reads.get(operand.0 as usize) != Some(&1)
             || addressed
-            || place_holds_reference(&place, binds_root, declares_ref_field)
+            || place_holds_reference(&place, binds_root)
         {
             continue;
         }
@@ -2093,7 +1810,7 @@ fn forward_read_addresses(
                         .is_some_and(|ty| !declarations.register_passable(ty)) =>
             {
                 let mutability = parameters.place_mutability(&place, Mutability::Mutable);
-                let (place, handle) = operand_handle(place, mutability, parameters, declarations);
+                let (place, handle) = operand_handle(place, mutability, parameters);
                 rewrites.insert(
                     operand.0,
                     Rewrite {
@@ -2478,71 +2195,20 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_legacy_make_ref_forwarded_across_origin_spellings() {
-        let place = field_place(reference(list_of_span(Origin::Static)));
-        assert!(forwards_stored_handle(
-            &place,
-            &reference(list_of_span(Origin::Unbound)),
-            true
-        ));
-    }
-
-    #[test]
-    fn a_legacy_make_ref_forwarded_only_from_a_declared_reference() {
-        let place = field_place(reference(list_of_span(Origin::Static)));
-        assert!(!forwards_stored_handle(
-            &place,
-            &reference(list_of_span(Origin::Static)),
-            false
-        ));
-    }
-
-    #[test]
-    fn a_legacy_make_ref_never_forwarded_a_slot_borrow() {
-        let stored = reference(list_of_span(Origin::Static));
-        let place = field_place(stored.clone());
-        assert!(!forwards_stored_handle(&place, &reference(stored), true));
-        let held = field_place(list_of_span(Origin::Static));
-        assert!(!forwards_stored_handle(
-            &held,
-            &reference(list_of_span(Origin::Static)),
-            true
-        ));
-    }
-
     fn holder() -> Ty {
         TyKind::Struct("Holder".into(), Vec::new()).into()
     }
 
     #[test]
-    fn stored_handle_reads_only_a_declared_ref_field_out_of_its_slot() {
-        let stored: Ty = TyKind::Ref(RefTy {
-            referent: list_of_span(Origin::Static),
-            origin: Origin::Static,
-            mutability: Mutability::Mutable,
-            address_space: AddressSpaceSlot::GENERIC,
-        })
-        .into();
-        let mut place = field_place(stored.clone());
+    fn a_lit_ref_field_holds_a_reference_value() {
+        let mut place = field_place(reference(list_of_span(Origin::Static)));
         place.root_ty = Some(holder());
-        let declares = |base: &Ty, field: &str| *base == holder() && field == "src";
-        let lent = stored_handle(&place, false, declares, Mutability::Immutable);
-        assert!(
-            matches!(
-                &lent,
-                Some(StoredHandle::Field { slot, slot_ty, handle })
-                    if same_storage(slot, &place)
-                        && matches!(slot_ty.kind(), TyKind::Ref(borrow) if borrow.referent == stored)
-                        && *handle == stored
-            ),
-            "a `ref` field's handle is read, at its declared mutability, out of a \
-             `ref (ref T)` borrow of its slot: {lent:?}"
-        );
-        assert!(stored_handle(&place, false, |_, _| false, Mutability::Mutable).is_none());
+        assert!(!crate::mir::place_holds_reference(&place, false));
+        assert!(!crate::mir::place_holds_reference(&place, true));
+        assert!(stored_handle(&place, true, Mutability::Mutable).is_none());
     }
 
-    /// `holder.src.len` with `src` of reference type: a step through it.
+    /// `holder.src.len` with `src` of type `src`: a step through it.
     fn through_src(src: Ty) -> MirPlace {
         let int = Ty::int();
         MirPlace {
@@ -2555,51 +2221,43 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_step_holds_a_reference_only_where_its_field_is_declared_ref() {
-        let place = through_src(reference(list_of_span(Origin::Static)));
-        let declares = |base: &Ty, field: &str| *base == holder() && field == "src";
-        assert!(crate::mir::place_step_holds_reference(&place, 0, declares));
-        assert!(!crate::mir::place_step_holds_reference(&place, 1, declares));
-        assert!(crate::mir::place_crosses_declared_reference(
-            &place, declares
-        ));
-        assert!(!crate::mir::place_step_holds_reference(
-            &place,
-            0,
-            |_, _| false
-        ));
-        assert!(!crate::mir::place_crosses_declared_reference(
-            &place,
-            |_, _| false
-        ));
+    fn pointer(element: Ty) -> Ty {
+        Ty::pointer(
+            element,
+            Origin::Static,
+            Mutability::Immutable,
+            AddressSpaceSlot::GENERIC,
+        )
     }
 
     #[test]
-    fn the_final_step_never_crosses_a_reference() {
-        let mut place = field_place(reference(list_of_span(Origin::Static)));
-        place.root_ty = Some(holder());
-        let declares = |base: &Ty, field: &str| *base == holder() && field == "src";
-        assert!(crate::mir::place_step_holds_reference(&place, 0, declares));
-        assert!(!crate::mir::place_crosses_declared_reference(
-            &place, declares
-        ));
+    fn a_place_crosses_only_a_non_final_pointer_step() {
+        let span = list_of_span(Origin::Static);
+        assert!(crate::mir::place_crosses_pointer(&through_src(pointer(
+            span.clone()
+        ))));
+        assert!(!crate::mir::place_crosses_pointer(&through_src(reference(
+            span.clone()
+        ))));
+        let mut last = field_place(pointer(span));
+        last.root_ty = Some(holder());
+        assert!(!crate::mir::place_crosses_pointer(&last));
     }
 
     #[test]
     fn stored_handle_forwards_only_a_ref_binding_slot() {
         let stored = reference(list_of_span(Origin::Static));
         let place = MirPlace::root(0, Some(stored));
-        let lent = stored_handle(&place, true, |_, _| false, Mutability::Mutable);
+        let lent = stored_handle(&place, true, Mutability::Mutable);
         assert!(
             matches!(
                 &lent,
-                Some(StoredHandle::Binding { place: handle_place, .. })
+                Some(StoredHandle { place: handle_place, .. })
                     if handle_place.through == Some(0)
             ),
             "a `ref` binding's slot lends its own handle: {lent:?}"
         );
-        assert!(stored_handle(&place, false, |_, _| false, Mutability::Mutable).is_none());
+        assert!(stored_handle(&place, false, Mutability::Mutable).is_none());
     }
 
     #[test]

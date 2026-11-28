@@ -1106,7 +1106,6 @@ impl<'a> Specializer<'a> {
         mojito_mir::mir::lower_copies_and_moves(
             &mut function,
             &|instance| self.template_declaration(instance),
-            &|ty, field| self.source.declarations.declares_ref_field(ty, field),
             false,
         );
         ensure_concrete_function(&key.template, &name, &function)?;

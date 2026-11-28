@@ -1895,7 +1895,6 @@ fn declaration_metadata_reprints_byte_identically() {
         name: "Box".into(),
         module: String::new(),
         fields: vec![("value".into(), Ty::int()), ("tag".into(), Ty::bool())],
-        ref_fields: Vec::new(),
         fieldwise_init: true,
         param_decls: vec![ParamDecl::Type {
             id: test_id("T"),
@@ -2029,7 +2028,6 @@ fn declaration_metadata_reprints_byte_identically() {
         name: "Zebra needs quoting!".into(),
         module: String::new(),
         fields: Vec::new(),
-        ref_fields: Vec::new(),
         fieldwise_init: false,
         param_decls: Vec::new(),
         explicit_destructors: HashMap::new(),
@@ -3318,7 +3316,6 @@ fn older_struct_instances_gain_their_mutability_arguments() {
         name: owner.into(),
         module: String::new(),
         fields: Vec::new(),
-        ref_fields: Vec::new(),
         fieldwise_init: false,
         param_decls: vec![mutability.clone(), origin],
         explicit_destructors: HashMap::new(),
@@ -3567,7 +3564,6 @@ fn associated_value_parameters_round_trip_and_older_rows_read_as_absent() {
         name: "Box".into(),
         module: String::new(),
         fields: Vec::new(),
-        ref_fields: Vec::new(),
         fieldwise_init: false,
         param_decls: Vec::new(),
         explicit_destructors: HashMap::new(),
@@ -5924,7 +5920,6 @@ fn an_artifact_older_than_1_214_declares_its_closure_storage_origins() {
         name: owner.into(),
         module: String::new(),
         fields: vec![("x".into(), field)],
-        ref_fields: Vec::new(),
         fieldwise_init: true,
         param_decls: vec![binder.clone()],
         explicit_destructors: HashMap::new(),
@@ -5949,8 +5944,8 @@ fn an_artifact_older_than_1_214_declares_its_closure_storage_origins() {
     assert_eq!(read(214), vec![binder]);
 }
 
-/// A struct with a `ref` field and a `!lit.ref`-typed one, whose reference
-/// types are the same but whose declarations differ.
+/// A struct with two `!lit.ref`-typed value fields, written with the same
+/// reference type.
 fn ref_field_program() -> MirProgram {
     let reference = RefTy {
         referent: Ty::int(),
@@ -5965,7 +5960,6 @@ fn ref_field_program() -> MirProgram {
             ("view".into(), TyKind::Ref(reference.clone()).into()),
             ("value".into(), Ty::lit_ref(reference)),
         ],
-        ref_fields: vec!["view".into()],
         fieldwise_init: false,
         param_decls: Vec::new(),
         explicit_destructors: HashMap::new(),
@@ -5987,18 +5981,55 @@ fn ref_field_program() -> MirProgram {
 }
 
 #[test]
-fn struct_ref_fields_name_only_the_declared_ref_field() {
+fn a_struct_s_reference_typed_fields_are_value_fields() {
     let program = ref_field_program();
     let text = write::program(&program);
-    assert!(text.contains("ref_fields: [view]"), "{text}");
+    assert!(!text.contains("ref_fields"), "{text}");
     let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("parse artifact");
     let holder = parsed
         .program
         .declarations
         .structure("Holder")
         .expect("Holder");
-    assert_eq!(holder.ref_fields, vec!["view".to_string()]);
+    assert_eq!(holder.fields, program.declarations.structs[0].fields);
     assert_reprints(&program);
+}
+
+/// `ref_field_program`'s text at schema `minor`, with `edit` applied.
+fn ref_field_text(minor: u16, edit: impl Fn(String) -> String) -> String {
+    edit(write::program(&ref_field_program()).replacen(
+        &format!("mojito-mir 1.{}", crate::mir::text::VERSION_MINOR),
+        &format!("mojito-mir 1.{minor}"),
+        1,
+    ))
+}
+
+fn rejection(text: &str) -> String {
+    match artifact(text.as_bytes(), "unit.mir".to_string()) {
+        Ok(_) => panic!("the artifact parsed:\n{text}"),
+        Err(diagnostics) => format!("{diagnostics:?}"),
+    }
+}
+
+#[test]
+fn a_1_240_struct_declaring_a_ref_field_is_rejected() {
+    let text = ref_field_text(240, |text| {
+        text.replacen("fieldwise_init:", "ref_fields: [view], fieldwise_init:", 1)
+    });
+    let rejected = rejection(&text);
+    assert!(
+        rejected.contains("struct `Holder` declares `ref` field(s) `view`"),
+        "{rejected}"
+    );
+}
+
+#[test]
+fn a_1_241_struct_spelling_ref_fields_is_rejected() {
+    let text = ref_field_text(241, |text| {
+        text.replacen("fieldwise_init:", "ref_fields: [view], fieldwise_init:", 1)
+    });
+    let rejected = rejection(&text);
+    assert!(rejected.contains("ref_fields"), "{rejected}");
 }
 
 #[test]
@@ -6025,22 +6056,15 @@ fn struct_provided_defaults_round_trip() {
 }
 
 #[test]
-fn a_pre_1_225_struct_infers_its_ref_fields_from_the_ref_tag() {
-    let text = write::program(&ref_field_program())
-        .replacen(
-            &format!("mojito-mir 1.{}", crate::mir::text::VERSION_MINOR),
-            "mojito-mir 1.224",
-            1,
-        )
-        .replace(", ref_fields: [view]", "")
-        .replace("name: value, type: ref {", "name: value, type: lit_ref {");
-    let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("parse artifact");
-    let holder = parsed
-        .program
-        .declarations
-        .structure("Holder")
-        .expect("Holder");
-    assert_eq!(holder.ref_fields, vec!["view".to_string()]);
+fn a_pre_1_225_ref_tagged_struct_field_is_rejected() {
+    let text = ref_field_text(224, |text| {
+        text.replace("name: value, type: ref {", "name: value, type: lit_ref {")
+    });
+    let rejected = rejection(&text);
+    assert!(
+        rejected.contains("struct `Holder` declares `ref` field(s) `view`"),
+        "{rejected}"
+    );
 }
 
 /// Before schema 1.224 a slot bound a reference exactly when its type was
@@ -6075,204 +6099,4 @@ fn a_pre_1_224_function_binds_only_its_ref_tagged_slots() {
     let parsed = artifact(legacy.as_bytes(), "unit.mir".to_string()).expect("parse artifact");
     let (_, read) = &parsed.program.functions[0];
     assert_eq!(read.ref_bindings, std::collections::BTreeSet::from([0]));
-}
-
-/// Schema 1.232 loads a `ref` field's stored handle out of a borrow of its
-/// slot; a 1.231 `ref.make` of the field typed as that handle forwarded it,
-/// and is read as the slot's borrow and a `ref.read` into its destination.
-#[test]
-fn older_stored_handle_forwards_split_into_a_slot_borrow_and_a_read() {
-    let stored: Ty = TyKind::Ref(RefTy {
-        referent: Ty::int(),
-        origin: Origin::Static,
-        mutability: Mutability::Mutable,
-        address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
-    })
-    .into();
-    let holder: Ty = TyKind::Struct("Holder".into(), Vec::new()).into();
-    let mut place = MirPlace::root(0, Some(holder));
-    place.project(Proj::Field("src".into()), stored.clone());
-    let mut program = program_with(vec![(
-        "f".into(),
-        function_with(
-            vec![stored.clone()],
-            vec![MirInstr::MakeRef {
-                dest: Reg(0),
-                place: place.clone(),
-            }],
-        ),
-    )]);
-    program.declarations.structs.push(MirStructDeclaration {
-        name: "Holder".into(),
-        module: String::new(),
-        fields: vec![("src".into(), stored.clone())],
-        ref_fields: vec!["src".into()],
-        fieldwise_init: false,
-        param_decls: Vec::new(),
-        explicit_destructors: HashMap::new(),
-        provided_defaults: Vec::new(),
-        explicit_destroy: None,
-        conformances: Vec::new(),
-        declared: Vec::new(),
-        register_passable: false,
-        associated_types: Vec::new(),
-        parameterized_associated_types: Vec::new(),
-        associated_values: Vec::new(),
-        parameterized_associated_values: Vec::new(),
-        witness_tables: Vec::new(),
-        members: Vec::new(),
-    });
-    let older = legacy_text(&program, 231, &[]);
-    let parsed = artifact(older.as_bytes(), "unit.mir".to_string()).expect("parse artifact");
-    let function = &parsed.program.functions[0].1;
-    assert!(
-        matches!(
-            function.body.instrs.as_slice(),
-            [
-                MirInstr::MakeRef { dest: Reg(1), place: slot },
-                MirInstr::ReadRef { dest: Reg(0), reference: Reg(1) },
-            ] if crate::mir::call_addresses::same_storage(slot, &place)
-        ),
-        "{:?}",
-        function.body.instrs
-    );
-    assert!(
-        matches!(function.reg_types[&1].kind(), TyKind::Ref(borrow) if borrow.referent == stored)
-    );
-    assert_eq!(function.reg_types[&0], stored);
-    let current = artifact(write::program(&program).as_bytes(), "unit.mir".to_string())
-        .expect("parse artifact");
-    assert_eq!(current.program.functions[0].1.body.instrs.len(), 1);
-}
-
-/// Schema 1.233 loads only the handle a `ref` field's place stores; a 1.232
-/// `place.load` of the field typed as its referent read through that
-/// handle, and is read as a load of the handle and a `ref.read` of it into
-/// its destination.
-#[test]
-fn older_stored_handle_loads_split_into_a_handle_load_and_a_read() {
-    let stored: Ty = TyKind::Ref(RefTy {
-        referent: Ty::int(),
-        origin: Origin::Static,
-        mutability: Mutability::Mutable,
-        address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
-    })
-    .into();
-    let holder: Ty = TyKind::Struct("Holder".into(), Vec::new()).into();
-    let mut place = MirPlace::root(0, Some(holder));
-    place.project(Proj::Field("src".into()), stored.clone());
-    let mut program = program_with(vec![(
-        "f".into(),
-        function_with(
-            vec![Ty::int()],
-            vec![MirInstr::LoadPlace {
-                dest: Reg(0),
-                place: place.clone(),
-            }],
-        ),
-    )]);
-    program.declarations.structs.push(MirStructDeclaration {
-        name: "Holder".into(),
-        module: String::new(),
-        fields: vec![("src".into(), stored.clone())],
-        ref_fields: vec!["src".into()],
-        fieldwise_init: false,
-        param_decls: Vec::new(),
-        explicit_destructors: HashMap::new(),
-        provided_defaults: Vec::new(),
-        explicit_destroy: None,
-        conformances: Vec::new(),
-        declared: Vec::new(),
-        register_passable: false,
-        associated_types: Vec::new(),
-        parameterized_associated_types: Vec::new(),
-        associated_values: Vec::new(),
-        parameterized_associated_values: Vec::new(),
-        witness_tables: Vec::new(),
-        members: Vec::new(),
-    });
-    let older = legacy_text(&program, 232, &[]);
-    let parsed = artifact(older.as_bytes(), "unit.mir".to_string()).expect("parse artifact");
-    let function = &parsed.program.functions[0].1;
-    assert!(
-        matches!(
-            function.body.instrs.as_slice(),
-            [
-                MirInstr::LoadPlace { dest: Reg(1), place: load },
-                MirInstr::ReadRef { dest: Reg(0), reference: Reg(1) },
-            ] if crate::mir::call_addresses::same_storage(load, &place)
-        ),
-        "{:?}",
-        function.body.instrs
-    );
-    assert_eq!(function.reg_types[&1], stored);
-    assert_eq!(function.reg_types[&0], Ty::int());
-    let current = artifact(write::program(&program).as_bytes(), "unit.mir".to_string())
-        .expect("parse artifact");
-    assert_eq!(current.program.functions[0].1.body.instrs.len(), 1);
-}
-
-/// Schema 1.235 stores only the handle a `ref` field's place is given; a
-/// 1.234 `place.store` of the referent into the field wrote through that
-/// handle, and is read as a load of the handle and a `ref.write` through it.
-#[test]
-fn older_stored_handle_stores_split_into_a_handle_load_and_a_write() {
-    let stored: Ty = TyKind::Ref(RefTy {
-        referent: Ty::int(),
-        origin: Origin::Static,
-        mutability: Mutability::Mutable,
-        address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
-    })
-    .into();
-    let holder: Ty = TyKind::Struct("Holder".into(), Vec::new()).into();
-    let mut place = MirPlace::root(0, Some(holder));
-    place.project(Proj::Field("src".into()), stored.clone());
-    let mut program = program_with(vec![(
-        "f".into(),
-        function_with(
-            vec![Ty::int()],
-            vec![MirInstr::Store {
-                place: place.clone(),
-                src: Reg(0),
-            }],
-        ),
-    )]);
-    program.declarations.structs.push(MirStructDeclaration {
-        name: "Holder".into(),
-        module: String::new(),
-        fields: vec![("src".into(), stored.clone())],
-        ref_fields: vec!["src".into()],
-        fieldwise_init: false,
-        param_decls: Vec::new(),
-        explicit_destructors: HashMap::new(),
-        provided_defaults: Vec::new(),
-        explicit_destroy: None,
-        conformances: Vec::new(),
-        declared: Vec::new(),
-        register_passable: false,
-        associated_types: Vec::new(),
-        parameterized_associated_types: Vec::new(),
-        associated_values: Vec::new(),
-        parameterized_associated_values: Vec::new(),
-        witness_tables: Vec::new(),
-        members: Vec::new(),
-    });
-    let older = legacy_text(&program, 234, &[]);
-    let parsed = artifact(older.as_bytes(), "unit.mir".to_string()).expect("parse artifact");
-    let function = &parsed.program.functions[0].1;
-    assert!(
-        matches!(
-            function.body.instrs.as_slice(),
-            [
-                MirInstr::LoadPlace { dest: Reg(1), place: load },
-                MirInstr::WriteRef { reference: Reg(1), value: Reg(0) },
-            ] if crate::mir::call_addresses::same_storage(load, &place)
-        ),
-        "{:?}",
-        function.body.instrs
-    );
-    assert_eq!(function.reg_types[&1], stored);
-    let current = artifact(write::program(&program).as_bytes(), "unit.mir".to_string())
-        .expect("parse artifact");
-    assert_eq!(current.program.functions[0].1.body.instrs.len(), 1);
 }

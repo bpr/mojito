@@ -637,18 +637,6 @@ impl FnLowering<'_> {
         self.addressed.contains(&reg.0)
     }
 
-    /// Whether `place` holds a reference a read goes through and a borrow
-    /// forwards, by declaration ([`mojito_mir::mir::place_holds_reference`]):
-    /// a whole slot holding an address ([`MirFunction::binds_address`]), or a
-    /// field declared `ref`.
-    pub(super) fn holds_reference(&self, place: &MirPlace) -> bool {
-        mojito_mir::mir::place_holds_reference(
-            place,
-            self.func.binds_address(place.root),
-            |ty, field| self.mir_declarations.declares_ref_field(ty, field),
-        )
-    }
-
     /// The by-value argument `value` lowered as `expected`: an aggregate
     /// held in another address space passes a copy in generic storage, the
     /// generic `ptr` its callee's slot binds; a by-value slot reads its

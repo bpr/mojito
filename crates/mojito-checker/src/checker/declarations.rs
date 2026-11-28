@@ -4914,11 +4914,6 @@ impl Checker {
         let decls = info.decls().into_owned();
         let explicit = &bracket.explicit;
         let field_tys: Vec<Ty> = info.fields.iter().map(|(_, t)| t.clone()).collect();
-        let ref_fields: Vec<bool> = info
-            .fields
-            .iter()
-            .map(|(name, _)| info.declares_ref_field(name))
-            .collect();
         if field_tys.len() != args.len() {
             return Err(TypeError::ArityMismatch {
                 name: name.to_string(),
@@ -4928,11 +4923,10 @@ impl Checker {
         }
         let arg_tys = args
             .iter()
-            .zip(field_tys.iter().zip(&ref_fields))
-            .map(|(argument, (field, &declared_ref))| {
-                // A `ref` field's argument auto-borrows into the reference.
-                if declared_ref || self.type_contains_reference(field) {
-                    self.infer_storage_value(argument, field, declared_ref)
+            .zip(&field_tys)
+            .map(|(argument, field)| {
+                if self.type_contains_reference(field) {
+                    self.infer_storage_value(argument, field)
                 } else if matches!(field.kind(), TyKind::Func(_) | TyKind::GenericFunc(_)) {
                     // Callable fields keep uncontextualized inference: the
                     // storage rule below must still see a capturing closure's
@@ -4986,8 +4980,7 @@ impl Checker {
             &[],
             (&tyargs, &[]),
         );
-        let origin_bindings =
-            self.bind_fieldwise_origins(name, info, args, &arg_tys, &bracket.bound)?;
+        let origin_bindings = self.bind_fieldwise_origins(name, info, &arg_tys, &bracket.bound)?;
         // A field type names the struct's own value parameters; the resolved
         // application binds them beside its type parameters, each origin's
         // `mut=` binder to the mutability its bound origin decides, as
@@ -4999,13 +4992,6 @@ impl Checker {
             values,
             ids: mojito_types::param_expr::ParamBindings::new(),
             origins: HashMap::new(),
-        };
-        // The type each synthesized parameter binds: a field declared
-        // `ref`'s is its referent, as a written `ref [Self.o] field: T`
-        // parameter's is.
-        let parameter_ty = |i: usize, ty: Ty| match ty.kind() {
-            TyKind::Ref(reference) if ref_fields[i] => reference.referent.clone(),
-            _ => ty,
         };
         let mut bound = Vec::with_capacity(args.len());
         for (i, (aty, fty)) in arg_tys.iter().zip(&field_tys).enumerate() {
@@ -5033,27 +5019,20 @@ impl Checker {
                     context: format!("field {} of '{}'", i + 1, name),
                 });
             }
-            bound.push(parameter_ty(i, expected.clone()));
-            // A `ref` field's argument binds its place, as the parameter's
-            // `ref` convention retains it ([`Self::record_constructor_call`]).
-            if ref_fields[i] {
-                continue;
-            }
+            bound.push(expected.clone());
             // A constructor stores each argument in a field by value — a consuming
             // position.
             self.check_consuming(&args[i], aty, &format!("field {} of '{}'", i + 1, name))?;
         }
         let constructed = self.constructed_type(name, tyargs, &bracket, &origin_bindings)?;
         let conventions = self.fieldwise_conventions(info);
-        let ref_params = Self::fieldwise_ref_params(info);
         let slots: Vec<ArgSlot> = (0..args.len()).map(ArgSlot::Positional).collect();
         let exclusivity = ConstructorExclusivity {
             callee: constructed.to_string(),
             parameter_names: &field_names,
             declared: field_tys
                 .iter()
-                .enumerate()
-                .map(|(i, ty)| parameter_ty(i, origin_bindings.substitute(ty)))
+                .map(|ty| origin_bindings.substitute(ty))
                 .collect(),
             bound,
             nested_origins: NestedOrigins::AsDeclared,
@@ -5062,7 +5041,7 @@ impl Checker {
         self.record_constructor_call(
             span,
             name,
-            &ConstructorBinding::fieldwise(&slots, &conventions, &ref_params, exclusivity),
+            &ConstructorBinding::fieldwise(&slots, &conventions, exclusivity),
             args,
             &[],
         )?;
@@ -7769,20 +7748,18 @@ impl<'a> ConstructorBinding<'a> {
     }
 
     /// The synthesized fieldwise `__init__`'s binding of the field-ordered
-    /// arguments, by the conventions and `ref` contracts the check gives its
-    /// parameters ([`Checker::fieldwise_conventions`],
-    /// [`Checker::fieldwise_ref_params`]): it gathers nothing and never
-    /// raises.
+    /// arguments, by the conventions the check gives its parameters
+    /// ([`Checker::fieldwise_conventions`]): no parameter is `ref`, it
+    /// gathers nothing, and it never raises.
     const fn fieldwise(
         slots: &'a [ArgSlot],
         conventions: &'a [Option<ArgConvention>],
-        ref_params: &'a [Option<mojito_types::origin::RefSig>],
         exclusivity: ConstructorExclusivity<'a>,
     ) -> Self {
         Self {
             slots,
             conventions,
-            ref_params,
+            ref_params: &[],
             collected: Gathered::NONE,
             raises: false,
             error: None,

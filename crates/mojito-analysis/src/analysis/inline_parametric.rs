@@ -108,8 +108,8 @@
 //! is a fresh slot the argument initializes, and so is a `read` one passed
 //! a trivial copy of a slot of a closed type; a `mut` or `ref` parameter,
 //! a `mut self` included, is the caller's place the call passes, or, when
-//! that place is a `ref` field, a fresh `ref` slot holding the handle the
-//! field stores, through which the body's places go, since the handle is
+//! the call passes a reference register with no place, a fresh `ref` slot
+//! holding it, through which the body's places go, since the handle is
 //! the address the call passes (R1278); and any
 //! other `read` parameter the caller's place the call retained for it or
 //! the argument was loaded from, directly, past region ops that never name
@@ -400,12 +400,7 @@ pub fn inline_calls(
         fresh.clean.extend(clean);
         name_constructors(function, declarations);
         super::name_destructors(function, declarations);
-        lower_copies_and_moves(
-            function,
-            &|name| declarations.function(name),
-            &|ty, field| declarations.declares_ref_field(ty, field),
-            true,
-        );
+        lower_copies_and_moves(function, &|name| declarations.function(name), true);
         record_lowered_callees(function, callees);
     }
     changed
@@ -552,8 +547,8 @@ enum Binding {
         place: MirPlace,
         argument: Option<Reg>,
     },
-    /// A `mut` or `ref` parameter whose caller's place is a `ref` field,
-    /// or one the call passes a reference register with no place for: a fresh
+    /// A `mut` or `ref` parameter the call passes a reference register
+    /// with no place for: a fresh
     /// slot of the handle's type initialized with it, the address the call
     /// passes, and every body place on the parameter goes through the slot
     /// ([`handle_place`]).
@@ -568,11 +563,8 @@ enum Binding {
 }
 
 /// Where a [`Binding::Handle`] parameter's handle comes from, with the
-/// reference it is, as the declaration that makes it one says: a field
-/// declared `ref`, or a call's by-address operand.
+/// reference it is: a call's by-address operand.
 enum HandleSource {
-    /// The `ref` field storing it.
-    Field(MirPlace, RefTy),
     /// A register of the caller holding it, the call's by-address operand.
     Register(Reg, RefTy),
 }
@@ -581,7 +573,7 @@ impl HandleSource {
     /// The reference the handle is.
     const fn reference(&self) -> &RefTy {
         match self {
-            Self::Field(_, reference) | Self::Register(_, reference) => reference,
+            Self::Register(_, reference) => reference,
         }
     }
 
@@ -1567,7 +1559,7 @@ impl<'c> Inliner<'_, 'c> {
             // of the temporary its caller materializes.
             let bind = |argument: Reg, place: Option<&MirPlace>, consumed: Option<&MirPlace>| {
                 argument_binding(
-                    (self.function, self.declarations),
+                    self.function,
                     callee,
                     block,
                     (index, param),
@@ -2106,35 +2098,6 @@ impl<'c> Inliner<'_, 'c> {
                         in_place: false,
                     });
                 }
-                // The handle the field stores, read out of a borrow of the
-                // field's slot, as lowering loads it for a by-address
-                // operand (`Flatten::load_field_handle`).
-                Binding::Handle(source @ HandleSource::Field(field, reference)) => {
-                    let handle_ty = source.handle_ty();
-                    let field_ref = TyKind::Ref(mojito_types::origin::RefTy {
-                        referent: handle_ty.clone(),
-                        ..reference.clone()
-                    })
-                    .into();
-                    let field_ref = fresh_register(function, field_ref, call_span.as_ref());
-                    caller.instrs.push(MirInstr::MakeRef {
-                        dest: field_ref,
-                        place: field.clone(),
-                    });
-                    let handle = fresh_register(function, handle_ty.clone(), call_span.as_ref());
-                    caller.instrs.push(MirInstr::ReadRef {
-                        dest: handle,
-                        reference: field_ref,
-                    });
-                    function.var_tys.insert(var + var_base, handle_ty.clone());
-                    function.ref_bindings.insert(var + var_base);
-                    caller.instrs.push(MirInstr::DefVar {
-                        var: var + var_base,
-                        src: handle,
-                        binding_ty: Some(handle_ty),
-                        in_place: false,
-                    });
-                }
                 Binding::Place(_) | Binding::Slot(_) | Binding::Part { .. } => {}
             }
         }
@@ -2467,15 +2430,15 @@ fn parameter_constant(value: &ParamExpr, ty: Option<&Ty>) -> Const {
 /// an owned parameter, or a `read` one of a type no destructor tears down,
 /// is a fresh slot the argument initializes, and so is a `read` one passed
 /// a trivial copy of a slot; a parameter passed a reference with no place
-/// (a getter's `ref` result, a copy's source read through a reference, a
-/// `ref` field's stored handle) binds that reference as its handle; any
+/// (a getter's `ref` result, a copy's source read through a reference)
+/// binds that reference as its handle; any
 /// other `read` parameter binds the caller's place the call retained for
 /// it or the argument was loaded from, through a reference the block made
 /// included, as upstream substitutes the argument's address. `None` when
 /// the call passes a `mut` or `ref` one neither a place nor a reference,
 /// or a `read` one of a droppable type is a value no place holds.
 fn argument_binding(
-    (caller, declarations): (&MirFunction, &MirDeclarations),
+    caller: &MirFunction,
     callee: &MirFunction,
     block: &MirBlock,
     (index, param): (usize, usize),
@@ -2489,7 +2452,7 @@ fn argument_binding(
     if (reference || (callee.returns_reference && !owned && !deinit))
         && let Some(place) = place
     {
-        return Some(place_binding(place, declarations));
+        return Some(Binding::Place(place.clone()));
     }
     if deinit && let Some(place) = place {
         return if place.is_whole_root()
@@ -2529,8 +2492,8 @@ fn argument_binding(
         });
     }
     // A reference the caller passes with no place of its own (a getter's
-    // `ref` result, a copy's source read through a reference, the handle
-    // a `ref` field stores, loaded out of its slot) is the handle the
+    // `ref` result, a copy's source read through a reference) is the
+    // handle the
     // parameter binds, as upstream maps the callee's `!lit.ref` argument
     // to the caller's value.
     if !owned
@@ -2557,7 +2520,7 @@ fn argument_binding(
         return Some(Binding::Value(argument));
     }
     if by_address && let Some(place) = place {
-        return Some(place_binding(place, declarations));
+        return Some(Binding::Place(place.clone()));
     }
     place
         .cloned()
@@ -2587,40 +2550,6 @@ fn addressed_argument<'f>(
         caller.reg_types.get(&argument.0)?,
         callee.param_types.get(param)?,
     )
-}
-
-/// The binding of a parameter to the caller's `place`: the handle a `ref`
-/// field stores ([`stored_field_handle`]), as the call forwards it, else
-/// the place itself.
-fn place_binding(place: &MirPlace, declarations: &MirDeclarations) -> Binding {
-    stored_field_handle(place, declarations).map_or_else(
-        || Binding::Place(place.clone()),
-        |reference| Binding::Handle(HandleSource::Field(place.clone(), reference.clone())),
-    )
-}
-
-/// The reference `place` stores when it is a field declared `ref`
-/// ([`mojito_mir::mir::place_holds_reference`]) reached directly, which
-/// designates the field's referent: a reference to it is the handle the
-/// field stores, not the field's own storage. A place reached through a
-/// local reference (`through`) already designates the referent behind
-/// that reference's handle.
-fn stored_field_handle<'p>(
-    place: &'p MirPlace,
-    declarations: &MirDeclarations,
-) -> Option<&'p RefTy> {
-    if place.through.is_some()
-        || place.proj.is_empty()
-        || !place_holds_reference(place, false, |ty, field| {
-            declarations.declares_ref_field(ty, field)
-        })
-    {
-        return None;
-    }
-    match place.ty.as_ref()?.kind() {
-        TyKind::Ref(reference) => Some(reference),
-        _ => None,
-    }
 }
 
 /// The place a [`Binding::Handle`] parameter's slot `slot`, holding the
@@ -3474,8 +3403,8 @@ fn bound_places(addresses: &[Option<&MirPlace>], caller: &MirFunction) -> Vec<Op
 /// caller's `mut` or `ref` parameter, whose slot is its handle.
 fn bound_place(address: &MirPlace, caller: &MirFunction) -> MirPlace {
     let mut place = address.clone();
-    let stored_handle = place.is_whole_root()
-        && place_holds_reference(&place, caller.binds_reference(place.root), |_, _| false);
+    let stored_handle =
+        place.is_whole_root() && place_holds_reference(&place, caller.binds_reference(place.root));
     if place.through == Some(place.root)
         && (stored_handle || is_reference_parameter(caller, place.root as usize))
     {

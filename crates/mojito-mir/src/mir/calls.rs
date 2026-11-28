@@ -719,7 +719,7 @@ impl<'a> Flatten<'a> {
     /// `wanted` and the place allow: a `read` parameter's storage, or a
     /// place reached through an immutable reference, lends an immutable
     /// one, as upstream's `ref` binds its operand's own mutability. A place
-    /// holding a reference (a `ref` field, a `ref` binding's slot) passes
+    /// holding a reference (a `ref` binding's slot) passes
     /// the reference it holds instead ([`Self::forward_stored_handle`]).
     pub(super) fn address_operand(
         &mut self,
@@ -807,13 +807,10 @@ impl<'a> Flatten<'a> {
     }
 
     /// Pass the reference `place` holds, rather than the value read through
-    /// it into `register`, as upstream passes a `ref` field's or a `ref`
-    /// binding's `!lit.ref` as the operand ([`Self::stored_handle`]): a
-    /// `ref` field's handle is loaded out of its slot, the read defining
-    /// `register` becoming the slot's borrow and a `ref.read` of it, and a
-    /// `ref` binding's read becomes a `ref.make` of its handle; where no
-    /// read of it is found, a fresh one follows. The retained place is
-    /// unchanged.
+    /// it into `register`, as upstream passes a `ref` binding's `!lit.ref`
+    /// as the operand ([`Self::stored_handle`]): the binding's read becomes
+    /// a `ref.make` of its handle; where no read of it is found, a fresh one
+    /// follows. The retained place is unchanged.
     fn forward_stored_handle(
         &mut self,
         location: SourceSpan,
@@ -822,37 +819,19 @@ impl<'a> Flatten<'a> {
         wanted: mojito_types::origin::Mutability,
     ) -> Reg {
         match self.stored_handle(place, wanted) {
-            Some(StoredHandle::Binding {
+            Some(StoredHandle {
                 place: handle_place,
                 handle,
             }) if self.forward_definition(register, place, &handle_place) => {
                 self.f.reg_types.insert(register.0, handle);
                 register
             }
-            Some(StoredHandle::Field {
-                slot,
-                slot_ty,
-                handle,
-            }) => {
-                let borrow = self.fresh_typed(location.clone(), Some(slot.root), slot_ty);
-                if self.load_stored_handle_definition(register, &slot, borrow) {
-                    self.f.reg_types.insert(register.0, handle);
-                    return register;
-                }
-                let root = slot.root;
-                self.emit(MirInstr::MakeRef {
-                    dest: borrow,
-                    place: slot,
-                });
-                self.read_stored_handle(location, root, borrow, handle)
-            }
             stored => self.emit_stored_handle(location, place, stored),
         }
     }
 
     /// Emit the reference `place` holds as `stored` lends it: a `ref.make`
-    /// of a `ref` binding's handle, or a `ref` field's slot borrow and a
-    /// `ref.read` of it.
+    /// of a `ref` binding's handle.
     fn emit_stored_handle(
         &mut self,
         location: SourceSpan,
@@ -860,10 +839,7 @@ impl<'a> Flatten<'a> {
         stored: Option<StoredHandle>,
     ) -> Reg {
         match stored {
-            Some(StoredHandle::Binding { place, handle }) => {
-                self.emit_make_ref(location, place, handle)
-            }
-            Some(StoredHandle::Field { slot, .. }) => self.load_field_handle(location, slot),
+            Some(StoredHandle { place, handle }) => self.emit_make_ref(location, place, handle),
             None => self.emit_make_ref(location, place.clone(), Ty::error()),
         }
     }
@@ -875,12 +851,7 @@ impl<'a> Flatten<'a> {
         place: &MirPlace,
         wanted: mojito_types::origin::Mutability,
     ) -> Option<StoredHandle> {
-        crate::mir::call_addresses::stored_handle(
-            place,
-            self.f.binds_reference(place.root),
-            |base, field| self.declares_ref_field(base, field),
-            wanted,
-        )
+        crate::mir::call_addresses::stored_handle(place, self.f.binds_reference(place.root), wanted)
     }
 
     /// Emit a `ref.make` of `place` typed `handle`.
@@ -961,57 +932,6 @@ impl<'a> Flatten<'a> {
             dest: register,
             place: handle_place.clone(),
         };
-        true
-    }
-
-    /// Turn the read of the `ref` field `slot` defining `register` into a
-    /// `ref.make` of the slot into `borrow` and a `ref.read` of that borrow
-    /// into `register`, the field's stored handle: a `place.load` of the
-    /// slot, or a value read's `ref.read` through the handle the
-    /// `place.load` just before it loads.
-    fn load_stored_handle_definition(
-        &mut self,
-        register: Reg,
-        slot: &MirPlace,
-        borrow: Reg,
-    ) -> bool {
-        let loads_slot = |instruction: &MirInstr, register: Reg| {
-            matches!(
-                instruction,
-                MirInstr::LoadPlace { dest, place: read }
-                    if *dest == register
-                        && crate::mir::call_addresses::same_storage(read, slot)
-                        && read.through == slot.through
-            )
-        };
-        let found = self.operand_definition(|instruction| {
-            loads_slot(instruction, register)
-                || matches!(instruction, MirInstr::ReadRef { dest, .. } if *dest == register)
-        });
-        let Some((instructions, index)) = found else {
-            return false;
-        };
-        let load = match instructions[index] {
-            MirInstr::ReadRef { reference, .. } => match index.checked_sub(1) {
-                Some(load) if loads_slot(&instructions[load], reference) => {
-                    instructions.remove(index);
-                    load
-                }
-                _ => return false,
-            },
-            _ => index,
-        };
-        instructions[load] = MirInstr::MakeRef {
-            dest: borrow,
-            place: slot.clone(),
-        };
-        instructions.insert(
-            load + 1,
-            MirInstr::ReadRef {
-                dest: register,
-                reference: borrow,
-            },
-        );
         true
     }
 
@@ -1197,20 +1117,14 @@ impl<'a> Flatten<'a> {
         // the caller place, so a `UseVar` lifecycle copy here would run a user
         // `__copyinit__` only to discard the result.
         if let Some(place) = self.simple_place(expression) {
-            // A place holding a reference binds the parameter to its
-            // referent: a whole `ref` binding's load reads it, and a `ref`
-            // field's is read through the handle a load of the field yields
-            // (`Self::load_field_value`). A by-address operand forwards the
-            // stored handle in its stead (`Self::forward_stored_handle`).
+            // A `ref` binding binds the parameter to its referent, which a
+            // load of the whole binding reads. A by-address operand forwards
+            // the stored handle in its stead (`Self::forward_stored_handle`).
             if self.place_holds_reference(&place)
                 && let Some(TyKind::Ref(reference)) = place.ty.as_ref().map(Ty::kind)
             {
                 let referent = reference.referent.clone();
                 let location = expression.location();
-                if !place.proj.is_empty() {
-                    let value = self.load_field_value(location, place.clone(), referent);
-                    return (value, Some(place));
-                }
                 let value = self.fresh_typed(location, Some(place.root), referent);
                 self.emit(MirInstr::LoadPlace {
                     dest: value,
@@ -2172,17 +2086,6 @@ impl<'a> Flatten<'a> {
         }
         match self.try_place(expression) {
             Some(place) => {
-                // A `ref` field's receiver is its referent, read through
-                // the handle the field's slot stores.
-                if !place.proj.is_empty()
-                    && self.place_holds_reference(&place)
-                    && let Some(TyKind::Ref(reference)) = place.ty.as_ref().map(Ty::kind)
-                {
-                    let referent = reference.referent.clone();
-                    let value =
-                        self.load_field_value(expression.location(), place.clone(), referent);
-                    return (value, Some(place));
-                }
                 let value = self.fresh(expression.location(), Some(place.root));
                 self.emit(MirInstr::LoadPlace {
                     dest: value,
@@ -2588,8 +2491,6 @@ impl<'a> Flatten<'a> {
     /// base to the caller, when the chain's root is not a fresh temporary,
     /// is a reference result, or a materialized borrow source (which the
     /// caller projects through [`Self::lower_projected_reference_place`]).
-    /// A declared `ref` field projects its stored handle, which the caller
-    /// reads through as it does off a named local.
     pub(super) fn load_temporary_field(
         &mut self,
         expression: Node<'a>,

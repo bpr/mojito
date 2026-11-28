@@ -2073,10 +2073,7 @@ impl Checker {
             );
             let expected = resolve(pty)?;
             // Re-inferred against the solved parameter: a display argument
-            // constructs that parameter's collection, and a parameter that
-            // resolves to a reference-bearing type only once explicit value
-            // arguments are substituted (`Ts[index]` over a struct with a
-            // `ref` field) takes the stored handle, not its referent.
+            // constructs that parameter's collection.
             let actual = self.infer_with_expected(expression, &expected, true)?;
             if !self.record_implicit_conversion(expression, &actual, &expected)? {
                 return Err(TypeError::TypeMismatch {

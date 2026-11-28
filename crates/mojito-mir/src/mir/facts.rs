@@ -238,8 +238,8 @@ impl<'a> Node<'a> {
 
     /// Project `place`, the place of this member node's object, to the
     /// member `field`, typed by the slot's stored type: HIR's place, else
-    /// the checked place type (a declared `ref` field's handle off an
-    /// expression temporary, which HIR gives no place), else the read.
+    /// the checked place type (a field off an expression temporary, which
+    /// HIR gives no place), else the read.
     pub(super) fn project_member(self, place: &mut MirPlace, field: &str) {
         match self
             .place_ty()
@@ -1695,8 +1695,8 @@ impl<'a> Flatten<'a> {
                     }
                     return loans;
                 }
-                // A free-function call returning a ref-field struct (a
-                // borrowing view) lends its borrowed sources to the result,
+                // A free-function call returning a borrowing struct (a
+                // view) lends its borrowed sources to the result,
                 // mirroring the method-receiver rule below: recurse for
                 // chained temporaries first, else loan each aggregate-typed
                 // place argument the callee could have borrowed.
@@ -1816,7 +1816,7 @@ impl<'a> Flatten<'a> {
                 {
                     return loans;
                 }
-                // A method returning a ref-field struct (a borrowing
+                // A method returning a borrowing struct (a
                 // view/iterator) lends its receiver to the result, exactly as
                 // a view-typed slice result does: a chained temporary
                 // (`Span(xs).__iter__()`) forwards only what it borrowed, and

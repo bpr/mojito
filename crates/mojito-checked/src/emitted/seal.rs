@@ -48,7 +48,6 @@ pub fn seal(
         generic_parameters: &sites.generic_parameters,
         declaration_effects: &sites.declaration_effects,
         fieldwise_conventions: &conformances.fieldwise_conventions,
-        fieldwise_ref_params: &conformances.fieldwise_ref_params,
         declaration_symbols: &sites.declaration_symbols,
     };
     for wrapper in wrappers.iter_mut() {
@@ -779,10 +778,7 @@ impl<'a> Seal<'a> {
         let fields = self.signatures.fields(
             at.source.as_ref(),
             name,
-            declaration
-                .fields
-                .iter()
-                .map(|field| (field.name.clone(), field.reference)),
+            declaration.fields.iter().map(|field| field.name.clone()),
         );
         CheckedStruct {
             conformance_conditions,

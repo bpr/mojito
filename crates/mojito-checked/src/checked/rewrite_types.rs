@@ -1137,8 +1137,6 @@ impl RewriteTypes for CheckedField {
             name: _,
             ty,
             fieldwise_convention: _,
-            fieldwise_ref: _,
-            reference: _,
         } = self;
         ty.rewrite_types(rewrite);
     }
@@ -1326,7 +1324,6 @@ impl RewriteTypes for ConformanceFacts {
             associated_values,
             parameterized_values,
             fieldwise_conventions: _,
-            fieldwise_ref_params: _,
             witness_tables: _,
         } = self;
         traits.rewrite_types(rewrite);

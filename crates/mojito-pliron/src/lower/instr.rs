@@ -356,11 +356,13 @@ impl FnLowering<'_> {
                 // A load of a whole `ref` binding's slot into a register
                 // typed as its referent reads through the handle, as the
                 // VM's does; one whose referent is itself a reference loads
-                // that handle. A `ref` field's place loads the handle it
-                // stores, which a `ref.read` reads through.
+                // that handle. A `!lit.ref` field's place loads the
+                // reference it stores, which a `ref.read` reads through.
                 if let TyKind::Ref(reference) = ty.kind()
-                    && place.proj.is_empty()
-                    && self.holds_reference(place)
+                    && mojito_mir::mir::place_holds_reference(
+                        place,
+                        self.func.binds_address(place.root),
+                    )
                     && self
                         .func
                         .reg_types

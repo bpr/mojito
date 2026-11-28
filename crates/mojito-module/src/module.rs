@@ -2591,9 +2591,6 @@ fn rewrite_stmt(
             }
             for f in fields {
                 rewrite_expr(&mut f.ty, names, namespaces);
-                for origin in f.reference.iter_mut().flatten() {
-                    rewrite_expr(origin, names, namespaces);
-                }
             }
             for case in enum_cases.iter_mut().flatten() {
                 for ty in &mut case.payload {

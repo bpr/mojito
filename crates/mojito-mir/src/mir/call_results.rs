@@ -399,8 +399,7 @@ impl<'a> Flatten<'a> {
     /// temporary in its call-result slot.
     pub(super) fn condition_value(&mut self, condition: Node<'a>) -> Reg {
         if !condition.is_truthiness_test() {
-            let value = self.expr(condition);
-            return self.field_referent(value);
+            return self.expr(condition);
         }
         let value = self.truthiness_operand(condition);
         self.truthiness_test(condition, value)

@@ -182,8 +182,8 @@ fn through_designations<'p>(place: &'p MirPlace, function: &MirFunction) -> Opti
         reference_capability(root).map_or(root, |capability| capability.target)
     };
     let mut designations = vec![root_designation];
-    // A `ref` field designates its referent too, which a read of the field
-    // reaches through the handle it holds.
+    // A `!lit.ref` field designates its referent too, which a read of the
+    // field reaches through the reference it holds.
     for ty in &place.projection_tys {
         designations.push(ty);
         designations.extend(reference_capability(ty).map(|capability| capability.target));

@@ -323,19 +323,14 @@ impl Checker {
     /// The signature of the `__init__` a `@fieldwise_init` struct
     /// synthesizes, as upstream declares one taking each field in order,
     /// when `method` names it and the struct declares no initializer of
-    /// its own. `None` for a struct holding a `ref` field, whose
-    /// parameter's origin binding this signature does not carry.
+    /// its own.
     pub(in crate::checker) fn fieldwise_initializer_sig(
         &self,
         owner: &str,
         method: &str,
     ) -> Option<MethodSig> {
         let info = self.structs.get(owner)?;
-        if method != "__init__"
-            || !info.fieldwise_init
-            || info.methods.contains_key(method)
-            || !info.ref_fields.is_empty()
-        {
+        if method != "__init__" || !info.fieldwise_init || info.methods.contains_key(method) {
             return None;
         }
         let params = info.fields.iter().map(|(_, ty)| ty.clone()).collect();

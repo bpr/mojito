@@ -600,7 +600,6 @@ pub fn walk_decorators<V: Visitor>(visitor: &mut V, decorators: &[Decorator]) {
 /// A struct field declaration.
 pub fn walk_field<V: Visitor>(visitor: &mut V, field: &Param) {
     walk_annotation(visitor, &field.ty);
-    walk_exprs(visitor, field.reference.as_deref().unwrap_or_default());
 }
 
 /// A struct's `comptime` member, inside the scope of its own parameters.
@@ -1038,9 +1037,6 @@ pub fn walk_stmt_mut<V: MutVisitor>(visitor: &mut V, statement: &mut Stmt) {
             }
             for field in fields {
                 walk_annotation_mut(visitor, &mut field.ty);
-                for origin in field.reference.iter_mut().flatten() {
-                    walk_expr_mut(visitor, origin);
-                }
             }
             walk_enum_cases_mut(visitor, enum_cases.as_deref_mut());
             for member in associated {

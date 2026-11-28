@@ -117,12 +117,11 @@ impl FnLowering<'_> {
         // handle (reference slots always hold real referent addresses), and
         // the made reference is that stored handle, collapsing the chain
         // like the VM's recursive `Value::Ref` reads. A projected place
-        // ending at a stored reference (a `ref` field) instead addresses
-        // the slot, as does one whose designated element is itself a
+        // ending at a stored reference (a `!lit.ref` field) instead
+        // addresses the slot, as does one whose designated element is itself a
         // reference (a `List[ref T]` element): its consumers load the
         // stored handle with a `ref.read`.
-        if place.proj.is_empty()
-            && self.holds_reference(&place)
+        if mojito_mir::mir::place_holds_reference(&place, self.func.binds_address(place.root))
             && let TyKind::Ref(reference) = ty.kind()
         {
             self.made_ref_places.insert(

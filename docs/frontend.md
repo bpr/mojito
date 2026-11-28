@@ -568,11 +568,11 @@ Postfix forms bind at `Call`, the highest level.
   parses them; a `*` pack annotation (`*Ts`, `*Self.Ts`) is the
   `ExprKind::Spread` of the pack, as upstream parses a spread, which
   the checker reads as the pack it names (`Expr::spread_pack_name`).
-  `ref` is never a type: after `->`
-  (`Parser::parse_result`) and after a field's `:`
-  (`Parser::parse_reference_slot`) a `ref[...]` is the slot's convention,
-  kept as `ret_reference` / `Param::reference` beside the referent
-  annotation, as upstream reads a result convention
+  `ref` is never a type: after `->` (`Parser::parse_result`) a
+  `ref[...]` is the slot's convention, kept as `ret_reference` beside the
+  referent annotation, as upstream reads a result convention; after a
+  field's `:` (`Parser::parse_reference_slot`) it is parsed only to reject
+  it with the pin's words, as upstream has no `ref` field
 
 Parenthesized expressions are disambiguated syntactically:
 

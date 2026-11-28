@@ -106,7 +106,6 @@ pub(super) fn lower_fn_nested(
         declared,
         &registry,
         overloads,
-        crate::mir::OwnRefFields::of(declarations),
         returns_reference,
         &ref_params,
         &inferred_reference_parameters,
@@ -1003,7 +1002,7 @@ fn lower_closure_storage(
     if !storage.declared.trivially_register_passable() {
         lower_synthesized_member(
             (name, &storage.param_decls),
-            (&storage.fields, &[]),
+            &storage.fields,
             SynthesizedMember::Destroy,
             functions,
             declarations,
@@ -1015,7 +1014,7 @@ fn lower_closure_storage(
     if !storage.declared.trivially_register_passable() {
         lower_synthesized_member(
             (name, &storage.param_decls),
-            (&storage.fields, &[]),
+            &storage.fields,
             SynthesizedMember::Move,
             functions,
             declarations,
@@ -1023,7 +1022,7 @@ fn lower_closure_storage(
         if copyable {
             lower_synthesized_member(
                 (name, &storage.param_decls),
-                (&storage.fields, &[]),
+                &storage.fields,
                 SynthesizedMember::Copy,
                 functions,
                 declarations,
@@ -1034,7 +1033,6 @@ fn lower_closure_storage(
         name: name.clone(),
         module: String::new(),
         fields: storage.fields.clone(),
-        ref_fields: Vec::new(),
         fieldwise_init: true,
         param_decls: storage.param_decls.clone(),
         explicit_destructors: HashMap::new(),
@@ -1682,7 +1680,6 @@ fn lower_nested_node(
         declared,
         &registry,
         overloads,
-        crate::mir::OwnRefFields::of(declarations),
         effect.returns_reference,
         &refp2,
         &inferred2,
@@ -2003,54 +2000,6 @@ pub(super) fn upgrade_struct_instance_mutability(
         in_place: true,
     };
     place_struct_origins(placing, functions, declarations);
-}
-
-/// Declare on each closure storage `declarations` holds the origin
-/// parameter each reference field refers through and its list does not
-/// declare, after its other parameters, as an artifact before MIR 1.214
-/// declares the enclosing binders alone: the list then matches the
-/// storage's instance, whose captured origins follow its binders.
-pub(super) fn upgrade_closure_storage_origins(declarations: &mut MirDeclarations) {
-    for structure in &mut declarations.structs {
-        if !mojito_symbol::symbol::is_closure_storage_name(&structure.name) {
-            continue;
-        }
-        let origins: Vec<ParamDecl> = structure
-            .fields
-            .iter()
-            .filter_map(|(field, ty)| match ty.kind() {
-                TyKind::Ref(reference) if structure.declares_ref_field(field) => {
-                    match reference.origin {
-                        mojito_types::origin::Origin::Param(origin) => Some(ParamDecl::Origin {
-                            id: mojito_types::param_expr::ParamId::new(
-                                &structure.name,
-                                origin.0 as usize,
-                            ),
-                            name: format!("__origin_{field}"),
-                            origin,
-                            mutability: mojito_types::types::OriginMutability::Fixed(
-                                reference.mutability == mojito_types::origin::Mutability::Mutable,
-                            ),
-                            infer_only: false,
-                            lit: false,
-                            mlir_origin: None,
-                        }),
-                        _ => None,
-                    }
-                }
-                _ => None,
-            })
-            .filter(|decl| {
-                !structure.param_decls.iter().any(|declared| {
-                    matches!((declared, decl), (
-                    ParamDecl::Origin { origin: a, .. },
-                    ParamDecl::Origin { origin: b, .. },
-                ) if a == b)
-                })
-            })
-            .collect();
-        structure.param_decls.extend(origins);
-    }
 }
 
 /// Give each member body `functions` and `declarations` hold of a struct

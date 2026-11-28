@@ -458,17 +458,6 @@ impl<'a> Flatten<'a> {
     ) {
         let mut loan_place = place.clone();
         let canonical = self.direct_borrow_interior(&mut loan_place, origin);
-        // A `ref` field's source holds the handle its origin names, so the
-        // loop borrows that origin's owner, as upstream's loan is on the
-        // origin rather than on the holder that stores the handle.
-        let ref_field = self.place_is_ref_field(&place);
-        if ref_field {
-            loan_place = if canonical.root == place.root {
-                place.clone()
-            } else {
-                MirPlace::root(canonical.root, self.var_types.get(&canonical.root).cloned())
-            };
-        }
         let interior = canonical
             .path
             .iter()
@@ -485,24 +474,7 @@ impl<'a> Flatten<'a> {
         // The slot holds only a handle: `GetIter` reads it to normalize the
         // iterator (re-rooting a `ref self` `__iter__` at the source), after
         // which dropping the handle is a no-op. The source is never copied.
-        // A `ref` field's source is the handle the field stores, loaded out
-        // of a borrow of its slot as upstream loads the field's `!lit.ref`,
-        // and `__iter__` is called through that handle.
         let root = place.root;
-        if ref_field {
-            let handle_ty = place.ty.clone().unwrap_or_else(Ty::error);
-            let handle = self.load_field_handle(span.clone(), place);
-            self.var_types.insert(dest, handle_ty.clone());
-            self.bind_reference(dest);
-            self.emit(MirInstr::DefVar {
-                var: dest,
-                src: handle,
-                binding_ty: Some(handle_ty),
-                in_place: false,
-            });
-            self.establish_iteration_loans(dest, span, loan_place, mutable, interior);
-            return;
-        }
         let ref_ty = Ty::new(TyKind::Ref(mojito_types::origin::RefTy {
             referent: value_ty,
             origin: mojito_types::origin::Origin::Place(ref_origin),
@@ -614,45 +586,6 @@ impl<'a> Flatten<'a> {
             });
             self.aggregate_loans.insert(reference, loans);
         }
-    }
-
-    /// Bind `ref reference = place` over a `ref` field: the binding takes
-    /// the handle the field stores, loaded out of a borrow of its slot as
-    /// upstream loads the field's `!lit.ref`, and is a run-time reference
-    /// binding whose places are rooted at its own slot. It holds `loans`,
-    /// those the checker proved for the field's referent.
-    fn bind_stored_handle(
-        &mut self,
-        location: SourceSpan,
-        reference: VarId,
-        place: MirPlace,
-        loans: Vec<MirLoan>,
-    ) {
-        let root = place.root;
-        let handle_ty = place.ty.clone().unwrap_or_else(Ty::error);
-        let binding_ty = self
-            .var_types
-            .get(&reference)
-            .filter(|ty| matches!(ty.kind(), TyKind::Ref(_)))
-            .cloned()
-            .unwrap_or(handle_ty);
-        let handle = self.load_field_handle(location.clone(), place);
-        self.var_types.insert(reference, binding_ty.clone());
-        self.bind_reference(reference);
-        self.emit(MirInstr::DefVar {
-            var: reference,
-            src: handle,
-            binding_ty: Some(binding_ty),
-            in_place: false,
-        });
-        let marker = self.fresh_typed(location, Some(root), Ty::none());
-        self.emit(MirInstr::EstablishLoans {
-            reference,
-            loans: reference_binding_loans(&loans),
-            marker,
-            dest_interior: None,
-        });
-        self.aggregate_loans.insert(reference, loans);
     }
 
     /// Establish the loan the retained-source slot `dest` holds on
@@ -1863,8 +1796,7 @@ impl<'a> Flatten<'a> {
 
     /// Lower the store `place = value`, a statement's or a walrus's: a
     /// nominal subscript through its getter's reference or its setter, a
-    /// pointer through its address, a `ref` field through the handle it
-    /// stores, any other place by a store. The
+    /// pointer through its address, any other place by a store. The
     /// destination stored, or `None` for a store through a setter, which
     /// leaves no memory lvalue.
     pub(in crate::mir) fn lower_set_place(
@@ -1909,34 +1841,14 @@ impl<'a> Flatten<'a> {
         let p = self
             .lower_projected_reference_place(place)
             .unwrap_or_else(|| self.place(place));
-        let holds_reference = self.place_holds_reference(&p);
-        let stores_reference = holds_reference
-            && value.adjustments().iter().any(|adjustment| {
-                matches!(
-                    adjustment,
-                    mojito_checked::checked::SemanticAdjustment::BorrowShared
-                        | mojito_checked::checked::SemanticAdjustment::BorrowMutable
-                )
-            });
-        if stores_reference {
-            self.emit(MirInstr::StoreRef {
-                place: p.clone(),
-                reference: src,
-            });
-        } else {
-            if self.place_is_ref_field(&p) {
-                self.write_field_referent(place, p.clone(), src);
-                return Some(StoredDestination::Place(p));
-            }
-            let pointee_root =
-                (!p.is_whole_root() && self.pointer_valued_slot(p.root)).then_some(p.root);
-            self.emit(MirInstr::Store {
-                place: p.clone(),
-                src,
-            });
-            if let Some(pointer) = pointee_root {
-                self.retain_pointee_loans(pointer, value);
-            }
+        let pointee_root =
+            (!p.is_whole_root() && self.pointer_valued_slot(p.root)).then_some(p.root);
+        self.emit(MirInstr::Store {
+            place: p.clone(),
+            src,
+        });
+        if let Some(pointer) = pointee_root {
+            self.retain_pointee_loans(pointer, value);
         }
         Some(StoredDestination::Place(p))
     }
@@ -2179,31 +2091,6 @@ impl<'a> Flatten<'a> {
         if let Some(walrus) = &mut self.walrus_yield {
             walrus.copy = Some(copied);
         }
-    }
-
-    /// Write `src` to the value the `ref` field `place` refers to, as
-    /// upstream loads the field's `!lit.ref` and stores through it: a
-    /// `place.load` of the handle the field's slot stores, the destruction
-    /// of the referent it replaces, and a `ref.write` through the handle.
-    fn write_field_referent(&mut self, site: Node<'a>, place: MirPlace, src: Reg) {
-        let referent = match place.ty.as_ref().map(Ty::kind) {
-            Some(TyKind::Ref(reference)) => reference.referent.clone(),
-            _ => Ty::error(),
-        };
-        let handle = self.fresh_typed(
-            site.location(),
-            Some(place.root),
-            place.ty.clone().unwrap_or_else(Ty::error),
-        );
-        self.emit(MirInstr::LoadPlace {
-            dest: handle,
-            place,
-        });
-        self.destroy_pointee(site, handle, &referent);
-        self.emit(MirInstr::WriteRef {
-            reference: handle,
-            value: src,
-        });
     }
 
     /// Destroy the `element` value the handle `handle` addresses, before an
@@ -3244,10 +3131,6 @@ impl<'a> Flatten<'a> {
                 {
                     self.var_types.insert(reference, reference_ty.clone());
                 }
-                if self.place_is_ref_field(&place) {
-                    self.bind_stored_handle(node.location(), reference, place, loans);
-                    return;
-                }
                 // The slot holds the handle `lit.ref` would be: every read
                 // through the binding addresses its place, and a backend
                 // addresses that place from this handle.
@@ -3343,8 +3226,8 @@ impl<'a> Flatten<'a> {
                     .as_ref()
                     .is_some_and(|hir_place| self.hir_place_holds_reference(hir_place))
                 {
-                    // A projected slot holding a reference (a `ref` field) is
-                    // two distinct places: the slot stores the handle, while
+                    // A slot holding a reference (a `ref` binding) is two
+                    // distinct places: the slot stores the handle, while
                     // augmented assignment reads and writes the referent.
                     // Preserve the handle explicitly so the stored `ref`
                     // itself never feeds the arithmetic operation.

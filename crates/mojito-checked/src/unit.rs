@@ -112,9 +112,7 @@ impl CheckedProgram {
     /// declares one for every `@fieldwise_init` struct: one parameter per
     /// field, named after it, with the convention the check recorded
     /// ([`crate::checked::CheckedField::fieldwise_convention`]), storing
-    /// each argument into its field. A `ref` field's parameter is the
-    /// `ref [Self.o] field: T` a written constructor spells
-    /// ([`crate::checked::CheckedField::fieldwise_ref`]). A struct that also
+    /// each argument into its field. A struct that also
     /// declares an `__init__` gets none.
     pub fn synthesizes_fieldwise_constructor(&self, declaration: &CheckedStruct) -> bool {
         synthesizes_fieldwise_constructor(

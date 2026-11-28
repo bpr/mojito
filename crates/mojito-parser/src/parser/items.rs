@@ -214,11 +214,7 @@ impl<I: Iterator<Item = Result<(Token, Span), LexError>>> Parser<I> {
                         self.parse_expression(Precedence::Lowest)?;
                     }
                     self.expect_stmt_end()?;
-                    fields.push(Param {
-                        name: fname,
-                        ty,
-                        reference,
-                    });
+                    fields.push(Param { name: fname, ty });
                 }
                 Token::Case if kind == Some(SumKind::Enum) => {
                     cases.extend(self.parse_enum_cases()?);

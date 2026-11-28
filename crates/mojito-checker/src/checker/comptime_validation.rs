@@ -1271,8 +1271,8 @@ pub(super) fn applicable_declarations<'a>(
                             ty: field.ty.clone(),
                             default: None,
                             kind: mojito_ast::ast::ParamKind::Regular,
-                            convention: field.reference.as_ref().map(|_| ArgConvention::Ref),
-                            origin: field.reference.clone(),
+                            convention: None,
+                            origin: None,
                         })
                         .collect();
                     let shape = ApplicableShape {

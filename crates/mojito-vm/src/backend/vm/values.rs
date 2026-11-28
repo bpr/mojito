@@ -127,7 +127,6 @@ impl VmBackend {
     /// `self.buckets[i] = row`.
     pub(super) fn store_at_place(
         &mut self,
-        declarations: &MirDeclarations,
         frame_id: FrameId,
         place: &MirPlace,
         value: Value,
@@ -153,10 +152,9 @@ impl VmBackend {
                 },
                 through: place.through,
             };
-            // A parent reached through a stored handle (`self.src.entries._storage`
-            // through a `ref` field) is read through the reference walk, as
-            // a load of it is.
-            let crossing = references::place_crosses_reference(&parent, declarations)
+            // A parent reached through a stored pointer is read through the
+            // reference walk, as a load of it is.
+            let crossing = mojito_mir::mir::place_crosses_pointer(&parent)
                 .then(|| Self::reference_to_place_parts(frame_id, regs, vars, &parent))
                 .transpose()?
                 .map(|handle| self.read_reference(&handle, frame_id, vars))
@@ -247,12 +245,11 @@ impl VmBackend {
     /// a reference handle. Intrinsic mutators and `mut self` write-backs
     /// receive a materialized receiver value, so they update that value and
     /// commit it through the handle instead of asking ordinary frame-place
-    /// navigation to interpret `Value::Ref`: a handle at the root, stored in a
-    /// `ref`-typed field along the place, or filling the final slot all
-    /// re-root the write at the storage the handle designates.
+    /// navigation to interpret `Value::Ref`: a handle at the root, stored
+    /// along the place, or filling the final slot all re-root the write at
+    /// the storage the handle designates.
     pub(super) fn store_at_call_place(
         &mut self,
-        declarations: &MirDeclarations,
         frame_id: FrameId,
         place: &MirPlace,
         value: Value,
@@ -285,7 +282,7 @@ impl VmBackend {
             found
         };
         if !crosses_reference {
-            return self.store_at_place(declarations, frame_id, place, value, regs, vars);
+            return self.store_at_place(frame_id, place, value, regs, vars);
         }
         self.write_reference(&handle, frame_id, vars, value)
     }

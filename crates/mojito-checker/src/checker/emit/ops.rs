@@ -637,8 +637,6 @@ impl Ops<'_> {
                         name: declared.name.clone(),
                         ty: None,
                         fieldwise_convention: None,
-                        fieldwise_ref: None,
-                        reference: declared.reference.is_some(),
                     })
                     .collect(),
                 associated: associated

@@ -117,8 +117,7 @@ impl Checker {
     }
 
     /// The enclosing struct's origin binder a `ref` parameter's clause names
-    /// (`ref[Self.o] xs`, or the bare binder in a ref field annotation's
-    /// position), with its declared `mut`: the `origin` and `mut` arguments
+    /// (`ref[Self.o] xs`), with its declared `mut`: the `origin` and `mut` arguments
     /// of the `Pointer[T, Self.o]` a field declares. `None` for a
     /// method-own binder, an inferred clause, or any other spelling.
     pub(in crate::checker) fn reference_parameter_struct_binder(
@@ -211,16 +210,12 @@ impl Checker {
 
     /// The origins a value of `ty` holds loans on, and how a use of it may
     /// access them. A struct contributes its fields at its arguments, its
-    /// origin parameters bound to its origin tail, a `ref` field accessed
-    /// as its mutability permits: a closure's storage holds each reference
-    /// capture so, over the captured origin it is applied to.
+    /// origin parameters bound to its origin tail.
     pub(in crate::checker) fn capture_origins_in_type(
         &self,
         ty: &Ty,
     ) -> Vec<mojito_types::origin::CaptureOrigin> {
-        use mojito_types::origin::{
-            CaptureAccess, CaptureOrigin, CaptureOriginSet, Mutability, Origin, OriginParamId,
-        };
+        use mojito_types::origin::{CaptureOrigin, CaptureOriginSet, Origin, OriginParamId};
 
         type Bindings = HashMap<OriginParamId, Origin>;
 
@@ -275,22 +270,8 @@ impl Checker {
                         .into_iter()
                         .map(|(id, origin)| (id, bound(origin, origins)))
                         .collect();
-                    for (name, field) in &info.fields {
-                        let field = substitute(field, &subst);
-                        match field.kind() {
-                            TyKind::Ref(reference) if info.declares_ref_field(name) => {
-                                out.push(CaptureOrigin {
-                                    origin: bound(reference.origin.clone(), &own),
-                                    access: if reference.mutability == Mutability::Mutable {
-                                        CaptureAccess::Write
-                                    } else {
-                                        CaptureAccess::Read
-                                    },
-                                });
-                                collect(checker, &reference.referent, &own, out);
-                            }
-                            _ => collect(checker, &field, &own, out),
-                        }
+                    for (_, field) in &info.fields {
+                        collect(checker, &substitute(field, &subst), &own, out);
                     }
                 }
                 TyKind::Func(_) | TyKind::GenericFunc(_)
@@ -386,14 +367,8 @@ impl Checker {
                     }
                     let result = checker.structs.get(name).is_some_and(|info| {
                         let subst = struct_subst(&info.params, args);
-                        info.fields.iter().any(|(name, field)| {
-                            info.declares_ref_field(name)
-                                || contains(
-                                    checker,
-                                    &substitute(field, &subst),
-                                    pointer_loans,
-                                    seen,
-                                )
+                        info.fields.iter().any(|(_, field)| {
+                            contains(checker, &substitute(field, &subst), pointer_loans, seen)
                         })
                     });
                     seen.remove(&key);
@@ -567,15 +542,8 @@ impl Checker {
                 let mut result = Vec::new();
                 if let Some(info) = self.structs.get(name) {
                     if info.fieldwise_init {
-                        for ((field, _), argument) in info.fields.iter().zip(args) {
-                            if info.declares_ref_field(field) {
-                                if let Ok(reference) = self.materialized_reference_actual(argument)
-                                {
-                                    append_unique(&mut result, [reference.origin]);
-                                }
-                            } else {
-                                append_unique(&mut result, self.aggregate_origins(argument));
-                            }
+                        for argument in args.iter().take(info.fields.len()) {
+                            append_unique(&mut result, self.aggregate_origins(argument));
                         }
                     } else if let Some(signatures) = info.methods.get("__init__") {
                         // Slot the call against the constructor the check

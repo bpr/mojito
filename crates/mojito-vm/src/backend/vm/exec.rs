@@ -23,9 +23,9 @@ impl VmBackend {
     ) -> Result<Value, RuntimeError> {
         // The read half of `c[i] += e` on a user struct goes through
         // `c.__getitem__(i)`; any other place reads its slot / SIMD lane.
-        // A whole `ref` binding's slot reads its referent; a `ref` field's
-        // place loads the handle it stores, which a `ref.read` reads
-        // through.
+        // A whole `ref` binding's slot reads its referent; a `!lit.ref`
+        // field's place loads the reference it stores, which a `ref.read`
+        // reads through.
         let reads_binding = place.proj.is_empty() && prog.holds_reference(function, place);
         let value = if let Some((element, suffix)) =
             super::references::pointer_element(&vars[place.root as usize], place, regs)?
@@ -35,12 +35,9 @@ impl VmBackend {
             // the rest of the projection within it.
             let referent = self.read_reference(&element, frame_id, vars)?;
             self.read_reference_projection(frame_id, vars, &referent, &suffix)?
-        } else if let Some(handle) = self.heap_handle_place(
-            (&prog.mir.functions[function].1, &prog.mir.declarations),
-            place,
-            regs,
-            vars,
-        )? {
+        } else if let Some(handle) =
+            self.heap_handle_place(&prog.mir.functions[function].1, place, regs, vars)?
+        {
             // A reference binding of a static-origin call result holds
             // the element's heap pointer (`heap_reference_result`).
             self.read_reference(&handle, frame_id, vars)?
@@ -66,13 +63,12 @@ impl VmBackend {
         } else if let Some(v) = self.load_index_dunder(prog, place, regs, vars, frame_id)? {
             v
         } else {
-            // A place reaching a stored handle below its root
-            // (`self.value.items` through a `ref` field,
-            // `self.src[]` on `Pointer[List[T], o]` storage) cannot
+            // A place reaching a stored pointer below its root
+            // (`self.src[]` on `Pointer[List[T], o]` storage) cannot
             // walk raw storage — route it through the reference walk,
             // which chases stored handles mid-projection. It projects
             // below its root, so it is never a whole binding's read.
-            if prog.crosses_reference(place) {
+            if mojito_mir::mir::place_crosses_pointer(place) {
                 let composed = Self::reference_to_place_parts(frame_id, regs, vars, place)?;
                 self.read_reference(&composed, frame_id, vars)?
             } else {
@@ -224,12 +220,9 @@ impl VmBackend {
                 return Err(parametric_instruction("interior invalidation"));
             }
             MirInstr::MakeRef { dest, place } => {
-                if let Some(handle) = self.heap_handle_place(
-                    (&prog.mir.functions[function].1, &prog.mir.declarations),
-                    place,
-                    regs,
-                    vars,
-                )? {
+                if let Some(handle) =
+                    self.heap_handle_place(&prog.mir.functions[function].1, place, regs, vars)?
+                {
                     regs[dest.0 as usize] = handle;
                     return Ok(());
                 }
@@ -346,7 +339,7 @@ impl VmBackend {
                 };
                 projection.extend(segments);
                 // A place reached through a handle a slot stores (a `to=`
-                // pointer field, a `ref` field) designates the handle's
+                // pointer field) designates the handle's
                 // referent, as the native address does: the reference is
                 // rooted there, so it outlives the slot holding the handle.
                 // A held struct's slot holds the value its one field is, a
@@ -1404,8 +1397,7 @@ impl VmBackend {
                     return Ok(());
                 }
                 // A ref-typed base register holds a handle; field access
-                // addresses its referent (another read twin of the ref-field
-                // second dereference).
+                // addresses its referent.
                 let base = if matches!(base, Value::Ref { .. }) {
                     self.read_reference(&base, frame_id, vars)?
                 } else {
@@ -1428,8 +1420,7 @@ impl VmBackend {
             } => {
                 let base_value = regs[base.0 as usize].clone();
                 // A ref-typed subscript base register holds a handle; the
-                // checked receiver is its referent (the read twin of the
-                // ref-field store's second dereference).
+                // checked receiver is its referent.
                 let base_value = if matches!(base_value, Value::Ref { .. }) {
                     self.read_reference(&base_value, frame_id, vars)?
                 } else {
@@ -1917,14 +1908,7 @@ impl VmBackend {
                     index: *index,
                     value: Box::new(payload),
                 };
-                self.store_at_call_place(
-                    &prog.mir.declarations,
-                    frame_id,
-                    place,
-                    replacement,
-                    regs,
-                    vars,
-                )?;
+                self.store_at_call_place(frame_id, place, replacement, regs, vars)?;
                 self.drop_variant_payload(prog, old, destructors)?;
                 regs[dest.0 as usize] = Value::None;
             }
@@ -1981,14 +1965,7 @@ impl VmBackend {
                     index: *input_index,
                     value: Box::new(payload),
                 };
-                self.store_at_call_place(
-                    &prog.mir.declarations,
-                    frame_id,
-                    place,
-                    replacement,
-                    regs,
-                    vars,
-                )?;
+                self.store_at_call_place(frame_id, place, replacement, regs, vars)?;
                 regs[dest.0 as usize] = *old_payload;
             }
             MirInstr::MakeSimd {
@@ -2100,12 +2077,9 @@ impl VmBackend {
             }
             MirInstr::Store { place, src } => {
                 let mut v = regs[src.0 as usize].clone();
-                if let Some(handle) = self.heap_handle_place(
-                    (&prog.mir.functions[function].1, &prog.mir.declarations),
-                    place,
-                    regs,
-                    vars,
-                )? {
+                if let Some(handle) =
+                    self.heap_handle_place(&prog.mir.functions[function].1, place, regs, vars)?
+                {
                     self.canonicalize_value_references(frame_id, vars, &mut v);
                     self.write_reference(&handle, frame_id, vars, v)?;
                     return Ok(());
@@ -2135,10 +2109,7 @@ impl VmBackend {
                     )?
                 } else {
                     self.place_handle(
-                        (
-                            &prog.mir.declarations,
-                            prog.holds_address(function, place.root),
-                        ),
+                        prog.holds_address(function, place.root),
                         frame_id,
                         place,
                         regs,
@@ -2163,7 +2134,7 @@ impl VmBackend {
                     self.canonicalize_value_references(frame_id, vars, &mut v);
                     self.write_reference(&reference, frame_id, vars, v)?;
                 } else {
-                    self.store_at_place(&prog.mir.declarations, frame_id, place, v, regs, vars)?;
+                    self.store_at_place(frame_id, place, v, regs, vars)?;
                 }
             }
             MirInstr::StoreRef { place, reference } => {
@@ -2183,7 +2154,7 @@ impl VmBackend {
                         "vm: reference storage requires a reference handle".to_string(),
                     ));
                 }
-                self.store_at_place(&prog.mir.declarations, frame_id, place, handle, regs, vars)?;
+                self.store_at_place(frame_id, place, handle, regs, vars)?;
             }
             MirInstr::LoadPlace { dest, place } => {
                 regs[dest.0 as usize] =
@@ -2317,10 +2288,7 @@ impl VmBackend {
             }
             MirInstr::DropPlace { place, destructor } => {
                 let value = self.take_place(
-                    (
-                        &prog.mir.declarations,
-                        prog.holds_address(function, place.root),
-                    ),
+                    prog.holds_address(function, place.root),
                     frame_id,
                     place,
                     regs,

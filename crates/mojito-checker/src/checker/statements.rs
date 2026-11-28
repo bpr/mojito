@@ -3124,9 +3124,7 @@ impl Checker {
         }
         // A store into storage that outlives this frame (a parameter
         // or `self` root) must not smuggle a frame-local loan outward
-        // — the symmetric twin of the Return escape check. Rebinding a
-        // `ref` field counts even when the value type carries no loan:
-        // the destination handle itself becomes the loan. Nominal
+        // — the symmetric twin of the Return escape check. Nominal
         // subscript assignment (early-returned above) needs no twin:
         // a `List[ref T]` subscript reaches the referent only
         // (augmented writes), and handle replacement or ref-append is
@@ -3134,43 +3132,19 @@ impl Checker {
         // install a frame-local handle.
         self.check_outward_store(place, value, &found, reference.as_ref())?;
         if let Some(expected_reference) = &reference {
-            let initializes_reference =
-                self.self_initializing && place_root_name(place) == Some("self");
-            if initializes_reference {
-                let actual =
-                    self.infer_reference_value(value)
-                        .ok_or_else(|| TypeError::TypeMismatch {
-                            expected: format!("ref {}", expected_reference.referent),
-                            found: found.to_string(),
-                            context: "reference field initialization".to_string(),
-                        })?;
-                if !self.coerces_by_origins(&actual.referent, &expected_reference.referent)
-                    || (expected_reference.mutability == mojito_types::origin::Mutability::Mutable
-                        && actual.mutability != mojito_types::origin::Mutability::Mutable)
-                {
-                    return Err(TypeError::TypeMismatch {
-                        expected: format!("ref {}", expected_reference.referent),
-                        found: format!("ref {}", actual.referent),
-                        context: "reference field initialization".to_string(),
-                    });
-                }
-                self.record_at(value.source_span()).reference_value_use = Some(
-                    expected_reference.mutability == mojito_types::origin::Mutability::Mutable,
-                );
-            } else if expected_reference.mutability != mojito_types::origin::Mutability::Mutable {
+            if expected_reference.mutability != mojito_types::origin::Mutability::Mutable {
                 return Err(TypeError::ImmutableBinding(
                     "immutable reference field".to_string(),
                 ));
-            } else {
-                // A write-through replaces the referent's value: run
-                // the referent's consuming/copy analysis, which
-                // out-self initialization deliberately skips — a `^`
-                // transfer stays a move, and a Copyable place read
-                // records its copy so the lowering runs the lifecycle
-                // instead of sharing the source's storage.
-                if !self.storage_conversion_borrows_source(&found, Some(&target)) {
-                    self.check_consuming(value, &found, "assignment target")?;
-                }
+            }
+            // A write-through replaces the referent's value: run the
+            // referent's consuming/copy analysis, which out-self
+            // initialization deliberately skips — a `^` transfer stays a
+            // move, and a Copyable place read records its copy so the
+            // lowering runs the lifecycle instead of sharing the source's
+            // storage.
+            if !self.storage_conversion_borrows_source(&found, Some(&target)) {
+                self.check_consuming(value, &found, "assignment target")?;
             }
         }
         let ok = self.record_implicit_conversion(value, &found, &target)?;
@@ -4678,7 +4652,6 @@ impl Checker {
                 conformance_conditions: HashMap::new(),
                 fields,
                 declared_field_names: Vec::new(),
-                ref_fields: std::collections::BTreeSet::new(),
                 declared_field_types: Vec::new(),
                 field_origin_arguments: HashMap::new(),
                 associated: HashMap::new(),
@@ -4732,7 +4705,6 @@ impl Checker {
             conformance_conditions: HashMap::new(),
             fields: Vec::new(),
             declared_field_names: Vec::new(),
-            ref_fields: std::collections::BTreeSet::new(),
             declared_field_types: Vec::new(),
             field_origin_arguments: HashMap::new(),
             associated: HashMap::new(),
