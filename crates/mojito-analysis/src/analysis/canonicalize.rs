@@ -758,7 +758,6 @@ fn direct_call(
             };
         }
         *instruction = MirInstr::MethodCall {
-            conventions: mojito_mir::mir::MirArgConventions::default(),
             dest: *dest,
             recv: *recv,
             method: method.to_owned(),
@@ -810,7 +809,6 @@ fn direct_call(
         }
     }
     *instruction = MirInstr::Call {
-        conventions: mojito_mir::mir::MirArgConventions::default(),
         dest: *dest,
         func: FuncRef(callee.name.clone()),
         raises: raises.take(),

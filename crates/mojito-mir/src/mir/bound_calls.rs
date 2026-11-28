@@ -79,7 +79,6 @@ pub fn direct_from_inflated_bound_call(
         raises,
         args,
         kwargs,
-        conventions,
         capture_accesses,
         param_arg_regs,
         param_decls,
@@ -101,7 +100,6 @@ pub fn direct_from_inflated_bound_call(
         raises: raises.take(),
         args: std::mem::take(args),
         kwargs: std::mem::take(kwargs),
-        conventions: std::mem::take(conventions),
         capture_accesses: std::mem::take(capture_accesses),
         param_arg_regs: std::mem::take(param_arg_regs),
         receiver: None,
@@ -183,7 +181,6 @@ pub(super) fn bound_call_from_indirect(
             spread,
             ..
         } if requirement.is_some() => MirInstr::MethodCall {
-            conventions: crate::mir::MirArgConventions::default(),
             dest,
             recv: callee,
             method: "__call__".to_string(),

@@ -458,7 +458,6 @@ pub fn dunder_method_call(
     args: Vec<Reg>,
 ) -> MirInstr {
     MirInstr::MethodCall {
-        conventions: MirArgConventions::default(),
         dest,
         recv,
         method: method.to_string(),
@@ -523,7 +522,6 @@ pub fn subscript_store_call(
     let call = *call;
     let spread = collector_operand(declared, positional.len(), &kwargs);
     *instruction = MirInstr::MethodCall {
-        conventions: MirArgConventions::default(),
         dest,
         recv: receiver,
         method: "__setitem__".to_string(),
@@ -594,7 +592,6 @@ pub fn receiverless_subscript_call(
         };
     let spread = collector_operand(declared, args.len(), &kwargs);
     *instruction = MirInstr::Call {
-        conventions: MirArgConventions::default(),
         dest,
         func: FuncRef::named(&call.target),
         raises: call.raises,
@@ -1874,130 +1871,6 @@ pub struct MirSubscriptCall {
     pub refined_bound: Option<Vec<String>>,
 }
 
-/// The effective convention a call's selected callee binds each of its
-/// source arguments by, as upstream's call carries each operand's
-/// convention in its callee's type.
-///
-/// It is the checker's binding: a contract's
-/// [`mojito_checked::checked::CheckedCallContract::arguments`], or a
-/// call's [`mojito_checked::checked::SemanticAdjustment::CallConventions`].
-/// Empty when the call records no checked binding. Boxed so a call
-/// instruction carries one pointer for it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct MirArgConventions(Option<Box<ArgumentConventionList>>);
-
-impl MirArgConventions {
-    /// The record of `conventions`, its default sources dropped.
-    pub fn new(
-        conventions: impl IntoIterator<Item = mojito_checked::checked::CheckedArgumentConvention>,
-    ) -> Self {
-        let conventions: Vec<_> = conventions
-            .into_iter()
-            .filter(|argument| {
-                argument.source != mojito_checked::checked::CheckedCallArgumentSource::Default
-            })
-            .collect();
-        Self((!conventions.is_empty()).then(|| Box::new(ArgumentConventionList(conventions))))
-    }
-
-    /// The record of a checked contract's bound `arguments`.
-    pub fn of_arguments(arguments: &[mojito_checked::checked::CheckedCallArgument]) -> Self {
-        Self::new(arguments.iter().map(|argument| {
-            mojito_checked::checked::CheckedArgumentConvention {
-                source: argument.source,
-                convention: argument.convention,
-                by_address: argument.by_address,
-                writes: argument.writes,
-            }
-        }))
-    }
-
-    pub fn iter(
-        &self,
-    ) -> impl Iterator<Item = &mojito_checked::checked::CheckedArgumentConvention> {
-        self.0.iter().flat_map(|conventions| conventions.0.iter())
-    }
-
-    /// The convention the call binds source argument `source` by: `None`
-    /// when the record does not name it, `Some(None)` for a plain read.
-    pub fn of(
-        &self,
-        source: mojito_checked::checked::CheckedCallArgumentSource,
-    ) -> Option<Option<mojito_ast::ast::ArgConvention>> {
-        self.argument(source).map(|argument| argument.convention)
-    }
-
-    /// The record of source argument `source`, `None` when the record does
-    /// not name it.
-    pub fn argument(
-        &self,
-        source: mojito_checked::checked::CheckedCallArgumentSource,
-    ) -> Option<&mojito_checked::checked::CheckedArgumentConvention> {
-        self.iter().find(|argument| argument.source == source)
-    }
-
-    /// The record with each source moved to the position `position`
-    /// returns for it, for a call that passes its keywords positionally;
-    /// a source `position` places nowhere is dropped.
-    #[must_use]
-    pub fn remap(
-        self,
-        position: impl Fn(mojito_checked::checked::CheckedCallArgumentSource) -> Option<usize>,
-    ) -> Self {
-        Self::new(self.iter().filter_map(|argument| {
-            let mut argument = *argument;
-            argument.source = mojito_checked::checked::CheckedCallArgumentSource::Positional(
-                position(argument.source)?,
-            );
-            Some(argument)
-        }))
-    }
-
-    /// The record without the sources of the operands at the `positional`
-    /// and `keyword` indexes, each later source moved down past them, for a
-    /// call that passes none of those operands.
-    #[must_use]
-    pub fn without_operands(
-        self,
-        positional: &std::collections::BTreeSet<usize>,
-        keyword: &std::collections::BTreeSet<usize>,
-    ) -> Self {
-        use mojito_checked::checked::CheckedCallArgumentSource;
-        Self::new(self.iter().filter_map(|argument| {
-            let mut argument = *argument;
-            argument.source = match argument.source {
-                CheckedCallArgumentSource::Positional(index) => (!positional.contains(&index))
-                    .then(|| {
-                        CheckedCallArgumentSource::Positional(
-                            index - positional.range(..index).count(),
-                        )
-                    })?,
-                CheckedCallArgumentSource::Keyword(index) => {
-                    (!keyword.contains(&index)).then(|| {
-                        CheckedCallArgumentSource::Keyword(index - keyword.range(..index).count())
-                    })?
-                }
-                CheckedCallArgumentSource::Default => CheckedCallArgumentSource::Default,
-            };
-            Some(argument)
-        }))
-    }
-
-    /// The record with each positional source moved `offset` operands
-    /// later, for a call whose leading operands no source names.
-    #[must_use]
-    pub fn shifted(self, offset: usize) -> Self {
-        use mojito_checked::checked::CheckedCallArgumentSource;
-        Self::new(self.iter().map(|argument| {
-            let mut argument = *argument;
-            if let CheckedCallArgumentSource::Positional(position) = argument.source {
-                argument.source = CheckedCallArgumentSource::Positional(position + offset);
-            }
-            argument
-        }))
-    }
-}
-
 /// A raising instruction's error contract and its raise edge.
 ///
 /// Upstream's throwing `lit.call` returns an `i1` error flag as its result
@@ -2379,13 +2252,6 @@ pub enum MirInstr {
         raises: Option<Raises>,
         args: Vec<Reg>,
         kwargs: Vec<(String, Reg)>,
-        /// The effective convention the selected callee binds each source
-        /// argument by, as upstream's call carries each operand's convention
-        /// in its callee's type: positional sources index `args` (a direct
-        /// nested call's leading captured operands included), keyword
-        /// sources index `kwargs`. Empty when the call records no checked
-        /// binding; the loan check then reads the callee's declaration.
-        conventions: MirArgConventions,
         /// Concrete captured-owner effects performed transitively during this
         /// call. Static verification consumes these; execution erases them.
         capture_accesses: Vec<MirCaptureAccess>,
@@ -2498,9 +2364,6 @@ pub enum MirInstr {
         /// register-passable `var` or `deinit` receiver consumes the
         /// receiver register.
         receiver_convention: Option<mojito_ast::ast::ArgConvention>,
-        /// Like `Call::conventions`, the receiver's excluded
-        /// (`receiver_convention`).
-        conventions: MirArgConventions,
         capture_accesses: Vec<MirCaptureAccess>,
         /// Compile-time arguments supplied by direct parameterized-method
         /// syntax, in source order. Callable/scalar value parameters retain a
@@ -4498,10 +4361,6 @@ fn comptime_exits_in(
         _ => {}
     }
 }
-
-/// The non-empty list a [`MirArgConventions`] holds.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-struct ArgumentConventionList(Vec<mojito_checked::checked::CheckedArgumentConvention>);
 
 #[cfg(test)]
 mod tests {

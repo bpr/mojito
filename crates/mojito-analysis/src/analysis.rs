@@ -120,15 +120,10 @@ pub fn check_ownership_program(prog: &MirProgram) -> Result<(), OwnershipError> 
             .iter()
             .map(|(name, mask)| (name.as_str(), mask.as_slice()))
             .collect(),
-        param_writes: declarations
+        declarations: declarations
             .functions
             .iter()
-            .map(|declaration| {
-                (
-                    declaration.lowered_name.as_str(),
-                    declaration.param_writes.as_slice(),
-                )
-            })
+            .map(|declaration| (declaration.lowered_name.as_str(), declaration))
             .collect(),
         imported: declarations.imported.as_ref(),
     };
@@ -149,23 +144,26 @@ pub fn check_ownership_program(prog: &MirProgram) -> Result<(), OwnershipError> 
     Ok(())
 }
 
-/// The program-wide callee contracts the loan analysis classifies retained
-/// call places against.
+/// The program-wide callee declarations the loan analysis classifies
+/// retained call places against.
 ///
-/// A retained place is an exclusive write only where the callee's declaration
-/// says the parameter writes through it (`param_writes`: `mut`, or `ref` under
-/// a statically mutable origin); a place lent to any other slot — a read
+/// A call carries no conventions of its own: as upstream reads an
+/// operand's convention off its callee's type, a retained place is an
+/// exclusive write only where the callee's declaration says the parameter
+/// it binds writes through it (`param_writes`: `mut`, or `ref` under a
+/// statically mutable origin); a place lent to any other slot — a read
 /// convention, or an immutable, parametric, or bare `ref` (a borrowing-view
 /// constructor, `Named`) — is a shared read. A callee without a declaration
-/// falls back to its function's `ref_params` mask (receiver at slot zero), and
-/// an unknown callee's access is unclassified (`LoanAccess::Unclassified`). A construction calls its `__init__`,
-/// whose declaration it names. `ref_params` and `param_writes` cover the
+/// falls back to its function's `ref_params` mask (receiver at slot zero),
+/// and an unknown callee's access is unclassified
+/// (`LoanAccess::Unclassified`). A construction calls its `__init__`, whose
+/// declaration it names. `ref_params` and `declarations` cover the
 /// program's own functions and declarations; a name they miss is looked up
 /// in the package it imports.
 #[derive(Default)]
 pub struct CalleeRefParams<'a> {
     pub ref_params: HashMap<&'a str, &'a [bool]>,
-    pub param_writes: HashMap<&'a str, &'a [bool]>,
+    pub declarations: HashMap<&'a str, &'a MirFunctionDeclaration>,
     pub imported: Option<&'a mojito_mir::mir::link::ImportedDeclarations>,
 }
 
@@ -174,33 +172,57 @@ impl CalleeRefParams<'_> {
         Self::default()
     }
 
-    /// The access a retained place at positional argument `argument` of
-    /// `callee` performs; `receiver` says the callee is a method whose
-    /// function-level mask carries `self` at slot zero.
-    fn retained_access(&self, callee: &str, argument: usize, receiver: bool) -> LoanAccess {
-        let imported = self.imported;
-        let mask = self.param_writes.get(callee).copied().or_else(|| {
-            imported?
-                .function(callee)
-                .map(|declaration| declaration.param_writes.as_slice())
-        });
-        if let Some(mask) = mask {
-            return match mask.get(argument) {
-                Some(false) => LoanAccess::Read,
-                Some(true) => LoanAccess::Write,
-                None => LoanAccess::Unclassified,
-            };
+    /// The access a retained place at positional operand `argument` of
+    /// `callee` performs, by the declared parameter the operand binds;
+    /// `spread` is the operand the callee's positional collector takes
+    /// whole. `receiver` says the callee is a method whose function-level
+    /// `ref_params` mask carries `self` at slot zero.
+    fn positional_access(
+        &self,
+        callee: &str,
+        argument: usize,
+        receiver: bool,
+        spread: Option<usize>,
+    ) -> LoanAccess {
+        if let Some(declaration) = self.declaration(callee) {
+            if spread == Some(argument) {
+                return convention_access(declaration.variadic_convention);
+            }
+            return writes_access(declaration.param_writes.get(argument).copied());
         }
         let slot = if receiver { argument + 1 } else { argument };
         let reference = self.ref_params.get(callee).map_or_else(
-            || imported?.package().ref_param(callee, slot),
+            || self.imported?.package().ref_param(callee, slot),
             |mask| mask.get(slot).copied(),
         );
-        match reference {
-            Some(false) => LoanAccess::Read,
-            Some(true) => LoanAccess::Write,
+        writes_access(reference)
+    }
+
+    /// The access a retained place passed to `callee` as keyword `keyword`
+    /// performs, by the declared parameter the keyword names, or by the
+    /// keyword collector's convention where it names none.
+    fn keyword_access(&self, callee: &str, keyword: &str) -> LoanAccess {
+        let Some(declaration) = self.declaration(callee) else {
+            return LoanAccess::Unclassified;
+        };
+        match declaration
+            .param_names
+            .iter()
+            .position(|name| name == keyword)
+        {
+            Some(slot) => writes_access(declaration.param_writes.get(slot).copied()),
+            None if declaration.kw_variadic.is_some() => {
+                convention_access(declaration.kw_variadic_convention)
+            }
             None => LoanAccess::Unclassified,
         }
+    }
+
+    fn declaration(&self, callee: &str) -> Option<&MirFunctionDeclaration> {
+        self.declarations
+            .get(callee)
+            .copied()
+            .or_else(|| self.imported?.function(callee))
     }
 }
 
@@ -810,7 +832,6 @@ mod interior_origin_tests {
         // the MIR does not record, which the checker bound to the shared
         // reference.
         let call = MirInstr::Call {
-            conventions: mojito_mir::mir::MirArgConventions::default(),
             dest: Reg(3),
             func: mojito_mir::mir::FuncRef::named("unknown"),
             raises: None,

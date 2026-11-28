@@ -645,18 +645,11 @@ impl<'a> Flatten<'a> {
             .flatten()
             .unwrap_or_else(|| self.lower_call_keywords(kwargs));
         self.close_call_setup(Some(call));
-        // A fieldwise construction passes its keywords positionally, its
-        // record renumbered to match.
-        let conventions = call.argument_conventions();
-        let ((regs, arg_places, kw, _), conventions) = match node.ty.clone().as_ref().map(Ty::kind)
-        {
+        // A fieldwise construction passes its keywords positionally.
+        let (regs, arg_places, kw, _) = match node.ty.clone().as_ref().map(Ty::kind) {
             Some(TyKind::Struct(constructed, _)) if *constructed == *name => self
-                .fieldwise_keywords_positional(
-                    constructed,
-                    (regs, arg_places, kw, kwarg_places),
-                    conventions,
-                ),
-            _ => ((regs, arg_places, kw, kwarg_places), conventions),
+                .fieldwise_keywords_positional(constructed, (regs, arg_places, kw, kwarg_places)),
+            _ => (regs, arg_places, kw, kwarg_places),
         };
         let target = callable_target(&node.adjustments)
             .unwrap_or_else(|| self.overloaded_name(name, args.len()));
@@ -667,7 +660,6 @@ impl<'a> Flatten<'a> {
         self.record_call(d, Some(target.clone()), 0);
         let raises = self.call_raises(call, call.raises());
         self.emit_call(MirInstr::Call {
-            conventions,
             dest: d,
             func: FuncRef::named(&target),
             raises: raises.clone(),
@@ -845,7 +837,6 @@ impl<'a> Flatten<'a> {
             self.record_call(dest, Some(target.clone()), 0);
             let raises = self.call_raises(call, call.raises());
             self.emit_call(MirInstr::Call {
-                conventions: call.argument_conventions(),
                 dest,
                 func: FuncRef::named(&target),
                 raises: raises.clone(),
@@ -898,7 +889,6 @@ impl<'a> Flatten<'a> {
         self.record_call(dest, callable_target(&node.adjustments), 0);
         let raises = self.call_raises(call, call.raises());
         self.emit_call(MirInstr::MethodCall {
-            conventions: call.argument_conventions(),
             dest,
             recv,
             method: field,

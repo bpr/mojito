@@ -52,7 +52,6 @@ impl<'a> Flatten<'a> {
         self.record_call(dest, Some(contract.target.clone()), 0);
         let raises = self.call_raises(call, call.raises());
         self.emit_call(MirInstr::Call {
-            conventions: call.argument_conventions(),
             dest,
             func: FuncRef::named(&contract.target),
             raises: raises.clone(),
@@ -458,7 +457,6 @@ impl<'a> Flatten<'a> {
         {
             self.record_call(d, Some(info.mangled.clone()), 0);
             self.emit_call(MirInstr::MethodCall {
-                conventions: call.argument_conventions(),
                 dest: d,
                 recv: *recv,
                 method: info.source_name.clone(),
@@ -499,7 +497,6 @@ impl<'a> Flatten<'a> {
         let mut all_args: Vec<Reg> = captured.iter().map(|(reg, _)| *reg).collect();
         all_args.extend(arg_regs);
         self.emit_call(MirInstr::Call {
-            conventions: call.argument_conventions().shifted(captured_count),
             dest: d,
             func: FuncRef::named(&info.mangled),
             raises: raises.clone(),

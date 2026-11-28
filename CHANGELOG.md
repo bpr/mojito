@@ -8,6 +8,19 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- A call no longer carries a list of its operands' conventions
+  (`Call::conventions`, `MethodCall::conventions`, `MirArgConventions`),
+  as upstream reads an operand's convention off the callee's type: the
+  loan check classifies each retained operand by the callee's declaration
+  at the parameter it binds, a keyword operand's the parameter it names
+  (`CalleeRefParams`), the elaborator reads a builtin-answered requirement
+  call's by-address operands off the requirement
+  (`call_by_address_operands`), and the checked argument records drop
+  their `writes` bit, which the declaration's `param_writes` answers. A
+  keyword fieldwise construction, whose record dropped its keyword
+  operands, is classified like any other call. MIR text moves to 1.242,
+  whose reader rejects a call spelling `conventions`, and the package
+  format to `mojito-package 289` (R2629).
 - No struct field is a reference by declaration any longer, as upstream
   has no `ref` field: the declared-`ref` facts (`StructInfo::ref_fields`,
   `CheckedField::{reference, fieldwise_ref}`,

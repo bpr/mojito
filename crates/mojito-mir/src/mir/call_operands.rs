@@ -376,7 +376,6 @@ mod tests {
                     place: MirPlace::root(1, Some(Ty::int())),
                 },
                 MirInstr::Call {
-                    conventions: crate::mir::MirArgConventions::default(),
                     dest: Reg(2),
                     func: FuncRef("take".into()),
                     raises: None,

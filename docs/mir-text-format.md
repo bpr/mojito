@@ -1,4 +1,4 @@
-# Mojito Textual MIR Format, Version 1.241
+# Mojito Textual MIR Format, Version 1.242
 
 This document is the normative specification of Mojito's textual verified-MIR
 artifact. The Rust data model in `crates/mojito-mir/src/mir.rs` and
@@ -7,7 +7,7 @@ is its stable inspection and interchange boundary. `docs/vm-instruction-set.md`
 explains execution semantics, while this document defines syntax and
 serialized data.
 
-Version 1.241 is implemented end to end for inspection and loading: canonical
+Version 1.242 is implemented end to end for inspection and loading: canonical
 in-memory disassembly, full-grammar assembly parsing, and artifact-loading
 verification (`mir::text::load_artifact`, which reports canonical-verifier
 findings at artifact source spans). Lossless print → parse → print round trips
@@ -25,10 +25,10 @@ which may be generic; it is always elaborated before it runs.
 Every artifact begins with exactly:
 
 ```text
-mojito-mir 1.241
+mojito-mir 1.242
 ```
 
-The writer emits 1.241. The reader accepts 1.0 through 1.241; *Schema 1.0*
+The writer emits 1.242. The reader accepts 1.0 through 1.242; *Schema 1.0*
 below says how a 1.0 artifact is read, and *Binder identity* under *Types*
 how a binder without an identity is.
 
@@ -1476,6 +1476,16 @@ upgrades are gone with it. The checked field and interface records drop
 their `ref`-field facts, so the package format moves to
 `mojito-package 288` (R2668).
 
+Schema 1.242 removes a call's `conventions` list, as upstream carries none:
+a call's conventions are its callee's declaration's, read at the parameter
+each operand binds (a keyword operand's at the parameter it names), so
+`call` and `call.method` write no `argument_convention` records, and
+`call_argument` loses its `writes` field, which `param_writes` on the
+callee's declaration answers. A reader rejects a 1.242 call that spells
+`conventions`, and skips an older artifact's list and `writes`. The
+checked argument records drop their `writes` bit, so the package format
+moves to `mojito-package 289` (R2629).
+
 Schema 1.238 gives a converted default its conversion's application:
 `checked_construct`'s optional `arguments: [<ty_arg>...]`, one per binder
 the converting constructor declares, over the binders of the declaration
@@ -1728,7 +1738,8 @@ requirement's slot included, with no declaration to consult. The writer
 emits the field only when it is set; an absent field reads as `false`, and
 in an artifact before 1.203 as the convention's exclusive access (a `mut`,
 `ref`, `var`, or `deinit` slot writes). The package format moves to
-`mojito-package 228` with it (R2244).
+`mojito-package 228` with it (R2244). (Removed in 1.242, with the
+`argument_convention` record.)
 
 Schema 1.202 drops the operand place fields of every call-shaped
 instruction, as upstream's `lit.call` names no storage beside its
@@ -1778,7 +1789,8 @@ the check did not prove register-passable, upstream's `!lit.ref` argument.
 Lowering forms the argument's `ref.make` from it. The writer emits the field
 only when it is set; an absent field, as in every artifact before 1.197,
 reads as `false`. The package format moves to `mojito-package 221` with it
-(R2245).
+(R2245). (The `argument_convention` record was
+removed in 1.242.)
 
 Schema 1.196 adds an optional `conventions: [argument_convention
 { source, convention }, ...]` to `call` and `call.method`: the effective
@@ -1788,7 +1800,8 @@ convention the selected callee binds each source argument by (`source` is
 operand's convention in its callee's type. A call that records no checked
 binding omits it, as does every artifact before 1.196; the loan check then
 classifies a retained place by the callee's declaration. The package format
-moves to `mojito-package 220` with it (R1931).
+moves to `mojito-package 220` with it (R1931). (Removed in 1.242: the
+declaration answers for every call.)
 
 Schema 1.195 adds `pointer.bitcast { dest, value }`, upstream's
 `pop.pointer.bitcast`: `Pointer.unsafe_bitcast[U]()` retypes a `pointer`'s

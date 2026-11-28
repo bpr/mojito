@@ -29,8 +29,6 @@ pub(in crate::mir) struct OperatorDispatch {
 
 /// What a chained comparison's link records of its dunder's method call.
 pub(in crate::mir) struct OperatorContract {
-    /// The conventions the link's call binds its argument by.
-    pub(in crate::mir) conventions: crate::mir::MirArgConventions,
     /// Whether the link's receiver convention writes its place.
     pub(in crate::mir) recv_writes: bool,
     pub(in crate::mir) receiver_convention: Option<mojito_ast::ast::ArgConvention>,
@@ -307,7 +305,6 @@ impl<'a> Flatten<'a> {
         self.emit_call_invalidations(node, &[value], &[]);
         let raises = self.call_raises(node, node.raises());
         self.emit_call(MirInstr::MethodCall {
-            conventions: crate::mir::MirArgConventions::default(),
             dest: contains,
             recv,
             method: "__contains__".to_string(),
@@ -421,7 +418,6 @@ impl<'a> Flatten<'a> {
                     crate::mir::dunder_method_call(d, a, method, Some(resolved), raises, vec![b]);
                 if let Some(contract) = contract
                     && let MirInstr::MethodCall {
-                        conventions,
                         recv_writes,
                         receiver_convention,
                         param_decls,
@@ -429,7 +425,6 @@ impl<'a> Flatten<'a> {
                         ..
                     } = &mut call
                 {
-                    *conventions = contract.conventions;
                     *recv_writes = contract.recv_writes;
                     *receiver_convention = contract.receiver_convention;
                     *param_decls = contract.param_decls;
@@ -469,7 +464,6 @@ impl<'a> Flatten<'a> {
         let dest = self.fresh_typed(node.location(), None, ty);
         self.record_call(dest, Some(func.to_string()), 0);
         self.emit(MirInstr::Call {
-            conventions: crate::mir::MirArgConventions::default(),
             dest,
             func: FuncRef::named(func),
             raises: None,
@@ -504,7 +498,6 @@ impl<'a> Flatten<'a> {
             let d = self.fresh_typed(node.location(), None, target);
             self.record_call(d, Some(constructor.clone()), 0);
             self.emit(MirInstr::Call {
-                conventions: crate::mir::MirArgConventions::default(),
                 dest: d,
                 func: FuncRef::named(&constructor),
                 raises: None,
@@ -597,7 +590,6 @@ impl<'a> Flatten<'a> {
             let dest = self.fresh_typed(node.location(), None, target.clone());
             self.record_call(dest, Some(constructor.to_string()), 0);
             self.emit(MirInstr::Call {
-                conventions: crate::mir::MirArgConventions::default(),
                 dest,
                 func: FuncRef::named(constructor),
                 raises: None,

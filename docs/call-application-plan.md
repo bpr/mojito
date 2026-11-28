@@ -1,8 +1,8 @@
 # Complete Call Applications: Staged Plan
 
 **Status:** plan recorded 2026-11-26. B1a–B1d (R2625, R2626, R2627,
-R2631), B2 (R2628), and B1e (R2639, R2640, R2669) have landed. B3a
-(R2629) and B3b (R2630) remain.
+R2631), B2 (R2628), B1e (R2639, R2640, R2669), and B3a (R2629) have
+landed. B3b (R2630) remains.
 The scheduled tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir` track,
 one entry per slice below, chained by their Depends bullets. This document
 is their design record; update it as slices land.
@@ -403,6 +403,13 @@ are in dependency order.
 - Sites: the implicit `List`/`Array` → `Span` conversion, the three
   keyword fieldwise constructions the census found, and the readers listed
   in R2629.
+- Landed 2026-11-28: `MirArgConventions`, the `conventions` fields, the
+  keyword remapping, the filled-default record, and the loan check's
+  recorded-access path are gone; the loan check reads `CalleeRefParams`'s
+  declarations (positional and keyword operands alike), and the elaborator
+  reads a builtin-answered requirement call's by-address operands through
+  `call_by_address_operands`. The checked records' `writes` bit went with
+  them (MIR text 1.242, package 289).
 
 ### B3b. Calls are positional below lowering (R2630)
 

@@ -1178,7 +1178,6 @@ fn instruction_value(instruction: &MirInstr) -> String {
             raises,
             args,
             kwargs,
-            conventions,
             capture_accesses,
             param_arg_regs,
             receiver,
@@ -1186,30 +1185,27 @@ fn instruction_value(instruction: &MirInstr) -> String {
             spread,
         } => record(
             tag,
-            &with_conventions(
-                vec![
-                    ("dest", reg_value(*dest)),
-                    ("func", symbol(&func.0)),
-                    ("raises", option(raises.as_ref().map(raises_value))),
-                    ("args", regs(args)),
-                    ("kwargs", kwargs_value(kwargs)),
-                    (
-                        "capture_accesses",
-                        list(capture_accesses.iter().map(capture_access)),
-                    ),
-                    ("param_arg_regs", list(param_arg_regs.iter().map(param_arg))),
-                    ("receiver", option(receiver.as_ref().map(ty_value))),
-                    (
-                        "instantiated_args",
-                        list(instantiated_args.iter().map(ty_arg)),
-                    ),
-                    (
-                        "spread",
-                        option(spread.map(|position| position.to_string())),
-                    ),
-                ],
-                conventions,
-            ),
+            &[
+                ("dest", reg_value(*dest)),
+                ("func", symbol(&func.0)),
+                ("raises", option(raises.as_ref().map(raises_value))),
+                ("args", regs(args)),
+                ("kwargs", kwargs_value(kwargs)),
+                (
+                    "capture_accesses",
+                    list(capture_accesses.iter().map(capture_access)),
+                ),
+                ("param_arg_regs", list(param_arg_regs.iter().map(param_arg))),
+                ("receiver", option(receiver.as_ref().map(ty_value))),
+                (
+                    "instantiated_args",
+                    list(instantiated_args.iter().map(ty_arg)),
+                ),
+                (
+                    "spread",
+                    option(spread.map(|position| position.to_string())),
+                ),
+            ],
         ),
         MirInstr::CallIndirect {
             dest,
@@ -1265,7 +1261,6 @@ fn instruction_value(instruction: &MirInstr) -> String {
             kwargs,
             recv_writes,
             receiver_convention,
-            conventions,
             capture_accesses,
             param_arg_regs,
             param_decls,
@@ -1275,54 +1270,51 @@ fn instruction_value(instruction: &MirInstr) -> String {
         } => record(
             tag,
             &with_refined_bound(
-                with_conventions(
-                    with_symbol(
-                        vec![
-                            ("dest", reg_value(*dest)),
-                            ("recv", reg_value(*recv)),
-                            ("method", symbol(method)),
-                            ("resolved", option(resolved.as_ref().map(|v| symbol(v)))),
-                            ("raises", option(raises.as_ref().map(raises_value))),
-                            (
-                                "reference_result",
-                                option(reference_result.as_deref().map(ref_ty)),
+                with_symbol(
+                    vec![
+                        ("dest", reg_value(*dest)),
+                        ("recv", reg_value(*recv)),
+                        ("method", symbol(method)),
+                        ("resolved", option(resolved.as_ref().map(|v| symbol(v)))),
+                        ("raises", option(raises.as_ref().map(raises_value))),
+                        (
+                            "reference_result",
+                            option(reference_result.as_deref().map(ref_ty)),
+                        ),
+                        (
+                            "result_adapter",
+                            option(
+                                result_adapter
+                                    .as_deref()
+                                    .map(|adapter| result_adapter_value(adapter.kind)),
                             ),
-                            (
-                                "result_adapter",
-                                option(
-                                    result_adapter
-                                        .as_deref()
-                                        .map(|adapter| result_adapter_value(adapter.kind)),
-                                ),
-                            ),
-                            ("args", regs(args)),
-                            ("kwargs", kwargs_value(kwargs)),
-                            ("recv_writes", recv_writes.to_string()),
-                            (
-                                "receiver_convention",
-                                option(receiver_convention.map(convention)),
-                            ),
-                            (
-                                "capture_accesses",
-                                list(capture_accesses.iter().map(capture_access)),
-                            ),
-                            ("param_arg_regs", list(param_arg_regs.iter().map(param_arg))),
-                            ("param_decls", list(param_decls.iter().map(param_decl))),
-                            (
-                                "instantiated_args",
-                                list(instantiated_args.iter().map(ty_arg)),
-                            ),
-                            (
-                                "spread",
-                                option(spread.map(|position| position.to_string())),
-                            ),
-                        ],
-                        "adapter_constructor",
-                        result_adapter
-                            .as_deref()
-                            .and_then(|adapter| adapter.constructor.as_deref()),
-                    ),
-                    conventions,
+                        ),
+                        ("args", regs(args)),
+                        ("kwargs", kwargs_value(kwargs)),
+                        ("recv_writes", recv_writes.to_string()),
+                        (
+                            "receiver_convention",
+                            option(receiver_convention.map(convention)),
+                        ),
+                        (
+                            "capture_accesses",
+                            list(capture_accesses.iter().map(capture_access)),
+                        ),
+                        ("param_arg_regs", list(param_arg_regs.iter().map(param_arg))),
+                        ("param_decls", list(param_decls.iter().map(param_decl))),
+                        (
+                            "instantiated_args",
+                            list(instantiated_args.iter().map(ty_arg)),
+                        ),
+                        (
+                            "spread",
+                            option(spread.map(|position| position.to_string())),
+                        ),
+                    ],
+                    "adapter_constructor",
+                    result_adapter
+                        .as_deref()
+                        .and_then(|adapter| adapter.constructor.as_deref()),
                 ),
                 refined_bound
                     .as_deref()
@@ -2006,21 +1998,6 @@ fn with_refined_bound<'a>(
     fields
 }
 
-/// A call's fields, then the `conventions` its arguments are bound by,
-/// omitted while it records none.
-fn with_conventions<'a>(
-    mut fields: Vec<(&'a str, String)>,
-    conventions: &crate::mir::MirArgConventions,
-) -> Vec<(&'a str, String)> {
-    if conventions.iter().next().is_some() {
-        fields.push((
-            "conventions",
-            list(conventions.iter().map(argument_convention)),
-        ));
-    }
-    fields
-}
-
 /// An op's fields, then its `fastmath` flag constant, omitted while it
 /// has none.
 fn with_fastmath<'a>(
@@ -2237,23 +2214,7 @@ fn call_argument(value: &CheckedCallArgument) -> String {
     if value.by_address {
         fields.push(("by_address", "true".into()));
     }
-    if value.writes {
-        fields.push(("writes", "true".into()));
-    }
     record("call_argument", &fields)
-}
-fn argument_convention(value: &mojito_checked::checked::CheckedArgumentConvention) -> String {
-    let mut fields = vec![
-        ("source", call_argument_source(value.source)),
-        ("convention", option(value.convention.map(convention))),
-    ];
-    if value.by_address {
-        fields.push(("by_address", "true".into()));
-    }
-    if value.writes {
-        fields.push(("writes", "true".into()));
-    }
-    record("argument_convention", &fields)
 }
 fn call_argument_source(source: CheckedCallArgumentSource) -> String {
     match source {

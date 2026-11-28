@@ -1840,7 +1840,7 @@ impl Checker {
             span,
             &slots,
             &effective_conventions,
-            &self.declared_slots(&conventions, &ref_params, &declared, &params),
+            &self.declared_slots(&conventions, &declared, &params),
             self.gathered_arguments(name, &overflow),
         );
         self.record_argument_borrows(
@@ -2153,7 +2153,7 @@ impl Checker {
             args,
             kwargs,
         )?;
-        let facts = self.declared_slots(conventions, &ref_params, params, &bound);
+        let facts = self.declared_slots(conventions, params, &bound);
         let gathered = self.gathered_arguments(name, &overflow);
         self.record_call_conventions(span, &slots, &effective_conventions, &facts, gathered);
         self.record_argument_borrows(&slots, &effective_conventions, gathered, args, kwargs, None);

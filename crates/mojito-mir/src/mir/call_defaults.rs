@@ -33,15 +33,15 @@ use crate::mir::variadics::{
 };
 use crate::mir::verify::instruction_result_regs;
 use crate::mir::{
-    CALL_RESULT_SLOT, Const, FuncRef, LoweredCall, MirArgConventions, MirBlock, MirDeclarations,
-    MirFunction, MirFunctionDeclaration, MirInstr, MirParamArg, MirPlace, MirSubscriptArg, Proj,
-    Reg, UseMode, by_address_parameter, callable_targets, calls::literal_materializes_to,
-    fresh_register, instruction_regions, instruction_regions_mut, instruction_regs_mut,
-    instruction_slots, mir_place_handle_ty, nested_instructions, terminator_regs_mut,
+    CALL_RESULT_SLOT, Const, FuncRef, LoweredCall, MirBlock, MirDeclarations, MirFunction,
+    MirFunctionDeclaration, MirInstr, MirParamArg, MirPlace, MirSubscriptArg, Proj, Reg, UseMode,
+    by_address_parameter, callable_targets, calls::literal_materializes_to, fresh_register,
+    instruction_regions, instruction_regions_mut, instruction_regs_mut, instruction_slots,
+    mir_place_handle_ty, nested_instructions, terminator_regs_mut,
 };
 use mojito_ast::ast::{ArgConvention, FORWARDED_KWARGS_NAME};
 use mojito_ast::call::{ArgSlot, CallVariadics, match_call_slots};
-use mojito_checked::checked::{CheckedArgumentConvention, CheckedCallArgumentSource, CheckedConst};
+use mojito_checked::checked::{CheckedCallArgumentSource, CheckedConst};
 use mojito_checked::declaration::TraitRequirement;
 use mojito_common::token::SourceSpan;
 use mojito_hir::hir::VarId;
@@ -251,10 +251,6 @@ struct Omitted {
     /// ([`by_address_parameter`]), so the call passes the address of the
     /// temporary the default is bound to.
     by_address: bool,
-    convention: Option<ArgConvention>,
-    /// The callee's declared parameter writes through the argument's place
-    /// ([`MirFunctionDeclaration::param_writes`]).
-    writes: bool,
     default: OmittedDefault,
 }
 
@@ -392,9 +388,7 @@ fn fill_call(
     let leading = site.leading;
     let declared = callee.param_names().len();
     let positional_limit = callee.keyword_only().unwrap_or(declared).min(declared);
-    let passes_operands = !(site.args.is_empty() && site.kwargs.is_empty());
     let mut sources = Vec::new();
-    let mut conventions = Vec::new();
     for default in omitted {
         let positional = default.slot == leading + site.args.len()
             && default.slot < positional_limit
@@ -413,19 +407,12 @@ fn fill_call(
             CheckedCallArgumentSource::Keyword(site.kwargs.len())
         };
         sources.push((default.slot, source));
-        conventions.push(CheckedArgumentConvention {
-            source,
-            convention: default.convention,
-            by_address: default.by_address,
-            writes: default.writes,
-        });
         if positional {
             site.args.push(argument);
         } else {
             site.kwargs.push((default.name, argument));
         }
     }
-    record_filled_conventions(&mut instruction, conventions, passes_operands);
     if !matches!(instruction, MirInstr::MultiIndex { .. })
         && let Err(error) = build_keyword_collector(
             &mut site,
@@ -573,10 +560,6 @@ fn collect_contract_arguments(
             requires_place: false,
             convention: callee.variadic_convention(),
             by_address: false,
-            writes: matches!(
-                callee.variadic_convention(),
-                Some(ArgConvention::Var | ArgConvention::Deinit)
-            ),
         },
     );
 }
@@ -719,15 +702,6 @@ impl<'a> DefaultedCallee<'a> {
     /// Whether the parameter at `slot` writes through its argument's place
     /// ([`MirFunctionDeclaration::param_writes`]); a requirement's
     /// reference parameter takes no default.
-    fn param_writes(self, slot: usize) -> bool {
-        match self {
-            Self::Declared(declaration) => {
-                declaration.param_writes.get(slot).copied().unwrap_or(false)
-            }
-            Self::Required(_) => false,
-        }
-    }
-
     /// Whether the parameter at `slot` takes its argument's storage, the
     /// value of type `ty` at the call ([`by_address_parameter`]).
     fn by_address(self, slot: usize, ty: &Ty, declarations: &MirDeclarations) -> bool {
@@ -860,7 +834,6 @@ fn build_keyword_collector(
     );
     let collector = fresh_register(function, ty.clone(), location);
     prelude.push(MirInstr::Call {
-        conventions: crate::mir::MirArgConventions::default(),
         dest: collector,
         func: FuncRef::named(&mojito_symbol::symbol::keyword_collector_constructor_symbol()),
         raises: None,
@@ -921,7 +894,6 @@ fn build_keyword_collector(
             place: place.clone(),
         });
         prelude.push(MirInstr::MethodCall {
-            conventions: crate::mir::MirArgConventions::default(),
             dest: fresh_register(function, Ty::none(), location),
             recv: receiver,
             method: "_insert".to_string(),
@@ -2400,8 +2372,6 @@ fn omitted_argument(
         owned: matches!(convention, Some(ArgConvention::Var | ArgConvention::Deinit)),
         by_address: callee.by_address(slot, &ty, declarations),
         ty,
-        convention,
-        writes: callee.param_writes(slot),
         default,
     })
 }
@@ -2505,7 +2475,6 @@ fn evaluate_constant(
                 instantiated_args.clone()
             };
             prelude.push(MirInstr::Call {
-                conventions: crate::mir::MirArgConventions::default(),
                 dest: value,
                 func: FuncRef::named(target),
                 raises: None,
@@ -2601,26 +2570,6 @@ fn materialize(
     };
     prelude.extend(storage_construction(dest, storage, conversion));
     dest
-}
-
-/// Add the convention rows of the arguments a call's fill passed to
-/// `instruction`'s record, as the check records a written argument's: to
-/// the record the call carries, or as the whole record of a call that
-/// passed no operand of its own.
-fn record_filled_conventions(
-    instruction: &mut MirInstr,
-    filled: Vec<CheckedArgumentConvention>,
-    passes_operands: bool,
-) {
-    let (MirInstr::Call { conventions, .. } | MirInstr::MethodCall { conventions, .. }) =
-        instruction
-    else {
-        return;
-    };
-    if filled.is_empty() || (passes_operands && conventions.iter().next().is_none()) {
-        return;
-    }
-    *conventions = MirArgConventions::new(conventions.iter().copied().chain(filled));
 }
 
 /// Bind `value`, the default's result, to its call-result slot: a borrowed

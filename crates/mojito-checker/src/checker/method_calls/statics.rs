@@ -757,7 +757,6 @@ impl Checker {
             &effective_conventions,
             &self.declared_slots(
                 &selected.conventions,
-                &selected.ref_params,
                 &selected.declared_params,
                 &selected.param_types,
             ),

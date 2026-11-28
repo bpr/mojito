@@ -3,7 +3,6 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_checked::checked::CheckedCallArgumentSource;
 use mojito_hir::hir::VarId;
 use mojito_types::ct::FuncSymbolRef;
 use mojito_types::param_expr::ParamOp;
@@ -313,7 +312,6 @@ impl<'a> Specializer<'a> {
         )?;
         if self.removes_receiver(target) {
             let call = MirInstr::Call {
-                conventions: mojito_mir::mir::MirArgConventions::default(),
                 dest: *dest,
                 func: mojito_mir::mir::FuncRef::named(concrete),
                 raises: raises.take(),
@@ -3205,6 +3203,48 @@ impl<'a> Specializer<'a> {
                 }))
     }
 
+    /// The by-address verdict of each regular operand, positional then
+    /// keyword, of a requirement call `instruction` whose builtin receiver
+    /// answers it itself (no witness declares the requirement): the
+    /// requirement's, as lowering addressed them
+    /// ([`mojito_mir::mir::call_by_address_operands`]), so each addressed
+    /// operand is read back for the builtin. `None` for any other
+    /// instruction.
+    fn builtin_dispatch_by_address(
+        &self,
+        function: &MirFunction,
+        instruction: &MirInstr,
+    ) -> Option<Vec<bool>> {
+        let MirInstr::MethodCall {
+            recv,
+            resolved: Some(dispatch),
+            ..
+        } = instruction
+        else {
+            return None;
+        };
+        if !mojito_symbol::symbol::is_trait_dispatch_symbol(dispatch) {
+            return None;
+        }
+        let receiver = peel_refs(function.reg_types.get(&recv.0)?);
+        if receiver.kind().is_non_simd_struct() || self.declares_witness(receiver, dispatch) {
+            return None;
+        }
+        Some(
+            mojito_mir::mir::call_by_address_operands(
+                function,
+                instruction,
+                &self.source.declarations,
+            )
+            .map(|call| {
+                call.operands
+                    .iter()
+                    .map(|operand| operand.by_address.is_some())
+                    .collect()
+            })
+            .unwrap_or_default(),
+        )
+    }
     /// Whether the instance `name` is of a method taking a receiver.
     fn takes_receiver(&self, name: &str) -> bool {
         self.instance_names
@@ -3416,6 +3456,7 @@ impl<'a> Specializer<'a> {
                     fastmath: None,
                 };
             }
+            let dispatch_by_address = self.builtin_dispatch_by_address(function, instruction);
             match instruction {
                 MirInstr::Call {
                     dest,
@@ -3513,18 +3554,12 @@ impl<'a> Specializer<'a> {
                     param_arg_regs,
                     param_decls,
                     instantiated_args,
-                    conventions,
                     ..
                 } => {
                     let receiver = function.reg_types.get(&recv.0).ok_or_else(|| {
                         self.error(Some(owner), "method receiver lacks a MIR type")
                     })?;
-                    if let Some(dispatch) = resolved
-                        .as_deref()
-                        .filter(|symbol| mojito_symbol::symbol::is_trait_dispatch_symbol(symbol))
-                        && !peel_refs(receiver).kind().is_non_simd_struct()
-                        && !self.declares_witness(peel_refs(receiver), dispatch)
-                    {
+                    if let Some(by_address) = dispatch_by_address {
                         // The builtin answers the call itself, taking its
                         // operands by value and none of the requirement's
                         // compile-time arguments.
@@ -3532,26 +3567,13 @@ impl<'a> Specializer<'a> {
                         param_decls.clear();
                         instantiated_args.clear();
                         param_arg_regs.clear();
-                        let by_address = |source| {
-                            conventions
-                                .argument(source)
-                                .is_some_and(|argument| argument.by_address)
-                        };
                         let operands = args
                             .iter_mut()
+                            .chain(kwargs.iter_mut().map(|(_, register)| register))
                             .enumerate()
                             .map(|(index, register)| {
-                                (
-                                    register,
-                                    by_address(CheckedCallArgumentSource::Positional(index)),
-                                )
-                            })
-                            .chain(kwargs.iter_mut().enumerate().map(|(index, (_, register))| {
-                                (
-                                    register,
-                                    by_address(CheckedCallArgumentSource::Keyword(index)),
-                                )
-                            }));
+                                (register, by_address.get(index).copied().unwrap_or(false))
+                            });
                         let loads =
                             mojito_mir::mir::read_addressed_operands(function, recv, operands);
                         if !loads.is_empty() {
@@ -3789,7 +3811,6 @@ impl<'a> Specializer<'a> {
                             target
                         };
                         *instruction = MirInstr::Call {
-                            conventions: mojito_mir::mir::MirArgConventions::default(),
                             dest: *dest,
                             func: mojito_mir::mir::FuncRef(concrete),
                             raises: raises.clone(),

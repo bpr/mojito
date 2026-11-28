@@ -149,21 +149,16 @@ impl Checker {
     }
 
     /// What a signature's declaration says of each of its parameters, by
-    /// its declared `conventions`, `ref` contracts (`ref_params`), and
-    /// parameter types (`declared`, else `bound`).
+    /// its declared `conventions` and parameter types (`declared`, else
+    /// `bound`).
     pub(super) fn declared_slots(
         &self,
         conventions: &[Option<ArgConvention>],
-        ref_params: &[Option<mojito_types::origin::RefSig>],
         declared: &[Ty],
         bound: &[Ty],
     ) -> DeclaredSlots {
         DeclaredSlots {
             by_address: self.declared_by_address_slots(conventions, declared, bound),
-            writes: mojito_checked::checked::DeclarationEffect::param_writes(
-                conventions,
-                ref_params,
-            ),
         }
     }
 
@@ -289,9 +284,7 @@ impl Checker {
     /// source as the copy initializer's `read` parameter, and a builtin
     /// standing for a library function (`input`, `abort`) its argument as
     /// that function's `read` parameter
-    /// ([`SemanticAdjustment::CallConventions`]). The operand's slot writes
-    /// only under a `mut`, `var`, or `deinit` receiver: a `ref self` names
-    /// no declared origin here.
+    /// ([`SemanticAdjustment::CallConventions`]).
     pub(super) fn record_operand_convention(
         &self,
         site: &SourceSpan,
@@ -304,10 +297,6 @@ impl Checker {
                 source,
                 convention,
                 by_address,
-                writes: matches!(
-                    convention,
-                    Some(ArgConvention::Mut | ArgConvention::Var | ArgConvention::Deinit)
-                ),
             }]);
     }
 
@@ -592,8 +581,6 @@ impl<'a> Gathered<'a> {
 pub(super) struct DeclaredSlots {
     /// See [`mojito_checked::checked::CheckedArgumentConvention::by_address`].
     pub(super) by_address: Vec<bool>,
-    /// See [`mojito_checked::checked::CheckedArgumentConvention::writes`].
-    pub(super) writes: Vec<bool>,
 }
 
 pub(super) fn is_place_expr(e: &Expr) -> bool {
@@ -798,7 +785,6 @@ pub(super) fn argument_conventions(
                 source,
                 convention: conventions.get(index).copied().flatten(),
                 by_address: declared.by_address.get(index).copied().unwrap_or(false),
-                writes: declared.writes.get(index).copied().unwrap_or(false),
             })
         })
         .chain(
@@ -809,7 +795,6 @@ pub(super) fn argument_conventions(
                     source: CheckedCallArgumentSource::Positional(*position),
                     convention: collector,
                     by_address: false,
-                    writes: gathered.owning,
                 }),
         )
         .collect()

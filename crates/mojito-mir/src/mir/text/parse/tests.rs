@@ -1032,7 +1032,6 @@ fn sample_subscript_call() -> MirSubscriptCall {
                 requires_place: false,
                 convention: None,
                 by_address: false,
-                writes: false,
             },
             CheckedCallArgument {
                 source: CheckedCallArgumentSource::Keyword(1),
@@ -1040,7 +1039,6 @@ fn sample_subscript_call() -> MirSubscriptCall {
                 requires_place: true,
                 convention: Some(ArgConvention::Ref),
                 by_address: true,
-                writes: true,
             },
             CheckedCallArgument {
                 source: CheckedCallArgumentSource::Default,
@@ -1048,7 +1046,6 @@ fn sample_subscript_call() -> MirSubscriptCall {
                 requires_place: false,
                 convention: Some(ArgConvention::Imm),
                 by_address: false,
-                writes: false,
             },
         ],
         capture_accesses: vec![MirCaptureAccess {
@@ -1208,7 +1205,6 @@ fn instruction_families_reprint_byte_identically() {
             fastmath: None,
         },
         MirInstr::Call {
-            conventions: crate::mir::MirArgConventions::default(),
             dest: Reg(10),
             func: FuncRef("std::print".into()),
             raises: Some(Raises {
@@ -1275,7 +1271,6 @@ fn instruction_families_reprint_byte_identically() {
             spread: None,
         },
         MirInstr::MethodCall {
-            conventions: crate::mir::MirArgConventions::default(),
             dest: Reg(12),
             recv: Reg(0),
             method: "append".into(),
@@ -2762,7 +2757,6 @@ fn binder_operands_round_trip_and_read_from_older_artifacts() {
             element: None,
         },
         MirInstr::Call {
-            conventions: crate::mir::MirArgConventions::default(),
             dest: Reg(1),
             func: FuncRef::named("hash"),
             raises: None,
@@ -3718,7 +3712,6 @@ fn method_instantiated_arguments_round_trip_and_read_from_older_artifacts() {
             function_with(
                 vec![Ty::int(), Ty::int()],
                 vec![MirInstr::MethodCall {
-                    conventions: crate::mir::MirArgConventions::default(),
                     dest: Reg(1),
                     recv: Reg(0),
                     method: "name".into(),
@@ -3810,7 +3803,6 @@ fn value_argument_expressions_round_trip_and_read_from_older_artifacts() {
             function_with(
                 vec![Ty::int(), Ty::int()],
                 vec![MirInstr::Call {
-                    conventions: crate::mir::MirArgConventions::default(),
                     dest: Reg(1),
                     func: FuncRef::named("successor"),
                     raises: None,
@@ -3858,7 +3850,6 @@ fn static_call_receivers_round_trip_and_read_from_older_artifacts() {
             function_with(
                 vec![Ty::int()],
                 vec![MirInstr::Call {
-                    conventions: crate::mir::MirArgConventions::default(),
                     dest: Reg(0),
                     func: FuncRef::named("Pair.count"),
                     raises: None,
@@ -5285,7 +5276,6 @@ fn older_raise_edge_writes_a_slot_of_its_own() {
         vec![Ty::int(), Ty::bool()],
         vec![
             MirInstr::Call {
-                conventions: crate::mir::MirArgConventions::default(),
                 dest: Reg(0),
                 func: FuncRef("g".into()),
                 raises: Some(Raises {
@@ -5373,7 +5363,6 @@ fn older_mut_argument_loads_as_its_address() {
                 place: place.clone(),
             },
             MirInstr::Call {
-                conventions: crate::mir::MirArgConventions::default(),
                 dest: Reg(1),
                 func: FuncRef("inc".into()),
                 raises: None,
@@ -5419,7 +5408,6 @@ fn an_artifact_older_than_1_200_passes_a_deinit_receiver_as_its_operand() {
                     place: place.clone(),
                 },
                 MirInstr::MethodCall {
-                    conventions: crate::mir::MirArgConventions::default(),
                     dest: Reg(1),
                     recv: Reg(0),
                     method: "take".into(),
@@ -5541,7 +5529,6 @@ fn a_current_artifact_naming_an_operand_place_is_rejected() {
     let calling = function_with(
         vec![Ty::int(), Ty::none()],
         vec![MirInstr::Call {
-            conventions: crate::mir::MirArgConventions::default(),
             dest: Reg(1),
             func: FuncRef("g".into()),
             raises: None,
@@ -5570,66 +5557,6 @@ fn a_current_artifact_naming_an_operand_place_is_rejected() {
             .any(|diagnostic| diagnostic.message == "unknown field `arg_places`"),
         "{error:?}"
     );
-}
-
-/// MIR 1.203 records whether a bound argument's declared contract writes
-/// (`writes`), written only when set: a `ref` slot whose mutability the
-/// callee infers reads back as not writing, and in an older artifact, which
-/// recorded none, as the convention's exclusive access.
-#[test]
-fn an_argument_convention_reads_its_declared_writes() {
-    use mojito_checked::checked::CheckedArgumentConvention;
-    let bound = |convention, writes| CheckedArgumentConvention {
-        source: CheckedCallArgumentSource::Positional(0),
-        convention,
-        by_address: true,
-        writes,
-    };
-    let program = |argument| {
-        program_with(vec![(
-            "f".into(),
-            function_with(
-                vec![Ty::int(), Ty::none()],
-                vec![MirInstr::Call {
-                    conventions: crate::mir::MirArgConventions::new([argument]),
-                    dest: Reg(1),
-                    func: FuncRef("g".into()),
-                    raises: None,
-                    args: vec![Reg(0)],
-                    kwargs: Vec::new(),
-                    capture_accesses: Vec::new(),
-                    param_arg_regs: Vec::new(),
-                    receiver: None,
-                    instantiated_args: Vec::new(),
-                    spread: None,
-                }],
-            ),
-        )])
-    };
-    let read = |text: &str| {
-        let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("artifact reads");
-        let [MirInstr::Call { conventions, .. }] = &parsed.program.functions[0].1.body.instrs[..]
-        else {
-            panic!("one call");
-        };
-        conventions
-            .argument(CheckedCallArgumentSource::Positional(0))
-            .map(|argument| argument.writes)
-    };
-    let inferred = write::program(&program(bound(Some(ArgConvention::Ref), false)));
-    assert!(!inferred.contains("writes"));
-    assert_eq!(read(&inferred), Some(false));
-    let declared = write::program(&program(bound(Some(ArgConvention::Ref), true)));
-    assert!(declared.contains("writes: true"));
-    assert_eq!(read(&declared), Some(true));
-    let older = legacy_text(
-        &program(bound(Some(ArgConvention::Ref), false)),
-        202,
-        &[String::new()],
-    );
-    assert_eq!(read(&older), Some(true));
-    let older_read = legacy_text(&program(bound(None, false)), 202, &[String::new()]);
-    assert_eq!(read(&older_read), Some(false));
 }
 
 /// `inc(mut x: Int)`, the callee of the legacy by-address operand tests.
@@ -5682,7 +5609,6 @@ fn older_call_places_pair_with_their_calls_in_every_region() {
                 place: place.clone(),
             },
             MirInstr::Call {
-                conventions: crate::mir::MirArgConventions::default(),
                 dest: Reg(CALLS + var),
                 func: FuncRef("inc".into()),
                 raises: None,
@@ -5833,7 +5759,6 @@ fn unpaired_legacy_operand_places_are_rejected() {
     let mut main = function_with(
         vec![Ty::int(), Ty::none()],
         vec![MirInstr::Call {
-            conventions: crate::mir::MirArgConventions::default(),
             dest: Reg(1),
             func: FuncRef("inc".into()),
             raises: None,
@@ -6030,6 +5955,60 @@ fn a_1_241_struct_spelling_ref_fields_is_rejected() {
     });
     let rejected = rejection(&text);
     assert!(rejected.contains("ref_fields"), "{rejected}");
+}
+
+/// A `call` of `g` over one `Int` operand, written with a `conventions`
+/// list, which MIR 1.196 to 1.241 recorded and 1.242 removed: a call's
+/// conventions are its callee's declaration's.
+fn call_with_conventions_text(minor: Option<u16>) -> String {
+    let program = program_with(vec![(
+        "f".into(),
+        function_with(
+            vec![Ty::int(), Ty::none()],
+            vec![MirInstr::Call {
+                dest: Reg(1),
+                func: FuncRef("g".into()),
+                raises: None,
+                args: vec![Reg(0)],
+                kwargs: Vec::new(),
+                capture_accesses: Vec::new(),
+                param_arg_regs: Vec::new(),
+                receiver: None,
+                instantiated_args: Vec::new(),
+                spread: None,
+            }],
+        ),
+    )]);
+    let text = match minor {
+        Some(minor) => legacy_text(&program, minor, &[String::new()]),
+        None => write::program(&program),
+    };
+    assert!(!text.contains("conventions"), "{text}");
+    text.replacen(
+        "call { ",
+        "call { conventions: [argument_convention { source: positional(0), convention: \
+         present(ref), by_address: true, writes: true }], ",
+        1,
+    )
+}
+
+#[test]
+fn an_older_call_recording_conventions_is_read_without_them() {
+    let text = call_with_conventions_text(Some(241));
+    let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("artifact reads");
+    let [MirInstr::Call { args, .. }] = &parsed.program.functions[0].1.body.instrs[..] else {
+        panic!("one call");
+    };
+    assert_eq!(args, &[Reg(0)]);
+}
+
+#[test]
+fn a_1_242_call_spelling_conventions_is_rejected() {
+    let rejected = rejection(&call_with_conventions_text(None));
+    assert!(
+        rejected.contains("call records `conventions`, which MIR 1.242 removed"),
+        "{rejected}"
+    );
 }
 
 #[test]

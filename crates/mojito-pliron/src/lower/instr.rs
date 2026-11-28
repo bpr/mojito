@@ -496,7 +496,6 @@ impl FnLowering<'_> {
                 raises,
                 args,
                 kwargs,
-                conventions: _,
                 capture_accesses,
                 param_arg_regs: _,
                 receiver: _,

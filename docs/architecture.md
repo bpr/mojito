@@ -2658,10 +2658,7 @@ with no storage is materialized in a hidden `$mat_r` slot
 (`Flatten::materialize_in_slot`), upstream's anonymous temporary. The fill
 of an omitted argument (`fill_omitted_arguments`) passes a by-address
 default as its call-result slot's `ref.make` (`Omitted::by_address`, by
-`by_address_parameter` on the callee's declared parameter) and adds the
-filled argument's row to the call's convention record; a construction
-keeps its record, renumbered by `MirArgConventions::remap` when a
-fieldwise one passes its keywords positionally. A borrowed read is not
+`by_address_parameter` on the callee's declared parameter). A borrowed read is not
 materialized: a pointer's pointee (`p[]`, `p[i]`) passes a `ref.make` of
 its place projected through the pointer, a `ref` getter's result the
 getter's handle whatever the referent, and a `__VariantStorage` payload
@@ -5364,11 +5361,10 @@ it is checked (upstream has no persistent-loan check, so the exemption
 stays on the pin's side). The
 compiler rejects findings as `CompilerError::Verify`, and the VM re-verifies
 the drop-elaborated program it actually executes. The loan analysis reads
-each call's retained argument places by the convention the call records
-for them (`MirArgConventions`), a `ref` slot by the record's `writes` bit,
-which the checker sets by the rule below, so a trait-dispatched call's
-inferred-mutability `ref` slot lends a shared read; a slot the call records
-nothing for is read against the callee's declaration
+each call's retained argument places against the callee's declaration at
+the parameter each operand binds, a keyword operand's the parameter it
+names, as upstream reads an operand's convention off the callee's type; a
+call carries no convention list of its own
 (a program-wide `CalleeRefParams` table): a place retained at a slot whose
 `param_writes` mask is set — a `mut` parameter, or a `ref` whose declared
 origin is statically mutable — is an exclusive write, while a place lent to

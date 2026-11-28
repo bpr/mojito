@@ -3,7 +3,6 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_checked::checked::CheckedCallArgumentSource;
 use mojito_mir::mir::OperandAddresses;
 
 #[derive(Clone)]
@@ -324,14 +323,6 @@ pub(super) fn loan_accesses(
     // A call reads the storage each by-address operand's `ref.make`
     // addresses, as upstream's checking reads the `!lit.ref` operand.
     let operands = addresses.operands(instr);
-    // The access a retained place at positional parameter `parameter` of
-    // `callee` performs: a write where the callee's declaration writes
-    // through that slot, a shared read elsewhere (`CalleeRefParams`). An
-    // unknown callee (a builtin, an unresolved dispatch) stays conservatively
-    // exclusive.
-    let retained_access = |callee: &str, parameter: usize| -> LoanAccess {
-        callees.retained_access(callee, parameter, false)
-    };
     let fallback = mojito_common::token::SourceSpan::new(None, mojito_common::token::DUMMY_SPAN);
     let span_for = |reg: Reg| {
         f.spans
@@ -515,47 +506,38 @@ pub(super) fn loan_accesses(
         MirInstr::Call {
             dest,
             func,
-            conventions,
+            kwargs,
             capture_accesses,
             spread,
             ..
         } => {
-            // A retained place is classified by the convention the call
-            // records its argument bound by, a slot it records none for by
-            // the callee's declaration at that slot; a keyword place it
-            // records none for stays exclusive.
-            let access = |source: CheckedCallArgumentSource| {
-                let declared = || match source {
-                    CheckedCallArgumentSource::Positional(parameter) => {
-                        retained_access(&func.0, parameter)
-                    }
-                    _ => LoanAccess::Unclassified,
-                };
-                recorded_access(conventions, source, *spread, declared)
-            };
-            let mut accesses = operands
-                .positional
-                .iter()
-                .enumerate()
-                .filter_map(|(parameter, place)| {
-                    place.cloned().map(|place| {
-                        let source = CheckedCallArgumentSource::Positional(parameter);
-                        (place, access(source), span_for(*dest))
+            // A retained place is classified by the callee's declaration at
+            // the parameter its operand binds, a keyword operand's the one
+            // it names (`CalleeRefParams`): a write where that parameter
+            // writes through its place, a shared read elsewhere. An unknown
+            // callee (a builtin, an unresolved dispatch) stays conservatively
+            // exclusive.
+            let mut accesses =
+                operands
+                    .positional
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(parameter, place)| {
+                        place.cloned().map(|place| {
+                            let access =
+                                callees.positional_access(&func.0, parameter, false, *spread);
+                            (place, access, span_for(*dest))
+                        })
                     })
-                })
-                .chain(
-                    operands
-                        .keyword
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(keyword, place)| {
+                    .chain(operands.keyword.iter().zip(kwargs).filter_map(
+                        |(place, (keyword, _))| {
                             place.cloned().map(|place| {
-                                let source = CheckedCallArgumentSource::Keyword(keyword);
-                                (place, access(source), span_for(*dest))
+                                let access = callees.keyword_access(&func.0, keyword);
+                                (place, access, span_for(*dest))
                             })
-                        }),
-                )
-                .collect::<Vec<_>>();
+                        },
+                    ))
+                    .collect::<Vec<_>>();
             accesses.extend(
                 capture_accesses
                     .iter()
@@ -614,19 +596,18 @@ pub(super) fn loan_accesses(
             recv,
             method,
             resolved,
+            kwargs,
             recv_writes,
-            conventions,
             capture_accesses,
             spread,
             ..
         } => {
             // A borrowed `self` receiver reads its retained place; only a
             // `mut`/mutable-`ref`/consuming receiver writes through it.
-            // Retained argument places are classified by the convention the
-            // call records their argument bound by, a slot it records none
-            // for by the resolved callee's declaration at that slot (`self`
-            // occupies slot zero); a keyword place it records none for
-            // stays exclusive.
+            // Retained argument places are classified by the resolved
+            // callee's declaration at the parameter each binds, a keyword
+            // operand's the one it names; a keyword place no declaration
+            // answers for stays exclusive.
             let receiver_access = if *recv_writes {
                 LoanAccess::Write
             } else {
@@ -654,25 +635,17 @@ pub(super) fn loan_accesses(
                     .get(argument)
                     .copied()
                     .map_or(LoanAccess::Unclassified, access_for_convention),
-                None => recorded_access(
-                    conventions,
-                    CheckedCallArgumentSource::Positional(argument),
-                    *spread,
-                    || {
-                        resolved
-                            .as_deref()
-                            .map_or(LoanAccess::Unclassified, |callee| {
-                                callees.retained_access(callee, argument, true)
-                            })
-                    },
-                ),
+                None => resolved
+                    .as_deref()
+                    .map_or(LoanAccess::Unclassified, |callee| {
+                        callees.positional_access(callee, argument, true, *spread)
+                    }),
             };
-            let keyword_access = |keyword: usize| match recorded_access(
-                conventions,
-                CheckedCallArgumentSource::Keyword(keyword),
-                *spread,
-                || LoanAccess::Unclassified,
-            ) {
+            let keyword_access = |keyword: &str| match resolved
+                .as_deref()
+                .map_or(LoanAccess::Unclassified, |callee| {
+                    callees.keyword_access(callee, keyword)
+                }) {
                 LoanAccess::Unclassified => LoanAccess::Write,
                 access => access,
             };
@@ -689,17 +662,13 @@ pub(super) fn loan_accesses(
                                 .map(|place| (place, argument_access(argument), span_for(*dest)))
                         },
                     ))
-                    .chain(
-                        operands
-                            .keyword
-                            .iter()
-                            .enumerate()
-                            .filter_map(|(keyword, place)| {
-                                place
-                                    .cloned()
-                                    .map(|place| (place, keyword_access(keyword), span_for(*dest)))
-                            }),
-                    )
+                    .chain(operands.keyword.iter().zip(kwargs).filter_map(
+                        |(place, (keyword, _))| {
+                            place
+                                .cloned()
+                                .map(|place| (place, keyword_access(keyword), span_for(*dest)))
+                        },
+                    ))
                     .collect::<Vec<_>>();
             let storage = (bound.is_some() || calls_closure)
                 .then_some(operands.receiver)
@@ -735,7 +704,9 @@ pub(super) fn loan_error(
 /// The access a retained place bound by `convention` performs: a write
 /// through a `mut` or result slot, an end through an owned one, a read
 /// through a borrowed one.
-const fn convention_access(convention: Option<mojito_ast::ast::ArgConvention>) -> LoanAccess {
+pub(super) const fn convention_access(
+    convention: Option<mojito_ast::ast::ArgConvention>,
+) -> LoanAccess {
     use mojito_ast::ast::ArgConvention;
     match convention {
         Some(ArgConvention::Mut | ArgConvention::Ref | ArgConvention::Out) => LoanAccess::Write,
@@ -744,38 +715,13 @@ const fn convention_access(convention: Option<mojito_ast::ast::ArgConvention>) -
     }
 }
 
-/// The access a call's retained place for argument `source` performs, by
-/// the convention the call records the argument bound by
-/// ([`mojito_mir::mir::MirArgConventions`]); `declared` classifies it by
-/// the callee's declaration where the call records none, or for an
-/// operand past the collector the call builds (`spread`).
-///
-/// A `ref` slot the record binds mutably writes only where the record says
-/// its declared contract writes
-/// ([`mojito_checked::checked::CheckedArgumentConvention::writes`]): a
-/// `ref` whose mutability the callee infers (`ref x: T`) cannot write
-/// through a mutable actual, so the place stays a shared read, as the pin
-/// accepts, a trait requirement's slot included.
-fn recorded_access(
-    conventions: &mojito_mir::mir::MirArgConventions,
-    source: CheckedCallArgumentSource,
-    spread: Option<usize>,
-    declared: impl FnOnce() -> LoanAccess,
-) -> LoanAccess {
-    let past_collector = matches!(
-        (source, spread),
-        (CheckedCallArgumentSource::Positional(position), Some(collector)) if position >= collector
-    );
-    match conventions.argument(source).filter(|_| !past_collector) {
-        None => declared(),
-        Some(argument) if argument.convention == Some(mojito_ast::ast::ArgConvention::Ref) => {
-            if argument.writes {
-                LoanAccess::Write
-            } else {
-                LoanAccess::Read
-            }
-        }
-        Some(argument) => convention_access(argument.convention),
+/// The access a retained place at a slot whose `param_writes` entry is
+/// `writes` performs; a slot the declaration does not list is unclassified.
+pub(super) const fn writes_access(writes: Option<bool>) -> LoanAccess {
+    match writes {
+        Some(false) => LoanAccess::Read,
+        Some(true) => LoanAccess::Write,
+        None => LoanAccess::Unclassified,
     }
 }
 

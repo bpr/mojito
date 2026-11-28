@@ -12,8 +12,8 @@ use crate::mir::call_defaults::erase_unpassed_defaults;
 use crate::mir::param_uses::{erase_forward_chains, register_reads};
 use crate::mir::verify::instruction_result_regs;
 use crate::mir::{
-    MirArgConventions, MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr,
-    MirSubscriptArg, MirSubscriptCall, Reg, SlotParameter, dunder_method_call, instruction_regions,
+    MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr, MirSubscriptArg,
+    MirSubscriptCall, Reg, SlotParameter, dunder_method_call, instruction_regions,
     instruction_regions_mut, instruction_slots, instruction_subscript_call,
     instruction_subscript_call_mut, operator_method, retire_parameters, subscript_store_call,
     table_member,
@@ -820,7 +820,6 @@ fn drop_removed_operands<'a>(
                 args,
                 kwargs,
                 spread,
-                conventions,
                 ..
             } => {
                 let call = CallOperands {
@@ -829,9 +828,8 @@ fn drop_removed_operands<'a>(
                     spread,
                 };
                 if let Some((slots, declaration)) = callee(&func.0)
-                    && let Some(shed) = call.drop(declaration, slots, operands, dropped)
+                    && call.drop(declaration, slots, operands, dropped).is_some()
                 {
-                    shed_conventions(conventions, operands, &shed);
                     discounted.insert(func.0.clone());
                 }
             }
@@ -841,7 +839,6 @@ fn drop_removed_operands<'a>(
                 args,
                 kwargs,
                 spread,
-                conventions,
                 ..
             } => {
                 let Some((slots, declaration)) = callee(target) else {
@@ -855,11 +852,7 @@ fn drop_removed_operands<'a>(
                     kwargs,
                     spread,
                 };
-                let shed = call.drop(declaration, slots, operands, dropped);
-                if let Some(shed) = &shed {
-                    shed_conventions(conventions, operands, shed);
-                }
-                let mut changed = shed.is_some();
+                let mut changed = call.drop(declaration, slots, operands, dropped).is_some();
                 if declaration.has_receiver && slots.contains(&0) {
                     changed = true;
                     // The rewritten call passes no receiver, but still
@@ -875,19 +868,6 @@ fn drop_removed_operands<'a>(
             }
             _ => {}
         }
-    }
-}
-
-/// Drop from a call's `conventions` the sources of the operands `shed`
-/// names, as positional and keyword indexes, when the view drops those
-/// operands.
-fn shed_conventions(
-    conventions: &mut MirArgConventions,
-    operands: Operands,
-    (positional, keyword): &(BTreeSet<usize>, BTreeSet<usize>),
-) {
-    if operands == Operands::Drop {
-        *conventions = std::mem::take(conventions).without_operands(positional, keyword);
     }
 }
 

@@ -1373,7 +1373,6 @@ impl<'a> Flatten<'a> {
                         parameter_ty.clone().unwrap_or_else(Ty::error),
                     );
                     self.emit(MirInstr::Call {
-                        conventions: crate::mir::MirArgConventions::default(),
                         dest,
                         func: FuncRef::named(target),
                         raises: None,
@@ -1393,7 +1392,6 @@ impl<'a> Flatten<'a> {
                 } => {
                     let dest = self.fresh_typed(site.clone(), None, Ty::index());
                     self.emit(MirInstr::MethodCall {
-                        conventions: crate::mir::MirArgConventions::default(),
                         dest,
                         recv: value,
                         method: "__mlir_index__".to_string(),
@@ -1448,7 +1446,6 @@ impl<'a> Flatten<'a> {
         let ty = materialization.ty.clone();
         let dest = self.fresh_typed(site.clone(), None, ty.clone());
         self.emit(MirInstr::Call {
-            conventions: crate::mir::MirArgConventions::default(),
             dest,
             func: FuncRef::named(&materialization.constructor),
             raises: None,
@@ -1628,19 +1625,16 @@ impl<'a> Flatten<'a> {
 
     /// Fold a keyword `@fieldwise_init` construction into its positional form:
     /// the arguments were evaluated in source order, and the call lists their
-    /// registers in field order, so no backend binds keywords to fields;
-    /// `conventions`, the call's checked record, is renumbered to the
-    /// operands' new positions. A call on any other target is returned
-    /// unchanged.
+    /// registers in field order, so no backend binds keywords to fields. A
+    /// call on any other target is returned unchanged.
     pub(super) fn fieldwise_keywords_positional(
         &self,
         constructed: &str,
         call: FieldwiseCallArguments,
-        conventions: crate::mir::MirArgConventions,
-    ) -> (FieldwiseCallArguments, crate::mir::MirArgConventions) {
+    ) -> FieldwiseCallArguments {
         let (regs, places, keywords, keyword_places) = call;
         if keywords.is_empty() {
-            return ((regs, places, keywords, keyword_places), conventions);
+            return (regs, places, keywords, keyword_places);
         }
         let keyword_names: Vec<&str> = keywords.iter().map(|(name, _)| name.as_str()).collect();
         let Some(slots) = self
@@ -1650,16 +1644,8 @@ impl<'a> Flatten<'a> {
                 mojito_ast::call::match_fieldwise_slots(&names, regs.len(), &keyword_names).ok()
             })
         else {
-            return ((regs, places, keywords, keyword_places), conventions);
+            return (regs, places, keywords, keyword_places);
         };
-        let conventions = conventions.remap(|source| {
-            use mojito_ast::call::ArgSlot;
-            slots.iter().position(|slot| match (slot, source) {
-                (ArgSlot::Positional(index), CheckedCallArgumentSource::Positional(at))
-                | (ArgSlot::Keyword(index), CheckedCallArgumentSource::Keyword(at)) => *index == at,
-                _ => false,
-            })
-        });
         let (ordered_regs, ordered_places) = slots
             .into_iter()
             .filter_map(|slot| match slot {
@@ -1672,10 +1658,7 @@ impl<'a> Flatten<'a> {
                 mojito_ast::call::ArgSlot::Default => None,
             })
             .unzip();
-        (
-            (ordered_regs, ordered_places, Vec::new(), Vec::new()),
-            conventions,
-        )
+        (ordered_regs, ordered_places, Vec::new(), Vec::new())
     }
 
     /// Anchor `src`, a value of type `ty` a lifted compile-time evaluation

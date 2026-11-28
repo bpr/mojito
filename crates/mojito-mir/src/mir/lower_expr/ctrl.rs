@@ -112,7 +112,6 @@ impl<'a> Flatten<'a> {
             span,
         );
         self.emit_call(MirInstr::MethodCall {
-            conventions: crate::mir::MirArgConventions::default(),
             dest,
             recv: value,
             method: "__bool__".to_string(),
@@ -669,7 +668,6 @@ impl<'a> Flatten<'a> {
         );
         let dest = self.fresh_typed(expression.location(), None, Ty::none());
         self.emit(MirInstr::MethodCall {
-            conventions: crate::mir::MirArgConventions::default(),
             dest,
             recv,
             method,
@@ -1432,7 +1430,6 @@ impl<'a> Flatten<'a> {
             contract: link.and_then(|link| {
                 let call = link.call.as_ref()?;
                 Some(super::expr::OperatorContract {
-                    conventions: crate::mir::MirArgConventions::of_arguments(&call.arguments),
                     recv_writes: matches!(
                         call.receiver_convention,
                         Some(

@@ -3130,7 +3130,6 @@ impl Checker {
             &effective,
             &self.declared_slots(
                 binding.conventions,
-                binding.ref_params,
                 &exclusivity.declared,
                 &exclusivity.bound,
             ),

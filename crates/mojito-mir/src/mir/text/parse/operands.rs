@@ -431,9 +431,9 @@ impl Decoder {
             Some(d.option_value(Some(v)).and_then(|v| d.convention(v)))
         })?;
         let by_address = self.by_address(fields);
-        let writes = self.writes(fields, convention);
-        self.unknown(
-            fields,
+        // MIR 1.203 to 1.241 recorded the slot's declared `writes`, which
+        // its callee's declaration answers.
+        let known: &[&str] = if self.minor < 242 {
             &[
                 "source",
                 "parameter_type",
@@ -441,35 +441,23 @@ impl Decoder {
                 "convention",
                 "by_address",
                 "writes",
-            ],
-        );
+            ]
+        } else {
+            &[
+                "source",
+                "parameter_type",
+                "requires_place",
+                "convention",
+                "by_address",
+            ]
+        };
+        self.unknown(fields, known);
         Some(CheckedCallArgument {
             source,
             parameter_ty,
             requires_place,
             convention,
             by_address,
-            writes,
-        })
-    }
-
-    pub(super) fn argument_convention(
-        &mut self,
-        value: &Value,
-    ) -> Option<mojito_checked::checked::CheckedArgumentConvention> {
-        let fields = self.record(value, "argument_convention").ok()?;
-        let source = self.req(value, fields, "source", Self::call_argument_source)?;
-        let convention = self.req(value, fields, "convention", |d, v| {
-            Some(d.option_value(Some(v)).and_then(|v| d.convention(v)))
-        })?;
-        let by_address = self.by_address(fields);
-        let writes = self.writes(fields, convention);
-        self.unknown(fields, &["source", "convention", "by_address", "writes"]);
-        Some(mojito_checked::checked::CheckedArgumentConvention {
-            source,
-            convention,
-            by_address,
-            writes,
         })
     }
 
@@ -659,28 +647,6 @@ impl Decoder {
             .ok()
             .and_then(|value| self.boolean(value))
             .unwrap_or(false)
-    }
-
-    /// A bound argument's `writes` (schema 1.203), absent for `false`. An
-    /// older artifact recorded none, and its loan check read every `ref`
-    /// slot it could not resolve to a declaration as writing, so it reads
-    /// as the convention's exclusive access: a `mut`, `ref`, `var`, or
-    /// `deinit` slot writes.
-    fn writes(&mut self, fields: &[Field], convention: Option<ArgConvention>) -> bool {
-        let unrecorded = self.minor < 203
-            && matches!(
-                convention,
-                Some(
-                    ArgConvention::Mut
-                        | ArgConvention::Ref
-                        | ArgConvention::Var
-                        | ArgConvention::Deinit
-                )
-            );
-        self.field(fields, "writes")
-            .ok()
-            .and_then(|value| self.boolean(value))
-            .unwrap_or(unrecorded)
     }
 
     /// A schema 1.156 capture's mode, of which only `reference` remains.

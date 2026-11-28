@@ -364,7 +364,6 @@ fn initializer_call(
     kwargs: Vec<(String, Reg)>,
 ) -> MirInstr {
     MirInstr::Call {
-        conventions: crate::mir::MirArgConventions::default(),
         dest,
         func: FuncRef::named(initializer),
         raises: None,

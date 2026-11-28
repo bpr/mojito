@@ -445,9 +445,8 @@ pub fn load_register_passable_operands(
 /// `LowerArgConventions` loads a `ref<P>` argument at a by-value `P`
 /// slot: the receiver when it is passed as a reference
 /// ([`addressed_receiver`]), and each regular operand `operands` pairs
-/// with the check's by-address verdict, which the call records
-/// ([`MirArgConventions`](crate::mir::MirArgConventions)) and which
-/// lowering addressed exactly.
+/// with the requirement's by-address verdict
+/// ([`call_by_address_operands`]), which lowering addressed exactly.
 pub fn read_addressed_operands<'r>(
     function: &mut MirFunction,
     receiver: &'r mut Reg,

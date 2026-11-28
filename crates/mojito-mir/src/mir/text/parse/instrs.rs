@@ -615,8 +615,8 @@ impl Decoder {
             }),
             "call" => {
                 let func_name = self.req(value, fields, "func", Self::symbol);
+                self.reject_argument_conventions(fields);
                 Some(MirInstr::Call {
-                    conventions: self.argument_conventions(fields),
                     dest: self.req(value, fields, "dest", Self::reg)?,
                     func: FuncRef(func_name.clone()?),
                     raises: self.req(value, fields, "raises", |d, v| Some(d.option_raises(v)))?,
@@ -686,70 +686,73 @@ impl Decoder {
                     .ok()
                     .and_then(|found| self.option_uint(found)),
             }),
-            "call.method" => Some(MirInstr::MethodCall {
-                conventions: self.argument_conventions(fields),
-                dest: self.req(value, fields, "dest", Self::reg)?,
-                recv: self.req(value, fields, "recv", Self::reg)?,
-                method: self.req(value, fields, "method", Self::symbol)?,
-                resolved: self.req(value, fields, "resolved", |d, v| Some(d.option_symbol(v)))?,
-                raises: self.req(value, fields, "raises", |d, v| Some(d.option_raises(v)))?,
-                reference_result: (self.req(value, fields, "reference_result", |d, v| {
-                    Some(d.option_value(Some(v)).and_then(|v| d.ref_ty(v)))
-                })?)
-                .map(Box::new),
-                result_adapter: self
-                    .req(value, fields, "result_adapter", |d, v| {
-                        Some(d.option_value(Some(v)).and_then(|v| d.result_adapter(v)))
-                    })?
-                    .map(|kind| {
-                        Box::new(MirResultAdapter {
-                            kind,
-                            constructor: self.lifecycle_symbol(fields, "adapter_constructor"),
-                        })
-                    }),
-                args: self.req(value, fields, "args", |d, v| Some(d.regs(v)))?,
-                kwargs: self.req(value, fields, "kwargs", |d, v| Some(d.kwargs(v)))?,
-                recv_writes: self.req(value, fields, "recv_writes", Self::boolean)?,
-                // Schema 1.100 records the callee's receiver convention;
-                // 1.98 and 1.99 record only whether it is `deinit`, and an
-                // older artifact neither, which the verifier refuses for a
-                // callee whose receiver takes ownership.
-                receiver_convention: match self.field(fields, "receiver_convention") {
-                    Ok(found) => self
-                        .option_value(Some(found))
-                        .and_then(|v| self.convention(v)),
-                    Err(()) => self
-                        .field(fields, "deinit_receiver")
+            "call.method" => {
+                self.reject_argument_conventions(fields);
+                Some(MirInstr::MethodCall {
+                    dest: self.req(value, fields, "dest", Self::reg)?,
+                    recv: self.req(value, fields, "recv", Self::reg)?,
+                    method: self.req(value, fields, "method", Self::symbol)?,
+                    resolved: self
+                        .req(value, fields, "resolved", |d, v| Some(d.option_symbol(v)))?,
+                    raises: self.req(value, fields, "raises", |d, v| Some(d.option_raises(v)))?,
+                    reference_result: (self.req(value, fields, "reference_result", |d, v| {
+                        Some(d.option_value(Some(v)).and_then(|v| d.ref_ty(v)))
+                    })?)
+                    .map(Box::new),
+                    result_adapter: self
+                        .req(value, fields, "result_adapter", |d, v| {
+                            Some(d.option_value(Some(v)).and_then(|v| d.result_adapter(v)))
+                        })?
+                        .map(|kind| {
+                            Box::new(MirResultAdapter {
+                                kind,
+                                constructor: self.lifecycle_symbol(fields, "adapter_constructor"),
+                            })
+                        }),
+                    args: self.req(value, fields, "args", |d, v| Some(d.regs(v)))?,
+                    kwargs: self.req(value, fields, "kwargs", |d, v| Some(d.kwargs(v)))?,
+                    recv_writes: self.req(value, fields, "recv_writes", Self::boolean)?,
+                    // Schema 1.100 records the callee's receiver convention;
+                    // 1.98 and 1.99 record only whether it is `deinit`, and an
+                    // older artifact neither, which the verifier refuses for a
+                    // callee whose receiver takes ownership.
+                    receiver_convention: match self.field(fields, "receiver_convention") {
+                        Ok(found) => self
+                            .option_value(Some(found))
+                            .and_then(|v| self.convention(v)),
+                        Err(()) => self
+                            .field(fields, "deinit_receiver")
+                            .ok()
+                            .and_then(|found| self.boolean(found))
+                            .and_then(|deinit| deinit.then_some(ArgConvention::Deinit)),
+                    },
+                    capture_accesses: self.req(value, fields, "capture_accesses", |d, v| {
+                        Some(d.mir_capture_accesses(v))
+                    })?,
+                    param_arg_regs: self.req(value, fields, "param_arg_regs", |d, v| {
+                        Some(d.mir_param_args(v))
+                    })?,
+                    param_decls: self
+                        .req(value, fields, "param_decls", |d, v| Some(d.param_decls(v)))?,
+                    // Schema 1.22 records a method's own solved arguments; an
+                    // older artifact carries none.
+                    instantiated_args: self
+                        .field(fields, "instantiated_args")
                         .ok()
-                        .and_then(|found| self.boolean(found))
-                        .and_then(|deinit| deinit.then_some(ArgConvention::Deinit)),
-                },
-                capture_accesses: self.req(value, fields, "capture_accesses", |d, v| {
-                    Some(d.mir_capture_accesses(v))
-                })?,
-                param_arg_regs: self.req(value, fields, "param_arg_regs", |d, v| {
-                    Some(d.mir_param_args(v))
-                })?,
-                param_decls: self
-                    .req(value, fields, "param_decls", |d, v| Some(d.param_decls(v)))?,
-                // Schema 1.22 records a method's own solved arguments; an
-                // older artifact carries none.
-                instantiated_args: self
-                    .field(fields, "instantiated_args")
-                    .ok()
-                    .map(|found| self.ty_args(found))
-                    .unwrap_or_default(),
-                // Schema 1.24 records the position of a whole pack spread
-                // into the method's collector; an older artifact carries
-                // none.
-                spread: self
-                    .field(fields, "spread")
-                    .ok()
-                    .and_then(|found| self.option_uint(found)),
-                // Schema 1.114 records the refined bound a requirement call
-                // was selected through; a call recording none omits it.
-                refined_bound: self.refined_bound(fields).map(MirRefinedBound::boxed),
-            }),
+                        .map(|found| self.ty_args(found))
+                        .unwrap_or_default(),
+                    // Schema 1.24 records the position of a whole pack spread
+                    // into the method's collector; an older artifact carries
+                    // none.
+                    spread: self
+                        .field(fields, "spread")
+                        .ok()
+                        .and_then(|found| self.option_uint(found)),
+                    // Schema 1.114 records the refined bound a requirement call
+                    // was selected through; a call recording none omits it.
+                    refined_bound: self.refined_bound(fields).map(MirRefinedBound::boxed),
+                })
+            }
             "pointer.take" | "pointer.destroy" => {
                 let dest = self.req(value, fields, "dest", Self::reg)?;
                 let pointer = self.req(value, fields, "pointer", Self::reg)?;
@@ -1268,19 +1271,20 @@ impl Decoder {
             .map(|value| self.strings(value))
     }
 
-    /// The `conventions` a call records its arguments bound by (schema
-    /// 1.196), empty when it records none, as before 1.196.
-    fn argument_conventions(&mut self, fields: &[Field]) -> crate::mir::MirArgConventions {
-        let Ok(value) = self.field(fields, "conventions") else {
-            return crate::mir::MirArgConventions::default();
-        };
-        let values = self.list(value).unwrap_or_default();
-        crate::mir::MirArgConventions::new(
-            values
-                .iter()
-                .filter_map(|value| self.argument_convention(value))
-                .collect::<Vec<_>>(),
-        )
+    /// Reject a call's `conventions` list, which MIR 1.242 removed: a
+    /// call's conventions are its callee's declaration's. An older
+    /// artifact's list (schema 1.196 to 1.241) is skipped, since that
+    /// declaration answers for it.
+    fn reject_argument_conventions(&mut self, fields: &[Field]) {
+        if self.minor >= 242
+            && let Some(field) = fields.iter().find(|field| field.name == "conventions")
+        {
+            self.error(
+                field.name_span,
+                "call records `conventions`, which MIR 1.242 removed: a call's conventions are \
+                 its callee's declaration's",
+            );
+        }
     }
 
     /// The `fastmath` flag constant a `binary`, `pop`, or `simd.cast`

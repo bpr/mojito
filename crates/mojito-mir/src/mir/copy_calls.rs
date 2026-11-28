@@ -396,7 +396,6 @@ fn constructor_call(
         (vec![source], Vec::new())
     };
     MirInstr::Call {
-        conventions: crate::mir::MirArgConventions::default(),
         dest,
         func: FuncRef::named(constructor),
         raises: None,

@@ -1269,7 +1269,6 @@ fn lower_storage_call_witness(
         error: error_slot,
     });
     instrs.push(MirInstr::MethodCall {
-        conventions: crate::mir::MirArgConventions::default(),
         dest,
         recv,
         method: method_name(method),
