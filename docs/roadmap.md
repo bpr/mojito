@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2673**.
+Next free ID: **R2674**.
 
 ## Ordered Work
 
@@ -70,24 +70,33 @@ slice.
   binders, which B2's substitution (R2628) cannot close, and
   `verify_application` (`mir/verify/calls.rs`) checks only the top level.
   - `types::nested_placeholder` (`mojito-types`) finds one; the rule is
-    `placeholder_kind` calling it after its top-level match, with the
-    finding's kind from the walk.
-  - Every corpus producer R2640 found is closed but three: an associated
+    `verify_application` falling back to it after `placeholder_kind`'s
+    top-level match, one finding per argument, with its own message
+    ("leaves a placeholder ({kind}) nested in its compile-time argument
+    `T`"), since `T` itself is no placeholder.
+  - A temporary hook over the whole run-path corpus (2026-11-27,
+    `aa261103b`) found four producers, each still open: an associated
     projection the pre-elaboration inliner closes, its member's own `mut=`
     deferred (R2672: `std_iter_map`'s `forget_deinit` and
-    `_MapIterator.__init__` calls), a `for`
-    element over its iterator's own binder (R2655:
-    `for_destructuring_lifetimes`, `for_destructuring_targets`), and an
-    omitted infer-only origin of a pack struct (R2670:
-    `variadic_pack_read_collector_destroy_order`).
-  - Re-probe before turning the rule on: a stderr line per nested
-    placeholder in `verify_application` over `scripts/smoke` and the
-    fixtures above. Any new line is a producer to fix, never a filter in
-    the rule.
-  - Docs: `docs/architecture.md` §verify and `docs/mir-text-format.md`
-    state the nested rule as pending; `docs/call-application-plan.md`
-    B1e closes.
-  - Depends on R2672, R2655, and R2670.
+    `_MapIterator.__init__` calls), a `for` element over its iterator's
+    own binder (R2655: `for_destructuring_lifetimes`,
+    `for_destructuring_targets`), an omitted infer-only origin of a pack
+    struct (R2670: `variadic_pack_read_collector_destroy_order`), and a
+    call result nesting an argument's origin (R2673:
+    `transferred_param_loan_returns`).
+  - Re-probe before turning the rule on: the hook appends one line per
+    nested placeholder to a file an environment variable names (stderr
+    would reach the fixtures' goldens), over every run-path fixture of
+    `assets/{ok,ownership_ok,origin_ok,runtime_error}` and
+    `assets/extensions/{ok,origin_ok,ownership_ok}` and a `precompile` of
+    `stdlib/std`; `scripts/smoke --suites` reaches none of the sites. Any
+    new line is a producer to fix, never a filter in the rule.
+  - Docs: `docs/architecture.md` §verify, `docs/mir-text-format.md`,
+    `docs/symbol-map.md`'s `nested_placeholder` row, the `pmir` preamble,
+    and `docs/call-application-plan.md` (status, B2, B1e) state the nested
+    rule as pending; `bind_instantiated_arguments`'s comment
+    (`mono/infer.rs`) names the nested placeholder it tolerates today.
+  - Depends on R2672, R2655, R2670, and R2673.
   - Model: Fable, Planned.
 
 - [ ] **R2670 An omitted infer-only origin of a pack struct is not
@@ -115,6 +124,35 @@ slice.
     collector's pack origin binds `False`) stays for the collector
     register itself.
   - Found while landing R2640 (2026-11-27).
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R2673 A call result that nests an argument's origin inside a
+  struct argument keeps that origin unbound**
+
+  `fill(keep)` over `def fill(mut source: List[Int]) ->
+  List[RefBox[origin_of(source)]]`
+  (`assets/origin_ok/transferred_param_loan_returns.mojo`) is typed
+  `List[RefBox[origin_unbound]]` in `main`, so `len(got)`'s `T` nests a
+  placeholder, where the pin's result is `List[RefBox[origin_of(keep)]]`.
+  - `view_return_origins` (`checker/origins/sig.rs`) contracts only the
+    result's top-level struct slots (`ViewReturnSlot::Struct`) and an
+    associated result's explicit arguments; `bind_call_result_origins`
+    (`origins/actuals.rs`) writes only the top-level origin tail.
+  - Lever, upstream's signature substitution: a call substitutes the
+    callee's argument origins throughout its result type. Give
+    `ViewReturnSlot::Struct` the type-argument path to the struct owning
+    the slot, have `view_return_origins` walk the result's type
+    arguments, and have `bind_call_result_origins` write the origin, and
+    the `mut=` it governs through `origin_mutability_slot`, at that path.
+  - Readers of `call_result_origins` follow: `call_result_bound_origins`
+    (`origins/ref_params.rs`) sees `got` borrow `keep` at any depth,
+    `call_result_field_origins` (`origins/interior.rs`) treats a nested
+    slot as no direct field's, and the `Member` arm in
+    `call_inference.rs`.
+  - Probe: `-> List[Span[Int, origin_of(xs)]]` then `len(got)` and
+    `len(got[0])` leaves `Span`'s origin and `mut` open the same way.
+  - Found while planning R2669 (2026-11-27).
   - Depends on nothing.
   - Model: Opus, Planned.
 

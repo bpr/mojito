@@ -2403,8 +2403,9 @@ argument (`types::nested_placeholder` finds one) is not yet rejected: the
 producers still writing one are an associated projection the
 pre-elaboration inliner closes, which leaves the member's own `mut=`
 binder deferred (R2672), a `for` element over its iterator's own binder
-(R2655), and an omitted infer-only origin of a pack struct (R2670); R2669
-turns the rule on once they close. An argument
+(R2655), an omitted infer-only origin of a pack struct (R2670), and a
+call result nesting an argument's origin inside a struct argument
+(R2673); R2669 turns the rule on once they close. An argument
 whose view conversion the solve's type binders decide (`List[Int]` at
 `elems: Span[T, _]`) and a compile-time argument a conversion builds (a
 list display at `Span[Scalar[dtype], _]`, over compile-time memory's

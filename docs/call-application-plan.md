@@ -57,7 +57,7 @@ The facts below are as of `2e7247278`.
   subscript's accessor call included. No top-level argument is a
   placeholder (`ct_deferred`, `origin_unbound`), which the verifier
   enforces (B1e, R2639); one nested in a type argument still can be, at
-  the three producers R2669 waits on (R2672, R2655, R2670).
+  the four producers R2669 waits on (R2672, R2655, R2670, R2673).
 - **The elaborator substitutes the record (B2, landed 2026-11-27).**
   - `materialize_body` (`native/mono/specializer.rs`) substitutes an
     instance's whole body under its bindings before it walks the calls,
@@ -354,11 +354,12 @@ are in dependency order.
   - A default reading a binder the use leaves unbound stays deferred.
 - **What remains.** The nested rule itself (R2669:
   `types::nested_placeholder` is written; `placeholder_kind` adopts it),
-  after the three producers still writing one close: an associated
+  after the four producers still writing one close: an associated
   projection the pre-elaboration inliner closes, leaving the member's own
   `mut=` binder deferred (R2672), a `for` element over its iterator's
-  own binder (R2655), and an omitted infer-only origin of a pack struct
-  (R2670).
+  own binder (R2655), an omitted infer-only origin of a pack struct
+  (R2670), and a call result nesting an argument's origin inside a
+  struct argument (R2673).
 
 ### B2. The elaborator substitutes the record and never unifies (R2628, landed)
 
