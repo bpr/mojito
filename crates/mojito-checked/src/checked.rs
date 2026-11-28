@@ -466,7 +466,8 @@ pub struct IterationProtocol {
     /// The declared interior projection of the yielded reference relative to
     /// the source origin (`__next__ -> ref[o._get_owned_interior["element"]]`
     /// leaves `[Interior("element")]`). Appended to the attached borrowed
-    /// origin so the source loan carries the iterator's declared granularity;
+    /// origin when the yielded reference names no place within the source,
+    /// so the source loan carries the iterator's declared granularity;
     /// empty when the iterator declares no projection (whole-place loan) or
     /// the projection already resolved onto a concrete origin.
     pub yield_interior: Vec<mojito_types::origin::OriginSeg>,

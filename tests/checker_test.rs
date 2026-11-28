@@ -6761,6 +6761,99 @@ fn raising_iterator_protocol_uses_typed_stop_iteration_without_len() {
     );
 }
 
+/// The loop protocols `checked` records outside the bundled library.
+fn own_iteration_protocols(
+    checked: &mojito::checked::CheckedProgram,
+) -> Vec<mojito::checked::IterationProtocol> {
+    own_expressions(checked)
+        .flat_map(|expression| &expression.adjustments)
+        .filter_map(|adjustment| match adjustment {
+            SemanticAdjustment::Iterate(protocol) => Some(protocol.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn borrowed_loop_element_reference_names_the_source_place() {
+    use mojito::origin::{Origin, OriginSeg};
+    let element = OriginSeg::Interior("element".to_string());
+    for (source, owner) in [
+        (
+            "def main():\n    var xs: List[String] = [\"a\", \"b\"]\n    var out = String(\"\")\n    for k in xs:\n        out += k\n    print(out)\n",
+            "xs",
+        ),
+        (
+            "def main():\n    var d: Dict[String, Int] = {\"one\": 1}\n    var out = String(\"\")\n    for k in d.keys():\n        out += k\n    print(out)\n",
+            "d",
+        ),
+    ] {
+        let checked = checked_with_std(source).expect("check borrowed loop");
+        let root = own_declaring(&checked, owner)[0]
+            .binding
+            .expect("source binding");
+        let [protocol] = own_iteration_protocols(&checked)
+            .try_into()
+            .expect("one loop protocol");
+        let reference = protocol
+            .next
+            .as_ref()
+            .and_then(|next| next.reference_result.as_ref())
+            .expect("reference-yielding __next__");
+        assert!(
+            matches!(reference.origin.uncast(), Origin::Place(place)
+                if place.root == root && place.path.contains(&element)),
+            "{owner}: element origin {:?}",
+            reference.origin
+        );
+        let (_, arguments) = protocol
+            .iterator_ty
+            .kind()
+            .as_non_pointer_struct()
+            .expect("struct iterator");
+        assert!(
+            !arguments.iter().any(|argument| matches!(
+                argument,
+                mojito::TyArg::Origin(origin)
+                    if matches!(origin.uncast().projection_base(), Origin::Param(_) | Origin::SelfParam)
+            )),
+            "{owner}: iterator {}",
+            protocol.iterator_ty
+        );
+        if owner == "xs" {
+            assert!(
+                protocol
+                    .borrowed_origin
+                    .as_ref()
+                    .is_some_and(|place| place.root == root && place.path.contains(&element)),
+                "loan {:?}",
+                protocol.borrowed_origin
+            );
+        }
+    }
+
+    // A generic body's element keeps the enclosing binder, as the explicit
+    // `xs.__iter__().__next__()` does.
+    let checked = checked_with_std(
+        "def join[o: ImmOrigin](xs: Span[String, o]) -> String:\n    var out = String(\"\")\n    for k in xs:\n        out += k\n    return out\n",
+    )
+    .expect("check generic borrowed loop");
+    let [protocol] = own_iteration_protocols(&checked)
+        .try_into()
+        .expect("one loop protocol");
+    let reference = protocol
+        .next
+        .as_ref()
+        .and_then(|next| next.reference_result.as_ref())
+        .expect("reference-yielding __next__");
+    assert!(
+        matches!(reference.origin.uncast(), Origin::Projected(base, path)
+            if matches!(**base, Origin::Param(_)) && path.contains(&element)),
+        "generic element origin {:?}",
+        reference.origin
+    );
+}
+
 #[test]
 fn iterator_protocol_respects_conditional_method_availability() {
     let prelude = "@fieldwise_init\nstruct StopIteration:\n    pass\n\n@fieldwise_init\nstruct Token(Movable):\n    var value: Int\n\n";

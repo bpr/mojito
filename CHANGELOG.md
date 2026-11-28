@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- A borrowed `for` loop or comprehension now instantiates `__iter__` and
+  `__next__` as ordinary method calls on the receiver instance, as
+  upstream's `emitForStmt` does: `__iter__`'s result substitutes the
+  instance's origin tail and binds `origin_of(self)` to the named source
+  before `__next__` is instantiated on it. `for key in d.keys(): keys +=
+  key` and `for name in names: joined = joined + name` over a
+  `List[String]` run where the element's conversion was left a
+  placeholder, and the loop loans the place the element reference names,
+  so six `ownership_error` fixtures that mutate the source during the loop
+  are rejected and `try_finally_break_reads_loop_reference` runs (R2655).
 - An associated application now carries its member's whole parameter
   list, the infer-only `mut=` binders included, as upstream's does:
   `map[inc](l)`'s iterator is `IteratorType[False, ImmOrigin(l)]`, so a

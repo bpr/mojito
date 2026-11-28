@@ -91,7 +91,7 @@ impl Checker {
     /// takes that origin's mutability. A pointer result is
     /// [`Self::rebase_self_place_pointer`]'s, and a receiver with no
     /// reference passes the result through.
-    pub(super) fn rebase_self_struct_result(&self, ty: Ty, receiver: &Expr) -> Ty {
+    pub(in crate::checker) fn rebase_self_struct_result(&self, ty: Ty, receiver: &Expr) -> Ty {
         if ty.pointer_lit_ref().is_some() {
             return ty;
         }

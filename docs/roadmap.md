@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2674**.
+Next free ID: **R2676**.
 
 ## Ordered Work
 
@@ -75,10 +75,11 @@ slice.
     ("leaves a placeholder ({kind}) nested in its compile-time argument
     `T`"), since `T` itself is no placeholder.
   - A temporary hook over the whole run-path corpus (2026-11-27,
-    `aa261103b`) found four producers, two still open: a `for` element
-    over its iterator's own binder (R2655: `for_destructuring_lifetimes`,
-    `for_destructuring_targets`), and a call result nesting an argument's
-    origin (R2673: `transferred_param_loan_returns`). An omitted
+    `aa261103b`) found four producers, one still open: a call result
+    nesting an argument's origin (R2673:
+    `transferred_param_loan_returns`). A `for` element
+    (`for_destructuring_lifetimes`, `for_destructuring_targets`) now
+    names the source place its iterator's `__iter__` binds. An omitted
     infer-only origin of a pack struct
     (`variadic_pack_read_collector_destroy_order`) is now an implicit
     parameter of its declaration, and an associated projection the
@@ -96,7 +97,7 @@ slice.
     and `docs/call-application-plan.md` (status, B2, B1e) state the nested
     rule as pending; `bind_instantiated_arguments`'s comment
     (`mono/infer.rs`) names the nested placeholder it tolerates today.
-  - Depends on R2655 and R2673.
+  - Depends on R2673.
   - Model: Fable, Planned.
 
 - [ ] **R2673 A call result that nests an argument's origin inside a
@@ -1672,6 +1673,29 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Probe: `var m = map[inc](l); var c = m.copy(); print(next(c))`.
   - Probe: `for e in map[S.inc](l)` over a `@staticmethod`, the same way.
   - Found while landing R1411 (2026-11-10).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2675 A store through a subscript records no interior
+  invalidation of the element it replaces**
+
+  `values[1] = 9` over a `var values: List[Int]`, inside or outside a
+  `for value in values` loop, emits no `InvalidateInteriors` at all, so
+  a reference into the replaced element's own interior is never retired.
+  - `tests/mir_test.rs`'s
+    `borrowed_list_iteration_lowers_a_reference_bind_and_interior_loan`
+    fails at its `InvalidateInteriors` assertion (`base.root == values`,
+    path `[AnyIndex]`) over
+    `conformance/fixtures/borrowed_iteration_mutation.mojo`; its loan
+    assertions pass.
+  - The checker records an interior invalidation for an assignment to a
+    reference binding (`statements.rs`, the identifier-target arm) and
+    for a `mut` argument (`origins/solve.rs`), but the subscript target's
+    write through `__getitem__`'s reference records none, so MIR's
+    `emit_interior_invalidations` has nothing to emit.
+  - Probe: `cargo run -- emit-mir` on the fixture above lists no
+    `invalidate_interiors`.
+  - Found while landing R2655 (2026-11-27); it fails at `d354997d2` too.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -9035,6 +9059,14 @@ retained on purpose and re-probed rather than fixed; they are listed in
     `_VariadicListIter.__next__`'s `ref[self.src[][0]]` resolves to a
     mutable place under `mut self` (`[Field("src"), AnyIndex, AnyIndex]`)
     rather than through `src`'s immutable `list_origin`.
+  - Probe: `cargo run -- run
+    assets/extensions/ok/pointer_field_reference_yielding_iteration_named_source.mojo`
+    stops with "cannot return reference with incompatible origin: the
+    returned place lies within the declared origin but is not that
+    origin" (`NumbersIter.__next__`'s `ref[Self.o]` returning
+    `self.src[][r]`), so `tests/mir_test.rs`'s
+    `reference_iteration_binding_reestablishes_the_source_loans` fails
+    to compile it (2026-11-27, at `d354997d2` too).
   - Depends on nothing.
   - Model: Opus, Planned.
 
@@ -11653,31 +11685,27 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on R2650, R2651, R2517, R1300, R2652, R2515.
   - Model: Fable, Planned.
 
-- [ ] **R2655 A `for` loop's element reference keeps its iterator's own
-  origin binder instead of the iterator instance's origin**
+- [ ] **R2674 A loop over a temporary iterable leaves its iterator's
+  `origin_of(self)` unbound**
 
-  `for key in d.keys()` over a `var d: Dict[String, Int]`
-  (`assets/ok/generic_struct_instance_dispatch.mojo`) records `keys +=
-  key`'s `StringSpan.__init__$ov$String` call in `main` over
-  `Projected(Param(4), [Interior("element")])` with `StringSpan`'s own
-  `mut` binder (`emit-mir`), where upstream's element reference carries
-  the `_DictKeyIter[True, …, origin_of(d)]` instance's origin.
-  - `__next__`'s `ref[Self.iterable_origin]` result names the iterator
-    struct's origin binder. The loop binds the element at that origin
-    without substituting the iterator instance's origin argument, as a
-    method call on the instance substitutes `Self`'s binders.
-  - A caller declaring its own origin binder at the leaked index would
-    read that binder's `$origin_mut`, so the fix is the substitution, not
-    a check at the call.
-  - Probe: the nested-placeholder rule (R2669) finds `len(rest)`'s `T =
-    Span[mut, D, origin_of(self).element.element]` in `main` of
-    `assets/ok/for_destructuring_lifetimes.mojo` and
-    `for_destructuring_targets.mojo`, over `for [x, *rest] in rows`: the
-    element's `List.__getitem__(slice)` result keeps `Span`'s own `mut`
-    and the receiver origin.
-  - Found while landing R2517 (2026-11-27).
+  `for k in make()` over `def make() -> List[String]`, with `keys += k`,
+  stops with "call of 'StringSpan.__init__$ov$String' leaves its
+  compile-time argument `mut` a placeholder (ct_deferred)", where the pin
+  runs it.
+  - HIR binds the temporary into the loop's hidden source slot
+    (`$iter<N>`, `for_loop` in `mojito-hir/src/hir.rs`), but the checker
+    names no owner for that slot. `rebase_self_struct_result` therefore
+    finds no `reference_actual` for `__iter__`'s receiver
+    (`struct_iteration_protocol`), and the iterator keeps `SelfParam`.
+  - Lever, upstream's shape: the loop's hidden owned binding is
+    `__iter__`'s receiver, so its origin is that binding's. Mint the
+    binding's owner at the loop site, as `materialize_borrow_owner` mints
+    one for a temporary method receiver, and have HIR's `Bind` of the
+    source use it.
+  - No corpus fixture reaches it, and R2669's nested rule found none.
+  - Found while landing R2655 (2026-11-27).
   - Depends on nothing.
-  - Model: Opus, Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2654 `Mutability::RECEIVER` stands for the receiver's mutability
   as `OriginParamId(0)`, the id a struct's first origin binder also takes**
@@ -13348,6 +13376,10 @@ follow-ups the landed producer stages filed come last.
   - Lever: lower a comprehension as a nest of `for` statements through
     HIR, so a clause target is the `for` statement's desugar.
   - Probe: `conformance/probes/comprehension_sequence_target.mojo`.
+  - Probe: `[k + 1 for k in d.keys()]` over a `var d: Dict[Int, Int]`
+    with no later use of `d` stops with "invalid reference projection
+    Field("_len") on <moved>", where the same `for` statement runs: the
+    comprehension's temporary view does not keep `d` alive.
   - Found while landing R1138 (2026-10-20).
   - Depends on nothing.
   - Model: Fable, Not Planned.

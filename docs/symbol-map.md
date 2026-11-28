@@ -1709,10 +1709,14 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `lower_expr/ctrl.rs`'s `raising_next_try` builds for a comprehension. It also records `IterationProtocol::iterator_ty`,
   the `__iter__` result those two sites type a split iterator slot with
   (every iterable with an `__iter__` step splits; an owned one's source is
-  moved into the call's owned receiver): a conformer's from `struct_iteration_protocol`, a bounded
-  parameter's from its bound's own `__iter__` (`generic_iterator_ty`), with
-  `origin_of(self)` resolved to the named source by
-  `resolve_iterator_origin`. A homogeneous collector is the bundled
+  moved into the call's owned receiver): a conformer's from `struct_iteration_protocol`,
+  which instantiates `__iter__` and `__next__` as ordinary calls are
+  (`substitute_at_instance`) and binds `__iter__`'s `origin_of(self)` to
+  the named source (`rebase_self_struct_result`) before `__next__` is
+  instantiated on it, so `attach_borrowed_iteration_origin` loans the
+  place the yielded reference names; a bounded parameter's from its
+  bound's own `__iter__` (`generic_iterator_ty`), its `origin_of(self)`
+  resolved to the named source by `resolve_iterator_origin`. A homogeneous collector is the bundled
   `VariadicList` (`mojito_types::types::variadic_collector_type`, which the
   checker's body bindings and MIR's `body_parameter_ty` share, and which
   types a heterogeneous `read` collector as a `VariadicPack` whose origin is

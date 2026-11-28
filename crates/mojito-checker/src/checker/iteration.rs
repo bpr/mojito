@@ -219,8 +219,11 @@ impl Checker {
     }
 
     /// Attach the borrowed-source origin fact shared by `for` statements and
-    /// comprehensions: the source place, at the granularity the selected
-    /// iterator's declared yielded origin proves (its `_get_owned_interior`
+    /// comprehensions: the place the instantiated `__next__` reference names
+    /// within the source, as upstream's loop loans the origin its yielded
+    /// reference carries; else (an abstract element origin, or a by-value
+    /// iterator) the source place at the granularity the selected iterator's
+    /// declared yielded origin proves (its `_get_owned_interior`
     /// projection, or the whole place without one), for any registered
     /// conformer with a `prepare` `__iter__` (borrowed rather
     /// than copied; the loan keeps the source live while rejecting mutation
@@ -258,11 +261,22 @@ impl Checker {
             && (iter_ty.is_non_pointer_struct() || matches!(iter_ty.kind(), TyKind::Param { .. }))
             && let Some(mut origin) = source.cloned()
         {
-            // Loan granularity is the iterator's declared yielded-origin
-            // interior projection; an iterator without one borrows the whole
-            // source place.
-            origin.path.extend(protocol.yield_interior.iter().cloned());
-            protocol.borrowed_origin = Some(origin);
+            let yielded_place = protocol
+                .next
+                .as_deref()
+                .and_then(|next| next.reference_result.as_ref())
+                .and_then(|reference| match reference.origin.uncast() {
+                    mojito_types::origin::Origin::Place(place)
+                        if place.root == origin.root && place.path.starts_with(&origin.path) =>
+                    {
+                        Some(place.clone())
+                    }
+                    _ => None,
+                });
+            protocol.borrowed_origin = Some(yielded_place.unwrap_or_else(|| {
+                origin.path.extend(protocol.yield_interior.iter().cloned());
+                origin
+            }));
         }
     }
 
@@ -281,10 +295,12 @@ impl Checker {
     }
 
     /// Resolve a borrowed protocol's parametric yielded-reference facts at the
-    /// loop site. A conformer's `__iter__(ref self)` iterator inherits
-    /// `origin_of(source)` under the borrowed `Iterable` contract, so a
-    /// `Mutability::Param` yielded reference takes the source's mutability (an
-    /// owned temporary is loop-owned and therefore mutable) and an abstract
+    /// loop site. A conformer's `__iter__(ref self)` iterator binds
+    /// `origin_of(source)` when `__iter__` is instantiated
+    /// ([`Self::struct_iteration_protocol`]); this resolves only what that
+    /// leaves symbolic: a `Mutability::Param` yielded reference (a generic
+    /// body's, or a temporary source's) takes the source's mutability (an
+    /// owned temporary is loop-owned and therefore mutable), and an abstract
     /// origin takes the attached borrowed origin. Fixed `mut=True`/`mut=False`
     /// declarations are never touched. Returns the resolved yielded type when
     /// anything changed.
@@ -584,6 +600,13 @@ impl Checker {
                 error.clone(),
             ));
         }
+        // `__iter__`'s result binds the receiver's `origin_of(self)` before
+        // `__next__` is instantiated on it, as an explicit `xs.__iter__()`
+        // call's result does.
+        let it_ty = receiver.map_or_else(
+            || it_ty.clone(),
+            |receiver| self.rebase_self_struct_result(it_ty.clone(), receiver),
+        );
         let prepare_symbol = if candidates.len() > 1 {
             method_lowered_name(
                 cname,
@@ -628,7 +651,7 @@ impl Checker {
             ),
         ] = applicable_next.as_slice()
         else {
-            return Err(no_method(it_ty, "__next__"));
+            return Err(no_method(&it_ty, "__next__"));
         };
         if !matches!(
             next_sig.self_convention,
@@ -645,7 +668,7 @@ impl Checker {
         if !next_sig.raises {
             return Err(TypeError::IteratorProtocol(format!(
                 "'{}' does not implement the '__has_next__' method",
-                mojito_types::types::unqualified_type_name(it_ty)
+                mojito_types::types::unqualified_type_name(&it_ty)
             )));
         }
         let next_symbol = if iinfo
@@ -770,7 +793,10 @@ impl Checker {
     }
 
     /// Instantiate one nullary iterator-protocol method exactly as an ordinary
-    /// method call would. In particular, a method-level `where` clause may name
+    /// method call would: its types substitute the whole receiver instance,
+    /// origin tail included ([`Self::substitute_at_instance`]), as
+    /// `resolve_struct_candidates` types a declared result. In particular, a
+    /// method-level `where` clause may name
     /// either its own compile-time parameters or the receiver struct's
     /// parameters (`Self.T` is canonicalized to `T`). A declaration which is
     /// present by name but unavailable for this specialization is not a protocol
@@ -850,10 +876,7 @@ impl Checker {
             let substituted = substitute(
                 &instantiated.bound_result(
                     self,
-                    &substitute(
-                        &self.bind_instance_mutabilities(ty, info, receiver_arguments),
-                        &receiver_subst,
-                    ),
+                    &self.substitute_at_instance(ty, info, receiver_arguments),
                 ),
                 method_subst,
             );
@@ -954,13 +977,14 @@ impl Checker {
             })
     }
 
-    /// Resolve a borrowed one-step iterator type's abstract origin argument at
-    /// the loop site: `__iter__(ref self)` borrows the named source, so its
-    /// `origin_of(self)` is the source place (`_ListIter[Int,
-    /// origin_of(xs)]`). A temporary source keeps the abstract origin, as the
-    /// yielded reference does, and a deeper chain's intermediate iterator is
-    /// itself a temporary. An associated application's `mut=` arguments are
-    /// the caller's to settle beside the bound origins
+    /// Resolve a generic bound's borrowed iterator type at the loop site:
+    /// `__iter__(ref self)` borrows the named source, so the requirement's
+    /// `C.IteratorType[origin_of(self)]` reads `origin_of(xs)`. A conformer
+    /// struct's iterator binds it when `__iter__` is instantiated
+    /// ([`Self::struct_iteration_protocol`]), as an explicit call's result
+    /// does. A temporary source keeps the abstract origin, as the yielded
+    /// reference does. An associated application's `mut=` arguments are the
+    /// caller's to settle beside the bound origins
     /// ([`Self::settle_member_mutabilities`]).
     fn resolve_iterator_origin(
         source: Option<&mojito_types::origin::OriginPlace>,
@@ -983,18 +1007,14 @@ impl Checker {
             }
             other => other.clone(),
         };
-        let resolved = match bound.kind() {
-            struct_ty if let Some((name, args)) = struct_ty.as_non_pointer_struct() => {
-                TyKind::Struct(name.clone(), args.iter().map(resolve).collect())
-            }
-            TyKind::Assoc { base, name, args } => TyKind::Assoc {
-                base: base.clone(),
-                name: name.clone(),
-                args: args.iter().map(resolve).collect(),
-            },
-            _ => return,
+        let TyKind::Assoc { base, name, args } = bound.kind() else {
+            return;
         };
-        protocol.iterator_ty = Ty::new(resolved);
+        protocol.iterator_ty = Ty::new(TyKind::Assoc {
+            base: base.clone(),
+            name: name.clone(),
+            args: args.iter().map(resolve).collect(),
+        });
     }
 
     /// The iterator a generic iterable's loop holds: the `__iter__`

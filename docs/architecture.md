@@ -2400,9 +2400,8 @@ than the caller-open `$origin_mut` read (`Mutability::of_mut_argument`),
 since the elaborator substitutes neither, a `__copyinit__` or
 `__moveinit__` call's application included. A placeholder nested in a type
 argument (`types::nested_placeholder` finds one) is not yet rejected: the
-producers still writing one are a `for` element over its iterator's own
-binder (R2655) and a call result nesting an argument's origin inside a
-struct argument (R2673); R2669 turns the rule on once they close. An argument
+producer still writing one is a call result nesting an argument's origin
+inside a struct argument (R2673); R2669 turns the rule on once it closes. An argument
 whose view conversion the solve's type binders decide (`List[Int]` at
 `elems: Span[T, _]`) and a compile-time argument a conversion builds (a
 list display at `Span[Scalar[dtype], _]`, over compile-time memory's
@@ -5282,10 +5281,16 @@ as upstream's `emitForStmt` does, and stores its result into the iterator
 slot (`$iterobj<N>`, `$compiterobj<N>`), and an owned `__iter__(var self)`
 takes the source slot moved into its receiver, which no drop names again.
 The slot is typed with `IterationProtocol::iterator_ty`: the checked
-`__iter__` result, its `origin_of(self)` resolved to the named source
-(`Checker::resolve_iterator_origin`), symbolic in a generic body
-(`C.IteratorType[origin_of(xs)]`, read off the bound's own `__iter__`),
-which the elaborator substitutes like any slot type. `mir::verify` rejects
+`__iter__` result, instantiated as an explicit `xs.__iter__()` is — the
+receiver instance's whole origin tail substituted
+(`Checker::substitute_at_instance`) and its `origin_of(self)` bound to the
+named source (`Checker::rebase_self_struct_result`) before `__next__` is
+instantiated on it, so the yielded reference names a place within the
+source and the loop's loan is that place. A generic bound's
+`C.IteratorType[origin_of(xs)]` (read off the bound's own `__iter__`) is
+resolved at the loop site (`Checker::resolve_iterator_origin`), and stays
+symbolic in a generic body, which the elaborator substitutes like any slot
+type. `mir::verify` rejects
 a `UseVar` or `DropVar` slot with no type. Only compiler-private storage,
 which iterates itself, starts with `GetIter`, its slot typed as the
 storage.
