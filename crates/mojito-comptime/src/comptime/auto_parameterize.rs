@@ -1,7 +1,8 @@
 //! Upstream's automatic parameterization (`addImplicitTypeParams`,
 //! `MojoParser/Signatures.cpp`): each parameter an argument's struct type
-//! leaves unbound becomes an infer-only parameter of the declaration that
-//! takes the argument.
+//! leaves unbound, an omitted infer-only one no later parameter names
+//! included, becomes an infer-only parameter of the declaration that takes
+//! the argument.
 
 use mojito_ast::ast::{DeclaredParam, FnParam, ParamArg, auto_binder_name};
 use mojito_ast::call::Unbound;
@@ -20,7 +21,11 @@ use super::*;
 /// A parameter is unbound when the struct is spelled bare (`x: List`, every
 /// one of its parameters, a type pack as a pack binder), as `_` (`List[_]`,
 /// `Pair[n=_]`), or under `...` (`Pair[Int, ...]`, each remaining
-/// one, keyword-only ones included). A module alias over a partially bound struct
+/// one, keyword-only ones included), and so is an infer-only parameter an
+/// application omits that no later parameter names
+/// (`VariadicPack[element_trait=Writable, False, *Ts]`'s `origin`, with
+/// its `mut`). A pack struct's application binds its pack from the pack's
+/// first positional argument on. A module alias over a partially bound struct
 /// (`comptime I32 = SIMD[DType.int32, _]`, the prelude's `Scalar`)
 /// spelled bare stands for its struct with its holes. A module alias with
 /// compile-time parameters spelled bare (`comptime Lane[dt: DType] =
@@ -34,7 +39,9 @@ use super::*;
 /// The struct is the program's own or the `installed` package's, whose
 /// declared parameters give each binder its type, with the struct's earlier
 /// parameters read as their arguments. The binders follow the declaration's own infer-only
-/// parameters, in argument order, as upstream inserts them; the argument
+/// parameters, in argument order, as upstream inserts them, and the
+/// rewritten application writes its infer-only arguments as leading
+/// keywords, the order the bracket binds them in; the argument
 /// solves each at each call, so the elaborator instantiates the declaration
 /// per argument type. `$` keeps the binders unspellable in source.
 pub(super) fn parameterize_unbound_arguments(
@@ -298,15 +305,6 @@ impl<'a> Declared<'a> {
                 (applied.as_str(), alias_args.as_slice())
             });
         let declared = self.parameters(name)?;
-        // A pack takes every remaining positional argument, so only a bare
-        // struct leaves it unbound.
-        if !args.is_empty()
-            && declared
-                .iter()
-                .any(|parameter| parameter.name.starts_with('*'))
-        {
-            return None;
-        }
         let slots = Slots::of(declared, args)?;
         // Every struct's unbound origin binds per call, as upstream's does,
         // and so does that of a parametric alias (`MutPointer[T, _]`). A
@@ -314,6 +312,7 @@ impl<'a> Declared<'a> {
         let binds_origin = alias.is_none();
         let declared_binders = binders.len();
         let mut arguments: HashMap<String, ParamArg> = HashMap::new();
+        let mut leading = Vec::new();
         let mut positional = Vec::new();
         let mut keyword = Vec::new();
         let mut in_order = true;
@@ -324,8 +323,31 @@ impl<'a> Declared<'a> {
                     continue;
                 }
                 Slot::Bound(argument) => argument,
+                // A pack's elements stay positional; a lone spread is the
+                // pack a later binder's type reads.
+                Slot::Pack(elements) => {
+                    if let [
+                        spread @ ParamArg::Value(Expr {
+                            kind: ExprKind::Spread(_),
+                            ..
+                        }),
+                    ] = elements.as_slice()
+                    {
+                        arguments.insert(
+                            parameter.name.trim_start_matches('*').to_string(),
+                            spread.clone(),
+                        );
+                    }
+                    positional.extend(elements);
+                    continue;
+                }
                 Slot::Unbound if parameter.is_erased_origin_param(declared) => {
-                    if parameter.infer_only {
+                    // A mutability binder is bound with the origin whose
+                    // `mut=` names it, and a partial alias spells no
+                    // infer-only hole.
+                    if parameter.is_origin_mutability_binder(declared)
+                        || (parameter.infer_only && !binds_origin)
+                    {
                         continue;
                     }
                     if binds_origin {
@@ -370,11 +392,16 @@ impl<'a> Declared<'a> {
                 parameter.name.trim_start_matches('*').to_string(),
                 argument.clone(),
             );
-            if parameter.infer_only || parameter.keyword_only || !in_order {
-                keyword.push(ParamArg::Named {
-                    name: parameter.name.clone(),
-                    value: Box::new(argument),
-                });
+            let named = || ParamArg::Named {
+                name: parameter.name.clone(),
+                value: Box::new(argument.clone()),
+            };
+            // Infer-only keywords lead, as the bracket binds them before
+            // any positional argument.
+            if parameter.infer_only {
+                leading.push(named());
+            } else if parameter.keyword_only || !in_order {
+                keyword.push(named());
             } else {
                 positional.push(argument);
             }
@@ -383,8 +410,9 @@ impl<'a> Declared<'a> {
         if binders.len() == declared_binders {
             return None;
         }
-        positional.extend(keyword);
-        mojito_ast::ast::named_subscript(name, &positional, span)
+        leading.extend(positional);
+        leading.extend(keyword);
+        mojito_ast::ast::named_subscript(name, &leading, span)
     }
 }
 
@@ -447,6 +475,8 @@ impl MutVisitor for Declared<'_> {
 enum Slot {
     Absent,
     Bound(ParamArg),
+    /// A type pack's positional arguments, from its first on.
+    Pack(Vec<ParamArg>),
     Unbound,
 }
 
@@ -454,7 +484,14 @@ struct Slots(Vec<Slot>);
 
 impl Slots {
     /// Each of `declared`'s slots under the application `args`; `None` when
-    /// it leaves none unbound or does not fit the declaration.
+    /// it leaves none unbound or does not fit the declaration, or leaves a
+    /// pack element (`_`) or an unfilled pack (`...`) unbound.
+    ///
+    /// An infer-only parameter the application omits is unbound too unless
+    /// a later parameter names it, whose argument then determines it
+    /// (`Span`'s `mut` under its origin, `VariadicPack`'s `element_trait`
+    /// under `*Ts`), as upstream's `addImplicitTypeParams` parameterizes
+    /// every parameter a type leaves undetermined.
     fn of(declared: &[TypeParam], args: &[ParamArg]) -> Option<Self> {
         let mut slots: Vec<Slot> = declared
             .iter()
@@ -470,7 +507,10 @@ impl Slots {
             .iter()
             .enumerate()
             .filter(|(_, parameter)| !parameter.infer_only && !parameter.keyword_only)
-            .map(|(index, _)| index);
+            .map(|(index, _)| index)
+            .peekable();
+        let is_pack = |index: usize| declared[index].name.starts_with('*');
+        let mut pack = None;
         for argument in args {
             match argument {
                 ParamArg::Named { name, value } => {
@@ -487,6 +527,9 @@ impl Slots {
                     // `...` leaves every remaining parameter unbound, a
                     // keyword-only one (`Pointer`'s `address_space`) too.
                     Some(Unbound::Rest) => {
+                        if positions.peek().is_some_and(|&index| is_pack(index)) {
+                            return None;
+                        }
                         let keywords = declared.iter().enumerate().filter(|(_, parameter)| {
                             parameter.keyword_only && !parameter.infer_only
                         });
@@ -496,9 +539,40 @@ impl Slots {
                             }
                         }
                     }
-                    Some(Unbound::Hole) => slots[positions.next()?] = Slot::Unbound,
-                    None => slots[positions.next()?] = Slot::Bound(positional.clone()),
+                    Some(Unbound::Hole) => {
+                        let index = positions.next().filter(|_| pack.is_none())?;
+                        if is_pack(index) {
+                            return None;
+                        }
+                        slots[index] = Slot::Unbound;
+                    }
+                    None => {
+                        if let Some(Slot::Pack(elements)) = pack.map(|index| &mut slots[index]) {
+                            elements.push(positional.clone());
+                            continue;
+                        }
+                        let index = positions.next()?;
+                        slots[index] = if is_pack(index) {
+                            pack = Some(index);
+                            Slot::Pack(vec![positional.clone()])
+                        } else {
+                            Slot::Bound(positional.clone())
+                        };
+                    }
                 },
+            }
+        }
+        if !args.is_empty() {
+            for (index, parameter) in declared.iter().enumerate() {
+                if parameter.infer_only
+                    && !parameter.name.starts_with('$')
+                    && matches!(slots[index], Slot::Absent)
+                    && !declared[index + 1..]
+                        .iter()
+                        .any(|later| names_parameter(later, &parameter.name))
+                {
+                    slots[index] = Slot::Unbound;
+                }
             }
         }
         slots
@@ -506,6 +580,28 @@ impl Slots {
             .any(|slot| matches!(slot, Slot::Unbound))
             .then_some(Self(slots))
     }
+}
+
+/// Whether the declared parameter `later` names its sibling `name` in its
+/// type, its bound, its `mut=`, or its default.
+fn names_parameter(later: &TypeParam, name: &str) -> bool {
+    struct Finds<'n> {
+        name: &'n str,
+        found: bool,
+    }
+    impl mojito_ast::visit::Visitor for Finds<'_> {
+        fn visit_expr(&mut self, expr: &Expr) {
+            if let ExprKind::Identifier(spelled) = &expr.kind {
+                self.found |= spelled.trim_start_matches('*') == self.name;
+            }
+        }
+    }
+    let mut finds = Finds { name, found: false };
+    mojito_ast::visit::walk_type_param(&mut finds, later);
+    for bound in &later.bounds {
+        mojito_ast::visit::walk_expr(&mut finds, bound);
+    }
+    finds.found
 }
 
 /// A partial alias's arguments `alias_args` applied to `args`
@@ -673,5 +769,122 @@ fn spells_type(expr: &Expr) -> bool {
         _ => expr
             .bracket_application()
             .is_some_and(|(name, _)| type_name(name)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parameterize_unbound_arguments;
+    use mojito::lexer::Lexer;
+    use mojito::parser::Parser;
+    use mojito_ast::ast::{Expr, ExprKind, ParamArg, Stmt, StmtKind};
+
+    /// A stand-in for `VariadicPack`: two infer-only origin parameters, an
+    /// infer-only trait its pack names, a positional `Bool`, and the pack.
+    const PACK: &str = "struct VP[m: Bool, o: Origin[mut=m], t: type_of(AnyType), //, owned: Bool, *Ts: t]:\n    var n: Int\n\n";
+
+    /// The binders and the first argument's annotation `def f` declares
+    /// after parameterization of `source`.
+    fn parameterized(source: &str) -> (Vec<String>, String) {
+        let mut program = Parser::new(Lexer::new(source))
+            .parse_program()
+            .expect("the snippet parses");
+        parameterize_unbound_arguments(&mut program, None);
+        let (type_params, params) = program
+            .iter()
+            .find_map(|statement: &Stmt| match &statement.kind {
+                StmtKind::Def {
+                    name,
+                    type_params,
+                    params,
+                    ..
+                } if name == "f" => Some((type_params, params)),
+                _ => None,
+            })
+            .expect("the snippet declares `f`");
+        let binders = type_params
+            .iter()
+            .map(|parameter| parameter.name.clone())
+            .collect();
+        (binders, spelling(&params[0].ty))
+    }
+
+    fn spelling(expr: &Expr) -> String {
+        match &expr.kind {
+            ExprKind::Identifier(name) => name.clone(),
+            ExprKind::Spread(operand) => format!("*{}", spelling(operand)),
+            ExprKind::Bool(value) => (if *value { "True" } else { "False" }).to_string(),
+            _ => expr.bracket_application().map_or_else(
+                || format!("{:?}", expr.kind),
+                |(name, args)| {
+                    let args: Vec<String> = args.iter().map(argument_spelling).collect();
+                    format!("{name}[{}]", args.join(", "))
+                },
+            ),
+        }
+    }
+
+    fn argument_spelling(argument: &ParamArg) -> String {
+        match argument {
+            ParamArg::Value(value) => spelling(value),
+            ParamArg::Named { name, value } => format!("{name}={}", argument_spelling(value)),
+        }
+    }
+
+    fn assert_parameterized(source: &str, binders: &[&str], annotation: &str) {
+        let (declared, spelled) = parameterized(source);
+        assert_eq!(declared, binders, "binders of {source}");
+        assert_eq!(spelled, annotation, "annotation of {source}");
+    }
+
+    #[test]
+    fn an_omitted_infer_only_origin_of_a_pack_struct_is_a_binder() {
+        assert_parameterized(
+            &format!("{PACK}def f[*Ts: Writable](p: VP[t=Writable, False, *Ts]):\n    pass\n"),
+            &["$m_p", "$o_p", "*Ts"],
+            "VP[o=$o_p, t=Writable, False, *Ts]",
+        );
+    }
+
+    #[test]
+    fn a_bare_pack_struct_writes_its_infer_only_binders_first() {
+        assert_parameterized(
+            &format!("{PACK}def f(p: VP):\n    pass\n"),
+            &["$m_p", "$o_p", "$t_p", "$owned_p", "*$Ts_p"],
+            "VP[o=$o_p, t=$t_p, $owned_p, *$Ts_p]",
+        );
+    }
+
+    #[test]
+    fn an_omitted_infer_only_value_is_a_binder() {
+        assert_parameterized(
+            "struct K[n: Int, //, T: AnyType]:\n    var v: Int\n\ndef f(k: K[Int]):\n    pass\n",
+            &["$n_k"],
+            "K[n=$n_k, Int]",
+        );
+    }
+
+    #[test]
+    fn an_infer_only_parameter_a_later_one_names_stays_inferred() {
+        let (binders, spelled) = parameterized(
+            "struct S[m: Bool, //, T: AnyType, o: Origin[mut=m]]:\n    var v: Int\n\ndef f[o: ImmOrigin](s: S[Int, o]):\n    pass\n",
+        );
+        assert_eq!(
+            (binders, spelled),
+            (vec!["o".to_string()], "S[Int, o]".to_string())
+        );
+        let (binders, spelled) = parameterized(
+            "struct PL[T: AnyType, //, *vs: T]:\n    var v: Int\n\ndef f(p: PL[1, 2]):\n    pass\n",
+        );
+        assert!(binders.is_empty(), "{binders:?}");
+        assert!(spelled.starts_with("PL["), "{spelled}");
+    }
+
+    #[test]
+    fn a_hole_inside_a_pack_is_left_as_spelled() {
+        let (binders, _) = parameterized(&format!(
+            "{PACK}def f(p: VP[t=Writable, False, _]):\n    pass\n"
+        ));
+        assert!(binders.is_empty(), "{binders:?}");
     }
 }

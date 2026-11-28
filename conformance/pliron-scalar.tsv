@@ -588,6 +588,7 @@ assets/ok/imported_alias_in_generic_method.mojo	-	ineligible	no-scalar-entry-sha
 assets/ok/index_list.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/indexer_collection_subscript.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/indexer_normalization.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/infer_only_omitted_parameter_implicit.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/infer_only_parameter_by_keyword.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/init_out_self.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/init_raise_destroys_initialized_fields.mojo	-	ineligible	no-scalar-entry-shape

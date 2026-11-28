@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- An infer-only parameter an argument's struct type omits, and no later
+  parameter names, is now an implicit parameter of the declaration, as
+  upstream's `addImplicitTypeParams` makes it: `p: VariadicPack[
+  element_trait=Writable, False, *Ts]` binds its origin and `mut` per
+  call, so `p.elt_is_mutable` reads and `len(p)`'s record carries no
+  unbound origin, a bare `VariadicPack` annotation binds where it was
+  "unexpected keyword parameter", and `x: K[Int]` over `K[n: Int, //, T]`
+  runs where it was "cannot infer type parameter" (R2670).
 - A free call's associated result over an argument's origin now binds
   that origin, and with it the member's own `mut=` binder, at the call
   before the member resolves, as upstream substitutes the callee's

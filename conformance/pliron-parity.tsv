@@ -589,6 +589,7 @@ assets/ok/imported_alias_in_generic_method.mojo	main	exe-differential	sanitized
 assets/ok/index_list.mojo	main	exe-differential	sanitized
 assets/ok/indexer_collection_subscript.mojo	main	exe-differential	sanitized
 assets/ok/indexer_normalization.mojo	main	exe-differential	sanitized
+assets/ok/infer_only_omitted_parameter_implicit.mojo	main	exe-differential	sanitized
 assets/ok/infer_only_parameter_by_keyword.mojo	main	exe-differential	sanitized
 assets/ok/init_out_self.mojo	main	exe-differential	sanitized
 assets/ok/init_raise_destroys_initialized_fields.mojo	main	exe-differential	sanitized

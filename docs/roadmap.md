@@ -75,15 +75,16 @@ slice.
     ("leaves a placeholder ({kind}) nested in its compile-time argument
     `T`"), since `T` itself is no placeholder.
   - A temporary hook over the whole run-path corpus (2026-11-27,
-    `aa261103b`) found four producers, each still open: an associated
+    `aa261103b`) found four producers, three still open: an associated
     projection the pre-elaboration inliner closes, its member's own `mut=`
     deferred (R2672: `std_iter_map`'s `forget_deinit` and
     `_MapIterator.__init__` calls), a `for` element over its iterator's
     own binder (R2655: `for_destructuring_lifetimes`,
-    `for_destructuring_targets`), an omitted infer-only origin of a pack
-    struct (R2670: `variadic_pack_read_collector_destroy_order`), and a
-    call result nesting an argument's origin (R2673:
-    `transferred_param_loan_returns`).
+    `for_destructuring_targets`), and a call result nesting an argument's
+    origin (R2673: `transferred_param_loan_returns`). The fourth, an
+    omitted infer-only origin of a pack struct
+    (`variadic_pack_read_collector_destroy_order`), is now an implicit
+    parameter of its declaration.
   - Re-probe before turning the rule on: the hook appends one line per
     nested placeholder to a file an environment variable names (stderr
     would reach the fixtures' goldens), over every run-path fixture of
@@ -96,36 +97,8 @@ slice.
     and `docs/call-application-plan.md` (status, B2, B1e) state the nested
     rule as pending; `bind_instantiated_arguments`'s comment
     (`mono/infer.rs`) names the nested placeholder it tolerates today.
-  - Depends on R2672, R2655, R2670, and R2673.
+  - Depends on R2672, R2655, and R2673.
   - Model: Fable, Planned.
-
-- [ ] **R2670 An omitted infer-only origin of a pack struct is not
-  auto-parameterized**
-
-  `p: VariadicPack[element_trait=Writable, False, *Ts]` keeps
-  `elt_is_mutable` deferred and `origin` unbound in the body
-  (`assets/ok/variadic_pack_read_collector_destroy_order.mojo`'s `count`,
-  `len(p)`'s record), where upstream's `addImplicitTypeParams`
-  parameterizes every parameter the type leaves unbound.
-  - `bind` (`comptime/auto_parameterize.rs`) returns early for a pack
-    struct applied to any argument, `Slots::of` marks an omitted slot
-    `Absent`, and `bind` skips an unbound infer-only origin (`if
-    parameter.infer_only { continue }`): the rewritten annotation would
-    have to spell the binder as a keyword argument for an infer-only
-    parameter, which the checker's bracket binding refuses ("unexpected
-    keyword parameter"). Marking the slot `Unbound` and letting a spelled
-    `*Ts` spread fill the pack (probed while landing R2640) changes
-    nothing until that skip goes.
-  - Lever: let the rewrite bind an infer-only origin binder (and the
-    `mut=` sibling it names) the way a positional `_` binds, through the
-    bracket's origin binding rather than `resolve_param_arg`, as upstream's
-    implicit parameters need no spelling.
-  - `bound_origin_mutability`'s collector special case (a `read`
-    collector's pack origin binds `False`) stays for the collector
-    register itself.
-  - Found while landing R2640 (2026-11-27).
-  - Depends on nothing.
-  - Model: Opus, Planned.
 
 - [ ] **R2673 A call result that nests an argument's origin inside a
   struct argument keeps that origin unbound**

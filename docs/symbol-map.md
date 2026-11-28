@@ -2607,7 +2607,13 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   Origin[mut=$mut_<arg>]` binder, its `mut` binder first when the
   application leaves `mut` unbound (`mutability_sibling`, `binder_for`
   reading the declared `origin_mutability`); a partial alias's hole is
-  passed as `_` (R2441). A call solves the pair from its argument's type,
+  passed as `_` (R2441). An infer-only parameter an application omits is
+  unbound too unless a later parameter names it (`Slots::of`,
+  `names_parameter`), so `VariadicPack[element_trait=Writable, False,
+  *Ts]`'s origin gains the pair, and a pack struct's application binds its
+  pack from the pack's first positional argument on (`Slot::Pack`). The
+  rewritten application writes its infer-only arguments as leading
+  keywords, the order `match_parameter_slots` binds them in. A call solves the pair from its argument's type,
   a compile-time argument's included
   (`Checker::bracket_origin_places`). An alias-typed origin binder is not
   recognized before the check, so it gains upstream's implicit binders
