@@ -387,12 +387,22 @@ are in dependency order.
   subscript accessor's value arguments from registers (R2671); a `ref
   self` method's view construction records a deferred `mut=` (R2516).
 
-### B3a. Every call carries its conventions (R2629)
+### B3a. A call's conventions come from its callee (R2629)
 
-- `Call::conventions` and `MethodCall::conventions` hold one convention per
-  operand at every construction site. The loan check's fallback to the
-  callee's declaration is deleted.
-- Sites first: add the verifier check, list the sites, and fix them all.
+- Rewritten 2026-11-27 after a census (`R2629-census.md`, repo root,
+  untracked). Requiring one recorded convention per operand at every
+  construction site would have touched 5,719 synthesized call sites, nearly
+  all of which a declaration already answers.
+- Upstream carries no per-call convention list, because a call's conventions
+  are its callee's instantiated type. So each operand's convention,
+  `by_address`, and `writes` come from the callee's declaration at the
+  operand's parameter slot. The call keeps only what its instance decides, a
+  `ref` slot's mutability, which it reads from the recorded application.
+- `MirArgConventions`, its keyword remapping, and the loan check's fallback
+  are deleted. B3b then has no per-call list to move into positional order.
+- Sites: the implicit `List`/`Array` → `Span` conversion, the three
+  keyword fieldwise constructions the census found, and the readers listed
+  in R2629.
 
 ### B3b. Calls are positional below lowering (R2630)
 
