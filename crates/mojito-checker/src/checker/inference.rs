@@ -7,6 +7,7 @@ use super::comptime_validation::ComptimeTest;
 use super::traits::RegisterPassability;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::FuncTy;
 use mojito_types::types::TyKind;
 
@@ -37,7 +38,7 @@ pub(super) fn contextual_parameter_base(ty: &Ty, expr: &Expr) -> Result<String, 
             if let Some((name, arguments)) = struct_ty.as_non_pointer_struct()
                 && arguments.is_empty() =>
         {
-            Ok(name.clone())
+            Ok(name.to_string())
         }
         other => Err(TypeError::ContextualMember {
             member: contextual_member_name(expr),
@@ -2011,7 +2012,7 @@ impl Checker {
                 }
                 _ => None,
             }
-            .unwrap_or_else(|| ExprKind::Identifier(base.clone()));
+            .unwrap_or_else(|| ExprKind::Identifier(base.to_string()));
             let rewritten = with_contextual_root(expression, &root);
             let ty = self.infer_with_expected(&rewritten, expected, record)?;
             if record {
@@ -2888,7 +2889,7 @@ impl Checker {
             },
         ));
         Ok(TyKind::Struct(
-            name.to_string(),
+            SymbolRef::new(name),
             vec![mojito_types::types::TyArg::Ty(element)],
         )
         .into())

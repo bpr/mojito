@@ -21,6 +21,7 @@
 
 use crate::mir::param_uses::Removals;
 use crate::mir::{MirDeclarations, has_no_destructor};
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{ParamDecl, Ty, TyArg, TyKind, names_binder};
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -263,7 +264,7 @@ impl<'d, 'a> StructReads<'d, 'a> {
                 if walk.visiting.iter().any(|seen| seen == name) {
                     return false;
                 }
-                walk.visiting.push(name.clone());
+                walk.visiting.push(name.to_string());
                 let fields = structure.fields.iter().fold(true, |complete, (_, field)| {
                     self.member_symbols_in(field, member, walk, symbols) & complete
                 });
@@ -453,7 +454,7 @@ fn names(part: &TyArg, decl: &ParamDecl) -> bool {
     match part {
         TyArg::Ty(ty) => names_binder(ty, &binder),
         TyArg::Val(_) => names_binder(
-            &TyKind::Struct(String::new(), vec![part.clone()]).into(),
+            &TyKind::Struct(SymbolRef::new(String::new()), vec![part.clone()]).into(),
             &binder,
         ),
         TyArg::Origin(_) => false,
@@ -467,6 +468,7 @@ mod tests {
     use mojito_types::ct::CtValue;
     use mojito_types::origin::{Mutability, Origin};
     use mojito_types::param_expr::{MetaTy, ParamContext, ParamId, ParamRef};
+    use mojito_types::symbol_ref::SymbolRef;
     use mojito_types::types::{SimdDtype, SimdWidth};
 
     fn value_decl(owner: &str, name: &str) -> ParamDecl {
@@ -579,7 +581,7 @@ mod tests {
     }
 
     fn applied(name: &str, argument: TyArg) -> Ty {
-        TyKind::Struct(name.into(), vec![argument]).into()
+        TyKind::Struct(SymbolRef::new(name), vec![argument]).into()
     }
 
     fn declarations() -> MirDeclarations {

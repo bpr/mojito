@@ -4,6 +4,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_types::origin::Mutability;
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 
 impl<'a> Flatten<'a> {
@@ -371,7 +372,7 @@ impl<'a> Flatten<'a> {
             (_, Some(constructed)) if !constructed.is_empty() => self.fresh_typed(
                 e.location(),
                 provenance,
-                TyKind::Struct(constructed.to_string(), Vec::new()).into(),
+                TyKind::Struct(SymbolRef::new(constructed), Vec::new()).into(),
             ),
             _ => self.fresh(e.location(), provenance),
         };
@@ -694,7 +695,7 @@ impl<'a> Flatten<'a> {
             e.location(),
             None,
             TyKind::Struct(
-                mojito_symbol::symbol::STDLIB_STRING_STRUCT.to_string(),
+                SymbolRef::new(mojito_symbol::symbol::STDLIB_STRING_STRUCT),
                 Vec::new(),
             )
             .into(),

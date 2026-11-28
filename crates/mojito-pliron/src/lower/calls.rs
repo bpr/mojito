@@ -2,6 +2,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::FuncTy;
 use mojito_types::types::TyKind;
 
@@ -620,7 +621,7 @@ impl FnLowering<'_> {
             let arguments = vec![mojito_symbol::symbol::InstanceArg::Ty(element.clone())];
             let instance = mojito_symbol::symbol::instance_symbol("StringDict", &arguments);
             let ty = Ty::new(TyKind::Struct(
-                instance,
+                SymbolRef::new(instance),
                 vec![mojito_types::types::TyArg::Ty(element.clone())],
             ));
             let lowered = lower_ty(

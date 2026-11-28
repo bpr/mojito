@@ -1047,6 +1047,7 @@ pub(super) mod tests {
     use super::*;
     use crate::mir::MirStructDeclaration;
     use mojito_types::param_expr::{ParamContext, ParamRef};
+    use mojito_types::symbol_ref::SymbolRef;
 
     fn binder(owner: &str, slot: usize, name: &str) -> ParamRef {
         ParamRef {
@@ -1376,7 +1377,10 @@ pub(super) mod tests {
             witness_tables: Vec::new(),
             members: Vec::new(),
         });
-        let boxed = TyKind::Struct("Box".into(), vec![TyArg::Val(CtValue::Expr(n.clone()))]);
+        let boxed = TyKind::Struct(
+            SymbolRef::new("Box"),
+            vec![TyArg::Val(CtValue::Expr(n.clone()))],
+        );
         let mut erased = function_with(vec![boxed.into()]);
         erased.removed_params = vec![ParamId::new("f", 0)];
         assert_eq!(findings(&erased, &declarations), Vec::<String>::new());

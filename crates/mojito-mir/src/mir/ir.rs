@@ -1587,10 +1587,10 @@ impl Const {
             CtValue::None => Some(Self::None),
             CtValue::Dtype(value) => Some(Self::Dtype(*value)),
             CtValue::FuncSymbol(function) if function.is_bare() => {
-                Some(Self::Function(function.symbol.clone()))
+                Some(Self::Function(function.symbol.to_string()))
             }
             CtValue::FuncSymbol(function) => Some(Self::FunctionInstance {
-                function: function.symbol.clone(),
+                function: function.symbol.to_string(),
                 arguments: function.arguments.clone(),
                 receiver: None,
             }),
@@ -4373,6 +4373,7 @@ fn comptime_exits_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mojito_types::symbol_ref::SymbolRef;
 
     #[test]
     fn only_an_instruction_free_of_effects_would_be_trivially_dead() {
@@ -4425,7 +4426,7 @@ mod tests {
         assert_eq!(folds(Ty::int(), Ty::int()), Some(Reg(0)));
         assert_eq!(folds(lane(1), lane(1)), Some(Reg(0)));
         assert_eq!(folds(param.clone(), param), None);
-        let string = Ty::new(TyKind::Struct("String".into(), Vec::new()));
+        let string = Ty::new(TyKind::Struct(SymbolRef::new("String"), Vec::new()));
         assert_eq!(folds(string.clone(), string), None);
         assert_eq!(folds(lane(4), lane(4)), Some(Reg(0)));
         let literal = Ty::string_literal_of("s");
@@ -4480,7 +4481,7 @@ mod tests {
                 witness_tables: Vec::new(),
                 members: Vec::new(),
             };
-        let struct_ty = |name: &str| Ty::new(TyKind::Struct(name.into(), Vec::new()));
+        let struct_ty = |name: &str| Ty::new(TyKind::Struct(SymbolRef::new(name), Vec::new()));
         let unconditional = || vec![GenericConstraint::Bool(true)];
         let lanes = mojito_types::types::canonical_simd_ty(Dtype::Int32, 4);
         let string = struct_ty("String");
@@ -4557,7 +4558,7 @@ mod tests {
             structure("Lanes", vec![lanes_over("Lanes")], trivial, unconditional());
         generic_lanes.param_decls = vec![width];
         declarations.structs.push(generic_lanes);
-        let lanes_at = |arguments| Ty::new(TyKind::Struct("Lanes".into(), arguments));
+        let lanes_at = |arguments| Ty::new(TyKind::Struct(SymbolRef::new("Lanes"), arguments));
         assert!(declarations.copy_is_identity(&lanes_at(vec![TyArg::Val(CtValue::Int(4))])));
         let forwarded = mojito_types::param_expr::ParamContext::detached().decl_ref(
             mojito_types::param_expr::ParamId::new("f", 0),
@@ -4675,7 +4676,7 @@ mod tests {
             module: String::new(),
             fields: vec![(
                 "f0".into(),
-                Ty::new(TyKind::Struct("String".into(), Vec::new())),
+                Ty::new(TyKind::Struct(SymbolRef::new("String"), Vec::new())),
             )],
             fieldwise_init: true,
             param_decls: Vec::new(),
@@ -4716,7 +4717,7 @@ mod tests {
             ],
             ..MirDeclarations::default()
         };
-        let struct_ty = |name: &str| Ty::new(TyKind::Struct(name.into(), Vec::new()));
+        let struct_ty = |name: &str| Ty::new(TyKind::Struct(SymbolRef::new(name), Vec::new()));
         assert!(declarations.register_passable(&struct_ty("Passed")));
         assert!(!declarations.copy_is_identity(&struct_ty("Passed")));
         assert!(declarations.register_passable(&Ty::new(TyKind::Tuple(vec![
@@ -4810,11 +4811,11 @@ mod tests {
         };
         let applied = |name: &str, arguments: Vec<Ty>| {
             Ty::new(TyKind::Struct(
-                name.into(),
+                SymbolRef::new(name),
                 arguments.into_iter().map(TyArg::Ty).collect(),
             ))
         };
-        let string = || Ty::new(TyKind::Struct("String".into(), Vec::new()));
+        let string = || Ty::new(TyKind::Struct(SymbolRef::new("String"), Vec::new()));
         assert!(declarations.register_passable(&applied("Opt", vec![Ty::int()])));
         assert!(!declarations.register_passable(&applied("Opt", vec![string()])));
         assert!(!declarations.register_passable(&applied("Opt", Vec::new())));
@@ -5766,7 +5767,7 @@ mod tests {
     #[test]
     fn tuple_storage_drop_runs_no_code_but_a_runtime_pack_drop_does() {
         let declarations = MirDeclarations::default();
-        let noisy: Ty = TyKind::Struct("Noisy".into(), Vec::new()).into();
+        let noisy: Ty = TyKind::Struct(SymbolRef::new("Noisy"), Vec::new()).into();
         assert!(!declarations.drop_runs_no_code(&noisy));
         assert!(declarations.drop_runs_no_code(&TyKind::Tuple(vec![noisy.clone()]).into()));
         assert!(!declarations.drop_runs_no_code(&TyKind::RuntimePack(vec![noisy]).into()));

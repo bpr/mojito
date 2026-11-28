@@ -7896,6 +7896,9 @@ point where a slot declared in a loop is uninitialized again.
   conversion, a struct type or frozen struct value) encodes its spelling as
   a symbol reference (`mojito_types::symbol_ref`, MLIR's `SymbolRefAttr`),
   a newtype every encoding passes through, so package bytes are unchanged.
+  A struct type, a frozen struct value, a function symbol, and a
+  compile-time application hold it as a typed `SymbolRef` (R935); the MIR
+  and checked fields tag a string (R934).
   The walk visits a value's serialized form and looks up only those
   references (a type is walked once per table); a local, field, keyword,
   literal, or parameter binder that spells a symbol is no use (R835). The pass's `--timings` counters are `dead_functions`,

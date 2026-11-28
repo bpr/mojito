@@ -6,6 +6,7 @@ use super::constraints::LACKING_EVIDENCE;
 use super::origins::CallValues;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{FuncTy, GenericFuncTy};
 use mojito_types::types::{POINTER_TYPE_NAME, TyKind};
 
@@ -260,7 +261,7 @@ impl Checker {
                 if let Some((target, _)) = tuple.kind().as_non_pointer_struct()
                     && target != mojito_types::types::TUPLE_TYPE_NAME
                 {
-                    self.record_at(span).overload_target = Some(target.clone());
+                    self.record_at(span).overload_target = Some(target.to_string());
                 }
                 Ok(tuple)
             }
@@ -494,7 +495,7 @@ impl Checker {
         let name = mojito_symbol::symbol::STDLIB_STRING_STRUCT;
         self.structs
             .contains_key(name)
-            .then(|| Ty::new(TyKind::Struct(name.to_string(), Vec::new())))
+            .then(|| Ty::new(TyKind::Struct(SymbolRef::new(name), Vec::new())))
             .ok_or_else(|| {
                 TypeError::Unsupported(format!(
                     "'{builtin}' without the bundled 'String' to return"
@@ -1051,7 +1052,7 @@ impl Checker {
                 self.infer_call(span.clone(), &function.symbol, param_args, args, kwargs)?;
             self.record_at(span)
                 .overload_target
-                .get_or_insert_with(|| function.symbol.clone());
+                .get_or_insert_with(|| function.symbol.to_string());
             return Ok(called);
         }
         self.record_permitted_call_capture(name);
@@ -1325,11 +1326,11 @@ impl Checker {
         if let Some(function) = folded.filter(|_| self.binding_scope(name) == Some(0)) {
             let arguments = self.folded_call_arguments(&span, &ty, &function);
             let mut record = self.record_at(span.clone());
-            record.overload_target = Some(function.symbol.clone());
+            record.overload_target = Some(function.symbol.to_string());
             if !function.is_bare() {
                 record.generic_instantiation =
                     Some(mojito_checked::checked::GenericInstantiation {
-                        callee: function.symbol,
+                        callee: function.symbol.into_string(),
                         arguments,
                     });
             }

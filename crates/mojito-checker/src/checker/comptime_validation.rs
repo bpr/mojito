@@ -10,6 +10,7 @@ use super::*;
 use mojito_ast::ast::{CaptureList, ParamArg};
 use mojito_types::conformance::Conformance;
 use mojito_types::ct::FuncSymbolRef;
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{ConstraintOperand, GenericConstraint};
 use mojito_types::types::{TyKind, is_simd_length};
 
@@ -742,7 +743,7 @@ impl Checker {
             .last()
             .filter(|scope| scope.depth == self.function_bases.len() && scope.applicable)?;
         Some(FuncSymbolRef {
-            symbol: mojito_symbol::symbol::nested_check_name(syntax),
+            symbol: SymbolRef::new(mojito_symbol::symbol::nested_check_name(syntax)),
             arguments: parent
                 .binders
                 .iter()
@@ -6388,7 +6389,7 @@ impl Checker {
         let trait_value = self.type_pack_trait(pack)?;
         Some(
             TyKind::Struct(
-                TYPE_LIST.to_string(),
+                SymbolRef::new(TYPE_LIST),
                 vec![
                     TyArg::Val(trait_value),
                     TyArg::Val(CtValue::Expr(pack.clone())),

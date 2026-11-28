@@ -5,6 +5,7 @@
 //! hand-built overload symbol outside the module is caught.
 
 use mojito::Ty;
+use mojito::symbol_ref::SymbolRef;
 use std::collections::HashSet;
 
 use mojito::mir::lower_program;
@@ -884,7 +885,7 @@ fn param_expr_closed_specialization_keys() {
         ),
         (
             CtValue::Struct {
-                name: "Extent".into(),
+                name: SymbolRef::new("Extent"),
                 fields: vec![("w".into(), CtValue::Int(2)), ("h".into(), CtValue::Int(3))],
             },
             "S6:Extent{i2;i3;}".to_string(),
@@ -919,10 +920,10 @@ fn param_expr_closed_specialization_keys() {
         CtValue::Deferred(mojito::param_expr::ParamRef::unbound("callback")),
         CtValue::Tuple(vec![CtValue::Int(1), n.clone()]),
         CtValue::Struct {
-            name: "Extent".into(),
+            name: SymbolRef::new("Extent"),
             fields: vec![("w".into(), n.clone())],
         },
-        CtValue::Type(TyKind::Struct("Buf".into(), vec![TyArg::Val(n)]).into()),
+        CtValue::Type(TyKind::Struct(SymbolRef::new("Buf"), vec![TyArg::Val(n)]).into()),
     ];
     for value in &open {
         let error = mangle("f", &[CtValue::Int(1), value.clone()]).expect_err("a residual key");
@@ -1006,7 +1007,7 @@ fn a_nested_instance_argument_spells_as_its_own_symbol() {
             "{name}"
         );
         previous.clone_from(&name);
-        ty = TyKind::Struct(name, vec![TyArg::Ty(ty)]).into();
+        ty = TyKind::Struct(SymbolRef::new(name), vec![TyArg::Ty(ty)]).into();
     }
     assert_eq!(previous, "W$mono$TW$mono$TW$mono$TW$mono$TInt");
 }
@@ -1242,7 +1243,13 @@ fn a_package_answers_a_function_name_prefix_from_its_by_name_table() {
 fn an_applied_type_argument_mangles_as_the_type_it_names() {
     use mojito::symbol::TypeKey;
     use mojito::{Ty, TyArg, TyKind};
-    let pair = Ty::new(TyKind::Struct("Pair".into(), vec![TyArg::Ty(Ty::int())]));
-    let list = Ty::new(TyKind::Struct("List".into(), vec![TyArg::Ty(pair)]));
+    let pair = Ty::new(TyKind::Struct(
+        SymbolRef::new("Pair"),
+        vec![TyArg::Ty(Ty::int())],
+    ));
+    let list = Ty::new(TyKind::Struct(
+        SymbolRef::new("List"),
+        vec![TyArg::Ty(pair)],
+    ));
     assert_eq!(TypeKey::from_ty(&list).as_str(), "List$Pair$Int");
 }

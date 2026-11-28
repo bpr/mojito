@@ -6,6 +6,7 @@ use super::*;
 use mojito_hir::hir::VarId;
 use mojito_types::ct::FuncSymbolRef;
 use mojito_types::param_expr::ParamOp;
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 use mojito_vm::runtime::RuntimeError;
 use std::collections::{BTreeMap, BTreeSet};
@@ -504,7 +505,7 @@ impl<'a> Specializer<'a> {
                     && !instance.is_string_literal()
                     && !instance.is_pointer_layout() =>
             {
-                Some(name.clone())
+                Some(name.to_string())
             }
             // The `SIMD` bridge, a literal, and a `Pointer`, whose
             // application keeps its template name, are no struct instance a
@@ -664,7 +665,7 @@ impl<'a> Specializer<'a> {
             .as_ref()
             .and_then(|(_, ty)| ty.kind().as_non_simd_struct())
         {
-            name.clone()
+            name.to_string()
         } else {
             let owner = mojito_symbol::symbol::split_method_symbol(template)?.0;
             self.slot_instance_ty(owner, bindings)
@@ -691,7 +692,7 @@ impl<'a> Specializer<'a> {
             .argument_binders()
             .map(|decl| bindings.values.get(&decl.binder()).cloned().map(TyArg::Val))
             .collect::<Option<Vec<_>>>()?;
-        let ty = Ty::new(TyKind::Struct(owner.to_string(), arguments));
+        let ty = Ty::new(TyKind::Struct(SymbolRef::new(owner), arguments));
         let closed = if simd {
             mojito_types::types::simd_shape(ty.kind()).is_some()
         } else {
@@ -867,10 +868,10 @@ impl<'a> Specializer<'a> {
             let Some((name, _)) = ty.kind().as_non_simd_struct() else {
                 continue;
             };
-            if !structs.insert(name.clone()) {
+            if !structs.insert(name.to_string()) {
                 continue;
             }
-            if let Some(&declared) = self.output_struct_positions.get(name) {
+            if let Some(&declared) = self.output_struct_positions.get(name.as_str()) {
                 types.extend(
                     self.output_structs[declared]
                         .fields
@@ -878,7 +879,12 @@ impl<'a> Specializer<'a> {
                         .map(|(_, ty)| ty.clone()),
                 );
             }
-            references.extend(self.lifecycle_instances.get(name).into_iter().flatten());
+            references.extend(
+                self.lifecycle_instances
+                    .get(name.as_str())
+                    .into_iter()
+                    .flatten(),
+            );
         }
         references
     }
@@ -2534,7 +2540,7 @@ impl<'a> Specializer<'a> {
         let template = match ty.kind() {
             struct_ty if let Some((name, arguments)) = struct_ty.as_non_simd_struct() => {
                 Ty::new(TyKind::Struct(
-                    name.split("$mono").next().unwrap_or(name).to_string(),
+                    SymbolRef::new(name.split("$mono").next().unwrap_or(name)),
                     arguments.clone(),
                 ))
             }
@@ -3882,7 +3888,11 @@ impl<'a> Specializer<'a> {
                 | MirInstr::Const {
                     k: Const::Function(target),
                     ..
-                } => self.enqueue_function_value(target)?,
+                } => {
+                    if let Some(instance) = self.enqueue_function_value(target)? {
+                        *target = instance;
+                    }
+                }
                 // A pack of callables' static list holds the functions
                 // it binds, each a function value the instance reaches.
                 MirInstr::ParamListAddress {
@@ -3899,7 +3909,9 @@ impl<'a> Specializer<'a> {
                             continue;
                         };
                         if target.is_bare() && !self.is_nested(&target.symbol) {
-                            self.enqueue_function_value(&mut target.symbol)?;
+                            if let Some(instance) = self.enqueue_function_value(&target.symbol)? {
+                                target.symbol = SymbolRef::new(instance);
+                            }
                         } else {
                             let instance = self.function_value_instance(
                                 owner,
@@ -3919,7 +3931,10 @@ impl<'a> Specializer<'a> {
                     ..
                 } => value.visit_func_symbols_mut(&mut |target| {
                     if target.is_bare() && !self.is_nested(&target.symbol) {
-                        self.enqueue_function_value(&mut target.symbol)
+                        if let Some(instance) = self.enqueue_function_value(&target.symbol)? {
+                            target.symbol = SymbolRef::new(instance);
+                        }
+                        Ok::<_, MonoError>(())
                     } else {
                         let instance = self.function_value_instance(
                             owner,
@@ -4100,22 +4115,23 @@ impl<'a> Specializer<'a> {
     }
 
     /// Enqueue the instance of the function value `target` names, a
-    /// concrete body reached through no call, and name it: a generic or
-    /// still-symbolic body is left for the call sites that bind it.
-    fn enqueue_function_value(&mut self, target: &mut String) -> Result<(), MonoError> {
-        let Some(body) = self.functions.get(target.as_str()) else {
-            return Ok(());
+    /// concrete body reached through no call, and return its symbol: `None`
+    /// for a generic or still-symbolic body, left for the call sites that
+    /// bind it.
+    fn enqueue_function_value(&mut self, target: &str) -> Result<Option<String>, MonoError> {
+        let Some(body) = self.functions.get(target) else {
+            return Ok(None);
         };
         if function_types(body).any(is_symbolic)
             || self
                 .declarations
-                .get(target.as_str())
+                .get(target)
                 .is_some_and(|declaration| declaration.argument_binders().next().is_some())
         {
-            return Ok(());
+            return Ok(None);
         }
-        *target = self.enqueue(target, self.base_bindings(), Vec::new())?;
-        Ok(())
+        self.enqueue(target, self.base_bindings(), Vec::new())
+            .map(Some)
     }
 
     pub(super) fn discover_structs(
@@ -4201,7 +4217,7 @@ impl<'a> Specializer<'a> {
             };
             if let Some(existing) = self
                 .output_struct_positions
-                .get(name)
+                .get(name.as_str())
                 .map(|&position| &self.output_structs[position])
             {
                 // Output declarations dedupe by name, but a checker-concrete

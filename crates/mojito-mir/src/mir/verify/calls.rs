@@ -1655,6 +1655,7 @@ fn placeholder_kind(argument: &TyArg) -> Option<&'static str> {
 mod tests {
     use super::*;
     use mojito_types::param_expr::ParamId;
+    use mojito_types::symbol_ref::SymbolRef;
     use mojito_types::types::{ParamDecl, TyArg};
 
     fn generic() -> Vec<ParamDecl> {
@@ -1804,7 +1805,7 @@ mod tests {
     /// `Span[mutability, Int, origin]`.
     fn span(mutability: CtValue, origin: mojito_types::origin::Origin) -> Ty {
         TyKind::Struct(
-            "Span".into(),
+            SymbolRef::new("Span"),
             vec![
                 TyArg::Val(mutability),
                 TyArg::Ty(Ty::int()),
@@ -1819,7 +1820,7 @@ mod tests {
     #[test]
     fn application_rejects_a_nested_unbound_origin() {
         let element = span(CtValue::Bool(false), mojito_types::origin::Origin::Unbound);
-        let list = TyKind::Struct("List".into(), vec![TyArg::Ty(element)]).into();
+        let list = TyKind::Struct(SymbolRef::new("List"), vec![TyArg::Ty(element)]).into();
         assert_eq!(
             findings(&generic(), &[TyArg::Ty(list)]),
             [

@@ -14,6 +14,7 @@
 //! `RemovedArg` are compile-time-only.
 
 use crate::param_expr::{ParamExpr, ParamRef};
+use crate::symbol_ref::SymbolRef;
 use crate::types::TyKind;
 use crate::types::{Ty, TyArg, dict_elements, list_element, set_element, tuple_elements};
 use mojito_ast::ast::{Expr, ExprKind, KwArg, ParamArg, named_subscript};
@@ -572,8 +573,7 @@ pub enum CtValue {
     /// freezable fields, so materialization is always the fieldwise
     /// construction call.
     Struct {
-        #[serde(serialize_with = "crate::symbol_ref::serialize")]
-        name: String,
+        name: SymbolRef,
         fields: Vec<(String, Self)>,
     },
     /// A frozen tagged union — an `enum`'s storage, or a `Variant`'s —
@@ -684,8 +684,7 @@ pub enum CtValue {
 /// to the instance it names.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct FuncSymbolRef {
-    #[serde(serialize_with = "crate::symbol_ref::serialize")]
-    pub symbol: String,
+    pub symbol: SymbolRef,
     pub arguments: Vec<TyArg>,
 }
 
@@ -693,7 +692,7 @@ impl FuncSymbolRef {
     /// The function `symbol` itself, no parameter applied.
     pub fn bare(symbol: impl Into<String>) -> Self {
         Self {
-            symbol: symbol.into(),
+            symbol: SymbolRef::new(symbol),
             arguments: Vec::new(),
         }
     }
@@ -1329,7 +1328,7 @@ impl CtValue {
             Self::Simd { dtype, lanes } => {
                 format!("SIMD[DType.{}, {}]", dtype.name(), lanes.len())
             }
-            Self::Struct { name, .. } => name.clone(),
+            Self::Struct { name, .. } => name.to_string(),
             Self::PopArray { .. } => self.pop_array_type()?.to_string(),
             Self::Variant { alternatives, .. } => {
                 Ty::from(crate::types::TyKind::Variant(alternatives.clone())).to_string()
@@ -1814,7 +1813,7 @@ impl CtValue {
             // The fieldwise construction call; freezing guaranteed a matching
             // constructor exists.
             Self::Struct { name, fields } => ExprKind::Call {
-                name: name.clone(),
+                name: name.to_string(),
                 param_args: Vec::new(),
                 args: fields
                     .iter()

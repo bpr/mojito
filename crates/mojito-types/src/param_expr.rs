@@ -24,6 +24,7 @@
 pub mod fold;
 
 use crate::ct::CtValue;
+use crate::symbol_ref::SymbolRef;
 use crate::types::TyKind;
 use crate::types::{PackPredicateRef, TrivialLifecycle, Ty};
 use mojito_ast::ast::{Dtype, InfixOp, PrefixOp};
@@ -1370,7 +1371,7 @@ impl ParamContext {
         self.make(
             meta,
             ParamKind::Apply {
-                function: function.to_string(),
+                function: SymbolRef::new(function),
                 args,
             },
         )
@@ -4311,8 +4312,7 @@ pub enum ParamKind {
     /// applications of their own symbols. Only the elaborator below MIR
     /// evaluates one, on first demand.
     Apply {
-        #[serde(serialize_with = "crate::symbol_ref::serialize")]
-        function: String,
+        function: SymbolRef,
         args: Vec<ParamExpr>,
     },
     /// `param_list.tabulate`: the list of `count` elements whose element `i`
@@ -5298,7 +5298,7 @@ impl ReflectQuery {
                 .position(|(declared, _)| declared == field)
                 .ok_or_else(|| ReflectError::NoField {
                     owner: match subject.kind() {
-                        TyKind::Struct(name, _) => name.clone(),
+                        TyKind::Struct(name, _) => name.to_string(),
                         other => other.to_string(),
                     },
                     field: field.to_string(),

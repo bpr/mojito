@@ -231,12 +231,19 @@ thread_local! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::symbol_ref::SymbolRef;
     use crate::types::{TyArg, TyKind};
 
     #[test]
     fn a_section_holds_each_type_once_and_decodes_it_shared() {
-        let element = Ty::new(TyKind::Struct("W".into(), vec![TyArg::Ty(Ty::int())]));
-        let nested = Ty::new(TyKind::Struct("W".into(), vec![TyArg::Ty(element.clone())]));
+        let element = Ty::new(TyKind::Struct(
+            SymbolRef::new("W"),
+            vec![TyArg::Ty(Ty::int())],
+        ));
+        let nested = Ty::new(TyKind::Struct(
+            SymbolRef::new("W"),
+            vec![TyArg::Ty(element.clone())],
+        ));
         let values = vec![nested.clone(), element, nested, Ty::int()];
         let (encoded, section) = encoding_types(|| postcard::to_stdvec(&values));
         let encoded = encoded.expect("encodes");

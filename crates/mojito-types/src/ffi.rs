@@ -363,6 +363,7 @@ fn is_byte(ty: &Ty) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::symbol_ref::SymbolRef;
     use crate::types::canonical_simd_ty;
 
     #[test]
@@ -409,7 +410,7 @@ mod tests {
         assert!(accepts_arg(
             CType::ConstCharPtr,
             &Ty::new(TyKind::Struct(
-                "__module$std$ffi$CStringSlice".to_string(),
+                SymbolRef::new("__module$std$ffi$CStringSlice"),
                 Vec::new()
             ))
         ));

@@ -1102,10 +1102,11 @@ fn sorted_map<K: Ord + serde::Serialize, V: serde::Serialize, S: serde::Serializ
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mojito_types::symbol_ref::SymbolRef;
     use mojito_types::types::TyKind;
 
     fn over(name: &str, origin: Origin) -> Ty {
-        TyKind::Struct(name.into(), vec![TyArg::Origin(origin)]).into()
+        TyKind::Struct(SymbolRef::new(name), vec![TyArg::Origin(origin)]).into()
     }
 
     fn declaration(
@@ -1210,7 +1211,7 @@ mod tests {
             mojito_types::param_expr::MetaTy::Value(Ty::bool()),
         );
         TyKind::Struct(
-            "BagIter".into(),
+            SymbolRef::new("BagIter"),
             vec![TyArg::Val(CtValue::Expr(read)), TyArg::Origin(origin)],
         )
         .into()
@@ -1299,7 +1300,7 @@ mod tests {
                 name: "Wrap".into(),
                 params: vec![parameter],
                 template: TyKind::Struct(
-                    "Pair".into(),
+                    SymbolRef::new("Pair"),
                     vec![TyArg::Ty(param_ty(t.clone())), argument],
                 )
                 .into(),
@@ -1331,7 +1332,7 @@ mod tests {
             ),
             Some(
                 TyKind::Struct(
-                    "Pair".into(),
+                    SymbolRef::new("Pair"),
                     vec![TyArg::Ty(Ty::bool()), TyArg::Ty(Ty::int())]
                 )
                 .into()
@@ -1351,7 +1352,7 @@ mod tests {
             ),
             Some(
                 TyKind::Struct(
-                    "Pair".into(),
+                    SymbolRef::new("Pair"),
                     vec![TyArg::Ty(Ty::bool()), TyArg::Val(CtValue::Int(3))]
                 )
                 .into()
@@ -1375,7 +1376,7 @@ mod tests {
         let instance = [TyArg::Origin(Origin::Static)];
         let closed = |mutable| {
             TyKind::Struct(
-                "BagIter".into(),
+                SymbolRef::new("BagIter"),
                 vec![
                     TyArg::Val(CtValue::Bool(mutable)),
                     TyArg::Origin(Origin::Static),
@@ -1404,7 +1405,7 @@ mod tests {
             ),
             Some(
                 TyKind::Struct(
-                    "BagIter".into(),
+                    SymbolRef::new("BagIter"),
                     vec![TyArg::Val(deferred), TyArg::Origin(Origin::Unbound)],
                 )
                 .into()

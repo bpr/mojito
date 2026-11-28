@@ -96,7 +96,7 @@ pub fn direct_from_inflated_bound_call(
     let bound = std::mem::take(param_decls);
     *instruction = MirInstr::Call {
         dest: *dest,
-        func: super::FuncRef(callee.symbol.clone()),
+        func: super::FuncRef(callee.symbol.to_string()),
         raises: raises.take(),
         args: std::mem::take(args),
         kwargs: std::mem::take(kwargs),

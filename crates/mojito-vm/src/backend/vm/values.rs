@@ -3,6 +3,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 
 impl VmBackend {
@@ -379,7 +380,7 @@ impl VmBackend {
             // A held struct's storage is its one field's.
             struct_ty
                 if let Some((name, _)) = struct_ty.as_non_simd_struct()
-                    && let Some(definition) = prog.structs.get(name)
+                    && let Some(definition) = prog.structs.get(name.as_str())
                     && definition.register_field.is_some()
                     && let [(_, field)] = definition.fields.as_slice() =>
             {
@@ -387,8 +388,8 @@ impl VmBackend {
             }
             struct_ty if let Some((name, _)) = struct_ty.as_non_simd_struct() => {
                 Some(Value::Struct {
-                    name: name.clone(),
-                    fields: uninitialized_fields(&prog.structs.get(name)?.fields),
+                    name: name.to_string(),
+                    fields: uninitialized_fields(&prog.structs.get(name.as_str())?.fields),
                 })
             }
             TyKind::Tuple(_) | TyKind::PopArray { .. } => Some(uninitialized_field(ty)),
@@ -916,5 +917,5 @@ const fn string_inline_length(capacity: i64) -> usize {
 /// The type of the library `String` struct `name`, which takes no
 /// parameters.
 fn string_struct_ty(name: &str) -> Ty {
-    Ty::new(TyKind::Struct(name.to_string(), Vec::new()))
+    Ty::new(TyKind::Struct(SymbolRef::new(name), Vec::new()))
 }

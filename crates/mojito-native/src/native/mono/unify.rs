@@ -5,6 +5,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::CallableDefault;
 use mojito_types::types::TyKind;
 
@@ -109,7 +110,7 @@ pub(super) fn owner_instance_ty(
             InstanceArg::Value(value) => TyArg::Val(value),
         })
         .collect();
-    Ok(TyKind::Struct(name, ty_arguments).into())
+    Ok(TyKind::Struct(SymbolRef::new(name), ty_arguments).into())
 }
 
 pub(super) fn bind_explicit_value_arguments(

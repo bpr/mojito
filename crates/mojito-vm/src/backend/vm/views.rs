@@ -467,7 +467,10 @@ impl VmBackend {
                             .map(|value| (field, value))
                     })
                     .collect::<Result<_, _>>()?;
-                Ok(Value::Struct { name, fields })
+                Ok(Value::Struct {
+                    name: name.into_string(),
+                    fields,
+                })
             }
         }
     }
@@ -524,7 +527,10 @@ impl VmBackend {
             .layout
             .as_ref()
             .ok_or_else(|| unsupported("no program layout is configured"))?;
-        let declaration = layout.structs.get(name).ok_or_else(|| no_bytes(ty))?;
+        let declaration = layout
+            .structs
+            .get(name.as_str())
+            .ok_or_else(|| no_bytes(ty))?;
         if let Some(held) = &declaration.register_field
             && let Some((_, field)) = declaration.fields.iter().find(|(name, _)| name == held)
         {
@@ -1263,6 +1269,7 @@ fn decode_lanes(bytes: &[u8], dtype: Dtype, width: usize) -> Result<Value, Runti
 mod tests {
     use super::*;
     use mojito_types::origin::{Mutability, Origin};
+    use mojito_types::symbol_ref::SymbolRef;
     use mojito_types::types::{AddressSpaceSlot, SimdDtype, SimdWidth};
 
     fn vector(dtype: Dtype, width: i64) -> Ty {
@@ -1362,11 +1369,11 @@ mod tests {
                 vec![("a", vector(Dtype::Int8, 1)), ("b", Ty::int())],
             ),
         ]);
-        let text = Ty::new(TyKind::Struct("Text".to_string(), Vec::new()));
+        let text = Ty::new(TyKind::Struct(SymbolRef::new("Text"), Vec::new()));
         let bytes = *b"efgh\xff\xff\xff\x7fhello, world!!!!";
         let decoded = vm.decode_bytes(&bytes, &text).unwrap();
         assert_eq!(encode(&vm, &decoded, &text), bytes);
-        let padded = Ty::new(TyKind::Struct("Padded".to_string(), Vec::new()));
+        let padded = Ty::new(TyKind::Struct(SymbolRef::new("Padded"), Vec::new()));
         let value = Value::Struct {
             name: "Padded".to_string(),
             fields: vec![
@@ -1389,7 +1396,7 @@ mod tests {
     #[test]
     fn integer_address_of_a_field_decodes_to_a_view_of_its_place() {
         let vm = vm(&[("Pair", vec![("a", Ty::int()), ("b", Ty::int())])]);
-        let pair = Ty::new(TyKind::Struct("Pair".to_string(), Vec::new()));
+        let pair = Ty::new(TyKind::Struct(SymbolRef::new("Pair"), Vec::new()));
         let address = vm.place_address(3, 2, &[], &pair).unwrap();
         assert_eq!(
             vm.decode_address(address + 8, &Ty::int()),
@@ -1410,7 +1417,7 @@ mod tests {
     fn uninit_storage_holds_its_payload_bytes() {
         let vm = vm(&[]);
         let storage = Ty::new(TyKind::Struct(
-            "__UninitStorage".to_string(),
+            SymbolRef::new("__UninitStorage"),
             vec![mojito_types::types::TyArg::Ty(Ty::int())],
         ));
         let held = Value::UninitStorage(Some(Box::new(Value::Int(7))));
@@ -1452,7 +1459,7 @@ mod tests {
                 ("m", vector(Dtype::Bool, 4)),
             ],
         )]);
-        let padded = Ty::new(TyKind::Struct("Padded".to_string(), Vec::new()));
+        let padded = Ty::new(TyKind::Struct(SymbolRef::new("Padded"), Vec::new()));
         let field = |name: &str| vec![RefProjection::Field(name.to_string())];
         assert_eq!(
             gaps(&vm, &padded),

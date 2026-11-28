@@ -7,6 +7,7 @@ use mojito_ast::ast::{
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_common::token::{SourceSpan, Span, SyntaxId};
 use mojito_types::origin::OriginParamId;
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{SimdDtype, Ty};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -4870,7 +4871,7 @@ impl ExplicitDestroyInfo {
     /// declaring `@explicit_destroy`.
     pub fn default_message(name: &str) -> String {
         let shown = mojito_types::types::unqualified_type_name(&Ty::new(
-            mojito_types::types::TyKind::Struct(name.to_string(), Vec::new()),
+            mojito_types::types::TyKind::Struct(SymbolRef::new(name), Vec::new()),
         ));
         format!("type '{shown}' does not conform to 'Deinitable' and must be explicitly destroyed")
     }

@@ -4,6 +4,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 
 /// The runtime operands one subscript instruction passes its accessor
@@ -438,7 +439,7 @@ impl Specializer<'_> {
             let instance = mojito_symbol::symbol::instance_symbol(template, &owner_arguments);
             bindings.self_instance = Some((
                 template.to_string(),
-                TyKind::Struct(instance, ty_arguments).into(),
+                TyKind::Struct(SymbolRef::new(instance), ty_arguments).into(),
             ));
         }
         Ok(())

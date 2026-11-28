@@ -3,6 +3,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 
 impl Checker {
@@ -761,7 +762,7 @@ impl Checker {
             .filter_map(|(struct_name, info)| Some((struct_name, info, info.methods.get(method)?)))
             .filter(|(struct_name, info, _)| {
                 let implementation = Ty::new(TyKind::Struct(
-                    (*struct_name).clone(),
+                    SymbolRef::new(*struct_name),
                     info.self_arguments(),
                 ));
                 bounds

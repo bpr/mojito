@@ -397,7 +397,7 @@ fn constants_keep_bits_order_and_field_identity() {
         tuple(vec![CtValue::Int(2), CtValue::Int(1)])
     );
     let point = |x, y| CtValue::Struct {
-        name: "Point".to_string(),
+        name: SymbolRef::new("Point"),
         fields: vec![
             ("x".to_string(), CtValue::Int(x)),
             ("y".to_string(), CtValue::Int(y)),
@@ -409,7 +409,7 @@ fn constants_keep_bits_order_and_field_identity() {
     );
     assert_eq!(
         context.constant(point(1, 2)).expect("constant").meta(),
-        &MetaTy::value(TyKind::Struct("Point".to_string(), Vec::new()).into())
+        &MetaTy::value(TyKind::Struct(SymbolRef::new("Point"), Vec::new()).into())
     );
     // A display's spelling is materialization metadata, not identity.
     let bare = CtValue::set(None, vec![CtValue::Int(1)]);
@@ -918,7 +918,7 @@ fn param_apply_is_structural_and_unfolded() {
     // an `S[3]`.
     let n = int_param(&context, "g", 0, "n");
     let over = |argument: CtValue| {
-        MetaTy::value(TyKind::Struct("S".to_string(), vec![TyArg::Val(argument)]).into())
+        MetaTy::value(TyKind::Struct(SymbolRef::new("S"), vec![TyArg::Val(argument)]).into())
     };
     let construction = context.apply(
         "S.__init__",
@@ -953,7 +953,7 @@ fn param_apply_is_structural_and_unfolded() {
 #[test]
 fn struct_value_identity_is_its_fields() {
     let context = ParamContext::new();
-    let point = MetaTy::value(TyKind::Struct("L".to_string(), Vec::new()).into());
+    let point = MetaTy::value(TyKind::Struct(SymbolRef::new("L"), Vec::new()).into());
     let n = int_param(&context, "f", 0, "n");
     let zero = context.constant(CtValue::Int(0)).expect("constant");
     let one_arg = context.apply("L.__init__", std::slice::from_ref(&n), point.clone());
@@ -980,7 +980,7 @@ fn struct_value_identity_is_its_fields() {
         if fields == &[("v".to_string(), two)])
     );
     let frozen = CtValue::Struct {
-        name: "L".to_string(),
+        name: SymbolRef::new("L"),
         fields: vec![("v".to_string(), CtValue::Int(2))],
     };
     let answered = context
@@ -995,8 +995,8 @@ fn struct_value_identity_is_its_fields() {
 #[test]
 fn struct_value_of_own_fields_is_the_value() {
     let context = ParamContext::new();
-    let length = MetaTy::value(TyKind::Struct("L".to_string(), Vec::new()).into());
-    let other = MetaTy::value(TyKind::Struct("K".to_string(), Vec::new()).into());
+    let length = MetaTy::value(TyKind::Struct(SymbolRef::new("L"), Vec::new()).into());
+    let other = MetaTy::value(TyKind::Struct(SymbolRef::new("K"), Vec::new()).into());
     let m = context.register(ParamId::new("f", 0), "m", length.clone());
     let k = context.register(ParamId::new("f", 1), "k", length.clone());
     let read = |base: &ParamExpr| {
@@ -1028,7 +1028,7 @@ fn struct_value_of_own_fields_is_the_value() {
 #[test]
 fn dunder_application_displays_as_its_operator() {
     let context = ParamContext::new();
-    let point = MetaTy::value(TyKind::Struct("L".to_string(), Vec::new()).into());
+    let point = MetaTy::value(TyKind::Struct(SymbolRef::new("L"), Vec::new()).into());
     let n = int_param(&context, "f", 0, "n");
     let left = context.apply("L.__init__", std::slice::from_ref(&n), point.clone());
     let right = context.apply("L.__init__", &[literal(&context, 1)], point.clone());
@@ -1284,7 +1284,7 @@ fn load_from_mem_reads_a_reference() {
 fn answered_reflection_closes_its_enclosing_expression() {
     let context = ParamContext::new();
     let subject = context.register(ParamId::new("count", 0), "T", MetaTy::Type);
-    let pair = Ty::new(TyKind::Struct("Pair".to_string(), Vec::new()));
+    let pair = Ty::new(TyKind::Struct(SymbolRef::new("Pair"), Vec::new()));
     let fields = [
         ("left".to_string(), Ty::int()),
         ("right".to_string(), Ty::int()),
@@ -1356,7 +1356,7 @@ fn answered_type_member_closes_its_enclosing_expression() {
     let mut bindings = ParamBindings::new();
     bindings.bind_type(
         ParamId::new("read", 0),
-        TyKind::Struct("A".to_string(), Vec::new()).into(),
+        TyKind::Struct(SymbolRef::new("A"), Vec::new()).into(),
     );
     let replaced = context.replace(&member, &bindings).expect("replaces");
     assert!(matches!(replaced.kind(), ParamKind::TypeMember { name, .. } if name == "K"));
@@ -1366,7 +1366,7 @@ fn answered_type_member_closes_its_enclosing_expression() {
 fn expanded_type_member_is_its_application_under_a_field_read() {
     let context = ParamContext::new();
     let subject = context.register(ParamId::new("show", 0), "T", MetaTy::Type);
-    let p = MetaTy::value(TyKind::Struct("P".to_string(), Vec::new()).into());
+    let p = MetaTy::value(TyKind::Struct(SymbolRef::new("P"), Vec::new()).into());
     let member = context.type_member(&subject, "V", &[], p.clone());
     let read = context
         .field(&member, "a", MetaTy::int())
@@ -1396,16 +1396,16 @@ fn frozen_collection_parameter_projection() {
     let context = ParamContext::detached();
     // `List` stores an `Allocation` whose `ThinAllocation` holds the buffer.
     let list = |memory, size| CtValue::Struct {
-        name: "List$mono$Int".into(),
+        name: SymbolRef::new("List$mono$Int"),
         fields: vec![
             (
                 "_storage".into(),
                 CtValue::Struct {
-                    name: "Allocation$mono$TInt".into(),
+                    name: SymbolRef::new("Allocation$mono$TInt"),
                     fields: vec![(
                         "_alloc".into(),
                         CtValue::Struct {
-                            name: "ThinAllocation$mono$TInt".into(),
+                            name: SymbolRef::new("ThinAllocation$mono$TInt"),
                             fields: vec![("_ptr".into(), CtValue::Pointer { memory, offset: 0 })],
                         },
                     )],
@@ -1453,7 +1453,7 @@ fn type_comparison_is_a_bool_decided_by_type_identity() {
     assert_eq!(folded.as_constant(), Some(&CtValue::Bool(true)));
 
     let boxed = |name: &str, element: TyKind| -> Ty {
-        TyKind::Struct(name.to_string(), vec![TyArg::Ty(element.into())]).into()
+        TyKind::Struct(SymbolRef::new(name), vec![TyArg::Ty(element.into())]).into()
     };
     let minted = CtValue::Type(boxed("Box$mono$TInt", Ty::int().kind().clone()));
     let spelled = CtValue::Type(boxed("Box", Ty::int().kind().clone()));
@@ -1555,7 +1555,7 @@ fn bind_params_folds_a_function_symbol_to_its_specialization() {
     assert_eq!(
         applied.as_constant(),
         Some(&CtValue::FuncSymbol(crate::ct::FuncSymbolRef {
-            symbol: "twice".to_string(),
+            symbol: SymbolRef::new("twice"),
             arguments: vec![TyArg::Val(CtValue::Int(4))],
         }))
     );
@@ -1593,7 +1593,7 @@ fn bind_params_keeps_a_generic_callable_binder_symbolic() {
     assert_eq!(
         folded.as_constant(),
         Some(&CtValue::FuncSymbol(crate::ct::FuncSymbolRef {
-            symbol: "twice".to_string(),
+            symbol: SymbolRef::new("twice"),
             arguments: vec![TyArg::Val(CtValue::Int(4))],
         }))
     );

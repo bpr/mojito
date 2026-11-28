@@ -11,6 +11,7 @@ use super::*;
 use mojito_ast::ast::trait_entry_names;
 use mojito_common::timing;
 use mojito_symbol::symbol::OverloadLookup;
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 use mojito_types::types::{FuncTy, GenericFuncTy, TransferSet};
 
@@ -4010,7 +4011,7 @@ impl Checker {
         capture: &mojito_checked::checked::CheckedCapture,
     ) -> Option<mojito_checked::checked::CheckedClosureStorage> {
         let (name, _) = capture.ty.kind().as_non_pointer_struct()?;
-        let site = self.closure_sites.get(name)?;
+        let site = self.closure_sites.get(name.as_str())?;
         (self.fact(site, |facts| facts.statement_binding.as_ref()) == Some(capture.binding))
             .then(|| self.fact(site, |facts| facts.closure_storage.as_deref()))
             .flatten()
@@ -4668,7 +4669,7 @@ impl Checker {
             },
         );
         self.closure_sites.insert(name.clone(), site.clone());
-        Some(TyKind::Struct(name, arguments).into())
+        Some(TyKind::Struct(SymbolRef::new(name), arguments).into())
     }
 
     /// Register the type a function of type `signature` inflates to where

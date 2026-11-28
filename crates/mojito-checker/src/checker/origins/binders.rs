@@ -123,12 +123,12 @@ impl Checker {
                 )));
             };
             let Some(info) = self.structs.get(name) else {
-                return Err(TypeError::UndefinedVariable(name.clone()));
+                return Err(TypeError::UndefinedVariable(name.to_string()));
             };
             let Some((_, field_ty)) = info.fields.iter().find(|(candidate, _)| candidate == field)
             else {
                 return Err(TypeError::NoSuchField {
-                    object_type: name.clone(),
+                    object_type: name.to_string(),
                     field: field.clone(),
                 });
             };
@@ -141,7 +141,7 @@ impl Checker {
             ));
         };
         let Some(info) = self.structs.get(callee_struct) else {
-            return Err(TypeError::UndefinedVariable(callee_struct.clone()));
+            return Err(TypeError::UndefinedVariable(callee_struct.to_string()));
         };
         let candidates: Vec<_> = info
             .methods

@@ -657,7 +657,7 @@ pub(super) fn erased_instance_value(prog: &Prog, value: Value, ty: &Ty) -> Value
                 })
                 .collect();
             Value::Struct {
-                name: erased.clone(),
+                name: erased.to_string(),
                 fields,
             }
         }

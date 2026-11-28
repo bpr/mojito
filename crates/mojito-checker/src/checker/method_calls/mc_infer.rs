@@ -2,6 +2,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 
 impl Checker {
@@ -34,13 +35,16 @@ impl Checker {
             .structs_declaring(method)
             .filter(|(name, info)| {
                 let implementation =
-                    Ty::new(TyKind::Struct((*name).clone(), info.self_arguments()));
+                    Ty::new(TyKind::Struct(SymbolRef::new(*name), info.self_arguments()));
                 bounds
                     .iter()
                     .all(|bound| self.conforms_to(&implementation, bound))
             })
             .flat_map(|(name, info)| {
-                let self_ty = Ty::new(TyKind::Struct(name.clone(), info.self_arguments()));
+                let self_ty = Ty::new(TyKind::Struct(
+                    SymbolRef::new(name.clone()),
+                    info.self_arguments(),
+                ));
                 info.methods[method]
                     .iter()
                     .map(|signature| {

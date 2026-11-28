@@ -51,6 +51,7 @@ use mojito_symbol::symbol::{LiftedOwner, lifted_owner};
 use mojito_types::ct::CtValue;
 use mojito_types::origin::Mutability;
 use mojito_types::param_expr::{MetaTy, ParamBindings, ParamContext, ParamExpr, ParamKind};
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
     ParamDecl, Ty, TyArg, TyKind, default_literal, mentions, names_binder,
     replace_argument_parameters, replace_parameters,
@@ -1004,7 +1005,7 @@ fn keyword_collector_type(
 ) -> Option<Ty> {
     let collector = |element: Ty| {
         Ty::new(TyKind::Struct(
-            mojito_symbol::symbol::KEYWORD_COLLECTOR_STRUCT.to_string(),
+            SymbolRef::new(mojito_symbol::symbol::KEYWORD_COLLECTOR_STRUCT),
             vec![TyArg::Ty(element)],
         ))
     };

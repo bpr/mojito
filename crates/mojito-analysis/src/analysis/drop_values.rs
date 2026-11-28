@@ -733,13 +733,14 @@ fn level_fields(ty: &Ty, declarations: &MirDeclarations) -> Option<Vec<(OwnedSte
 mod tests {
     use super::*;
     use mojito_mir::mir::{MirBlock, MirTerm};
+    use mojito_types::symbol_ref::SymbolRef;
 
     fn tuple(items: Vec<Ty>) -> Ty {
         Ty::new(TyKind::Tuple(items))
     }
 
     fn droppable() -> Ty {
-        Ty::new(TyKind::Struct("D".into(), Vec::new()))
+        Ty::new(TyKind::Struct(SymbolRef::new("D"), Vec::new()))
     }
 
     /// The place of the elements at `path` of variable 0, of type `root`.

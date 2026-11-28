@@ -2,6 +2,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 
 /// A bracket over a static read through its struct, as
@@ -218,7 +219,7 @@ impl Checker {
             && arguments.is_empty()
             && expected.is_none_or(|expected| expected.callable().is_none())
             && self.conforms_to(
-                &TyKind::Struct(owner.clone(), receiver.clone()).into(),
+                &TyKind::Struct(SymbolRef::new(owner.clone()), receiver.clone()).into(),
                 "Movable",
             )
         {
@@ -390,7 +391,7 @@ impl Checker {
             // Lowering names the static by, and hands the elaborator, the
             // instance the receiver denotes.
             self.record_at(object.source_span()).ty =
-                Some(TyKind::Struct(name.to_string(), arguments.into_owned()).into());
+                Some(TyKind::Struct(SymbolRef::new(name), arguments.into_owned()).into());
             // A receiver spelled through an alias names no struct for
             // lowering to compose the symbol from.
             self.record_at(span.clone())

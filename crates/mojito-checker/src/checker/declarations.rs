@@ -7,6 +7,7 @@ use super::patterns::StmtReach;
 use super::*;
 use mojito_ast::ast::DeclaredParam;
 use mojito_types::ct::FuncSymbolRef;
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{FuncTy, GenericFuncTy};
 use mojito_types::types::{LitOriginMut, TyKind, nominal_parts};
 use std::borrow::Cow;
@@ -1145,7 +1146,7 @@ impl Checker {
             if let Some(only) = tp.lone_bound()
                 && self.structs.contains_key(only)
             {
-                let ty = TyKind::Struct(only.to_string(), Vec::new());
+                let ty = TyKind::Struct(SymbolRef::new(only), Vec::new());
                 let decl = self.value_param_decl(tp, binder_id(decls.len()), ty.into())?;
                 self.push_value_param(&mut decls, decl);
                 continue;
@@ -2053,7 +2054,10 @@ impl Checker {
                     .map(|instantiation| &instantiation.arguments)
             })
             .unwrap_or_default();
-        FuncSymbolRef { symbol, arguments }
+        FuncSymbolRef {
+            symbol: SymbolRef::new(symbol),
+            arguments,
+        }
     }
 
     /// The generic signature of the module function lowered as `symbol`,
@@ -3496,7 +3500,7 @@ impl Checker {
             )));
         };
         let no_constructor = || TypeError::BadCall {
-            func: name.clone(),
+            func: name.to_string(),
             reason: "no matching constructor for a call with no arguments".to_string(),
         };
         let info = self.structs.get(name).ok_or_else(no_constructor)?;
@@ -3547,7 +3551,7 @@ impl Checker {
             [(_, sig)] => *sig,
             _ => {
                 return Err(TypeError::BadCall {
-                    func: name.clone(),
+                    func: name.to_string(),
                     reason: "ambiguous overloaded constructor call".to_string(),
                 });
             }
@@ -6569,7 +6573,7 @@ impl Checker {
         };
         let masked_known = |arguments: &[TyArg], known: &[Option<TyArg>]| -> Ty {
             TyKind::Struct(
-                name.to_string(),
+                SymbolRef::new(name),
                 arguments
                     .iter()
                     .zip(known)
@@ -6646,7 +6650,7 @@ impl Checker {
         // a free one is solved as an unrefined construction solves it.
         let masked = |arguments: &[TyArg]| -> Ty {
             TyKind::Struct(
-                name.to_string(),
+                SymbolRef::new(name),
                 arguments
                     .iter()
                     .zip(&defined)
@@ -7226,7 +7230,7 @@ fn open_specialization(
         .collect::<Option<Vec<_>>>()?;
     let generator = params
         .constant_typed(
-            CtValue::FuncSymbol(FuncSymbolRef::bare(&symbol.symbol)),
+            CtValue::FuncSymbol(FuncSymbolRef::bare(symbol.symbol.as_str())),
             mojito_types::param_expr::MetaTy::value(ty.clone()),
         )
         .ok()?;
@@ -7831,7 +7835,7 @@ fn bind_instance_origins(
 /// struct's (`SIMD`'s) arguments fold as its `Ty` does, so a bracket's
 /// `SIMDLength(1)` application and a refinement's folded `1` agree.
 fn canonical_arguments(name: &str, arguments: &[TyArg]) -> Vec<TyArg> {
-    let instance: Ty = TyKind::Struct(name.to_string(), arguments.to_vec()).into();
+    let instance: Ty = TyKind::Struct(SymbolRef::new(name), arguments.to_vec()).into();
     mojito_types::types::nominal_parts(&instance).map_or_else(
         || arguments.to_vec(),
         |(_, arguments)| arguments.into_owned(),

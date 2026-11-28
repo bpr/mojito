@@ -1174,6 +1174,7 @@ fn check_invariants(program: &MirProgram) -> Result<(), PlironError> {
 mod tests {
     use super::*;
     use mojito_mir::mir::Reg;
+    use mojito_types::symbol_ref::SymbolRef;
 
     /// "Invalid IR fails verification": a value-returning function whose body
     /// returns nothing is rejected by the pliron verifier as a
@@ -1243,7 +1244,7 @@ mod tests {
             }
         }
 
-        let point = Ty::new(TyKind::Struct("Point".to_string(), Vec::new()));
+        let point = Ty::new(TyKind::Struct(SymbolRef::new("Point"), Vec::new()));
         let init_symbol = mojito_symbol::symbol::method_symbol(
             "Point",
             "__init__",

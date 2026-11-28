@@ -8,6 +8,7 @@
 
 use mojito::check_program;
 use mojito::mir::verify::{verify, verify_function_in};
+use mojito::symbol_ref::SymbolRef;
 use mojito::types::TyKind;
 use std::path::Path;
 
@@ -395,7 +396,7 @@ fn verifier_reads_a_whole_pointer_slot_as_the_pointer() {
 fn stored_ref_place(mutability: mojito::Mutability) -> MirPlace {
     let mut place = MirPlace::root(
         0,
-        Some(TyKind::Struct("Holder".to_string(), Vec::new()).into()),
+        Some(TyKind::Struct(SymbolRef::new("Holder"), Vec::new()).into()),
     );
     place.project(
         Proj::Field("src".to_string()),
@@ -2665,7 +2666,7 @@ fn verifier_distinguishes_method_result_abi_from_a_reference_shaped_value() {
             &[
                 (
                     0,
-                    TyKind::Struct("OpaqueIterator".to_string(), Vec::new()).into(),
+                    TyKind::Struct(SymbolRef::new("OpaqueIterator"), Vec::new()).into(),
                 ),
                 (1, result_ty.clone()),
             ],
@@ -2821,7 +2822,7 @@ fn verifier_rejects_a_method_call_spread_of_a_non_pack_register() {
             ),
             3,
             &[
-                (0, TyKind::Struct("Sink".to_string(), Vec::new()).into()),
+                (0, TyKind::Struct(SymbolRef::new("Sink"), Vec::new()).into()),
                 (1, Ty::int()),
                 (2, Ty::none()),
             ],
@@ -3066,7 +3067,7 @@ fn register_end_findings_in(
 /// The findings of `blocks` about owned registers read after their end,
 /// in [`register_end_findings`]' function; `%r2` is `S` too.
 fn register_read_findings(blocks: MirBlock) -> Vec<String> {
-    let s = Ty::new(TyKind::Struct("S".into(), Vec::new()));
+    let s = Ty::new(TyKind::Struct(SymbolRef::new("S"), Vec::new()));
     owned_register_findings(blocks, &[(2, s)], MirDeclarations::default())
         .into_iter()
         .filter(|finding| finding.contains("reads owned register"))
@@ -3080,7 +3081,7 @@ fn owned_register_findings(
     more: &[(u32, Ty)],
     declarations: MirDeclarations,
 ) -> Vec<String> {
-    let s = Ty::new(TyKind::Struct("S".into(), Vec::new()));
+    let s = Ty::new(TyKind::Struct(SymbolRef::new("S"), Vec::new()));
     let mut types = vec![(0, s.clone()), (1, Ty::bool())];
     types.extend_from_slice(more);
     let n_regs = types.iter().map(|(reg, _)| reg + 1).max().unwrap_or(0);
@@ -3179,7 +3180,10 @@ fn verifier_rejects_a_read_of_an_ended_owned_register() {
     };
     let load_y = MirInstr::LoadPlace {
         dest: Reg(2),
-        place: MirPlace::root(1, Some(Ty::new(TyKind::Struct("S".into(), Vec::new())))),
+        place: MirPlace::root(
+            1,
+            Some(Ty::new(TyKind::Struct(SymbolRef::new("S"), Vec::new()))),
+        ),
     };
     let before = [copy_x_and_condition(), vec![copy_r0.clone(), STORE_R0_IN_Y]].concat();
     assert!(register_read_findings(block(before, MirTerm::Return(None))).is_empty());
@@ -3229,7 +3233,7 @@ fn verifier_rejects_a_drop_of_an_argument_a_bound_call_took() {
                 arity: 1,
                 dispatch: dispatch.into(),
                 param_names: vec!["t".into()],
-                param_types: vec![Ty::new(TyKind::Struct("S".into(), Vec::new()))],
+                param_types: vec![Ty::new(TyKind::Struct(SymbolRef::new("S"), Vec::new()))],
                 defaults: vec![None],
                 param_conventions: vec![Some(mojito::ast::ArgConvention::Var)],
                 variadic_index: None,
@@ -3292,7 +3296,7 @@ fn verifier_rejects_a_drop_of_an_argument_a_bound_call_took() {
 /// is still the caller's to destroy, where an owned pack takes it.
 #[test]
 fn verifier_accepts_a_drop_of_an_element_a_borrowed_pack_holds() {
-    let s = Ty::new(TyKind::Struct("S".into(), Vec::new()));
+    let s = Ty::new(TyKind::Struct(SymbolRef::new("S"), Vec::new()));
     let load_y = MirInstr::LoadPlace {
         dest: Reg(2),
         place: MirPlace::root(1, Some(s.clone())),
@@ -3415,7 +3419,7 @@ fn verifier_rejects_a_destroy_of_a_memory_only_register() {
 /// of `x` passes.
 #[test]
 fn verifier_accepts_a_deinit_receiver_named_by_its_operand() {
-    let s = Ty::new(TyKind::Struct("S".into(), Vec::new()));
+    let s = Ty::new(TyKind::Struct(SymbolRef::new("S"), Vec::new()));
     let x = MirPlace::root(0, Some(s.clone()));
     let addressed = vec![
         MirInstr::MakeRef {

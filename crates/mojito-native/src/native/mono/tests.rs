@@ -1,6 +1,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_mir::mir::MirTerm;
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 
 fn host_target() -> Option<NativeTarget> {
@@ -371,7 +372,10 @@ fn a_trait_member_binds_its_self_from_the_receiver_alone() {
     super::infer::bind_trait_self(&pattern, &Ty::bool(), &mut bindings).unwrap();
     assert_eq!(bindings.types.get(&self_binder), Some(&Ty::bool()));
     let mut bindings = Bindings::default();
-    let list = Ty::new(TyKind::Struct("List".into(), vec![TyArg::Ty(Ty::int())]));
+    let list = Ty::new(TyKind::Struct(
+        SymbolRef::new("List"),
+        vec![TyArg::Ty(Ty::int())],
+    ));
     super::infer::bind_trait_self(&list, &list, &mut bindings).unwrap();
     assert!(bindings.types.is_empty());
 }
@@ -471,14 +475,18 @@ fn colliding_instances_share_only_modulo_pointer_elements() {
     assert!(!fields_equivalent(
         &[(
             "_storage".into(),
-            TyKind::Struct("__UninitStorage".into(), vec![TyArg::Ty(Ty::int())]).into(),
+            TyKind::Struct(
+                SymbolRef::new("__UninitStorage"),
+                vec![TyArg::Ty(Ty::int())]
+            )
+            .into(),
         )],
         &[(
             "_storage".into(),
             TyKind::Struct(
-                "__UninitStorage".into(),
+                SymbolRef::new("__UninitStorage"),
                 vec![TyArg::Ty(
-                    TyKind::Struct("Recorder".into(), Vec::new()).into()
+                    TyKind::Struct(SymbolRef::new("Recorder"), Vec::new()).into()
                 )],
             )
             .into(),
@@ -510,7 +518,7 @@ fn substitution_resolves_nested_type_and_value_arguments() {
         CtValue::Int(4),
     );
     let ty = Ty::new(TyKind::Struct(
-        "Buffer".into(),
+        SymbolRef::new("Buffer"),
         vec![
             TyArg::Ty(
                 TyKind::Param {
@@ -564,7 +572,7 @@ fn value_binders_sharing_a_spelling_keep_their_own_solutions() {
         )))
     };
     let ty = Ty::new(TyKind::Struct(
-        "Grid".into(),
+        SymbolRef::new("Grid"),
         vec![reference("Grid.resize"), reference("Grid")],
     ));
     let substituted = substitute_ty(&ty, &bindings).unwrap();
@@ -955,7 +963,7 @@ fn demanded_member_its_instance_disproves_is_an_error() {
         .expect("`Int` is `Defaultable`");
     let unavailable = slot_bindings(
         &specializer,
-        TyKind::Struct("NoDefault".into(), Vec::new()).into(),
+        TyKind::Struct(SymbolRef::new("NoDefault"), Vec::new()).into(),
     );
     let error = specializer
         .enqueue(&nullary_slot_init(), unavailable, Vec::new())
@@ -1034,7 +1042,7 @@ fn trivial_value_and_pack_clauses_are_decided() {
         let template = &specializer.structs["Cell"];
         let mut bindings = specializer.base_bindings();
         let arguments = [
-            TyArg::Ty(TyKind::Struct(argument.into(), Vec::new()).into()),
+            TyArg::Ty(TyKind::Struct(SymbolRef::new(argument), Vec::new()).into()),
             TyArg::Val(CtValue::Int(n)),
         ];
         bind_ty_args(&template.param_decls, &arguments, &mut bindings).unwrap();
@@ -1067,7 +1075,7 @@ fn trivial_value_and_pack_clauses_are_decided() {
         CtValue::Tuple(
             [
                 Ty::int(),
-                TyKind::Struct("Tracked".into(), Vec::new()).into(),
+                TyKind::Struct(SymbolRef::new("Tracked"), Vec::new()).into(),
             ]
             .map(CtValue::Type)
             .to_vec(),
@@ -1076,7 +1084,7 @@ fn trivial_value_and_pack_clauses_are_decided() {
     // A type parameter bound to a minted instance is the type its template
     // spelling names.
     let boxed = |name: &str, element: Ty| -> Ty {
-        TyKind::Struct(name.into(), vec![TyArg::Ty(element)]).into()
+        TyKind::Struct(SymbolRef::new(name), vec![TyArg::Ty(element)]).into()
     };
     let element = test_binder("T");
     bindings
@@ -1114,10 +1122,10 @@ fn trivial_value_and_pack_clauses_are_decided() {
             mojito_types::types::TrivialLifecycle::Copyable,
             ConstraintOperand::Type(
                 TyKind::Struct(
-                    "Tuple".into(),
+                    SymbolRef::new("Tuple"),
                     vec![
                         TyArg::Ty(Ty::int()),
-                        TyArg::Ty(TyKind::Struct(element.into(), Vec::new()).into()),
+                        TyArg::Ty(TyKind::Struct(SymbolRef::new(element), Vec::new()).into()),
                     ],
                 )
                 .into(),
@@ -1166,8 +1174,11 @@ fn a_struct_conformance_is_decided_from_its_declaration_when_asked() {
     assert!(compiled.imported_package().is_some());
     let program = compiled.drop_elaborated_mir();
     let specializer = Specializer::new(program, None);
-    let list = Ty::new(TyKind::Struct("List".into(), vec![TyArg::Ty(Ty::int())]));
-    let book = Ty::new(TyKind::Struct("Book".into(), Vec::new()));
+    let list = Ty::new(TyKind::Struct(
+        SymbolRef::new("List"),
+        vec![TyArg::Ty(Ty::int())],
+    ));
+    let book = Ty::new(TyKind::Struct(SymbolRef::new("Book"), Vec::new()));
     let conforms =
         |ty: &Ty, trait_name: &str| specializer.type_conforms(ty, trait_name, &mut HashSet::new());
     // The package answered no clause ahead of use: `List` decides
@@ -2245,7 +2256,7 @@ fn an_instance_erases_the_struct_argument_of_a_removed_parameter() {
     let callees = main_callees(&specialized, "fb");
     assert_eq!(callees, ["fb$mono", "fb$mono"], "one `fb` for both boxes");
     let erased: Ty = TyKind::Struct(
-        "Box$mono$V$5fREMOVED$5fARG".into(),
+        SymbolRef::new("Box$mono$V$5fREMOVED$5fARG"),
         vec![TyArg::Val(CtValue::RemovedArg)],
     )
     .into();

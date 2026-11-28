@@ -2,6 +2,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 
 /// What a static call bound its struct application to: the instance's
@@ -249,7 +250,7 @@ impl Checker {
         self.record_declared_attributes(object.source_span(), &receiver.attributes);
         if !receiver.arguments.is_empty() {
             self.record_at(object.source_span()).ty =
-                Some(TyKind::Struct(sname.to_string(), receiver.arguments.clone()).into());
+                Some(TyKind::Struct(SymbolRef::new(sname), receiver.arguments.clone()).into());
         }
     }
 

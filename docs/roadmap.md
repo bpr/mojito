@@ -909,20 +909,10 @@ slice.
     `replaceAllSymbolUses` does, without re-serializing.
   - Retype `MakeClosure::function`, `Const::Function`, every `resolved`,
     `MirSubscriptCall::target`, and the checked
-    `CheckedIteratorCall::target` and `CheckedConst` targets as one
-    `SymbolRef` type that serializes tagged, beside `FuncRef`.
+    `CheckedIteratorCall::target` and `CheckedConst` targets as
+    `mojito_types::symbol_ref::SymbolRef`, the type a struct type's name
+    already has, and drop that module's `serialize_with` functions.
   - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R935 A struct type's name is an untyped string**
-
-  `TyKind::Struct`, `CtValue::Struct`, and `ParamKind::Apply` hold their
-  symbol as a `String` that only a `serialize_with` tags as a reference.
-  - Upstream's struct type and `kgen.param` application hold a typed
-    symbol reference.
-  - `TyKind::Struct` has some 630 construction and match sites, so it is its
-    own session after the MIR fields.
-  - Depends on R934.
   - Model: Opus, Not Planned.
 
 ### Measure Instantiation And Test The Passes That Shrink It

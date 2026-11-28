@@ -8,6 +8,7 @@ use mojito::mir::{
     MirSubscriptArg, MirTerm, Proj, Reg, SpanTable, UseMode, lower_cfg, lower_program,
     nested_instructions,
 };
+use mojito::symbol_ref::SymbolRef;
 use mojito::types::TyKind;
 use mojito::{Compiler, SemanticAdjustment, Ty};
 use std::collections::HashMap;
@@ -3958,7 +3959,7 @@ fn mir_declarations_carry_generic_free_and_method_keyword_collectors() {
             .expect("keyword collector element")
             .clone();
         let body_type = Ty::new(mojito::TyKind::Struct(
-            "StringDict".into(),
+            SymbolRef::new("StringDict"),
             vec![mojito::types::TyArg::Ty(element)],
         ));
         let function = collector_body(name);
@@ -8345,7 +8346,7 @@ def main() raises:
                     mojito::param_expr::ParamKind::Apply { function, args }
                         if function.starts_with("$default$") =>
                     {
-                        Some((function.clone(), args.len()))
+                        Some((function.to_string(), args.len()))
                     }
                     _ => None,
                 },

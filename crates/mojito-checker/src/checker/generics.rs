@@ -5,6 +5,7 @@ use super::constraints::LACKING_EVIDENCE;
 use super::*;
 pub(super) use mojito_symbol::symbol::materialized_pack_element;
 use mojito_types::origin::{RefSig, SigOrigin};
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 use mojito_types::types::{FuncTy, GenericFuncTy};
 pub use mojito_types::types::{map_tyargs, substitute};
@@ -2579,7 +2580,7 @@ impl Checker {
         // An initializer's `out self` is its result, as upstream's
         // `__init__` is a function returning the struct it initializes; an
         // instance method's receiver is its first parameter.
-        let instance = TyKind::Struct(owner.to_string(), receiver.to_vec()).into();
+        let instance = TyKind::Struct(SymbolRef::new(owner), receiver.to_vec()).into();
         let statics = signatures
             .iter()
             .filter(|sig| !sig.takes_ref_receiver())

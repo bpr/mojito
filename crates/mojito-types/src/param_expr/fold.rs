@@ -1011,6 +1011,7 @@ mod tests {
     };
     use crate::ct::{CtLane, CtValue, KgenTarget};
     use crate::param_expr::ParamOp;
+    use crate::symbol_ref::SymbolRef;
     use mojito_ast::ast::{Dtype, InfixOp};
     use mojito_common::literal::{FloatLiteral, IntLiteral};
 
@@ -1100,7 +1101,7 @@ mod tests {
     #[test]
     fn data_to_str_reads_each_view_through_its_storage() {
         let view = |text: &str, offset: i64, length: i64| CtValue::Struct {
-            name: "StringSpan".to_string(),
+            name: SymbolRef::new("StringSpan"),
             fields: vec![
                 (
                     "_data".to_string(),

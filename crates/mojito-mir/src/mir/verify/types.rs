@@ -843,6 +843,7 @@ mod tests {
     use mojito_ast::ast::InfixOp;
     use mojito_types::ct::CtValue;
     use mojito_types::param_expr::{MetaTy, ParamExpr, ParamId};
+    use mojito_types::symbol_ref::SymbolRef;
     use mojito_types::types::TyArg;
 
     fn validate_unscoped(ty: &Ty) -> Result<(), String> {
@@ -850,7 +851,7 @@ mod tests {
     }
 
     fn sized(size: ParamExpr) -> Ty {
-        TyKind::Struct("Buf".into(), vec![TyArg::Val(size.into_value())]).into()
+        TyKind::Struct(SymbolRef::new("Buf"), vec![TyArg::Val(size.into_value())]).into()
     }
 
     fn plus(context: &ParamContext, parameter: &ParamExpr, offset: i64) -> ParamExpr {
@@ -896,7 +897,7 @@ mod tests {
         .expect("instantiation");
         assert_eq!(
             bound,
-            TyKind::Struct("Buf".into(), vec![TyArg::Val(CtValue::Int(4))])
+            TyKind::Struct(SymbolRef::new("Buf"), vec![TyArg::Val(CtValue::Int(4))])
         );
     }
 
@@ -950,7 +951,7 @@ mod tests {
     #[test]
     fn an_erased_struct_argument_agrees_with_every_instance() {
         let pair = |name: &str, a: CtValue, b: CtValue| -> Ty {
-            TyKind::Struct(name.into(), vec![TyArg::Val(a), TyArg::Val(b)]).into()
+            TyKind::Struct(SymbolRef::new(name), vec![TyArg::Val(a), TyArg::Val(b)]).into()
         };
         let erased = pair(
             "Pair$mono$V$REMOVED$ARG$V2",

@@ -15,6 +15,7 @@ use crate::param_expr::{
     HoleKind, MetaTy, ParamBindings, ParamContext, ParamError, ParamExpr, ParamId, ParamKind,
     ParamRef,
 };
+use crate::symbol_ref::SymbolRef;
 use mojito_ast::ast::{ArgConvention, Dtype};
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 
@@ -568,7 +569,7 @@ impl fmt::Display for AddressSpaceSlot {
 /// Upstream's `AddressSpace` (`std.memory.address_space`), the type of a
 /// pointer's address-space slot.
 pub fn address_space_ty() -> Ty {
-    TyKind::Struct(ADDRESS_SPACE_TYPE_NAME.to_string(), Vec::new()).into()
+    TyKind::Struct(SymbolRef::new(ADDRESS_SPACE_TYPE_NAME), Vec::new()).into()
 }
 
 /// Whether `ty` is upstream's `AddressSpace`.
@@ -579,7 +580,7 @@ pub fn is_address_space(ty: &Ty) -> bool {
 /// The closed `AddressSpace(space)`: its one `SIMDLength` field `_value`.
 pub fn address_space_value(space: u32) -> CtValue {
     CtValue::Struct {
-        name: ADDRESS_SPACE_TYPE_NAME.to_string(),
+        name: SymbolRef::new(ADDRESS_SPACE_TYPE_NAME),
         fields: vec![(
             ADDRESS_SPACE_VALUE_FIELD.to_string(),
             simd_length_value(i64::from(space)),
@@ -627,7 +628,7 @@ pub fn address_space_of_value(value: &CtValue) -> Option<u32> {
 
 /// Upstream's `SIMDLength`, the type of a `SIMD` width slot.
 pub fn simd_length_ty() -> Ty {
-    TyKind::Struct(SIMD_LENGTH_TYPE_NAME.to_string(), Vec::new()).into()
+    TyKind::Struct(SymbolRef::new(SIMD_LENGTH_TYPE_NAME), Vec::new()).into()
 }
 
 /// Whether `ty` is upstream's `SIMDLength`.
@@ -649,7 +650,7 @@ pub fn is_dtype(ty: &Ty) -> bool {
 /// the struct over its one `#kgen.dtype.constant` field.
 pub fn dtype_value(dtype: Dtype) -> CtValue {
     CtValue::Struct {
-        name: DTYPE_TYPE_NAME.to_string(),
+        name: SymbolRef::new(DTYPE_TYPE_NAME),
         fields: vec![(
             crate::ct::MLIR_VALUE_FIELD.to_string(),
             CtValue::Dtype(dtype),
@@ -687,7 +688,7 @@ pub fn simd_length_image(
 /// one `index` field the count.
 pub fn simd_length_value(lanes: i64) -> CtValue {
     CtValue::Struct {
-        name: SIMD_LENGTH_TYPE_NAME.to_string(),
+        name: SymbolRef::new(SIMD_LENGTH_TYPE_NAME),
         fields: vec![(
             crate::ct::MLIR_VALUE_FIELD.to_string(),
             CtValue::Index(lanes),
@@ -984,10 +985,7 @@ pub enum TyKind {
     /// order. The tail is part of the checked identity (`P[origin_of(xs)]` and
     /// `P[origin_of(ys)]` are different types, as upstream) and erases from
     /// the runtime ABI: mangling, layout, and MIR verification ignore it.
-    Struct(
-        #[serde(serialize_with = "crate::symbol_ref::serialize")] String,
-        Vec<TyArg>,
-    ),
+    Struct(SymbolRef, Vec<TyArg>),
     /// Compile-time-only list shape used while materializing `CtValue::List`.
     /// Checked executable List values use `Struct("List", ...)`.
     ComptimeList(Ty),
@@ -1223,7 +1221,7 @@ impl Ty {
     pub fn bool() -> Self {
         static TY: LazyLock<Ty> = LazyLock::new(|| {
             Ty(Arc::new(TyNode::new(TyKind::Struct(
-                BOOL_TYPE_NAME.to_string(),
+                SymbolRef::new(BOOL_TYPE_NAME),
                 Vec::new(),
             ))))
         });
@@ -1233,7 +1231,7 @@ impl Ty {
     pub fn none_type() -> Self {
         static TY: LazyLock<Ty> = LazyLock::new(|| {
             Ty(Arc::new(TyNode::new(TyKind::Struct(
-                NONE_TYPE_NAME.to_string(),
+                SymbolRef::new(NONE_TYPE_NAME),
                 Vec::new(),
             ))))
         });
@@ -1262,7 +1260,7 @@ impl Ty {
     pub fn dtype() -> Self {
         static TY: LazyLock<Ty> = LazyLock::new(|| {
             Ty(Arc::new(TyNode::new(TyKind::Struct(
-                DTYPE_TYPE_NAME.to_string(),
+                SymbolRef::new(DTYPE_TYPE_NAME),
                 Vec::new(),
             ))))
         });
@@ -1272,7 +1270,7 @@ impl Ty {
     pub fn error() -> Self {
         static TY: LazyLock<Ty> = LazyLock::new(|| {
             Ty(Arc::new(TyNode::new(TyKind::Struct(
-                ERROR_TYPE_NAME.to_string(),
+                SymbolRef::new(ERROR_TYPE_NAME),
                 Vec::new(),
             ))))
         });
@@ -1343,7 +1341,7 @@ impl Ty {
     /// [`CtValue::KgenString`] or a `!kgen.string` expression.
     pub fn string_literal_at(slot: CtValue) -> Self {
         Self::new(TyKind::Struct(
-            STRING_LITERAL_TYPE_NAME.to_string(),
+            SymbolRef::new(STRING_LITERAL_TYPE_NAME),
             vec![TyArg::Val(slot)],
         ))
     }
@@ -1368,7 +1366,7 @@ impl Ty {
     /// [`CtValue::PopIntLiteral`] or a `!pop.int_literal` expression.
     pub fn int_literal_at(slot: CtValue) -> Self {
         Self::new(TyKind::Struct(
-            INT_LITERAL_TYPE_NAME.to_string(),
+            SymbolRef::new(INT_LITERAL_TYPE_NAME),
             vec![TyArg::Val(slot)],
         ))
     }
@@ -1377,7 +1375,7 @@ impl Ty {
     /// `!pop.float_literal` slot.
     pub fn float_literal_at(slot: CtValue) -> Self {
         Self::new(TyKind::Struct(
-            FLOAT_LITERAL_TYPE_NAME.to_string(),
+            SymbolRef::new(FLOAT_LITERAL_TYPE_NAME),
             vec![TyArg::Val(slot)],
         ))
     }
@@ -1549,7 +1547,7 @@ impl Ty {
         address_space: AddressSpaceSlot,
     ) -> Self {
         Self::new(TyKind::Struct(
-            POINTER_TYPE_NAME.to_string(),
+            SymbolRef::new(POINTER_TYPE_NAME),
             vec![
                 TyArg::Val(mutability.mut_argument()),
                 TyArg::Ty(element),
@@ -1640,7 +1638,7 @@ impl TyKind {
     /// the compiler's own rules, though its applications are the declared
     /// struct. A `Pointer[…]`, `StringLiteral[v]`, `IntLiteral[v]`, or
     /// `FloatLiteral[v]` application is the declared struct it names.
-    pub fn as_non_simd_struct(&self) -> Option<(&String, &Vec<TyArg>)> {
+    pub fn as_non_simd_struct(&self) -> Option<(&SymbolRef, &Vec<TyArg>)> {
         match self {
             Self::Struct(name, arguments) if !self.is_simd() => Some((name, arguments)),
             _ => None,
@@ -1658,7 +1656,7 @@ impl TyKind {
     /// symbol, and comptime crates read this, since above the MIR waist a
     /// pointer's copies, loans, and origin binding are still the compiler's
     /// own rules (R2501); below it a pointer is the declared struct.
-    pub fn as_non_pointer_struct(&self) -> Option<(&String, &Vec<TyArg>)> {
+    pub fn as_non_pointer_struct(&self) -> Option<(&SymbolRef, &Vec<TyArg>)> {
         self.as_non_simd_struct().filter(|_| !self.is_pointer())
     }
 
@@ -2580,7 +2578,11 @@ pub const ENUM_STORAGE_TYPE_NAME: &str = "__EnumStorage";
 
 /// Construct a nominal standard-library type from ordinary type arguments.
 pub fn nominal_type(name: impl Into<String>, arguments: Vec<Ty>) -> Ty {
-    TyKind::Struct(name.into(), arguments.into_iter().map(TyArg::Ty).collect()).into()
+    TyKind::Struct(
+        SymbolRef::new(name),
+        arguments.into_iter().map(TyArg::Ty).collect(),
+    )
+    .into()
 }
 
 pub fn list_type(element: Ty) -> Ty {
@@ -2595,7 +2597,7 @@ pub fn array_type(element: Ty, length: i64) -> Ty {
 /// reflected list over a type parameter is sized by its field count.
 pub fn array_type_of(element: Ty, length: CtValue) -> Ty {
     TyKind::Struct(
-        ARRAY_TYPE_NAME.into(),
+        SymbolRef::new(ARRAY_TYPE_NAME),
         vec![TyArg::Ty(element), TyArg::Val(length)],
     )
     .into()
@@ -2707,7 +2709,7 @@ pub fn variadic_list_type(
     origin: crate::origin::Origin,
 ) -> Ty {
     TyKind::Struct(
-        VARIADIC_LIST_TYPE_NAME.to_string(),
+        SymbolRef::new(VARIADIC_LIST_TYPE_NAME),
         vec![
             TyArg::Val(CtValue::Bool(mutable)),
             TyArg::Origin(origin),
@@ -4563,7 +4565,7 @@ impl ParamDecl {
                 list.binder_meta(),
             );
             let ty = TyKind::Struct(
-                PARAMETER_LIST_TYPE_NAME.to_string(),
+                SymbolRef::new(PARAMETER_LIST_TYPE_NAME),
                 vec![TyArg::Ty(element), TyArg::Val(CtValue::Expr(reference))],
             );
             (list, ty.into())
@@ -4600,7 +4602,7 @@ impl ParamDecl {
             };
             let reference = list.list_reference(list.id());
             let ty = TyKind::Struct(
-                TYPE_LIST_TYPE_NAME.to_string(),
+                SymbolRef::new(TYPE_LIST_TYPE_NAME),
                 vec![
                     TyArg::Val(trait_value),
                     TyArg::Val(CtValue::Expr(reference)),
@@ -4615,7 +4617,7 @@ impl ParamDecl {
     /// carries the list.
     pub fn parameter_list_value() -> CtValue {
         CtValue::Struct {
-            name: PARAMETER_LIST_TYPE_NAME.to_string(),
+            name: SymbolRef::new(PARAMETER_LIST_TYPE_NAME),
             fields: Vec::new(),
         }
     }
@@ -4625,7 +4627,7 @@ impl ParamDecl {
     /// carries the list.
     pub fn type_list_value() -> CtValue {
         CtValue::Struct {
-            name: TYPE_LIST_TYPE_NAME.to_string(),
+            name: SymbolRef::new(TYPE_LIST_TYPE_NAME),
             fields: Vec::new(),
         }
     }
@@ -5459,7 +5461,7 @@ pub fn symbolic_cast_pointer(
         return Err(element);
     };
     Ok(TyKind::Struct(
-        POINTER_TYPE_NAME.to_string(),
+        SymbolRef::new(POINTER_TYPE_NAME),
         vec![
             TyArg::Val(CtValue::Expr(mutable)),
             TyArg::Ty(element),
@@ -6089,7 +6091,7 @@ fn simd_node(dtype: SimdDtype, width: SimdWidth) -> Ty {
         SimdWidth::Expr(length) => CtValue::Expr(length),
     };
     Ty(Arc::new(TyNode::new(TyKind::Struct(
-        SIMD_TYPE_NAME.to_string(),
+        SymbolRef::new(SIMD_TYPE_NAME),
         vec![TyArg::Val(dtype), TyArg::Val(length)],
     ))))
 }
@@ -6238,7 +6240,7 @@ fn raw_pointer(
     address_space: AddressSpaceSlot,
 ) -> Ty {
     Ty(Arc::new(TyNode::new(TyKind::Struct(
-        POINTER_TYPE_NAME.to_string(),
+        SymbolRef::new(POINTER_TYPE_NAME),
         vec![
             TyArg::Val(mutability.mut_argument()),
             TyArg::Ty(element),
@@ -8948,7 +8950,7 @@ impl TyRewrite for TemplateSpelling {
         let template = struct_template(name);
         (template != name).then(|| {
             let arguments = rewrite_tyargs(arguments, self).unwrap_or_else(|_| arguments.clone());
-            ty.reusing(TyKind::Struct(template.to_string(), arguments))
+            ty.reusing(TyKind::Struct(SymbolRef::new(template), arguments))
         })
     }
 
@@ -10213,7 +10215,7 @@ fn variadic_pack_over(
     origin: crate::origin::Origin,
 ) -> Ty {
     TyKind::Struct(
-        VARIADIC_PACK_TYPE_NAME.to_string(),
+        SymbolRef::new(VARIADIC_PACK_TYPE_NAME),
         vec![
             TyArg::Val(CtValue::Bool(mutable)),
             TyArg::Origin(origin),
@@ -10392,7 +10394,7 @@ fn origin_binder_ty(
 /// `Origin[mut=mutable, _mlir_origin=origin]`.
 fn origin_struct_ty(mutable: CtValue, origin: crate::origin::Origin) -> Ty {
     TyKind::Struct(
-        ORIGIN_TYPE_NAME.to_string(),
+        SymbolRef::new(ORIGIN_TYPE_NAME),
         vec![TyArg::Val(mutable), TyArg::Origin(origin)],
     )
     .into()
@@ -10589,8 +10591,12 @@ mod collection_representation_tests {
 
     #[test]
     fn uninit_storage_element_recognizes_every_mangled_spelling() {
-        let storage =
-            |name: &str| Ty::new(TyKind::Struct(name.to_string(), vec![TyArg::Ty(Ty::int())]));
+        let storage = |name: &str| {
+            Ty::new(TyKind::Struct(
+                SymbolRef::new(name),
+                vec![TyArg::Ty(Ty::int())],
+            ))
+        };
         for name in [
             "__UninitStorage",
             "mono_test$__UninitStorage",
@@ -10605,7 +10611,10 @@ mod collection_representation_tests {
         }
         assert_eq!(uninit_storage_element(&storage("Storageish")), None);
         assert_eq!(
-            uninit_storage_element(&Ty::new(TyKind::Struct("__UninitStorage".into(), vec![]))),
+            uninit_storage_element(&Ty::new(TyKind::Struct(
+                SymbolRef::new("__UninitStorage"),
+                vec![]
+            ))),
             None
         );
     }
@@ -10663,7 +10672,7 @@ mod encoding_tests {
             },
         ];
         let array = Ty::new(TyKind::Struct(
-            "Array".to_string(),
+            SymbolRef::new("Array"),
             vec![TyArg::Ty(Ty::int()), TyArg::Val(CtValue::Expr(doubled))],
         ));
         let function = TyKind::GenericFunc(Box::new(GenericFuncTy {
@@ -11117,7 +11126,10 @@ mod string_literal_application_tests {
     use super::*;
 
     fn application(args: Vec<TyArg>) -> Ty {
-        Ty::new(TyKind::Struct(STRING_LITERAL_TYPE_NAME.to_string(), args))
+        Ty::new(TyKind::Struct(
+            SymbolRef::new(STRING_LITERAL_TYPE_NAME),
+            args,
+        ))
     }
 
     #[test]
@@ -11167,7 +11179,7 @@ mod pointer_application_tests {
     use crate::origin::{Mutability, Origin, OriginParamId, OriginPlace, OriginSeg, OwnerId};
 
     fn application(args: Vec<TyArg>) -> Ty {
-        Ty::new(TyKind::Struct(POINTER_TYPE_NAME.to_string(), args))
+        Ty::new(TyKind::Struct(SymbolRef::new(POINTER_TYPE_NAME), args))
     }
 
     fn pointer_args(mutable: CtValue, origin: Origin, space: CtValue) -> Vec<TyArg> {
@@ -11385,7 +11397,10 @@ mod numeric_literal_application_tests {
     use super::*;
 
     fn application(name: &str, value: CtValue) -> Ty {
-        Ty::new(TyKind::Struct(name.to_string(), vec![TyArg::Val(value)]))
+        Ty::new(TyKind::Struct(
+            SymbolRef::new(name),
+            vec![TyArg::Val(value)],
+        ))
     }
 
     #[test]
@@ -11593,7 +11608,7 @@ mod generic_callable_identity_tests {
         let context = ParamContext::new();
         let width = context.decl_ref(ParamId::new(owner, 0), name, MetaTy::int());
         let array = Ty::new(TyKind::Struct(
-            "Array".to_string(),
+            SymbolRef::new("Array"),
             vec![TyArg::Ty(Ty::int()), TyArg::Val(CtValue::Expr(width))],
         ));
         TyKind::GenericFunc(Box::new(GenericFuncTy {
@@ -11652,7 +11667,7 @@ mod nested_placeholder_tests {
 
     fn span(mutability: CtValue, origin: Origin) -> Ty {
         TyKind::Struct(
-            "Span".into(),
+            SymbolRef::new("Span"),
             vec![
                 TyArg::Val(mutability),
                 TyArg::Ty(Ty::int()),
@@ -11663,7 +11678,7 @@ mod nested_placeholder_tests {
     }
 
     fn list(element: Ty) -> Ty {
-        TyKind::Struct("List".into(), vec![TyArg::Ty(element)]).into()
+        TyKind::Struct(SymbolRef::new("List"), vec![TyArg::Ty(element)]).into()
     }
 
     /// `List[Span[Int, _]]` nests an unbound origin.

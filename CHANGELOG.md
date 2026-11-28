@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- The symbol a struct type names is a typed reference, as upstream's
+  struct type and `kgen.param` application hold a `SymbolRefAttr`:
+  `TyKind::Struct`, `CtValue::Struct`, `FuncSymbolRef::symbol`, and
+  `ParamKind::Apply` hold a `mojito_types::symbol_ref::SymbolRef` in place
+  of a `String` tagged by a `serialize_with`, so a new one cannot be
+  encoded untagged and missed by `eliminate-dead-symbols`. Reading one as
+  a string is implicit and making one is `SymbolRef::new`. MIR text, the
+  package encoding, and every symbol are unchanged; the MIR and checked
+  fields that name a function keep their tagged strings (R934) (R935).
 - A call is positional below MIR lowering, as upstream's is after sema:
   `fill_omitted_arguments` writes every `call`, `call.method`, and
   `call.indirect` in its callee's operand layout (`call::CallLayout`: the

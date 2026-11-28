@@ -1024,7 +1024,7 @@ impl Checker {
                 })
             })
             .collect::<Option<Vec<_>>>()?;
-        Some((target.clone(), spelled))
+        Some((target.to_string(), spelled))
     }
 
     /// Type `spelled`, the expression the checker spelled for `expression`,
@@ -1194,7 +1194,9 @@ impl Checker {
         kwargs: Vec<KwArg>,
     ) -> Option<Expr> {
         let name = match instance.kind() {
-            struct_ty if let Some((name, _)) = struct_ty.as_non_pointer_struct() => name.clone(),
+            struct_ty if let Some((name, _)) = struct_ty.as_non_pointer_struct() => {
+                name.to_string()
+            }
             kind if kind.is_simd() => mojito_types::types::SIMD_TYPE_NAME.to_string(),
             kind if kind.string_literal_value().is_some() => {
                 mojito_types::types::STRING_LITERAL_TYPE_NAME.to_string()

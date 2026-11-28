@@ -13,6 +13,7 @@ use super::*;
 use mojito_ast::ast::ParamArg;
 use mojito_checked::checked::{ReflectedFieldStep, SemanticAdjustment};
 use mojito_types::param_expr::{ParamKind, ReflectQuery, TypeNameForm};
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::DependentType;
 use mojito_types::types::TyKind;
 
@@ -894,7 +895,7 @@ fn reflection_value_ty(
 /// `StaticString`, `StringSpan[ImmStaticOrigin]`.
 fn static_string_ty() -> Ty {
     Ty::new(TyKind::Struct(
-        mojito_types::types::STDLIB_STRING_SPAN_STRUCT.to_string(),
+        SymbolRef::new(mojito_types::types::STDLIB_STRING_SPAN_STRUCT),
         vec![
             mojito_types::types::TyArg::Val(mojito_types::ct::CtValue::Bool(false)),
             mojito_types::types::TyArg::Origin(mojito_types::origin::Origin::Static),

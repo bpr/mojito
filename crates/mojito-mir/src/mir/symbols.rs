@@ -645,6 +645,7 @@ mod tests {
     use super::SymbolTable;
     use crate::mir::{Const, FuncRef, MirBlock, MirFunction, MirInstr, MirTerm, Reg, TryLabel};
     use mojito_types::param_expr::{ParamId, ParamRef};
+    use mojito_types::symbol_ref::SymbolRef;
     use mojito_types::types::{Ty, TyKind};
     use std::collections::HashSet;
 
@@ -736,7 +737,7 @@ mod tests {
             handler: Some(Box::new(MirBlock {
                 instrs: vec![MirInstr::ConstructType {
                     dest: Reg(0),
-                    ty: Ty::new(TyKind::Struct("Box".to_string(), Vec::new())),
+                    ty: Ty::new(TyKind::Struct(SymbolRef::new("Box"), Vec::new())),
                 }],
                 term: MirTerm::TryYield(Vec::new()),
             })),

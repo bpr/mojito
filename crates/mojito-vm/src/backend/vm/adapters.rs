@@ -114,7 +114,7 @@ impl VmBackend {
         let Value::Tuple(items) = value else {
             return Ok(crate::runtime::coerce_checked(value, target));
         };
-        let definition = prog.structs.get(name).ok_or_else(|| {
+        let definition = prog.structs.get(name.as_str()).ok_or_else(|| {
             RuntimeError::Unsupported(format!(
                 "vm: checked public Tuple result targets missing specialization '{name}'"
             ))
@@ -155,7 +155,7 @@ impl VmBackend {
                 .collect(),
         );
         Ok(Value::Struct {
-            name: name.clone(),
+            name: name.to_string(),
             fields: vec![(field.clone(), storage)],
         })
     }
@@ -224,7 +224,7 @@ impl VmBackend {
             }
             // A held struct is its one field, thawed at the field's type.
             CtValue::Struct { name, fields }
-                if let Some(definition) = prog.structs.get(name)
+                if let Some(definition) = prog.structs.get(name.as_str())
                     && definition.register_field.is_some()
                     && let ([(_, value)], [(_, ty)]) =
                         (fields.as_slice(), definition.fields.as_slice()) =>
@@ -236,11 +236,11 @@ impl VmBackend {
             // (`Span[True, T]` at `Span[_REMOVED_ARG, T]`), is a value of
             // that instance, which lays out as one.
             CtValue::Struct { name, fields }
-                if !prog.structs.contains_key(name)
+                if !prog.structs.contains_key(name.as_str())
                     && let Some((expected, _)) =
                         target.and_then(|target| target.kind().as_non_simd_struct())
                     && expected != name
-                    && prog.structs.contains_key(expected)
+                    && prog.structs.contains_key(expected.as_str())
                     && mojito_types::types::struct_template(expected)
                         == mojito_types::types::struct_template(name)
                     && target.is_some_and(mojito_types::types::erases_an_argument) =>
@@ -255,7 +255,10 @@ impl VmBackend {
                 );
             }
             CtValue::Struct { name, fields } => {
-                let declared = prog.structs.get(name).map(|definition| &definition.fields);
+                let declared = prog
+                    .structs
+                    .get(name.as_str())
+                    .map(|definition| &definition.fields);
                 let fields = fields
                     .iter()
                     .map(|(field, value)| {
@@ -269,7 +272,7 @@ impl VmBackend {
                     })
                     .collect::<Result<Vec<_>, RuntimeError>>()?;
                 Value::Struct {
-                    name: name.clone(),
+                    name: name.to_string(),
                     fields,
                 }
             }
@@ -291,7 +294,7 @@ impl VmBackend {
                 let storage = match target.map(Ty::kind) {
                     Some(struct_ty) if let Some((name, _)) = struct_ty.as_non_simd_struct() => prog
                         .structs
-                        .get(name)
+                        .get(name.as_str())
                         .and_then(|definition| match definition.fields.as_slice() {
                             [(field, storage)] => match storage.kind() {
                                 TyKind::Tuple(types) => Some((name, field, types.as_slice())),
@@ -323,7 +326,7 @@ impl VmBackend {
                             && mojito_types::types::pack_spread(types).is_none() =>
                     {
                         Value::Struct {
-                            name: name.clone(),
+                            name: name.to_string(),
                             fields: vec![(
                                 field.clone(),
                                 Value::Tuple(

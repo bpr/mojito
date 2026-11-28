@@ -5,6 +5,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_types::origin::RefTy;
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 
 /// A nominal subscript as an assignment target, as upstream's
@@ -2380,7 +2381,10 @@ impl Checker {
             "Slice"
         };
         TyKind::Struct(
-            mojito_module::module::linked_item_name("std.builtin.builtin_slice", name),
+            SymbolRef::new(mojito_module::module::linked_item_name(
+                "std.builtin.builtin_slice",
+                name,
+            )),
             Vec::new(),
         )
         .into()
@@ -2465,7 +2469,7 @@ impl Checker {
         viable.retain(|(cost, ..)| *cost == best);
         let [(_, signature, parameters)] = viable.as_slice() else {
             return Err(TypeError::BadCall {
-                func: name.clone(),
+                func: name.to_string(),
                 reason: "ambiguous slice-literal constructor".to_string(),
             });
         };

@@ -42,6 +42,7 @@ use mojito_types::ct::{CtValue, ScalarConversion};
 use mojito_types::mlir::{PopOp, SimdReduction};
 use mojito_types::param_expr::fold::integer_value;
 use mojito_types::param_expr::{ParamContext, ParamExpr};
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 use mojito_types::types::{
     ConstraintOperand, GenericConstraint, ParamDecl, Ty, TyArg, dict_elements, tuple_elements,
@@ -485,7 +486,7 @@ impl MirDeclarations {
             return None;
         };
         mojito_symbol::symbol::member_table_name(ty)
-            .filter(|instance| instance != name)
+            .filter(|instance| **instance != **name)
             .and_then(|instance| self.structure(&instance))
             .map(|declaration| (declaration, &[][..]))
             .or_else(|| Some((self.structure(name)?, arguments.as_slice())))
@@ -820,7 +821,7 @@ impl MirDeclarations {
 
     /// [`Self::drop_runs_no_code`], `visiting` the structs under way: a
     /// recursive struct answers no.
-    fn drop_runs_no_code_within(&self, ty: &Ty, visiting: &mut Vec<String>) -> bool {
+    fn drop_runs_no_code_within(&self, ty: &Ty, visiting: &mut Vec<SymbolRef>) -> bool {
         if has_no_destructor(ty) {
             return true;
         }
@@ -1055,7 +1056,7 @@ pub fn reached_struct_fields(
         let named = std::cell::RefCell::new(Vec::new());
         mojito_types::types::mentions(&ty, &|nested| {
             if let Some((name, _)) = nested.kind().as_non_simd_struct() {
-                named.borrow_mut().push(name.clone());
+                named.borrow_mut().push(name.to_string());
             }
             false
         });
@@ -2151,7 +2152,7 @@ fn inflated_function_declarations(checked: &CheckedProgram) -> Vec<MirStructDecl
         .filter_map(|adjustment| match adjustment {
             mojito_checked::checked::SemanticAdjustment::InflateFunction { ty, signature } => {
                 let (name, _) = ty.kind().as_non_simd_struct()?;
-                Some((name.clone(), signature.clone()))
+                Some((name.to_string(), signature.clone()))
             }
             _ => None,
         })
@@ -2455,7 +2456,7 @@ fn lower_function(
 /// ([`ParamDecl::self_arguments`]), which each instance substitutes as any
 /// other type.
 fn self_receiver_ty(name: &str, parameters: &[ParamDecl]) -> Ty {
-    TyKind::Struct(name.to_string(), ParamDecl::self_arguments(parameters)).into()
+    TyKind::Struct(SymbolRef::new(name), ParamDecl::self_arguments(parameters)).into()
 }
 
 /// Lower struct `structure`'s member `m`: its declaration, its parameter
@@ -3142,7 +3143,7 @@ impl ComptimeThunks {
             })
             .collect::<Result<Vec<_>, _>>()?;
         self.requests.push(ThunkRequest {
-            name: function.clone(),
+            name: function.to_string(),
             node: binding.value.id(),
             binders: EnclosingBinders {
                 declarations,
@@ -3277,7 +3278,7 @@ impl ComptimeThunks {
                 continue;
             };
             self.requests.push(ThunkRequest {
-                name: function.clone(),
+                name: function.to_string(),
                 node: node.id,
                 binders: EnclosingBinders {
                     declarations,
@@ -5232,7 +5233,7 @@ fn body_parameter_ty<P: DeclaredParam>(parameter: &P, ty: Ty) -> Ty {
             mojito_types::types::variadic_collector_type(ty, parameter.convention())
         }
         (ParamKind::KwVariadic, _) => TyKind::Struct(
-            "StringDict".to_string(),
+            SymbolRef::new("StringDict"),
             vec![mojito_types::types::TyArg::Ty(ty)],
         )
         .into(),

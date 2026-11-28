@@ -3,6 +3,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_types::param_expr::{ParamError, ReflectQuery};
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::FuncTy;
 use mojito_types::types::TyKind;
 
@@ -80,7 +81,7 @@ pub(super) fn is_closed_residual(value: &CtValue) -> bool {
 /// holds, at any depth: each keys its instance unevaluated
 /// ([`closed_argument`]), so nothing demands it for the type. A `SIMD`'s
 /// slots are its layout, not such a key.
-pub(super) fn keyed_applications(expr: &ParamExpr) -> Vec<(String, Vec<ParamExpr>)> {
+pub(super) fn keyed_applications(expr: &ParamExpr) -> Vec<(SymbolRef, Vec<ParamExpr>)> {
     let found = std::cell::RefCell::new(Vec::new());
     let collect = |ty: &Ty| {
         if let Some((_, args)) = ty.kind().as_non_simd_struct() {
@@ -201,7 +202,10 @@ fn reflection_answer(
                 })
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(unsupported)?;
-            let declared = Ty::new(TyKind::Struct(instance.template.to_string(), args.clone()));
+            let declared = Ty::new(TyKind::Struct(
+                SymbolRef::new(instance.template),
+                args.clone(),
+            ));
             query.answer(&declared, Some(&fields), &type_name)
         }
         _ => query.answer(&subject, None, &type_name),

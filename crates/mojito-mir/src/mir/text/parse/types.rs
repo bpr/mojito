@@ -4,6 +4,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_types::ct::FuncSymbolRef;
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 use mojito_types::types::{FuncTy, GenericFuncTy, OriginMutability};
 
@@ -169,7 +170,7 @@ impl Decoder {
                     let args = self.req(value, fields, "arguments", |d, v| Some(d.ty_args(v)))?;
                     self.unknown(fields, &["name", "arguments"]);
                     let args = self.upgraded_named_arguments(&name, args);
-                    TyKind::Struct(name, args).into()
+                    TyKind::Struct(SymbolRef::new(name), args).into()
                 }
                 // Either slot may be a `ct_expr(...)` while symbolic; the
                 // rebuild folds a closed one back to its constant.
@@ -827,7 +828,7 @@ impl Decoder {
                 let arguments = self.req(value, fields, "arguments", |d, v| Some(d.ty_args(v)));
                 self.unknown(fields, &["function", "arguments"]);
                 Some(CallableDefault::Symbol(FuncSymbolRef {
-                    symbol: function?,
+                    symbol: SymbolRef::new(function?),
                     arguments: arguments?,
                 }))
             }
@@ -1603,7 +1604,7 @@ impl Decoder {
                 let arguments = self.req(value, fields, "arguments", |d, v| Some(d.ty_args(v)));
                 self.unknown(fields, &["function", "arguments"]);
                 Some(CtValue::FuncSymbol(FuncSymbolRef {
-                    symbol: function?,
+                    symbol: SymbolRef::new(function?),
                     arguments: arguments?,
                 }))
             }
@@ -1686,7 +1687,7 @@ impl Decoder {
                 }
                 self.unknown(fields, &["name", "fields"]);
                 Some(CtValue::Struct {
-                    name,
+                    name: SymbolRef::new(name),
                     fields: entries,
                 })
             }

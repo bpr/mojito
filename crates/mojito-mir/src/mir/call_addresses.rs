@@ -2169,11 +2169,13 @@ fn reference_depth(ty: &Ty) -> usize {
 mod tests {
     use super::*;
     use mojito_types::origin::{Origin, RefTy};
+    use mojito_types::symbol_ref::SymbolRef;
     use mojito_types::types::{AddressSpaceSlot, TyArg};
 
     fn list_of_span(origin: Origin) -> Ty {
-        let span: Ty = TyKind::Struct("StringSpan".into(), vec![TyArg::Origin(origin)]).into();
-        TyKind::Struct("List".into(), vec![TyArg::Ty(span)]).into()
+        let span: Ty =
+            TyKind::Struct(SymbolRef::new("StringSpan"), vec![TyArg::Origin(origin)]).into();
+        TyKind::Struct(SymbolRef::new("List"), vec![TyArg::Ty(span)]).into()
     }
 
     fn reference(referent: Ty) -> Ty {
@@ -2220,7 +2222,7 @@ mod tests {
     }
 
     fn holder() -> Ty {
-        TyKind::Struct("Holder".into(), Vec::new()).into()
+        TyKind::Struct(SymbolRef::new("Holder"), Vec::new()).into()
     }
 
     #[test]

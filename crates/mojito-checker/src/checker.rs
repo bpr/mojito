@@ -30,6 +30,7 @@ use declarations::*;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use generics::*;
 use mojito_checked::fact_store::{FactMap, FactSet};
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 use mojito_types::types::{
     FuncTy, GenericFuncTy, TransferSet, VariantIndex, same_generic_callable,
@@ -2237,7 +2238,7 @@ impl Checker {
                 _ => argument.clone(),
             })
             .collect();
-        TyKind::Struct(name.to_string(), arguments).into()
+        TyKind::Struct(SymbolRef::new(name), arguments).into()
     }
 
     /// Whether `sig`'s refined `out self`, with the own origin binders
@@ -2993,7 +2994,7 @@ impl Checker {
                 "{context} cannot contain references until keyword collectors carry origin metadata"
             )));
         }
-        Ok(TyKind::Struct("StringDict".to_string(), vec![TyArg::Ty(element)]).into())
+        Ok(TyKind::Struct(SymbolRef::new("StringDict"), vec![TyArg::Ty(element)]).into())
     }
 
     /// Require `expr` to be usable as a condition (`if`/`while`/ternary/
@@ -3575,7 +3576,10 @@ fn explicit_destroy_types(
         .own()
         .iter()
         .filter_map(|(name, info)| {
-            let self_ty = Ty::new(TyKind::Struct(name.clone(), info.self_arguments()));
+            let self_ty = Ty::new(TyKind::Struct(
+                SymbolRef::new(name.clone()),
+                info.self_arguments(),
+            ));
             (!checker.is_deinitable(&self_ty)).then(|| {
                 (
                     name.clone(),
@@ -3594,7 +3598,7 @@ fn explicit_destroy_types(
                                         struct_ty.as_non_pointer_struct()
                                         && !checker.is_deinitable(ty) =>
                                 {
-                                    Some((field.clone(), field_ty.clone()))
+                                    Some((field.clone(), field_ty.to_string()))
                                 }
                                 _ => None,
                             })
@@ -3774,7 +3778,7 @@ fn instance_with_origin(
             _ => argument.clone(),
         })
         .collect();
-    TyKind::Struct(name.to_string(), arguments).into()
+    TyKind::Struct(SymbolRef::new(name), arguments).into()
 }
 
 /// How a body's `return` meets its result.

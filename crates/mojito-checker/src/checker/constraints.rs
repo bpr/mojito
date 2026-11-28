@@ -11,6 +11,7 @@ use mojito_symbol::symbol::OverloadLookup;
 use mojito_types::conformance::Conformance;
 use mojito_types::ct::SimdConstructionError;
 use mojito_types::param_expr::fold::comparison_holds;
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 
 /// The reason a constraint neither proven nor disproven fails with, as
@@ -3406,7 +3407,7 @@ impl Checker {
             return None;
         }
         let inflated: Ty = TyKind::Struct(
-            mojito_symbol::symbol::inflated_function_name(&signature),
+            SymbolRef::new(mojito_symbol::symbol::inflated_function_name(&signature)),
             vec![TyArg::Val(CtValue::FuncSymbol(callee))],
         )
         .into();
@@ -3528,7 +3529,13 @@ impl Checker {
         );
         specialized.transpose().map(|specialized| {
             specialized.map(|(ty, arguments, symbol)| {
-                (ty, mojito_types::ct::FuncSymbolRef { symbol, arguments })
+                (
+                    ty,
+                    mojito_types::ct::FuncSymbolRef {
+                        symbol: SymbolRef::new(symbol),
+                        arguments,
+                    },
+                )
             })
         })
     }
@@ -4757,7 +4764,7 @@ impl Checker {
             })
             .collect::<Result<Vec<_>, TypeError>>();
         Some(fields.map(|fields| CtValue::Struct {
-            name: name.to_string(),
+            name: SymbolRef::new(name),
             fields,
         }))
     }
@@ -4853,7 +4860,7 @@ impl Checker {
             })
             .or_else(|| {
                 self.builtin_struct_fields
-                    .get(owner)?
+                    .get(owner.as_str())?
                     .iter()
                     .find(|(name, _)| name == field)
                     .map(|(_, ty)| ty.clone())
@@ -7530,7 +7537,7 @@ fn rooted_contextual_operand(left: &ParamExpr, right: &Expr) -> Option<Expr> {
     let (name, _) = left.meta().as_value()?.kind().as_non_pointer_struct()?;
     Some(super::inference::with_contextual_root(
         right,
-        &ExprKind::Identifier(name.clone()),
+        &ExprKind::Identifier(name.to_string()),
     ))
 }
 

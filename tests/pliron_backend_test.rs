@@ -1198,6 +1198,7 @@ fn locations_render_in_canonical_text() {
 /// Nothing in this module executes generated code — these are the
 /// "target-only cross checks" of the ABI milestone's acceptance.
 mod native_abi_cross_checks {
+    use mojito::symbol_ref::SymbolRef;
     use std::ffi::{CStr, CString};
     use std::process::Command;
 
@@ -1421,7 +1422,7 @@ def main() raises:
         structs.insert(
             "Outer".to_string(),
             vec![
-                TyKind::Struct("Pair".to_string(), vec![]).into(),
+                TyKind::Struct(SymbolRef::new("Pair"), vec![]).into(),
                 Ty::bool(),
                 Ty::float64(),
             ],
@@ -1440,7 +1441,7 @@ def main() raises:
                     Ty::float64(),
                     Ty::bool(),
                     Ty::string_literal_of("s"),
-                    TyKind::Struct("Outer".to_string(), vec![]).into(),
+                    TyKind::Struct(SymbolRef::new("Outer"), vec![]).into(),
                 ],
             ),
             (
@@ -1473,7 +1474,7 @@ def main() raises:
             Ty::float64(),
             Ty::string_literal_of("s"),
             Ty::error(),
-            TyKind::Struct("Outer".to_string(), vec![]).into(),
+            TyKind::Struct(SymbolRef::new("Outer"), vec![]).into(),
         ];
         for ty in scalar_cases {
             let expected = cx.layout_of(&ty).expect("layout");

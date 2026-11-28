@@ -1232,7 +1232,7 @@ impl Checker {
     fn check_enum_owner(&self, owner: &Expr, subject: &Ty) -> Result<(), TypeError> {
         let family = |ty: &Ty| match ty.kind() {
             struct_ty if let Some((name, _)) = struct_ty.as_non_pointer_struct() => {
-                Some(name.clone())
+                Some(name.to_string())
             }
             _ => None,
         };

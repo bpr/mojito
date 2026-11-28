@@ -13,6 +13,7 @@ use mojito_symbol::symbol::{OverloadLookup, TRAIT_DISPATCH, qualified_method_sym
 use mojito_types::conformance::{
     Conformance, LIFECYCLE_TRAITS, StructTraitRule, struct_trait_rule,
 };
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{TYPE_OF_ALL_TYPES, TyKind};
 
 /// How a consuming position takes its value: an ownership **move** into new
@@ -2082,7 +2083,7 @@ impl Checker {
                     "struct '{root}' cannot contain itself by value; use reference or pointer indirection"
                 )));
             }
-            if !visiting.insert(current_name.clone()) {
+            if !visiting.insert(current_name.to_string()) {
                 return Ok(());
             }
             let Some(info) = checker.structs.get(current_name) else {
@@ -2690,7 +2691,7 @@ impl Checker {
         let Some((name, args)) = ty.kind().as_non_pointer_struct() else {
             return false;
         };
-        let key = (name.clone(), required.to_string());
+        let key = (name.to_string(), required.to_string());
         if !visiting.insert(key.clone()) {
             return false;
         }
@@ -3281,14 +3282,14 @@ impl Checker {
         let always = || vec![GenericConstraint::Bool(true)];
         let trivial = mojito_types::types::trivial_predicate_name(required);
         if info.decls().is_empty() {
-            let self_ty = Ty::new(TyKind::Struct(name.to_string(), Vec::new()));
+            let self_ty = Ty::new(TyKind::Struct(SymbolRef::new(name), Vec::new()));
             let holds = trivial.map_or_else(
                 || self.conforms_to(&self_ty, required),
                 |kind| self.is_trivially(kind, &self_ty),
             );
             return Some(if holds { always() } else { Vec::new() });
         }
-        let self_ty = Ty::new(TyKind::Struct(name.to_string(), info.self_arguments()));
+        let self_ty = Ty::new(TyKind::Struct(SymbolRef::new(name), info.self_arguments()));
         if mojito_types::types::uninit_storage_element(&self_ty).is_some() {
             return None;
         }
@@ -3859,7 +3860,7 @@ impl Checker {
                 .iter()
                 .all(|alternative| self.trivial_lifecycle(kind, alternative, visiting)),
             struct_ty if let Some((name, args)) = struct_ty.as_non_pointer_struct() => {
-                if !visiting.insert(name.clone()) {
+                if !visiting.insert(name.to_string()) {
                     // A cycle can only occur through indirection; the pointer
                     // value itself is trivial.
                     return true;
@@ -3883,7 +3884,7 @@ impl Checker {
                             self.trivial_lifecycle(kind, &field_ty, visiting)
                         })
                 });
-                visiting.remove(name);
+                visiting.remove(name.as_str());
                 result
             }
             // Generic parameters and associated members have no structural
@@ -3926,7 +3927,7 @@ impl Checker {
                         mojito_checked::checked::ExplicitDestroyInfo::default_message(name)
                     }),
                     archetype: false,
-                    destroy_type: Some(name.clone()),
+                    destroy_type: Some(name.to_string()),
                 })
             }
             _ => None,

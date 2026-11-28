@@ -149,10 +149,11 @@ mod tests {
     use super::*;
     use crate::mir::MirTerm;
     use mojito_types::param_expr::ParamRef;
+    use mojito_types::symbol_ref::SymbolRef;
     use std::collections::HashMap;
 
     fn noisy() -> Ty {
-        TyKind::Struct("Noisy".into(), Vec::new()).into()
+        TyKind::Struct(SymbolRef::new("Noisy"), Vec::new()).into()
     }
 
     fn function(var_ty: Ty, instrs: Vec<MirInstr>) -> MirFunction {

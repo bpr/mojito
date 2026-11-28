@@ -3,6 +3,7 @@
 //! owner's pinned representations. Runs in the default (LLVM-free) lane; the
 //! LLVM-side halves of these checks live in `tests/pliron_backend_test.rs`.
 
+use mojito::symbol_ref::SymbolRef;
 use mojito::types::{Ty, TyKind};
 use std::mem::{align_of, offset_of, size_of};
 
@@ -291,7 +292,7 @@ fn checked_types_with_specified_runtime_representations_agree() {
         structs: &structs,
     };
     assert_eq!(
-        cx.layout_of(&Ty::new(TyKind::Struct("String".to_string(), vec![]))),
+        cx.layout_of(&Ty::new(TyKind::Struct(SymbolRef::new("String"), vec![]))),
         Ok(Layout::new(
             size_of::<mojito_runtime::MjString>() as u64,
             align_of::<mojito_runtime::MjString>() as u64

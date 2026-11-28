@@ -437,7 +437,7 @@ are in dependency order.
 
 - **One compile-time evaluator** (redesign D). B2 substitutes recorded
   applications, but it does not change who evaluates a closed one.
-- **Typed declaration identity** (R935, redesign E). Records keep naming
+- **Typed declaration identity** (R934, redesign E). Records keep naming
   callees by symbol string.
 - **`CallIndirect` through a runtime function value.** It already carries
   `param_decls` and "complete checker-resolved generic arguments". A runtime

@@ -14,6 +14,7 @@
 //! the callee a call selects, so both spell one key. No key is spelled from an
 //! annotation's syntax.
 
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -1452,7 +1453,7 @@ fn ty_raw_in(ty: &Ty, self_ty: Option<&Ty>, mode: KeyMode) -> String {
                 && mode == KeyMode::Instance
                 && is_instance_struct_symbol(name) =>
         {
-            name.clone()
+            name.to_string()
         }
         // A struct type spells as its annotation does (`Point`, `Pair$Int`) —
         // no `Struct$` marker, so the MIR definition name matches.
@@ -1900,13 +1901,16 @@ pub fn unqualified_instance_name(ty: &Ty) -> String {
             let (base, baked) = match demangle_specialization(name) {
                 Some((template, values)) => (
                     unqualified_type_name(&Ty::new(TyKind::Struct(
-                        template.to_string(),
+                        SymbolRef::new(template),
                         Vec::new(),
                     ))),
                     values,
                 ),
                 None => (
-                    unqualified_type_name(&Ty::new(TyKind::Struct(name.to_string(), Vec::new()))),
+                    unqualified_type_name(&Ty::new(TyKind::Struct(
+                        SymbolRef::new(name),
+                        Vec::new(),
+                    ))),
                     Vec::new(),
                 ),
             };
@@ -2175,7 +2179,7 @@ fn decode_specialization_value(text: &str, position: usize) -> Option<(Option<Ct
                     .into_iter()
                     .collect::<Option<Vec<_>>>()
                     .map(|fields| CtValue::Struct {
-                        name: name.to_string(),
+                        name: SymbolRef::new(name),
                         fields,
                     }),
                 cursor + 1,
@@ -2761,6 +2765,7 @@ fn respell_reference(reference: &mojito_types::origin::RefTy) -> mojito_types::o
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mojito_types::symbol_ref::SymbolRef;
 
     #[test]
     fn nested_check_name_is_keyed_by_syntax_and_no_lifted_name() {
@@ -2890,7 +2895,7 @@ mod tests {
         let reference =
             ParamContext::detached().decl_ref(ParamId::new("f", 0), "k", MetaTy::value(Ty::int()));
         let checked = Ty::new(TyKind::Struct(
-            "Array".to_string(),
+            SymbolRef::new("Array"),
             vec![TyArg::Ty(Ty::int()), TyArg::Val(CtValue::Expr(reference))],
         ));
         assert_eq!(TypeKey::from_ty(&checked).as_str(), "Array$Int$k$Int");

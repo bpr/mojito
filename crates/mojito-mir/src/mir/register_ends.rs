@@ -867,13 +867,14 @@ mod tests {
     use super::*;
     use crate::mir::{FuncRef, MirStructDeclaration, TraitDeclaration, UseMode};
     use mojito_types::param_expr::{ParamId, ParamRef};
+    use mojito_types::symbol_ref::SymbolRef;
 
     fn declarations_with(conventions: Vec<Option<ArgConvention>>) -> MirDeclarations {
         let count = conventions.len();
         let declaration = MirFunctionDeclaration {
             lowered_name: "take".into(),
             param_names: (0..count).map(|i| format!("p{i}")).collect(),
-            param_types: vec![Ty::new(TyKind::Struct("S".into(), Vec::new())); count],
+            param_types: vec![Ty::new(TyKind::Struct(SymbolRef::new("S"), Vec::new())); count],
             defaults: vec![None; count],
             required: vec![true; count],
             variadic: None,
@@ -936,7 +937,7 @@ mod tests {
     }
 
     fn struct_ty() -> Ty {
-        Ty::new(TyKind::Struct("S".into(), Vec::new()))
+        Ty::new(TyKind::Struct(SymbolRef::new("S"), Vec::new()))
     }
 
     /// A function of one block holding `instrs`, each register of
@@ -1196,7 +1197,10 @@ mod tests {
         };
         let function = function_of(
             Vec::new(),
-            vec![(0, Ty::new(TyKind::Struct("Keeper".into(), Vec::new())))],
+            vec![(
+                0,
+                Ty::new(TyKind::Struct(SymbolRef::new("Keeper"), Vec::new())),
+            )],
         );
         assert_eq!(consumed_in(&call, &function, &declarations), vec![Reg(2)]);
     }
@@ -1228,14 +1232,17 @@ mod tests {
         };
         let mixed = pack(3, vec![Reg(1), Reg(9)]);
         let owned = pack(4, vec![Reg(9)]);
-        let pair = Ty::new(TyKind::Struct("Pair".into(), Vec::new()));
+        let pair = Ty::new(TyKind::Struct(SymbolRef::new("Pair"), Vec::new()));
         let function = function_of(
             vec![load, call(Vec::new()), mixed.clone(), owned.clone()],
             vec![
                 (1, struct_ty()),
                 (9, struct_ty()),
                 (3, pair),
-                (4, Ty::new(TyKind::Struct("One".into(), Vec::new()))),
+                (
+                    4,
+                    Ty::new(TyKind::Struct(SymbolRef::new("One"), Vec::new())),
+                ),
             ],
         );
         let ends = RegisterEnds::new(&function, &declarations);

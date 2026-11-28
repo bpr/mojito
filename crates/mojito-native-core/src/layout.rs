@@ -329,6 +329,7 @@ mod tests {
     use super::*;
     use crate::target::{NativeTarget, Triple};
     use mojito_types::origin::{Mutability, Origin};
+    use mojito_types::symbol_ref::SymbolRef;
     use mojito_types::types::{SimdDtype, SimdWidth, canonical_simd_ty, kgen_simd_ty};
 
     /// The field index every program holds: `Bool` is the declared struct
@@ -419,7 +420,7 @@ mod tests {
         let storage = |name: &str, element: Ty| {
             Ty::new({
                 TyKind::Struct(
-                    name.to_string(),
+                    SymbolRef::new(name),
                     vec![mojito_types::types::TyArg::Ty(element)],
                 )
             })
@@ -545,10 +546,10 @@ mod tests {
             structs,
         };
         assert_eq!(
-            cx.layout_of(&Ty::new(TyKind::Struct("Pair".to_string(), vec![]))),
+            cx.layout_of(&Ty::new(TyKind::Struct(SymbolRef::new("Pair"), vec![]))),
             Ok(Layout::new(16, 8))
         );
-        let missing = cx.layout_of(&Ty::new(TyKind::Struct("Absent".to_string(), vec![])));
+        let missing = cx.layout_of(&Ty::new(TyKind::Struct(SymbolRef::new("Absent"), vec![])));
         assert!(matches!(missing, Err(LayoutError::Unsupported(_))));
     }
 
@@ -632,7 +633,7 @@ mod tests {
                 ),
             ),
             Ty::new(TyKind::Struct(
-                "Buf".into(),
+                SymbolRef::new("Buf"),
                 vec![mojito_types::types::TyArg::Val(
                     mojito_types::ct::CtValue::Expr(width),
                 )],

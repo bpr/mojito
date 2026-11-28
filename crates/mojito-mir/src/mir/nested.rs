@@ -3,6 +3,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_checked::closure_uses::NestedDefSite;
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 
 // --- Nested `def` (closure) lifting -----------------------------------------
@@ -888,12 +889,12 @@ fn closure_storage(
     let binders = || uses.binders.iter().map(ParamDecl::own_argument);
     Some(ClosureStorage {
         ty: TyKind::Struct(
-            declared.name.clone(),
+            SymbolRef::new(declared.name.clone()),
             param_decls.iter().map(ParamDecl::own_argument).collect(),
         )
         .into(),
         instance_ty: TyKind::Struct(
-            declared.name.clone(),
+            SymbolRef::new(declared.name.clone()),
             binders()
                 .chain(declared.origin_arguments.iter().cloned().map(TyArg::Origin))
                 .collect(),
@@ -1030,7 +1031,7 @@ fn lower_closure_storage(
         }
     }
     declarations.structs.push(MirStructDeclaration {
-        name: name.clone(),
+        name: name.to_string(),
         module: String::new(),
         fields: storage.fields.clone(),
         fieldwise_init: true,
@@ -1107,7 +1108,7 @@ fn lower_closure_storage(
         members: Vec::new(),
     });
     Some(StorageScope {
-        storage: name.clone(),
+        storage: name.to_string(),
         parameters: storage.parameters.clone(),
         from,
         to: LoweredFrom::at(functions, declarations),
@@ -2061,7 +2062,12 @@ impl mojito_types::types::TyRewrite for BareOwner {
         ty.kind()
             .as_non_simd_struct()
             .is_some_and(|(name, arguments)| *name == self.name && arguments.is_empty())
-            .then(|| ty.reusing(TyKind::Struct(self.name.clone(), self.spelled.clone())))
+            .then(|| {
+                ty.reusing(TyKind::Struct(
+                    SymbolRef::new(self.name.clone()),
+                    self.spelled.clone(),
+                ))
+            })
     }
 
     fn expr(
@@ -2132,7 +2138,7 @@ impl mojito_types::types::TyRewrite for OriginTails {
             .iter()
             .map(|argument| self.placed_argument(argument))
             .collect();
-        let placed = match self.decls.get(name) {
+        let placed = match self.decls.get(name.as_str()) {
             Some(decls)
                 if !arguments.is_empty()
                     && if self.in_place {

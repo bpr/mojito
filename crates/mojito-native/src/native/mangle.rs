@@ -35,6 +35,7 @@ pub fn mangle(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::mangle;
+    use mojito_types::symbol_ref::SymbolRef;
 
     /// Inverse of [mangle], for round-trip tests only.
     fn demangle(symbol: &str) -> Option<String> {
@@ -87,7 +88,7 @@ mod tests {
             SignatureKey, function_symbol, iterator_method_symbol, method_symbol,
         };
         use mojito_types::types::{Ty, TyKind};
-        let pair = Ty::new(TyKind::Struct("Pair".to_string(), Vec::new()));
+        let pair = Ty::new(TyKind::Struct(SymbolRef::new("Pair"), Vec::new()));
         let names = [
             method_symbol(
                 "Array",

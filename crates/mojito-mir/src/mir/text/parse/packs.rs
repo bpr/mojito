@@ -12,6 +12,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{PARAMETER_LIST_TYPE_NAME, TYPE_LIST_TYPE_NAME, TyKind};
 
 /// Every parameter list of an older artifact that declares a pack as one
@@ -113,7 +114,7 @@ impl Decoder {
                     id: visible_id,
                     name,
                     ty: TyKind::Struct(
-                        PARAMETER_LIST_TYPE_NAME.to_string(),
+                        SymbolRef::new(PARAMETER_LIST_TYPE_NAME),
                         vec![TyArg::Ty(element), TyArg::Val(CtValue::Expr(reference))],
                     )
                     .into(),
@@ -163,7 +164,7 @@ impl Decoder {
                 };
                 let reference = list.list_reference(list.id());
                 let visible_ty = TyKind::Struct(
-                    TYPE_LIST_TYPE_NAME.to_string(),
+                    SymbolRef::new(TYPE_LIST_TYPE_NAME),
                     vec![
                         TyArg::Val(trait_value),
                         TyArg::Val(CtValue::Expr(reference)),

@@ -8,6 +8,7 @@ use super::*;
 use mojito_ast::ast::FunctionTypeExpr;
 use mojito_checked::checked::BracketBound as BoundAttribute;
 use mojito_types::origin::CallableEnvironment;
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{FuncTy, GenericFuncTy, TransferSet};
 use mojito_types::types::{TYPE_OF_ALL_TYPES, TyKind, is_simd_length};
 
@@ -2223,7 +2224,7 @@ impl Checker {
             }
             let (element, attributes) = self.uninit_storage_element(args)?;
             return Ok(Some((
-                TyKind::Struct(name.to_string(), vec![TyArg::Ty(element)]).into(),
+                TyKind::Struct(SymbolRef::new(name), vec![TyArg::Ty(element)]).into(),
                 attributes,
             )));
         }
@@ -2678,7 +2679,7 @@ impl Checker {
         let info = self
             .structs
             .get(struct_name)
-            .ok_or_else(|| TypeError::UnknownType(struct_name.clone()))?;
+            .ok_or_else(|| TypeError::UnknownType(struct_name.to_string()))?;
         let value = info
             .associated
             .get(name)
@@ -4644,7 +4645,7 @@ impl Checker {
                     let Some((name, _)) = ty.kind().as_non_pointer_struct() else {
                         return Err(not_construction());
                     };
-                    let name = name.clone();
+                    let name = name.to_string();
                     (ty, name, args, kwargs)
                 }
                 ExprKind::Invoke {
@@ -4663,7 +4664,7 @@ impl Checker {
                     let Some((name, _)) = ty.kind().as_non_pointer_struct() else {
                         return Err(not_construction());
                     };
-                    let name = name.clone();
+                    let name = name.to_string();
                     (ty, name, args, kwargs)
                 }
                 // A call of a type member (`CompilationTarget.current()`)
@@ -5065,7 +5066,7 @@ impl Checker {
     /// Construct the checked identity of a struct application.
     pub(super) fn struct_instance_type(name: &str, arguments: Vec<TyArg>) -> Ty {
         TyKind::Struct(
-            name.to_string(),
+            SymbolRef::new(name),
             mojito_types::types::canonical_pack_arguments(name, arguments),
         )
         .into()
@@ -5103,7 +5104,7 @@ impl Checker {
         }
         let info = self.structs.get(name)?;
         (!info.decls().is_empty())
-            .then(|| TyKind::Struct(name.to_string(), info.self_arguments()).into())
+            .then(|| TyKind::Struct(SymbolRef::new(name), info.self_arguments()).into())
     }
 
     /// Reject `value`, the member `member` read through the generator of

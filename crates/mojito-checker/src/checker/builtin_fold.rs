@@ -1491,7 +1491,7 @@ fn initializer_call(value: &Expr, result: &Ty) -> Option<Expr> {
     let (name, _) = result.kind().as_non_pointer_struct()?;
     let mut call = Expr::new(
         ExprKind::Call {
-            name: name.clone(),
+            name: name.to_string(),
             param_args: Vec::new(),
             args,
             kwargs,

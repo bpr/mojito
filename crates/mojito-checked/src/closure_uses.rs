@@ -28,6 +28,7 @@ use crate::unit::LoweringUnit;
 use mojito_types::ct::{CtValue, FuncSymbolRef};
 use mojito_types::origin::OwnerId;
 use mojito_types::param_expr::{ParamExpr, ParamId, ParamRef};
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{ParamDecl, Ty, TyArg, TyKind};
 use std::collections::{HashMap, HashSet};
 
@@ -412,7 +413,7 @@ impl CheckedProgram {
                 Some((
                     nested.to_string(),
                     TyKind::Struct(
-                        storage.name.clone(),
+                        SymbolRef::new(storage.name.clone()),
                         uses.binders.iter().map(ParamDecl::own_argument).collect(),
                     )
                     .into(),
@@ -557,7 +558,7 @@ impl BinderScope {
     fn reference(&self, symbol: &str) -> FuncSymbolRef {
         let mut seen = HashSet::new();
         FuncSymbolRef {
-            symbol: symbol.to_string(),
+            symbol: SymbolRef::new(symbol),
             arguments: self
                 .applied
                 .iter()
@@ -785,7 +786,7 @@ impl Collector<'_> {
                 registry.insert(
                     binding,
                     TyKind::Struct(
-                        mojito_symbol::symbol::closure_storage_name(&symbol),
+                        SymbolRef::new(mojito_symbol::symbol::closure_storage_name(&symbol)),
                         uses.binders.iter().map(ParamDecl::own_argument).collect(),
                     )
                     .into(),
@@ -1141,7 +1142,7 @@ struct NestedReferences<'a>(&'a HashMap<String, FuncSymbolRef>);
 
 impl mojito_types::types::TyRewrite for NestedReferences<'_> {
     fn func_symbol(&mut self, function: &FuncSymbolRef) -> Option<FuncSymbolRef> {
-        let mut lifted = self.0.get(&function.symbol)?.clone();
+        let mut lifted = self.0.get(function.symbol.as_str())?.clone();
         let own = function.arguments.iter().skip(lifted.arguments.len());
         lifted.arguments.extend(own.cloned());
         Some(lifted)

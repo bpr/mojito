@@ -13,6 +13,7 @@ use mojito_mir::mir::visit::{
 };
 use mojito_mir::mir::{MirParamArg, Proj};
 use mojito_types::param_expr::ParamRef;
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::LaneMask;
 use mojito_types::types::TyKind;
 use mojito_types::types::{AddressSpaceSlot, ArraySize, FuncTy, VariantIndex};
@@ -319,7 +320,7 @@ pub(super) fn substitute_ty(ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoErro
                     && bindings.structs.is_generic(name)
                 {
                     return Ok(TyKind::Struct(
-                        mojito_symbol::symbol::instance_symbol(name, &[]),
+                        SymbolRef::new(mojito_symbol::symbol::instance_symbol(name, &[])),
                         Vec::new(),
                     )
                     .into());
@@ -378,7 +379,7 @@ pub(super) fn substitute_ty(ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoErro
             {
                 name.clone()
             } else {
-                mojito_symbol::symbol::instance_symbol(
+                SymbolRef::new(mojito_symbol::symbol::instance_symbol(
                     name,
                     &args
                         .iter()
@@ -388,7 +389,7 @@ pub(super) fn substitute_ty(ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoErro
                             TyArg::Origin(_) => None,
                         })
                         .collect::<Vec<_>>(),
-                )
+                ))
             };
             ty.reusing(TyKind::Struct(concrete_name, args))
         }
@@ -621,7 +622,10 @@ fn closed_literal(ty: &Ty, value: &CtValue, bindings: &Bindings) -> Ty {
         .filter(|closed| !matches!(closed, CtValue::Expr(_)))
         .and_then(|closed| {
             let (name, _) = mojito_types::types::nominal_parts(ty)?;
-            let closed = Ty::new(TyKind::Struct(name.to_string(), vec![TyArg::Val(closed)]));
+            let closed = Ty::new(TyKind::Struct(
+                SymbolRef::new(name),
+                vec![TyArg::Val(closed)],
+            ));
             (closed.is_string_literal() || closed.is_numeric_literal()).then_some(closed)
         })
         .unwrap_or_else(|| ty.clone())
@@ -908,7 +912,7 @@ fn erases_whole(arg: &TyArg, bindings: &Bindings) -> bool {
             false
         }
         TyArg::Val(_) => {
-            let holder = TyKind::Struct(String::new(), vec![arg.clone()]).into();
+            let holder = TyKind::Struct(SymbolRef::new(String::new()), vec![arg.clone()]).into();
             bindings
                 .removed
                 .iter()

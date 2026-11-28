@@ -75,7 +75,7 @@ pub fn ct_to_vm(value: &CtValue) -> Result<Value, RuntimeError> {
         CtValue::None => Ok(Value::None),
         CtValue::Str(s) => Ok(Value::Str(s.clone())),
         CtValue::FuncSymbol(function) if function.is_bare() => {
-            Ok(Value::Function(function.symbol.clone()))
+            Ok(Value::Function(function.symbol.to_string()))
         }
         CtValue::FuncSymbol(function) => Err(RuntimeError::Unsupported(format!(
             "the specialization `{function}` reached the VM unnamed by the elaborator"
@@ -94,7 +94,7 @@ pub fn ct_to_vm(value: &CtValue) -> Result<Value, RuntimeError> {
             Ok(Value::Dtype(dtype))
         }
         CtValue::Struct { name, fields } => Ok(Value::Struct {
-            name: name.clone(),
+            name: name.to_string(),
             fields: fields
                 .iter()
                 .map(|(field, value)| Ok::<_, RuntimeError>((field.clone(), ct_to_vm(value)?)))
@@ -213,7 +213,7 @@ pub(crate) fn thawed_payload(alternative: Option<&mojito_types::types::Ty>, valu
             if is_nominal_tuple(name) =>
         {
             Value::Struct {
-                name: name.clone(),
+                name: name.to_string(),
                 fields: vec![("storage".to_string(), Value::Tuple(elements))],
             }
         }

@@ -25,6 +25,7 @@ use mojito_mir::mir::{
 use mojito_native_core::target::NativeTarget;
 use mojito_types::ct::CtValue;
 use mojito_types::ct::ScalarConversion;
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::Ty;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use places::*;
@@ -976,7 +977,10 @@ impl VmBackend {
                         Ok((field, frozen))
                     })
                     .collect::<Result<Vec<_>, RuntimeError>>()?;
-                Ok(CtValue::Struct { name, fields })
+                Ok(CtValue::Struct {
+                    name: SymbolRef::new(name),
+                    fields,
+                })
             }
             // A `!pop.array` freezes as the `#pop.array` attribute of its type.
             Value::Tuple(elements)
@@ -1191,7 +1195,7 @@ fn peel_references(ty: &mojito_types::types::Ty) -> &mojito_types::types::Ty {
 /// The struct `ty` is and the field it is held as, among `structs`.
 fn held_field<'s>(structs: &'s HashMap<String, StructDef>, ty: &Ty) -> Option<(&'s str, &'s str)> {
     let (name, _) = ty.kind().as_non_simd_struct()?;
-    let (name, declaration) = structs.get_key_value(name)?;
+    let (name, declaration) = structs.get_key_value(name.as_str())?;
     Some((name.as_str(), declaration.register_field.as_deref()?))
 }
 
@@ -1540,8 +1544,8 @@ impl Prog {
             .kind()
             .as_non_simd_struct()
             .map(|(name, _)| name)
-            .filter(|name| self.structs.contains_key(*name))
-            .map(String::as_str)
+            .filter(|name| self.structs.contains_key(name.as_str()))
+            .map(SymbolRef::as_str)
     }
 
     /// The declared field-less struct a value of the numeric literal type
@@ -1552,7 +1556,7 @@ impl Prog {
     ) -> Option<&'t str> {
         match ty?.kind() {
             mojito_types::types::TyKind::Struct(name, _)
-                if ty?.is_numeric_literal() && self.structs.contains_key(name) =>
+                if ty?.is_numeric_literal() && self.structs.contains_key(name.as_str()) =>
             {
                 Some(name.as_str())
             }
@@ -1797,7 +1801,9 @@ fn ct_value_as_runtime(value: CtValue) -> Option<Value> {
         CtValue::Str(value) => Value::Str(value),
         // A specialization is named by the elaborator; concrete MIR holds
         // only its instance's bare symbol.
-        CtValue::FuncSymbol(function) if function.is_bare() => Value::Function(function.symbol),
+        CtValue::FuncSymbol(function) if function.is_bare() => {
+            Value::Function(function.symbol.into_string())
+        }
         CtValue::Tuple(values) | CtValue::PopArray {
             elements: values, ..
         } => Value::Tuple(
@@ -1824,7 +1830,7 @@ fn ct_value_as_runtime(value: CtValue) -> Option<Value> {
             Value::Dtype(dtype)
         }
         CtValue::Struct { name, fields } => Value::Struct {
-            name,
+            name: name.into_string(),
             fields: fields
                 .into_iter()
                 .map(|(field, value)| Some((field, ct_value_as_runtime(value)?)))
@@ -2333,6 +2339,7 @@ enum Decoded {
 #[cfg(test)]
 mod held_struct_tests {
     use super::*;
+    use mojito_types::symbol_ref::SymbolRef;
     use mojito_types::types::TyKind;
 
     /// A program declaring `L(trait_name)` of `fields` `Int` fields, and
@@ -2397,7 +2404,7 @@ mod held_struct_tests {
     }
 
     fn struct_ty() -> Ty {
-        Ty::new(TyKind::Struct("L".into(), Vec::new()))
+        Ty::new(TyKind::Struct(SymbolRef::new("L"), Vec::new()))
     }
 
     #[test]
@@ -2412,7 +2419,7 @@ mod held_struct_tests {
         assert_eq!(
             frozen,
             CtValue::Struct {
-                name: "L".into(),
+                name: SymbolRef::new("L"),
                 fields: vec![("f0".into(), CtValue::Int(7))],
             }
         );
@@ -2440,6 +2447,7 @@ mod held_struct_tests {
 #[cfg(test)]
 mod pointer_storage_tests {
     use super::*;
+    use mojito_types::symbol_ref::SymbolRef;
     use mojito_types::types::TyKind;
 
     fn empty_program() -> Prog {
@@ -2811,7 +2819,7 @@ mod pointer_storage_tests {
             place
         };
         let storage_ty = Ty::new(TyKind::Struct(
-            mojito_types::types::UNINIT_STORAGE_TYPE_NAME.to_string(),
+            SymbolRef::new(mojito_types::types::UNINIT_STORAGE_TYPE_NAME),
             vec![mojito_types::types::TyArg::Ty(Ty::int())],
         ));
         let mut vars = vec![Value::UninitStorage(None)];
