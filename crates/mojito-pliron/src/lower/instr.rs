@@ -451,7 +451,6 @@ impl FnLowering<'_> {
                 reference_result,
                 result_adapter,
                 args,
-                kwargs,
                 capture_accesses,
                 ..
             } => {
@@ -466,15 +465,7 @@ impl FnLowering<'_> {
                 let adapter = result_adapter
                     .as_deref()
                     .map(|adapter| adapter.constructor.as_deref());
-                self.lower_method_call(
-                    ctx,
-                    *dest,
-                    *recv,
-                    method,
-                    resolved.as_deref(),
-                    args,
-                    kwargs,
-                )?;
+                self.lower_method_call(ctx, *dest, *recv, method, resolved.as_deref(), args)?;
                 // `__next__` reached through the iterator contract yields its
                 // element by value. An implementation that returns `ref`
                 // hands back a borrowed place instead, so the contract's
@@ -495,7 +486,6 @@ impl FnLowering<'_> {
                 func,
                 raises,
                 args,
-                kwargs,
                 capture_accesses,
                 param_arg_regs: _,
                 receiver: _,
@@ -515,7 +505,7 @@ impl FnLowering<'_> {
                 if func.0 == "external_call" {
                     return self.lower_external_call(ctx, *dest, args, instantiated_args);
                 }
-                self.lower_call(ctx, *dest, &func.0, args, kwargs)
+                self.lower_call(ctx, *dest, &func.0, args)
             }
             // The slot's alloca already exists from function entry.
             MirInstr::DeclareVar { .. } => Ok(()),
@@ -683,7 +673,6 @@ impl FnLowering<'_> {
                 resolved,
                 raises,
                 args,
-                kwargs,
                 capture_accesses,
                 param_arg_regs: _,
                 param_decls,
@@ -706,14 +695,7 @@ impl FnLowering<'_> {
                         self.unsupported_reg("generic callable value invocation".into(), *dest)
                     );
                 }
-                self.lower_call_indirect(
-                    ctx,
-                    *dest,
-                    *callee,
-                    args,
-                    kwargs,
-                    instantiated_contract.as_ref(),
-                )
+                self.lower_call_indirect(ctx, *dest, *callee, args, instantiated_contract.as_ref())
             }
             MirInstr::MakeVariant {
                 dest,

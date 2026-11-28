@@ -100,7 +100,6 @@ impl VmBackend {
                     prog,
                     target,
                     vec![checked_const_value(arg, parameter.as_ref())?],
-                    &[],
                     &CallTypes {
                         constructed: prog.declared_struct(sig.param_types.get(i)),
                         ..CallTypes::default()
@@ -134,12 +133,11 @@ impl VmBackend {
         name: &str,
         sig: &FnSig,
         argv: &[Value],
-        kwargs: &[(String, Value)],
     ) -> Result<Vec<Value>, RuntimeError> {
         let Some((receiver, arguments)) = argv.split_first().filter(|_| sig.has_receiver) else {
-            return self.bind_for_call(prog, name, sig, argv, kwargs);
+            return self.bind_for_call(prog, name, sig, argv, &[]);
         };
-        let bound = self.bind_for_call(prog, name, sig, arguments, kwargs)?;
+        let bound = self.bind_for_call(prog, name, sig, arguments, &[])?;
         Ok(std::iter::once(receiver.clone()).chain(bound).collect())
     }
 

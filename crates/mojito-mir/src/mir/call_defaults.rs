@@ -54,7 +54,7 @@ use mojito_types::param_expr::{MetaTy, ParamBindings, ParamContext, ParamExpr, P
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
     ParamDecl, Ty, TyArg, TyKind, default_literal, mentions, names_binder,
-    replace_argument_parameters, replace_parameters,
+    replace_argument_parameters, replace_parameters, struct_template,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -311,7 +311,13 @@ fn fill_blocks(
                 invariant_errors,
             );
         } else {
-            collect_through_contract(&mut instruction, function, caller.declarations, &mut filled);
+            collect_through_contract(
+                &mut instruction,
+                &[],
+                function,
+                caller.declarations,
+                &mut filled,
+            );
         }
         let result = result_register(&instruction);
         filled.push(instruction);
@@ -369,7 +375,21 @@ fn fill_call(
         instruction = widen_index(instruction);
     }
     let Some((mut site, callee)) = Site::of(&instruction, record, function, caller) else {
-        collect_through_contract(&mut instruction, function, caller.declarations, prelude);
+        let placed = collect_through_contract(
+            &mut instruction,
+            &record.keywords,
+            function,
+            caller.declarations,
+            prelude,
+        );
+        if !placed && !is_struct_named_copy(&instruction, record, caller.declarations) {
+            invariant_errors.push(format!(
+                "{}: a call of '{}' passes keyword operands its callee's layout does not place ({})",
+                caller.name,
+                record.callee.as_deref().unwrap_or("a function value"),
+                record.keywords.join(", ")
+            ));
+        }
         return instruction;
     };
     let declarations = caller.declarations;
@@ -734,30 +754,40 @@ impl<'a> DefaultedCallee<'a> {
 /// Build the keyword collector of a call through a function value whose
 /// target the body does not statically hold, or that the check named no
 /// callee for, from the call shape of the value's function type, as
-/// [`build_keyword_collector`] builds a declared callee's.
+/// [`build_keyword_collector`] builds a declared callee's, and place the
+/// call's last operands, the keyword arguments `keywords` names, in that
+/// shape's layout. Return whether the call passes no keyword operand any
+/// longer.
 fn collect_through_contract(
     instruction: &mut MirInstr,
+    keywords: &[String],
     function: &mut MirFunction,
     declarations: &MirDeclarations,
     prelude: &mut Vec<MirInstr>,
-) {
+) -> bool {
     let MirInstr::CallIndirect {
         dest,
         callee,
         args,
-        kwargs,
         spread: None,
         ..
     } = &*instruction
     else {
-        return;
+        return keywords.is_empty();
     };
     let Some(TyKind::Func(contract)) = function.reg_types.get(&callee.0).map(Ty::kind) else {
-        return;
+        return keywords.is_empty();
     };
-    if contract.kw_variadic.is_none() && kwargs.is_empty() {
-        return;
+    if contract.kw_variadic.is_none() && keywords.is_empty() {
+        return true;
     }
+    let Some((positional, kwargs)) = args
+        .len()
+        .checked_sub(keywords.len())
+        .map(|split| args.split_at(split))
+    else {
+        return false;
+    };
     let contract = contract.clone();
     let shape = CallShape {
         param_names: &contract.names,
@@ -774,8 +804,12 @@ fn collect_through_contract(
         dest: *dest,
         callee: String::new(),
         leading: 0,
-        args: args.clone(),
-        kwargs: kwargs.clone(),
+        args: positional.to_vec(),
+        kwargs: keywords
+            .iter()
+            .cloned()
+            .zip(kwargs.iter().copied())
+            .collect(),
         bound: Vec::new(),
         spread: None,
         receiver: None,
@@ -791,9 +825,32 @@ fn collect_through_contract(
         prelude,
     )
     .is_ok_and(|built| built);
-    if place_positionally(&mut site, &shape).is_ok() || built {
+    let placed = place_positionally(&mut site, &shape).is_ok();
+    if placed || built {
         site.store(instruction, &[]);
     }
+    placed || keywords.is_empty()
+}
+
+/// Whether `instruction`, the call `record` names, is the copy
+/// construction of the struct it names over its one `copy=` keyword
+/// (`S(copy=x)`, `Pointer(copy=p)`), which has no declared initializer to
+/// bind against: its one operand is the synthesized copy initializer's
+/// slot, which [`crate::mir::name_constructors`] makes the struct's copy.
+fn is_struct_named_copy(
+    instruction: &MirInstr,
+    record: &LoweredCall,
+    declarations: &MirDeclarations,
+) -> bool {
+    let MirInstr::Call { func, args, .. } = instruction else {
+        return false;
+    };
+    let template = struct_template(&func.0);
+    matches!(record.keywords.as_slice(), [keyword] if keyword == "copy")
+        && args.len() == 1
+        && declarations.function(&func.0).is_none()
+        && (template == mojito_types::types::POINTER_TYPE_NAME
+            || declarations.structure(template).is_some())
 }
 
 /// Write `site`'s operands in its callee's layout ([`CallLayout`]), as
@@ -899,7 +956,6 @@ fn build_keyword_collector(
         func: FuncRef::named(&mojito_symbol::symbol::keyword_collector_constructor_symbol()),
         raises: None,
         args: Vec::new(),
-        kwargs: Vec::new(),
         capture_accesses: Vec::new(),
         param_arg_regs: Vec::new(),
         receiver: None,
@@ -963,7 +1019,6 @@ fn build_keyword_collector(
             reference_result: None,
             result_adapter: None,
             args: vec![key, value],
-            kwargs: Vec::new(),
             recv_writes: true,
             receiver_convention: Some(mojito_ast::ast::ArgConvention::Mut),
             capture_accesses: Vec::new(),
@@ -1760,25 +1815,26 @@ impl Site {
             MirInstr::Call {
                 func,
                 args,
-                kwargs,
                 receiver,
                 instantiated_args,
                 spread,
                 ..
-            } => (
-                record.callee.clone().unwrap_or_else(|| func.0.clone()),
-                receiver.clone(),
-                (instantiated_args, &[][..]),
-                args.clone(),
-                kwargs.clone(),
-                *spread,
-            ),
+            } => {
+                let (args, kwargs) = record.split_operands(args)?;
+                (
+                    record.callee.clone().unwrap_or_else(|| func.0.clone()),
+                    receiver.clone(),
+                    (instantiated_args, &[][..]),
+                    args,
+                    kwargs,
+                    *spread,
+                )
+            }
             MirInstr::MethodCall {
                 dest,
                 recv,
                 resolved,
                 args,
-                kwargs,
                 instantiated_args,
                 param_arg_regs,
                 spread,
@@ -1787,6 +1843,7 @@ impl Site {
             } => {
                 let named = record.callee.clone().or_else(|| resolved.clone())?;
                 let receiver = function.reg_types.get(&recv.0)?;
+                let (args, kwargs) = record.split_operands(args)?;
                 let (callee, resolved) = resolve_callee(
                     &named,
                     Some(receiver),
@@ -1810,8 +1867,8 @@ impl Site {
                             dest: *dest,
                             callee,
                             leading: 0,
-                            args: args.clone(),
-                            kwargs: kwargs.clone(),
+                            args,
+                            kwargs,
                             bound,
                             spread: *spread,
                             receiver: None,
@@ -1828,15 +1885,14 @@ impl Site {
                     // value whose type binds the callee's parameters.
                     Some(crate::mir::call_addresses::receiver_value_ty(receiver).clone()),
                     (instantiated_args, &param_arg_regs[..]),
-                    args.clone(),
-                    kwargs.clone(),
+                    args,
+                    kwargs,
                     *spread,
                 )
             }
             MirInstr::CallIndirect {
                 callee,
                 args,
-                kwargs,
                 instantiated_args,
                 spread,
                 ..
@@ -1864,7 +1920,7 @@ impl Site {
                 };
                 // An instance method's value takes its receiver first.
                 let declaration = declarations.function(&target)?;
-                let mut args = args.clone();
+                let (mut args, kwargs) = record.split_operands(args)?;
                 let mut spread = *spread;
                 let mut receiver_type = None;
                 if declaration.has_receiver
@@ -1883,7 +1939,7 @@ impl Site {
                     receiver_type,
                     (instantiated_args, &[][..]),
                     args,
-                    kwargs.clone(),
+                    kwargs,
                     spread,
                 )
             }
@@ -1991,27 +2047,13 @@ impl Site {
     /// it now reads.
     fn store(self, instruction: &mut MirInstr, sources: &[(usize, CheckedCallArgumentSource)]) {
         match instruction {
-            MirInstr::Call {
-                args,
-                kwargs,
-                spread,
-                ..
-            }
-            | MirInstr::MethodCall {
-                args,
-                kwargs,
-                spread,
-                ..
-            }
-            | MirInstr::CallIndirect {
-                args,
-                kwargs,
-                spread,
-                ..
-            } => {
+            MirInstr::Call { args, spread, .. }
+            | MirInstr::MethodCall { args, spread, .. }
+            | MirInstr::CallIndirect { args, spread, .. } => {
+                // Keywords left unplaced are an error already reported
+                // ([`place_positionally`]), which no call can carry.
                 let leading = usize::from(self.receiver.is_some());
                 *args = self.receiver.into_iter().chain(self.args).collect();
-                *kwargs = self.kwargs;
                 *spread = self.spread.map(|position| position + leading);
             }
             MirInstr::MultiIndex {
@@ -2540,7 +2582,6 @@ fn evaluate_constant(
                 func: FuncRef::named(target),
                 raises: None,
                 args: vec![argument],
-                kwargs: Vec::new(),
                 capture_accesses: Vec::new(),
                 param_arg_regs: Vec::new(),
                 receiver: None,
@@ -2879,4 +2920,92 @@ fn constructed_arguments(constructor: &str, ty: &Ty, declarations: &MirDeclarati
         || arguments.clone(),
         |declaration| ParamDecl::constructor_call_arguments(&declaration.param_decls, arguments),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mir::{MirStructDeclaration, MirTerm};
+
+    /// A function whose body is `call` of `callee` writing `%r1` over
+    /// `args`, recorded as written with `keywords` trailing them.
+    fn recorded_call(callee: &str, args: Vec<Reg>, keywords: &[&str]) -> MirFunction {
+        MirFunction {
+            body: MirBlock {
+                instrs: vec![MirInstr::Call {
+                    dest: Reg(1),
+                    func: FuncRef::named(callee),
+                    raises: None,
+                    args,
+                    capture_accesses: Vec::new(),
+                    param_arg_regs: Vec::new(),
+                    receiver: None,
+                    instantiated_args: Vec::new(),
+                    spread: None,
+                }],
+                term: MirTerm::Return(None),
+            },
+            n_regs: 2,
+            lowered_calls: vec![LoweredCall {
+                dest: Reg(1),
+                callee: Some(callee.to_string()),
+                leading: 0,
+                keywords: keywords.iter().map(ToString::to_string).collect(),
+            }],
+            ..MirFunction::default()
+        }
+    }
+
+    fn filled(function: MirFunction, declarations: &MirDeclarations) -> (MirFunction, Vec<String>) {
+        let mut functions = vec![("main".to_string(), function)];
+        let mut errors = Vec::new();
+        fill_omitted_arguments(&mut functions, declarations, &mut errors);
+        (functions.remove(0).1, errors)
+    }
+
+    #[test]
+    fn a_keyword_its_callee_cannot_place_is_an_invariant_error() {
+        let (_, errors) = filled(
+            recorded_call("missing", vec![Reg(0)], &["b"]),
+            &MirDeclarations::default(),
+        );
+        assert_eq!(
+            errors,
+            [
+                "main: a call of 'missing' passes keyword operands its callee's layout does not \
+              place (b)"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_struct_named_copy_passes_its_source_positionally() {
+        let mut declarations = MirDeclarations::default();
+        declarations.structs.push(MirStructDeclaration {
+            name: "S".into(),
+            module: String::new(),
+            fields: Vec::new(),
+            fieldwise_init: false,
+            param_decls: Vec::new(),
+            explicit_destructors: HashMap::new(),
+            provided_defaults: Vec::new(),
+            explicit_destroy: None,
+            conformances: Vec::new(),
+            declared: Vec::new(),
+            register_passable: false,
+            associated_types: Vec::new(),
+            parameterized_associated_types: Vec::new(),
+            associated_values: Vec::new(),
+            parameterized_associated_values: Vec::new(),
+            witness_tables: Vec::new(),
+            members: Vec::new(),
+        });
+        let (function, errors) = filled(recorded_call("S", vec![Reg(0)], &["copy"]), &declarations);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert!(function.lowered_calls.is_empty());
+        let [MirInstr::Call { args, .. }] = function.body.instrs.as_slice() else {
+            panic!("one call");
+        };
+        assert_eq!(args, &[Reg(0)]);
+    }
 }

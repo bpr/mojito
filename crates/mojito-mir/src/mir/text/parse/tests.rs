@@ -1214,8 +1214,7 @@ fn instruction_families_reprint_byte_identically() {
                 flag: Reg(68),
                 error: 3,
             }),
-            args: vec![Reg(1), Reg(2)],
-            kwargs: vec![("sep".into(), Reg(3))],
+            args: vec![Reg(1), Reg(2), Reg(3)],
             capture_accesses: vec![MirCaptureAccess {
                 root: 0,
                 path: Vec::new(),
@@ -1236,7 +1235,6 @@ fn instruction_families_reprint_byte_identically() {
             resolved: Some("Adder::__call__".into()),
             raises: None,
             args: vec![Reg(1)],
-            kwargs: Vec::new(),
             capture_accesses: Vec::new(),
             param_arg_regs: Vec::new(),
             param_decls: vec![ParamDecl::Value {
@@ -1287,8 +1285,7 @@ fn instruction_families_reprint_byte_identically() {
             result_adapter: Some(MirResultAdapter::new(
                 CheckedResultAdapter::CopyIteratorReference,
             )),
-            args: vec![Reg(4)],
-            kwargs: vec![("count".into(), Reg(5))],
+            args: vec![Reg(4), Reg(5)],
             recv_writes: true,
             receiver_convention: Some(ArgConvention::Deinit),
             capture_accesses: Vec::new(),
@@ -2774,7 +2771,6 @@ fn binder_operands_round_trip_and_read_from_older_artifacts() {
             func: FuncRef::named("hash"),
             raises: None,
             args: Vec::new(),
-            kwargs: Vec::new(),
             capture_accesses: Vec::new(),
             param_arg_regs: vec![MirParamArg {
                 name: None,
@@ -3734,7 +3730,6 @@ fn method_instantiated_arguments_round_trip_and_read_from_older_artifacts() {
                     reference_result: None,
                     result_adapter: None,
                     args: Vec::new(),
-                    kwargs: Vec::new(),
                     recv_writes: false,
                     receiver_convention: None,
                     capture_accesses: Vec::new(),
@@ -3821,7 +3816,6 @@ fn value_argument_expressions_round_trip_and_read_from_older_artifacts() {
                     func: FuncRef::named("successor"),
                     raises: None,
                     args: Vec::new(),
-                    kwargs: Vec::new(),
                     capture_accesses: Vec::new(),
                     param_arg_regs: vec![MirParamArg {
                         name: None,
@@ -3871,7 +3865,6 @@ fn static_call_receivers_round_trip_and_read_from_older_artifacts() {
                     func: FuncRef::named("Pair.count"),
                     raises: None,
                     args: Vec::new(),
-                    kwargs: Vec::new(),
                     capture_accesses: Vec::new(),
                     param_arg_regs: Vec::new(),
                     receiver,
@@ -5318,7 +5311,6 @@ fn older_raise_edge_writes_a_slot_of_its_own() {
                     error: 0,
                 }),
                 args: Vec::new(),
-                kwargs: Vec::new(),
                 capture_accesses: Vec::new(),
                 param_arg_regs: Vec::new(),
                 receiver: None,
@@ -5401,7 +5393,6 @@ fn older_mut_argument_loads_as_its_address() {
                 func: FuncRef("inc".into()),
                 raises: None,
                 args: vec![Reg(0)],
-                kwargs: Vec::new(),
                 capture_accesses: Vec::new(),
                 param_arg_regs: Vec::new(),
                 receiver: None,
@@ -5450,7 +5441,6 @@ fn an_artifact_older_than_1_200_passes_a_deinit_receiver_as_its_operand() {
                     reference_result: None,
                     result_adapter: None,
                     args: Vec::new(),
-                    kwargs: Vec::new(),
                     recv_writes: true,
                     receiver_convention: Some(mojito_ast::ast::ArgConvention::Deinit),
                     capture_accesses: Vec::new(),
@@ -5524,7 +5514,6 @@ fn older_indirect_call_loads_with_no_callee_place() {
             resolved: None,
             raises: None,
             args: Vec::new(),
-            kwargs: Vec::new(),
             capture_accesses: Vec::new(),
             param_arg_regs: Vec::new(),
             param_decls: Vec::new(),
@@ -5567,7 +5556,6 @@ fn a_current_artifact_naming_an_operand_place_is_rejected() {
             func: FuncRef("g".into()),
             raises: None,
             args: vec![Reg(0)],
-            kwargs: Vec::new(),
             capture_accesses: Vec::new(),
             param_arg_regs: Vec::new(),
             receiver: None,
@@ -5647,7 +5635,6 @@ fn older_call_places_pair_with_their_calls_in_every_region() {
                 func: FuncRef("inc".into()),
                 raises: None,
                 args: vec![Reg(var)],
-                kwargs: Vec::new(),
                 capture_accesses: Vec::new(),
                 param_arg_regs: Vec::new(),
                 receiver: None,
@@ -5797,7 +5784,6 @@ fn unpaired_legacy_operand_places_are_rejected() {
             func: FuncRef("inc".into()),
             raises: None,
             args: vec![Reg(0)],
-            kwargs: Vec::new(),
             capture_accesses: Vec::new(),
             param_arg_regs: Vec::new(),
             receiver: None,
@@ -6004,7 +5990,6 @@ fn call_with_conventions_text(minor: Option<u16>) -> String {
                 func: FuncRef("g".into()),
                 raises: None,
                 args: vec![Reg(0)],
-                kwargs: Vec::new(),
                 capture_accesses: Vec::new(),
                 param_arg_regs: Vec::new(),
                 receiver: None,
@@ -6041,6 +6026,73 @@ fn a_1_242_call_spelling_conventions_is_rejected() {
     let rejected = rejection(&call_with_conventions_text(None));
     assert!(
         rejected.contains("call records `conventions`, which MIR 1.242 removed"),
+        "{rejected}"
+    );
+}
+
+/// The call of [`call_with_conventions_text`], written at `minor` (the
+/// current one when `None`) with the call field `kwargs: {kwargs}`, which
+/// MIR 1.243 removed: a call passes its operands in its callee's layout.
+fn call_with_kwargs_text(minor: Option<u16>, kwargs: &str) -> String {
+    let program = program_with(vec![(
+        "f".into(),
+        function_with(
+            vec![Ty::int(), Ty::none()],
+            vec![MirInstr::Call {
+                dest: Reg(1),
+                func: FuncRef("g".into()),
+                raises: None,
+                args: vec![Reg(0)],
+                capture_accesses: Vec::new(),
+                param_arg_regs: Vec::new(),
+                receiver: None,
+                instantiated_args: Vec::new(),
+                spread: None,
+            }],
+        ),
+    )]);
+    let text = match minor {
+        Some(minor) => legacy_text(&program, minor, &[String::new()]),
+        None => write::program(&program),
+    };
+    assert!(
+        !text.contains("kwargs") && text.contains("args: [%r0], "),
+        "{text}"
+    );
+    text.replacen(
+        "args: [%r0], ",
+        &format!("args: [%r0], kwargs: {kwargs}, "),
+        1,
+    )
+}
+
+#[test]
+fn an_older_call_with_empty_kwargs_is_read() {
+    let text = call_with_kwargs_text(Some(242), "[]");
+    let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("artifact reads");
+    let [MirInstr::Call { args, .. }] = &parsed.program.functions[0].1.body.instrs[..] else {
+        panic!("one call");
+    };
+    assert_eq!(args, &[Reg(0)]);
+}
+
+#[test]
+fn an_older_call_passing_a_keyword_is_rejected() {
+    let rejected = rejection(&call_with_kwargs_text(
+        Some(242),
+        "[keyword { name: b, value: %r0 }]",
+    ));
+    assert!(
+        rejected.contains("an older call passes keyword operands (b)"),
+        "{rejected}"
+    );
+}
+
+#[test]
+fn a_1_243_call_spelling_kwargs_is_rejected() {
+    let rejected = rejection(&call_with_kwargs_text(None, "[]"));
+    assert!(
+        rejected.contains("call records `kwargs`, which MIR 1.243 removed"),
         "{rejected}"
     );
 }

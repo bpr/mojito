@@ -466,7 +466,6 @@ pub fn dunder_method_call(
         reference_result: None,
         result_adapter: None,
         args,
-        kwargs: Vec::new(),
         recv_writes: false,
         receiver_convention: None,
         capture_accesses: Vec::new(),
@@ -489,23 +488,20 @@ pub fn dunder_method_call(
 /// the store builds is the operand the call spreads, as a call building
 /// one passes it. The call takes the contract's target, compile-time
 /// parameter list and application, error edge, receiver convention, and
-/// capture accesses.
+/// capture accesses. A store whose operands do not fill the setter's
+/// slots is no call and stays as it is.
 pub fn subscript_store_call(
     instruction: &mut MirInstr,
     dest: Reg,
     declared: &MirFunctionDeclaration,
 ) -> bool {
-    if !matches!(instruction, MirInstr::MultiSet { .. }) {
-        return false;
-    }
     let MirInstr::MultiSet {
-        receiver,
         args,
         kwargs,
         value,
         value_keyword,
-        call,
-    } = std::mem::replace(instruction, MirInstr::Unsupported(String::new()))
+        ..
+    } = &*instruction
     else {
         return false;
     };
@@ -515,13 +511,20 @@ pub fn subscript_store_call(
             MirSubscriptArg::Index(reg) => *reg,
         })
         .collect();
-    let kwargs = kwargs
-        .into_iter()
-        .map(|(name, MirSubscriptArg::Index(reg))| (name, reg))
-        .chain(std::iter::once((value_keyword, value)))
+    let keywords = kwargs
+        .iter()
+        .map(|(name, MirSubscriptArg::Index(reg))| (name.clone(), *reg))
+        .chain(std::iter::once((value_keyword.clone(), *value)))
         .collect::<Vec<_>>();
+    let Some((positional, spread)) = placed_operands(declared, &positional, &keywords) else {
+        return false;
+    };
+    let MirInstr::MultiSet { receiver, call, .. } =
+        std::mem::replace(instruction, MirInstr::Unsupported(String::new()))
+    else {
+        return false;
+    };
     let call = *call;
-    let (positional, kwargs, spread) = placed_operands(declared, positional, kwargs);
     *instruction = MirInstr::MethodCall {
         dest,
         recv: receiver,
@@ -531,7 +534,6 @@ pub fn subscript_store_call(
         reference_result: None,
         result_adapter: None,
         args: positional,
-        kwargs,
         recv_writes: !matches!(
             call.receiver_convention,
             Some(mojito_ast::ast::ArgConvention::Imm)
@@ -555,49 +557,55 @@ pub fn subscript_store_call(
 /// indexes the read passes, each with its place, the collector the read
 /// builds the operand it spreads, as the accessor, so `declared`, binds
 /// them, and takes the contract's application, error edge, and capture
-/// accesses.
+/// accesses. A read whose operands do not fill the accessor's slots is no
+/// call and stays as it is.
 pub fn receiverless_subscript_call(
     instruction: &mut MirInstr,
     declared: &MirFunctionDeclaration,
 ) -> bool {
-    let index_operand = |argument: MirSubscriptArg| match argument {
-        MirSubscriptArg::Index(reg) => reg,
+    let index_operand = |argument: &MirSubscriptArg| match argument {
+        MirSubscriptArg::Index(reg) => *reg,
     };
-    let (dest, args, kwargs, call) =
-        match std::mem::replace(instruction, MirInstr::Unsupported(String::new())) {
-            MirInstr::Index {
-                dest,
-                index,
-                call: Some(call),
-                ..
-            } => (dest, vec![index], Vec::new(), call),
-            MirInstr::MultiIndex {
-                dest,
-                args,
-                kwargs,
-                call: Some(call),
-                ..
-            } => (
-                dest,
-                args.into_iter().map(index_operand).collect(),
-                kwargs
-                    .into_iter()
-                    .map(|(name, argument)| (name, index_operand(argument)))
-                    .collect(),
-                call,
-            ),
-            other => {
-                *instruction = other;
-                return false;
-            }
-        };
-    let (args, kwargs, spread) = placed_operands(declared, args, kwargs);
+    let (dest, args, keywords) = match &*instruction {
+        MirInstr::Index {
+            dest,
+            index,
+            call: Some(_),
+            ..
+        } => (*dest, vec![*index], Vec::new()),
+        MirInstr::MultiIndex {
+            dest,
+            args,
+            kwargs,
+            call: Some(_),
+            ..
+        } => (
+            *dest,
+            args.iter().map(index_operand).collect(),
+            kwargs
+                .iter()
+                .map(|(name, argument)| (name.clone(), index_operand(argument)))
+                .collect(),
+        ),
+        _ => return false,
+    };
+    let Some((args, spread)) = placed_operands(declared, &args, &keywords) else {
+        return false;
+    };
+    let (MirInstr::Index {
+        call: Some(call), ..
+    }
+    | MirInstr::MultiIndex {
+        call: Some(call), ..
+    }) = std::mem::replace(instruction, MirInstr::Unsupported(String::new()))
+    else {
+        return false;
+    };
     *instruction = MirInstr::Call {
         dest,
         func: FuncRef::named(&call.target),
         raises: call.raises,
         args,
-        kwargs,
         capture_accesses: call.capture_accesses,
         param_arg_regs: call.param_arg_regs,
         receiver: None,
@@ -799,14 +807,12 @@ pub fn instruction_regs_mut(instruction: &mut MirInstr) -> Vec<&mut Reg> {
             dest,
             raises,
             args,
-            kwargs,
             param_arg_regs,
             ..
         } => {
             out.push(dest);
             raise_edge_regs_mut(raises, &mut out);
             out.extend(args.iter_mut());
-            keyword_regs_mut(kwargs, &mut out);
             param_arg_regs_mut(param_arg_regs, &mut out);
         }
         MirInstr::CallIndirect {
@@ -814,14 +820,12 @@ pub fn instruction_regs_mut(instruction: &mut MirInstr) -> Vec<&mut Reg> {
             callee,
             raises,
             args,
-            kwargs,
             param_arg_regs,
             ..
         } => {
             out.extend([dest, callee]);
             raise_edge_regs_mut(raises, &mut out);
             out.extend(args.iter_mut());
-            keyword_regs_mut(kwargs, &mut out);
             param_arg_regs_mut(param_arg_regs, &mut out);
         }
         MirInstr::MethodCall {
@@ -829,14 +833,12 @@ pub fn instruction_regs_mut(instruction: &mut MirInstr) -> Vec<&mut Reg> {
             recv,
             raises,
             args,
-            kwargs,
             param_arg_regs,
             ..
         } => {
             out.extend([dest, recv]);
             raise_edge_regs_mut(raises, &mut out);
             out.extend(args.iter_mut());
-            keyword_regs_mut(kwargs, &mut out);
             param_arg_regs_mut(param_arg_regs, &mut out);
         }
         MirInstr::PointerStorageTake {
@@ -1188,13 +1190,13 @@ pub fn addressed_slots(block: &MirBlock) -> BTreeSet<VarId> {
 /// and `kwargs` to a function so `declared` becomes, in `declared`'s layout
 /// ([`mojito_ast::call::CallLayout`]), each keyword operand at the slot it
 /// names, beside the position of the collector the subscript builds, as
-/// upstream's `a[i] = v` is the positional `__setitem__` call. A subscript
-/// whose operands do not fill every slot keeps them as it passes them.
+/// upstream's `a[i] = v` is the positional `__setitem__` call. `None` for a
+/// subscript whose operands do not fill every slot, which no call can pass.
 fn placed_operands(
     declared: &MirFunctionDeclaration,
-    positional: Vec<Reg>,
-    kwargs: Vec<(String, Reg)>,
-) -> (Vec<Reg>, Vec<(String, Reg)>, Option<usize>) {
+    positional: &[Reg],
+    kwargs: &[(String, Reg)],
+) -> Option<(Vec<Reg>, Option<usize>)> {
     let keywords: Vec<&str> = kwargs.iter().map(|(name, _)| name.as_str()).collect();
     let layout = declared.call_layout();
     let keyword_operands: Vec<Reg> = kwargs.iter().map(|(_, reg)| *reg).collect();
@@ -1211,12 +1213,11 @@ fn placed_operands(
         },
     )
     .ok()
-    .and_then(|matched| layout.place(&matched, &positional, &keyword_operands));
-    let collector = layout.position(mojito_ast::call::LayoutSlot::Variadic);
-    match placed {
-        Some(args) => (args, Vec::new(), collector),
-        None => (positional, kwargs, collector),
-    }
+    .and_then(|matched| layout.place(&matched, positional, &keyword_operands))?;
+    Some((
+        placed,
+        layout.position(mojito_ast::call::LayoutSlot::Variadic),
+    ))
 }
 
 /// The renumbering [`retire_slots`] and [`retire_parameters`] share. A
@@ -2245,10 +2246,11 @@ pub enum MirInstr {
         /// instruction and integer lanes ignore.
         fastmath: Option<Const>,
     },
-    /// A free-function / constructor / builtin call. `args` are the flattened
-    /// positional arguments; `kwargs` the keyword arguments (`name = value`). The
-    /// backend matches them to the callee's parameter slots (filling defaults,
-    /// collecting `*args`) via the phase-neutral call matcher.
+    /// A free-function / constructor / builtin call. `args` are the
+    /// callee's operands in its call layout, one per declared parameter in
+    /// order, as upstream's call passes them after binding: the call has no
+    /// keyword operand ([`crate::mir::fill_omitted_arguments`] places each
+    /// written keyword at its parameter's slot).
     /// An operand the callee binds by address is a `ref.make` of the
     /// caller's storage, as upstream's `lit.call` takes a `!lit.ref`
     /// operand; the call carries no other record of the places it reads
@@ -2259,7 +2261,6 @@ pub enum MirInstr {
         /// Checker-selected error contract for this call, if it may raise.
         raises: Option<Raises>,
         args: Vec<Reg>,
-        kwargs: Vec<(String, Reg)>,
         /// Concrete captured-owner effects performed transitively during this
         /// call. Static verification consumes these; execution erases them.
         capture_accesses: Vec<MirCaptureAccess>,
@@ -2305,7 +2306,6 @@ pub enum MirInstr {
         /// Checker-selected error contract of the callable value.
         raises: Option<Raises>,
         args: Vec<Reg>,
-        kwargs: Vec<(String, Reg)>,
         capture_accesses: Vec<MirCaptureAccess>,
         /// Compile-time arguments supplied while invoking a generic callable
         /// value, named by their declarations as `Call`'s are.
@@ -2356,7 +2356,6 @@ pub enum MirInstr {
         /// its copy names.
         result_adapter: Option<Box<MirResultAdapter>>,
         args: Vec<Reg>,
-        kwargs: Vec<(String, Reg)>,
         /// Whether the call may write through its receiver: a `mut` or
         /// mutable `ref` receiver, or a consuming one. A borrowed `self`
         /// receiver only reads its place, so a live shared loan on that place
@@ -3990,9 +3989,22 @@ pub struct CleanSplice {
     pub vars: std::ops::Range<usize>,
 }
 
-/// A call lowered from a checked call: the register its result writes, the
-/// callee the checked call selected, and how many leading operands precede
-/// the callee's regular parameter slots.
+/// A call's keyword operands by name, as the fill binds them.
+pub type KeywordOperands = Vec<(String, Reg)>;
+
+/// A call lowered from a checked call, as the fill binds it.
+///
+/// It records the register its result writes, the callee the checked call
+/// selected, how many leading operands precede the callee's regular
+/// parameter slots, and the names of the keyword operands the call was
+/// written with.
+///
+/// `keywords` names the call's last `keywords.len()` operands, in written
+/// order: lowering appends a keyword argument's operand after the
+/// positional ones and keeps its name here, the binding state upstream's
+/// sema holds while it matches a call, until
+/// [`super::fill_omitted_arguments`] places each one at its parameter's
+/// slot and clears the record. No instruction carries a keyword.
 ///
 /// `callee` is `None` for a call through a function value whose callee the
 /// check did not name; the fill resolves it from the function the callee
@@ -4004,6 +4016,25 @@ pub struct LoweredCall {
     pub dest: Reg,
     pub callee: Option<String>,
     pub leading: usize,
+    pub keywords: Vec<String>,
+}
+
+impl LoweredCall {
+    /// `operands`, the recorded call's, split into its positional operands
+    /// and its keyword operands by name; `None` when it passes fewer
+    /// operands than it names keywords.
+    pub fn split_operands(&self, operands: &[Reg]) -> Option<(Vec<Reg>, KeywordOperands)> {
+        let positional = operands.len().checked_sub(self.keywords.len())?;
+        let (args, keywords) = operands.split_at(positional);
+        Some((
+            args.to_vec(),
+            self.keywords
+                .iter()
+                .cloned()
+                .zip(keywords.iter().copied())
+                .collect(),
+        ))
+    }
 }
 
 impl MirFunction {

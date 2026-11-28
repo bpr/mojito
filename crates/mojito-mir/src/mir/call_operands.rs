@@ -171,26 +171,16 @@ pub fn callee_slots(body: &MirBlock) -> HashMap<u32, VarId> {
 pub fn call_operands(instruction: &MirInstr) -> Vec<CallOperand> {
     let mut operands = Vec::new();
     match instruction {
-        MirInstr::Call { args, kwargs, .. } => {
+        MirInstr::Call { args, .. } => {
             push_positional(&mut operands, args.iter().copied());
-            push_keywords(&mut operands, kwargs.iter().map(|(_, reg)| *reg));
         }
-        MirInstr::CallIndirect {
-            callee,
-            args,
-            kwargs,
-            ..
-        } => {
+        MirInstr::CallIndirect { callee, args, .. } => {
             operands.push(CallOperand::new(*callee, OperandSlot::Callee));
             push_positional(&mut operands, args.iter().copied());
-            push_keywords(&mut operands, kwargs.iter().map(|(_, reg)| *reg));
         }
-        MirInstr::MethodCall {
-            recv, args, kwargs, ..
-        } => {
+        MirInstr::MethodCall { recv, args, .. } => {
             operands.push(CallOperand::new(*recv, OperandSlot::Receiver));
             push_positional(&mut operands, args.iter().copied());
-            push_keywords(&mut operands, kwargs.iter().map(|(_, reg)| *reg));
         }
         MirInstr::Index { base, index, .. } => {
             operands.push(CallOperand::new(*base, OperandSlot::Receiver));
@@ -380,7 +370,6 @@ mod tests {
                     func: FuncRef("take".into()),
                     raises: None,
                     args: vec![Reg(0), Reg(1)],
-                    kwargs: Vec::new(),
                     capture_accesses: Vec::new(),
                     param_arg_regs: Vec::new(),
                     receiver: None,

@@ -70,7 +70,6 @@ impl FnLowering<'_> {
         dest: Reg,
         callee: Reg,
         args: &[Reg],
-        kwargs: &[(String, Reg)],
         instantiated_contract: Option<&Ty>,
     ) -> Result<(), PlironError> {
         let contract = instantiated_contract
@@ -83,7 +82,7 @@ impl FnLowering<'_> {
             contract = reference.referent.clone();
         }
         let abi = self.contract_abi(ctx, &contract, dest)?;
-        let bound = self.bind_contract_slots(ctx, dest, &abi, args, kwargs)?;
+        let bound = self.bind_contract_slots(ctx, dest, &abi, args)?;
         let base = self.reg_ptr(ctx, callee)?;
         let ptr_ty: TypeHandle = PointerType::get(ctx, 0).into();
         let invoke = LoadOp::new(ctx, base, ptr_ty);
@@ -118,14 +117,7 @@ impl FnLowering<'_> {
         dest: Reg,
         abi: &ContractAbi,
         args: &[Reg],
-        kwargs: &[(String, Reg)],
     ) -> Result<Vec<Value>, PlironError> {
-        if !kwargs.is_empty() {
-            return Err(self.unsupported_reg(
-                "an indirect call passes keyword operands below lowering".into(),
-                dest,
-            ));
-        }
         if args.len() != abi.params.len() {
             return Err(self.unsupported_reg(
                 "indirect-call operands disagree with the contract arity".into(),

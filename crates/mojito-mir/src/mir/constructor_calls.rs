@@ -5,8 +5,9 @@
 //! variant payload store (`variant.make`, `variant.set`, `variant.replace`,
 //! each a move), and reference-read method or iterator result
 //! (`result_adapter`) names the constructor its value's struct records as
-//! its `constructor` operand, and each call naming a struct over one `copy=` keyword
-//! (`S(copy=x)` at a struct whose copy initializer is synthesized) becomes
+//! its `constructor` operand, and each call naming a struct over one
+//! operand, the `copy=` construction the fill passes positionally
+//! (`S(copy=x)` at a struct whose copy initializer is synthesized), becomes
 //! that struct's copy ([`crate::mir::struct_copy`]), a value copy reading
 //! the addressed source lowering passed through a `ref.read`
 //! ([`RegisterTable::read_through`]), so the symbol walk, the elaborator's respell, and
@@ -155,44 +156,51 @@ fn name_in_blocks(
     }
 }
 
-/// The copy a call naming the struct it builds over one `copy=` keyword
-/// (`S(copy=x)`, `Pointer(copy=p)`) is; `None` for any other instruction.
+/// The copy a call naming the struct it builds over one operand is: the
+/// `copy=` construction (`S(copy=x)`, `Pointer(copy=p)`) of a struct
+/// declaring no copy initializer to bind against, whose synthesized one's
+/// `copy: Self` slot the fill passes positionally, so its operand is the
+/// struct's own value or a reference to it; `None` for any other
+/// instruction, a struct-named construction over another value (an older
+/// artifact's `S(1)`) included.
 fn struct_named_copy(
     instruction: &MirInstr,
     reg_types: &HashMap<u32, Ty>,
     declarations: &MirDeclarations,
 ) -> Option<MirInstr> {
     let MirInstr::Call {
-        dest,
-        func,
-        args,
-        kwargs,
-        ..
+        dest, func, args, ..
     } = instruction
     else {
         return None;
     };
-    let [(keyword, source)] = kwargs.as_slice() else {
+    let [source] = args.as_slice() else {
         return None;
     };
+    if declarations.function(&func.0).is_some() {
+        return None;
+    }
     let ty = reg_types.get(&dest.0)?;
+    let mut source_ty = reg_types.get(&source.0)?;
+    while let TyKind::Ref(reference) = source_ty.kind() {
+        source_ty = &reference.referent;
+    }
     // A pointer is the folded `Pointer` struct, whose synthesized copy is
     // the same address retyped to the instance.
     if ty.is_pointer() {
-        return (keyword == "copy"
-            && args.is_empty()
-            && struct_template(&func.0) == mojito_types::types::POINTER_TYPE_NAME)
-            .then_some(MirInstr::PointerConvert {
-                dest: *dest,
-                value: *source,
-            });
+        return (struct_template(&func.0) == mojito_types::types::POINTER_TYPE_NAME
+            && source_ty.is_pointer())
+        .then_some(MirInstr::PointerConvert {
+            dest: *dest,
+            value: *source,
+        });
     }
-    let TyKind::Struct(name, _) = ty.kind() else {
+    let (TyKind::Struct(name, _), TyKind::Struct(source_name, _)) = (ty.kind(), source_ty.kind())
+    else {
         return None;
     };
-    (keyword == "copy"
-        && args.is_empty()
-        && struct_template(name) == struct_template(&func.0)
+    (struct_template(name) == struct_template(&func.0)
+        && struct_template(source_name) == struct_template(name)
         && declarations.structure(struct_template(name)).is_some())
     .then(|| crate::mir::struct_copy(*dest, ty, *source, declarations))
 }

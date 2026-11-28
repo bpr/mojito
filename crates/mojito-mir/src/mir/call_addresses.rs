@@ -47,8 +47,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 /// The regular parameter each operand of a direct call of `declaration`
 /// binds.
 ///
-/// One entry per positional operand, then one per keyword operand,
-/// `None` for an operand a collector takes; the `spread` operand, the
+/// One entry per operand, `None` for an operand a collector takes; the
+/// `spread` operand, the
 /// positional pack the call passes, binds the positional collector. `None` overall when the call
 /// does not bind, or when the callee takes a receiver the call passes
 /// among its operands, whose slots the declaration's parameter lists do
@@ -61,34 +61,26 @@ pub fn call_operand_parameters(
     declaration: &MirFunctionDeclaration,
     positional: usize,
     spread: Option<usize>,
-    kwargs: &[(String, Reg)],
 ) -> Option<Vec<Option<usize>>> {
     if declaration.has_receiver && !is_initializer_symbol(callee) {
         return None;
     }
-    method_operand_parameters(declaration, positional, spread, kwargs)
+    method_operand_parameters(declaration, positional, spread)
 }
 
 /// The regular parameter each operand of a resolved `call.method` of
 /// `declaration` binds, its receiver excluded.
 ///
-/// One entry per positional operand, then one per keyword operand, `None`
-/// for an operand a collector takes, the `spread` pack among them. `None`
+/// One entry per operand, `None` for an operand a collector takes, the
+/// `spread` pack among them. `None`
 /// overall when the operands do not bind.
 #[must_use]
 pub fn method_operand_parameters(
     declaration: &MirFunctionDeclaration,
     positional: usize,
     spread: Option<usize>,
-    kwargs: &[(String, Reg)],
 ) -> Option<Vec<Option<usize>>> {
-    let keywords: Vec<&str> = kwargs.iter().map(|(name, _)| name.as_str()).collect();
-    operand_parameters(
-        &CallShape::declared(declaration),
-        positional,
-        spread,
-        &keywords,
-    )
+    operand_parameters(&CallShape::declared(declaration), positional, spread)
 }
 
 /// The regular parameter each operand of a call of function type
@@ -98,23 +90,16 @@ pub fn method_operand_parameters(
 /// `__call__`, as upstream's indirect `lit.call` binds the callee's
 /// `!lit.fn` signature.
 ///
-/// One entry per positional operand, then one per keyword operand, `None`
-/// for an operand a collector takes, the `spread` pack among them. `None`
+/// One entry per operand, `None` for an operand a collector takes, the
+/// `spread` pack among them. `None`
 /// overall when the operands do not bind.
 #[must_use]
 pub fn signature_operand_parameters(
     signature: &FuncTy,
     positional: usize,
     spread: Option<usize>,
-    kwargs: &[(String, Reg)],
 ) -> Option<Vec<Option<usize>>> {
-    let keywords: Vec<&str> = kwargs.iter().map(|(name, _)| name.as_str()).collect();
-    operand_parameters(
-        &Contract::Signature(signature).shape()?,
-        positional,
-        spread,
-        &keywords,
-    )
+    operand_parameters(&Contract::Signature(signature).shape()?, positional, spread)
 }
 
 /// One operand of a call as its callee's declaration binds it.
@@ -246,19 +231,17 @@ pub fn by_address_receiver(
 /// `__call__`, of function type `signature` receives each operand by
 /// address.
 ///
-/// One entry per positional operand, then one per keyword operand, `None`
-/// for one received by value or taken by a collector. `None` overall when
+/// One entry per operand, `None` for one received by value or taken by a collector. `None` overall when
 /// the operands do not bind.
 #[must_use]
 pub fn signature_by_address_operands(
     signature: &FuncTy,
     positional: usize,
     spread: Option<usize>,
-    kwargs: &[(String, Reg)],
     declarations: &MirDeclarations,
 ) -> Option<Vec<Option<Mutability>>> {
     let contract = Contract::Signature(signature);
-    let parameters = signature_operand_parameters(signature, positional, spread, kwargs)?;
+    let parameters = signature_operand_parameters(signature, positional, spread)?;
     Some(
         parameters
             .into_iter()
@@ -273,21 +256,14 @@ pub fn signature_by_address_operands(
 /// The regular parameter each operand of a call through a trait bound
 /// binds in `requirement`, its receiver excluded.
 ///
-/// One entry per positional operand, then one per keyword operand, `None`
-/// for an operand a collector takes. `None` overall when the operands do
-/// not bind.
+/// One entry per operand, `None` for an operand a collector takes. `None`
+/// overall when the operands do not bind.
 #[must_use]
 pub fn requirement_operand_parameters(
     requirement: &TraitRequirement,
     positional: usize,
-    keywords: &[&str],
 ) -> Option<Vec<Option<usize>>> {
-    operand_parameters(
-        &CallShape::required(requirement),
-        positional,
-        None,
-        keywords,
-    )
+    operand_parameters(&CallShape::required(requirement), positional, None)
 }
 
 /// How a call through a trait bound receives a receiver of type
@@ -948,25 +924,12 @@ fn by_address(
 /// upstream's call passes one per declared parameter in order: each binds
 /// the slot at its position, a collector's binding none. A `spread`
 /// operand is the positional pack the call passes whole, at the positional
-/// collector's slot. A call still carrying `keywords` binds by name
-/// ([`slot_parameters`]).
+/// collector's slot.
 fn operand_parameters(
     shape: &CallShape<'_>,
     positional: usize,
     spread: Option<usize>,
-    keywords: &[&str],
 ) -> Option<Vec<Option<usize>>> {
-    if !keywords.is_empty() {
-        let Some(spread) = spread else {
-            return slot_parameters(shape, positional, keywords);
-        };
-        if !shape.variadics.positional || spread + 1 != positional {
-            return None;
-        }
-        let mut parameters = slot_parameters(shape, spread, keywords)?;
-        parameters.insert(spread, None);
-        return Some(parameters);
-    }
     let operands = shape
         .layout
         .bind(shape.names, shape.required, positional)
@@ -1046,23 +1009,20 @@ fn bound_call<'i>(
         MirInstr::Call {
             func,
             args,
-            kwargs,
             spread: None,
             ..
         } => {
             let declaration = callees.get(&func.0)?;
-            let parameters =
-                call_operand_parameters(&func.0, declaration, args.len(), None, kwargs)?;
+            let parameters = call_operand_parameters(&func.0, declaration, args.len(), None)?;
             Some(BoundCall {
                 contract: Contract::Declared(declaration),
                 receiver: None,
-                operands: operand_list(args, kwargs, &parameters),
+                operands: operand_list(args, &parameters),
             })
         }
         MirInstr::CallIndirect {
             callee,
             args,
-            kwargs,
             instantiated_contract,
             spread: None,
             ..
@@ -1073,19 +1033,17 @@ fn bound_call<'i>(
                     .or_else(|| reg_types.get(&callee.0))?,
             )?;
             let contract = Contract::Signature(signature);
-            let keywords: Vec<&str> = kwargs.iter().map(|(name, _)| name.as_str()).collect();
-            let parameters = operand_parameters(&contract.shape()?, args.len(), None, &keywords)?;
+            let parameters = operand_parameters(&contract.shape()?, args.len(), None)?;
             Some(BoundCall {
                 contract,
                 receiver: None,
-                operands: operand_list(args, kwargs, &parameters),
+                operands: operand_list(args, &parameters),
             })
         }
         MirInstr::MethodCall {
             recv,
             resolved: Some(callee),
             args,
-            kwargs,
             spread: None,
             refined_bound,
             ..
@@ -1107,14 +1065,13 @@ fn bound_call<'i>(
                         )
                         .map(Contract::Required)
                 })?;
-            let keywords: Vec<&str> = kwargs.iter().map(|(name, _)| name.as_str()).collect();
-            let parameters = operand_parameters(&contract.shape()?, args.len(), None, &keywords)?;
+            let parameters = operand_parameters(&contract.shape()?, args.len(), None)?;
             // A `def(...)` bound's callee is the address lowering formed.
             let formed = matches!(contract, Contract::Signature(_));
             Some(BoundCall {
                 contract,
                 receiver: (!formed).then_some(*recv),
-                operands: operand_list(args, kwargs, &parameters),
+                operands: operand_list(args, &parameters),
             })
         }
         MirInstr::ConstructTypeParam {
@@ -1230,15 +1187,9 @@ impl<'i> SubscriptOperands<'i> {
     }
 }
 
-/// A call's positional then keyword operands with the parameters they
-/// bind.
-fn operand_list(
-    args: &[Reg],
-    kwargs: &[(String, Reg)],
-    parameters: &[Option<usize>],
-) -> Vec<(Reg, Option<usize>)> {
+/// A call's operands with the parameters they bind.
+fn operand_list(args: &[Reg], parameters: &[Option<usize>]) -> Vec<(Reg, Option<usize>)> {
     args.iter()
-        .chain(kwargs.iter().map(|(_, register)| register))
         .copied()
         .zip(parameters.iter().copied())
         .collect()
@@ -1248,24 +1199,14 @@ fn operand_list(
 /// in its order, with the receiver's.
 fn operand_registers_mut(instruction: &mut MirInstr) -> (Option<&mut Reg>, Vec<&mut Reg>) {
     match instruction {
-        MirInstr::Call { args, kwargs, .. } | MirInstr::CallIndirect { args, kwargs, .. } => (
-            None,
-            args.iter_mut()
-                .chain(kwargs.iter_mut().map(|(_, register)| register))
-                .collect(),
-        ),
+        MirInstr::Call { args, .. } | MirInstr::CallIndirect { args, .. } => {
+            (None, args.iter_mut().collect())
+        }
         MirInstr::ConstructTypeParam { kwargs, .. } => (
             None,
             kwargs.iter_mut().map(|(_, register)| register).collect(),
         ),
-        MirInstr::MethodCall {
-            recv, args, kwargs, ..
-        } => (
-            Some(recv),
-            args.iter_mut()
-                .chain(kwargs.iter_mut().map(|(_, register)| register))
-                .collect(),
-        ),
+        MirInstr::MethodCall { recv, args, .. } => (Some(recv), args.iter_mut().collect()),
         MirInstr::Index {
             base,
             index,
@@ -1893,27 +1834,14 @@ fn retained_operands(
         let places = cursor.visit(instruction);
         let (
             Some(places),
-            MirInstr::Call {
-                args,
-                kwargs,
-                spread,
-                ..
-            }
-            | MirInstr::MethodCall {
-                args,
-                kwargs,
-                spread,
-                ..
-            },
+            MirInstr::Call { args, spread, .. } | MirInstr::MethodCall { args, spread, .. },
         ) = (places, instruction)
         else {
             continue;
         };
-        let registers = args
-            .iter()
-            .chain(kwargs.iter().map(|(_, register)| register));
         // A spread passes its collector whole, which the elaborator expands.
-        let operands = registers
+        let operands = args
+            .iter()
             .zip(places.operands(instruction))
             .enumerate()
             .filter(|(position, _)| *spread != Some(*position));
@@ -1931,10 +1859,9 @@ fn forward_operands(block: &mut MirBlock, forwards: &HashMap<u32, Reg>) {
     });
     for instruction in &mut block.instrs {
         let operands: Vec<&mut Reg> = match instruction {
-            MirInstr::Call { args, kwargs, .. } | MirInstr::MethodCall { args, kwargs, .. } => args
-                .iter_mut()
-                .chain(kwargs.iter_mut().map(|(_, register)| register))
-                .collect(),
+            MirInstr::Call { args, .. } | MirInstr::MethodCall { args, .. } => {
+                args.iter_mut().collect()
+            }
             _ => Vec::new(),
         };
         for operand in operands {

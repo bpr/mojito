@@ -67,7 +67,7 @@ artifact {
               const { dest: %r0, value: param(param_decl_ref { owner: "generic_symbolic", slot: 0, name: n, type: meta_value(Int) }) },
               binary { op: add, dest: %r3, a: %r0, b: %r2, resolved: absent, raises: absent },
               var.use { dest: %r4, var: $v0, mode: copy },
-              call { dest: %r5, func: scaled, raises: absent, args: [%r4], kwargs: [], capture_accesses: [], param_arg_regs: [param_arg { name: present(k), value: present(%r3), expr: present(param_expr { op: add, type: meta_value(Int), operands: [param_decl_ref { owner: "generic_symbolic", slot: 0, name: n, type: meta_value(Int) }, param_constant(ct_int(1))] }) }], receiver: absent, instantiated_args: [value_arg(ct_expr(param_expr { op: add, type: meta_value(Int), operands: [param_decl_ref { owner: "generic_symbolic", slot: 0, name: n, type: meta_value(Int) }, param_constant(ct_int(1))] }))], spread: absent }
+              call { dest: %r5, func: scaled, raises: absent, args: [%r4], capture_accesses: [], param_arg_regs: [param_arg { name: present(k), value: present(%r3), expr: present(param_expr { op: add, type: meta_value(Int), operands: [param_decl_ref { owner: "generic_symbolic", slot: 0, name: n, type: meta_value(Int) }, param_constant(ct_int(1))] }) }], receiver: absent, instantiated_args: [value_arg(ct_expr(param_expr { op: add, type: meta_value(Int), operands: [param_decl_ref { owner: "generic_symbolic", slot: 0, name: n, type: meta_value(Int) }, param_constant(ct_int(1))] }))], spread: absent }
             ],
             terminator: return { value: present(%r5) }
           }

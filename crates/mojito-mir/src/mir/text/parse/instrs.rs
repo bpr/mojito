@@ -616,12 +616,12 @@ impl Decoder {
             "call" => {
                 let func_name = self.req(value, fields, "func", Self::symbol);
                 self.reject_argument_conventions(fields);
+                self.reject_call_keywords(fields);
                 Some(MirInstr::Call {
                     dest: self.req(value, fields, "dest", Self::reg)?,
                     func: FuncRef(func_name.clone()?),
                     raises: self.req(value, fields, "raises", |d, v| Some(d.option_raises(v)))?,
                     args: self.req(value, fields, "args", |d, v| Some(d.regs(v)))?,
-                    kwargs: self.req(value, fields, "kwargs", |d, v| Some(d.kwargs(v)))?,
                     capture_accesses: self.req(value, fields, "capture_accesses", |d, v| {
                         Some(d.mir_capture_accesses(v))
                     })?,
@@ -654,40 +654,44 @@ impl Decoder {
                         .and_then(|found| self.option_uint(found)),
                 })
             }
-            "call.indirect" => Some(MirInstr::CallIndirect {
-                dest: self.req(value, fields, "dest", Self::reg)?,
-                callee: self.req(value, fields, "callee", Self::reg)?,
-                resolved: self.req(value, fields, "resolved", |d, v| Some(d.option_symbol(v)))?,
-                raises: self.req(value, fields, "raises", |d, v| Some(d.option_raises(v)))?,
-                args: self.req(value, fields, "args", |d, v| Some(d.regs(v)))?,
-                kwargs: self.req(value, fields, "kwargs", |d, v| Some(d.kwargs(v)))?,
-                capture_accesses: self.req(value, fields, "capture_accesses", |d, v| {
-                    Some(d.mir_capture_accesses(v))
-                })?,
-                param_arg_regs: self.req(value, fields, "param_arg_regs", |d, v| {
-                    Some(d.mir_param_args(v))
-                })?,
-                param_decls: self
-                    .req(value, fields, "param_decls", |d, v| Some(d.param_decls(v)))?,
-                instantiated_contract: (self.req(
-                    value,
-                    fields,
-                    "instantiated_contract",
-                    |d, v| Some(d.option_ty(Some(v))),
-                )?),
-                instantiated_args: self.req(value, fields, "instantiated_args", |d, v| {
-                    Some(d.ty_args(v))
-                })?,
-                // Schema 1.40 records the position of a whole pack spread
-                // into a nested `def`'s collector; an older artifact carries
-                // none.
-                spread: self
-                    .field(fields, "spread")
-                    .ok()
-                    .and_then(|found| self.option_uint(found)),
-            }),
+            "call.indirect" => {
+                self.reject_call_keywords(fields);
+                Some(MirInstr::CallIndirect {
+                    dest: self.req(value, fields, "dest", Self::reg)?,
+                    callee: self.req(value, fields, "callee", Self::reg)?,
+                    resolved: self
+                        .req(value, fields, "resolved", |d, v| Some(d.option_symbol(v)))?,
+                    raises: self.req(value, fields, "raises", |d, v| Some(d.option_raises(v)))?,
+                    args: self.req(value, fields, "args", |d, v| Some(d.regs(v)))?,
+                    capture_accesses: self.req(value, fields, "capture_accesses", |d, v| {
+                        Some(d.mir_capture_accesses(v))
+                    })?,
+                    param_arg_regs: self.req(value, fields, "param_arg_regs", |d, v| {
+                        Some(d.mir_param_args(v))
+                    })?,
+                    param_decls: self
+                        .req(value, fields, "param_decls", |d, v| Some(d.param_decls(v)))?,
+                    instantiated_contract: (self.req(
+                        value,
+                        fields,
+                        "instantiated_contract",
+                        |d, v| Some(d.option_ty(Some(v))),
+                    )?),
+                    instantiated_args: self.req(value, fields, "instantiated_args", |d, v| {
+                        Some(d.ty_args(v))
+                    })?,
+                    // Schema 1.40 records the position of a whole pack spread
+                    // into a nested `def`'s collector; an older artifact carries
+                    // none.
+                    spread: self
+                        .field(fields, "spread")
+                        .ok()
+                        .and_then(|found| self.option_uint(found)),
+                })
+            }
             "call.method" => {
                 self.reject_argument_conventions(fields);
+                self.reject_call_keywords(fields);
                 Some(MirInstr::MethodCall {
                     dest: self.req(value, fields, "dest", Self::reg)?,
                     recv: self.req(value, fields, "recv", Self::reg)?,
@@ -710,7 +714,6 @@ impl Decoder {
                             })
                         }),
                     args: self.req(value, fields, "args", |d, v| Some(d.regs(v)))?,
-                    kwargs: self.req(value, fields, "kwargs", |d, v| Some(d.kwargs(v)))?,
                     recv_writes: self.req(value, fields, "recv_writes", Self::boolean)?,
                     // Schema 1.100 records the callee's receiver convention;
                     // 1.98 and 1.99 record only whether it is `deinit`, and an
@@ -1283,6 +1286,37 @@ impl Decoder {
                 field.name_span,
                 "call records `conventions`, which MIR 1.242 removed: a call's conventions are \
                  its callee's declaration's",
+            );
+        }
+    }
+
+    /// Reject a call's `kwargs`. MIR 1.243 removed the field, as upstream's
+    /// call has no keyword operand: a call passes its operands in its
+    /// callee's layout. An older call's empty list is skipped, and an
+    /// older call passing a keyword has no positional reading without
+    /// binding it against its callee, so it is rejected.
+    fn reject_call_keywords(&mut self, fields: &[Field]) {
+        let Some(field) = fields.iter().find(|field| field.name == "kwargs") else {
+            return;
+        };
+        if self.minor >= 243 {
+            self.error(
+                field.name_span,
+                "call records `kwargs`, which MIR 1.243 removed: a call passes its operands in \
+                 its callee's layout",
+            );
+            return;
+        }
+        let keywords = self.kwargs(&field.value);
+        if !keywords.is_empty() {
+            let names: Vec<&str> = keywords.iter().map(|(name, _)| name.as_str()).collect();
+            self.error(
+                field.name_span,
+                format!(
+                    "an older call passes keyword operands ({}), which MIR 1.243 removed and \
+                     no positional reading places; re-emit the artifact",
+                    names.join(", ")
+                ),
             );
         }
     }

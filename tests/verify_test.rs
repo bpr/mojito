@@ -966,10 +966,9 @@ fn verifier_compares_a_keyword_operand_type_against_its_parameter() {
 }
 
 /// A call is positional below lowering, as upstream's is after sema:
-/// lowering places each keyword argument at its parameter's slot, and the
-/// verifier rejects a call still passing one by name.
+/// the fill places each keyword argument at its parameter's slot.
 #[test]
-fn verifier_rejects_a_keyword_operand_below_lowering() {
+fn a_keyword_argument_is_placed_at_its_parameter_slot() {
     let source =
         "def f(a: Int, *, b: Int) -> Int:\n    return a + b\n\ndef main():\n    print(f(1, b=2))\n";
     let mut mir = lower_linked_source(source);
@@ -979,19 +978,14 @@ fn verifier_rejects_a_keyword_operand_below_lowering() {
         "the positional call verifies: {errors:?}"
     );
     let main = function_named(&mut mir, "main");
-    let (args, kwargs) = leaf_instructions_mut(&mut main.body)
+    let args = leaf_instructions_mut(&mut main.body)
         .into_iter()
         .find_map(|instruction| match instruction {
-            MirInstr::Call {
-                func, args, kwargs, ..
-            } if func.0 == "f" => Some((args, kwargs)),
+            MirInstr::Call { func, args, .. } if func.0 == "f" => Some(args),
             _ => None,
         })
         .expect("main calls f");
     assert_eq!(args.len(), 2, "the keyword operand is at its slot");
-    let operand = args.pop().expect("the call passes b");
-    kwargs.push(("b".to_string(), operand));
-    expect_finding(&mir, "a call passes keyword operands below lowering (b)");
 }
 
 /// A call of a variadic callee passes its pack as one spread operand at
@@ -2104,7 +2098,6 @@ fn verifier_rejects_mismatched_declared_call_arguments() {
                     func: FuncRef::named("callee"),
                     raises: None,
                     args: vec![Reg(0)],
-                    kwargs: Vec::new(),
                     param_arg_regs: Vec::new(),
                     capture_accesses: Vec::new(),
                     receiver: None,
@@ -2167,7 +2160,6 @@ fn verifier_rejects_malformed_direct_compile_time_arguments() {
                 func: FuncRef::named("callee"),
                 raises: None,
                 args: Vec::new(),
-                kwargs: Vec::new(),
                 capture_accesses: Vec::new(),
                 param_arg_regs: vec![MirParamArg {
                     name: Some("n".to_string()),
@@ -2280,7 +2272,6 @@ fn verifier_rejects_malformed_indirect_compile_time_arguments() {
                 resolved: None,
                 raises: None,
                 args: Vec::new(),
-                kwargs: Vec::new(),
                 capture_accesses: Vec::new(),
                 param_arg_regs: vec![MirParamArg {
                     name: Some("n".to_string()),
@@ -2342,7 +2333,6 @@ fn verifier_accepts_an_indirect_call_carrying_its_instantiation() {
                 resolved: None,
                 raises: None,
                 args: Vec::new(),
-                kwargs: Vec::new(),
                 capture_accesses: Vec::new(),
                 param_arg_regs: vec![MirParamArg {
                     name: Some("n".to_string()),
@@ -2373,7 +2363,6 @@ fn verifier_substitutes_retained_dependent_callable_arguments() {
                 resolved: None,
                 raises: None,
                 args: vec![Reg(2)],
-                kwargs: Vec::new(),
                 capture_accesses: Vec::new(),
                 param_arg_regs: vec![MirParamArg {
                     name: Some("index".to_string()),
@@ -2410,7 +2399,6 @@ fn verifier_rejects_corrupt_or_unbound_dependent_callable_indices() {
                 resolved: None,
                 raises: None,
                 args: vec![Reg(2)],
-                kwargs: Vec::new(),
                 capture_accesses: Vec::new(),
                 param_arg_regs: vec![MirParamArg {
                     name: Some("index".to_string()),
@@ -2499,7 +2487,6 @@ fn verifier_rejects_corrupt_indirect_effect_and_reference_result_metadata() {
                 resolved: None,
                 raises: None,
                 args: Vec::new(),
-                kwargs: Vec::new(),
                 capture_accesses: Vec::new(),
                 param_arg_regs: Vec::new(),
                 param_decls: Vec::new(),
@@ -2532,7 +2519,6 @@ fn verifier_rejects_misaligned_call_place_metadata() {
                     func: FuncRef::named("callee"),
                     raises: None,
                     args: vec![Reg(0)],
-                    kwargs: Vec::new(),
                     param_arg_regs: Vec::new(),
                     capture_accesses: Vec::new(),
                     receiver: None,
@@ -2650,7 +2636,6 @@ fn verifier_distinguishes_method_result_abi_from_a_reference_shaped_value() {
                     reference_result,
                     result_adapter,
                     args: Vec::new(),
-                    kwargs: Vec::new(),
                     recv_writes: true,
                     receiver_convention: None,
                     capture_accesses: Vec::new(),
@@ -2808,7 +2793,6 @@ fn verifier_rejects_a_method_call_spread_of_a_non_pack_register() {
                     reference_result: None,
                     result_adapter: None,
                     args: vec![Reg(1)],
-                    kwargs: Vec::new(),
                     recv_writes: false,
                     receiver_convention: None,
                     capture_accesses: Vec::new(),
@@ -2934,7 +2918,6 @@ fn raising_call() -> Vec<MirInstr> {
                 error: 1,
             }),
             args: Vec::new(),
-            kwargs: Vec::new(),
             param_arg_regs: Vec::new(),
             capture_accesses: Vec::new(),
             receiver: None,
@@ -3268,7 +3251,6 @@ fn verifier_rejects_a_drop_of_an_argument_a_bound_call_took() {
         reference_result: None,
         result_adapter: None,
         args: vec![Reg(0)],
-        kwargs: Vec::new(),
         recv_writes: false,
         receiver_convention: None,
         capture_accesses: Vec::new(),
@@ -3344,7 +3326,6 @@ fn deinit_call(dest: u32, recv: u32) -> MirInstr {
         reference_result: None,
         result_adapter: None,
         args: Vec::new(),
-        kwargs: Vec::new(),
         recv_writes: true,
         receiver_convention: Some(mojito::ast::ArgConvention::Deinit),
         capture_accesses: Vec::new(),
@@ -3900,7 +3881,6 @@ fn verifier_checks_a_def_bound_requirement_call() {
             resolved,
             raises: None,
             args,
-            kwargs: Vec::new(),
             capture_accesses: Vec::new(),
             param_arg_regs: Vec::new(),
             param_decls: Vec::new(),
@@ -3996,7 +3976,6 @@ fn verifier_checks_a_generic_def_bound_requirement_call() {
             resolved: None,
             raises: None,
             args,
-            kwargs: Vec::new(),
             capture_accesses: Vec::new(),
             param_arg_regs,
             param_decls,

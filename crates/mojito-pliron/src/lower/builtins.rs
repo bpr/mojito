@@ -52,9 +52,8 @@ impl FnLowering<'_> {
         ctx: &mut Context,
         dest: Reg,
         args: &[Reg],
-        kwargs: &[(String, Reg)],
     ) -> Result<(), PlironError> {
-        if !kwargs.is_empty() || args.len() != 1 {
+        if args.len() != 1 {
             return Err(self.unsupported_reg("`len` call contract".into(), dest));
         }
         let arg = args[0];
@@ -101,9 +100,8 @@ impl FnLowering<'_> {
         ctx: &mut Context,
         dest: Reg,
         args: &[Reg],
-        kwargs: &[(String, Reg)],
     ) -> Result<(), PlironError> {
-        if !kwargs.is_empty() || args.len() != 1 {
+        if args.len() != 1 {
             return Err(self.unsupported_reg("`abs` call contract".into(), dest));
         }
         let arg = args[0];
@@ -162,9 +160,8 @@ impl FnLowering<'_> {
         dest: Reg,
         is_min: bool,
         args: &[Reg],
-        kwargs: &[(String, Reg)],
     ) -> Result<(), PlironError> {
-        if !kwargs.is_empty() || args.len() != 2 {
+        if args.len() != 2 {
             return Err(self.unsupported_reg("`min`/`max` call contract".into(), dest));
         }
         let rank = |ty: &Ty| match ty.kind() {
@@ -236,9 +233,8 @@ impl FnLowering<'_> {
         ctx: &mut Context,
         dest: Reg,
         args: &[Reg],
-        kwargs: &[(String, Reg)],
     ) -> Result<(), PlironError> {
-        if !kwargs.is_empty() || args.len() != 1 {
+        if args.len() != 1 {
             return Err(self.unsupported_reg("`input` call contract".into(), dest));
         }
         // The checker types the call result as the nominal String, which

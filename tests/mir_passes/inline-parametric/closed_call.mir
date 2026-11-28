@@ -64,7 +64,7 @@ artifact {
           bb0 {
             instructions: [
               var.use { dest: %r0, var: $v0, mode: copy },
-              call { dest: %r1, func: add_one, raises: absent, args: [%r0], kwargs: [], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              call { dest: %r1, func: add_one, raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               const { dest: %r2, value: int_literal(2) },
               literal.materialize { dest: %r5, value: %r2, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r3, fields: [%r5] },

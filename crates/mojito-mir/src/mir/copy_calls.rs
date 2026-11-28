@@ -391,7 +391,6 @@ fn constructor_call(
         func: FuncRef::named(constructor),
         raises: None,
         args: vec![source],
-        kwargs: Vec::new(),
         capture_accesses: Vec::new(),
         param_arg_regs: Vec::new(),
         receiver: None,

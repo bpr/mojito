@@ -4200,7 +4200,6 @@ impl<'a> Flatten<'a> {
                     func: FuncRef::named(&conversion.constructor),
                     raises: None,
                     args: vec![raised],
-                    kwargs: Vec::new(),
                     capture_accesses: Vec::new(),
                     param_arg_regs: Vec::new(),
                     receiver: None,

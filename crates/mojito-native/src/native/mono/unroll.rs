@@ -454,17 +454,9 @@ impl Specializer<'_> {
                 MirInstr::Call {
                     func: mojito_mir::mir::FuncRef(target),
                     args,
-                    kwargs,
                     spread,
                     ..
-                } => (
-                    target,
-                    Some(mojito_mir::mir::CallOperands {
-                        args,
-                        kwargs,
-                        spread,
-                    }),
-                ),
+                } => (target, Some(mojito_mir::mir::CallOperands { args, spread })),
                 instruction => {
                     for block in instruction_regions_mut(instruction) {
                         self.instantiate_region_references(template, block, iteration, dropped)?;

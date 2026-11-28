@@ -834,22 +834,15 @@ fn move_context(f: &MirFunction, declarations: &MirDeclarations) -> MoveContext 
     });
     let mut parameter_references = HashSet::new();
     for_each_instr_deep(&f.body, &mut |instr| match instr {
-        MirInstr::Call { args, kwargs, .. } | MirInstr::CallIndirect { args, kwargs, .. } => {
-            context.call_operands.extend(
-                args.iter()
-                    .chain(kwargs.iter().map(|(_, register)| register))
-                    .map(|register| register.0),
-            );
+        MirInstr::Call { args, .. } | MirInstr::CallIndirect { args, .. } => {
+            context
+                .call_operands
+                .extend(args.iter().map(|register| register.0));
         }
-        MirInstr::MethodCall {
-            recv, args, kwargs, ..
-        } => {
-            context.call_operands.extend(
-                std::iter::once(recv)
-                    .chain(args)
-                    .chain(kwargs.iter().map(|(_, register)| register))
-                    .map(|register| register.0),
-            );
+        MirInstr::MethodCall { recv, args, .. } => {
+            context
+                .call_operands
+                .extend(std::iter::once(recv).chain(args).map(|register| register.0));
         }
         MirInstr::Index {
             base,

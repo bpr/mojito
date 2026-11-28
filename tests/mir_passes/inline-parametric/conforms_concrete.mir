@@ -62,7 +62,7 @@ artifact {
         blocks: [
           bb0 {
             instructions: [
-              call { dest: %r0, func: tag, raises: absent, args: [], kwargs: [], capture_accesses: [], param_arg_regs: [param_arg { name: present(T), value: absent, expr: absent }], receiver: absent, instantiated_args: [type_arg(Int)], spread: absent }
+              call { dest: %r0, func: tag, raises: absent, args: [], capture_accesses: [], param_arg_regs: [param_arg { name: present(T), value: absent, expr: absent }], receiver: absent, instantiated_args: [type_arg(Int)], spread: absent }
             ],
             terminator: return { value: present(%r0) }
           }

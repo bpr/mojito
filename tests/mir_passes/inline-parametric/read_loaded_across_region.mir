@@ -68,7 +68,7 @@ artifact {
               const { dest: %r0, value: int_literal(4) },
               literal.materialize { dest: %r3, value: %r0, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r1, fields: [%r3] },
-              call { dest: %r2, func: "Res.__init__", raises: absent, args: [%r1], kwargs: [], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
+              call { dest: %r2, func: "Res.__init__", raises: absent, args: [%r1], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
             ],
             terminator: return { value: present(%r2) }
           }
@@ -96,15 +96,15 @@ artifact {
             instructions: [
               const { dest: %r0, value: bool(true) },
               var.store { var: $v0, src: %r0, binding_type: present(Bool), in_place: false },
-              call { dest: %r1, func: make, raises: absent, args: [], kwargs: [], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              call { dest: %r1, func: make, raises: absent, args: [], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               var.store { var: $v1, src: %r1, binding_type: present(struct_type { name: Res, arguments: [] }), in_place: false },
               ref.make { dest: %r2, place: place { root: $v1, root_type: present(struct_type { name: Res, arguments: [] }), projections: [], type: present(struct_type { name: Res, arguments: [] }), through: absent } },
               var.use { dest: %r3, var: $v0, mode: move },
               if { results: [%r6], condition: %r3, then: [bb0 { instructions: [const { dest: %r4, value: int_literal(1) }, literal.materialize { dest: %r12, value: %r4, target: kgen_simd { dtype: int, width: 1 } }, struct.create { dest: %r7, fields: [%r12] }], terminator: yield { values: [%r7] } }], elifs: [], else_arguments: [], else: [bb0 { instructions: [const { dest: %r5, value: int_literal(2) }, literal.materialize { dest: %r13, value: %r5, target: kgen_simd { dtype: int, width: 1 } }, struct.create { dest: %r14, fields: [%r13] }], terminator: yield { values: [%r14] } }] },
-              call.method { dest: %r8, recv: %r2, method: add, resolved: present("Res.add"), raises: absent, reference_result: absent, result_adapter: absent, args: [%r6], kwargs: [], recv_writes: false, receiver_convention: absent, capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_args: [], spread: absent },
+              call.method { dest: %r8, recv: %r2, method: add, resolved: present("Res.add"), raises: absent, reference_result: absent, result_adapter: absent, args: [%r6], recv_writes: false, receiver_convention: absent, capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_args: [], spread: absent },
               ref.make { dest: %r10, place: place { root: $v1, root_type: present(struct_type { name: Res, arguments: [] }), projections: [], type: present(struct_type { name: Res, arguments: [] }), through: absent } },
-              call.method { dest: %r11, recv: %r10, method: __deinit__, resolved: present("Res.__deinit__"), raises: absent, reference_result: absent, result_adapter: absent, args: [], kwargs: [], recv_writes: true, receiver_convention: present(deinit), capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_args: [], spread: absent },
-              call { dest: %r9, func: print, raises: absent, args: [%r8], kwargs: [], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
+              call.method { dest: %r11, recv: %r10, method: __deinit__, resolved: present("Res.__deinit__"), raises: absent, reference_result: absent, result_adapter: absent, args: [], recv_writes: true, receiver_convention: present(deinit), capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_args: [], spread: absent },
+              call { dest: %r9, func: print, raises: absent, args: [%r8], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
             ],
             terminator: return { value: absent }
           }

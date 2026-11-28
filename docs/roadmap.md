@@ -88,28 +88,6 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2678 A call below lowering still carries an always-empty
-  `kwargs` list**
-
-  Since R2630 every `call`, `call.method`, and `call.indirect` passes its
-  operands in its callee's layout, and the verifier rejects one passing a
-  keyword, so the instructions' `kwargs` field is dead. Upstream's call has
-  no keyword operands.
-  - Lowering keeps a call's keyword operands in its `LoweredCall` record
-    until `fill_omitted_arguments` places them, then delete the field from
-    the three instructions, with its constructions and pattern bindings.
-  - Delete the keyword plumbing it leaves behind: the VM's `call_named`,
-    `method_call`, and `construct_via_init` keyword arguments, and the
-    `kwargs.is_empty()` guards in the elaborator and Pliron.
-  - MIR text moves to 1.243, whose reader rejects a non-empty call
-    `kwargs`, and the package format to `mojito-package 290`. Remove
-    `kwargs: []` from the call lines of `tests/mir_passes` and
-    `tests/snapshots` with one scripted edit.
-  - Plan: slice 6 of `R2630-keyword-operands-reach-the-elaborator-the-plan.md`
-    (repo root, untracked).
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R2679 A subscript passes its keyword operands by name below
   lowering**
 
@@ -123,7 +101,13 @@ slice.
     operands in the accessor's `CallLayout` as it writes a call's, and
     name each `MirSubscriptCall` argument by its position.
   - `ir.rs`'s `placed_operands` then has no keyword left to place when a
-    subscript becomes a call.
+    subscript becomes a call; since R2678 it declines a subscript whose
+    operands do not fill the accessor's slots.
+  - Since R2678 only subscripts feed the keyword plumbing that is left:
+    the VM's `bind_for_call` keyword parameter and
+    `MethodInvocation::keyword_arguments`, `inline_parametric`'s
+    `CallArguments::kwargs`, `AddressedOperands::keyword`, and
+    `BoundOperand::keyword`. Each goes with the subscripts' keywords.
   - Probe: a subscript spelling a keyword (`s[byte=i]`), and
     `Pointer.__getitem__(unsafe_offset=)` in the bundled library, with
     `MOJITO_PRE_ELABORATION=1` and `=0`, on both backends.

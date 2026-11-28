@@ -1255,7 +1255,6 @@ mod tests {
             func: FuncRef(init_symbol.clone()),
             raises: None,
             args: vec![Reg(1)],
-            kwargs: Vec::new(),
             capture_accesses: Vec::new(),
             param_arg_regs: Vec::new(),
             receiver: None,

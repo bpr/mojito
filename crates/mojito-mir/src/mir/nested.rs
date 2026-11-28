@@ -1260,7 +1260,6 @@ fn lower_storage_call_witness(
         reference_result: reference.map(Box::new),
         result_adapter: None,
         args,
-        kwargs: Vec::new(),
         recv_writes: writes_self,
         receiver_convention: None,
         capture_accesses: Vec::new(),

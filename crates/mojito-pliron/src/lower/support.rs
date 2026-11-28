@@ -491,7 +491,6 @@ fn borrowed_operands(
             recv,
             resolved: Some(resolved),
             args,
-            kwargs,
             ..
         } => {
             let Some(declaration) = declarations.get(resolved) else {
@@ -500,7 +499,7 @@ fn borrowed_operands(
             if declaration.kw_variadic.is_some() {
                 return Vec::new();
             }
-            let mut borrowed = borrowed_slots(declaration, args, kwargs);
+            let mut borrowed = borrowed_slots(declaration, args);
             if receiver_borrows(declaration.receiver_convention) {
                 borrowed.push(recv.0);
             }
@@ -514,9 +513,7 @@ fn borrowed_operands(
         } if matches!(method.as_str(), "write" | "write_string") => {
             args.iter().map(|reg| reg.0).collect()
         }
-        MirInstr::Call {
-            func, args, kwargs, ..
-        } => {
+        MirInstr::Call { func, args, .. } => {
             // A construction of a struct with one `__init__` names the
             // struct; its arguments bind by that initializer's conventions.
             let declaration = declarations
@@ -524,14 +521,12 @@ fn borrowed_operands(
                 .or_else(|| declarations.get(&format!("{}.__init__", func.0)));
             match declaration {
                 Some(declaration) if declaration.kw_variadic.is_none() => {
-                    borrowed_slots(declaration, args, kwargs)
+                    borrowed_slots(declaration, args)
                 }
                 Some(_) => Vec::new(),
-                None if matches!(func.0.as_str(), "len" | "abs") => args
-                    .iter()
-                    .chain(kwargs.iter().map(|(_, reg)| reg))
-                    .map(|reg| reg.0)
-                    .collect(),
+                None if matches!(func.0.as_str(), "len" | "abs") => {
+                    args.iter().map(|reg| reg.0).collect()
+                }
                 None => Vec::new(),
             }
         }
@@ -541,16 +536,8 @@ fn borrowed_operands(
 
 /// The arguments bound to non-consuming slots of `declaration`: each
 /// operand at its slot of the callee's layout, a collector's under the
-/// collector's convention. A call passes no keyword operand below
-/// lowering.
-fn borrowed_slots(
-    declaration: &MirFunctionDeclaration,
-    args: &[Reg],
-    kwargs: &[(String, Reg)],
-) -> Vec<u32> {
-    if !kwargs.is_empty() {
-        return Vec::new();
-    }
+/// collector's convention.
+fn borrowed_slots(declaration: &MirFunctionDeclaration, args: &[Reg]) -> Vec<u32> {
     let borrows = |convention: Option<mojito_ast::ast::ArgConvention>| {
         !matches!(
             convention,

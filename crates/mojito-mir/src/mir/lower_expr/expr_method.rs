@@ -189,7 +189,7 @@ impl<'a> Flatten<'a> {
             arg_places.extend(slice_places);
         }
         self.allow_argument_anchors = saved_anchor_permission;
-        let (kw, _) = self.lower_call_keywords(kwargs);
+        let keywords = Self::append_keywords(&mut regs, self.lower_call_keywords(kwargs).0);
         // A leading operand shifts the positional sources off the contract's.
         self.close_call_setup(leading.is_none().then_some(call));
         let dest = self.fresh(call.location(), None);
@@ -209,14 +209,13 @@ impl<'a> Flatten<'a> {
         } else {
             (Vec::new(), Vec::new())
         };
-        self.record_call(dest, Some(target.to_string()), 0);
+        self.record_keyword_call(dest, Some(target.to_string()), 0, keywords);
         let raises = self.call_raises(call, call.raises());
         self.emit_call(MirInstr::Call {
             dest,
             func: FuncRef::named(target),
             raises: raises.clone(),
             args: regs,
-            kwargs: kw,
             capture_accesses: self.call_capture_accesses(call),
             param_arg_regs,
             receiver,
@@ -628,9 +627,10 @@ impl<'a> Flatten<'a> {
         let MethodCallOperands {
             recv,
             recv_place,
-            positional: (regs, arg_places),
+            positional: (mut regs, arg_places),
             keywords: (kw, _),
         } = operands;
+        let keywords = Self::append_keywords(&mut regs, kw);
         let (args, kwargs) = sources;
         let d = self.fresh(call.location(), None);
         self.emit_interior_invalidations(call.destroyed_receiver(object), None);
@@ -652,7 +652,7 @@ impl<'a> Flatten<'a> {
         } else {
             (Vec::new(), call.instantiated_args())
         };
-        self.record_call(d, callable_target(&node.adjustments), 0);
+        self.record_keyword_call(d, callable_target(&node.adjustments), 0, keywords);
         let raises = self.call_raises(call, call.raises());
         self.emit_call(MirInstr::MethodCall {
             dest: d,
@@ -669,7 +669,6 @@ impl<'a> Flatten<'a> {
                 .and_then(|contract| contract.result_adapter)
                 .map(MirResultAdapter::new),
             args: regs,
-            kwargs: kw,
             // An explicit-destructor call keeps its receiver place, which
             // the call consumes (a `deinit` `receiver_convention`): the callee owns the
             // receiver from then on and destroys its fields itself. An

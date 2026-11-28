@@ -161,15 +161,11 @@ impl<'a> ArgumentPassing<'a> {
         let operands = addresses.operands(instruction);
         match instruction {
             MirInstr::Call {
-                func,
-                args,
-                kwargs,
-                spread,
-                ..
+                func, args, spread, ..
             } => Callee::direct(self.declarations, &func.0)
                 .map(|callee| {
                     let mut loaded = Vec::new();
-                    let arguments = CallArguments::new(args, kwargs, operands, *spread);
+                    let arguments = CallArguments::new(args, operands, *spread);
                     arguments_by_value(
                         self.declarations,
                         &arguments,
@@ -184,7 +180,6 @@ impl<'a> ArgumentPassing<'a> {
                 recv,
                 resolved,
                 args,
-                kwargs,
                 spread,
                 refined_bound,
                 ..
@@ -211,7 +206,7 @@ impl<'a> ArgumentPassing<'a> {
                             &mut loaded,
                         );
                     }
-                    let arguments = CallArguments::new(args, kwargs, operands, *spread);
+                    let arguments = CallArguments::new(args, operands, *spread);
                     arguments_by_value(
                         self.declarations,
                         &arguments,
@@ -263,12 +258,11 @@ impl<'a> ArgumentPassing<'a> {
                 callee,
                 resolved,
                 args,
-                kwargs,
                 instantiated_contract,
                 spread,
                 ..
             } => {
-                let arguments = CallArguments::new(args, kwargs, operands, *spread);
+                let arguments = CallArguments::new(args, operands, *spread);
                 let mut loaded = Vec::new();
                 let contract = instantiated_contract
                     .as_ref()

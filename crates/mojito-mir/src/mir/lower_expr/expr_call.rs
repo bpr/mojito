@@ -351,7 +351,6 @@ impl<'a> Flatten<'a> {
                     resolved: bound_target,
                     raises: None,
                     args: Vec::new(),
-                    kwargs: Vec::new(),
                     capture_accesses: Vec::new(),
                     param_arg_regs: Vec::new(),
                     param_decls: Vec::new(),
@@ -552,8 +551,8 @@ impl<'a> Flatten<'a> {
         self.allow_argument_anchors = call.call_anchors_arguments();
         self.open_call_setup();
         self.bind_call_operands(call, 0, args, kwargs);
-        let (regs, arg_places) = self.lower_call_arguments(args);
-        let (kw, _) = self.lower_call_keywords(kwargs);
+        let (mut regs, arg_places) = self.lower_call_arguments(args);
+        let keywords = Self::append_keywords(&mut regs, self.lower_call_keywords(kwargs).0);
         self.close_call_setup(Some(call));
         self.allow_argument_anchors = saved_anchor_permission;
         let callee_place = variable
@@ -569,7 +568,7 @@ impl<'a> Flatten<'a> {
                 });
         // A callable-struct value is the receiver of its own
         // `__call__` transfer effects; its place is the callee's.
-        self.record_call(dest, callable_target(&node.adjustments), 0);
+        self.record_keyword_call(dest, callable_target(&node.adjustments), 0, keywords);
         let raises = self.call_raises(call, call.raises());
         let callee = self.address_bound_callee(
             call.location(),
@@ -584,7 +583,6 @@ impl<'a> Flatten<'a> {
                 resolved: callable_target(&node.adjustments),
                 raises: raises.clone(),
                 args: regs,
-                kwargs: kw,
                 capture_accesses,
                 param_arg_regs,
                 param_decls,
@@ -646,7 +644,7 @@ impl<'a> Flatten<'a> {
             .unwrap_or_else(|| self.lower_call_keywords(kwargs));
         self.close_call_setup(Some(call));
         // A fieldwise construction passes its keywords positionally.
-        let (regs, arg_places, kw, _) = match node.ty.clone().as_ref().map(Ty::kind) {
+        let (mut regs, arg_places, kw, _) = match node.ty.clone().as_ref().map(Ty::kind) {
             Some(TyKind::Struct(constructed, _)) if *constructed == *name => self
                 .fieldwise_keywords_positional(constructed, (regs, arg_places, kw, kwarg_places)),
             _ => (regs, arg_places, kw, kwarg_places),
@@ -657,14 +655,14 @@ impl<'a> Flatten<'a> {
         self.emit_call_invalidations(call, args, kwargs);
         let capture_accesses = self.call_capture_accesses(call);
         let instantiated_args = call.instantiated_args();
-        self.record_call(d, Some(target.clone()), 0);
+        let keywords = Self::append_keywords(&mut regs, kw);
+        self.record_keyword_call(d, Some(target.clone()), 0, keywords);
         let raises = self.call_raises(call, call.raises());
         self.emit_call(MirInstr::Call {
             dest: d,
             func: FuncRef::named(&target),
             raises: raises.clone(),
             args: regs,
-            kwargs: kw,
             capture_accesses,
             param_arg_regs,
             receiver: None,
@@ -825,23 +823,22 @@ impl<'a> Flatten<'a> {
             self.allow_argument_anchors = call.call_anchors_arguments();
             self.open_call_setup();
             self.bind_call_operands(call, 0, args, kwargs);
-            let (regs, _) = self.lower_call_arguments(args);
+            let (mut regs, _) = self.lower_call_arguments(args);
             self.allow_argument_anchors = saved_anchor_permission;
-            let (kw, _) = self.lower_call_keywords(kwargs);
+            let keywords = Self::append_keywords(&mut regs, self.lower_call_keywords(kwargs).0);
             self.close_call_setup(Some(call));
             let dest = self.fresh(call.location(), None);
             let target =
                 callable_target(&node.adjustments).unwrap_or_else(|| format!("{name}.{field}"));
             self.emit_call_invalidations(call, args, kwargs);
             let receiver = Self::static_receiver(object);
-            self.record_call(dest, Some(target.clone()), 0);
+            self.record_keyword_call(dest, Some(target.clone()), 0, keywords);
             let raises = self.call_raises(call, call.raises());
             self.emit_call(MirInstr::Call {
                 dest,
                 func: FuncRef::named(&target),
                 raises: raises.clone(),
                 args: regs,
-                kwargs: kw,
                 capture_accesses: self.call_capture_accesses(call),
                 param_arg_regs,
                 receiver,
@@ -879,14 +876,15 @@ impl<'a> Flatten<'a> {
         let saved_anchor_permission = self.allow_argument_anchors;
         self.allow_argument_anchors = call.call_anchors_arguments();
         self.bind_call_operands(call, 0, args, kwargs);
-        let (argument_regs, arg_places) = self.lower_call_arguments(args);
+        let (mut argument_regs, arg_places) = self.lower_call_arguments(args);
         self.allow_argument_anchors = saved_anchor_permission;
-        let (keyword_regs, _) = self.lower_call_keywords(kwargs);
+        let keywords =
+            Self::append_keywords(&mut argument_regs, self.lower_call_keywords(kwargs).0);
         self.close_call_setup(Some(call));
         let dest = self.fresh(call.location(), None);
         self.emit_interior_invalidations(receiver_expr, None);
         self.emit_call_invalidations(call, args, kwargs);
-        self.record_call(dest, callable_target(&node.adjustments), 0);
+        self.record_keyword_call(dest, callable_target(&node.adjustments), 0, keywords);
         let raises = self.call_raises(call, call.raises());
         self.emit_call(MirInstr::MethodCall {
             dest,
@@ -903,7 +901,6 @@ impl<'a> Flatten<'a> {
                 .and_then(|contract| contract.result_adapter)
                 .map(MirResultAdapter::new),
             args: argument_regs,
-            kwargs: keyword_regs,
             recv_writes: call.receiver_writes(),
             receiver_convention: call.receiver_convention(),
             capture_accesses: self.call_capture_accesses(call),

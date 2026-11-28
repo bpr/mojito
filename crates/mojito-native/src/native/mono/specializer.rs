@@ -257,16 +257,11 @@ impl<'a> Specializer<'a> {
         else {
             return Ok(Vec::new());
         };
-        let keywords: Vec<&str> = operands
-            .kwargs
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect();
-        let (positional, keyword) = mojito_mir::mir::removed_argument_operands(
+        let (positional, _) = mojito_mir::mir::removed_argument_operands(
             declaration,
             &function.removed_args,
             operands.args.len(),
-            &keywords,
+            &[],
         )
         .map_err(|e| {
             self.error(
@@ -274,7 +269,7 @@ impl<'a> Specializer<'a> {
                 format!("binding call to `{target}` during argument removal: {e:?}"),
             )
         })?;
-        Ok(operands.remove(&positional, &keyword))
+        Ok(operands.remove(&positional))
     }
 
     /// Rewrite the method call `instruction` of `target`'s reduced
@@ -294,7 +289,6 @@ impl<'a> Specializer<'a> {
             resolved: Some(concrete),
             raises,
             args,
-            kwargs,
             capture_accesses,
             spread,
             ..
@@ -305,11 +299,7 @@ impl<'a> Specializer<'a> {
         self.drop_removed_arguments(
             owner,
             target,
-            mojito_mir::mir::CallOperands {
-                args,
-                kwargs,
-                spread,
-            },
+            mojito_mir::mir::CallOperands { args, spread },
         )?;
         if self.removes_receiver(target) {
             let call = MirInstr::Call {
@@ -317,7 +307,6 @@ impl<'a> Specializer<'a> {
                 func: mojito_mir::mir::FuncRef::named(concrete),
                 raises: raises.take(),
                 args: std::mem::take(args),
-                kwargs: std::mem::take(kwargs),
                 capture_accesses: std::mem::take(capture_accesses),
                 param_arg_regs: Vec::new(),
                 receiver: None,
@@ -341,19 +330,9 @@ impl<'a> Specializer<'a> {
             .filter(|_| self.removes_receiver(&dropped.target));
         if let Some(declared) = declared
             && mojito_mir::mir::receiverless_subscript_call(instruction, declared)
-            && let MirInstr::Call {
-                args,
-                kwargs,
-                spread,
-                ..
-            } = instruction
+            && let MirInstr::Call { args, spread, .. } = instruction
         {
-            mojito_mir::mir::CallOperands {
-                args,
-                kwargs,
-                spread,
-            }
-            .remove(&dropped.positional, &dropped.keyword);
+            mojito_mir::mir::CallOperands { args, spread }.remove(&dropped.positional);
             return;
         }
         mojito_mir::mir::shed_subscript_operands(
@@ -3321,13 +3300,11 @@ impl<'a> Specializer<'a> {
                 dest,
                 func,
                 args,
-                kwargs,
                 raises,
                 ..
             } = instruction
                 && func.0 == "abs"
                 && !self.functions.contains_key(func.0.as_str())
-                && kwargs.is_empty()
                 && args.len() == 1
                 && args
                     .first()
@@ -3433,14 +3410,12 @@ impl<'a> Specializer<'a> {
                 method,
                 resolved,
                 args,
-                kwargs,
                 raises,
                 ..
             } = instruction
                 && resolved
                     .as_deref()
                     .is_some_and(mojito_symbol::symbol::is_trait_dispatch_symbol)
-                && kwargs.is_empty()
                 && let [other] = args.as_slice()
                 && let Some(op) = comparison_of_dunder(method)
                 && !(function.reg_types.get(&recv.0).map(peel_refs)).is_none_or(|ty| {
@@ -3468,7 +3443,6 @@ impl<'a> Specializer<'a> {
                     dest,
                     func,
                     args,
-                    kwargs,
                     param_arg_regs,
                     receiver: static_receiver,
                     instantiated_args,
@@ -3538,11 +3512,7 @@ impl<'a> Specializer<'a> {
                         self.drop_removed_arguments(
                             owner,
                             &target,
-                            mojito_mir::mir::CallOperands {
-                                args,
-                                kwargs,
-                                spread,
-                            },
+                            mojito_mir::mir::CallOperands { args, spread },
                         )?;
                     }
                     param_arg_regs.clear();
@@ -3556,7 +3526,6 @@ impl<'a> Specializer<'a> {
                     result_adapter,
                     receiver_convention,
                     args,
-                    kwargs,
                     param_arg_regs,
                     param_decls,
                     instantiated_args,
@@ -3573,13 +3542,9 @@ impl<'a> Specializer<'a> {
                         param_decls.clear();
                         instantiated_args.clear();
                         param_arg_regs.clear();
-                        let operands = args
-                            .iter_mut()
-                            .chain(kwargs.iter_mut().map(|(_, register)| register))
-                            .enumerate()
-                            .map(|(index, register)| {
-                                (register, by_address.get(index).copied().unwrap_or(false))
-                            });
+                        let operands = args.iter_mut().enumerate().map(|(index, register)| {
+                            (register, by_address.get(index).copied().unwrap_or(false))
+                        });
                         let loads =
                             mojito_mir::mir::read_addressed_operands(function, recv, operands);
                         if !loads.is_empty() {
@@ -3622,7 +3587,7 @@ impl<'a> Specializer<'a> {
                                 nominal_template(receiver_name),
                                 method,
                                 resolved.as_deref(),
-                                args.len() + kwargs.len(),
+                                args.len(),
                             ),
                         };
                     if !self.functions.contains_key(target.as_str()) {
@@ -3692,7 +3657,6 @@ impl<'a> Specializer<'a> {
                     callee,
                     raises,
                     args,
-                    kwargs,
                     capture_accesses,
                     param_arg_regs,
                     param_decls: contract,
@@ -3805,11 +3769,7 @@ impl<'a> Specializer<'a> {
                                 self.drop_removed_arguments(
                                     owner,
                                     &target,
-                                    mojito_mir::mir::CallOperands {
-                                        args,
-                                        kwargs,
-                                        spread,
-                                    },
+                                    mojito_mir::mir::CallOperands { args, spread },
                                 )?;
                             }
                             concrete
@@ -3821,7 +3781,6 @@ impl<'a> Specializer<'a> {
                             func: mojito_mir::mir::FuncRef(concrete),
                             raises: raises.clone(),
                             args: std::mem::take(args),
-                            kwargs: std::mem::take(kwargs),
                             capture_accesses: std::mem::take(capture_accesses),
                             param_arg_regs: Vec::new(),
                             receiver: None,
@@ -4090,7 +4049,15 @@ impl<'a> Specializer<'a> {
                         let dest = Reg(function.n_regs);
                         function.n_regs += 1;
                         function.reg_types.insert(dest.0, Ty::none());
-                        mojito_mir::mir::subscript_store_call(instruction, dest, declared);
+                        if !mojito_mir::mir::subscript_store_call(instruction, dest, declared) {
+                            return Err(self.error(
+                                Some(owner),
+                                format!(
+                                    "the store through `{}` does not fill its setter's slots",
+                                    dropped.target
+                                ),
+                            ));
+                        }
                         self.reduce_method_call(owner, &dropped.target, instruction)?;
                     }
                 }

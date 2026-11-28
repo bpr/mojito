@@ -64,7 +64,7 @@ artifact {
               const { dest: %r0, value: int_literal(5) },
               literal.materialize { dest: %r5, value: %r0, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r1, fields: [%r5] },
-              call { dest: %r2, func: Grid, raises: absent, args: [%r1], kwargs: [], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              call { dest: %r2, func: Grid, raises: absent, args: [%r1], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               var.store { var: $v0, src: %r2, binding_type: present(struct_type { name: Grid, arguments: [] }), in_place: false },
               ref.make { dest: %r6, place: place { root: $v0, root_type: present(struct_type { name: Grid, arguments: [] }), projections: [], type: present(struct_type { name: Grid, arguments: [] }), through: absent } },
               const { dest: %r3, value: param(param_decl_ref { owner: "get_fwd", slot: 0, name: n, type: meta_value(Int) }) },

@@ -54,7 +54,6 @@ impl FnLowering<'_> {
         method: &str,
         resolved: Option<&str>,
         args: &[Reg],
-        kwargs: &[(String, Reg)],
     ) -> Result<(), PlironError> {
         // A pointer's rule members dispatch to runtime intrinsics; a member
         // the elaborator resolved to a declared body (`write_to`) calls it.
@@ -85,13 +84,12 @@ impl FnLowering<'_> {
         if resolved.is_none()
             && method == "__len__"
             && args.is_empty()
-            && kwargs.is_empty()
             && matches!(
                 self.func.reg_types.get(&recv.0).map(Ty::kind),
                 Some(TyKind::Tuple(_) | TyKind::RuntimePack(_))
             )
         {
-            return self.lower_len_builtin(ctx, dest, &[recv], &[]);
+            return self.lower_len_builtin(ctx, dest, &[recv]);
         }
         // An unresolved scalar-receiver rounding dunder is the VM's
         // non-struct intrinsic dispatch (`builtin_round_dir`), an integer
@@ -159,7 +157,7 @@ impl FnLowering<'_> {
             &[]
         };
         let mut lowered: Vec<Value> = recv_value.into_iter().collect();
-        if kwargs.is_empty() && args.len() == rest.len() && !self.variadic_callee(resolved) {
+        if args.len() == rest.len() && !self.variadic_callee(resolved) {
             for (i, (arg, expected)) in args.iter().zip(rest).enumerate() {
                 // A by-value zero-sized argument (the `NoneType` operand of
                 // `Optional.__is__`) has no physical operand: the compiled
@@ -185,7 +183,6 @@ impl FnLowering<'_> {
                 rest_owned,
                 rest_by_reference,
                 args,
-                kwargs,
             )?);
         }
         self.emit_bound_call(ctx, dest, resolved, lowered)

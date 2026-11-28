@@ -2,8 +2,8 @@
 
 **Status:** plan recorded 2026-11-26. B1a–B1d (R2625, R2626, R2627,
 R2631), B2 (R2628), B1e (R2639, R2640, R2669), B3a (R2629), and B3b
-(R2630) have landed; deleting the dead call `kwargs` field (R2678) and
-the subscripts' keyword operands (R2679) remain.
+(R2630), and the deletion of the dead call `kwargs` field (R2678) have
+landed; the subscripts' keyword operands (R2679) remain.
 The scheduled tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir` track,
 one entry per slice below, chained by their Depends bullets. This document
 is their design record; update it as slices land.
@@ -432,6 +432,16 @@ are in dependency order.
   VM, and Pliron bind operand *i* to layout slot *i*. The now-dead
   `kwargs` field goes in R2678 (MIR text 1.243), and a subscript's
   keyword operands, which still bind by name, in R2679.
+- R2678 landed 2026-11-28: the three call instructions have no `kwargs`.
+  Lowering appends a call's keyword operands after its positional ones and
+  names them in its `LoweredCall` record, which the fill consumes; a
+  keyword the fill cannot place is an invariant error, which replaces the
+  verifier's keyword rule. A struct-named `S(copy=x)` keeps its one
+  operand positionally, and `name_constructors` makes it the struct's copy
+  when that operand is the struct's own value. A subscript-to-call rewrite
+  whose operands do not fill the accessor's slots now declines. MIR text
+  1.243 rejects a call spelling `kwargs`; the package format is
+  `mojito-package 290`.
 
 ## Out of scope
 

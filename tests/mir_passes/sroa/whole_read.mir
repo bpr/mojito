@@ -69,14 +69,14 @@ artifact {
               literal.materialize { dest: %r9, value: %r1, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r2, fields: [%r9] },
               var.use { dest: %r0, var: $v0, mode: copy },
-              call { dest: %r3, func: Pt, raises: absent, args: [%r0, %r2], kwargs: [], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              call { dest: %r3, func: Pt, raises: absent, args: [%r0, %r2], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               var.store { var: $v1, src: %r3, binding_type: present(struct_type { name: Pt, arguments: [] }), in_place: true },
               const { dest: %r4, value: int_literal(7) },
               literal.materialize { dest: %r10, value: %r4, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r5, fields: [%r10] },
               place.store { place: place { root: $v1, root_type: present(struct_type { name: Pt, arguments: [] }), projections: [projection { op: field(y), type: Int }], type: present(Int), through: absent }, src: %r5 },
               place.load { dest: %r7, place: place { root: $v1, root_type: present(struct_type { name: Pt, arguments: [] }), projections: [], type: present(struct_type { name: Pt, arguments: [] }), through: absent } },
-              call { dest: %r8, func: take, raises: absent, args: [%r7], kwargs: [], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              call { dest: %r8, func: take, raises: absent, args: [%r7], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               drop.var { var: $v1 }
             ],
             terminator: return { value: present(%r8) }

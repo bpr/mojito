@@ -338,55 +338,44 @@ pub fn erase_removed_operands(
 /// the positional collector it passes.
 pub struct CallOperands<'c> {
     pub args: &'c mut Vec<Reg>,
-    pub kwargs: &'c mut Vec<(String, Reg)>,
     pub spread: &'c mut Option<usize>,
 }
 
 impl CallOperands<'_> {
-    /// Remove the operands at the `positional` and `keyword` indexes, the
-    /// collector's position following its operand, or leaving with it;
-    /// gives the registers removed.
-    pub fn remove(&mut self, positional: &BTreeSet<usize>, keyword: &BTreeSet<usize>) -> Vec<Reg> {
+    /// Remove the operands at the `positional` indexes, the collector's
+    /// position following its operand, or leaving with it; gives the
+    /// registers removed.
+    pub fn remove(&mut self, positional: &BTreeSet<usize>) -> Vec<Reg> {
         *self.spread = self.spread.and_then(|spread| {
             (!positional.contains(&spread)).then(|| spread - positional.range(..spread).count())
         });
-        let mut removed = Vec::with_capacity(positional.len() + keyword.len());
-        for &index in positional.iter().rev() {
-            removed.push(self.args.remove(index));
-        }
-        for &index in keyword.iter().rev() {
-            removed.push(self.kwargs.remove(index).1);
-        }
-        removed
+        positional
+            .iter()
+            .rev()
+            .map(|&index| self.args.remove(index))
+            .collect()
     }
 
     /// Drop the operands that bind the removed `slots` of the function
     /// `declaration` declares or, by `operands`, keep them, adding their
-    /// registers to `dropped`; returns the positional and keyword indexes
-    /// of those operands when there is one. A call whose arguments do not
-    /// bind is left whole.
+    /// registers to `dropped`; returns the indexes of those operands when
+    /// there is one. A call whose arguments do not bind is left whole.
     fn drop(
         mut self,
         declaration: &MirFunctionDeclaration,
         slots: &[VarId],
         operands: Operands,
         dropped: &mut BTreeSet<u32>,
-    ) -> Option<(BTreeSet<usize>, BTreeSet<usize>)> {
-        let keywords: Vec<&str> = self.kwargs.iter().map(|(name, _)| name.as_str()).collect();
-        let (positional, keyword) =
-            removed_argument_operands(declaration, slots, self.args.len(), &keywords).ok()?;
+    ) -> Option<BTreeSet<usize>> {
+        let (positional, _) =
+            removed_argument_operands(declaration, slots, self.args.len(), &[]).ok()?;
         match operands {
-            Operands::Drop => dropped.extend(
-                self.remove(&positional, &keyword)
-                    .into_iter()
-                    .map(|reg| reg.0),
-            ),
+            Operands::Drop => dropped.extend(self.remove(&positional).into_iter().map(|reg| reg.0)),
             Operands::Keep => {
                 dropped.extend(positional.iter().map(|&index| self.args[index].0));
-                dropped.extend(keyword.iter().map(|&index| self.kwargs[index].1.0));
             }
         }
-        (!positional.is_empty() || !keyword.is_empty()).then_some((positional, keyword))
+        (!positional.is_empty()).then_some(positional)
     }
 }
 
@@ -770,11 +759,12 @@ fn drop_removed_operands<'a>(
         if let MirInstr::MultiSet { call, .. } = instruction
             && let Some((slots, declaration)) = callee(&call.target)
         {
-            if operands == Operands::Drop {
-                let dest = receivers.unit();
-                subscript_store_call(instruction, dest, declaration);
-            } else {
-                let target = call.target.clone();
+            let target = call.target.clone();
+            // A store whose operands do not fill the setter's slots is no
+            // call, and keeps them as the elaborator's store does.
+            let rewritten = operands == Operands::Drop
+                && subscript_store_call(instruction, receivers.unit(), declaration);
+            if !rewritten {
                 if keep_store_operands(instruction, receivers, declaration, slots, dropped) {
                     discounted.insert(target);
                 }
@@ -834,17 +824,9 @@ fn drop_removed_operands<'a>(
         }
         match instruction {
             MirInstr::Call {
-                func,
-                args,
-                kwargs,
-                spread,
-                ..
+                func, args, spread, ..
             } => {
-                let call = CallOperands {
-                    args,
-                    kwargs,
-                    spread,
-                };
+                let call = CallOperands { args, spread };
                 if let Some((slots, declaration)) = callee(&func.0)
                     && call.drop(declaration, slots, operands, dropped).is_some()
                 {
@@ -855,7 +837,6 @@ fn drop_removed_operands<'a>(
                 recv,
                 resolved: Some(target),
                 args,
-                kwargs,
                 spread,
                 ..
             } => {
@@ -865,11 +846,7 @@ fn drop_removed_operands<'a>(
                 let name = target.clone();
                 // A collector spread whole binds its slot alone, as the
                 // collector a call builds does.
-                let call = CallOperands {
-                    args,
-                    kwargs,
-                    spread,
-                };
+                let call = CallOperands { args, spread };
                 let mut changed = call.drop(declaration, slots, operands, dropped).is_some();
                 if declaration.has_receiver && slots.contains(&0) {
                     changed = true;

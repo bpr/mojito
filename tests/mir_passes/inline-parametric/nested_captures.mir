@@ -40,7 +40,7 @@ artifact {
               literal.materialize { dest: %r5, value: %r1, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r2, fields: [%r5] },
               ref.make { dest: %r3, place: place { root: $v1, root_type: present(Int), projections: [], type: present(Int), through: absent } },
-              call { dest: %r4, func: "captured$plus", raises: absent, args: [%r3, %r2], kwargs: [], capture_accesses: [capture_access { root: $v1, path: [], access: read }], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              call { dest: %r4, func: "captured$plus", raises: absent, args: [%r3, %r2], capture_accesses: [capture_access { root: $v1, path: [], access: read }], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               drop.var { var: $v1 }
             ],
             terminator: return { value: present(%r4) }
@@ -101,7 +101,7 @@ artifact {
               struct.create { dest: %r1, fields: [%r5] },
               var.store { var: $v0, src: %r1, binding_type: present(Int), in_place: false },
               ref.make { dest: %r2, place: place { root: $v0, root_type: present(Int), projections: [], type: present(Int), through: absent } },
-              call { dest: %r3, func: "counted$bump", raises: absent, args: [%r2], kwargs: [], capture_accesses: [capture_access { root: $v0, path: [], access: write }], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              call { dest: %r3, func: "counted$bump", raises: absent, args: [%r2], capture_accesses: [capture_access { root: $v0, path: [], access: write }], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               var.use { dest: %r4, var: $v0, mode: copy },
               drop.var { var: $v0 }
             ],

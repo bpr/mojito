@@ -819,7 +819,6 @@ impl DefaultValue {
                     func: FuncRef::named(target),
                     raises: None,
                     args: vec![arg],
-                    kwargs: Vec::new(),
                     capture_accesses: Vec::new(),
                     param_arg_regs: Vec::new(),
                     receiver: None,
@@ -1204,7 +1203,6 @@ impl<'c> Inliner<'_, 'c> {
     fn inlinable(&self, block: &MirBlock, index: usize) -> Option<Inlinable<'c>> {
         let addressed = self.addresses.operands(&block.instrs[index]);
         let arg_places = bound_places(&addressed.positional, self.function);
-        let kwarg_places = bound_places(&addressed.keyword, self.function);
         let receiver_place = addressed
             .receiver
             .map(|address| bound_place(address, self.function));
@@ -1225,7 +1223,6 @@ impl<'c> Inliner<'_, 'c> {
                 dest,
                 func,
                 args,
-                kwargs,
                 capture_accesses,
                 param_arg_regs,
                 receiver: None,
@@ -1241,8 +1238,8 @@ impl<'c> Inliner<'_, 'c> {
                     CallArguments {
                         args,
                         arg_places: &arg_places,
-                        kwargs,
-                        kwarg_places: &kwarg_places,
+                        kwargs: &[],
+                        kwarg_places: &[],
                     },
                     Cow::Borrowed(instantiated_args.as_slice()),
                     param_arg_regs.as_slice(),
@@ -1259,7 +1256,6 @@ impl<'c> Inliner<'_, 'c> {
                 resolved: Some(target),
                 result_adapter: None,
                 args,
-                kwargs,
                 capture_accesses,
                 param_arg_regs,
                 instantiated_args,
@@ -1271,8 +1267,8 @@ impl<'c> Inliner<'_, 'c> {
                 CallArguments {
                     args,
                     arg_places: &arg_places,
-                    kwargs,
-                    kwarg_places: &kwarg_places,
+                    kwargs: &[],
+                    kwarg_places: &[],
                 },
                 Cow::Borrowed(instantiated_args.as_slice()),
                 param_arg_regs.as_slice(),
@@ -1318,7 +1314,6 @@ impl<'c> Inliner<'_, 'c> {
                 dest,
                 callee,
                 args,
-                kwargs,
                 param_arg_regs,
                 instantiated_args,
                 spread,
@@ -1331,8 +1326,8 @@ impl<'c> Inliner<'_, 'c> {
                     CallArguments {
                         args,
                         arg_places: &arg_places,
-                        kwargs,
-                        kwarg_places: &kwarg_places,
+                        kwargs: &[],
+                        kwarg_places: &[],
                     },
                     Cow::Borrowed(instantiated_args.as_slice()),
                     param_arg_regs.as_slice(),

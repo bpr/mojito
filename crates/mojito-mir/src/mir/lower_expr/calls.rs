@@ -43,20 +43,19 @@ impl<'a> Flatten<'a> {
         self.allow_argument_anchors = call.call_anchors_arguments();
         self.open_call_setup();
         self.bind_call_operands(call, 0, args, kwargs);
-        let (regs, _) = self.lower_call_arguments(args);
+        let (mut regs, _) = self.lower_call_arguments(args);
         self.allow_argument_anchors = saved_anchor_permission;
-        let (kw, _) = self.lower_call_keywords(kwargs);
+        let keywords = Self::append_keywords(&mut regs, self.lower_call_keywords(kwargs).0);
         self.close_call_setup(Some(call));
         let dest = self.fresh(call.location(), None);
         self.emit_call_invalidations(call, args, kwargs);
-        self.record_call(dest, Some(contract.target.clone()), 0);
+        self.record_keyword_call(dest, Some(contract.target.clone()), 0, keywords);
         let raises = self.call_raises(call, call.raises());
         self.emit_call(MirInstr::Call {
             dest,
             func: FuncRef::named(&contract.target),
             raises: raises.clone(),
             args: regs,
-            kwargs: kw,
             capture_accesses: self.call_capture_accesses(call),
             param_arg_regs,
             receiver,
@@ -96,8 +95,8 @@ impl<'a> Flatten<'a> {
         self.allow_argument_anchors = call.call_anchors_arguments();
         self.open_call_setup();
         self.bind_call_operands(call, 0, args, kwargs);
-        let (arg_regs, arg_places) = self.lower_call_arguments(args);
-        let (kw_regs, _) = self.lower_call_keywords(kwargs);
+        let (mut arg_regs, arg_places) = self.lower_call_arguments(args);
+        let keywords = Self::append_keywords(&mut arg_regs, self.lower_call_keywords(kwargs).0);
         self.close_call_setup(Some(call));
         self.allow_argument_anchors = saved_anchor_permission;
         let dest = self.fresh(call.location(), None);
@@ -117,7 +116,7 @@ impl<'a> Flatten<'a> {
                 .map_or((None, Vec::new()), |(contract, arguments)| {
                     (Some(contract), arguments)
                 });
-        self.record_call(dest, resolved.clone(), 0);
+        self.record_keyword_call(dest, resolved.clone(), 0, keywords);
         let raises = self.call_raises(call, raises);
         let callee_ty = self.f.reg_types.get(&callee.0).or(callable_ty).cloned();
         let callee =
@@ -129,7 +128,6 @@ impl<'a> Flatten<'a> {
                 resolved,
                 raises: raises.clone(),
                 args: arg_regs,
-                kwargs: kw_regs,
                 capture_accesses,
                 param_arg_regs,
                 param_decls,
@@ -282,8 +280,8 @@ impl<'a> Flatten<'a> {
         self.allow_argument_anchors = call.call_anchors_arguments();
         self.open_call_setup();
         self.bind_call_operands(call, 0, args, kwargs);
-        let (arg_regs, arg_places) = self.lower_call_arguments(args);
-        let (kw_regs, _) = self.lower_call_keywords(kwargs);
+        let (mut arg_regs, arg_places) = self.lower_call_arguments(args);
+        let keywords = Self::append_keywords(&mut arg_regs, self.lower_call_keywords(kwargs).0);
         self.close_call_setup(Some(call));
         self.allow_argument_anchors = saved_anchor_permission;
         let d = self.fresh(call.location(), None);
@@ -297,7 +295,7 @@ impl<'a> Flatten<'a> {
                 .map_or((None, Vec::new()), |(contract, arguments)| {
                     (Some(contract), arguments)
                 });
-        self.record_call(d, Some(info.mangled.clone()), info.captures.len());
+        self.record_keyword_call(d, Some(info.mangled.clone()), info.captures.len(), keywords);
         let raises = self.call_raises(call, call.raises());
         self.emit_call(MirInstr::CallIndirect {
             dest: d,
@@ -309,7 +307,6 @@ impl<'a> Flatten<'a> {
             resolved: None,
             raises: raises.clone(),
             args: arg_regs,
-            kwargs: kw_regs,
             capture_accesses,
             param_arg_regs,
             param_decls,
@@ -401,8 +398,8 @@ impl<'a> Flatten<'a> {
         self.allow_argument_anchors = call.call_anchors_arguments();
         self.open_call_setup();
         self.bind_call_operands(call, 0, args, kwargs);
-        let (arg_regs, arg_places) = self.lower_call_arguments(args);
-        let (kw_regs, _) = self.lower_call_keywords(kwargs);
+        let (mut arg_regs, arg_places) = self.lower_call_arguments(args);
+        let keywords = Self::append_keywords(&mut arg_regs, self.lower_call_keywords(kwargs).0);
         self.close_call_setup(Some(call));
         self.allow_argument_anchors = saved_anchor_permission;
         let captured: Vec<(Reg, Option<MirPlace>)> = match self.storage_place(info) {
@@ -455,7 +452,7 @@ impl<'a> Flatten<'a> {
         if info.storage.is_some()
             && let [(recv, _)] = captured.as_slice()
         {
-            self.record_call(d, Some(info.mangled.clone()), 0);
+            self.record_keyword_call(d, Some(info.mangled.clone()), 0, keywords);
             self.emit_call(MirInstr::MethodCall {
                 dest: d,
                 recv: *recv,
@@ -465,7 +462,6 @@ impl<'a> Flatten<'a> {
                 reference_result: call.reference_result().map(Box::new),
                 result_adapter: None,
                 args: arg_regs,
-                kwargs: kw_regs,
                 // Only a body owning a moved capture writes its storage.
                 recv_writes: info
                     .captures
@@ -493,7 +489,7 @@ impl<'a> Flatten<'a> {
         let spread = Self::spread_position(args).map(|position| position + captured_count);
         // The captured places fill the lifted body's leading parameters,
         // which its declaration lists.
-        self.record_call(d, Some(info.mangled.clone()), 0);
+        self.record_keyword_call(d, Some(info.mangled.clone()), 0, keywords);
         let mut all_args: Vec<Reg> = captured.iter().map(|(reg, _)| *reg).collect();
         all_args.extend(arg_regs);
         self.emit_call(MirInstr::Call {
@@ -501,7 +497,6 @@ impl<'a> Flatten<'a> {
             func: FuncRef::named(&info.mangled),
             raises: raises.clone(),
             args: all_args,
-            kwargs: kw_regs,
             capture_accesses,
             param_arg_regs,
             receiver: None,

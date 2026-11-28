@@ -3189,9 +3189,8 @@ fn a_subscript_store_sheds_the_setters_unused_value() {
                 method,
                 resolved: Some(resolved),
                 args,
-                kwargs,
                 ..
-            } if method == "__setitem__" => Some((resolved.clone(), args.len() + kwargs.len())),
+            } if method == "__setitem__" => Some((resolved.clone(), args.len())),
             MirInstr::MultiSet { .. } => Some((String::new(), usize::MAX)),
             _ => None,
         })

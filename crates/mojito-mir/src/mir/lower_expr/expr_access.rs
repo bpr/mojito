@@ -299,7 +299,6 @@ impl<'a> Flatten<'a> {
             reference_result: contract.reference_result.map(Box::new),
             result_adapter: contract.result_adapter.map(MirResultAdapter::new),
             args: Vec::new(),
-            kwargs: Vec::new(),
             recv_writes: e.receiver_writes(),
             receiver_convention: e.receiver_convention(),
             capture_accesses: self.call_capture_accesses(e),

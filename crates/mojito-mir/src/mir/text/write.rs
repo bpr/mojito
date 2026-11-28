@@ -1177,7 +1177,6 @@ fn instruction_value(instruction: &MirInstr) -> String {
             func,
             raises,
             args,
-            kwargs,
             capture_accesses,
             param_arg_regs,
             receiver,
@@ -1190,7 +1189,6 @@ fn instruction_value(instruction: &MirInstr) -> String {
                 ("func", symbol(&func.0)),
                 ("raises", option(raises.as_ref().map(raises_value))),
                 ("args", regs(args)),
-                ("kwargs", kwargs_value(kwargs)),
                 (
                     "capture_accesses",
                     list(capture_accesses.iter().map(capture_access)),
@@ -1213,7 +1211,6 @@ fn instruction_value(instruction: &MirInstr) -> String {
             resolved,
             raises,
             args,
-            kwargs,
             capture_accesses,
             param_arg_regs,
             param_decls,
@@ -1228,7 +1225,6 @@ fn instruction_value(instruction: &MirInstr) -> String {
                 ("resolved", option(resolved.as_ref().map(|v| symbol(v)))),
                 ("raises", option(raises.as_ref().map(raises_value))),
                 ("args", regs(args)),
-                ("kwargs", kwargs_value(kwargs)),
                 (
                     "capture_accesses",
                     list(capture_accesses.iter().map(capture_access)),
@@ -1258,7 +1254,6 @@ fn instruction_value(instruction: &MirInstr) -> String {
             reference_result,
             result_adapter,
             args,
-            kwargs,
             recv_writes,
             receiver_convention,
             capture_accesses,
@@ -1290,7 +1285,6 @@ fn instruction_value(instruction: &MirInstr) -> String {
                             ),
                         ),
                         ("args", regs(args)),
-                        ("kwargs", kwargs_value(kwargs)),
                         ("recv_writes", recv_writes.to_string()),
                         (
                             "receiver_convention",

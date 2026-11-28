@@ -63,7 +63,7 @@ artifact {
           bb0 {
             instructions: [
               const { dest: %r0, value: param(param_decl_ref { owner: "apply", slot: 0, name: f, type: meta_value(func { environment: thin, param_decls: [], params: [], names: [], return_type: Int, required: [], variadic: absent, kw_variadic: absent, positional_only: absent, keyword_only: absent, raises: false, error_type: absent, conventions: [], ref_params: [], ref_return: absent, transfers: [] }) }) },
-              call.indirect { dest: %r1, callee: %r0, resolved: present("__trait_dispatch.__call__$ov$"), raises: absent, args: [], kwargs: [], capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_contract: absent, instantiated_args: [], spread: absent }
+              call.indirect { dest: %r1, callee: %r0, resolved: present("__trait_dispatch.__call__$ov$"), raises: absent, args: [], capture_accesses: [], param_arg_regs: [], param_decls: [], instantiated_contract: absent, instantiated_args: [], spread: absent }
             ],
             terminator: return { value: present(%r1) }
           }
@@ -89,7 +89,7 @@ artifact {
         blocks: [
           bb0 {
             instructions: [
-              call { dest: %r0, func: apply, raises: absent, args: [], kwargs: [], capture_accesses: [], param_arg_regs: [param_arg { name: absent, value: absent, expr: absent }], receiver: absent, instantiated_args: [value_arg(ct_func_symbol("seven"))], spread: absent }
+              call { dest: %r0, func: apply, raises: absent, args: [], capture_accesses: [], param_arg_regs: [param_arg { name: absent, value: absent, expr: absent }], receiver: absent, instantiated_args: [value_arg(ct_func_symbol("seven"))], spread: absent }
             ],
             terminator: return { value: present(%r0) }
           }

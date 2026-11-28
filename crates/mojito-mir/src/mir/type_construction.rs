@@ -368,7 +368,6 @@ fn initializer_call(
         func: FuncRef::named(initializer),
         raises: None,
         args,
-        kwargs: Vec::new(),
         capture_accesses: Vec::new(),
         param_arg_regs: Vec::new(),
         receiver: None,

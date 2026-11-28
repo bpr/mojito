@@ -201,36 +201,30 @@ pub fn instruction_operand_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
         }
         MirInstr::Call {
             args,
-            kwargs,
             param_arg_regs,
             ..
         } => {
             out.extend(args.iter().copied());
-            out.extend(kwargs.iter().map(|(_, register)| *register));
             out.extend(param_arg_regs.iter().filter_map(|argument| argument.value));
         }
         MirInstr::CallIndirect {
             callee,
             args,
-            kwargs,
             param_arg_regs,
             ..
         } => {
             out.push(*callee);
             out.extend(args.iter().copied());
-            out.extend(kwargs.iter().map(|(_, register)| *register));
             out.extend(param_arg_regs.iter().filter_map(|argument| argument.value));
         }
         MirInstr::MethodCall {
             recv,
             args,
-            kwargs,
             param_arg_regs,
             ..
         } => {
             out.push(*recv);
             out.extend(args.iter().copied());
-            out.extend(kwargs.iter().map(|(_, register)| *register));
             out.extend(param_arg_regs.iter().filter_map(|argument| argument.value));
         }
         MirInstr::PointerStorageTake { pointer, index, .. }

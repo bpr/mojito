@@ -257,10 +257,24 @@ impl<'a> Flatten<'a> {
     /// selected, whose regular parameter slots begin after `leading`
     /// operands its declaration does not list.
     pub(super) fn record_call(&mut self, dest: Reg, callee: Option<String>, leading: usize) {
+        self.record_keyword_call(dest, callee, leading, Vec::new());
+    }
+
+    /// [`Self::record_call`] for a call whose last `keywords.len()`
+    /// operands are the keyword arguments `keywords` names, in written
+    /// order ([`crate::mir::LoweredCall::keywords`]), which the fill places.
+    pub(super) fn record_keyword_call(
+        &mut self,
+        dest: Reg,
+        callee: Option<String>,
+        leading: usize,
+        keywords: Vec<String>,
+    ) {
         self.f.lowered_calls.push(crate::mir::LoweredCall {
             dest,
             callee,
             leading,
+            keywords,
         });
     }
 
@@ -1377,7 +1391,6 @@ impl<'a> Flatten<'a> {
                         func: FuncRef::named(target),
                         raises: None,
                         args: vec![value],
-                        kwargs: Vec::new(),
                         capture_accesses: Vec::new(),
                         param_arg_regs: Vec::new(),
                         receiver: None,
@@ -1400,7 +1413,6 @@ impl<'a> Flatten<'a> {
                         reference_result: None,
                         result_adapter: None,
                         args: Vec::new(),
-                        kwargs: Vec::new(),
                         recv_writes: false,
                         receiver_convention: None,
                         capture_accesses: Vec::new(),
@@ -1450,7 +1462,6 @@ impl<'a> Flatten<'a> {
             func: FuncRef::named(&materialization.constructor),
             raises: None,
             args: vec![value],
-            kwargs: Vec::new(),
             capture_accesses: Vec::new(),
             param_arg_regs: Vec::new(),
             receiver: None,
@@ -1559,6 +1570,22 @@ impl<'a> Flatten<'a> {
             places.push(place);
         }
         (registers, places)
+    }
+
+    /// Append the keyword operands of `keywords` to `args`, after the
+    /// positional ones, and return their names for the call's record
+    /// ([`Self::record_keyword_call`]).
+    pub(super) fn append_keywords(
+        args: &mut Vec<Reg>,
+        keywords: Vec<(String, Reg)>,
+    ) -> Vec<String> {
+        keywords
+            .into_iter()
+            .map(|(name, register)| {
+                args.push(register);
+                name
+            })
+            .collect()
     }
 
     pub(super) fn lower_call_keywords(

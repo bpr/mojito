@@ -155,7 +155,6 @@ fn lowered(
         reference_result: None,
         result_adapter: None,
         args: Vec::new(),
-        kwargs: Vec::new(),
         recv_writes: true,
         receiver_convention: Some(mojito_ast::ast::ArgConvention::Deinit),
         capture_accesses: Vec::new(),

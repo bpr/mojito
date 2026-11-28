@@ -8,6 +8,21 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- A `call`, `call.method`, or `call.indirect` no longer has a `kwargs`
+  list, as upstream's call has no keyword operand: lowering appends a
+  call's keyword operands after its positional ones and names them in its
+  `LoweredCall` record, which `fill_omitted_arguments` consumes as it
+  places each at its parameter's slot, reporting one it cannot place as an
+  invariant error in place of the verifier's keyword rule. A struct-named
+  `S(copy=x)` passes its source positionally, and `name_constructors`
+  makes it the struct's copy when that operand is the struct's own value.
+  A subscript rewritten into a call whose operands do not fill the
+  accessor's slots now stays a subscript. The VM's `call_named`,
+  `construct_via_init`, and closure binding lose their keyword arguments,
+  and the elaborator and Pliron their `kwargs.is_empty()` guards. MIR text
+  moves to 1.243, whose reader rejects a call spelling `kwargs` and an
+  older call passing a keyword, and the package format to
+  `mojito-package 290` (R2678).
 - The symbol a struct type names is a typed reference, as upstream's
   struct type and `kgen.param` application hold a `SymbolRefAttr`:
   `TyKind::Struct`, `CtValue::Struct`, `FuncSymbolRef::symbol`, and

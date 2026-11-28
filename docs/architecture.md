@@ -724,8 +724,12 @@ policy or data-model responsibilities to focused children:
   declared index, the keyword collector last), as upstream's call is
   positional after sema: the verifier, ownership, the elaborator, the VM,
   and Pliron read operand *i* as layout slot *i* (`CallLayout::slot`,
-  `CallLayout::bind`), and only a subscript (`index.multi`,
-  `index.multi_set`) still carries keyword operands to the matcher. A
+  `CallLayout::bind`). The three call instructions carry no keyword
+  operand: lowering appends a call's keyword operands after its positional
+  ones and keeps their names in the call's `LoweredCall` record
+  (`LoweredCall::keywords`), the binding state the fill consumes and
+  clears, and only a subscript (`index.multi`, `index.multi_set`) still
+  carries keyword operands to the matcher. A
   compile-time bracket list binds through its `match_parameter_slots`, as
   Mojo binds one: positional arguments first, each to the next parameter
   that is not infer-only (a pack takes the rest), then each keyword by
@@ -2795,9 +2799,9 @@ held `and`/`or` slot, or the result slot a conditional forwards
 `__call__` call, bind their operands by a function type, so
 `verify_callable_contract_call` rejects a value at every slot
 `mir::signature_by_address_operands` takes by address, at every verify
-point. Every verify point also rejects a `call`, `call.method`, or
-`call.indirect` that still passes a keyword operand: lowering places each
-at its parameter's slot. A `call.method` or checked subscript
+point. No call can pass a keyword operand: the fill places each recorded
+keyword at its parameter's slot or reports an invariant error naming it,
+and the MIR text reader rejects a call spelling `kwargs`. A `call.method` or checked subscript
 accessor through a trait bound (`__trait_dispatch.…`) binds the requirement
 `MirDeclarations::call_requirement` finds over its recorded `refined_bound`,
 else the receiver type parameter's bounds, the one resolver lowering's

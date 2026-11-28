@@ -65,7 +65,7 @@ artifact {
             instructions: [
               ref.make { dest: %r0, place: place { root: $v0, root_type: present(struct_type { name: Tuple, arguments: [type_arg(Int), type_arg(Int)] }), projections: [], type: present(struct_type { name: Tuple, arguments: [type_arg(Int), type_arg(Int)] }), through: absent } },
               var.use { dest: %r1, var: $v1, mode: copy },
-              call { dest: %r2, func: arity, raises: absent, args: [%r0, %r1], kwargs: [], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [value_arg(ct_tuple([ct_type(Int), ct_type(Int)])), value_arg(ct_struct { name: TypeList, fields: [] })], spread: absent }
+              call { dest: %r2, func: arity, raises: absent, args: [%r0, %r1], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [value_arg(ct_tuple([ct_type(Int), ct_type(Int)])), value_arg(ct_struct { name: TypeList, fields: [] })], spread: absent }
             ],
             terminator: return { value: present(%r2) }
           }
@@ -95,7 +95,7 @@ artifact {
               literal.materialize { dest: %r4, value: %r1, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r2, fields: [%r4] },
               ref.make { dest: %r0, place: place { root: $v0, root_type: present(struct_type { name: Tuple, arguments: [type_arg(param { owner: "generic_pack_forwarded", slot: 0, name: "*Us", bounds: [Copyable], callable_bound: absent })] }), projections: [], type: present(struct_type { name: Tuple, arguments: [type_arg(param { owner: "generic_pack_forwarded", slot: 0, name: "*Us", bounds: [Copyable], callable_bound: absent })] }), through: absent } },
-              call { dest: %r3, func: arity, raises: absent, args: [%r0, %r2], kwargs: [], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [type_arg(param { owner: "generic_pack_forwarded", slot: 0, name: "*Us", bounds: [Copyable], callable_bound: absent }), value_arg(ct_struct { name: TypeList, fields: [] })], spread: absent }
+              call { dest: %r3, func: arity, raises: absent, args: [%r0, %r2], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [type_arg(param { owner: "generic_pack_forwarded", slot: 0, name: "*Us", bounds: [Copyable], callable_bound: absent }), value_arg(ct_struct { name: TypeList, fields: [] })], spread: absent }
             ],
             terminator: return { value: present(%r3) }
           }

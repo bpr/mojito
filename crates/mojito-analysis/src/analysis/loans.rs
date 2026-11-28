@@ -506,38 +506,26 @@ pub(super) fn loan_accesses(
         MirInstr::Call {
             dest,
             func,
-            kwargs,
             capture_accesses,
             spread,
             ..
         } => {
             // A retained place is classified by the callee's declaration at
-            // the parameter its operand binds, a keyword operand's the one
-            // it names (`CalleeRefParams`): a write where that parameter
+            // the parameter its operand binds (`CalleeRefParams`): a write where that parameter
             // writes through its place, a shared read elsewhere. An unknown
             // callee (a builtin, an unresolved dispatch) stays conservatively
             // exclusive.
-            let mut accesses =
-                operands
-                    .positional
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(parameter, place)| {
-                        place.cloned().map(|place| {
-                            let access =
-                                callees.positional_access(&func.0, parameter, false, *spread);
-                            (place, access, span_for(*dest))
-                        })
+            let mut accesses = operands
+                .positional
+                .iter()
+                .enumerate()
+                .filter_map(|(parameter, place)| {
+                    place.cloned().map(|place| {
+                        let access = callees.positional_access(&func.0, parameter, false, *spread);
+                        (place, access, span_for(*dest))
                     })
-                    .chain(operands.keyword.iter().zip(kwargs).filter_map(
-                        |(place, (keyword, _))| {
-                            place.cloned().map(|place| {
-                                let access = callees.keyword_access(&func.0, keyword);
-                                (place, access, span_for(*dest))
-                            })
-                        },
-                    ))
-                    .collect::<Vec<_>>();
+                })
+                .collect::<Vec<_>>();
             accesses.extend(
                 capture_accesses
                     .iter()
@@ -596,7 +584,6 @@ pub(super) fn loan_accesses(
             recv,
             method,
             resolved,
-            kwargs,
             recv_writes,
             capture_accesses,
             spread,
@@ -605,9 +592,7 @@ pub(super) fn loan_accesses(
             // A borrowed `self` receiver reads its retained place; only a
             // `mut`/mutable-`ref`/consuming receiver writes through it.
             // Retained argument places are classified by the resolved
-            // callee's declaration at the parameter each binds, a keyword
-            // operand's the one it names; a keyword place no declaration
-            // answers for stays exclusive.
+            // callee's declaration at the parameter each binds.
             let receiver_access = if *recv_writes {
                 LoanAccess::Write
             } else {
@@ -641,14 +626,6 @@ pub(super) fn loan_accesses(
                         callees.positional_access(callee, argument, true, *spread)
                     }),
             };
-            let keyword_access = |keyword: &str| match resolved
-                .as_deref()
-                .map_or(LoanAccess::Unclassified, |callee| {
-                    callees.keyword_access(callee, keyword)
-                }) {
-                LoanAccess::Unclassified => LoanAccess::Write,
-                access => access,
-            };
             let mut accesses =
                 operands
                     .receiver
@@ -660,13 +637,6 @@ pub(super) fn loan_accesses(
                             place
                                 .cloned()
                                 .map(|place| (place, argument_access(argument), span_for(*dest)))
-                        },
-                    ))
-                    .chain(operands.keyword.iter().zip(kwargs).filter_map(
-                        |(place, (keyword, _))| {
-                            place
-                                .cloned()
-                                .map(|place| (place, keyword_access(keyword), span_for(*dest)))
                         },
                     ))
                     .collect::<Vec<_>>();

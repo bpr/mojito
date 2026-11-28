@@ -8,19 +8,17 @@ use mojito_types::types::TyKind;
 
 impl FnLowering<'_> {
     /// Lower a direct call: builtin scalar conversions intercept by name
-    /// exactly like the VM; everything else binds against the compiled
-    /// signature, resolving keywords and constant defaults through the shared
-    /// call-slot matcher.
+    /// exactly like the VM; everything else binds its operands, passed in
+    /// the callee's layout, against the compiled signature.
     pub(super) fn lower_call(
         &mut self,
         ctx: &mut Context,
         dest: Reg,
         name: &str,
         args: &[Reg],
-        kwargs: &[(String, Reg)],
     ) -> Result<(), PlironError> {
         if intercepted_call(name) {
-            return self.lower_unsafe_alloc(ctx, dest, args, kwargs);
+            return self.lower_unsafe_alloc(ctx, dest, args);
         }
         if !self.signatures.contains_key(name) {
             // The numeric/IO builtins the VM's `call_named` implements
@@ -28,34 +26,28 @@ impl FnLowering<'_> {
             // `__len__`/`__abs__` method calls during monomorphization; only
             // the scalar/pack forms arrive here.
             match name {
-                "len" => return self.lower_len_builtin(ctx, dest, args, kwargs),
-                "abs" => return self.lower_abs_builtin(ctx, dest, args, kwargs),
+                "len" => return self.lower_len_builtin(ctx, dest, args),
+                "abs" => return self.lower_abs_builtin(ctx, dest, args),
                 "min" | "max" => {
-                    return self.lower_min_max_builtin(ctx, dest, name == "min", args, kwargs);
+                    return self.lower_min_max_builtin(ctx, dest, name == "min", args);
                 }
-                "input" => return self.lower_input_builtin(ctx, dest, args, kwargs),
-                "Pointer.alloc" if kwargs.is_empty() && args.len() == 1 => {
+                "input" => return self.lower_input_builtin(ctx, dest, args),
+                "Pointer.alloc" if args.len() == 1 => {
                     return self.lower_alloc_core(ctx, dest, args[0], None);
                 }
                 "Pointer.alloc_aligned" => {
-                    let alignment = match (args, kwargs) {
-                        ([_, alignment], []) => *alignment,
-                        ([_], [(name, alignment)]) if name == "alignment" => *alignment,
-                        _ => {
-                            return Err(
-                                self.unsupported_reg("allocation call contract".into(), dest)
-                            );
-                        }
+                    let [_, alignment] = args else {
+                        return Err(self.unsupported_reg("allocation call contract".into(), dest));
                     };
-                    return self.lower_alloc_core(ctx, dest, args[0], Some(alignment));
+                    return self.lower_alloc_core(ctx, dest, args[0], Some(*alignment));
                 }
-                "Pointer.unsafe_dangling" if args.is_empty() && kwargs.is_empty() => {
+                "Pointer.unsafe_dangling" if args.is_empty() => {
                     return self.lower_dangling_builtin(ctx, dest);
                 }
-                "_mojito_abort" if args.len() == 1 && kwargs.is_empty() => {
+                "_mojito_abort" if args.len() == 1 => {
                     return self.lower_abort_builtin(ctx, dest, args[0]);
                 }
-                "_mojito_float_text" if args.len() == 2 && kwargs.is_empty() => {
+                "_mojito_float_text" if args.len() == 2 => {
                     return self.lower_float_text_builtin(ctx, dest, args[0], args[1]);
                 }
                 _ => {}
@@ -103,7 +95,6 @@ impl FnLowering<'_> {
                         owned.get(1..).unwrap_or_default(),
                         by_reference.get(1..).unwrap_or_default(),
                         args,
-                        kwargs,
                     )?;
                     self.emit_bound_call(ctx, dest, name, lowered)?;
                     self.erased.insert(dest.0);
@@ -137,8 +128,7 @@ impl FnLowering<'_> {
             // argument count that happens to equal the physical parameter
             // count (arity one against the single pack slot) must still
             // build pack storage, never pass the argument as the pack.
-            if kwargs.is_empty()
-                && args.len() == rest.len()
+            if args.len() == rest.len()
                 && !rest_by_reference.iter().any(|&by_ref| by_ref)
                 && !self.variadic_callee(name)
             {
@@ -161,7 +151,6 @@ impl FnLowering<'_> {
                     rest_owned,
                     rest_by_reference,
                     args,
-                    kwargs,
                 )?);
             }
             self.emit_bound_call(ctx, dest, name, lowered)?;
@@ -176,39 +165,29 @@ impl FnLowering<'_> {
             self.reg_values.insert(dest.0, storage);
             return Ok(());
         }
-        let lowered_args =
-            if kwargs.is_empty() && args.len() == params.len() && !self.variadic_callee(name) {
-                let mut lowered = Vec::with_capacity(args.len());
-                for (i, (arg, expected)) in args.iter().zip(&params).enumerate() {
-                    let by_ref = by_reference.get(i).copied().unwrap_or(false);
-                    // A by-value zero-sized argument (a numeric literal, a
-                    // `NoneType`, an empty register-passable struct) has no
-                    // physical operand: the compiled signature erased its
-                    // slot.
-                    if !expected.has_slot(by_ref) {
-                        continue;
-                    }
-                    let owned = owned.get(i).copied().unwrap_or(false);
-                    let value = if by_ref {
-                        self.by_address_operand(ctx, *arg, dest)?
-                    } else {
-                        self.call_operand_value(ctx, *arg, expected, owned, dest)?
-                    };
-                    lowered.push(value);
+        let lowered_args = if args.len() == params.len() && !self.variadic_callee(name) {
+            let mut lowered = Vec::with_capacity(args.len());
+            for (i, (arg, expected)) in args.iter().zip(&params).enumerate() {
+                let by_ref = by_reference.get(i).copied().unwrap_or(false);
+                // A by-value zero-sized argument (a numeric literal, a
+                // `NoneType`, an empty register-passable struct) has no
+                // physical operand: the compiled signature erased its
+                // slot.
+                if !expected.has_slot(by_ref) {
+                    continue;
                 }
-                lowered
-            } else {
-                self.bind_call_slots(
-                    ctx,
-                    dest,
-                    name,
-                    &params,
-                    &owned,
-                    &by_reference,
-                    args,
-                    kwargs,
-                )?
-            };
+                let owned = owned.get(i).copied().unwrap_or(false);
+                let value = if by_ref {
+                    self.by_address_operand(ctx, *arg, dest)?
+                } else {
+                    self.call_operand_value(ctx, *arg, expected, owned, dest)?
+                };
+                lowered.push(value);
+            }
+            lowered
+        } else {
+            self.bind_call_slots(ctx, dest, name, &params, &owned, &by_reference, args)?
+        };
         self.emit_bound_call(ctx, dest, name, lowered_args)
     }
 
@@ -234,7 +213,6 @@ impl FnLowering<'_> {
         owned: &[bool],
         by_reference: &[bool],
         args: &[Reg],
-        kwargs: &[(String, Reg)],
     ) -> Result<Vec<Value>, PlironError> {
         let Some(decl) = self.declarations.get(name) else {
             return Err(self.unsupported_reg(
@@ -242,12 +220,6 @@ impl FnLowering<'_> {
                 dest,
             ));
         };
-        if !kwargs.is_empty() {
-            return Err(self.unsupported_reg(
-                format!("a call of `{name}` passes keyword operands below lowering"),
-                dest,
-            ));
-        }
         let layout = decl.call_layout();
         let operands = layout
             .bind(&decl.param_names, &decl.required, args.len())

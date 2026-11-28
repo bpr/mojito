@@ -1064,7 +1064,6 @@ impl VmBackend {
                 dest,
                 func,
                 args,
-                kwargs,
                 instantiated_args,
                 ..
             } => {
@@ -1092,13 +1091,9 @@ impl VmBackend {
                         self.call_operand(prog, function, (frame_id, regs, vars), *register)
                     };
                     let argv: Vec<Value> = args.iter().map(&mut operand).collect();
-                    let kw: Vec<(String, Value)> = kwargs
-                        .iter()
-                        .map(|(name, register)| (name.clone(), operand(register)))
-                        .collect();
                     let bound = match prog.sigs.get(&func.0) {
                         Some(signature) => {
-                            self.bind_for_call(prog, &func.0, signature, &argv, &kw)?
+                            self.bind_for_call(prog, &func.0, signature, &argv, &[])?
                         }
                         None => argv,
                     };
@@ -1141,10 +1136,6 @@ impl VmBackend {
                         .iter()
                         .map(&mut operand)
                         .collect::<Result<Vec<_>, _>>()?;
-                    let kw = kwargs
-                        .iter()
-                        .map(|(name, register)| Ok((name.clone(), operand(register)?)))
-                        .collect::<Result<Vec<_>, RuntimeError>>()?;
                     let stack_base = self.push_caller_mirror(frame_id, regs, vars);
                     let arg_types: Vec<Option<mojito_types::types::Ty>> = args
                         .iter()
@@ -1154,7 +1145,6 @@ impl VmBackend {
                         prog,
                         &func.0,
                         argv,
-                        &kw,
                         &CallTypes {
                             instantiated: instantiated_args,
                             arg_types: &arg_types,
@@ -1169,11 +1159,7 @@ impl VmBackend {
                 regs[dest.0 as usize] = self.materialize_checked_result(prog, result, target)?;
             }
             MirInstr::CallIndirect {
-                dest,
-                callee,
-                args,
-                kwargs,
-                ..
+                dest, callee, args, ..
             } => {
                 let callable = regs[callee.0 as usize].clone();
                 let (function, captures) = match &callable {
@@ -1198,18 +1184,10 @@ impl VmBackend {
                     self.call_operand(prog, caller_function, (frame_id, regs, vars), *register)
                 };
                 positional.extend(args.iter().map(&mut operand));
-                let keywords: Vec<(String, Value)> = kwargs
-                    .iter()
-                    .map(|(name, register)| (name.clone(), operand(register)))
-                    .collect();
                 let bound = match prog.sigs.get(&function) {
-                    Some(signature) => self.bind_for_closure_call(
-                        prog,
-                        &function,
-                        signature,
-                        &positional,
-                        &keywords,
-                    )?,
+                    Some(signature) => {
+                        self.bind_for_closure_call(prog, &function, signature, &positional)?
+                    }
                     None => positional,
                 };
                 check_reference_arguments(&prog.mir.functions[index].1, &function, &bound)?;
@@ -1237,7 +1215,6 @@ impl VmBackend {
                 resolved,
                 result_adapter,
                 args,
-                kwargs,
                 ..
             } => {
                 let reg_types = &prog.mir.functions[function].1.reg_types;
@@ -1248,7 +1225,6 @@ impl VmBackend {
                 let pointer_copy = method == "copy"
                     && resolved.is_none()
                     && args.is_empty()
-                    && kwargs.is_empty()
                     && reg_types.get(&recv.0).is_some_and(Ty::is_pointer);
                 if pointer_copy {
                     regs[dest.0 as usize] = recv_val;
@@ -1262,10 +1238,6 @@ impl VmBackend {
                         )
                     };
                     let argv: Vec<Value> = args.iter().map(&mut operand).collect();
-                    let kw: Vec<(String, Value)> = kwargs
-                        .iter()
-                        .map(|(name, reg)| (name.clone(), operand(reg)))
-                        .collect();
                     let result = self.method_call(
                         prog,
                         MethodInvocation {
@@ -1281,7 +1253,7 @@ impl VmBackend {
                                 }
                             }),
                             arguments: argv,
-                            keyword_arguments: kw,
+                            keyword_arguments: Vec::new(),
                             receiver_operand,
                         },
                         CallerFrame {

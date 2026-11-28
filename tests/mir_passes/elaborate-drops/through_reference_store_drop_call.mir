@@ -62,7 +62,7 @@ artifact {
           bb0 {
             instructions: [
               place.load { dest: %r0, place: place { root: $v0, root_type: present(struct_type { name: D, arguments: [] }), projections: [projection { op: field(v), type: Int }], type: present(Int), through: absent } },
-              call { dest: %r1, func: note, raises: absent, args: [%r0], kwargs: [], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              call { dest: %r1, func: note, raises: absent, args: [%r0], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               consume.var { var: $v0 }
             ],
             terminator: return { value: absent }
@@ -119,7 +119,7 @@ artifact {
               const { dest: %r0, value: int_literal(2) },
               literal.materialize { dest: %r7, value: %r0, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r1, fields: [%r7] },
-              call { dest: %r2, func: "D.__init__", raises: absent, args: [%r1], kwargs: [], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              call { dest: %r2, func: "D.__init__", raises: absent, args: [%r1], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               ref.make { dest: %r4, place: place { root: $v0, root_type: present(struct_type { name: D, arguments: [] }), projections: [], type: present(struct_type { name: D, arguments: [] }), through: present($v0) } },
               ref.write { reference: %r4, value: %r2 }
             ],

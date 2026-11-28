@@ -46,22 +46,10 @@ pub(super) fn verify_call_instruction(
     errors: &mut Vec<String>,
 ) {
     let prefix = cx.prefix;
-    if let MirInstr::Call { kwargs, .. }
-    | MirInstr::MethodCall { kwargs, .. }
-    | MirInstr::CallIndirect { kwargs, .. } = instruction
-        && !kwargs.is_empty()
-    {
-        let names: Vec<&str> = kwargs.iter().map(|(name, _)| name.as_str()).collect();
-        errors.push(format!(
-            "{prefix}: a call passes keyword operands below lowering ({})",
-            names.join(", ")
-        ));
-    }
     match instruction {
         MirInstr::Call {
             func: FuncRef(callee),
             args,
-            kwargs,
             capture_accesses,
             param_arg_regs,
             instantiated_args,
@@ -82,14 +70,9 @@ pub(super) fn verify_call_instruction(
             }
             if let Some(declaration) = declared(cx.declarations, callee) {
                 verify_collector_passed(prefix, declaration, args.len(), *spread, errors);
-                let parameters = crate::mir::call_operand_parameters(
-                    callee,
-                    declaration,
-                    args.len(),
-                    *spread,
-                    kwargs,
-                );
-                verify_direct_call(cx, declaration, args, kwargs, parameters.as_deref(), errors);
+                let parameters =
+                    crate::mir::call_operand_parameters(callee, declaration, args.len(), *spread);
+                verify_direct_call(cx, declaration, args, parameters.as_deref(), errors);
                 verify_application(
                     prefix,
                     callee,
@@ -122,7 +105,6 @@ pub(super) fn verify_call_instruction(
             reference_result,
             result_adapter,
             args,
-            kwargs,
             capture_accesses,
             param_arg_regs,
             param_decls,
@@ -222,8 +204,8 @@ pub(super) fn verify_call_instruction(
                     ));
                 }
                 let parameters =
-                    crate::mir::method_operand_parameters(declaration, args.len(), *spread, kwargs);
-                verify_direct_call(cx, declaration, args, kwargs, parameters.as_deref(), errors);
+                    crate::mir::method_operand_parameters(declaration, args.len(), *spread);
+                verify_direct_call(cx, declaration, args, parameters.as_deref(), errors);
                 verify_by_address_receiver(cx, declaration, *recv, errors);
                 let result_abi_matches =
                     match reference_result {
@@ -279,27 +261,8 @@ pub(super) fn verify_call_instruction(
                     refined_bound.as_ref().map(|bound| bound.traits.as_slice()),
                 )
             {
-                let keywords: Vec<&str> = kwargs.iter().map(|(name, _)| name.as_str()).collect();
-                let operands =
-                    crate::mir::requirement_operand_parameters(requirement, args.len(), &keywords)
-                        .map(|parameters| {
-                            args.iter()
-                                .map(|argument| (*argument, None))
-                                .chain(
-                                    kwargs
-                                        .iter()
-                                        .map(|(name, argument)| (*argument, Some(name.as_str()))),
-                                )
-                                .zip(parameters)
-                                .map(
-                                    |((register, keyword), parameter)| crate::mir::BoundOperand {
-                                        register,
-                                        keyword,
-                                        parameter,
-                                    },
-                                )
-                                .collect::<Vec<_>>()
-                        });
+                let operands = crate::mir::requirement_operand_parameters(requirement, args.len())
+                    .map(|parameters| bound_operands(args, &parameters));
                 verify_requirement_call(cx, requirement, *recv, operands.as_deref(), errors);
             }
         }
@@ -482,7 +445,6 @@ pub(super) fn verify_direct_call(
     cx: &InstrCx<'_>,
     declaration: &MirFunctionDeclaration,
     args: &[Reg],
-    kwargs: &[(String, Reg)],
     parameters: Option<&[Option<usize>]>,
     errors: &mut Vec<String>,
 ) {
@@ -493,23 +455,7 @@ pub(super) fn verify_direct_call(
         ));
         return;
     };
-    let operands: Vec<_> = args
-        .iter()
-        .map(|argument| (*argument, None))
-        .chain(
-            kwargs
-                .iter()
-                .map(|(name, argument)| (*argument, Some(name.as_str()))),
-        )
-        .zip(parameters)
-        .map(
-            |((register, keyword), parameter)| crate::mir::BoundOperand {
-                register,
-                keyword,
-                parameter: *parameter,
-            },
-        )
-        .collect();
+    let operands = bound_operands(args, parameters);
     verify_by_address_operands(cx, declaration, &operands, errors);
     let param_types = owner_instance_param_types(cx, declaration, &operands);
     verify_operand_types(
@@ -520,6 +466,22 @@ pub(super) fn verify_direct_call(
         &operands,
         errors,
     );
+}
+
+/// The operands `args` of a call, each beside the parameter `parameters`
+/// binds it to.
+pub(super) fn bound_operands<'i>(
+    args: &[Reg],
+    parameters: &[Option<usize>],
+) -> Vec<crate::mir::BoundOperand<'i>> {
+    args.iter()
+        .zip(parameters)
+        .map(|(register, parameter)| crate::mir::BoundOperand {
+            register: *register,
+            keyword: None,
+            parameter: *parameter,
+        })
+        .collect()
 }
 
 /// Require every operand that binds a regular parameter to have that
@@ -1256,7 +1218,6 @@ fn verify_bound_call(
         dest,
         raises,
         args,
-        kwargs,
         spread,
         param_arg_regs,
         param_decls,
@@ -1321,7 +1282,6 @@ fn verify_bound_call(
         raises.as_ref().map(|raises| &raises.ty),
         *dest,
         args,
-        kwargs,
         *spread,
         errors,
     );
@@ -1335,7 +1295,6 @@ fn verify_indirect_call(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &mut V
         resolved,
         raises,
         args,
-        kwargs,
         spread,
         capture_accesses,
         param_arg_regs,
@@ -1427,7 +1386,6 @@ fn verify_indirect_call(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &mut V
             raises.as_ref().map(|raises| &raises.ty),
             *dest,
             args,
-            kwargs,
             *spread,
             errors,
         );
@@ -1492,8 +1450,8 @@ fn verify_indirect_call(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &mut V
         }
         if let Some(declaration) = declared(cx.declarations, target) {
             let parameters =
-                crate::mir::method_operand_parameters(declaration, args.len(), *spread, kwargs);
-            verify_direct_call(cx, declaration, args, kwargs, parameters.as_deref(), errors);
+                crate::mir::method_operand_parameters(declaration, args.len(), *spread);
+            verify_direct_call(cx, declaration, args, parameters.as_deref(), errors);
         }
     }
 }

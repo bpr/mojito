@@ -762,12 +762,9 @@ impl<'a> SelfCall<'a> {
     }
 }
 
-/// The keyword of each keyword operand of a call or a subscript read.
+/// The keyword of each keyword operand of a subscript read.
 fn keyword_names(instruction: &MirInstr) -> Vec<&str> {
     match instruction {
-        MirInstr::Call { kwargs, .. } | MirInstr::MethodCall { kwargs, .. } => {
-            kwargs.iter().map(|(name, _)| name.as_str()).collect()
-        }
         MirInstr::MultiIndex { kwargs, .. } => {
             kwargs.iter().map(|(name, _)| name.as_str()).collect()
         }

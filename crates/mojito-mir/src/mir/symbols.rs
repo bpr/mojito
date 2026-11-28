@@ -665,7 +665,6 @@ mod tests {
             func: FuncRef::named(name),
             raises: None,
             args: Vec::new(),
-            kwargs: Vec::new(),
             capture_accesses: Vec::new(),
             param_arg_regs: Vec::new(),
             receiver: None,
@@ -696,18 +695,14 @@ mod tests {
     }
 
     #[test]
-    fn a_literal_keyword_local_or_binder_spelling_a_symbol_is_not_a_use() {
-        let mut table = SymbolTable::new(["f", "g", "h", "k"]);
-        let mut keyword = call("not_in_the_table");
-        if let MirInstr::Call { kwargs, .. } = &mut keyword {
-            kwargs.push(("g".to_string(), Reg(1)));
-        }
+    fn a_literal_local_or_binder_spelling_a_symbol_is_not_a_use() {
+        let mut table = SymbolTable::new(["f", "h", "k"]);
         let mut function = body(vec![
             MirInstr::Const {
                 dest: Reg(1),
                 k: Const::Str("f".to_string()),
             },
-            keyword,
+            call("not_in_the_table"),
         ]);
         function.var_names.push("h".to_string());
         function.param_types.push(Ty::new(TyKind::Param {

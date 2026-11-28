@@ -120,7 +120,6 @@ impl<'a> Flatten<'a> {
             reference_result: None,
             result_adapter: None,
             args: Vec::new(),
-            kwargs: Vec::new(),
             recv_writes: matches!(
                 call.receiver_convention,
                 Some(
@@ -676,7 +675,6 @@ impl<'a> Flatten<'a> {
             reference_result: None,
             result_adapter: None,
             args,
-            kwargs: Vec::new(),
             recv_writes: true,
             receiver_convention: Some(mojito_ast::ast::ArgConvention::Mut),
             capture_accesses: Vec::new(),

@@ -1,4 +1,4 @@
-# Mojito Textual MIR Format, Version 1.242
+# Mojito Textual MIR Format, Version 1.243
 
 This document is the normative specification of Mojito's textual verified-MIR
 artifact. The Rust data model in `crates/mojito-mir/src/mir.rs` and
@@ -7,7 +7,7 @@ is its stable inspection and interchange boundary. `docs/vm-instruction-set.md`
 explains execution semantics, while this document defines syntax and
 serialized data.
 
-Version 1.242 is implemented end to end for inspection and loading: canonical
+Version 1.243 is implemented end to end for inspection and loading: canonical
 in-memory disassembly, full-grammar assembly parsing, and artifact-loading
 verification (`mir::text::load_artifact`, which reports canonical-verifier
 findings at artifact source spans). Lossless print → parse → print round trips
@@ -25,10 +25,10 @@ which may be generic; it is always elaborated before it runs.
 Every artifact begins with exactly:
 
 ```text
-mojito-mir 1.242
+mojito-mir 1.243
 ```
 
-The writer emits 1.242. The reader accepts 1.0 through 1.242; *Schema 1.0*
+The writer emits 1.243. The reader accepts 1.0 through 1.243; *Schema 1.0*
 below says how a 1.0 artifact is read, and *Binder identity* under *Types*
 how a binder without an identity is.
 
@@ -1475,6 +1475,16 @@ closure-origin upgrade and the 1.232, 1.233, and 1.235 `ref`-field
 upgrades are gone with it. The checked field and interface records drop
 their `ref`-field facts, so the package format moves to
 `mojito-package 288` (R2668).
+
+Schema 1.243 removes the `kwargs` list of `call`, `call.method`, and
+`call.indirect`, as upstream's call has no keyword operand: a call passes
+one operand per slot of its callee's layout, the fill having placed each
+keyword argument at the parameter it names. A reader rejects a 1.243 call
+that spells `kwargs`, skips an older call's empty list, and rejects an
+older call whose list is not empty, which has no positional reading
+without binding it against its callee. `type.construct`, `index.multi`,
+and `index.multi_set` keep their `kwargs`. The package embeds MIR text,
+so its format moves to `mojito-package 290` (R2678).
 
 Schema 1.242 removes a call's `conventions` list, as upstream carries none:
 a call's conventions are its callee's declaration's, read at the parameter

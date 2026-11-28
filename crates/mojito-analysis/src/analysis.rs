@@ -208,26 +208,6 @@ impl CalleeRefParams<'_> {
         writes_access(reference)
     }
 
-    /// The access a retained place passed to `callee` as keyword `keyword`
-    /// performs, by the declared parameter the keyword names, or by the
-    /// keyword collector's convention where it names none.
-    fn keyword_access(&self, callee: &str, keyword: &str) -> LoanAccess {
-        let Some(declaration) = self.declaration(callee) else {
-            return LoanAccess::Unclassified;
-        };
-        match declaration
-            .param_names
-            .iter()
-            .position(|name| name == keyword)
-        {
-            Some(slot) => writes_access(declaration.param_writes.get(slot).copied()),
-            None if declaration.kw_variadic.is_some() => {
-                convention_access(declaration.kw_variadic_convention)
-            }
-            None => LoanAccess::Unclassified,
-        }
-    }
-
     fn declaration(&self, callee: &str) -> Option<&MirFunctionDeclaration> {
         self.declarations
             .get(callee)
@@ -846,7 +826,6 @@ mod interior_origin_tests {
             func: mojito_mir::mir::FuncRef::named("unknown"),
             raises: None,
             args: vec![Reg(2)],
-            kwargs: Vec::new(),
             capture_accesses: Vec::new(),
             param_arg_regs: Vec::new(),
             receiver: None,

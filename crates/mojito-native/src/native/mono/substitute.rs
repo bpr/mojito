@@ -121,11 +121,9 @@ pub(super) fn copy_builtin_receivers(block: &mut MirBlock, reg_types: &HashMap<u
                 resolved,
                 raises: None,
                 args,
-                kwargs,
                 ..
             } if method == "copy"
                 && args.is_empty()
-                && kwargs.is_empty()
                 && resolved
                     .as_deref()
                     .is_none_or(|target| target.starts_with("__trait_dispatch."))
@@ -1432,7 +1430,6 @@ fn array_literal_construction(
             func: mojito_mir::mir::FuncRef::named(mojito_types::types::NONE_TYPE_FROM_NONE),
             raises: None,
             args: vec![none],
-            kwargs: Vec::new(),
             capture_accesses: Vec::new(),
             param_arg_regs: Vec::new(),
             receiver: None,
@@ -1450,7 +1447,6 @@ fn array_literal_construction(
             // The keyword-only `__list_literal__` marker binds its slot
             // after the collector.
             args: vec![built.list, marker],
-            kwargs: Vec::new(),
             capture_accesses: Vec::new(),
             param_arg_regs: vec![
                 unbound(mojito_types::types::ARRAY_ELEMENT_PARAM),

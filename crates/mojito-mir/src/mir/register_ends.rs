@@ -154,14 +154,10 @@ impl<'f> RegisterEnds<'f> {
         let operands = self.addresses.operands(instruction);
         match instruction {
             MirInstr::Call {
-                func,
-                args,
-                kwargs,
-                spread,
-                ..
+                func, args, spread, ..
             } => {
                 if let Some(callee) = Callee::direct(self.declarations, &func.0) {
-                    CallArguments::new(args, kwargs, operands, *spread).consumed(
+                    CallArguments::new(args, operands, *spread).consumed(
                         &callee.contract(),
                         collectors,
                         out,
@@ -172,12 +168,11 @@ impl<'f> RegisterEnds<'f> {
                 callee,
                 resolved,
                 args,
-                kwargs,
                 spread,
                 instantiated_contract,
                 ..
             } => {
-                let arguments = CallArguments::new(args, kwargs, operands, *spread);
+                let arguments = CallArguments::new(args, operands, *spread);
                 if let Some(function) = instantiated_contract
                     .as_ref()
                     .or_else(|| self.function.reg_types.get(&callee.0))
@@ -202,7 +197,6 @@ impl<'f> RegisterEnds<'f> {
                 recv,
                 resolved,
                 args,
-                kwargs,
                 receiver_convention,
                 spread,
                 refined_bound,
@@ -222,7 +216,7 @@ impl<'f> RegisterEnds<'f> {
                             .map(|bound| bound.traits.as_slice()),
                     )
                 }) {
-                    CallArguments::new(args, kwargs, operands, *spread).consumed(
+                    CallArguments::new(args, operands, *spread).consumed(
                         &callee.contract(),
                         collectors,
                         out,
@@ -549,77 +543,53 @@ impl ParameterContract<'_> {
 #[derive(Default)]
 pub struct CallArguments<'c> {
     pub args: &'c [Reg],
-    pub kwargs: &'c [(String, Reg)],
     pub arg_places: Vec<Option<&'c MirPlace>>,
-    pub kwarg_places: Vec<Option<&'c MirPlace>>,
     pub spread: Option<usize>,
 }
 
 impl<'c> CallArguments<'c> {
-    /// The arguments of a call passing `args` and `kwargs`, whose
-    /// addressed operands are `operands`.
+    /// The arguments of a call passing `args`, whose addressed operands
+    /// are `operands`.
     #[must_use]
-    pub fn new(
-        args: &'c [Reg],
-        kwargs: &'c [(String, Reg)],
-        operands: AddressedOperands<'c>,
-        spread: Option<usize>,
-    ) -> Self {
+    pub fn new(args: &'c [Reg], operands: AddressedOperands<'c>, spread: Option<usize>) -> Self {
         Self {
             args,
-            kwargs,
             arg_places: operands.positional,
-            kwarg_places: operands.keyword,
             spread,
         }
     }
 
     /// Each argument register beside whether a retained caller place
-    /// passes it and the parameter `contract` binds it to: a positional
-    /// argument the slot of its position in the callee's layout, the
-    /// spread pack the positional collector and the keyword collector's
-    /// operand that collector, and a keyword argument (a subscript's) the
-    /// slot of its name. An operand past the layout, of a call whose
-    /// overflow is not yet collected, binds the positional collector from
-    /// its first slot on.
+    /// passes it and the parameter `contract` binds it to: the slot of its
+    /// position in the callee's layout, the spread pack the positional
+    /// collector and the keyword collector's operand that collector. An
+    /// operand past the layout, of a call whose overflow is not yet
+    /// collected, binds the positional collector from its first slot on.
     pub fn bindings(&self, contract: &ParameterContract<'_>) -> Vec<BoundArgument> {
-        let placed = |places: &[Option<&MirPlace>], index: usize| {
-            places.get(index).is_some_and(Option::is_some)
-        };
-        let positional = self.args.iter().enumerate().map(|(index, reg)| {
-            let binding = match contract.layout.slot(index) {
-                _ if self.spread == Some(index) => ArgumentBinding::Collector,
-                Some(LayoutSlot::Regular(slot)) => ArgumentBinding::Slot(slot),
-                Some(LayoutSlot::Variadic) => ArgumentBinding::Collector,
-                Some(LayoutSlot::KwVariadic) => ArgumentBinding::Unbound,
-                None if contract
-                    .collector
-                    .is_some_and(|collector| index >= collector) =>
-                {
-                    ArgumentBinding::Collector
-                }
-                None => ArgumentBinding::Slot(index),
-            };
-            BoundArgument {
-                reg: *reg,
-                placed: placed(&self.arg_places, index),
-                binding,
-            }
-        });
-        let keyword = self
-            .kwargs
+        self.args
             .iter()
             .enumerate()
-            .map(|(index, (name, reg))| BoundArgument {
-                reg: *reg,
-                placed: placed(&self.kwarg_places, index),
-                binding: contract
-                    .names
-                    .iter()
-                    .position(|parameter| parameter == name)
-                    .map_or(ArgumentBinding::Unbound, ArgumentBinding::Slot),
-            });
-        positional.chain(keyword).collect()
+            .map(|(index, reg)| {
+                let binding = match contract.layout.slot(index) {
+                    _ if self.spread == Some(index) => ArgumentBinding::Collector,
+                    Some(LayoutSlot::Regular(slot)) => ArgumentBinding::Slot(slot),
+                    Some(LayoutSlot::Variadic) => ArgumentBinding::Collector,
+                    Some(LayoutSlot::KwVariadic) => ArgumentBinding::Unbound,
+                    None if contract
+                        .collector
+                        .is_some_and(|collector| index >= collector) =>
+                    {
+                        ArgumentBinding::Collector
+                    }
+                    None => ArgumentBinding::Slot(index),
+                };
+                BoundArgument {
+                    reg: *reg,
+                    placed: self.arg_places.get(index).is_some_and(Option::is_some),
+                    binding,
+                }
+            })
+            .collect()
     }
 
     /// The argument registers `contract` takes ownership of: those bound
@@ -913,7 +883,6 @@ mod tests {
             func: FuncRef("take".into()),
             raises: None,
             args,
-            kwargs: Vec::new(),
             capture_accesses: Vec::new(),
             param_arg_regs: Vec::new(),
             receiver: None,
@@ -968,7 +937,6 @@ mod tests {
             reference_result: None,
             result_adapter: None,
             args,
-            kwargs: Vec::new(),
             recv_writes: false,
             receiver_convention,
             capture_accesses: Vec::new(),
@@ -1187,7 +1155,6 @@ mod tests {
             resolved: Some("Keeper.__call__".into()),
             raises: None,
             args: vec![Reg(1), Reg(2)],
-            kwargs: Vec::new(),
             capture_accesses: Vec::new(),
             param_arg_regs: Vec::new(),
             param_decls: Vec::new(),

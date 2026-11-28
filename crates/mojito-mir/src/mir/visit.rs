@@ -882,7 +882,6 @@ mod tests {
             })),
             result_adapter: None,
             args: Vec::new(),
-            kwargs: Vec::new(),
             recv_writes: false,
             receiver_convention: None,
             capture_accesses: Vec::new(),

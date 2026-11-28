@@ -283,14 +283,13 @@ impl VmBackend {
     }
 
     /// Dispatch a call by name: a built-in intrinsic, a struct constructor, or a
-    /// user function (with default/keyword/`*args` slot-matching).
+    /// user function, whose operands the call passes in its layout.
     #[allow(clippy::too_many_lines, reason = "TODO: split this pass")]
     pub(super) fn call_named(
         &mut self,
         prog: &Prog,
         name: &str,
         args: Vec<Value>,
-        kwargs: &[(String, Value)],
         types: &CallTypes<'_>,
     ) -> Result<Value, RuntimeError> {
         let CallTypes {
@@ -299,14 +298,6 @@ impl VmBackend {
             constructed,
             result,
         } = *types;
-        // Built-ins take positional arguments only, and user functions handle
-        // keywords through their signatures below. Struct constructors get a
-        // narrow exception for Mojo's lifecycle copy constructor (`copy:`).
-        if !kwargs.is_empty() && !prog.sigs.contains_key(name) && !prog.structs.contains_key(name) {
-            return Err(RuntimeError::Unsupported(format!(
-                "vm: keyword arguments to '{name}' are not supported"
-            )));
-        }
         // A resolved constructor symbol — an overload, a closed instance's
         // own clone (`Box.__init__$y3:Int`), an owner-less instance, or the
         // copy or move constructor a copy or move calls — constructs the
@@ -314,7 +305,7 @@ impl VmBackend {
         if let Some((struct_name, "__init__" | "__copyinit__" | "__moveinit__")) =
             prog.lifecycle_constructor(name, constructed)
         {
-            return self.construct_via_init(prog, struct_name, name, args, kwargs);
+            return self.construct_via_init(prog, struct_name, name, args);
         }
         match name {
             // Unlinked VM-CTFE programs have the checker-known `range` builtin
@@ -521,11 +512,11 @@ impl VmBackend {
             }
             _ => match prog.index_of(name) {
                 Some(idx) => {
-                    // Match positional + keyword args to the parameter slots (fill
-                    // defaults, collect `*args`) when a signature is known; else a
-                    // plain positional call.
+                    // Bind the operands to the parameter slots (fill
+                    // defaults) when a signature is known; else a plain
+                    // positional call.
                     let bound = match prog.sigs.get(name) {
-                        Some(sig) => self.bind_for_call(prog, name, sig, &args, kwargs)?,
+                        Some(sig) => self.bind_for_call(prog, name, sig, &args, &[])?,
                         None => args,
                     };
                     // An initializer of a receiver the VM holds as a value

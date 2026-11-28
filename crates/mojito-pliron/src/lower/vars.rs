@@ -219,13 +219,12 @@ impl FnLowering<'_> {
         ctx: &mut Context,
         dest: Reg,
         args: &[Reg],
-        kwargs: &[(String, Reg)],
     ) -> Result<(), PlironError> {
         // The call passes `alignment` at its slot after `count`, the
         // default `0` its fill wrote when the source left it out.
-        let alignment = match (args, kwargs) {
-            ([_], []) => None,
-            ([_, alignment], []) => Some(*alignment),
+        let alignment = match args {
+            [_] => None,
+            [_, alignment] => Some(*alignment),
             _ => {
                 return Err(self.unsupported_reg("allocation call contract".into(), dest));
             }

@@ -72,9 +72,9 @@ artifact {
               var.store { var: $v1, src: %r2, binding_type: present(Int), in_place: false },
               var.use { dest: %r3, var: $v1, mode: copy },
               ref.make { dest: %r11, place: place { root: $v1, root_type: present(Int), projections: [], type: present(Int), through: absent } },
-              call { dest: %r4, func: bump, raises: absent, args: [%r11], kwargs: [], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              call { dest: %r4, func: bump, raises: absent, args: [%r11], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               ref.make { dest: %r6, place: place { root: $v0, root_type: present(Int), projections: [], type: present(Int), through: present($v0) } },
-              call { dest: %r8, func: bump, raises: absent, args: [%r6], kwargs: [], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
+              call { dest: %r8, func: bump, raises: absent, args: [%r6], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
               var.use { dest: %r10, var: $v1, mode: copy },
               drop.var { var: $v1 }
             ],

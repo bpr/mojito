@@ -241,11 +241,7 @@ impl VmBackend {
         instruction: &MirInstr,
     ) -> Result<Option<Frame>, RuntimeError> {
         if let MirInstr::CallIndirect {
-            dest,
-            callee,
-            args,
-            kwargs,
-            ..
+            dest, callee, args, ..
         } = instruction
         {
             let callable = &caller.registers[callee.0 as usize];
@@ -276,18 +272,10 @@ impl VmBackend {
             };
             let mut positional = captured;
             positional.extend(args.iter().map(&mut operand));
-            let keywords: Vec<(String, Value)> = kwargs
-                .iter()
-                .map(|(name, register)| (name.clone(), operand(register)))
-                .collect();
             let bound = match prog.sigs.get(&function_name) {
-                Some(signature) => self.bind_for_closure_call(
-                    prog,
-                    &function_name,
-                    signature,
-                    &positional,
-                    &keywords,
-                )?,
+                Some(signature) => {
+                    self.bind_for_closure_call(prog, &function_name, signature, &positional)?
+                }
                 None => positional,
             };
             let definition = &prog.mir.functions[index].1;
@@ -309,11 +297,7 @@ impl VmBackend {
             return self.prepare_method_call(prog, caller, instruction);
         }
         let MirInstr::Call {
-            dest,
-            func,
-            args,
-            kwargs,
-            ..
+            dest, func, args, ..
         } = instruction
         else {
             return Ok(None);
@@ -347,14 +331,8 @@ impl VmBackend {
             )
         };
         let positional: Vec<Value> = args.iter().map(&mut operand).collect();
-        let keywords: Vec<(String, Value)> = kwargs
-            .iter()
-            .map(|(name, register)| (name.clone(), operand(register)))
-            .collect();
         let bound = match prog.sigs.get(&func.0) {
-            Some(signature) => {
-                self.bind_for_call(prog, &func.0, signature, &positional, &keywords)?
-            }
+            Some(signature) => self.bind_for_call(prog, &func.0, signature, &positional, &[])?,
             None => positional,
         };
         check_reference_arguments(&prog.mir.functions[index].1, &func.0, &bound)?;
@@ -392,7 +370,6 @@ impl VmBackend {
             resolved,
             result_adapter,
             args,
-            kwargs,
             ..
         } = instruction
         else {
@@ -403,7 +380,6 @@ impl VmBackend {
         let pointer_copy = method == "copy"
             && resolved.is_none()
             && args.is_empty()
-            && kwargs.is_empty()
             && receiver_ty.is_some_and(Ty::is_pointer);
         if pointer_copy {
             return Ok(None);
@@ -459,13 +435,9 @@ impl VmBackend {
             )
         };
         let positional: Vec<Value> = args.iter().map(&mut operand).collect();
-        let keywords: Vec<(String, Value)> = kwargs
-            .iter()
-            .map(|(key, register)| (key.clone(), operand(register)))
-            .collect();
         let bound = match prog.sigs.get(&function_name) {
             Some(signature) => {
-                self.bind_for_call(prog, &function_name, signature, &positional, &keywords)?
+                self.bind_for_call(prog, &function_name, signature, &positional, &[])?
             }
             None => positional,
         };

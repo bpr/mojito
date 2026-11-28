@@ -313,7 +313,6 @@ impl<'a> Flatten<'a> {
             reference_result: None,
             result_adapter: None,
             args: vec![argument],
-            kwargs: Vec::new(),
             recv_writes: node.receiver_writes(),
             receiver_convention: node.receiver_convention(),
             capture_accesses: self.call_capture_accesses(node),
@@ -454,7 +453,7 @@ impl<'a> Flatten<'a> {
         node: Node<'a>,
         func: &str,
         ty: Ty,
-        args: Vec<Reg>,
+        mut args: Vec<Reg>,
         kwargs: Vec<(String, Reg)>,
     ) -> Reg {
         let Some((_, instantiated_args)) = ty.kind().as_non_simd_struct() else {
@@ -462,13 +461,13 @@ impl<'a> Flatten<'a> {
         };
         let instantiated_args = instantiated_args.clone();
         let dest = self.fresh_typed(node.location(), None, ty);
-        self.record_call(dest, Some(func.to_string()), 0);
+        let keywords = Self::append_keywords(&mut args, kwargs);
+        self.record_keyword_call(dest, Some(func.to_string()), 0, keywords);
         self.emit(MirInstr::Call {
             dest,
             func: FuncRef::named(func),
             raises: None,
             args,
-            kwargs,
             capture_accesses: Vec::new(),
             param_arg_regs: Vec::new(),
             receiver: None,
@@ -486,7 +485,7 @@ impl<'a> Flatten<'a> {
             // the variadic arguments, `__list_literal__` selects the
             // literal overload, and the `length` parameter argument
             // reifies the constructed value's `value_params`.
-            let regs = self.display_elements(node, &elements);
+            let mut regs = self.display_elements(node, &elements);
             let none = self.literal_marker(node);
             let length = mojito_types::types::array_parts(&target)
                 .map_or(elements.len() as i64, |(_, length)| length);
@@ -496,13 +495,14 @@ impl<'a> Flatten<'a> {
                 k: Const::Int(length),
             });
             let d = self.fresh_typed(node.location(), None, target);
-            self.record_call(d, Some(constructor.clone()), 0);
+            let keywords =
+                Self::append_keywords(&mut regs, vec![("__list_literal__".to_string(), none)]);
+            self.record_keyword_call(d, Some(constructor.clone()), 0, keywords);
             self.emit(MirInstr::Call {
                 dest: d,
                 func: FuncRef::named(&constructor),
                 raises: None,
                 args: regs,
-                kwargs: vec![("__list_literal__".to_string(), none)],
                 capture_accesses: Vec::new(),
                 param_arg_regs: vec![
                     MirParamArg {
@@ -594,7 +594,6 @@ impl<'a> Flatten<'a> {
                 func: FuncRef::named(constructor),
                 raises: None,
                 args: regs,
-                kwargs: Vec::new(),
                 capture_accesses: Vec::new(),
                 param_arg_regs: Vec::new(),
                 receiver: None,

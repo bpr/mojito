@@ -647,7 +647,6 @@ fn folded_callee<'c, 'd>(
 ) -> Option<(&'c KnownCallee, &'d MirFunctionDeclaration)> {
     let MirInstr::CallIndirect {
         callee,
-        kwargs,
         param_arg_regs,
         instantiated_args,
         spread,
@@ -685,8 +684,7 @@ fn folded_callee<'c, 'd>(
         && declaration.param_conventions.get(leading..) == Some(contract.conventions.as_slice())
         && contract.ret == declaration.ret_ty
         && contract.ref_return.is_some() == declaration.returns_reference
-        && contract.raises == declaration.raises
-        && kwargs.is_empty();
+        && contract.raises == declaration.raises;
     binds.then_some((known, declaration))
 }
 
@@ -711,7 +709,6 @@ fn direct_call(
         dest,
         raises,
         args,
-        kwargs,
         capture_accesses,
         ..
     } = instruction
@@ -765,7 +762,6 @@ fn direct_call(
             reference_result: None,
             result_adapter: None,
             args: std::mem::take(args),
-            kwargs: std::mem::take(kwargs),
             recv_writes: false,
             receiver_convention: None,
             capture_accesses: std::mem::take(capture_accesses),
@@ -816,7 +812,6 @@ fn direct_call(
             .map(|(load, _)| *load)
             .chain(args.drain(..))
             .collect(),
-        kwargs: std::mem::take(kwargs),
         capture_accesses: accesses,
         param_arg_regs: Vec::new(),
         receiver: None,

@@ -182,7 +182,6 @@ pub fn build_variadic_list(
         func: FuncRef::named(&mojito_symbol::symbol::variadic_list_constructor_symbol()),
         raises: None,
         args: vec![array_reference],
-        kwargs: Vec::new(),
         capture_accesses: Vec::new(),
         param_arg_regs: Vec::new(),
         receiver: None,

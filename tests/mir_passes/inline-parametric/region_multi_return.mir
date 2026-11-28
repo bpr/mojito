@@ -74,7 +74,7 @@ artifact {
               literal.materialize { dest: %r7, value: %r3, target: kgen_simd { dtype: int, width: 1 } },
               struct.create { dest: %r4, fields: [%r7] },
               var.use { dest: %r0, var: $v0, mode: copy },
-              call { dest: %r5, func: clamp, raises: absent, args: [%r0, %r2, %r4], kwargs: [], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
+              call { dest: %r5, func: clamp, raises: absent, args: [%r0, %r2, %r4], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
             ],
             terminator: return { value: present(%r5) }
           }

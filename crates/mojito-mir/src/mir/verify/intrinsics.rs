@@ -265,7 +265,6 @@ pub(super) fn verify_callable_contract_call(
     call_raises: Option<&Ty>,
     dest: Reg,
     args: &[Reg],
-    kwargs: &[(String, Reg)],
     spread: Option<usize>,
     errors: &mut Vec<String>,
 ) {
@@ -301,25 +300,9 @@ pub(super) fn verify_callable_contract_call(
             "{prefix}: callable contract required-mask length does not match its parameters"
         ));
     }
-    match crate::mir::signature_operand_parameters(signature, args.len(), spread, kwargs) {
+    match crate::mir::signature_operand_parameters(signature, args.len(), spread) {
         Some(parameters) => {
-            let operands: Vec<_> = args
-                .iter()
-                .map(|argument| (*argument, None))
-                .chain(
-                    kwargs
-                        .iter()
-                        .map(|(name, argument)| (*argument, Some(name.as_str()))),
-                )
-                .zip(parameters)
-                .map(
-                    |((register, keyword), parameter)| crate::mir::BoundOperand {
-                        register,
-                        keyword,
-                        parameter,
-                    },
-                )
-                .collect();
+            let operands = super::calls::bound_operands(args, &parameters);
             super::calls::verify_operand_types(
                 cx,
                 "indirect callable",
@@ -332,7 +315,6 @@ pub(super) fn verify_callable_contract_call(
                 signature,
                 args.len(),
                 spread,
-                kwargs,
                 cx.declarations,
             )
             .unwrap_or_default();
