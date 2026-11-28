@@ -2235,10 +2235,13 @@ impl Checker {
     /// `ret` with each associated-application origin argument its callee's
     /// view-return contract names (`-> C.IteratorType[origin_of(items)]`,
     /// [`super::ViewReturnSlot::Member`]) bound to the call's actual place,
-    /// before the member resolves: the member's own `mut=` binder then
-    /// follows the bound origin, as upstream's call substitutes the
-    /// callee's implicit origin binder into the member's list. A slot the
-    /// callee holds immutably binds as an `Origin[mut=False]` value.
+    /// before the member resolves, and the member's own `mut=` argument
+    /// beside it settled from the bound origin
+    /// ([`Self::settle_member_mutabilities`]), as upstream's call
+    /// substitutes the callee's implicit origin binder into the member's
+    /// whole list. A slot the callee holds immutably binds as an
+    /// `Origin[mut=False]` value. A contract position counts the explicit
+    /// parameters the signature spells.
     fn bind_member_result_origins(
         &self,
         ret: &Ty,
@@ -2266,10 +2269,29 @@ impl Checker {
         if positions.peek().is_none() {
             return ret.clone();
         }
+        // A contract position counts the explicit parameters a signature
+        // spells; the application carries the whole list.
+        let explicit: Vec<usize> = self
+            .parameterized_assoc_params(base, name)
+            .filter(|params| params.len() == members.len())
+            .map_or_else(
+                || (0..members.len()).collect(),
+                |params| {
+                    params
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, param)| !param.infer_only)
+                        .map(|(index, _)| index)
+                        .collect()
+                },
+            );
         let actual = self.call_slot_origins(slots, args, kwargs);
         let mut members = members.clone();
         for (position, sig) in positions {
-            let Some(slot @ TyArg::Origin(Origin::Unbound)) = members.get_mut(position) else {
+            let Some(slot @ TyArg::Origin(Origin::Unbound)) = explicit
+                .get(position)
+                .and_then(|index| members.get_mut(*index))
+            else {
                 continue;
             };
             let origin = super::origins::substitute_sig_origin(&sig.origin, &actual);
@@ -2284,11 +2306,11 @@ impl Checker {
                 origin
             });
         }
-        ret.reusing(TyKind::Assoc {
+        self.settle_member_mutabilities(&ret.reusing(TyKind::Assoc {
             base: base.clone(),
             name: name.clone(),
             args: members,
-        })
+        }))
     }
 
     /// A free call's result: `referent`, read through the reference it

@@ -75,16 +75,15 @@ slice.
     ("leaves a placeholder ({kind}) nested in its compile-time argument
     `T`"), since `T` itself is no placeholder.
   - A temporary hook over the whole run-path corpus (2026-11-27,
-    `aa261103b`) found four producers, three still open: an associated
-    projection the pre-elaboration inliner closes, its member's own `mut=`
-    deferred (R2672: `std_iter_map`'s `forget_deinit` and
-    `_MapIterator.__init__` calls), a `for` element over its iterator's
-    own binder (R2655: `for_destructuring_lifetimes`,
+    `aa261103b`) found four producers, two still open: a `for` element
+    over its iterator's own binder (R2655: `for_destructuring_lifetimes`,
     `for_destructuring_targets`), and a call result nesting an argument's
-    origin (R2673: `transferred_param_loan_returns`). The fourth, an
-    omitted infer-only origin of a pack struct
-    (`variadic_pack_read_collector_destroy_order`), is now an implicit
-    parameter of its declaration.
+    origin (R2673: `transferred_param_loan_returns`). An omitted
+    infer-only origin of a pack struct
+    (`variadic_pack_read_collector_destroy_order`) is now an implicit
+    parameter of its declaration, and an associated projection the
+    pre-elaboration inliner closes now binds its member's own `mut=`
+    (`std_iter_map`).
   - Re-probe before turning the rule on: the hook appends one line per
     nested placeholder to a file an environment variable names (stderr
     would reach the fixtures' goldens), over every run-path fixture of
@@ -97,7 +96,7 @@ slice.
     and `docs/call-application-plan.md` (status, B2, B1e) state the nested
     rule as pending; `bind_instantiated_arguments`'s comment
     (`mono/infer.rs`) names the nested placeholder it tolerates today.
-  - Depends on R2672, R2655, and R2673.
+  - Depends on R2655 and R2673.
   - Model: Fable, Planned.
 
 - [ ] **R2673 A call result that nests an argument's origin inside a
@@ -7476,27 +7475,22 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R666 An associated type's value parameter is not elaborated**
+- [ ] **R666 The elaborator does not decide a `comptime if` comparing a
+  type member read through a bound**
 
-  The elaborator answers `C.Member[o]` for a parameterized associated type
-  whose explicit parameters are types or origins, but rejects one with a
-  value parameter (`comptime Buf[n: Int] = InlineArray[Self.T, n]`) as
-  unsupported.
-  - The one member lookup both phases share,
-    `StructDeclaration::associated_member`, has no binder to pair with
-    `AssociatedParameter::Value`, which names its parameter by spelling,
-    so it answers `AssociatedLookupError::ValueParameter`.
-  - The checker binds it by spelling too (`resolve_parameterized_member`).
-  - The elaborator's `declared_associated_type` rejects it from that
-    error, and `inline-parametric`'s `StructDeclaration::associated_type`
-    leaves such a projection open.
-  - Probe: a type-valued requirement read through a bound, `comptime if
-    T.Get[0] == Int:` in `def f[T: HasGet]()` under `comptime Get[i:
-    Int]: AnyType`, passes the check but fails in the elaborator
-    ("unsupported comptime if condition ... the instance does not
-    decide"), where the pin prints `int`.
-  - Done when the member's value parameter keys by a binder identity and
-    the elaborator binds it from the application's `TyArg::Val`.
+  `comptime if T.Get == Int:` in `def f[T: HasGet]()`, `f[S]()` over `S`'s
+  `comptime Get: AnyType = Int`, passes the check but stops in the
+  elaborator with "unsupported comptime if condition ... the instance does
+  not decide", where the pin prints `int`.
+  - `Specializer::decide_proposition` (`mono/specializer.rs`) resolves the
+    leaf's applications only: the `ParamKind::TypeMember` read of `T.Get`
+    over the bound subject is never folded to the type `S` declares for
+    it before `constraint_holds` compares it.
+  - Probe: a parameterized member, `T.Get[0] == Int` under `comptime
+    Get[i: Int]: AnyType`, and `T.Get[Int] == Int` under `comptime Get[U:
+    AnyType]: AnyType = U`, fail the same way.
+  - A value-parameterized member read through a bound in a signature
+    (`x: T.Buf[4]` under `comptime Buf[n: Int]: Writable`) runs (R2672).
   - Found while landing R661 (2026-10-13).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -11658,45 +11652,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Found while landing R2375 (2026-11-21).
   - Depends on R2650, R2651, R2517, R1300, R2652, R2515.
   - Model: Fable, Planned.
-
-- [ ] **R2672 An associated projection the inliner closes leaves its
-  member's own `mut=` binder deferred, since an `Assoc` carries only its
-  explicit arguments**
-
-  `map[inc](l)` over `var l = [1, 2, 3]` (`assets/ok/std_iter_map.mojo`)
-  records `main`'s `forget_deinit` `T` and `_MapIterator.__init__`
-  `InnerIteratorType` as `_ArrayIter[iterable_mut, Int, 3, …]` with
-  `iterable_mut` `ct_deferred` (14 calls each), where the pin's member is
-  `IteratorType[False, ImmOrigin(l)]`.
-  - `MOJITO_PRE_ELABORATION=0` records none: the producer is
-    `ClosedProjections` (`analysis/inline_parametric.rs`) closing
-    `IterableType.IteratorType[o]` through
-    `MirDeclarations::associated_type`, whose checked fact
-    (`ParameterizedMember::checked_fact`, `checker.rs`) binds no `mut=`
-    binder of the member's own and defers each read of one.
-  - Lever, upstream's whole-list type: an `Assoc` carries every member
-    parameter, the infer-only `mut=` binders included, as
-    `resolve_parameterized_member`'s `every` branch already accepts.
-  - `parameterized_assoc_application` (`type_resolution.rs`) builds the
-    whole list, each `mut=` the `origin_mutability_slot` of its governed
-    origin argument: a closed `Bool`, a declared binder's read, or an
-    argument's `$origin_mut`.
-  - `checked_fact` lists the infer-only binders and stops deferring their
-    reads; `AssociatedParameter::Value` (`mojito-checked`) is keyed by
-    binder, and `StructDeclaration::associated_member` binds value
-    parameters (today `AssociatedLookupError::ValueParameter`).
-  - MIR text `value_param` (`mir/text/write.rs`, `parse/decls.rs`,
-    `docs/mir-text-format.md`), `ClosedProjections`, and mono's
-    `declared_associated_type` (`mono/substitute.rs`) substitute value
-    arguments, not only types.
-  - The call's `bind_member_result_origins` (`call_inference.rs`) then
-    sets the `mut` beside the origin, and `bind_member_origin`'s
-    `ImmOrigin` cast (`origins/subst.rs`) becomes unnecessary.
-  - `Assoc` comparisons keyed on `args.len()` (`generics.rs` `unify`,
-    `origins/solve.rs` reconcile) and the `Assoc` display follow.
-  - Found while landing R2653 (2026-11-27).
-  - Depends on nothing.
-  - Model: Fable, Not Planned.
 
 - [ ] **R2655 A `for` loop's element reference keeps its iterator's own
   origin binder instead of the iterator instance's origin**

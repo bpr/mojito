@@ -1289,8 +1289,10 @@ fn close_variant_index(index: &mut VariantIndex, bindings: &Bindings) -> Result<
 /// member its struct's declaration finds
 /// ([`StructDeclaration::associated_member`]), the struct's own origins
 /// and the member's bound there, under the instance's bindings and, for a
-/// parameterized member (`C.IteratorType[o]`), the application's type
-/// arguments. `None` where `base` is no struct that declares the member.
+/// parameterized member (`C.IteratorType[o]`), the application's
+/// arguments, its type and value parameters', a deferred `mut=` binder's
+/// read deferred in each struct slot it fills. `None` where `base` is no
+/// struct that declares the member.
 ///
 /// [`StructDeclaration::associated_member`]: mojito_checked::declaration::StructDeclaration::associated_member
 fn declared_associated_type(
@@ -1307,33 +1309,45 @@ fn declared_associated_type(
     let arguments = mojito_types::types::nominal_parts(instance_ty)
         .map(|(_, arguments)| arguments)
         .unwrap_or_default();
+    let args = args
+        .iter()
+        .map(|arg| substitute_arg(arg, bindings))
+        .collect::<Result<Vec<_>, _>>()?;
     let member = match instance
         .declaration
-        .associated_member(&arguments, name, args)
+        .associated_member(&arguments, name, &args)
     {
         None => return Ok(None),
         Some(Ok(member)) => member,
-        Some(Err(error)) => {
-            let why = match error {
-                AssociatedLookupError::ValueParameter => {
-                    "a value parameter of an associated type is not elaborated"
-                }
-                AssociatedLookupError::Mismatch => "an argument's kind is not its parameter's",
-            };
+        Some(Err(AssociatedLookupError::Mismatch)) => {
             return Err(MonoError {
                 kind: MonoErrorKind::Unsupported,
                 function: None,
-                construct: format!("associated type `{base}.{name}`: {why}"),
+                construct: format!(
+                    "associated type `{base}.{name}`: an argument's kind is not its parameter's"
+                ),
             });
         }
     };
     let mut member_bindings = instance.bindings;
-    for (binder, ty) in member.types {
-        member_bindings
-            .types
-            .insert(binder, substitute_ty(&ty, bindings)?);
+    member_bindings.types.extend(member.types);
+    let mut deferred = Vec::new();
+    for (binder, value) in member.values {
+        if matches!(value, CtValue::Deferred(_)) {
+            deferred.push((binder.id, value));
+        } else {
+            member_bindings.values.insert(binder, value);
+        }
     }
-    substitute_ty(&member.template, &member_bindings).map(Some)
+    let template =
+        mojito_types::types::bind_mutability_reads(&member.template, &deferred, &|name| {
+            bindings
+                .structs
+                .declaration(name)
+                .or_else(|| bindings.structs.declaration(nominal_template(name)))
+                .map(|declaration| declaration.param_decls.as_slice())
+        });
+    substitute_ty(&template, &member_bindings).map(Some)
 }
 
 /// Construct each part of a parameter value at its type into a fresh

@@ -464,28 +464,13 @@ pub(super) fn instantiate_checked_type(
                 name.clone(),
                 arguments
                     .iter()
-                    .map(|argument| match argument {
-                        TyArg::Ty(ty) => instantiate_checked_type(
-                            ty,
+                    .map(|argument| {
+                        instantiate_checked_argument(
+                            argument,
                             type_arguments,
                             value_arguments,
                             bound_values,
                         )
-                        .map(TyArg::Ty),
-                        // A residual value argument binds through the same
-                        // replacement the checker used, so an erased instance
-                        // compares canonical expressions, not spellings.
-                        TyArg::Val(value) => {
-                            let context = ParamContext::detached();
-                            let bindings =
-                                ParamBindings::from_named_values(&context, value_arguments);
-                            mojito_types::types::replace_value_parameters(
-                                &context, value, &bindings,
-                            )
-                            .map(TyArg::Val)
-                            .map_err(|error| error.to_string())
-                        }
-                        TyArg::Origin(origin) => Ok(TyArg::Origin(origin.clone())),
                     })
                     .collect::<Result<Vec<_>, String>>()?,
             ))
@@ -610,15 +595,13 @@ pub(super) fn instantiate_checked_type(
             name: name.clone(),
             args: args
                 .iter()
-                .map(|argument| match argument {
-                    TyArg::Ty(ty) => Ok(TyArg::Ty(instantiate_checked_type(
-                        ty,
+                .map(|argument| {
+                    instantiate_checked_argument(
+                        argument,
                         type_arguments,
                         value_arguments,
                         bound_values,
-                    )?)),
-                    TyArg::Val(value) => Ok(TyArg::Val(value.clone())),
-                    TyArg::Origin(origin) => Ok(TyArg::Origin(origin.clone())),
+                    )
                 })
                 .collect::<Result<Vec<_>, String>>()?,
         }
@@ -810,6 +793,31 @@ fn signature_origins_erased(ty: &Ty) -> Ty {
         }
     });
     erased
+}
+/// One application argument of a struct or associated member under
+/// [`instantiate_checked_type`]: a residual value argument binds through
+/// the same replacement the checker used, so an erased instance compares
+/// canonical expressions, not spellings.
+fn instantiate_checked_argument(
+    argument: &TyArg,
+    type_arguments: &TySubst,
+    value_arguments: &HashMap<String, CtValue>,
+    bound_values: &HashSet<String>,
+) -> Result<TyArg, String> {
+    match argument {
+        TyArg::Ty(ty) => {
+            instantiate_checked_type(ty, type_arguments, value_arguments, bound_values)
+                .map(TyArg::Ty)
+        }
+        TyArg::Val(value) => {
+            let context = ParamContext::detached();
+            let bindings = ParamBindings::from_named_values(&context, value_arguments);
+            mojito_types::types::replace_value_parameters(&context, value, &bindings)
+                .map(TyArg::Val)
+                .map_err(|error| error.to_string())
+        }
+        TyArg::Origin(origin) => Ok(TyArg::Origin(origin.clone())),
+    }
 }
 
 /// A pointer's address-space slot at a checked instance's value

@@ -663,12 +663,20 @@ impl Decoder {
                         d.error(param.span, "expected associated parameter");
                         return None;
                     };
+                    // An older minor's value parameter names its spelling,
+                    // which no lookup binds: its row reads as absent.
                     match tag.as_str() {
-                        "type_param" => d.binder_ref(inner).map(AssociatedParameter::Type),
-                        "value_param" => d.symbol(inner).map(AssociatedParameter::Value),
+                        "value_param" if d.minor < 240 => d.symbol(inner).map(|_| None),
+                        "type_param" => {
+                            d.binder_ref(inner).map(AssociatedParameter::Type).map(Some)
+                        }
+                        "value_param" => d
+                            .binder_ref(inner)
+                            .map(AssociatedParameter::Value)
+                            .map(Some),
                         "origin_param" => d
                             .uint32(inner)
-                            .map(|id| AssociatedParameter::Origin(OriginParamId(id))),
+                            .map(|id| Some(AssociatedParameter::Origin(OriginParamId(id)))),
                         other => {
                             d.error(
                                 param.span,
@@ -684,7 +692,7 @@ impl Decoder {
         self.unknown(fields, &["name", "params", "type"]);
         Some(mojito_checked::declaration::ParameterizedAssociatedType {
             name: name?,
-            params: params?,
+            params: params?.into_iter().collect::<Option<_>>()?,
             template: template?,
         })
     }

@@ -25,10 +25,10 @@ which may be generic; it is always elaborated before it runs.
 Every artifact begins with exactly:
 
 ```text
-mojito-mir 1.238
+mojito-mir 1.240
 ```
 
-The writer emits 1.238. The reader accepts 1.0 through 1.238; *Schema 1.0*
+The writer emits 1.240. The reader accepts 1.0 through 1.240; *Schema 1.0*
 below says how a 1.0 artifact is read, and *Binder identity* under *Types*
 how a binder without an identity is.
 
@@ -132,9 +132,10 @@ Minor version 46 carries a struct's parameterized associated types
 (`parameterized_associated_types` on a `struct` record, after
 `associated_types`): a list of `parameterized_associated_type { name:
 symbol, params: [param...], type: type }`, sorted by name. `params` lists
-the member's explicit parameters in application order, each
-`type_param(binder)`, `value_param(symbol)`, or `origin_param(int)` keyed as
-`type` names it. The elaborator answers `C.IteratorType[origin_of(xs)]` from
+the member's parameters in application order, each `type_param(binder)`,
+`value_param(binder)` (by spelling, `value_param(symbol)`, before 1.240),
+or `origin_param(int)` keyed as `type` names it; since 1.240 the list is
+the member's whole one, its infer-only `mut=` binders included. The elaborator answers `C.IteratorType[origin_of(xs)]` from
 them once `C` is bound to an instance, and elaborated MIR carries an empty
 list. An older artifact reads as carrying none.
 
@@ -1448,6 +1449,18 @@ to, as upstream infers both from `o`'s type. It is written only when
 present; an older artifact's binder names none, and the verifier rejects a
 link to a binder its list does not declare raw. The package format moves
 to `mojito-package 286` (R2637).
+
+Schema 1.240 lists every parameter of a `parameterized_associated_type`,
+its infer-only `mut=` binders included, as upstream's application carries
+its whole list, and names a value parameter by its binder,
+`value_param(<binder>)`, which the member's template reads. An associated
+application (`assoc { base, member, arguments }`) carries one argument per parameter, a
+`mut=` binder's the mutability its governed origin argument gives it
+(`IteratorType[False, ImmOrigin(l)]`), so a projection the inliner or the
+elaborator closes binds the member's own `mut=` binder and value
+parameters. An older row names a value parameter by spelling, which no
+lookup binds, and reads as absent. The package format moves to
+`mojito-package 287` (R2672).
 
 Schema 1.238 gives a converted default its conversion's application:
 `checked_construct`'s optional `arguments: [<ty_arg>...]`, one per binder

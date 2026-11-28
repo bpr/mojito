@@ -638,7 +638,12 @@ impl Checker {
                 return_type: receiver_origin.as_ref().map_or_else(
                     || return_type.clone(),
                     |origin| {
-                        crate::checker::origins::bind_self_origin_arguments(&return_type, origin)
+                        self.settle_member_mutabilities(
+                            &crate::checker::origins::bind_self_origin_arguments(
+                                &return_type,
+                                origin,
+                            ),
+                        )
                     },
                 ),
                 result_adapter: (method == "__next__" && sig.ref_return.is_none()).then_some(

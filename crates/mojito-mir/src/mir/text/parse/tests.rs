@@ -1966,7 +1966,7 @@ fn declaration_metadata_reprints_byte_identically() {
                 name: "IteratorType".into(),
                 params: vec![
                     mojito_checked::declaration::AssociatedParameter::Type(test_binder("U")),
-                    mojito_checked::declaration::AssociatedParameter::Value("n".into()),
+                    mojito_checked::declaration::AssociatedParameter::Value(test_binder("n")),
                     mojito_checked::declaration::AssociatedParameter::Origin(
                         mojito_types::origin::OriginParamId(3),
                     ),
@@ -3554,6 +3554,63 @@ fn compile_time_memory_round_trips() {
         "{text}"
     );
     assert!(text.contains("ct_store_to_mem(ct_int(3))"), "{text}");
+}
+
+/// Schema 1.240 names a parameterized associated type's value parameter
+/// by its binder; an older row names it by spelling, which no lookup
+/// binds, and reads as absent.
+#[test]
+fn associated_value_parameters_round_trip_and_older_rows_read_as_absent() {
+    use mojito_checked::declaration::{AssociatedParameter, ParameterizedAssociatedType};
+    let mut program = program_with(vec![("main".into(), function_with(Vec::new(), Vec::new()))]);
+    program.declarations.structs = vec![MirStructDeclaration {
+        name: "Box".into(),
+        module: String::new(),
+        fields: Vec::new(),
+        ref_fields: Vec::new(),
+        fieldwise_init: false,
+        param_decls: Vec::new(),
+        explicit_destructors: HashMap::new(),
+        provided_defaults: Vec::new(),
+        explicit_destroy: None,
+        conformances: Vec::new(),
+        declared: Vec::new(),
+        register_passable: false,
+        associated_types: Vec::new(),
+        parameterized_associated_types: vec![ParameterizedAssociatedType {
+            name: "Wrap".into(),
+            params: vec![AssociatedParameter::Value(test_binder("n"))],
+            template: Ty::int(),
+        }],
+        associated_values: Vec::new(),
+        parameterized_associated_values: Vec::new(),
+        witness_tables: Vec::new(),
+        members: Vec::new(),
+    }];
+    assert_reprints(&program);
+    let written = write::program(&program);
+    let members = |text: &str| {
+        artifact(text.as_bytes(), "unit.mir".to_string())
+            .expect("parse artifact")
+            .program
+            .declarations
+            .structs[0]
+            .parameterized_associated_types
+            .clone()
+    };
+    assert_eq!(members(&written).len(), 1);
+    let start = written
+        .find("value_param(")
+        .expect("the parameter is written")
+        + "value_param(".len();
+    let end = start + written[start..].find("})").expect("the binder closes") + 1;
+    let older = format!("{}n{}", &written[..start], &written[end..]).replacen(
+        &format!("mojito-mir 1.{}", crate::mir::text::VERSION_MINOR),
+        "mojito-mir 1.239",
+        1,
+    );
+    assert!(older.contains("value_param(n)"), "{older}");
+    assert!(members(&older).is_empty());
 }
 
 /// Schema 1.237 carries a subscript call's application, written only when

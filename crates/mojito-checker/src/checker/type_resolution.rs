@@ -1215,7 +1215,7 @@ impl Checker {
     /// a base type — a trait's abstract `Self` or a bounded type parameter — or
     /// `None` when the member is monomorphic, absent, or on a concrete struct
     /// (whose concrete resolution is handled separately).
-    fn parameterized_assoc_params(
+    pub(super) fn parameterized_assoc_params(
         &self,
         base_ty: &Ty,
         name: &str,
@@ -1243,6 +1243,147 @@ impl Checker {
                 .map(|member| member.params.clone()),
             _ => None,
         }
+    }
+
+    /// The whole application of the member `name` declaring `params`,
+    /// `explicit` its explicit parameters' arguments in order, as
+    /// upstream's application carries every declared parameter: each
+    /// infer-only `mut=` binder takes the mutability slot of the origin
+    /// argument it governs ([`Self::origin_mutability_slot`]), as upstream
+    /// infers it with the origin.
+    ///
+    /// # Errors
+    ///
+    /// An infer-only parameter no origin argument governs, which an
+    /// abstract base gives nothing to infer from.
+    pub(super) fn member_application_arguments(
+        &self,
+        name: &str,
+        params: &[mojito_ast::ast::TypeParam],
+        explicit: Vec<TyArg>,
+    ) -> Result<Vec<TyArg>, TypeError> {
+        let mut explicit = explicit.into_iter();
+        let slots: Vec<Option<TyArg>> = params
+            .iter()
+            .map(|param| {
+                if param.infer_only {
+                    None
+                } else {
+                    explicit.next()
+                }
+            })
+            .collect();
+        self.whole_member_arguments(name, params, slots)
+    }
+
+    /// `ty` with every associated application's deferred `mut=` arguments,
+    /// in it and in its struct arguments, recomputed from the origin
+    /// argument each governs ([`Self::member_application_arguments`]), as
+    /// a site that rebinds an application's origins leaves them to follow.
+    pub(super) fn settle_member_mutabilities(&self, ty: &Ty) -> Ty {
+        let settled = match ty.kind() {
+            TyKind::Assoc { base, name, args } => {
+                let args: Vec<TyArg> = args
+                    .iter()
+                    .map(|argument| match argument {
+                        TyArg::Ty(inner) => TyArg::Ty(self.settle_member_mutabilities(inner)),
+                        argument => argument.clone(),
+                    })
+                    .collect();
+                let base = self.settle_member_mutabilities(base);
+                let args = self
+                    .parameterized_assoc_params(&base, name)
+                    .filter(|params| !args.is_empty() && params.len() == args.len())
+                    .and_then(|params| {
+                        self.whole_member_arguments(
+                            name,
+                            &params,
+                            args.iter().cloned().map(Some).collect(),
+                        )
+                        .ok()
+                    })
+                    .unwrap_or(args);
+                return ty.reusing(TyKind::Assoc {
+                    base,
+                    name: name.clone(),
+                    args,
+                });
+            }
+            _ => ty,
+        };
+        mojito_types::types::map_struct_arguments(settled, &|_, arguments| {
+            arguments
+                .into_iter()
+                .map(|argument| match argument {
+                    TyArg::Ty(inner) if matches!(inner.kind(), TyKind::Assoc { .. }) => {
+                        TyArg::Ty(self.settle_member_mutabilities(&inner))
+                    }
+                    argument => argument,
+                })
+                .collect()
+        })
+    }
+
+    /// `slots`, one per parameter of `params`, with each infer-only `mut=`
+    /// binder's slot the mutability its governed origin argument gives it:
+    /// an open slot always, and a deferred one unless the origin leaves it
+    /// undecided, as a struct instance's deferred `mut=` slot follows its
+    /// rebased origin.
+    fn whole_member_arguments(
+        &self,
+        name: &str,
+        params: &[mojito_ast::ast::TypeParam],
+        mut slots: Vec<Option<TyArg>>,
+    ) -> Result<Vec<TyArg>, TypeError> {
+        for (index, param) in params.iter().enumerate() {
+            if !param.infer_only {
+                continue;
+            }
+            let governed = (0..params.len()).find_map(|candidate| {
+                match self.origin_binder_at(params, candidate)? {
+                    ParamDecl::Origin {
+                        mutability: mojito_types::types::OriginMutability::Binder(binder),
+                        ..
+                    } if *binder.name == *param.name => match slots.get(candidate)? {
+                        Some(TyArg::Origin(origin)) => Some(origin.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                }
+            });
+            let Some(origin) = governed else {
+                if slots[index].is_some() {
+                    continue;
+                }
+                return Err(TypeError::Unsupported(format!(
+                    "the infer-only parameter '{}' of '{name}', which no origin argument \
+                     governs, applied through an abstract base; spell the base as a \
+                     concrete struct",
+                    param.name
+                )));
+            };
+            let binder = member_binder(name, index, &param.name);
+            let decl = ParamDecl::Value {
+                id: binder.id,
+                name: binder.name.to_string(),
+                ty: Ty::bool(),
+                default: None,
+                callable_default: None,
+                infer_only: true,
+                variadic: false,
+                constraints: Vec::new(),
+            };
+            let value = self.origin_mutability_slot(&decl, &origin, None);
+            let undecided = matches!(&value, CtValue::Deferred(binder)
+                if mojito_types::origin::Mutability::of_mut_argument(binder).is_none());
+            let slot = &mut slots[index];
+            if slot.is_none()
+                || (!undecided && matches!(slot, Some(TyArg::Val(CtValue::Deferred(_)))))
+            {
+                *slot = Some(TyArg::Val(value));
+            }
+        }
+        Ok(slots.into_iter().flatten().collect())
     }
 
     /// The type an indexed projection `base[index]` denotes: an unbound
@@ -1362,6 +1503,7 @@ impl Checker {
                 _ => self.lower_assoc_application_arg(param, origin, arg),
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let arguments = self.member_application_arguments(name, &params, arguments)?;
         // A concrete struct base instantiates the member here and now (a conformer
         // spelling `Self.IteratorType[origin_of(self)]` as its own return type):
         // resolve it through the same path as a non-indexed struct-based
@@ -3173,10 +3315,14 @@ impl Checker {
 
     /// Concretely resolve a parameterized associated-type application on a
     /// conforming struct. Binds the struct's own parameters (from its type
-    /// arguments) and the member's parameters (from the application arguments)
-    /// into the member's symbolic template. When the arguments were not carried —
-    /// an `origin_of(self)` dropped at the abstract trait signature — the result
-    /// stays symbolic rather than resolving with missing bindings.
+    /// arguments) and the member's parameters (from the application's whole
+    /// list, one argument per declared parameter) into the member's
+    /// symbolic template. The unapplied member stays symbolic.
+    ///
+    /// # Errors
+    ///
+    /// An application carrying anything but the whole list, which every
+    /// producer builds ([`Self::member_application_arguments`]).
     fn resolve_parameterized_member(
         &self,
         base: &Ty,
@@ -3186,12 +3332,6 @@ impl Checker {
         struct_targs: &[TyArg],
         args: &[TyArg],
     ) -> Result<Ty, TypeError> {
-        // The arguments are the explicit parameters' (an abstract trait
-        // signature's application), or every parameter's when a bracket list
-        // bound them all ([`Self::member_application`]).
-        let every = args.len() == member.params.len();
-        let supplies = |param: &mojito_ast::ast::TypeParam| every || !param.infer_only;
-        let explicit = member.params.iter().filter(|p| !p.infer_only).count();
         let (decls, declared, template) = match &member.template {
             MemberTemplate::Type {
                 decls,
@@ -3206,13 +3346,20 @@ impl Checker {
                 });
             }
         };
-        if !every && args.len() != explicit {
+        if args.is_empty() {
             return Ok(TyKind::Assoc {
                 base: base.clone(),
                 name: name.to_string(),
-                args: args.to_vec(),
+                args: Vec::new(),
             }
             .into());
+        }
+        if args.len() != member.params.len() {
+            return Err(TypeError::InvariantViolation(format!(
+                "the application of '{base}.{name}' carries {} of its {} parameters",
+                args.len(),
+                member.params.len()
+            )));
         }
         // The struct's own type and value parameters concretize `Self.T` / `Self.n`
         // references in the template, and its type pack binds by identity to
@@ -3245,12 +3392,7 @@ impl Checker {
         // parameters are keyed by the id assigned while the template was
         // lowered (their position in `enclosing_type_params`).
         let mut origins = HashMap::new();
-        let mut supplied = args.iter();
-        for (index, param) in member.params.iter().enumerate() {
-            if !supplies(param) {
-                continue;
-            }
-            let Some(arg) = supplied.next() else { break };
+        for (index, (param, arg)) in member.params.iter().zip(args).enumerate() {
             match arg {
                 TyArg::Ty(ty) => {
                     types.insert(
@@ -3296,7 +3438,6 @@ impl Checker {
             member
                 .params
                 .iter()
-                .filter(|parameter| supplies(parameter))
                 .map(|parameter| parameter.name.as_str())
                 .zip(args),
         )?;
@@ -3305,7 +3446,6 @@ impl Checker {
         let (packs, elements): (Vec<ParamDecl>, Vec<TyArg>) = member
             .params
             .iter()
-            .filter(|parameter| supplies(parameter))
             .zip(args)
             .filter_map(|(parameter, argument)| {
                 decls

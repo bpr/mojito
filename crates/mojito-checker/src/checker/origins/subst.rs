@@ -131,8 +131,9 @@ impl OriginBindings {
     /// An associated application's origin argument with what this binds
     /// substituted. A binder bound at `mut=False` (an `ImmOrigin` binder)
     /// binds as the `ImmOrigin(...)` of its origin, as upstream passes a
-    /// value of the binder's `Origin[mut=False]` type, so the member infers
-    /// its own `mut=` binder (`iterable_mut`) `False` from it.
+    /// value of the binder's `Origin[mut=False]` type
+    /// (`IteratorType[False, ImmOrigin(l)]`); the member's own `mut=`
+    /// argument beside it ([`Self::bind_mut_argument`]) is its own.
     fn bind_member_origin(
         &self,
         origin: &mojito_types::origin::Origin,

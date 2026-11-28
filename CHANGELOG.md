@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- An associated application now carries its member's whole parameter
+  list, the infer-only `mut=` binders included, as upstream's does:
+  `map[inc](l)`'s iterator is `IteratorType[False, ImmOrigin(l)]`, so a
+  projection the pre-elaboration inliner closes binds the member's own
+  `mut=` binder where it left it deferred in the call records. A member's
+  value parameter is keyed by its binder and binds below the check, so a
+  value-parameterized associated type read through a bound (`x:
+  T.Buf[4]` under `comptime Buf[n: Int]`) runs where the elaborator
+  rejected it. An abstract base's member with an infer-only parameter no
+  origin governs is rejected with a spelling that runs. MIR text moves to
+  1.240 and the package format to `mojito-package 287` (R2672, R666).
 - An infer-only parameter an argument's struct type omits, and no later
   parameter names, is now an implicit parameter of the declaration, as
   upstream's `addImplicitTypeParams` makes it: `p: VariadicPack[

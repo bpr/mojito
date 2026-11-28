@@ -2141,7 +2141,9 @@ fn parameterized_associated_type(
                     AssociatedParameter::Type(binder) => {
                         positional("type_param", &binder_ref(binder))
                     }
-                    AssociatedParameter::Value(name) => positional("value_param", &symbol(name)),
+                    AssociatedParameter::Value(binder) => {
+                        positional("value_param", &binder_ref(binder))
+                    }
                     AssociatedParameter::Origin(id) => {
                         positional("origin_param", &id.0.to_string())
                     }

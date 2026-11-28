@@ -76,6 +76,7 @@ impl Checker {
         let mode = protocol.mode;
         self.attach_borrowed_iteration_origin(source, iter_ty, mode, &mut protocol);
         Self::resolve_iterator_origin(source, &mut protocol);
+        protocol.iterator_ty = self.settle_member_mutabilities(&protocol.iterator_ty);
         if let Some(resolved) =
             Self::resolve_borrowed_iteration_reference(source_mutable, &mut protocol)
         {
@@ -958,7 +959,9 @@ impl Checker {
     /// `origin_of(self)` is the source place (`_ListIter[Int,
     /// origin_of(xs)]`). A temporary source keeps the abstract origin, as the
     /// yielded reference does, and a deeper chain's intermediate iterator is
-    /// itself a temporary.
+    /// itself a temporary. An associated application's `mut=` arguments are
+    /// the caller's to settle beside the bound origins
+    /// ([`Self::settle_member_mutabilities`]).
     fn resolve_iterator_origin(
         source: Option<&mojito_types::origin::OriginPlace>,
         protocol: &mut mojito_checked::checked::IterationProtocol,

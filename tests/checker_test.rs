@@ -7764,6 +7764,22 @@ fn parameterized_associated_application_rejects_a_wrong_explicit_arity() {
 }
 
 #[test]
+fn abstract_member_application_rejects_an_uninferred_infer_only_parameter() {
+    // An application carries the member's whole list; an infer-only
+    // parameter no origin argument governs has nothing to infer from
+    // through an abstract base.
+    let error = err(
+        "trait HasM:\n    comptime M[K: AnyType, //, U: AnyType]: AnyType\n\ndef f[T: HasM](x: T.M[Int]):\n    pass\n",
+    );
+    assert!(
+        matches!(&error, TypeError::Unsupported(message)
+            if message.contains("the infer-only parameter 'K' of 'M'")
+                && message.contains("spell the base as a concrete struct")),
+        "got {error:?}"
+    );
+}
+
+#[test]
 fn parameterized_member_must_satisfy_its_declared_bound() {
     // Conformance instantiates the definition's template with placeholder
     // explicit arguments and enforces the requirement's bound; a member that

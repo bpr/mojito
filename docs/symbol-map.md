@@ -921,11 +921,16 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `ViewReturnSlot` (`checker.rs`) is a returned struct's origin binder or an
   associated result's explicit argument, which
   `bind_member_result_origins` (`call_inference.rs`) binds in a free call's
-  result before the member resolves, and `check_member_view_return`
+  result before the member resolves, at the whole-list index of the
+  position the signature spells, settling the member's `mut=` argument
+  beside it (`type_resolution.rs:settle_member_mutabilities`, which a
+  receiver's `rebase_self_origins` and a loop's iterator origin settle
+  through too), and `check_member_view_return`
   (`origins/sig.rs`) rejects the member shapes no call binds; a call's
   `substitute_struct_origins` (`origins/subst.rs`) reaches an associated
-  application's arguments through `OriginBindings::bind_member_origin`,
-  and `ConstructorOriginBindings::fix_declared_mutabilities`
+  application's arguments through `OriginBindings::bind_member_origin`
+  (an `ImmOrigin` binder binds as the `ImmOrigin(...)` value upstream
+  passes), and `ConstructorOriginBindings::fix_declared_mutabilities`
   (`origins/construct.rs`) binds an `ImmOrigin` binder at `mut=False`),
   the annotation-demand verdict for locals (`check_storage_origin_demands`,
   replayed on reassignment from the per-binding
@@ -1575,7 +1580,12 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   identity through `generics::AssocBindings::ids`, and its whole declared
   list, `declared`, open while the body lowers, so an origin's `mut=` reads
   the member's own binder, which `resolve_parameterized_member` binds from
-  the origin it supplies and `ParameterizedMember::checked_fact` defers). A member application
+  the origin it supplies; `ParameterizedMember::checked_fact` lists every
+  parameter, those binders included, and keeps their reads). An abstract
+  base's application (`C.IteratorType[o]`) is the whole list
+  `type_resolution.rs:member_application_arguments` builds, each `mut=`
+  argument its governed origin's `origin_mutability_slot`, and
+  `resolve_parameterized_member` takes no other arity. A member application
   read through a type (`S[Int].Of[Bool]`) is a bracket over a member in
   type position (the bracket node `parser/suffix.rs:parse_bracket_suffix`
   builds), which
@@ -2510,13 +2520,17 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   solved below the waist, from `MirStructDeclaration.associated_types`, or
   for a parameterized member (`C.IteratorType[o]`) from
   `parameterized_associated_types` (`ParameterizedAssociatedType`,
-  `AssociatedParameter` in `mojito-checked/src/declaration.rs`, built by
+  `AssociatedParameter` in `mojito-checked/src/declaration.rs`, a value
+  parameter keyed by its binder, built by
   `ParameterizedMember::checked_fact`) (`declared_associated_type` over
   `struct_instance`, `native/mono/substitute.rs`, reading the row through
   `StructDeclaration::associated_member` / `AssociatedMember` /
-  `AssociatedLookupError`, the one member lookup `associated_type` shares;
-  the template's origins, the struct's own included, bind through
-  `mojito_types::types::substitute_origin_params`).
+  `AssociatedLookupError`, the one member lookup `associated_type` shares,
+  which pairs the member's type and value parameters with the
+  application's arguments; the template's origins, the struct's own
+  included, bind through `mojito_types::types::substitute_origin_params`,
+  and a deferred `mut=` argument through
+  `mojito_types::types::bind_mutability_reads`).
   A struct's origin binders, in place in its `param_decls`
   (`ParamDecl::instance_origins`), key an instance's origin arguments, so
   `StructDeclaration::associated_type` binds a member template's

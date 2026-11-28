@@ -3976,43 +3976,38 @@ impl ParameterizedMember {
         }
     }
 
-    /// The member as the checked declaration fact names it: its explicit
-    /// parameters keyed exactly as `resolve_parameterized_member` binds an
-    /// application's arguments. `None` for a value member, which is
-    /// [`Self::checked_value_fact`]. `is_origin` tells whether a parameter
-    /// of a list is an origin binder ([`Checker::origin_binder_at`]). The
-    /// fact binds no `mut=` binder of the member's own, so `defer` defers
-    /// each read of one ([`Checker::defer_mutability_reads`]) to the origin
-    /// it governs, as an application leaving it undecided does.
+    /// The member as the checked declaration fact names it: every
+    /// parameter it declares, its infer-only `mut=` binders included,
+    /// keyed exactly as `resolve_parameterized_member` binds an
+    /// application's whole list, as upstream's application carries it.
+    /// `None` for a value member, which is [`Self::checked_value_fact`].
+    /// `is_origin` tells whether a parameter of a list is an origin binder
+    /// ([`Checker::origin_binder_at`]).
     fn checked_fact(
         &self,
         name: &str,
         is_origin: impl Fn(&[mojito_ast::ast::TypeParam], usize) -> bool,
-        defer: impl Fn(&Ty, &[ParamId]) -> Ty,
     ) -> Option<mojito_checked::declaration::ParameterizedAssociatedType> {
         use mojito_checked::declaration::AssociatedParameter;
 
-        let MemberTemplate::Type {
-            declared, template, ..
-        } = &self.template
-        else {
+        let MemberTemplate::Type { template, .. } = &self.template else {
             return None;
         };
-        let mutabilities: Vec<ParamId> = ParamDecl::mutability_binders(declared)
-            .map(|decl| decl.id().clone())
-            .collect();
         let params = self
             .params
             .iter()
             .enumerate()
-            .filter(|(_, param)| !param.infer_only)
             .map(|(index, param)| {
                 if is_origin(&self.params, index) {
                     AssociatedParameter::Origin(mojito_types::origin::OriginParamId(
                         (self.param_base + index) as u32,
                     ))
                 } else if type_resolution::is_value_parameter(param) {
-                    AssociatedParameter::Value(param.name.clone())
+                    AssociatedParameter::Value(member_binder(
+                        &self.binder_owner,
+                        index,
+                        &param.name,
+                    ))
                 } else {
                     AssociatedParameter::Type(member_binder(&self.binder_owner, index, &param.name))
                 }
@@ -4021,7 +4016,7 @@ impl ParameterizedMember {
         Some(mojito_checked::declaration::ParameterizedAssociatedType {
             name: name.to_string(),
             params,
-            template: defer(template, &mutabilities),
+            template: template.clone(),
         })
     }
 

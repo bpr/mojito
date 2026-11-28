@@ -960,9 +960,12 @@ pub enum TyKind {
     },
     /// A symbolic associated type lookup such as `C.Element` where `C` is an
     /// opaque type parameter. It may resolve to a concrete type once `C` is
-    /// substituted at a generic use site. `args` is the parameter application of
-    /// a parameterized associated type (`C.IteratorType[o]`); it is empty for a
-    /// bare `C.Element`. The arguments are retained so the projection can be
+    /// substituted at a generic use site. `args` is the whole parameter
+    /// application of a parameterized associated type, one argument per
+    /// declared parameter, its infer-only `mut=` binders included
+    /// (`C.IteratorType[False, o]` for `C.IteratorType[ImmOrigin(o)]`), as
+    /// upstream's application carries it; it is empty for a bare
+    /// `C.Element`. The arguments are retained so the projection can be
     /// resolved concretely once the base is a conforming struct.
     Assoc {
         base: Ty,
@@ -6512,23 +6515,26 @@ pub fn coerces(from: &Ty, to: &Ty) -> bool {
         (TyKind::Struct(an, aargs), TyKind::Struct(bn, bargs))
             if !from.is_pointer() && !to.is_pointer() =>
         {
-            an == bn
-                && aargs.len() == bargs.len()
-                && aargs.iter().zip(bargs).all(|(a, b)| match (a, b) {
-                    (TyArg::Ty(a), TyArg::Ty(b)) => coerces(a, b),
-                    // A deferred value (an origin's `mut=` slot no binder
-                    // decides yet) agrees with any, the origin beside it
-                    // deciding, as an unbound origin infers.
-                    (TyArg::Val(a), TyArg::Val(b)) => {
-                        a == b
-                            || matches!(a, CtValue::Deferred(_))
-                            || matches!(b, CtValue::Deferred(_))
-                    }
-                    // The origin tail is part of the struct's identity: an
-                    // unbound slot infers, a bound one must match.
-                    (TyArg::Origin(a), TyArg::Origin(b)) => a.coerces_to(b),
-                    _ => false,
-                })
+            an == bn && arguments_coerce(aargs, bargs, &crate::origin::Origin::coerces_to)
+        }
+        // An associated application compares its whole list as a struct
+        // application does, its origins exactly: an associated
+        // application's origin converts to no other.
+        (
+            TyKind::Assoc {
+                base: from_base,
+                name: from_name,
+                args: from_args,
+            },
+            TyKind::Assoc {
+                base: to_base,
+                name: to_name,
+                args: to_args,
+            },
+        ) => {
+            from_name == to_name
+                && coerces(from_base, to_base)
+                && arguments_coerce(from_args, to_args, &PartialEq::eq)
         }
         (TyKind::ComptimeList(a), TyKind::ComptimeList(b)) => coerces(a, b),
         // A generator value converts as a generator argument does, but its
@@ -6677,6 +6683,30 @@ fn coerces_to_simd(from: &TyKind, to_dtype: &SimdDtype, to_width: &SimdWidth) ->
         }
         _ => false,
     }
+}
+
+/// Whether the application arguments `from` agree with `to`, position by
+/// position, as [`coerces`] compares two applications of one struct or
+/// associated member, an origin by `origins`.
+fn arguments_coerce(
+    from: &[TyArg],
+    to: &[TyArg],
+    origins: &dyn Fn(&crate::origin::Origin, &crate::origin::Origin) -> bool,
+) -> bool {
+    from.len() == to.len()
+        && from.iter().zip(to).all(|(a, b)| match (a, b) {
+            (TyArg::Ty(a), TyArg::Ty(b)) => coerces(a, b),
+            // A deferred value (an origin's `mut=` slot no binder decides
+            // yet) agrees with any, the origin beside it deciding, as an
+            // unbound origin infers.
+            (TyArg::Val(a), TyArg::Val(b)) => {
+                a == b || matches!(a, CtValue::Deferred(_)) || matches!(b, CtValue::Deferred(_))
+            }
+            // The origin tail is part of the application's identity: for a
+            // struct, an unbound slot infers and a bound one must match.
+            (TyArg::Origin(a), TyArg::Origin(b)) => origins(a, b),
+            _ => false,
+        })
 }
 
 /// Whether a value of type `ty` can be a `dtype` SIMD element (a construction

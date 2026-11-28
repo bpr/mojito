@@ -2400,10 +2400,8 @@ than the caller-open `$origin_mut` read (`Mutability::of_mut_argument`),
 since the elaborator substitutes neither, a `__copyinit__` or
 `__moveinit__` call's application included. A placeholder nested in a type
 argument (`types::nested_placeholder` finds one) is not yet rejected: the
-producers still writing one are an associated projection the
-pre-elaboration inliner closes, which leaves the member's own `mut=`
-binder deferred (R2672), a `for` element over its iterator's own binder
-(R2655), and a call result nesting an argument's origin inside a
+producers still writing one are a `for` element over its iterator's own
+binder (R2655) and a call result nesting an argument's origin inside a
 struct argument (R2673); R2669 turns the rule on once they close. An argument
 whose view conversion the solve's type binders decide (`List[Int]` at
 `elems: Span[T, _]`) and a compile-time argument a conversion builds (a
@@ -5251,7 +5249,14 @@ struct `C` is bound to (`declared_associated_type`,
 `mono/substitute.rs`), never from a call's types. A parameterized member rides in
 `MirStructDeclaration.parameterized_associated_types`
 (`ConformanceFacts::parameterized_associated`, text schema 1.46): its
-template plus its explicit parameters, each keyed as the template names it.
+template plus every parameter it declares, its infer-only `mut=` binders
+included (schema 1.240), each keyed as the template names it, a value
+parameter by its binder. An application (`TyKind::Assoc`) carries the same
+whole list, as upstream's does: the checker builds it once
+(`Checker::member_application_arguments`), each `mut=` argument the
+mutability its governed origin argument gives it, and a site that rebinds
+an application's origins settles those arguments beside them
+(`Checker::settle_member_mutabilities`).
 The member itself is found once, by `StructDeclaration::associated_member`
 (`mojito-checked/src/declaration.rs`), the lookup `inline-parametric`'s
 `StructDeclaration::associated_type` uses too, as upstream's substitution
@@ -5259,10 +5264,11 @@ finds the alias in the conformance's witness: it picks the row, checks
 the application's arity, binds the application's origin arguments and the
 struct's own origins (each origin binder's argument in the instance) into the
 template (`mojito_types::types::substitute_origin_params`, which the
-checker's `substitute_assoc` shares), and returns its type parameters
-beside their arguments (`AssociatedMember`), a value parameter being an
-`AssociatedLookupError`. Each phase then applies the struct's parameters
-and those binders through its own substituter: `declared_associated_type`
+checker's `substitute_assoc` shares), and returns its type and value
+parameters beside their arguments (`AssociatedMember`). Each phase then
+applies the struct's parameters and those binders through its own
+substituter, a `mut=` binder the application leaves deferred deferring
+each struct slot that reads it (`types::bind_mutability_reads`): `declared_associated_type`
 under the instance's `Bindings` (`struct_instance`, which binds packs,
 defaults, and erased arguments), `associated_type` through
 `ParamBindings`. The elaborator reads the declaration row itself
@@ -8246,7 +8252,8 @@ point where a slot declared in a loop is uninitialized again.
   (`MirDeclarations::associated_type`, from
   `StructDeclaration::associated_type` over the shared
   `StructDeclaration::associated_member` lookup the elaborator also
-  reads, a type member parameter included), as upstream's substitution
+  reads, the member's type and value parameters and its own `mut=`
+  binders included), as upstream's substitution
   resolves the alias from the conformance's witness. A template naming
   the struct's own origin (`Span`'s `IteratorType` is `_SpanIter[T,
   Self.origin]`) binds it from the instance's origin arguments, each
@@ -8255,8 +8262,7 @@ point where a slot declared in a loop is uninitialized again.
   `types::substitute_origin_params`, as upstream's substitution binds a
   struct's origin parameters like any other; in a member's `Self` that
   origin is the binder itself. An instance spelled with no origin, an
-  argument only the elaborator binds, or a type or value member parameter
-  stays open for the elaborator. The substitution then folds each witness
+  argument only the elaborator binds stays open for the elaborator. The substitution then folds each witness
   lookup it closed (the private `fold_witnesses`): a method call, a resolved operator, or a subscript
   through a bound (`symbol::is_trait_dispatch_symbol`) whose receiver
   (`mir::member_receiver_ty`) is now a struct names the member that

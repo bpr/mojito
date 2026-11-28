@@ -379,12 +379,16 @@ impl MirDeclarations {
 
     /// The type the associated projection `base.name[args]` names: the
     /// member the struct `base` names (an instance's template's) declares,
-    /// at `base`'s arguments; `None` for any other base, or a member the
-    /// struct does not declare closed there.
+    /// at `base`'s arguments, the member's own `mut=` binders read through
+    /// each struct's declared parameters; `None` for any other base, or a
+    /// member the struct does not declare closed there.
     pub fn associated_type(&self, base: &Ty, name: &str, args: &[TyArg]) -> Option<Ty> {
         let (struct_name, arguments) = base.kind().as_non_simd_struct()?;
         self.structure(mojito_types::types::struct_template(struct_name))?
-            .associated_type(arguments, name, args)
+            .associated_type(arguments, name, args, &|name| {
+                self.structure(mojito_types::types::struct_template(name))
+                    .map(|declaration| declaration.param_decls.as_slice())
+            })
     }
 
     /// The initializer a default construction (`T()`) of `ty` runs.

@@ -318,6 +318,15 @@ spelling that runs, given beside it.
   slot of its `ParameterizedMember` template, recorded as an ordinary
   `ViewReturnSlot::Struct`. The methods' route is the member contract on
   the method path (`method_calls/call_contract.rs`).
+- An associated member read through an abstract base (`Self` or a bound
+  parameter) whose infer-only parameter no origin argument governs
+  (`comptime M[K: AnyType, //, U: AnyType]: AnyType` applied as
+  `T.M[Int]`) is unsupported at the application: an application carries
+  the member's whole list, and the only infer-only parameters it derives
+  are the origins' `mut=` binders (R2672). No trait requirement in the
+  library or the corpus declares one. Spell the base as a concrete struct,
+  whose member application binds every parameter from its bracket
+  (`member_application`).
 - Reopen a shape when a library or user program the corpus needs
   spells it, and only then. Its fix must not reach any other shape.
 

@@ -2347,7 +2347,11 @@ impl Checker {
                             constraints::AssocParamKind::Value => None,
                         },
                     )
-                    .collect::<Option<Vec<_>>>();
+                    .collect::<Option<Vec<_>>>()
+                    .map(|explicit| {
+                        self.member_application_arguments(member, &parameterized.params, explicit)
+                    })
+                    .transpose()?;
                 if let Some(placeholders) = placeholders {
                     let instantiated =
                         self.associated_type_from_base(self_ty, member, &placeholders)?;
@@ -3164,11 +3168,9 @@ impl Checker {
                     .parameterized_associated
                     .iter()
                     .filter_map(|(member, declared)| {
-                        declared.checked_fact(
-                            member,
-                            |params, index| self.origin_binder_at(params, index).is_some(),
-                            |ty, open| self.defer_mutability_reads(ty, open),
-                        )
+                        declared.checked_fact(member, |params, index| {
+                            self.origin_binder_at(params, index).is_some()
+                        })
                     })
                     .collect::<Vec<_>>();
                 members.sort_by(|left, right| left.name.cmp(&right.name));

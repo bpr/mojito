@@ -123,7 +123,9 @@ impl Checker {
     /// it open (a bare `ref self`'s binder read), holding the rebased
     /// origin's mutability ([`Self::origin_mutability_slot`]); an associated
     /// application's arguments rebase as
-    /// [`crate::checker::origins::bind_self_origin_arguments`] rebases them.
+    /// [`crate::checker::origins::bind_self_origin_arguments`] rebases them,
+    /// its `mut=` arguments settling beside them
+    /// ([`Self::settle_member_mutabilities`]).
     pub(in crate::checker) fn rebase_self_origins(
         &self,
         ty: &Ty,
@@ -164,7 +166,9 @@ impl Checker {
             arguments
         });
         if rebase_origins {
-            crate::checker::origins::bind_self_origin_arguments(&rebased, receiver)
+            self.settle_member_mutabilities(&crate::checker::origins::bind_self_origin_arguments(
+                &rebased, receiver,
+            ))
         } else {
             rebased
         }
