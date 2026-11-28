@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- A closure's storage now holds each by-reference capture as a `!lit.ref`
+  value field, as upstream's `ClosureEmitter` declares the captured
+  value's own type: its `__init__` stores the reference with a plain
+  `place.store` and the body loads it with a field borrow and `ref.read`,
+  so no struct declares a `ref` field and the declared-`ref` paths below
+  the check reach nothing (R2667). The VM holds a storage of one
+  by-reference capture as that reference, as the pin lays it out, and a
+  reference to such a struct's whole place is its slot's own address, so
+  a `{mut n}` closure passed through a `__call__` witness keeps its write.
 - A call result that nests an argument's origin inside a struct argument
   now binds that origin at the call, as upstream substitutes a callee's
   argument origins throughout its result type: `fill(keep)` over `->

@@ -258,8 +258,9 @@ since 2026-09-09, ran a second representation of stored references beside
 - The extension's 117 fixtures and the tests built on them were deleted.
   The `pointer_field_*` fixtures in the ordinary folders cover the `Pointer`
   spelling.
-- Closure capture storage still declares `ref` fields internally, so the
-  machinery stays until R2667 and R2668 remove it.
+- Nothing declares a `ref` field: closure capture storage holds each
+  by-reference capture as a `!lit.ref` value field, as upstream's
+  `ClosureEmitter` does. R2668 deletes the remaining machinery.
 - Reopen when upstream accepts a `ref` field.
 
 ### Rare origin-binder shapes stay rejected

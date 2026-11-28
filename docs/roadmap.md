@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2676**.
+Next free ID: **R2677**.
 
 ## Ordered Work
 
@@ -10460,6 +10460,25 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on R2181.
   - Model: Fable, Not Planned.
 
+- [ ] **R2676 `sroa` keeps a struct with a `!lit.ref` field whole, where
+  upstream's `SROA` splits it**
+
+  `splittable_type` (`crates/mojito-analysis/src/analysis/sroa.rs`)
+  refuses a struct with any `TyKind::Ref` field by its type, as it
+  refuses a pointer field. A closure storage holds each by-reference
+  capture as such a field, so its slot and the captured place stay in
+  memory where the pin promotes both.
+  - Probe (formerly R2183): `print(outer(4))` and `print(bumped(4))`, over
+    `var y = x` with `@always_inline("nodebug") def get() {imm y}` and
+    `var c = x` with `bump() {mut c}`, keep `y` and `c` in memory: the
+    storage's `__init__` stores the `ref.make` of each into the unsplit
+    field with a `place.store`. The pin promotes both, and `main` folds to
+    `print(5)` and `print(10)`.
+  - Splitting needs R2182's places past a split slot, here a field slot
+    holding a reference the body's `ref.read` loads.
+  - Depends on R2182.
+  - Model: Fable, Not Planned.
+
 - [ ] **R1308 An inlined initializer's `out self` is a slot of its own the
   caller forwards, where upstream binds the caller's destination**
 
@@ -13117,38 +13136,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on R1946.
   - Model: Opus, Not Planned.
 
-- [ ] **R2667 Closure capture storage declares `ref` fields, the last
-  producer of the `ref`-field machinery**
-
-  The parser rejects a user `ref` field since 2026-11-27, as the pin does
-  (`docs/non-goals.md`). The checker still synthesizes one for each `mut`,
-  `ref`, or by-reference `imm` capture of a closure's storage struct
-  (`checker/statements.rs`, the `StructInfo` it inserts with `ref_fields`).
-  So the declared-`ref` path through the checker, MIR, ownership analysis,
-  the VM, and Pliron stays alive for closures alone.
-  - Lever: hold each by-reference capture the way upstream's closure
-    context holds it. Read upstream's closure lowering first (`Mojo/lib`,
-    the capture-list and `lit.closure` sources): Mojito already treats a
-    `!lit.ref`-typed field as a value (`docs/features.md`, R2490), and a
-    typed reference value may be the shape. Do not guess the shape.
-  - Probe (formerly R2184): `assets/ok/closure_witness_forwards_owned_argument.mojo`
-    prints `n` as `3`. The VM's `build_structs` keeps a one-field struct of
-    a `ref` field boxed (`declares_ref_field`). Dropping that filter made it
-    print `2`, since the `{mut n}` closure passed to `apply[F: def(var x: M)
-    -> None]` lost `n += 1` through its `__call__` witness. The pin holds
-    such a struct as its reference.
-  - Probe (formerly R2183): `print(outer(4))` and `print(bumped(4))`, over
-    `var y = x` with `@always_inline("nodebug") def get() {imm y}` and `var
-    c = x` with `bump() {mut c}`, keep `y` and `c` in memory, because `sroa`
-    keeps the storage's `ref` field whole and its `place.store_ref` takes
-    the slot's address. The pin promotes both, and `main` folds to
-    `print(5)` and `print(10)`. Splitting needs R2182's places past a split
-    slot.
-  - Acceptance: no checker site produces a non-empty `ref_fields`, and the
-    `lambda_*` and `closure_*` fixtures under `assets/ok` print as before.
-  - Depends on nothing.
-  - Model: Fable, Planned.
-
 - [ ] **R2668 The `ref`-field machinery outlives its last producer**
 
   Once closure storage declares no `ref` field (R2667), nothing does, but
@@ -13165,6 +13152,23 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     (`docs/architecture.md`, "a `ref` field"), the interior-origin
     branch (`checker/origins/interior.rs`), and the parser's
     `Param::reference` for a field.
+  - The readers R2667 left behind, each firing for no struct since
+    closure storage holds its by-reference captures as `!lit.ref` value
+    fields:
+    - `lower_synthesized_member`'s `ref_fields` branch and the
+      `MirInstr::StoreRef` producers of a `ref` field (`mir.rs`,
+      `lower_stmt.rs`).
+    - `lower_copies_and_moves`'s declared-ref argument (`analysis.rs`,
+      `inline_parametric.rs`, `native/mono/specializer.rs`), and
+      `stored_field_handle` (`inline_parametric.rs`).
+    - `place_step_holds_reference` (`mir.rs`, the VM's `references.rs`,
+      Pliron's `lower/places.rs`) and Pliron's `holds_reference`
+      (`lower/abi.rs`).
+    - The checker's `fieldwise_initializer_sig` guard
+      (`method_calls/type_receivers.rs`).
+  - Keep `CheckedStorageField::reference`: it is upstream's
+    `isByReferenceCapture`, the capture's convention, not a declared
+    `ref` field.
   - Update `docs/architecture.md`'s `ref`-field passages and
     `docs/symbol-map.md` with the deletion.
   - Depends on R2667.
@@ -13174,7 +13178,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
   Problem: the checker, MIR, VM, and native backend keep paths for an element whose type is itself `ref[o] T`, though `List[ref[o] T]` and `Tuple[ref[o] T]` are now rejected at parse, as at the pin.
   - Sites: `infer_list_construction` and the `Tuple` arm of `infer_storage_value` in the checker, the element-slot comments in `crates/mojito-mir/src/mir/lower_stmt.rs` and `mir/verify/instr.rs`, `MirInstr`'s element-handle note in `mir.rs`, and `lower_make_ref` in `crates/mojito-pliron/src/lower/ctors.rs`.
-  - Some of these also serve closure capture storage's `ref` fields, the last struct that declares one (R2667). Delete only a branch whose sole trigger is a top-level reference element, and the rest with R2668.
+  - Some of these served closure capture storage's `ref` fields until R2667. Delete only a branch whose sole trigger is a top-level reference element, and the rest with R2668.
   - A bare `List[ref Int]` is a parse error too since R2537, so no source spelling forms a `Ty::Ref` element type.
   - Probe: the checker's element peels over an aggregate element type (`indexing.rs`'s element arms, `infer_reference_value`'s `Index` arm, `statements.rs`'s element read) fire on no corpus fixture. Once `!lit.ref` merges into `TyKind::Ref` (R2511) they would read through a `!lit.ref` alias element.
   - Depends on nothing.

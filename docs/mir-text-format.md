@@ -1361,8 +1361,9 @@ to `mojito-package 255` (R2480).
 Schema 1.225 gives a struct record the optional `ref_fields: [symbol,
 ...]` list, sorted, before `register_passable` (written only when
 non-empty): the fields its declaration marks `ref`
-(`MirStructDeclaration::ref_fields`, from `CheckedField::reference`, or a
-closure storage's reference captures). Lowering decides from it, never
+(`MirStructDeclaration::ref_fields`, from `CheckedField::reference`; a
+closure storage's by-reference capture is a `!lit.ref` value field and is
+not listed). Lowering decides from it, never
 from a field's `ref` type, whether a member place holds a reference that a
 read goes through and a borrow forwards (`place_holds_reference`), as
 upstream decides it from the field declaration. An older struct, which

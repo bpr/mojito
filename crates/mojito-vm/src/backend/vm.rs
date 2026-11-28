@@ -1990,8 +1990,8 @@ struct ContinuationAdapter {
 
 /// Build the VM registry from declaration metadata carried by MIR. Every
 /// instance of a template is held or none is: each has the template's
-/// unconditional register-passability, so instances disagree only through
-/// the reference field filter, and an erased instance
+/// unconditional register-passability, which the declared-`ref` field
+/// filter, reaching no struct, never splits, and an erased instance
 /// (`B$mono$V$REMOVED$ARG`) lays out as every instance agreeing on its
 /// kept arguments.
 fn build_structs(declarations: &mojito_mir::mir::MirDeclarations) -> HashMap<String, StructDef> {

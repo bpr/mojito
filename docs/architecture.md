@@ -2701,10 +2701,11 @@ typed as the field declares its handle, as upstream loads the field's
 slot through itself; and a subscript store's setter takes the same
 reference of its base. A `ref.make` therefore always borrows the storage
 its place designates and never forwards a handle that storage holds: a
-`ref s = self.src` binding, a `for x in self.src` loop's retained source,
-and a closure's `ref` capture field all load the stored handle the same
-way (`Flatten::bind_stored_handle`, `borrow_iteration_source`,
-`capture_storage_prologue`). A value read of a `ref` field is the
+`ref s = self.src` binding and a `for x in self.src` loop's retained
+source load the stored handle the same way (`Flatten::bind_stored_handle`,
+`borrow_iteration_source`), and so does a closure body's by-reference
+capture, from its storage's `!lit.ref` value field, declared no `ref`
+(`capture_storage_prologue`). A value read of a `ref` field is the
 field's `place.load`, typed as the handle its slot stores, and a `ref.read`
 of that handle, as upstream loads the field's `!lit.ref` and then loads
 through it (`Flatten::load_field_value`, `Flatten::field_load`,
@@ -3429,8 +3430,7 @@ to export one.
 
 A struct field is a reference by the same rule: a `ref` field is its
 declaration's fact, `StructInfo::ref_fields`, recorded at shell
-registration from the field's `ref` annotation (and, for a closure's
-storage, from its reference captures). A field read reads through
+registration from the field's `ref` annotation. A field read reads through
 (`infer_member`, `infer_reference_value` via `declared_field_reference`;
 MIR spells that read as the field's handle load and a `ref.read` of it),
 a field place stores a reference (`place_reference_storage`), and a
@@ -3454,8 +3454,14 @@ read from the package scope), and no element ever does. A handle's type
 `ref`-field store or augmented assignment, register-type closure's
 read-through, and the synthesized copy and move of a `ref` field all ask it,
 never a place's `TyKind::Ref` type. A capture reads through only a captured
-`ref` binding (`CheckedCapture::binds_reference`), and a closure storage's
-field is a reference field by `CheckedStorageField::reference`.
+`ref` binding (`CheckedCapture::binds_reference`). A closure storage's
+by-reference capture (`CheckedStorageField::reference`, upstream's
+`isByReferenceCapture`) is a `!lit.ref` value field over the storage's
+origin parameter, declared no `ref`: its `__init__` takes the capture as a
+`ref` parameter and stores the reference with a `place.store`, and the
+body loads it with a `ref.make` of the field and a `ref.read`, as
+upstream's `ClosureEmitter` spells `lit.ref.store` and
+`lit.ref.struct.ger` + `lit.ref.load`.
 
 Both backends decide by the same declarations. The VM and Pliron read
 through or write through a stored handle only where
@@ -7033,7 +7039,10 @@ move both store the handle the source field holds (`ref.make` of the
 source field, `place.store_ref` into `self`'s), since a load of such a
 field reads through it; the VM's `MakeRef` of a `ref`-typed place is the
 handle that place's storage holds, as the native address of such a place
-is the stored pointer's. Captures, variant
+is the stored pointer's. A closure storage's by-reference capture field is
+a `!lit.ref` value declared no `ref`, so its copy and move are the
+reference value's `place.load` or `place.move` and `place.store`, as
+upstream copies a `!lit.ref` trivially. Captures, variant
 payloads (moved in, MIR text 1.101), reference-read results, and
 `T(copy=x)` still find their constructor from the type (`mir::relocated_structs`, which closes over the
 fields only of a struct recording no such member).
@@ -8508,8 +8517,9 @@ point where a slot declared in a loop is uninitialized again.
   at most ten rounds (upstream's `loopLimit`), so a nested struct splits a
   level a round. A pointer field keeps the slot until its own slot takes
   the instance's pointer type and places past it read as the field's did
-  (R2181, R2182), and so does a `ref` field, whose own slot would need
-  each place past it to go `through` it (R2667). The `--timings` counters are `split_slots`
+  (R2181, R2182), and so does a `!lit.ref` field, a closure storage's
+  by-reference capture, which `splittable_type` refuses by its type
+  (R2676). The `--timings` counters are `split_slots`
   and `split_field_slots`.
 - **`mem-2-reg` runs before each round's `canonicalize`**
   (`analysis::MEM_2_REG`, `analysis/mem2reg.rs`, R787), upstream's
@@ -9535,10 +9545,13 @@ value's `field.get` are the identity, and a `Proj::Field` over it
 addresses offset 0, the field's storage. Three VM rules narrow the VM's
 representation, each decided in `build_structs`, and are the VM's alone:
 
-- A struct whose field is a reference stays boxed: a held struct's slot
-  is typed as the struct, not as a reference, and a held closure storage
-  of one `ref` capture loses its write through a `__call__` witness call
-  when the struct is held as its field (R2667). A struct held as its pointer field is a pointer
+- A struct declaring a `ref` field stays boxed, a filter no struct
+  reaches since closure storage declares none (R2668 deletes it). A
+  closure storage of one by-reference capture is held as its `!lit.ref`
+  field, as at the pin: its slot holds the reference value, and a
+  `ref.make` of its whole place is the slot's own address, never the
+  handle it holds, as upstream's `struct_gep` of a one-element struct is
+  the struct's. A struct held as its pointer field is a pointer
   value, as a `Pointer` slot is: its whole place is the pointer, a
   `Value::PlacePointer`.
 - Every instance of a template is held or none is: an erased instance

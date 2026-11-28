@@ -1003,8 +1003,8 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `indexing.rs` `place_reference_storage` asks it of a place. A `ref`
   struct field is likewise its declaration's fact,
   `StructInfo::{ref_fields, declares_ref_field}`, filled at shell
-  registration (`traits.rs`) and closure-storage registration
-  (`statements.rs`); `indexing.rs` `declared_field_reference` returns a
+  registration (`traits.rs`) only, since a closure storage's by-reference
+  capture is a `!lit.ref` value field; `indexing.rs` `declared_field_reference` returns a
   `ref` field's declared reference.
   `in_signature_scope` is a signature's value scope: the receiver and each
   parameter (`param_tys`, `statements.rs`) are declared, without storage,

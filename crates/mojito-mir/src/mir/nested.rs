@@ -997,21 +997,13 @@ fn lower_closure_storage(
         functions,
         declarations,
     );
-    let mut ref_fields: Vec<String> = storage
-        .declared
-        .fields
-        .iter()
-        .filter(|field| field.reference.is_some())
-        .map(|field| field.name.clone())
-        .collect();
-    ref_fields.sort();
     // Upstream's storage `__del__` is trivial exactly when the storage is
     // trivially register-passable (`ClosureEmitter`'s
     // `__del__is_trivial`), as are its copy and move.
     if !storage.declared.trivially_register_passable() {
         lower_synthesized_member(
             (name, &storage.param_decls),
-            (&storage.fields, &ref_fields),
+            (&storage.fields, &[]),
             SynthesizedMember::Destroy,
             functions,
             declarations,
@@ -1023,7 +1015,7 @@ fn lower_closure_storage(
     if !storage.declared.trivially_register_passable() {
         lower_synthesized_member(
             (name, &storage.param_decls),
-            (&storage.fields, &ref_fields),
+            (&storage.fields, &[]),
             SynthesizedMember::Move,
             functions,
             declarations,
@@ -1031,7 +1023,7 @@ fn lower_closure_storage(
         if copyable {
             lower_synthesized_member(
                 (name, &storage.param_decls),
-                (&storage.fields, &ref_fields),
+                (&storage.fields, &[]),
                 SynthesizedMember::Copy,
                 functions,
                 declarations,
@@ -1042,7 +1034,7 @@ fn lower_closure_storage(
         name: name.clone(),
         module: String::new(),
         fields: storage.fields.clone(),
-        ref_fields,
+        ref_fields: Vec::new(),
         fieldwise_init: true,
         param_decls: storage.param_decls.clone(),
         explicit_destructors: HashMap::new(),

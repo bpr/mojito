@@ -4600,10 +4600,13 @@ impl Checker {
     /// the storage the check recorded there, and return its type: a struct
     /// nested in the declaration, as upstream's `emitClosure` declares it,
     /// whose enclosing binders are implicit until the lift applies it to
-    /// them. It declares an origin parameter per reference field, which the
-    /// returned type applies to the captured place, as upstream's
+    /// them. It declares an origin parameter per by-reference capture, which
+    /// the returned type applies to the captured place, as upstream's
     /// `outlineAndPromoteOrigins` promotes the captured origins, and its
-    /// fields, which member access does not reach. It conforms to its
+    /// fields, which member access does not reach. A by-reference capture's
+    /// field is a `!lit.ref` value over that origin parameter, as upstream's
+    /// `emitClosure` declares the captured value's own type, so the storage
+    /// declares no `ref` field. It conforms to its
     /// closure trait, which a call through it binds against and which it
     /// prints as; it is `Copyable` and
     /// `ImplicitlyCopyable` when its captures are, and as register-passable
@@ -4649,12 +4652,6 @@ impl Checker {
                 (field.name.clone(), ty)
             })
             .collect();
-        let ref_fields = storage
-            .fields
-            .iter()
-            .filter(|field| field.reference.is_some())
-            .map(|field| field.name.clone())
-            .collect();
         let arguments = storage
             .origin_arguments
             .iter()
@@ -4681,7 +4678,7 @@ impl Checker {
                 conformance_conditions: HashMap::new(),
                 fields,
                 declared_field_names: Vec::new(),
-                ref_fields,
+                ref_fields: std::collections::BTreeSet::new(),
                 declared_field_types: Vec::new(),
                 field_origin_arguments: HashMap::new(),
                 associated: HashMap::new(),

@@ -1982,8 +1982,8 @@ fn lower_fieldwise_members(
         .iter()
         .map(|field| (field.field, field.ty.clone(), field.convention))
         .collect();
-    // A `ref` parameter, as the check publishes it for a field declared
-    // `ref`, binds the field's referent.
+    // A `ref` parameter, as a closure storage's by-reference capture takes
+    // its `!lit.ref` field, binds the field's referent.
     let referent = |ty: &Ty, convention: Option<ArgConvention>| match ty.kind() {
         TyKind::Ref(reference) if convention == Some(ArgConvention::Ref) => {
             Some(reference.referent.clone())
@@ -2038,10 +2038,9 @@ fn lower_fieldwise_members(
                     through: Some(var),
                 },
             });
-            instrs.push(MirInstr::StoreRef {
-                place,
-                reference: reg,
-            });
+            // The reference value is the field's value, stored as upstream's
+            // `lit.ref.store` of the argument into the field's GER.
+            instrs.push(MirInstr::Store { place, src: reg });
             continue;
         }
         reg_types.insert(reg.0, ty.clone());

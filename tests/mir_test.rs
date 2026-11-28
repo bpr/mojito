@@ -7139,6 +7139,45 @@ fn closure_storage_reference_fields_refer_through_its_origin_parameters() {
 }
 
 #[test]
+fn closure_storage_holds_reference_captures_as_reference_values() {
+    // As upstream's `ClosureEmitter`: a by-reference capture's field is an
+    // ordinary `!lit.ref` field, which the storage's `__init__` stores with a
+    // plain `lit.ref.store`; no field is declared `ref`.
+    let src = "def outer(v: Int) -> Int:\n    var k = v\n    var m = v\n    def f() {imm k, var m} -> Int:\n        return k + m\n    var g = f\n    return g()\n";
+    let mir = lower_program(&linked(src)).expect("checked lowering");
+    let storage = mir
+        .declarations
+        .structs
+        .iter()
+        .find(|declaration| declaration.name == "outer$f$__storage")
+        .expect("the storage struct");
+    assert!(storage.ref_fields.is_empty(), "{:?}", storage.ref_fields);
+    let members: Vec<_> = mir
+        .functions
+        .iter()
+        .filter(|(name, _)| name.starts_with("outer$f$__storage."))
+        .collect();
+    let init = &members
+        .iter()
+        .find(|(name, _)| name == "outer$f$__storage.__init__")
+        .expect("the storage initializer")
+        .1;
+    assert!(init.body.instrs.iter().any(|instr| matches!(
+        instr,
+        MirInstr::Store { place, src }
+            if matches!(place.proj.as_slice(), [Proj::Field(field)] if field == "k")
+                && matches!(init.reg_types.get(&src.0).map(Ty::kind), Some(TyKind::Ref(_)))
+    )));
+    assert!(!members.iter().any(|(_, function)| {
+        function
+            .body
+            .instrs
+            .iter()
+            .any(|instr| matches!(instr, MirInstr::StoreRef { .. }))
+    }));
+}
+
+#[test]
 fn origin_specialized_function_values_use_indirect_call_mir() {
     let src = "def borrow[origin: Origin[mut=True]](ref[origin] value: Int) -> ref[origin] Int:\n    return value\n\ndef main():\n    var value = 40\n    var function = borrow[origin_of(value)]\n    ref result = function(value)\n    result += 2\n";
     let program = linked(src);

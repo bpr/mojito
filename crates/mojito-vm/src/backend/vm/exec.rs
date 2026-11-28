@@ -349,8 +349,19 @@ impl VmBackend {
                 // pointer field, a `ref` field) designates the handle's
                 // referent, as the native address does: the reference is
                 // rooted there, so it outlives the slot holding the handle.
-                let (frame, slot, projection) =
-                    self.canonical_reference_parts(frame_id, vars, frame, slot, projection);
+                // A held struct's slot holds the value its one field is, a
+                // reference value included, so a reference to its whole
+                // place is the slot's own address, as upstream's
+                // `struct_gep` of a one-element struct is the struct's.
+                let held_root = frame == frame_id.0
+                    && slot == place.root as usize
+                    && projection.is_empty()
+                    && prog.held_field(place.root_ty.as_ref()).is_some();
+                let (frame, slot, projection) = if held_root {
+                    (frame, slot, projection)
+                } else {
+                    self.canonical_reference_parts(frame_id, vars, frame, slot, projection)
+                };
                 let handle = Value::Ref {
                     frame,
                     slot,
