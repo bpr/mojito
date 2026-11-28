@@ -275,7 +275,7 @@ fn call_of(
 
 /// How the constructor `symbol` takes the value of type `ty` it copies or
 /// moves: by the one parameter its declaration has after `out self`,
-/// positional or keyword-only, beside `ty`'s arguments for the struct
+/// positional or keyword-only and passed at its slot either way, beside `ty`'s arguments for the struct
 /// parameters the declaration restates. `None` for a constructor whose
 /// declaration is not at hand, which raises, or which takes anything else,
 /// or for a `ty` that applies fewer arguments than it restates, whose use
@@ -292,19 +292,15 @@ fn constructor_argument(
         && !declaration.raises
         && declaration.variadic.is_none()
         && declaration.kw_variadic.is_none();
-    let [name] = declaration.param_names.as_slice() else {
-        return None;
-    };
     let struct_arguments = if applied {
         restated_arguments(&declaration.param_decls, ty)?
     } else {
         Vec::new()
     };
-    initializer.then(|| ConstructorArgument {
-        name: name.clone(),
-        keyword: declaration.keyword_only == Some(0),
-        struct_arguments,
-    })
+    let [_] = declaration.param_names.as_slice() else {
+        return None;
+    };
+    initializer.then_some(ConstructorArgument { struct_arguments })
 }
 
 /// The arguments of the value type `ty` for the struct parameters `decls`
@@ -382,25 +378,20 @@ fn source_register(function: &mut MirFunction, dest: Reg, var: VarId, ty: Ty) ->
 }
 
 /// The call of `constructor` initializing `dest` from the register
-/// `source`, passed as `argument` says, as a construction `S(copy=x)` or
-/// `S(move=x^)` lowers to.
+/// `source`, passed at the constructor's one slot, as a construction
+/// `S(copy=x)` or `S(move=x^)` lowers to.
 fn constructor_call(
     dest: Reg,
     constructor: &str,
     source: Reg,
     argument: ConstructorArgument,
 ) -> MirInstr {
-    let (args, kwargs) = if argument.keyword {
-        (Vec::new(), vec![(argument.name, source)])
-    } else {
-        (vec![source], Vec::new())
-    };
     MirInstr::Call {
         dest,
         func: FuncRef::named(constructor),
         raises: None,
-        args,
-        kwargs,
+        args: vec![source],
+        kwargs: Vec::new(),
         capture_accesses: Vec::new(),
         param_arg_regs: Vec::new(),
         receiver: None,
@@ -409,12 +400,9 @@ fn constructor_call(
     }
 }
 
-/// The one parameter of a copy or move constructor after `out self`,
-/// whether a call passes it by keyword, and the struct arguments the call
-/// passes for the parameters the constructor restates.
+/// The struct arguments a call of a copy or move constructor passes for
+/// the parameters the constructor restates.
 struct ConstructorArgument {
-    name: String,
-    keyword: bool,
     struct_arguments: Vec<TyArg>,
 }
 

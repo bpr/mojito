@@ -1,8 +1,9 @@
 # Complete Call Applications: Staged Plan
 
 **Status:** plan recorded 2026-11-26. B1a–B1d (R2625, R2626, R2627,
-R2631), B2 (R2628), B1e (R2639, R2640, R2669), and B3a (R2629) have
-landed. B3b (R2630) remains.
+R2631), B2 (R2628), B1e (R2639, R2640, R2669), B3a (R2629), and B3b
+(R2630) have landed; deleting the dead call `kwargs` field (R2678) and
+the subscripts' keyword operands (R2679) remain.
 The scheduled tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir` track,
 one entry per slice below, chained by their Depends bullets. This document
 is their design record; update it as slices land.
@@ -421,6 +422,16 @@ are in dependency order.
   text schema.
 - Acceptance: `rg 'kwargs' crates/mojito-vm/src crates/mojito-pliron/src`
   finds no call-binding use.
+- Landed 2026-11-28, narrowed to the positional rule: the fill writes each
+  call in its callee's `CallLayout` (`mojito_ast::call`; the regular
+  parameters, the positional collector at its declared index, the keyword
+  collector last), the copy and move constructors, the closure storage
+  witness, the `Array` literal construction, and a subscript turned into
+  a call are synthesized positionally, and the verifier rejects a call
+  passing a keyword. Ownership, the inliner, `remove-unused-params`, the
+  VM, and Pliron bind operand *i* to layout slot *i*. The now-dead
+  `kwargs` field goes in R2678 (MIR text 1.243), and a subscript's
+  keyword operands, which still bind by name, in R2679.
 
 ## Out of scope
 

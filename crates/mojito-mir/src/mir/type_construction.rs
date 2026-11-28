@@ -196,8 +196,8 @@ pub fn construct_type_parameters<C: ConstructionTypes>(
 /// The copy construction (`S(copy=source)`) of the struct `ty` into `dest`.
 ///
 /// It is a call of the copy initializer the struct's member table records
-/// ([`MirDeclarations::copy_initializer`]) over the `copy=` keyword, which
-/// passes the struct's arguments as its `instantiated_args`; a struct whose
+/// ([`MirDeclarations::copy_initializer`]) passing the source at its one
+/// `copy` slot, which passes the struct's arguments as its `instantiated_args`; a struct whose
 /// copy is its trivial fieldwise copy records none, and copies by
 /// [`MirInstr::CopyValue`].
 pub fn struct_copy(dest: Reg, ty: &Ty, source: Reg, declarations: &MirDeclarations) -> MirInstr {
@@ -212,7 +212,7 @@ pub fn struct_copy(dest: Reg, ty: &Ty, source: Reg, declarations: &MirDeclaratio
         dest,
         initializer,
         struct_arguments(ty, initializer, declarations),
-        vec![("copy".to_string(), source)],
+        vec![source],
     )
 }
 
@@ -355,20 +355,20 @@ fn struct_arguments(ty: &Ty, initializer: &str, declarations: &MirDeclarations) 
     )
 }
 
-/// A call of the struct initializer `initializer` over the keyword
-/// `kwargs`, binding the struct's parameters by `instantiated_args`.
+/// A call of the struct initializer `initializer` passing `args` in its
+/// layout, binding the struct's parameters by `instantiated_args`.
 fn initializer_call(
     dest: Reg,
     initializer: &str,
     instantiated_args: Vec<TyArg>,
-    kwargs: Vec<(String, Reg)>,
+    args: Vec<Reg>,
 ) -> MirInstr {
     MirInstr::Call {
         dest,
         func: FuncRef::named(initializer),
         raises: None,
-        args: Vec::new(),
-        kwargs,
+        args,
+        kwargs: Vec::new(),
         capture_accesses: Vec::new(),
         param_arg_regs: Vec::new(),
         receiver: None,

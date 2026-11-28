@@ -302,10 +302,7 @@ impl VmBackend {
         kwargs: &[(String, Value)],
     ) -> Result<Value, RuntimeError> {
         let user_args = match prog.sigs.get(constructor) {
-            Some(signature) => {
-                self.bind_for_call(prog, constructor, signature, &args, kwargs)?
-                    .0
-            }
+            Some(signature) => self.bind_for_call(prog, constructor, signature, &args, kwargs)?,
             None => args,
         };
         self.construct_bound(prog, name, constructor, user_args)

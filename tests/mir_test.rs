@@ -176,7 +176,7 @@ fn dying_copy_at_read_parameter_lends_its_source() {
             MirInstr::DefVar { var, .. } => {
                 main.var_names[*var as usize].starts_with(mojito::mir::CALL_RESULT_SLOT)
             }
-            MirInstr::Call { kwargs, .. } => kwargs.iter().any(|(name, _)| name == "copy"),
+            MirInstr::Call { func, .. } => func.0.contains("__copyinit__"),
             _ => false,
         }),
         "{main:#?}"
@@ -229,7 +229,7 @@ fn dying_copy_at_read_receiver_lends_its_source() {
                 let name = &main.var_names[*var as usize];
                 name.starts_with(mojito::mir::CALL_RESULT_SLOT)
             }
-            MirInstr::Call { kwargs, .. } => kwargs.iter().any(|(name, _)| name == "copy"),
+            MirInstr::Call { func, .. } => func.0.contains("__copyinit__"),
             _ => false,
         }),
         "{main:#?}"
@@ -381,7 +381,7 @@ fn dying_copy_receiver_forwards_its_source() {
         assert!(
             !instrs.iter().any(|instr| matches!(
                 instr,
-                MirInstr::Call { kwargs, .. } if kwargs.iter().any(|(name, _)| name == "copy")
+                MirInstr::Call { func, .. } if func.0.contains("__copyinit__")
             )),
             "{function:#?}"
         );
@@ -4092,9 +4092,10 @@ fn pointer_construction_calls_its_initializer_with_an_owner_loan() {
     assert!(
         instrs.iter().any(|instr| matches!(
             instr,
-            MirInstr::Call { func, kwargs, .. }
+            MirInstr::Call { func, args, .. }
                 if func.0.starts_with("Pointer.__init__")
-                    && kwargs.iter().any(|(name, _)| name == "to")
+                    && func.0.contains("$kw$to")
+                    && args.len() == 1
         )),
         "construction calls the declared `to=` initializer"
     );
@@ -4945,12 +4946,8 @@ def main():
     let copies: Vec<bool> = nested_instructions(&main.body)
         .into_iter()
         .filter_map(|instruction| match instruction {
-            MirInstr::Call {
-                func, args, kwargs, ..
-            } if func.0.ends_with("__copyinit__") => {
-                let source = args
-                    .first()
-                    .or_else(|| kwargs.first().map(|(_, reg)| reg))?;
+            MirInstr::Call { func, args, .. } if func.0.ends_with("__copyinit__") => {
+                let source = args.first()?;
                 Some(matches!(
                     main.reg_types.get(&source.0).map(Ty::kind),
                     Some(TyKind::Ref(_))
@@ -6444,10 +6441,9 @@ fn by_value_operands_name_no_storage() {
     let copies: Vec<_> = instructions
         .iter()
         .filter_map(|instruction| match instruction {
-            MirInstr::Call { kwargs, .. } if kwargs.iter().any(|(name, _)| name == "copy") => Some(
-                kwargs
-                    .iter()
-                    .map(|(_, reg)| addresses.made(*reg))
+            MirInstr::Call { func, args, .. } if func.0.contains("__copyinit__") => Some(
+                args.iter()
+                    .map(|reg| addresses.made(*reg))
                     .collect::<Vec<_>>(),
             ),
             _ => None,
@@ -8415,9 +8411,9 @@ fn augmented_reference_getter_store_calls_the_dunder_in_place() {
         !bump.iter().any(|instr| match instr {
             MirInstr::ReadRef { .. } | MirInstr::WriteRef { .. } => true,
             MirInstr::UseVar { mode, .. } => *mode == UseMode::Move,
-            MirInstr::Call { kwargs, .. } => kwargs
-                .iter()
-                .any(|(name, _)| name == "copy" || name == "move"),
+            MirInstr::Call { func, .. } => {
+                func.0.contains("__copyinit__") || func.0.contains("__moveinit__")
+            }
             _ => false,
         }),
         "{bump:#?}"
@@ -8640,12 +8636,8 @@ fn copy_sources_are_references(
     nested_instructions(&function.body)
         .into_iter()
         .filter_map(|instruction| match instruction {
-            MirInstr::Call {
-                func, args, kwargs, ..
-            } if func.0.ends_with("__copyinit__") => {
-                let source = args
-                    .first()
-                    .or_else(|| kwargs.first().map(|(_, reg)| reg))?;
+            MirInstr::Call { func, args, .. } if func.0.ends_with("__copyinit__") => {
+                let source = args.first()?;
                 Some(matches!(
                     function.reg_types.get(&source.0).map(Ty::kind),
                     Some(TyKind::Ref(_))

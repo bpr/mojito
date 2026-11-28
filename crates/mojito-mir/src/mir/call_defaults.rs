@@ -40,7 +40,9 @@ use crate::mir::{
     mir_place_handle_ty, nested_instructions, terminator_regs_mut,
 };
 use mojito_ast::ast::{ArgConvention, FORWARDED_KWARGS_NAME};
-use mojito_ast::call::{ArgSlot, CallVariadics, match_call_slots};
+use mojito_ast::call::{
+    ArgSlot, CallLayout, CallVariadics, LayoutSlot, bind_spread, match_call_slots,
+};
 use mojito_checked::checked::{CheckedCallArgumentSource, CheckedConst};
 use mojito_checked::declaration::TraitRequirement;
 use mojito_common::token::SourceSpan;
@@ -446,6 +448,14 @@ fn fill_call(
     {
         collect_contract_arguments(call, position, callee, function, site.args[position]);
     }
+    if !matches!(instruction, MirInstr::MultiIndex { .. })
+        && let Err(error) = place_positionally(&mut site, &callee.shape())
+    {
+        invariant_errors.push(format!(
+            "{}: a call of '{}' does not bind its callee's parameters in order: {error}",
+            caller.name, site.callee
+        ));
+    }
     site.store(&mut instruction, &sources);
     instruction
 }
@@ -577,6 +587,8 @@ struct CallShape<'a> {
     kw_variadic: Option<&'a Ty>,
     /// The callee's own compile-time parameters a call binds by position.
     param_decls: std::borrow::Cow<'a, [ParamDecl]>,
+    /// The operand layout the filled call passes.
+    layout: CallLayout,
 }
 
 impl<'a> From<&'a MirFunctionDeclaration> for CallShape<'a> {
@@ -590,6 +602,7 @@ impl<'a> From<&'a MirFunctionDeclaration> for CallShape<'a> {
             variadic_convention: declaration.variadic_convention,
             kw_variadic: declaration.kw_variadic.as_ref(),
             param_decls: declaration.argument_view(),
+            layout: declaration.call_layout(),
         }
     }
 }
@@ -618,6 +631,7 @@ impl<'a> DefaultedCallee<'a> {
                 variadic_convention: requirement.variadic_convention,
                 kw_variadic: requirement.kw_variadic.as_ref(),
                 param_decls: ParamDecl::argument_view(&requirement.param_decls),
+                layout: requirement.call_layout(),
             },
         }
     }
@@ -740,7 +754,7 @@ fn collect_through_contract(
     let Some(TyKind::Func(contract)) = function.reg_types.get(&callee.0).map(Ty::kind) else {
         return;
     };
-    if contract.kw_variadic.is_none() {
+    if contract.kw_variadic.is_none() && kwargs.is_empty() {
         return;
     }
     let contract = contract.clone();
@@ -753,6 +767,7 @@ fn collect_through_contract(
         variadic_convention: None,
         kw_variadic: contract.kw_variadic.as_ref(),
         param_decls: std::borrow::Cow::Borrowed(&[]),
+        layout: contract.call_layout(),
     };
     let mut site = Site {
         dest: *dest,
@@ -766,7 +781,7 @@ fn collect_through_contract(
         self_type: None,
     };
     let location = function.spans.0.get(&dest.0).map(|(span, _)| span.clone());
-    if build_keyword_collector(
+    let built = build_keyword_collector(
         &mut site,
         &shape,
         function,
@@ -774,10 +789,55 @@ fn collect_through_contract(
         location.as_ref(),
         prelude,
     )
-    .is_ok_and(|built| built)
-    {
+    .is_ok_and(|built| built);
+    if place_positionally(&mut site, &shape).is_ok() || built {
         site.store(instruction, &[]);
     }
+}
+
+/// Write `site`'s operands in its callee's layout ([`CallLayout`]), as
+/// upstream's call passes one operand per declared parameter in order:
+/// each keyword operand at the parameter it names, the positional
+/// collector alone at its slot, and the keyword collector the call built
+/// or forwards at the last. An error says why the operands do not bind
+/// every slot so.
+fn place_positionally(site: &mut Site, shape: &CallShape<'_>) -> Result<(), String> {
+    let skip = site.leading;
+    let keywords: Vec<&str> = site.kwargs.iter().map(|(name, _)| name.as_str()).collect();
+    let matched = match_call_slots(
+        shape.param_names.get(skip..).unwrap_or_default(),
+        shape.required.get(skip..).unwrap_or_default(),
+        shape
+            .positional_only
+            .and_then(|limit| limit.checked_sub(skip)),
+        shape.keyword_only.and_then(|limit| limit.checked_sub(skip)),
+        site.args.len(),
+        &keywords,
+        CallVariadics {
+            positional: shape.variadic.is_some(),
+            keyword: shape.kw_variadic.is_some(),
+        },
+    )
+    .map_err(|error| format!("{error:?}"))?;
+    if let Some(spread) = site.spread {
+        bind_spread(&matched, spread).map_err(|error| format!("{error:?}"))?;
+    }
+    let layout = shape.layout.after(skip);
+    let keyword_operands: Vec<Reg> = site.kwargs.iter().map(|(_, register)| *register).collect();
+    // A call without keywords of a callee without collectors passes its
+    // operands in order already, short of any trailing default it leaves
+    // to the callee (through a function value whose target it does not
+    // hold).
+    if keyword_operands.is_empty() && layout.len() == layout.regular {
+        return Ok(());
+    }
+    let placed = layout
+        .place(&matched, &site.args, &keyword_operands)
+        .ok_or_else(|| "a slot is left out, or a collector is not passed whole".to_string())?;
+    site.spread = layout.position(LayoutSlot::Variadic);
+    site.args = placed;
+    site.kwargs.clear();
+    Ok(())
 }
 
 /// Pass the keyword collector a call's `shape` declares as the call's one

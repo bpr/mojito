@@ -46,6 +46,17 @@ pub(super) fn verify_call_instruction(
     errors: &mut Vec<String>,
 ) {
     let prefix = cx.prefix;
+    if let MirInstr::Call { kwargs, .. }
+    | MirInstr::MethodCall { kwargs, .. }
+    | MirInstr::CallIndirect { kwargs, .. } = instruction
+        && !kwargs.is_empty()
+    {
+        let names: Vec<&str> = kwargs.iter().map(|(name, _)| name.as_str()).collect();
+        errors.push(format!(
+            "{prefix}: a call passes keyword operands below lowering ({})",
+            names.join(", ")
+        ));
+    }
     match instruction {
         MirInstr::Call {
             func: FuncRef(callee),
@@ -70,7 +81,7 @@ pub(super) fn verify_call_instruction(
                 );
             }
             if let Some(declaration) = declared(cx.declarations, callee) {
-                verify_collector_passed(prefix, declaration, *spread, kwargs, errors);
+                verify_collector_passed(prefix, declaration, args.len(), *spread, errors);
                 let parameters = crate::mir::call_operand_parameters(
                     callee,
                     declaration,
@@ -197,7 +208,7 @@ pub(super) fn verify_call_instruction(
                 None => {}
             }
             if let Some(declaration) = declared(cx.declarations, callee) {
-                verify_collector_passed(prefix, declaration, *spread, kwargs, errors);
+                verify_collector_passed(prefix, declaration, args.len(), *spread, errors);
                 // The call takes ownership of its receiver, by `var` or
                 // `deinit`, exactly as the callee's receiver does, as
                 // upstream's call reads the convention off its callee's type.
@@ -422,30 +433,29 @@ fn verify_pack_spread(
 }
 
 /// A call of a declared callee that collects a positional pack passes it
-/// as one operand ([`verify_pack_spread`]), and one that collects keywords
-/// passes its keyword collector as its `**` operand, as upstream's call
-/// passes the pack and the dictionary it builds; no backend collects the
-/// overflow itself.
+/// as one operand ([`verify_pack_spread`]) at the collector's slot of the
+/// callee's layout, and one that collects keywords passes its keyword
+/// collector at the last, as upstream's call passes the pack and the
+/// dictionary it builds; no backend collects the overflow itself.
 fn verify_collector_passed(
     prefix: &str,
     declaration: &MirFunctionDeclaration,
+    passed: usize,
     spread: Option<usize>,
-    kwargs: &[(String, Reg)],
     errors: &mut Vec<String>,
 ) {
-    if declaration.variadic.is_some() && spread.is_none() {
+    let layout = declaration.call_layout();
+    if declaration.variadic.is_some()
+        && (spread.is_none() || spread != layout.position(mojito_ast::call::LayoutSlot::Variadic))
+    {
         errors.push(format!(
-            "{prefix}: a call of '{}' passes no positional collector",
+            "{prefix}: a call of '{}' passes no positional collector at its slot",
             declaration.lowered_name
         ));
     }
-    if declaration.kw_variadic.is_some()
-        && !kwargs
-            .iter()
-            .any(|(name, _)| name == mojito_ast::ast::FORWARDED_KWARGS_NAME)
-    {
+    if declaration.kw_variadic.is_some() && passed != layout.len() {
         errors.push(format!(
-            "{prefix}: a call of '{}' passes no keyword collector",
+            "{prefix}: a call of '{}' passes no keyword collector at its slot",
             declaration.lowered_name
         ));
     }

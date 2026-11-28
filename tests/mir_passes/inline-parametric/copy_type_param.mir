@@ -125,7 +125,7 @@ artifact {
           bb0 {
             instructions: [
               ref.make { dest: %r0, place: place { root: $v0, root_type: present(struct_type { name: Counter, arguments: [] }), projections: [], type: present(struct_type { name: Counter, arguments: [] }), through: absent } },
-              call { dest: %r1, func: "Counter.__copyinit__", raises: absent, args: [], kwargs: [keyword { name: copy, value: %r0 }], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
+              call { dest: %r1, func: "Counter.__copyinit__", raises: absent, args: [%r0], kwargs: [], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
             ],
             terminator: return { value: present(%r1) }
           }

@@ -181,7 +181,9 @@
 use super::pre_elaboration::{CallGraphPass, Callees, Cycles};
 use super::region_walk::region_op;
 use mojito_ast::ast::{ArgConvention, Dtype, FORWARDED_KWARGS_NAME};
-use mojito_ast::call::{ArgSlot, CallSlots, CallVariadics, bind_spread, match_call_slots};
+use mojito_ast::call::{
+    ArgSlot, CallSlots, CallVariadics, LayoutSlot, bind_spread, match_call_slots,
+};
 use mojito_checked::checked::ComptimeSequence;
 use mojito_checked::checked::{CheckedCallArgumentSource, CheckedConst, CheckedResultAdapter};
 use mojito_checked::declaration::{InlineLevel, SlotParameter};
@@ -595,11 +597,34 @@ struct CallArguments<'a> {
 impl CallArguments<'_> {
     /// The argument each of `declaration`'s regular parameters past its
     /// first `captured`, a nested `def`'s captures, takes, and the
-    /// arguments its collectors take, as the shared call matcher binds
-    /// them; `None` when the call does not bind.
+    /// argument its positional collector takes: the operand at its slot of
+    /// the callee's layout ([`mojito_ast::call::CallLayout`]), the keyword collector's apart
+    /// ([`Self::keyword_collector`]), or for a subscript still passing
+    /// keywords as the shared call matcher binds them; `None` when the
+    /// call does not bind.
     fn slots(&self, declaration: &MirFunctionDeclaration, captured: usize) -> Option<CallSlots> {
         if declaration.required.len() != declaration.param_names.len() {
             return None;
+        }
+        if self.kwargs.is_empty() {
+            let operands = declaration
+                .call_layout()
+                .after(captured)
+                .bind(
+                    declaration.param_names.get(captured..)?,
+                    declaration.required.get(captured..)?,
+                    self.args.len(),
+                )
+                .ok()?;
+            return Some(CallSlots {
+                slots: operands
+                    .regular
+                    .iter()
+                    .map(|operand| operand.map_or(ArgSlot::Default, ArgSlot::Positional))
+                    .collect(),
+                positional_overflow: operands.variadic.into_iter().collect(),
+                keyword_overflow: Vec::new(),
+            });
         }
         let keywords: Vec<&str> = self.kwargs.iter().map(|(name, _)| name.as_str()).collect();
         let marker = |index: Option<usize>| {
@@ -618,6 +643,23 @@ impl CallArguments<'_> {
             },
         )
         .ok()
+    }
+
+    /// The operand a positional call passes `declaration`'s keyword
+    /// collector at, past its first `captured` parameters.
+    fn keyword_collector(
+        &self,
+        declaration: &MirFunctionDeclaration,
+        captured: usize,
+    ) -> Option<Reg> {
+        if !self.kwargs.is_empty() {
+            return None;
+        }
+        declaration
+            .call_layout()
+            .after(captured)
+            .position(LayoutSlot::KwVariadic)
+            .and_then(|position| self.args.get(position).copied())
     }
 }
 
@@ -1371,15 +1413,25 @@ impl<'c> Inliner<'_, 'c> {
             .filter_map(|index| call.kwarg_places.get(keyword_indexes[index]).cloned())
             .collect();
         let mut dropped = !positional.is_empty() || !keyword.is_empty();
-        let (spread, forwarded, removed_collector) =
-            collector_operands(spread, forwarded, declaration, full_declaration, args.len())?;
-        dropped |= removed_collector;
         let call = CallArguments {
             args: &args,
             arg_places: &arg_places,
             kwargs: &kwargs,
             kwarg_places: &kwarg_places,
         };
+        let forwarded = forwarded.or_else(|| call.keyword_collector(declaration, captures.len()));
+        let collector_at = declaration
+            .call_layout()
+            .after(captures.len())
+            .position(LayoutSlot::Variadic);
+        let (spread, forwarded, removed_collector) = collector_operands(
+            spread,
+            forwarded,
+            declaration,
+            full_declaration,
+            collector_at,
+        )?;
+        dropped |= removed_collector;
         let receives = match receiver {
             Some(Receiver::Argument(_)) if !declaration.has_receiver => {
                 dropped = true;
@@ -2367,8 +2419,8 @@ fn merge_callee_removals(
 }
 
 /// The collector operands a call passes its callee's reduced
-/// `declaration`: the spread's position among the kept arguments, which
-/// stays the last, and the forwarded `**kwargs^` register, each `None`
+/// `declaration`: the spread's position among the kept arguments, its
+/// collector's slot `collector_at`, and the forwarded `**kwargs^` register, each `None`
 /// when the generator removed its collector, which the third value
 /// reports as a dropped operand; `None` for a forward into a callee that
 /// declares no keyword collector, which the pin rejects.
@@ -2377,11 +2429,11 @@ fn collector_operands(
     forwarded: Option<Reg>,
     declaration: &MirFunctionDeclaration,
     full_declaration: &MirFunctionDeclaration,
-    arguments: usize,
+    collector_at: Option<usize>,
 ) -> Option<(Option<usize>, Option<Reg>, bool)> {
     let mut dropped = false;
     let spread = match spread {
-        Some(_) if declaration.variadic.is_some() => Some(arguments.checked_sub(1)?),
+        Some(_) if declaration.variadic.is_some() => Some(collector_at?),
         Some(_) => {
             dropped = true;
             None

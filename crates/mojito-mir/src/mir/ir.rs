@@ -481,9 +481,10 @@ pub fn dunder_method_call(
 /// Rewrite a subscript store `instruction` into the call it is; returns
 /// whether it was one.
 ///
-/// The call is `object.__setitem__(indexes..., keywords..., value)`, its
-/// `None` result `dest`, as upstream's `a[i] = v` is that call. The value is
-/// the last keyword argument. Where the setter, so `declared`, collects its
+/// The call is `object.__setitem__(indexes..., value)` in the setter's
+/// layout ([`placed_operands`]), its `None` result `dest`, as upstream's
+/// `a[i] = v` is that call: the value binds the parameter its keyword
+/// names. Where the setter, so `declared`, collects its
 /// indexes, each with its place, the collector
 /// the store builds is the operand the call spreads, as a call building
 /// one passes it. The call takes the contract's target, compile-time
@@ -520,7 +521,7 @@ pub fn subscript_store_call(
         .chain(std::iter::once((value_keyword, value)))
         .collect::<Vec<_>>();
     let call = *call;
-    let spread = collector_operand(declared, positional.len(), &kwargs);
+    let (positional, kwargs, spread) = placed_operands(declared, positional, kwargs);
     *instruction = MirInstr::MethodCall {
         dest,
         recv: receiver,
@@ -590,7 +591,7 @@ pub fn receiverless_subscript_call(
                 return false;
             }
         };
-    let spread = collector_operand(declared, args.len(), &kwargs);
+    let (args, kwargs, spread) = placed_operands(declared, args, kwargs);
     *instruction = MirInstr::Call {
         dest,
         func: FuncRef::named(&call.target),
@@ -1183,32 +1184,39 @@ pub fn addressed_slots(block: &MirBlock) -> BTreeSet<VarId> {
     addressed
 }
 
-/// The position of the operand a call passing `positional` operands and
-/// `kwargs` to a function so `declared` spreads into its positional
-/// collector: the collector a subscript builds, its one overflow operand.
-fn collector_operand(
+/// The operands of the call a subscript passing `positional` operands
+/// and `kwargs` to a function so `declared` becomes, in `declared`'s layout
+/// ([`mojito_ast::call::CallLayout`]), each keyword operand at the slot it
+/// names, beside the position of the collector the subscript builds, as
+/// upstream's `a[i] = v` is the positional `__setitem__` call. A subscript
+/// whose operands do not fill every slot keeps them as it passes them.
+fn placed_operands(
     declared: &MirFunctionDeclaration,
-    positional: usize,
-    kwargs: &[(String, Reg)],
-) -> Option<usize> {
-    declared.variadic.as_ref()?;
+    positional: Vec<Reg>,
+    kwargs: Vec<(String, Reg)>,
+) -> (Vec<Reg>, Vec<(String, Reg)>, Option<usize>) {
     let keywords: Vec<&str> = kwargs.iter().map(|(name, _)| name.as_str()).collect();
-    mojito_ast::call::match_call_slots(
+    let layout = declared.call_layout();
+    let keyword_operands: Vec<Reg> = kwargs.iter().map(|(_, reg)| *reg).collect();
+    let placed = mojito_ast::call::match_call_slots(
         &declared.param_names,
         &declared.required,
         declared.positional_only,
         declared.keyword_only,
-        positional,
+        positional.len(),
         &keywords,
         mojito_ast::call::CallVariadics {
-            positional: true,
+            positional: declared.variadic.is_some(),
             keyword: declared.kw_variadic.is_some(),
         },
     )
-    .ok()?
-    .positional_overflow
-    .first()
-    .copied()
+    .ok()
+    .and_then(|matched| layout.place(&matched, &positional, &keyword_operands));
+    let collector = layout.position(mojito_ast::call::LayoutSlot::Variadic);
+    match placed {
+        Some(args) => (args, Vec::new(), collector),
+        None => (positional, kwargs, collector),
+    }
 }
 
 /// The renumbering [`retire_slots`] and [`retire_parameters`] share. A

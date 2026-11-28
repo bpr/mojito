@@ -6,6 +6,7 @@
 
 use crate::checked::{CheckedConst, ExplicitDestroyInfo, StructConformance};
 use mojito_ast::ast::{ArgConvention, CONTEXTUAL_SENTINEL, Decorator, ExprKind};
+use mojito_ast::call::{CallLayout, LayoutSlot};
 use mojito_common::error::TypeError;
 use mojito_symbol::symbol::{
     OverloadFamily, OverloadSets, SignatureKey, TRAIT_DISPATCH, method_symbol, overload_family,
@@ -646,6 +647,18 @@ pub struct TraitRequirement {
     pub return_type: Ty,
 }
 
+impl TraitRequirement {
+    /// The operand layout a call through a bound passes, its receiver
+    /// aside, as [`FunctionDeclaration::call_layout`].
+    pub fn call_layout(&self) -> CallLayout {
+        CallLayout::new(
+            self.param_names.len(),
+            self.variadic.as_ref().map(|_| self.variadic_index),
+            self.kw_variadic.as_ref().map(|_| None),
+        )
+    }
+}
+
 /// A struct's explicit-destruction obligation, apart from its destructors,
 /// which every struct may declare.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -802,29 +815,27 @@ impl FunctionDeclaration {
     /// parameters with the positional collector at `variadic_index` among
     /// them and the keyword collector at `kw_variadic_index` among both.
     pub fn slot_parameter(&self, slot: usize) -> SlotParameter {
-        let Some(mut index) = slot.checked_sub(usize::from(self.has_receiver)) else {
+        let Some(index) = slot.checked_sub(usize::from(self.has_receiver)) else {
             return SlotParameter::Receiver;
         };
-        let positional = self
-            .variadic
-            .as_ref()
-            .map(|_| self.variadic_index.unwrap_or(self.param_names.len()));
-        if self.kw_variadic.is_some() {
-            let keyword = self
-                .kw_variadic_index
-                .unwrap_or_else(|| self.param_names.len() + usize::from(positional.is_some()));
-            if index == keyword {
-                return SlotParameter::KwVariadic;
-            }
-            index -= usize::from(index > keyword);
+        let layout = self.call_layout();
+        match layout.slot(index) {
+            Some(LayoutSlot::KwVariadic) => SlotParameter::KwVariadic,
+            Some(LayoutSlot::Variadic) => SlotParameter::Variadic,
+            Some(LayoutSlot::Regular(index)) => SlotParameter::Position(index),
+            None => SlotParameter::Position(index - (layout.len() - layout.regular)),
         }
-        if let Some(positional) = positional {
-            if index == positional {
-                return SlotParameter::Variadic;
-            }
-            index -= usize::from(index > positional);
-        }
-        SlotParameter::Position(index)
+    }
+
+    /// The operand layout a call of the function passes, its receiver
+    /// aside: one operand per regular parameter, with each collector at
+    /// its declared position.
+    pub fn call_layout(&self) -> CallLayout {
+        CallLayout::new(
+            self.param_names.len(),
+            self.variadic.as_ref().map(|_| self.variadic_index),
+            self.kw_variadic.as_ref().map(|_| self.kw_variadic_index),
+        )
     }
 
     /// The overload set the function belongs to, beside its source arity;

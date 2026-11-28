@@ -885,10 +885,11 @@ fn verifier_requires_a_reference_at_a_memory_only_read_argument() {
     );
 }
 
-/// A keyword operand at a by-address parameter must be a reference too, as
-/// upstream's `lit.call` takes a `!lit.ref` wherever the signature does,
-/// however the call site spelled the operand: the copy initializer's
-/// `copy=` and a method's keyword-only memory-only `read` argument alike.
+/// A keyword-spelled operand at a by-address parameter must be a reference
+/// too, as upstream's `lit.call` takes a `!lit.ref` wherever the signature
+/// does, however the call site spelled the operand: the copy initializer's
+/// `copy=` and a method's keyword-only memory-only `read` argument alike,
+/// each passed at its parameter's slot.
 #[test]
 fn verifier_requires_a_reference_at_a_keyword_by_address_argument() {
     let source = "struct Big(Copyable):\n    var a: String\n\n    def __init__(out self, a: String):\n        self.a = a\n\n    def __init__(out self, *, copy: Self):\n        self.a = copy.a\n\n    def take(self, *, other: Big) -> Int:\n        return other.a.byte_length()\n\ndef main():\n    var b = Big(\"q\")\n    var c = Big(copy=b)\n    print(b.take(other=c))\n";
@@ -901,11 +902,11 @@ fn verifier_requires_a_reference_at_a_keyword_by_address_argument() {
     for (method, needle) in [
         (
             false,
-            "keyword argument 'copy' of 'Big.__copyinit__' is received by address but passes a Big value",
+            "argument 0 of 'Big.__copyinit__' is received by address but passes a Big value",
         ),
         (
             true,
-            "keyword argument 'other' of 'Big.take' is received by address but passes a Big value",
+            "argument 0 of 'Big.take' is received by address but passes a Big value",
         ),
     ] {
         let mut mir = mir.clone();
@@ -913,16 +914,12 @@ fn verifier_requires_a_reference_at_a_keyword_by_address_argument() {
         let argument = leaf_instructions_mut(&mut main.body)
             .into_iter()
             .find_map(|instruction| match instruction {
-                MirInstr::Call { func, kwargs, .. }
-                    if !method && func.0.contains("__copyinit__") =>
-                {
-                    Some(kwargs[0].1)
+                MirInstr::Call { func, args, .. } if !method && func.0.contains("__copyinit__") => {
+                    Some(args[0])
                 }
                 MirInstr::MethodCall {
-                    method: name,
-                    kwargs,
-                    ..
-                } if method && name == "take" => Some(kwargs[0].1),
+                    method: name, args, ..
+                } if method && name == "take" => Some(args[0]),
                 _ => None,
             })
             .expect("main passes the keyword operand");
@@ -957,19 +954,47 @@ fn verifier_compares_a_keyword_operand_type_against_its_parameter() {
     instructions
         .into_iter()
         .find_map(|instruction| match instruction {
-            MirInstr::Call { func, kwargs, .. } if func.0.contains("__copyinit__") => Some(kwargs),
+            MirInstr::Call { func, args, .. } if func.0.contains("__copyinit__") => Some(args),
             _ => None,
         })
-        .expect("main copies Big")[0]
-        .1 = string;
+        .expect("main copies Big")[0] = string;
     expect_finding(
         &mir,
-        "keyword argument 'copy' of 'Big.__copyinit__' has type String, declared Big",
+        "argument 0 of 'Big.__copyinit__' has type String, declared Big",
     );
 }
 
-/// A call of a variadic callee passes its pack as one spread operand,
-/// which binds the collector, so the keyword operands after it bind their
+/// A call is positional below lowering, as upstream's is after sema:
+/// lowering places each keyword argument at its parameter's slot, and the
+/// verifier rejects a call still passing one by name.
+#[test]
+fn verifier_rejects_a_keyword_operand_below_lowering() {
+    let source =
+        "def f(a: Int, *, b: Int) -> Int:\n    return a + b\n\ndef main():\n    print(f(1, b=2))\n";
+    let mut mir = lower_linked_source(source);
+    let errors = verify(&mir);
+    assert!(
+        errors.is_empty(),
+        "the positional call verifies: {errors:?}"
+    );
+    let main = function_named(&mut mir, "main");
+    let (args, kwargs) = leaf_instructions_mut(&mut main.body)
+        .into_iter()
+        .find_map(|instruction| match instruction {
+            MirInstr::Call {
+                func, args, kwargs, ..
+            } if func.0 == "f" => Some((args, kwargs)),
+            _ => None,
+        })
+        .expect("main calls f");
+    assert_eq!(args.len(), 2, "the keyword operand is at its slot");
+    let operand = args.pop().expect("the call passes b");
+    kwargs.push(("b".to_string(), operand));
+    expect_finding(&mir, "a call passes keyword operands below lowering (b)");
+}
+
+/// A call of a variadic callee passes its pack as one spread operand at
+/// the collector's slot, so the keyword-only operands after it bind their
 /// parameters and are compared against them.
 #[test]
 fn verifier_compares_a_variadic_call_keyword_operand_type() {
@@ -990,18 +1015,14 @@ fn verifier_compares_a_variadic_call_keyword_operand_type() {
         .find_map(|instruction| match instruction {
             MirInstr::Call {
                 func,
-                kwargs,
+                args,
                 spread: Some(_),
                 ..
-            } if func.0 == "g" => Some(kwargs),
+            } if func.0 == "g" => Some(args),
             _ => None,
         })
-        .expect("main calls g with its pack spread")[0]
-        .1 = string;
-    expect_finding(
-        &mir,
-        "keyword argument 'tag' of 'g' has type String, declared Int",
-    );
+        .expect("main calls g with its pack spread")[1] = string;
+    expect_finding(&mir, "argument 1 of 'g' has type String, declared Int");
 }
 
 /// A memory-only `read self` receiver is received by address, as
@@ -1278,10 +1299,7 @@ fn verifier_requires_a_reference_at_an_indirect_memory_only_read_argument() {
         let argument = leaf_instructions_mut(&mut body.body)
             .into_iter()
             .find_map(|instruction| match instruction {
-                MirInstr::CallIndirect { args, kwargs, .. } => args
-                    .first()
-                    .copied()
-                    .or_else(|| kwargs.first().map(|(_, register)| *register)),
+                MirInstr::CallIndirect { args, .. } => args.first().copied(),
                 _ => None,
             })
             .expect("the caller calls through its function value");

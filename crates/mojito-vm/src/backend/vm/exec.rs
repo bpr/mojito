@@ -1098,7 +1098,7 @@ impl VmBackend {
                         .collect();
                     let bound = match prog.sigs.get(&func.0) {
                         Some(signature) => {
-                            self.bind_for_call(prog, &func.0, signature, &argv, &kw)?.0
+                            self.bind_for_call(prog, &func.0, signature, &argv, &kw)?
                         }
                         None => argv,
                     };
@@ -1203,16 +1203,13 @@ impl VmBackend {
                     .map(|(name, register)| (name.clone(), operand(register)))
                     .collect();
                 let bound = match prog.sigs.get(&function) {
-                    Some(signature) => {
-                        self.bind_for_closure_call(
-                            prog,
-                            &function,
-                            signature,
-                            &positional,
-                            &keywords,
-                        )?
-                        .0
-                    }
+                    Some(signature) => self.bind_for_closure_call(
+                        prog,
+                        &function,
+                        signature,
+                        &positional,
+                        &keywords,
+                    )?,
                     None => positional,
                 };
                 check_reference_arguments(&prog.mir.functions[index].1, &function, &bound)?;

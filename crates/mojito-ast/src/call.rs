@@ -294,6 +294,184 @@ pub fn match_fieldwise_slots(
     .map(|matched| matched.slots)
 }
 
+/// The parameter one operand of a positional call binds, in its callee's
+/// [`CallLayout`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayoutSlot {
+    /// The regular parameter at this index.
+    Regular(usize),
+    /// The positional collector (`*args`).
+    Variadic,
+    /// The keyword collector (`**kwargs`).
+    KwVariadic,
+}
+
+/// The operand layout of a call below MIR lowering.
+///
+/// As upstream's call passes one operand per declared parameter in
+/// declaration order, it holds the regular parameters, the positional
+/// collector among them at `variadic` (a regular-parameter index), and the
+/// keyword collector at `kw_variadic` (an index among both), its last slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CallLayout {
+    pub regular: usize,
+    pub variadic: Option<usize>,
+    pub kw_variadic: Option<usize>,
+}
+
+/// The operands of a positional call, per slot of its callee's
+/// [`CallLayout`]: each regular parameter's operand index, `None` for a
+/// trailing default the call leaves to the callee, and each collector's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LayoutOperands {
+    pub regular: Vec<Option<usize>>,
+    pub variadic: Option<usize>,
+    pub kw_variadic: Option<usize>,
+}
+
+impl CallLayout {
+    /// The layout of `regular` parameters with a positional collector at
+    /// `variadic` (`None` when the callee takes none; the end when the
+    /// index is unrecorded) and a keyword collector, when `kw_variadic`,
+    /// at `kw_variadic_index` (the end when unrecorded).
+    pub fn new(
+        regular: usize,
+        variadic: Option<Option<usize>>,
+        kw_variadic: Option<Option<usize>>,
+    ) -> Self {
+        let variadic = variadic.map(|index| index.unwrap_or(regular).min(regular));
+        let kw_variadic = kw_variadic
+            .map(|index| index.unwrap_or_else(|| regular + usize::from(variadic.is_some())));
+        Self {
+            regular,
+            variadic,
+            kw_variadic,
+        }
+    }
+
+    /// How many operands a complete call passes.
+    pub const fn len(&self) -> usize {
+        self.regular + self.variadic.is_some() as usize + self.kw_variadic.is_some() as usize
+    }
+
+    /// Whether the layout has no slot.
+    pub const fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The layout past its first `leading` regular parameters, which a
+    /// call through a closure value passes from its captures.
+    #[must_use]
+    pub fn after(self, leading: usize) -> Self {
+        Self {
+            regular: self.regular.saturating_sub(leading),
+            variadic: self.variadic.map(|index| index.saturating_sub(leading)),
+            kw_variadic: self.kw_variadic.map(|index| index.saturating_sub(leading)),
+        }
+    }
+
+    /// The parameter the operand at `index` binds; `None` past the layout.
+    pub fn slot(&self, index: usize) -> Option<LayoutSlot> {
+        if index >= self.len() {
+            return None;
+        }
+        let mut index = index;
+        if let Some(keyword) = self.kw_variadic {
+            if index == keyword {
+                return Some(LayoutSlot::KwVariadic);
+            }
+            index -= usize::from(index > keyword);
+        }
+        if let Some(positional) = self.variadic {
+            if index == positional {
+                return Some(LayoutSlot::Variadic);
+            }
+            index -= usize::from(index > positional);
+        }
+        Some(LayoutSlot::Regular(index))
+    }
+
+    /// The operand position of `slot`; `None` when the layout lacks it.
+    pub fn position(&self, slot: LayoutSlot) -> Option<usize> {
+        (0..self.len()).find(|&index| self.slot(index) == Some(slot))
+    }
+
+    /// Bind a call passing `npos` operands in this layout. A call may stop
+    /// short of trailing regular parameters `required` does not require,
+    /// whose defaults the callee then supplies; any other count is the
+    /// mismatch it names.
+    pub fn bind(
+        &self,
+        param_names: &[String],
+        required: &[bool],
+        npos: usize,
+    ) -> Result<LayoutOperands, MatchError> {
+        let len = self.len();
+        if npos > len {
+            return Err(MatchError::TooManyPositional {
+                expected: len,
+                got: npos,
+            });
+        }
+        let mut operands = LayoutOperands {
+            regular: vec![None; self.regular],
+            variadic: None,
+            kw_variadic: None,
+        };
+        for index in 0..len {
+            match self.slot(index) {
+                Some(LayoutSlot::Regular(slot)) if index < npos => {
+                    operands.regular[slot] = Some(index);
+                }
+                Some(LayoutSlot::Regular(slot)) if !required.get(slot).copied().unwrap_or(true) => {
+                }
+                Some(LayoutSlot::Regular(slot)) => {
+                    return Err(MatchError::Missing(
+                        param_names.get(slot).cloned().unwrap_or_default(),
+                    ));
+                }
+                Some(LayoutSlot::Variadic) if index < npos => operands.variadic = Some(index),
+                Some(LayoutSlot::KwVariadic) if index < npos => operands.kw_variadic = Some(index),
+                Some(LayoutSlot::Variadic) => return Err(MatchError::SpreadOutsideVariadic),
+                Some(LayoutSlot::KwVariadic) | None => {
+                    return Err(MatchError::Missing("**".to_string()));
+                }
+            }
+        }
+        Ok(operands)
+    }
+
+    /// The operands of a call `matched` binds against this layout's
+    /// declaration, in layout order: each regular slot's positional or
+    /// keyword operand, the positional collector the call passes alone,
+    /// and its one keyword-overflow operand as the keyword collector.
+    /// `None` when a slot is left out or a collector is not passed whole.
+    pub fn place<T: Copy>(
+        &self,
+        matched: &CallSlots,
+        positional: &[T],
+        keywords: &[T],
+    ) -> Option<Vec<T>> {
+        (0..self.len())
+            .map(|index| match self.slot(index)? {
+                LayoutSlot::Regular(slot) => match matched.slots.get(slot)? {
+                    ArgSlot::Positional(operand) => positional.get(*operand).copied(),
+                    ArgSlot::Keyword(operand) => keywords.get(*operand).copied(),
+                    ArgSlot::Default => None,
+                },
+                LayoutSlot::Variadic => match matched.positional_overflow.as_slice() {
+                    [operand] => positional.get(*operand).copied(),
+                    _ => None,
+                },
+                LayoutSlot::KwVariadic => match matched.keyword_overflow.as_slice() {
+                    [operand] => keywords.get(*operand).copied(),
+                    _ => None,
+                },
+            })
+            .collect()
+    }
+}
+
 /// Convert a parser marker to the regular-parameter index space used by
 /// calls. A named `out` result is not part of that space: the caller never
 /// supplies it.

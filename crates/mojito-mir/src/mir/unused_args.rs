@@ -18,7 +18,7 @@ use crate::mir::{
     instruction_subscript_call_mut, operator_method, retire_parameters, subscript_store_call,
     table_member,
 };
-use mojito_ast::call::{ArgSlot, CallVariadics, MatchError, match_call_slots};
+use mojito_ast::call::{ArgSlot, CallVariadics, LayoutSlot, MatchError, match_call_slots};
 use mojito_checked::checked::CheckedCallArgumentSource;
 use mojito_hir::hir::VarId;
 use mojito_types::origin::Origin;
@@ -193,6 +193,24 @@ pub fn removed_argument_operands(
     positional: usize,
     keywords: &[&str],
 ) -> Result<(BTreeSet<usize>, BTreeSet<usize>), MatchError> {
+    if keywords.is_empty() {
+        // A call passes its operands in the callee's layout, so a removed
+        // slot's operand is the one at its position.
+        let layout = declaration.call_layout();
+        let positionals = removed
+            .iter()
+            .filter_map(|&slot| {
+                let slot = match declaration.slot_parameter(slot as usize) {
+                    SlotParameter::Position(position) => LayoutSlot::Regular(position),
+                    SlotParameter::Variadic => LayoutSlot::Variadic,
+                    SlotParameter::KwVariadic => LayoutSlot::KwVariadic,
+                    SlotParameter::Receiver => return None,
+                };
+                layout.position(slot).filter(|&at| at < positional)
+            })
+            .collect();
+        return Ok((positionals, BTreeSet::new()));
+    }
     let slots = match_call_slots(
         &declaration.param_names,
         &declaration.required,

@@ -37,7 +37,7 @@ use crate::mir::{
     instruction_regions_mut, mir_place_handle_ty, place_holds_reference, place_value_ty,
 };
 use mojito_ast::ast::ArgConvention;
-use mojito_ast::call::{ArgSlot, CallVariadics, match_call_slots};
+use mojito_ast::call::{ArgSlot, CallLayout, CallVariadics, LayoutSlot, match_call_slots};
 use mojito_hir::hir::VarId;
 use mojito_symbol::symbol::is_initializer_symbol;
 use mojito_types::origin::{Mutability, OriginParamId, RefTy};
@@ -149,7 +149,7 @@ fn subscript_operands<'i>(
 ) -> Option<Vec<BoundOperand<'i>>> {
     let subscript = SubscriptOperands::of(instruction)?;
     let names: Vec<&str> = subscript.keywords.iter().map(|(name, _)| *name).collect();
-    let parameters = operand_parameters(shape, subscript.positional.len(), None, &names)?;
+    let parameters = slot_parameters(shape, subscript.positional.len(), &names)?;
     let operands = subscript
         .positional
         .into_iter()
@@ -783,6 +783,7 @@ impl<'a> Contract<'a> {
                     positional: signature.variadic.is_some(),
                     keyword: signature.kw_variadic.is_some(),
                 },
+                layout: signature.call_layout(),
             },
         })
     }
@@ -874,14 +875,16 @@ fn signature_parameter(
     Some((convention, reference, ty))
 }
 
-/// The call shape a callee's operands bind by, as
-/// [`match_call_slots`] reads it.
+/// The call shape a callee's operands bind by: its positional layout,
+/// and the parameter list [`match_call_slots`] reads a subscript's
+/// keyword operands by.
 struct CallShape<'a> {
     names: &'a [String],
     required: &'a [bool],
     positional_only: Option<usize>,
     keyword_only: Option<usize>,
     variadics: CallVariadics,
+    layout: CallLayout,
 }
 
 impl<'a> CallShape<'a> {
@@ -895,6 +898,7 @@ impl<'a> CallShape<'a> {
                 positional: declaration.variadic.is_some(),
                 keyword: declaration.kw_variadic.is_some(),
             },
+            layout: declaration.call_layout(),
         }
     }
 
@@ -908,6 +912,7 @@ impl<'a> CallShape<'a> {
                 positional: requirement.variadic.is_some(),
                 keyword: requirement.kw_variadic.is_some(),
             },
+            layout: requirement.call_layout(),
         }
     }
 }
@@ -939,24 +944,44 @@ fn by_address(
 /// The regular parameter each of a call's operands binds, the receiver
 /// excluded ([`call_operand_parameters`]).
 ///
-/// A `spread` operand is the positional pack the call passes whole, as
-/// upstream's call passes the pack it builds: it is the last positional
-/// operand, and binds the callee's positional collector.
+/// A call passes its operands in its callee's layout ([`CallLayout`]), as
+/// upstream's call passes one per declared parameter in order: each binds
+/// the slot at its position, a collector's binding none. A `spread`
+/// operand is the positional pack the call passes whole, at the positional
+/// collector's slot. A call still carrying `keywords` binds by name
+/// ([`slot_parameters`]).
 fn operand_parameters(
     shape: &CallShape<'_>,
     positional: usize,
     spread: Option<usize>,
     keywords: &[&str],
 ) -> Option<Vec<Option<usize>>> {
-    let Some(spread) = spread else {
-        return slot_parameters(shape, positional, keywords);
-    };
-    if !shape.variadics.positional || spread + 1 != positional {
+    if !keywords.is_empty() {
+        let Some(spread) = spread else {
+            return slot_parameters(shape, positional, keywords);
+        };
+        if !shape.variadics.positional || spread + 1 != positional {
+            return None;
+        }
+        let mut parameters = slot_parameters(shape, spread, keywords)?;
+        parameters.insert(spread, None);
+        return Some(parameters);
+    }
+    let operands = shape
+        .layout
+        .bind(shape.names, shape.required, positional)
+        .ok()?;
+    if spread.is_some() && spread != operands.variadic {
         return None;
     }
-    let mut parameters = slot_parameters(shape, spread, keywords)?;
-    parameters.insert(spread, None);
-    Some(parameters)
+    Some(
+        (0..positional)
+            .map(|index| match shape.layout.slot(index) {
+                Some(LayoutSlot::Regular(parameter)) => Some(parameter),
+                _ => None,
+            })
+            .collect(),
+    )
 }
 
 /// The regular parameter each of `positional` positional operands and the

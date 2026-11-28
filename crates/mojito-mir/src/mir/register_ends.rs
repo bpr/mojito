@@ -19,6 +19,7 @@ use super::{
     TraitRequirement, instruction_regions, receiver_value_ty,
 };
 use mojito_ast::ast::ArgConvention;
+use mojito_ast::call::{CallLayout, LayoutSlot};
 use mojito_types::types::{FuncTy, Ty, TyKind};
 use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasher;
@@ -474,6 +475,8 @@ pub struct ParameterContract<'c> {
     /// Whether a keyword collector (`var **kwargs`) takes every keyword
     /// argument naming no parameter; Mojo's is always owned.
     pub keyword_collector: bool,
+    /// The operand layout a call passes ([`CallLayout`]).
+    pub layout: CallLayout,
 }
 
 impl<'c> From<&'c MirFunctionDeclaration> for ParameterContract<'c> {
@@ -485,6 +488,7 @@ impl<'c> From<&'c MirFunctionDeclaration> for ParameterContract<'c> {
             collector: declaration.variadic_index,
             collector_convention: declaration.variadic_convention,
             keyword_collector: declaration.kw_variadic.is_some(),
+            layout: declaration.call_layout(),
         }
     }
 }
@@ -498,6 +502,7 @@ impl<'c> From<&'c TraitRequirement> for ParameterContract<'c> {
             collector: requirement.variadic_index,
             collector_convention: requirement.variadic_convention,
             keyword_collector: requirement.kw_variadic.is_some(),
+            layout: requirement.call_layout(),
         }
     }
 }
@@ -516,6 +521,7 @@ impl<'c> From<&'c FuncTy> for ParameterContract<'c> {
             collector_convention: collector
                 .and_then(|slot| function.conventions.get(slot).copied().flatten()),
             keyword_collector: function.kw_variadic.is_some(),
+            layout: function.call_layout(),
         }
     }
 }
@@ -570,26 +576,34 @@ impl<'c> CallArguments<'c> {
 
     /// Each argument register beside whether a retained caller place
     /// passes it and the parameter `contract` binds it to: a positional
-    /// argument its slot before the collector, the collector from there
-    /// and for the spread pack, and a keyword argument the slot of its
-    /// name.
+    /// argument the slot of its position in the callee's layout, the
+    /// spread pack the positional collector and the keyword collector's
+    /// operand that collector, and a keyword argument (a subscript's) the
+    /// slot of its name. An operand past the layout, of a call whose
+    /// overflow is not yet collected, binds the positional collector from
+    /// its first slot on.
     pub fn bindings(&self, contract: &ParameterContract<'_>) -> Vec<BoundArgument> {
         let placed = |places: &[Option<&MirPlace>], index: usize| {
             places.get(index).is_some_and(Option::is_some)
         };
         let positional = self.args.iter().enumerate().map(|(index, reg)| {
-            let collected = self.spread == Some(index)
-                || contract
+            let binding = match contract.layout.slot(index) {
+                _ if self.spread == Some(index) => ArgumentBinding::Collector,
+                Some(LayoutSlot::Regular(slot)) => ArgumentBinding::Slot(slot),
+                Some(LayoutSlot::Variadic) => ArgumentBinding::Collector,
+                Some(LayoutSlot::KwVariadic) => ArgumentBinding::Unbound,
+                None if contract
                     .collector
-                    .is_some_and(|collector| index >= collector);
+                    .is_some_and(|collector| index >= collector) =>
+                {
+                    ArgumentBinding::Collector
+                }
+                None => ArgumentBinding::Slot(index),
+            };
             BoundArgument {
                 reg: *reg,
                 placed: placed(&self.arg_places, index),
-                binding: if collected {
-                    ArgumentBinding::Collector
-                } else {
-                    ArgumentBinding::Slot(index)
-                },
+                binding,
             }
         });
         let keyword = self
@@ -1254,14 +1268,11 @@ mod tests {
     }
 
     #[test]
-    fn a_keyword_collector_consumes_its_spread_and_stray_keywords() {
+    fn a_keyword_collector_consumes_the_operand_at_its_slot() {
         let mut declarations = declarations_with(vec![None]);
         declarations.functions[0].kw_variadic = Some(struct_ty());
-        let mut forward = call(vec![Reg(1)]);
-        if let MirInstr::Call { kwargs, .. } = &mut forward {
-            *kwargs = vec![("**".into(), Reg(2)), ("extra".into(), Reg(3))];
-        }
-        assert_eq!(consumed(&forward, &declarations), vec![Reg(2), Reg(3)]);
+        let forward = call(vec![Reg(1), Reg(2)]);
+        assert_eq!(consumed(&forward, &declarations), vec![Reg(2)]);
         declarations.functions[0].kw_variadic = None;
         assert!(consumed(&forward, &declarations).is_empty());
     }

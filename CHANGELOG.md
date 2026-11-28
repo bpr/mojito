@@ -8,6 +8,19 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- A call is positional below MIR lowering, as upstream's is after sema:
+  `fill_omitted_arguments` writes every `call`, `call.method`, and
+  `call.indirect` in its callee's operand layout (`call::CallLayout`: the
+  regular parameters, the positional collector at its declared index,
+  the keyword collector last), each keyword operand at its parameter's
+  slot, and the copy and move constructor calls, the closure storage
+  witness, the `Array` literal construction, and a subscript rewritten
+  into its accessor's call are built the same way. The verifier rejects
+  a call still passing a keyword operand, and ownership, the inliner,
+  `remove-unused-params`, the elaborator, the VM, and Pliron bind operand
+  *i* to layout slot *i* instead of rematching keywords. A subscript's
+  keyword operands still bind by name (R2679), and the dead call `kwargs`
+  field goes in R2678 (R2630).
 - A call no longer carries a list of its operands' conventions
   (`Call::conventions`, `MethodCall::conventions`, `MirArgConventions`),
   as upstream reads an operand's convention off the callee's type: the

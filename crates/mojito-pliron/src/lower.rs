@@ -53,7 +53,7 @@ use pliron_llvm::ops::{
 use pliron_llvm::types::{ArrayType, FuncType, PointerType, VectorType, VectorTypeKind, VoidType};
 
 use mojito_ast::ast::{ArgConvention, Dtype, InfixOp, PrefixOp};
-use mojito_ast::call::{ArgSlot, CallVariadics, match_call_slots};
+use mojito_ast::call::{ArgSlot, CallVariadics, LayoutSlot, match_call_slots};
 use mojito_checked::checked::CheckedConst;
 use mojito_common::literal::FloatLiteral;
 use mojito_common::token::SourceSpan;
@@ -152,11 +152,7 @@ pub struct ContractAbi {
     pub owned_params: Vec<bool>,
     /// Whether each contract parameter is a `mut`/`ref`/`out` reference.
     pub ref_params: Vec<bool>,
-    /// Structural binding facts, for keyword-argument slot matching.
-    pub names: Vec<String>,
-    pub required: Vec<bool>,
-    pub positional_only: Option<usize>,
-    pub keyword_only: Option<usize>,
+    /// The keyword collector's parameter index, which the call passes last.
     pub kw_pack_index: Option<usize>,
 }
 

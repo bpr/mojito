@@ -106,13 +106,12 @@ impl FnLowering<'_> {
         )
     }
 
-    /// Resolve an indirect call's arguments into the contract's positional
-    /// parameter order via `call::match_call_slots` — the same structural
-    /// binding as `bind_call_slots`, off the `TyKind::Func` contract instead of
-    /// a compiled declaration. Defaults reject: the VM binds an omitted
-    /// argument from the runtime callee's declaration, which the native
-    /// caller cannot see behind the thunk. A `mut`/`ref` slot passes the
-    /// reference its operand is.
+    /// Bind an indirect call's arguments to the contract's parameters: the
+    /// call passes one operand per parameter in the contract's layout, its
+    /// keyword collector at the last, as upstream's indirect call passes
+    /// them. An omitted default rejects: the VM binds one from the runtime
+    /// callee's declaration, which the native caller cannot see behind the
+    /// thunk. A `mut`/`ref` slot passes the reference its operand is.
     pub(super) fn bind_contract_slots(
         &mut self,
         ctx: &mut Context,
@@ -121,68 +120,34 @@ impl FnLowering<'_> {
         args: &[Reg],
         kwargs: &[(String, Reg)],
     ) -> Result<Vec<Value>, PlironError> {
-        let kw_names: Vec<&str> = kwargs.iter().map(|(name, _)| name.as_str()).collect();
-        let matched = match_call_slots(
-            &abi.names,
-            &abi.required,
-            abi.positional_only,
-            abi.keyword_only,
-            args.len(),
-            &kw_names,
-            CallVariadics {
-                positional: false,
-                keyword: abi.kw_pack_index.is_some(),
-            },
-        )
-        .map_err(|error| {
-            self.unsupported_reg(format!("indirect-call binding failed: {error:?}"), dest)
-        })?;
-        if matched.slots.len() + usize::from(abi.kw_pack_index.is_some()) != abi.params.len() {
+        if !kwargs.is_empty() {
             return Err(self.unsupported_reg(
-                "indirect-call binding disagrees with the contract arity".into(),
+                "an indirect call passes keyword operands below lowering".into(),
+                dest,
+            ));
+        }
+        if args.len() != abi.params.len() {
+            return Err(self.unsupported_reg(
+                "indirect-call operands disagree with the contract arity".into(),
                 dest,
             ));
         }
         let mut lowered = Vec::with_capacity(abi.params.len());
-        let mut slots = matched.slots.iter();
-        for (index, expected) in abi.params.iter().enumerate() {
+        for (index, (argument, expected)) in args.iter().zip(&abi.params).enumerate() {
             if abi.kw_pack_index == Some(index) {
-                let Some(passed) =
-                    super::calls::keyword_collector_operand(&matched.keyword_overflow, kwargs)
-                else {
-                    return Err(self.unsupported_reg(
-                        "an indirect call passes no keyword collector".into(),
-                        dest,
-                    ));
-                };
                 let owned = abi.owned_params.get(index).copied().unwrap_or(true);
-                lowered.push(self.arg_value(ctx, kwargs[passed].1, expected, owned, dest)?);
+                lowered.push(self.arg_value(ctx, *argument, expected, owned, dest)?);
                 continue;
             }
-            let slot = slots.next().expect("matched named indirect slot");
             let by_ref = abi.ref_params.get(index).copied().unwrap_or(false);
             if !expected.has_slot(by_ref) {
                 continue;
             }
-            let expected = expected.clone();
             let owned = abi.owned_params.get(index).copied().unwrap_or(false);
-            let value = match slot {
-                ArgSlot::Positional(p) if by_ref => self.by_address_operand(ctx, args[*p], dest)?,
-                ArgSlot::Keyword(k) if by_ref => {
-                    self.by_address_operand(ctx, kwargs[*k].1, dest)?
-                }
-                ArgSlot::Positional(p) => {
-                    self.call_operand_value(ctx, args[*p], &expected, owned, dest)?
-                }
-                ArgSlot::Keyword(k) => {
-                    self.call_operand_value(ctx, kwargs[*k].1, &expected, owned, dest)?
-                }
-                ArgSlot::Default => {
-                    return Err(self.unsupported_reg(
-                        "defaulted argument at an indirect call site".into(),
-                        dest,
-                    ));
-                }
+            let value = if by_ref {
+                self.by_address_operand(ctx, *argument, dest)?
+            } else {
+                self.call_operand_value(ctx, *argument, expected, owned, dest)?
             };
             lowered.push(value);
         }

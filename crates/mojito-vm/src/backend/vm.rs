@@ -14,7 +14,7 @@ use crate::runtime::{
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use calls::*;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
-use mojito_ast::call::{ArgSlot, CallVariadics, match_call_slots};
+use mojito_ast::call::{CallVariadics, match_call_slots};
 use mojito_checked::checked::CheckedConst;
 use mojito_common::timing;
 use mojito_hir::hir::VarId;

@@ -47,6 +47,7 @@ pub use mem2reg::{
     IMM_ARGUMENTS, LOWER_ARG_CONVENTIONS, MEM_2_REG, imm_arguments, lower_arg_conventions,
     mem_2_reg,
 };
+use mojito_ast::call::LayoutSlot;
 use mojito_common::error::OwnershipError;
 use mojito_common::timing;
 use mojito_hir::hir::VarId;
@@ -188,7 +189,16 @@ impl CalleeRefParams<'_> {
             if spread == Some(argument) {
                 return convention_access(declaration.variadic_convention);
             }
-            return writes_access(declaration.param_writes.get(argument).copied());
+            return match declaration.call_layout().slot(argument) {
+                Some(LayoutSlot::Regular(slot)) => {
+                    writes_access(declaration.param_writes.get(slot).copied())
+                }
+                Some(LayoutSlot::Variadic) => convention_access(declaration.variadic_convention),
+                Some(LayoutSlot::KwVariadic) => {
+                    convention_access(declaration.kw_variadic_convention)
+                }
+                None => LoanAccess::Unclassified,
+            };
         }
         let slot = if receiver { argument + 1 } else { argument };
         let reference = self.ref_params.get(callee).map_or_else(

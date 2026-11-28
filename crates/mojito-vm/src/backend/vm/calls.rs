@@ -2,6 +2,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_ast::call::{CallLayout, LayoutSlot};
 use mojito_types::types::TyKind;
 
 /// Const-fold a default-argument expression to a value of the slot type
@@ -36,97 +37,119 @@ pub(super) fn checked_const_value(
     })
 }
 
-/// Match positional + keyword arguments to a function's parameter slots, producing
-/// the ordered argument values the frame binds — filling defaults and binding the
-/// positional and keyword collectors the call passes whole, according to the
-/// shared call contract.
+/// Bind a call's operands to a function's parameter slots, producing the
+/// ordered argument values the frame binds. A call passes one operand per
+/// slot of the callee's layout ([`CallLayout`]), as upstream's call does:
+/// each regular parameter's, coerced to its type, and the positional and
+/// keyword collectors it builds, whole; a call through a function value
+/// whose target lowering did not hold stops short of trailing defaults,
+/// which `make_default` supplies.
 pub(super) fn bind_args(
     name: &str,
     sig: &FnSig,
     argv: &[Value],
     kwargs: &[(String, Value)],
     mut make_default: impl FnMut(usize) -> Result<Value, RuntimeError>,
-) -> Result<(Vec<Value>, Vec<ArgSlot>), RuntimeError> {
-    let kw_names: Vec<&str> = kwargs.iter().map(|(n, _)| n.as_str()).collect();
+) -> Result<Vec<Value>, RuntimeError> {
+    let layout = CallLayout::new(
+        sig.param_names.len(),
+        sig.variadic.as_ref().map(|_| sig.variadic_index),
+        sig.kw_variadic.as_ref().map(|_| sig.kw_variadic_index),
+    );
+    let placed;
+    let argv = if kwargs.is_empty() {
+        argv
+    } else {
+        placed = subscript_keywords_placed(name, sig, layout, argv, kwargs)?;
+        placed.as_slice()
+    };
+    let operands = layout
+        .bind(&sig.param_names, &sig.required, argv.len())
+        .map_err(|error| runtime_match_error(error, name))?;
+    let mut out = Vec::with_capacity(layout.len());
+    for index in 0..layout.len() {
+        let value = match layout.slot(index) {
+            Some(LayoutSlot::Regular(slot)) => {
+                let value = match operands.regular[slot] {
+                    Some(operand) => argv[operand].clone(),
+                    None => make_default(slot)?,
+                };
+                crate::runtime::coerce_checked(value, &sig.param_types[slot])
+            }
+            // The call passes the collector it builds (an owned pack's
+            // `tuple.make`, a `VariadicPack` or a `VariadicList`), as
+            // upstream's call passes the pack.
+            Some(LayoutSlot::Variadic) => {
+                let collector = operands.variadic.map(|operand| &argv[operand]);
+                match (collector, sig.variadic.as_ref().map(Ty::kind)) {
+                    (Some(Value::Tuple(elements)), Some(TyKind::RuntimePack(element_types)))
+                        if elements.len() != element_types.len() =>
+                    {
+                        return Err(RuntimeError::ArityMismatch {
+                            name: name.to_string(),
+                            expected: element_types.len(),
+                            got: elements.len(),
+                        });
+                    }
+                    // A `read` or `mut` collector is the `VariadicPack`
+                    // over its elements' references.
+                    (Some(collected @ (Value::Tuple(_) | Value::Struct { .. })), _) => {
+                        collected.clone()
+                    }
+                    _ => return Err(no_collector(name)),
+                }
+            }
+            // The keyword collector it builds (`StringDict[V]()` filled by
+            // `_insert`), or the one it forwards (`**kwargs^`), as upstream's
+            // call passes the dictionary.
+            Some(LayoutSlot::KwVariadic) => operands
+                .kw_variadic
+                .map(|operand| argv[operand].clone())
+                .ok_or_else(|| no_collector(name))?,
+            None => return Err(no_collector(name)),
+        };
+        out.push(value);
+    }
+    Ok(out)
+}
+
+/// The operands of a subscript (`index.multi`, `index.multi_set`), which
+/// still passes keyword operands by name, in its accessor's `layout`, as
+/// the shared call matcher binds them.
+fn subscript_keywords_placed(
+    name: &str,
+    sig: &FnSig,
+    layout: CallLayout,
+    argv: &[Value],
+    kwargs: &[(String, Value)],
+) -> Result<Vec<Value>, RuntimeError> {
+    let keywords: Vec<&str> = kwargs.iter().map(|(keyword, _)| keyword.as_str()).collect();
     let matched = match_call_slots(
         &sig.param_names,
         &sig.required,
         sig.positional_only,
         sig.keyword_only,
         argv.len(),
-        &kw_names,
+        &keywords,
         CallVariadics {
             positional: sig.variadic.is_some(),
             keyword: sig.kw_variadic.is_some(),
         },
     )
     .map_err(|error| runtime_match_error(error, name))?;
-    let (slots, overflow) = (matched.slots, matched.positional_overflow);
-
-    let mut regular_values = Vec::with_capacity(slots.len());
-    for (i, slot) in slots.iter().enumerate() {
-        let value = match slot {
-            ArgSlot::Positional(p) => argv[*p].clone(),
-            ArgSlot::Keyword(k) => kwargs[*k].1.clone(),
-            ArgSlot::Default => make_default(i)?,
-        };
-        regular_values.push(crate::runtime::coerce_checked(value, &sig.param_types[i]));
-    }
-    // The call passes the collector it builds (an owned pack's
-    // `tuple.make`, a `VariadicPack` or a `VariadicList`) as its one
-    // overflow operand, as upstream's call passes the pack.
-    let (out, frame_slots) = if let Some(elem_ty) = &sig.variadic {
-        let packed = match (overflow.as_slice(), elem_ty.kind()) {
-            ([collector], TyKind::RuntimePack(element_types)) => match &argv[*collector] {
-                Value::Tuple(elements) if elements.len() != element_types.len() => {
-                    return Err(RuntimeError::ArityMismatch {
-                        name: name.to_string(),
-                        expected: element_types.len(),
-                        got: elements.len(),
-                    });
-                }
-                collected @ Value::Tuple(_) => collected.clone(),
-                // A `read` or `mut` collector is the `VariadicPack` over
-                // its elements' references.
-                pack @ Value::Struct { .. } => pack.clone(),
-                _ => return Err(no_collector(name)),
-            },
-            ([collector], _)
-                if matches!(argv[*collector], Value::Tuple(_) | Value::Struct { .. }) =>
-            {
-                argv[*collector].clone()
-            }
-            _ => return Err(no_collector(name)),
-        };
-        let idx = sig.variadic_index.unwrap_or(regular_values.len());
-        let mut out = Vec::with_capacity(regular_values.len() + 1);
-        out.extend(regular_values[..idx].iter().cloned());
-        out.push(packed);
-        out.extend(regular_values[idx..].iter().cloned());
-        let mut frame_slots = Vec::with_capacity(slots.len() + 1);
-        frame_slots.extend(slots[..idx].iter().copied());
-        frame_slots.push(ArgSlot::Default);
-        frame_slots.extend(slots[idx..].iter().copied());
-        (out, frame_slots)
-    } else {
-        (regular_values, slots)
-    };
-    let (mut out, mut frame_slots) = (out, frame_slots);
-    // The call passes the keyword collector it builds (`StringDict[V]()`
-    // filled by `_insert`), or the one it forwards (`**kwargs^`), as its one
-    // keyword overflow operand, as upstream's call passes the dictionary.
-    if let Some(index) = sig.kw_variadic_index {
-        let [collector] = matched.keyword_overflow.as_slice() else {
-            return Err(no_keyword_collector(name));
-        };
-        let (keyword, value) = &kwargs[*collector];
-        if keyword != mojito_ast::ast::FORWARDED_KWARGS_NAME {
-            return Err(no_keyword_collector(name));
-        }
-        out.insert(index, value.clone());
-        frame_slots.insert(index, ArgSlot::Default);
-    }
-    Ok((out, frame_slots))
+    let positional: Vec<usize> = (0..argv.len()).collect();
+    let keyword: Vec<usize> = (argv.len()..argv.len() + kwargs.len()).collect();
+    let operands = layout
+        .place(&matched, &positional, &keyword)
+        .ok_or_else(|| no_collector(name))?;
+    Ok(operands
+        .into_iter()
+        .map(|index| {
+            argv.get(index)
+                .cloned()
+                .unwrap_or_else(|| kwargs[index - argv.len()].1.clone())
+        })
+        .collect())
 }
 
 /// The struct value `name` of one value per field, in declaration order,
@@ -168,12 +191,6 @@ pub(super) fn struct_value(
 fn no_collector(function: &str) -> RuntimeError {
     RuntimeError::TypeError(format!(
         "a call of '{function}' passes no positional collector"
-    ))
-}
-
-fn no_keyword_collector(function: &str) -> RuntimeError {
-    RuntimeError::TypeError(format!(
-        "a call of '{function}' passes no keyword collector"
     ))
 }
 

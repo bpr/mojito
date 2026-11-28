@@ -637,8 +637,8 @@ impl KnownCallee {
 /// collectors, the closure's captures are its storage, which a closure's
 /// method reads as `self`, or its leading parameters, each a reference to
 /// its captured place's type, the rest are the callee's function type
-/// (upstream's `verifyCallOp` agreement), and any keyword names a
-/// parameter the declaration names alike.
+/// (upstream's `verifyCallOp` agreement), which the call's operands bind
+/// position by position.
 fn folded_callee<'c, 'd>(
     instruction: &MirInstr,
     callees: &'c HashMap<u32, KnownCallee>,
@@ -686,8 +686,7 @@ fn folded_callee<'c, 'd>(
         && contract.ret == declaration.ret_ty
         && contract.ref_return.is_some() == declaration.returns_reference
         && contract.raises == declaration.raises
-        && (kwargs.is_empty()
-            || declaration.param_names.get(leading..) == Some(contract.names.as_slice()));
+        && kwargs.is_empty();
     binds.then_some((known, declaration))
 }
 

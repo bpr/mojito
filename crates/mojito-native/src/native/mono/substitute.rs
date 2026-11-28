@@ -1443,8 +1443,10 @@ fn array_literal_construction(
             dest,
             func: mojito_mir::mir::FuncRef::named(constructor),
             raises: None,
-            args: vec![built.list],
-            kwargs: vec![("__list_literal__".to_string(), marker)],
+            // The keyword-only `__list_literal__` marker binds its slot
+            // after the collector.
+            args: vec![built.list, marker],
+            kwargs: Vec::new(),
             capture_accesses: Vec::new(),
             param_arg_regs: vec![
                 unbound(mojito_types::types::ARRAY_ELEMENT_PARAM),

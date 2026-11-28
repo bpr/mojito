@@ -539,44 +539,36 @@ fn borrowed_operands(
     }
 }
 
-/// The positional and keyword arguments bound to non-consuming slots of
-/// `declaration`. `param_conventions` covers the explicit parameters only,
-/// so positional index `i` is slot `i` up to the positional collector, which
-/// gathers every later one under its own convention.
+/// The arguments bound to non-consuming slots of `declaration`: each
+/// operand at its slot of the callee's layout, a collector's under the
+/// collector's convention. A call passes no keyword operand below
+/// lowering.
 fn borrowed_slots(
     declaration: &MirFunctionDeclaration,
     args: &[Reg],
     kwargs: &[(String, Reg)],
 ) -> Vec<u32> {
+    if !kwargs.is_empty() {
+        return Vec::new();
+    }
     let borrows = |convention: Option<mojito_ast::ast::ArgConvention>| {
         !matches!(
             convention,
             Some(mojito_ast::ast::ArgConvention::Var | mojito_ast::ast::ArgConvention::Deinit)
         )
     };
-    let slot_borrows =
-        |index: usize| borrows(declaration.param_conventions.get(index).copied().flatten());
-    let collected_from = declaration
-        .variadic
-        .as_ref()
-        .map(|_| declaration.variadic_index.unwrap_or(0));
-    let positional = args
-        .iter()
+    let layout = declaration.call_layout();
+    args.iter()
         .enumerate()
-        .filter(|(index, _)| match collected_from {
-            Some(first) if *index >= first => borrows(declaration.variadic_convention),
-            _ => slot_borrows(*index),
+        .filter(|(index, _)| match layout.slot(*index) {
+            Some(LayoutSlot::Regular(slot)) => {
+                borrows(declaration.param_conventions.get(slot).copied().flatten())
+            }
+            Some(LayoutSlot::Variadic) => borrows(declaration.variadic_convention),
+            Some(LayoutSlot::KwVariadic) | None => false,
         })
-        .map(|(_, reg)| reg.0);
-    let keyword = kwargs.iter().filter_map(|(name, reg)| {
-        declaration
-            .param_names
-            .iter()
-            .position(|parameter| parameter == name)
-            .filter(|index| slot_borrows(*index))
-            .map(|_| reg.0)
-    });
-    positional.chain(keyword).collect()
+        .map(|(_, reg)| reg.0)
+        .collect()
 }
 
 /// Whether a receiver of `convention` only borrows its register. A `var`

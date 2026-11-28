@@ -716,8 +716,16 @@ policy or data-model responsibilities to focused children:
 
 - `call.rs` is the phase-neutral function-call contract: it normalizes parser
   marker indexes and matches positional, keyword, default, `*args`, and
-  `var **kwargs` collector inputs to parameter slots. The checker and VM separately adapt its
-  structural errors and matched slots to types and runtime values. A
+  `var **kwargs` collector inputs to parameter slots. The checker adapts its
+  structural errors and matched slots to types, and MIR lowering's
+  `fill_omitted_arguments` uses it to write each call positionally. Below
+  lowering a call passes one operand per slot of its callee's
+  `CallLayout` (the regular parameters, the positional collector at its
+  declared index, the keyword collector last), as upstream's call is
+  positional after sema: the verifier, ownership, the elaborator, the VM,
+  and Pliron read operand *i* as layout slot *i* (`CallLayout::slot`,
+  `CallLayout::bind`), and only a subscript (`index.multi`,
+  `index.multi_set`) still carries keyword operands to the matcher. A
   compile-time bracket list binds through its `match_parameter_slots`, as
   Mojo binds one: positional arguments first, each to the next parameter
   that is not infer-only (a pack takes the rest), then each keyword by
@@ -2758,8 +2766,8 @@ operand's `ref.make`. The verifier
 (`verify_direct_call`) rejects a value at every operand of a `call` or
 resolved `call.method` that binds a parameter by its callee's declaration
 (`mir::call_operand_parameters`, `mir::method_operand_parameters`),
-keyword operands and the operands of defaulted and variadic calls
-included (a spread pack binds the positional collector), wherever
+each operand at its layout slot, the operands of defaulted and variadic
+calls included (a spread pack at the positional collector's slot), wherever
 `mir::by_address_parameter` takes the parameter by address, a `mut`/`ref` one and a
 `read` one whose declared type is not proven register-passable, as
 upstream's `lit.call` takes a `!lit.ref` wherever the signature does; an
@@ -2786,8 +2794,10 @@ held `and`/`or` slot, or the result slot a conditional forwards
 (`Flatten::truthiness_operand`, `hold_tested_operand`). A `call.indirect`, and a `def(...)` bound's
 `__call__` call, bind their operands by a function type, so
 `verify_callable_contract_call` rejects a value at every slot
-`mir::signature_by_address_operands` takes by address, keyword operands
-included, at every verify point. A `call.method` or checked subscript
+`mir::signature_by_address_operands` takes by address, at every verify
+point. Every verify point also rejects a `call`, `call.method`, or
+`call.indirect` that still passes a keyword operand: lowering places each
+at its parameter's slot. A `call.method` or checked subscript
 accessor through a trait bound (`__trait_dispatch.…`) binds the requirement
 `MirDeclarations::call_requirement` finds over its recorded `refined_bound`,
 else the receiver type parameter's bounds, the one resolver lowering's
@@ -5362,8 +5372,8 @@ stays on the pin's side). The
 compiler rejects findings as `CompilerError::Verify`, and the VM re-verifies
 the drop-elaborated program it actually executes. The loan analysis reads
 each call's retained argument places against the callee's declaration at
-the parameter each operand binds, a keyword operand's the parameter it
-names, as upstream reads an operand's convention off the callee's type; a
+the parameter each operand binds, the slot of its position in the callee's
+layout, as upstream reads an operand's convention off the callee's type; a
 call carries no convention list of its own
 (a program-wide `CalleeRefParams` table): a place retained at a slot whose
 `param_writes` mask is set — a `mut` parameter, or a `ref` whose declared
@@ -7776,8 +7786,8 @@ parameter or collector binds, a receiver its `call.method` records as
 taken `var` or `deinit` with no retained place, an owned pack's element,
 a storage's initial value, the storage or variant a payload is taken out
 of, a variant's new payload, which it takes by move (MIR text 1.101), a
-keyword collector's argument (`var **kwargs` takes the `**` spread and
-every keyword naming no parameter), a terminator carrying it out of its
+keyword collector's argument (`var **kwargs` takes the operand at its
+slot, the dictionary the call built or the one it forwards), a terminator carrying it out of its
 region, or a `drop.reg`. A register a call passes as a compile-time
 argument is a parameter value, upstream's attribute, and no owned
 register; nor is a compile-time-only value (a parameter list, a trait, a
@@ -8320,11 +8330,13 @@ point where a slot declared in a loop is uninitialized again.
   a closure, be called with no capture accesses, capture
   nothing by copy or move, return a value rather than a reference, and
   hold no `try`, closure, or compile-time assertion at any depth; any
-  other call stays a call. The call's positional and keyword arguments bind to the
-  callee's regular parameters and collectors through
-  `mojito_ast::call::match_call_slots`, the matcher the VM's `bind_args`
-  applies, the bindings laid out by `FunctionDeclaration::slot_parameter`
-  as the VM lays out the frame; a call it does not bind stays a call. A
+  other call stays a call. The call's operands bind the callee's regular
+  parameters and collectors by position in its `CallLayout`, as the VM's
+  `bind_args` binds them, the bindings laid out by
+  `FunctionDeclaration::slot_parameter` as the VM lays out the frame; a
+  subscript accessor's keyword operands still bind through
+  `mojito_ast::call::match_call_slots`, and a call that does not bind
+  stays a call. A
   positional collector (`*xs: Int`, `*args: *Ts`) binds a fresh slot to
   the `tuple.make` the call builds and passes, or to the `struct.create`
   of a homogeneous one's `VariadicList` (the private
@@ -8340,10 +8352,9 @@ point where a slot declared in a loop is uninitialized again.
   `read` collector, the moved register for an owned one; a spread the
   inlined body itself keeps, now typed the bound elements' tuple, stays
   the one operand its call passes (`verify_pack_spread` admits it). A
-  keyword collector the call passes (the `**` keyword,
-  `FORWARDED_KWARGS_NAME`), the dictionary it builds or a forwarded
-  `**kwargs^`, binds the callee's collector slot whole as an owned
-  argument, the matcher never seeing it. Each omitted argument
+  keyword collector the call passes at its last slot, the dictionary it
+  builds or a forwarded `**kwargs^`, binds the callee's collector slot
+  whole as an owned argument. Each omitted argument
   binds a fresh slot that the call's block initializes from its default
   (the declaration's `CheckedConst`), materialized as upstream's parser
   materializes it in the caller: a literal as a `const`, crossing the
@@ -9567,13 +9578,15 @@ bounded-trait method selection. As upstream's call emission does, the call
 builds the collector: `mir::fill_omitted_arguments` emits the implicitly
 linked, self-hosted `StringDict[T]`'s empty constructor into a forwarding
 slot, one `_insert` per unmatched keyword in call-site order (keyed by the
-keyword's `StringLiteral`), and passes the slot as the call's one `**`
-keyword operand, the shape a `callee(**kwargs^)` forward already has. A
+keyword's `StringLiteral`), and passes the slot at the collector's
+position, the call's last operand, as a `callee(**kwargs^)` forward
+passes its dictionary. Every other keyword operand moves to its
+parameter's slot (`place_positionally`), so the call is positional. A
 forward binds the collector alone: a keyword no named parameter claims
 beside it is rejected, as at the pin
 (`mojito_ast::call::bind_keyword_forward`). The VM and Pliron bind that
 operand to the collector's slot whole, an owned argument, and the verifier rejects a call of a
-keyword-collecting callee that passes none.
+keyword-collecting callee that passes none at its slot.
 6. binds value parameters into frame locals
 7. runs the callee's block loop
 8. returns the result

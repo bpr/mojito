@@ -71,7 +71,7 @@ impl VmBackend {
         sig: &FnSig,
         argv: &[Value],
         kwargs: &[(String, Value)],
-    ) -> Result<(Vec<Value>, Vec<ArgSlot>), RuntimeError> {
+    ) -> Result<Vec<Value>, RuntimeError> {
         // Materialize omitted defaults. A `Construct` default runs its
         // converting constructor (e.g. the empty `Optional[T]` for a `None`
         // default) through the same path an explicit `f(arg=None)` takes;
@@ -135,20 +135,12 @@ impl VmBackend {
         sig: &FnSig,
         argv: &[Value],
         kwargs: &[(String, Value)],
-    ) -> Result<(Vec<Value>, Vec<ArgSlot>), RuntimeError> {
+    ) -> Result<Vec<Value>, RuntimeError> {
         let Some((receiver, arguments)) = argv.split_first().filter(|_| sig.has_receiver) else {
             return self.bind_for_call(prog, name, sig, argv, kwargs);
         };
-        let (bound, slots) = self.bind_for_call(prog, name, sig, arguments, kwargs)?;
-        Ok((
-            std::iter::once(receiver.clone()).chain(bound).collect(),
-            std::iter::once(ArgSlot::Positional(0))
-                .chain(slots.into_iter().map(|slot| match slot {
-                    ArgSlot::Positional(argument) => ArgSlot::Positional(argument + 1),
-                    slot => slot,
-                }))
-                .collect(),
-        ))
+        let bound = self.bind_for_call(prog, name, sig, arguments, kwargs)?;
+        Ok(std::iter::once(receiver.clone()).chain(bound).collect())
     }
 
     /// Dispatch a method call. Nominal values resolve to their mangled
@@ -276,7 +268,6 @@ impl VmBackend {
                 // free functions, then prepend `self` in frame slot zero.
                 let bound = if let Some(signature) = prog.sigs.get(&fname) {
                     self.bind_for_call(prog, &fname, signature, &args, &kwargs)?
-                        .0
                 } else {
                     args
                 };

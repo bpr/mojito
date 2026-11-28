@@ -211,13 +211,18 @@ impl FnLowering<'_> {
         self.emit_bound_call(ctx, dest, name, lowered_args)
     }
 
-    /// Resolve keyword arguments and constant defaults into the callee's
-    /// positional parameter order via `call::match_call_slots` — the same
-    /// structural binding the VM applies (`src/call.rs` owns the policy).
-    /// `params`, `owned`, and `by_reference` are the expected slices of value
-    /// parameters: a method or constructor caller passes its signature minus
-    /// the receiver. A `mut`/`ref` slot passes the reference its operand
-    /// is.
+    /// Bind a call's operands to the callee's physical parameters: the call
+    /// passes one operand per slot of the callee's layout (`CallLayout`),
+    /// as upstream's call does, which is the physical parameter order, the
+    /// positional collector at `variadic_index` (the pack it builds or the
+    /// caller's own pack it spreads) and the keyword collector at
+    /// `kw_variadic_index` (the dictionary it builds or forwards, which the
+    /// callee owns). A call through a function value whose target lowering
+    /// did not hold stops short of trailing constant defaults, which bind
+    /// here as the VM's do. `params`, `owned`, and `by_reference` are the
+    /// expected slices of value parameters: a method or constructor caller
+    /// passes its signature minus the receiver. A `mut`/`ref` slot passes
+    /// the reference its operand is.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn bind_call_slots(
         &mut self,
@@ -236,131 +241,64 @@ impl FnLowering<'_> {
                 dest,
             ));
         };
-        let variadic = decl.variadic.clone().map(|ty| (ty, decl.variadic_index));
-        let kw_variadic = decl
-            .kw_variadic
-            .clone()
-            .map(|ty| (ty, decl.kw_variadic_index));
-        let kw_names: Vec<&str> = kwargs.iter().map(|(n, _)| n.as_str()).collect();
-        let matched = match_call_slots(
-            &decl.param_names,
-            &decl.required,
-            decl.positional_only,
-            decl.keyword_only,
-            args.len(),
-            &kw_names,
-            CallVariadics {
-                positional: variadic.is_some(),
-                keyword: kw_variadic.is_some(),
-            },
-        )
-        .map_err(|error| {
-            self.unsupported_reg(format!("call binding for `{name}` failed: {error:?}"), dest)
-        })?;
-        let defaults = decl.defaults.clone();
-        // The physical parameter list is the named parameters with the
-        // collector inserted at `variadic_index`: the call's one overflow
-        // operand, the pack it builds (`tuple.make`) or the caller's own
-        // pack it spreads, as upstream's call passes the `VariadicPack`. A
-        // read pack passes the caller's storage in place; an owning
-        // collector takes the transferred pack.
-        let pack = match variadic {
-            None => None,
-            Some((_, index)) => {
-                let Some(index) = index else {
-                    return Err(self.unsupported_reg(
-                        format!("variadic call to `{name}` without a recorded pack position"),
-                        dest,
-                    ));
-                };
-                let [collector] = matched.positional_overflow.as_slice() else {
-                    return Err(self.unsupported_reg(
-                        format!("a call of `{name}` passes no positional collector"),
-                        dest,
-                    ));
-                };
-                let Some(expected) = params.get(index).cloned() else {
-                    return Err(self.unsupported_reg(
-                        format!("positional pack of `{name}` lacks a parameter slot"),
-                        dest,
-                    ));
-                };
-                let value = self.call_operand_value(
-                    ctx,
-                    args[*collector],
-                    &expected,
-                    owned.get(index).copied().unwrap_or(false),
-                    dest,
-                )?;
-                Some((index, value))
-            }
-        };
-        // The keyword collector is the call's one keyword overflow operand:
-        // the dictionary it builds or the one it forwards (`**kwargs^`), as
-        // upstream's call passes it; the callee owns it.
-        let kw_pack = match kw_variadic {
-            None => None,
-            Some((_, Some(index))) => {
-                let Some(collector) = params.get(index).cloned() else {
-                    return Err(self.unsupported_reg(
-                        format!("keyword pack of `{name}` lacks a parameter slot"),
-                        dest,
-                    ));
-                };
-                let Some(passed) = keyword_collector_operand(&matched.keyword_overflow, kwargs)
-                else {
-                    return Err(self.unsupported_reg(
-                        format!("a call of `{name}` passes no keyword collector"),
-                        dest,
-                    ));
-                };
-                let value = self.call_operand_value(
-                    ctx,
-                    kwargs[passed].1,
-                    &collector,
-                    owned.get(index).copied().unwrap_or(true),
-                    dest,
-                )?;
-                Some((index, value))
-            }
-            Some((_, None)) => {
-                return Err(self.unsupported_reg(
-                    format!("keyword-variadic call to `{name}` without a pack position"),
-                    dest,
-                ));
-            }
-        };
-        let named =
-            matched.slots.len() + usize::from(pack.is_some()) + usize::from(kw_pack.is_some());
-        if named != params.len() {
+        if !kwargs.is_empty() {
+            return Err(self.unsupported_reg(
+                format!("a call of `{name}` passes keyword operands below lowering"),
+                dest,
+            ));
+        }
+        let layout = decl.call_layout();
+        let operands = layout
+            .bind(&decl.param_names, &decl.required, args.len())
+            .map_err(|error| {
+                self.unsupported_reg(format!("call binding for `{name}` failed: {error:?}"), dest)
+            })?;
+        if layout.len() != params.len() {
             return Err(self.unsupported_reg(
                 format!("call binding for `{name}` disagrees with its compiled arity"),
                 dest,
             ));
         }
+        let defaults = decl.defaults.clone();
         let mut lowered = Vec::with_capacity(params.len());
-        let mut slots = matched.slots.iter().enumerate();
-        for (i, param) in params.iter().enumerate() {
-            if let Some((pack_index, storage)) = pack
-                && i == pack_index
-            {
-                lowered.push(storage);
-                continue;
-            }
-            if let Some((pack_index, storage)) = kw_pack
-                && i == pack_index
-            {
-                lowered.push(storage);
-                continue;
-            }
-            let Some((slot_index, slot)) = slots.next() else {
-                return Err(self.unsupported_reg(
-                    format!("call binding for `{name}` disagrees with its compiled arity"),
-                    dest,
-                ));
+        for (i, expected) in params.iter().enumerate() {
+            let owned_slot = owned.get(i).copied();
+            let slot = match layout.slot(i) {
+                Some(LayoutSlot::Regular(slot)) => slot,
+                Some(LayoutSlot::Variadic) => {
+                    let Some(collector) = operands.variadic else {
+                        return Err(self.unsupported_reg(
+                            format!("a call of `{name}` passes no positional collector"),
+                            dest,
+                        ));
+                    };
+                    lowered.push(self.call_operand_value(
+                        ctx,
+                        args[collector],
+                        expected,
+                        owned_slot.unwrap_or(false),
+                        dest,
+                    )?);
+                    continue;
+                }
+                Some(LayoutSlot::KwVariadic) | None => {
+                    let Some(collector) = operands.kw_variadic else {
+                        return Err(self.unsupported_reg(
+                            format!("a call of `{name}` passes no keyword collector"),
+                            dest,
+                        ));
+                    };
+                    lowered.push(self.call_operand_value(
+                        ctx,
+                        args[collector],
+                        expected,
+                        owned_slot.unwrap_or(true),
+                        dest,
+                    )?);
+                    continue;
+                }
             };
-            let expected = param.clone();
-            let owned = owned.get(i).copied().unwrap_or(false);
+            let owned = owned_slot.unwrap_or(false);
             let by_ref = by_reference.get(i).copied().unwrap_or(false);
             // A by-value zero-sized parameter (the `__list_literal__`
             // marker) has no physical operand; its slot is consumed and
@@ -368,32 +306,25 @@ impl FnLowering<'_> {
             if !expected.has_slot(by_ref) {
                 continue;
             }
-            let value = match slot {
-                ArgSlot::Positional(p) if by_ref => self.by_address_operand(ctx, args[*p], dest)?,
-                ArgSlot::Keyword(k) if by_ref => {
-                    self.by_address_operand(ctx, kwargs[*k].1, dest)?
+            let value = match operands.regular[slot] {
+                Some(operand) if by_ref => self.by_address_operand(ctx, args[operand], dest)?,
+                Some(operand) => {
+                    self.call_operand_value(ctx, args[operand], expected, owned, dest)?
                 }
-                ArgSlot::Positional(p) => {
-                    self.call_operand_value(ctx, args[*p], &expected, owned, dest)?
-                }
-                ArgSlot::Keyword(k) => {
-                    self.call_operand_value(ctx, kwargs[*k].1, &expected, owned, dest)?
-                }
-                ArgSlot::Default => {
+                None => {
                     if by_ref {
                         return Err(self.unsupported_reg(
                             format!("defaulted `mut`/`ref` parameter of `{name}`"),
                             dest,
                         ));
                     }
-                    let Some(default) = defaults.get(slot_index).and_then(Option::as_ref).cloned()
-                    else {
+                    let Some(default) = defaults.get(slot).and_then(Option::as_ref).cloned() else {
                         return Err(self.unsupported_reg(
                             format!("non-constant default argument in call to `{name}`"),
                             dest,
                         ));
                     };
-                    self.default_argument_value(ctx, &default, &expected, name, dest)?
+                    self.default_argument_value(ctx, &default, expected, name, dest)?
                 }
             };
             lowered.push(value);
@@ -569,13 +500,9 @@ impl FnLowering<'_> {
     ) -> Result<ContractAbi, PlironError> {
         let Some(FuncTy {
             params,
-            names,
             ret,
-            required,
             variadic,
             kw_variadic,
-            positional_only,
-            keyword_only,
             raises,
             conventions,
             ref_params,
@@ -721,10 +648,6 @@ impl FnLowering<'_> {
             outcome,
             owned_params,
             ref_params: by_reference,
-            names: names.clone(),
-            required: required.clone(),
-            positional_only: *positional_only,
-            keyword_only: *keyword_only,
             kw_pack_index,
         })
     }
@@ -801,18 +724,6 @@ impl FnLowering<'_> {
             }
         }
         Ok(())
-    }
-}
-
-/// The index in `kwargs` of the keyword collector a call passes, its one
-/// keyword overflow operand at `overflow`, spelled `**`.
-pub(super) fn keyword_collector_operand(
-    overflow: &[usize],
-    kwargs: &[(String, Reg)],
-) -> Option<usize> {
-    match overflow {
-        [passed] if kwargs[*passed].0 == mojito_ast::ast::FORWARDED_KWARGS_NAME => Some(*passed),
-        _ => None,
     }
 }
 

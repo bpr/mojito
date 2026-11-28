@@ -343,17 +343,16 @@ fn copy_construction(instruction: &MirInstr) -> Option<(&Reg, &Reg)> {
             func,
             raises: None,
             args,
-            kwargs,
             ..
         } => {
-            let [(keyword, operand)] = kwargs.as_slice() else {
+            let [operand] = args.as_slice() else {
                 return None;
             };
-            let copy_constructor = matches!(
+            matches!(
                 mojito_symbol::symbol::lifecycle_constructor(&func.0),
                 Some((_, "__copyinit__"))
-            );
-            (keyword == "copy" && args.is_empty() && copy_constructor).then_some((dest, operand))
+            )
+            .then_some((dest, operand))
         }
         MirInstr::CopyValue { dest, value, .. } => Some((dest, value)),
         _ => None,

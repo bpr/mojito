@@ -280,7 +280,7 @@ impl VmBackend {
                 .iter()
                 .map(|(name, register)| (name.clone(), operand(register)))
                 .collect();
-            let (bound, _) = match prog.sigs.get(&function_name) {
+            let bound = match prog.sigs.get(&function_name) {
                 Some(signature) => self.bind_for_closure_call(
                     prog,
                     &function_name,
@@ -288,7 +288,7 @@ impl VmBackend {
                     &positional,
                     &keywords,
                 )?,
-                None => (positional, Vec::new()),
+                None => positional,
             };
             let definition = &prog.mir.functions[index].1;
             check_reference_arguments(definition, &function_name, &bound)?;
@@ -354,7 +354,6 @@ impl VmBackend {
         let bound = match prog.sigs.get(&func.0) {
             Some(signature) => {
                 self.bind_for_call(prog, &func.0, signature, &positional, &keywords)?
-                    .0
             }
             None => positional,
         };
@@ -467,7 +466,6 @@ impl VmBackend {
         let bound = match prog.sigs.get(&function_name) {
             Some(signature) => {
                 self.bind_for_call(prog, &function_name, signature, &positional, &keywords)?
-                    .0
             }
             None => positional,
         };

@@ -2055,6 +2055,18 @@ pub struct FuncTy {
 }
 
 impl FuncTy {
+    /// The operand layout a call through a value of this type passes: its
+    /// regular parameters, the positional collector where its keyword-only
+    /// parameters start (a declaration's parameters after `*args` are
+    /// exactly its keyword-only ones), and the keyword collector last.
+    pub fn call_layout(&self) -> mojito_ast::call::CallLayout {
+        mojito_ast::call::CallLayout::new(
+            self.names.len(),
+            self.variadic.as_ref().map(|_| self.keyword_only),
+            self.kw_variadic.as_ref().map(|_| None),
+        )
+    }
+
     /// Every parameter, result, variadic, and error type, in that order.
     pub fn types(&self) -> impl Iterator<Item = &Ty> {
         self.params

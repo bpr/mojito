@@ -1175,9 +1175,8 @@ fn lower_storage_call_witness(
         recv
     };
     let mut args = Vec::new();
-    let mut kwargs = Vec::new();
     let mut spread = None;
-    for (index, (name, ty, convention)) in parameters.iter().enumerate() {
+    for (index, (_, ty, convention)) in parameters.iter().enumerate() {
         let var = index + 1;
         let by_address = storage
             .declared
@@ -1221,30 +1220,13 @@ fn lower_storage_call_witness(
                 place: root(var, ty),
             }
         });
-        // A keyword-only parameter forwards by its name, the `**kwargs`
-        // collector as the forwarded collector.
-        let keyword = match method.slot_parameter(var) {
-            mojito_checked::declaration::SlotParameter::KwVariadic => {
-                Some(mojito_ast::ast::FORWARDED_KWARGS_NAME.to_string())
-            }
-            mojito_checked::declaration::SlotParameter::Position(position)
-                if method.keyword_only.is_some_and(|first| position >= first) =>
-            {
-                Some(name.clone())
-            }
-            _ => None,
-        };
-        match (keyword, method.slot_parameter(var)) {
-            (Some(keyword), _) => {
-                kwargs.push((keyword, dest));
-            }
-            (None, slot) => {
-                if slot == mojito_checked::declaration::SlotParameter::Variadic {
-                    spread = Some(args.len());
-                }
-                args.push(dest);
-            }
+        // Every parameter forwards at its slot of the method's layout, the
+        // positional collector as the spread pack and the `**kwargs`
+        // collector as the forwarded one.
+        if method.slot_parameter(var) == mojito_checked::declaration::SlotParameter::Variadic {
+            spread = Some(args.len());
         }
+        args.push(dest);
     }
     // The method's reference result, as the witness returns it.
     let reference = method
@@ -1277,7 +1259,7 @@ fn lower_storage_call_witness(
         reference_result: reference.map(Box::new),
         result_adapter: None,
         args,
-        kwargs,
+        kwargs: Vec::new(),
         recv_writes: writes_self,
         receiver_convention: None,
         capture_accesses: Vec::new(),

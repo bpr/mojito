@@ -64,7 +64,7 @@ artifact {
             instructions: [
               var.use { dest: %r2, var: $v0, mode: forward },
               call { dest: %r0, func: "StringDict.__moveinit__", raises: absent, args: [%r2], kwargs: [], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
-              call { dest: %r1, func: inner, raises: absent, args: [], kwargs: [keyword { name: "**", value: %r0 }], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
+              call { dest: %r1, func: inner, raises: absent, args: [%r0], kwargs: [], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
             ],
             terminator: return { value: present(%r1) }
           }

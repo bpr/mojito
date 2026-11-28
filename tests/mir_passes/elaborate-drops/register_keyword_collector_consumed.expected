@@ -77,9 +77,7 @@
             instructions: [
               const { dest: %r0, value: string("spread") },
               call { dest: %r1, func: Error, raises: absent, args: [%r0], kwargs: [], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
-              const { dest: %r2, value: string("stray") },
-              call { dest: %r3, func: Error, raises: absent, args: [%r2], kwargs: [], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent },
-              call { dest: %r4, func: take, raises: absent, args: [], kwargs: [keyword { name: "**", value: %r1 }, keyword { name: extra, value: %r3 }], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
+              call { dest: %r4, func: take, raises: absent, args: [%r1], kwargs: [], capture_accesses: [], param_arg_regs: [], receiver: absent, instantiated_args: [], spread: absent }
             ],
             terminator: return { value: absent }
           }
