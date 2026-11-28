@@ -2261,8 +2261,8 @@ impl Checker {
         };
         let mut positions = contract
             .iter()
-            .filter_map(|origin| match origin.slot {
-                super::ViewReturnSlot::Member(position) => Some((position, &origin.sig)),
+            .filter_map(|origin| match &origin.slot {
+                super::ViewReturnSlot::Member(position) => Some((*position, &origin.sig)),
                 super::ViewReturnSlot::Struct(_) => None,
             })
             .peekable();

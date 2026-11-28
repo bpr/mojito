@@ -526,10 +526,10 @@ impl Specializer<'_> {
 
     /// The arguments the checker solved for the call, substituted under
     /// the enclosing instance's bindings before this runs
-    /// (`materialize_body`), bind the callee's own binders. One still
-    /// symbolic here is a placeholder nested in a type argument (a `_`
-    /// origin, a deferred `mut=`), which binds nothing: origins erase from
-    /// the instance and an undecided `mut=` erases with them.
+    /// (`materialize_body`), bind the callee's own binders. The verified
+    /// application holds no placeholder at any depth (`verify_application`),
+    /// so the substituted record is closed; a type argument still symbolic
+    /// here binds nothing.
     pub(super) fn bind_instantiated_arguments(
         &self,
         owner: &str,

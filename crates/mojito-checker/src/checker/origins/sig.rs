@@ -677,34 +677,43 @@ impl Checker {
                 })
                 .collect();
         }
-        let Some((name, arguments)) = ret
-            .and_then(Expr::bracket_application)
-            .filter(|(name, _)| *name != "Self")
+        let mut slots = Vec::new();
+        if let Some(ret) = ret {
+            self.struct_view_return_slots(ret, &contract, &mut Vec::new(), &mut slots);
+        }
+        slots
+    }
+
+    /// The origin slots of the struct application `ty` and of every struct
+    /// application nested in its type arguments
+    /// (`-> List[RefBox[origin_of(source)]]`), each at its
+    /// [`ResultOriginSlot`] path below the result, as
+    /// upstream's call substitutes its argument origins throughout the
+    /// result type.
+    fn struct_view_return_slots(
+        &self,
+        ty: &Expr,
+        contract: &dyn Fn(&Expr) -> Option<mojito_types::origin::RefSig>,
+        path: &mut Vec<usize>,
+        slots: &mut Vec<ViewReturnOrigin>,
+    ) {
+        let Some((name, arguments)) = ty.bracket_application().filter(|(name, _)| *name != "Self")
         else {
-            return Vec::new();
+            return;
         };
         let Some(info) = self.structs.get(name) else {
-            return Vec::new();
-        };
-        let origin_id = |decl: &ParamDecl| match decl {
-            ParamDecl::Origin { origin, .. } if !is_origin_set(decl) => Some(*origin),
-            _ => None,
+            return;
         };
         let explicit: Vec<&ParamDecl> = info.explicit_params().collect();
-        let mut slots = Vec::new();
         let mut positional = explicit.iter();
         for argument in arguments.iter() {
-            let (slot, expression) = match argument {
+            let (decl, expression) = match argument {
                 mojito_ast::ast::ParamArg::Named { name, value } => {
-                    let Some(slot) = explicit
-                        .iter()
-                        .filter(|decl| decl.name() == name)
-                        .find_map(|decl| origin_id(decl))
-                    else {
+                    let Some(decl) = explicit.iter().find(|decl| decl.name() == name) else {
                         continue;
                     };
                     match value.as_ref() {
-                        mojito_ast::ast::ParamArg::Value(expression) => (slot, expression),
+                        mojito_ast::ast::ParamArg::Value(expression) => (*decl, expression),
                         mojito_ast::ast::ParamArg::Named { .. } => continue,
                     }
                 }
@@ -712,20 +721,36 @@ impl Checker {
                     let Some(decl) = positional.next() else {
                         break;
                     };
-                    let Some(slot) = origin_id(decl) else {
-                        continue;
-                    };
-                    (slot, expression)
+                    (*decl, expression)
                 }
             };
-            if let Some(sig) = contract(expression) {
-                slots.push(ViewReturnOrigin {
-                    slot: ViewReturnSlot::Struct(slot),
-                    sig,
-                });
+            match decl {
+                ParamDecl::Origin { origin, .. } if !is_origin_set(decl) => {
+                    if let Some(sig) = contract(expression) {
+                        slots.push(ViewReturnOrigin {
+                            slot: ViewReturnSlot::Struct(ResultOriginSlot {
+                                path: path.clone(),
+                                slot: *origin,
+                            }),
+                            sig,
+                        });
+                    }
+                }
+                ParamDecl::Type { .. } => {
+                    let Some(position) = info
+                        .params
+                        .iter()
+                        .position(|candidate| candidate.id() == decl.id())
+                    else {
+                        continue;
+                    };
+                    path.push(position);
+                    self.struct_view_return_slots(expression, contract, path, slots);
+                    path.pop();
+                }
+                _ => {}
             }
         }
-        slots
     }
 }
 

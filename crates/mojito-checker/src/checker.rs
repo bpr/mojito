@@ -4210,10 +4210,13 @@ struct ViewReturnOrigin {
 }
 
 /// Where a [`ViewReturnOrigin`]'s origin lands in the result.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum ViewReturnSlot {
-    /// The returned struct's origin binder (`-> P[origin_of(xs)]`).
-    Struct(mojito_types::origin::OriginParamId),
+    /// A struct's origin binder: the returned struct's own
+    /// (`-> P[origin_of(xs)]`, an empty path), or one nested in its type
+    /// arguments (`-> List[P[origin_of(xs)]]`), as upstream substitutes the
+    /// callee's argument origins throughout its result type.
+    Struct(ResultOriginSlot),
     /// The returned associated application's explicit argument at this
     /// position (`-> C.IteratorType[origin_of(items)]`), bound before the
     /// member resolves, as upstream substitutes the callee's own origin
@@ -4228,12 +4231,22 @@ type SpelledInitializerArgs = (
     std::rc::Rc<std::cell::Cell<bool>>,
 );
 
+/// A struct origin binder's place in a result type: the type-parameter
+/// positions (indices into each enclosing struct's declared parameters) that
+/// lead from the result to the struct declaring `slot`, empty for the
+/// result's own binder.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct ResultOriginSlot {
+    path: Vec<usize>,
+    slot: mojito_types::origin::OriginParamId,
+}
+
 /// One resolved origin slot of a view-returning call's result: the slot, the
 /// concrete origin it binds at this call, and the callee's capability over
 /// that place when its contract fixes one (`None` stays the caller's place
 /// judgment).
 type CallResultOrigin = (
-    mojito_types::origin::OriginParamId,
+    ResultOriginSlot,
     mojito_types::origin::Origin,
     Option<mojito_types::origin::Mutability>,
 );

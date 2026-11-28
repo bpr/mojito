@@ -287,8 +287,10 @@ impl Checker {
         };
         let mut result: HashMap<String, Vec<mojito_types::origin::Origin>> = HashMap::new();
         for (field, ty) in &info.fields {
-            for (slot, origin, _) in &slots {
-                let carries = super::field_carries_origin_param(ty, *slot)
+            // A slot nested in a type argument is no direct field's.
+            for (slot, origin, _) in slots.iter().filter(|(slot, _, _)| slot.path.is_empty()) {
+                let slot = slot.slot;
+                let carries = super::field_carries_origin_param(ty, slot)
                     || info.field_origin_arguments.get(field).is_some_and(|pairs| {
                         pairs.iter().any(|(_, enclosing)| *enclosing == slot.0)
                     });

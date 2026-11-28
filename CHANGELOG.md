@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- A call result that nests an argument's origin inside a struct argument
+  now binds that origin at the call, as upstream substitutes a callee's
+  argument origins throughout its result type: `fill(keep)` over `->
+  List[RefBox[origin_of(source)]]` is a `List[RefBox[origin_of(keep)]]`
+  where it was left `origin_unbound`, and a nested `Span`'s `mut=` binder
+  settles with it (R2673). The MIR verifier now rejects a placeholder
+  nested in a call's compile-time argument (`T = Span[mut, Int, _]`), as it
+  already rejected one at the top level, since the elaborator's
+  substitution closes neither (R2669).
 - A borrowed `for` loop or comprehension now instantiates `__iter__` and
   `__next__` as ordinary method calls on the receiver instance, as
   upstream's `emitForStmt` does: `__iter__`'s result substitutes the

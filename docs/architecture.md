@@ -2398,10 +2398,11 @@ top-level argument is closed or open only over the caller's own binders:
 the rule rejects an `origin_unbound` slot, and a `ct_deferred` one other
 than the caller-open `$origin_mut` read (`Mutability::of_mut_argument`),
 since the elaborator substitutes neither, a `__copyinit__` or
-`__moveinit__` call's application included. A placeholder nested in a type
-argument (`types::nested_placeholder` finds one) is not yet rejected: the
-producer still writing one is a call result nesting an argument's origin
-inside a struct argument (R2673); R2669 turns the rule on once it closes. An argument
+`__moveinit__` call's application included. A placeholder nested in an
+argument's own type (`types::nested_placeholder`, `T = Span[mut, Int, _]`)
+is rejected the same way, one finding per argument with its own message
+("leaves a placeholder (kind) nested in its compile-time argument `T`"),
+since the substitution closes it no more than a top-level one. An argument
 whose view conversion the solve's type binders decide (`List[Int]` at
 `elems: Span[T, _]`) and a compile-time argument a conversion builds (a
 list display at `Span[Scalar[dtype], _]`, over compile-time memory's

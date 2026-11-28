@@ -410,54 +410,20 @@ impl Checker {
     }
 
     /// A view-returning call's result type with the origin slots its contract
-    /// resolved at this call (`call_result_origins`) written into the struct's
-    /// origin tail: `h.view()` over `-> View[origin_of(self)]` is a
-    /// `View[origin_of(h)]` at the call site. A slot the contract did not
-    /// resolve keeps its declared entry.
+    /// resolved at this call (`call_result_origins`) written into the origin
+    /// tail of the struct each slot's path names: `h.view()` over
+    /// `-> View[origin_of(self)]` is a `View[origin_of(h)]` at the call site,
+    /// and `fill(keep)` over `-> List[RefBox[origin_of(source)]]` a
+    /// `List[RefBox[origin_of(keep)]]`. A slot the contract did not resolve
+    /// keeps its declared entry.
     pub(in crate::checker) fn bind_call_result_origins(&self, span: &SourceSpan, ty: Ty) -> Ty {
-        let Some((name, arguments)) = ty.kind().as_non_pointer_struct() else {
-            return ty;
-        };
         let recorded = self.call_result_origins.borrow();
-        let (Some(slots), Some(info)) = (recorded.get(span), self.structs.get(name)) else {
+        let Some(slots) = recorded.get(span) else {
             return ty;
         };
-        let mut arguments = arguments.clone();
-        let whole = arguments.len() == info.params.len();
-        for (slot, origin, mutability) in slots {
-            let Some(position) = info.origin_decls().position(|(id, _)| id == *slot) else {
-                continue;
-            };
-            if let Some(argument) = arguments
-                .iter_mut()
-                .filter(|argument| matches!(argument, TyArg::Origin(_)))
-                .nth(position)
-            {
-                *argument = TyArg::Origin(origin.clone());
-            }
-            // The slot's `mut=` binder takes the bound origin's mutability
-            // with it, as upstream substitutes a callee's `x_is_mut` with
-            // its `x_is_origin`: a callee's own read of its argument's
-            // mutability is no value at the call.
-            let Some(index) = ParamDecl::governing_mutability_binder(&info.params, *slot)
-                .and_then(|decl| {
-                    info.params
-                        .iter()
-                        .position(|candidate| candidate.id() == decl.id())
-                })
-                .filter(|_| whole)
-            else {
-                continue;
-            };
-            if matches!(arguments[index], TyArg::Val(CtValue::Deferred(_))) {
-                arguments[index] = TyArg::Val(self.origin_mutability_slot(
-                    &info.params[index],
-                    origin,
-                    *mutability,
-                ));
-            }
-        }
-        TyKind::Struct(name.clone(), arguments).into()
+        slots.iter().fold(ty, |ty, (slot, origin, mutability)| {
+            self.bind_result_origin_at(ty, &slot.path, slot.slot, origin, *mutability)
+        })
     }
 
     /// The origin each argument slot of a call supplies to a view-return
@@ -526,7 +492,7 @@ impl Checker {
                 .map(|reference| reference.origin)
         });
         let mut resolved = Vec::new();
-        for (slot, sig) in contract.iter().filter_map(|origin| match origin.slot {
+        for (slot, sig) in contract.iter().filter_map(|origin| match &origin.slot {
             ViewReturnSlot::Struct(slot) => Some((slot, &origin.sig)),
             ViewReturnSlot::Member(_) => None,
         }) {
@@ -562,7 +528,7 @@ impl Checker {
             } else {
                 origin
             };
-            resolved.push((slot, origin, mutability));
+            resolved.push((slot.clone(), origin, mutability));
         }
         if resolved.is_empty() {
             return;
@@ -1223,6 +1189,78 @@ impl Checker {
             &[],
             Some(receiver),
         ))
+    }
+
+    /// `ty` with the origin binder `slot` of the struct at `path` below it
+    /// bound to `origin`, and that binder's `mut=` binder with it, as
+    /// upstream substitutes a callee's `x_is_mut` with its `x_is_origin`: a
+    /// callee's own read of its argument's mutability is no value at the
+    /// call. Each path step is a type parameter's position among its
+    /// struct's declared parameters; a step the type does not spell leaves
+    /// `ty` as it is.
+    fn bind_result_origin_at(
+        &self,
+        ty: Ty,
+        path: &[usize],
+        slot: mojito_types::origin::OriginParamId,
+        origin: &mojito_types::origin::Origin,
+        mutability: Option<mojito_types::origin::Mutability>,
+    ) -> Ty {
+        let Some((name, arguments)) = ty.kind().as_non_pointer_struct() else {
+            return ty;
+        };
+        let Some(info) = self.structs.get(name) else {
+            return ty;
+        };
+        let mut arguments = arguments.clone();
+        let whole = arguments.len() == info.params.len();
+        if let Some((&step, rest)) = path.split_first() {
+            let position = if whole {
+                Some(step)
+            } else {
+                // An application that leaves out a binder spells its type
+                // arguments in declared order.
+                let nth = info.params[..step.min(info.params.len())]
+                    .iter()
+                    .filter(|decl| matches!(decl, ParamDecl::Type { .. }))
+                    .count();
+                arguments
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, argument)| matches!(argument, TyArg::Ty(_)))
+                    .nth(nth)
+                    .map(|(position, _)| position)
+            };
+            let Some(TyArg::Ty(inner)) = position.and_then(|position| arguments.get_mut(position))
+            else {
+                return ty;
+            };
+            *inner = self.bind_result_origin_at(inner.clone(), rest, slot, origin, mutability);
+            return TyKind::Struct(name.clone(), arguments).into();
+        }
+        let Some(position) = info.origin_decls().position(|(id, _)| id == slot) else {
+            return ty;
+        };
+        if let Some(argument) = arguments
+            .iter_mut()
+            .filter(|argument| matches!(argument, TyArg::Origin(_)))
+            .nth(position)
+        {
+            *argument = TyArg::Origin(origin.clone());
+        }
+        if let Some(index) = ParamDecl::governing_mutability_binder(&info.params, slot)
+            .and_then(|decl| {
+                info.params
+                    .iter()
+                    .position(|candidate| candidate.id() == decl.id())
+            })
+            .filter(|_| whole)
+            && matches!(arguments[index], TyArg::Val(CtValue::Deferred(_)))
+        {
+            arguments[index] =
+                TyArg::Val(self.origin_mutability_slot(&info.params[index], origin, mutability));
+        }
+        TyKind::Struct(name.clone(), arguments).into()
     }
 
     /// Whether `expr` names a local `comptime` binding of a requested

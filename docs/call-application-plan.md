@@ -1,8 +1,8 @@
 # Complete Call Applications: Staged Plan
 
 **Status:** plan recorded 2026-11-26. B1a–B1d (R2625, R2626, R2627,
-R2631) and B2 (R2628) have landed; B1e's producers (R2640) have, and its
-nested rule (R2669) is open. B3a (R2629) and B3b (R2630) remain.
+R2631), B2 (R2628), and B1e (R2639, R2640, R2669) have landed. B3a
+(R2629) and B3b (R2630) remain.
 The scheduled tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir` track,
 one entry per slice below, chained by their Depends bullets. This document
 is their design record; update it as slices land.
@@ -55,16 +55,13 @@ The facts below are as of `2e7247278`.
   inferred binder.
 - **Every call carries one argument per binder (B1c, B1d).** A
   subscript's accessor call included. No top-level argument is a
-  placeholder (`ct_deferred`, `origin_unbound`), which the verifier
-  enforces (B1e, R2639); one nested in a type argument still can be, at
-  the producer R2669 waits on (R2673).
+  placeholder (`ct_deferred`, `origin_unbound`), and none holds one
+  nested in its type, which the verifier enforces (B1e, R2639, R2669).
 - **The elaborator substitutes the record (B2, landed 2026-11-27).**
   - `materialize_body` (`native/mono/specializer.rs`) substitutes an
     instance's whole body under its bindings before it walks the calls,
-    so every record `Specializer::infer_call` reads is closed, or holds
-    only a placeholder nested in a type argument, which B1e's open rule
-    (R2669) still admits and which binds nothing: origins erase from the
-    instance and an undecided `mut=` erases with them.
+    so every record `Specializer::infer_call` reads is closed: B1e's
+    verifier rule admits no placeholder at any depth.
   - `infer_call` and `infer_receiver_call` (`native/mono/infer.rs`) bind,
     in order, a nested body's enclosing scope, a static call's spelled
     owner, the record (`bind_instantiated_arguments`), the receiver's
@@ -201,7 +198,7 @@ are in dependency order.
 - `remove-unused-params` drops a removed binder's entry from a subscript's
   application in its analysis view, as it does for a method call.
 
-### B1e. No argument is a placeholder (R2669; R2639, R2640, conversions, R2633, R2634, R2635, R2636, R2637, R2638, and R2646 landed)
+### B1e. No argument is a placeholder (R2669, R2639, R2640, conversions, R2633, R2634, R2635, R2636, R2637, R2638, and R2646 landed)
 
 - **Landed: the top-level rule (R2639).** The verifier rejects a
   top-level `origin_unbound` slot, and a top-level `ct_deferred` one
@@ -352,10 +349,16 @@ are in dependency order.
     function's symbol, which folds to the closed symbol once the instance
     binds `j` (R2646 landed).
   - A default reading a binder the use leaves unbound stays deferred.
-- **What remains.** The nested rule itself (R2669:
-  `types::nested_placeholder` is written; `placeholder_kind` adopts it),
-  after the producer still writing one closes: a call result nesting an
-  argument's origin inside a struct argument (R2673).
+- **Landed: the nested rule (R2669).** `verify_application` falls back
+  to `types::nested_placeholder` after `placeholder_kind`'s top-level
+  match, one finding per argument with its own message. Its four
+  producers closed first: a `for` element's reference (R2655), an omitted
+  infer-only origin of a pack struct (R2670), an associated projection
+  the inliner closes (R2672), and a call result nesting an argument's
+  origin inside a struct argument (R2673), whose view-return contract now
+  records each origin slot at its type-argument path below the result
+  (`ResultOriginSlot`), as upstream substitutes a callee's argument
+  origins throughout its result type.
 
 ### B2. The elaborator substitutes the record and never unifies (R2628, landed)
 

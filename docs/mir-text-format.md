@@ -2505,8 +2505,9 @@ which no current checker path writes. In a call's `instantiated_args`
 only the `$origin_mut` read is accepted at the top level: the verifier
 rejects any other `ct_deferred` slot there, and an `origin_unbound` one,
 as a placeholder the elaborator cannot substitute (R2639), a
-`__copyinit__` or `__moveinit__` call's application included. One nested
-in a type argument is not yet rejected (R2669).
+`__copyinit__` or `__moveinit__` call's application included. So is either placeholder
+nested in an argument's own type (`T = Span[mut, Int, _]`), at any depth,
+the nested `$origin_mut` read accepted as at the top level.
 
 `ct_pointer { offset: int, slots: dangling | [ct-value | absent, ...] }`
 (schema 1.39) carries frozen memory. `absent` is an uninitialized slot;

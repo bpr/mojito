@@ -314,9 +314,11 @@ pub(super) fn verify_call_instruction(
 /// the caller's own binders, which the caller's instance closes: an
 /// unbound origin, or a deferred slot other than the caller-open
 /// `$origin_mut` read ([`Mutability::of_mut_argument`]), is neither, a
-/// copy or move constructor's application included. A placeholder nested
-/// in an argument's own type ([`mojito_types::types::nested_placeholder`])
-/// is rejected once every producer closes it (R2669).
+/// copy or move constructor's application included. So is a placeholder
+/// nested in an argument's own type
+/// ([`mojito_types::types::nested_placeholder`], `T = Span[mut, Int, _]`),
+/// which the substitution closes no more than a top-level one: one finding
+/// per argument, the top-level one first.
 pub(super) fn verify_application(
     prefix: &str,
     callee: &str,
@@ -341,12 +343,20 @@ pub(super) fn verify_application(
             .iter()
             .zip(instantiated)
             .filter_map(|(declaration, argument)| {
-                placeholder_kind(argument).map(|kind| {
-                    format!(
-                        "{prefix}: call of '{callee}' leaves its compile-time argument `{}` a placeholder ({kind})",
-                        declaration.name()
-                    )
-                })
+                let name = declaration.name();
+                placeholder_kind(argument)
+                    .map(|kind| {
+                        format!(
+                            "{prefix}: call of '{callee}' leaves its compile-time argument `{name}` a placeholder ({kind})"
+                        )
+                    })
+                    .or_else(|| {
+                        mojito_types::types::nested_placeholder(argument).map(|kind| {
+                            format!(
+                                "{prefix}: call of '{callee}' leaves a placeholder ({kind}) nested in its compile-time argument `{name}`"
+                            )
+                        })
+                    })
             }),
     );
 }
@@ -1619,8 +1629,8 @@ fn owner_instance_param_types(
 }
 
 /// The MIR text spelling of a top-level placeholder slot in a call's
-/// application ([`verify_application`]), or `None` for a slot closed or
-/// open over the caller's binders.
+/// application, the top-level half of [`verify_application`]'s placeholder
+/// rule, or `None` for a slot closed or open over the caller's binders.
 fn placeholder_kind(argument: &TyArg) -> Option<&'static str> {
     match argument {
         TyArg::Origin(mojito_types::origin::Origin::Unbound) => Some("origin_unbound"),
@@ -1779,6 +1789,60 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    /// `Span[mutability, Int, origin]`.
+    fn span(mutability: CtValue, origin: mojito_types::origin::Origin) -> Ty {
+        TyKind::Struct(
+            "Span".into(),
+            vec![
+                TyArg::Val(mutability),
+                TyArg::Ty(Ty::int()),
+                TyArg::Origin(origin),
+            ],
+        )
+        .into()
+    }
+
+    /// `T = List[Span[False, Int, _]]` is no placeholder, but the origin it
+    /// nests is one the substitution leaves unbound.
+    #[test]
+    fn application_rejects_a_nested_unbound_origin() {
+        let element = span(CtValue::Bool(false), mojito_types::origin::Origin::Unbound);
+        let list = TyKind::Struct("List".into(), vec![TyArg::Ty(element)]).into();
+        assert_eq!(
+            findings(&generic(), &[TyArg::Ty(list)]),
+            [
+                "f: call of 'g' leaves a placeholder (origin_unbound) nested in its compile-time argument `T`"
+            ]
+        );
+    }
+
+    /// `T = Span[mut, Int, static]` nests `Span`'s own deferred binder.
+    #[test]
+    fn application_rejects_a_nested_deferred_binder() {
+        let own = mojito_types::param_expr::ParamRef {
+            id: ParamId::new("Span", 0),
+            name: "mut".into(),
+        };
+        let ty = span(CtValue::Deferred(own), mojito_types::origin::Origin::Static);
+        assert_eq!(
+            findings(&generic(), &[TyArg::Ty(ty)]),
+            [
+                "f: call of 'g' leaves a placeholder (ct_deferred) nested in its compile-time argument `T`"
+            ]
+        );
+    }
+
+    /// A nested `$origin_mut` read is open over the caller's binders.
+    #[test]
+    fn application_accepts_a_nested_origin_mut_read() {
+        let origin = mojito_types::origin::OriginParamId(0);
+        let ty = span(
+            Mutability::Param(origin).mut_argument(),
+            mojito_types::origin::Origin::Param(origin),
+        );
+        assert!(findings(&generic(), &[TyArg::Ty(ty)]).is_empty());
     }
 
     /// A move constructor's application is a call's: a placeholder in it

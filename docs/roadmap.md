@@ -58,76 +58,9 @@ which names the upstream pass each one follows. Each is measured by the
 
 Upstream's elaborator also never infers a binding: each call names its
 callee with the complete parameter application, which it substitutes.
-R2625–R2640 and R2669 stage that, in
+R2625–R2640 stage that, in
 [`docs/call-application-plan.md`](call-application-plan.md), one entry per
 slice.
-
-- [ ] **R2669 The verifier rejects a placeholder nested in a call's
-  type argument**
-
-  A slot whose own arguments hold `ct_deferred` or `origin_unbound`
-  (`T = Span[mut, Int, _]`) is neither closed nor open over the caller's
-  binders, which B2's substitution (R2628) cannot close, and
-  `verify_application` (`mir/verify/calls.rs`) checks only the top level.
-  - `types::nested_placeholder` (`mojito-types`) finds one; the rule is
-    `verify_application` falling back to it after `placeholder_kind`'s
-    top-level match, one finding per argument, with its own message
-    ("leaves a placeholder ({kind}) nested in its compile-time argument
-    `T`"), since `T` itself is no placeholder.
-  - A temporary hook over the whole run-path corpus (2026-11-27,
-    `aa261103b`) found four producers, one still open: a call result
-    nesting an argument's origin (R2673:
-    `transferred_param_loan_returns`). A `for` element
-    (`for_destructuring_lifetimes`, `for_destructuring_targets`) now
-    names the source place its iterator's `__iter__` binds. An omitted
-    infer-only origin of a pack struct
-    (`variadic_pack_read_collector_destroy_order`) is now an implicit
-    parameter of its declaration, and an associated projection the
-    pre-elaboration inliner closes now binds its member's own `mut=`
-    (`std_iter_map`).
-  - Re-probe before turning the rule on: the hook appends one line per
-    nested placeholder to a file an environment variable names (stderr
-    would reach the fixtures' goldens), over every run-path fixture of
-    `assets/{ok,ownership_ok,origin_ok,runtime_error}` and
-    `assets/extensions/{ok,origin_ok,ownership_ok}` and a `precompile` of
-    `stdlib/std`; `scripts/smoke --suites` reaches none of the sites. Any
-    new line is a producer to fix, never a filter in the rule.
-  - Docs: `docs/architecture.md` §verify, `docs/mir-text-format.md`,
-    `docs/symbol-map.md`'s `nested_placeholder` row, the `pmir` preamble,
-    and `docs/call-application-plan.md` (status, B2, B1e) state the nested
-    rule as pending; `bind_instantiated_arguments`'s comment
-    (`mono/infer.rs`) names the nested placeholder it tolerates today.
-  - Depends on R2673.
-  - Model: Fable, Planned.
-
-- [ ] **R2673 A call result that nests an argument's origin inside a
-  struct argument keeps that origin unbound**
-
-  `fill(keep)` over `def fill(mut source: List[Int]) ->
-  List[RefBox[origin_of(source)]]`
-  (`assets/origin_ok/transferred_param_loan_returns.mojo`) is typed
-  `List[RefBox[origin_unbound]]` in `main`, so `len(got)`'s `T` nests a
-  placeholder, where the pin's result is `List[RefBox[origin_of(keep)]]`.
-  - `view_return_origins` (`checker/origins/sig.rs`) contracts only the
-    result's top-level struct slots (`ViewReturnSlot::Struct`) and an
-    associated result's explicit arguments; `bind_call_result_origins`
-    (`origins/actuals.rs`) writes only the top-level origin tail.
-  - Lever, upstream's signature substitution: a call substitutes the
-    callee's argument origins throughout its result type. Give
-    `ViewReturnSlot::Struct` the type-argument path to the struct owning
-    the slot, have `view_return_origins` walk the result's type
-    arguments, and have `bind_call_result_origins` write the origin, and
-    the `mut=` it governs through `origin_mutability_slot`, at that path.
-  - Readers of `call_result_origins` follow: `call_result_bound_origins`
-    (`origins/ref_params.rs`) sees `got` borrow `keep` at any depth,
-    `call_result_field_origins` (`origins/interior.rs`) treats a nested
-    slot as no direct field's, and the `Member` arm in
-    `call_inference.rs`.
-  - Probe: `-> List[Span[Int, origin_of(xs)]]` then `len(got)` and
-    `len(got[0])` leaves `Span`'s origin and `mut` open the same way.
-  - Found while planning R2669 (2026-11-27).
-  - Depends on nothing.
-  - Model: Opus, Planned.
 
 - [ ] **R2666 With the pre-elaboration pipeline off, an instance body's
   implicit `mut=` binder of an unbound-origin parameter is unresolved**
