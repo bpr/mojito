@@ -30,6 +30,7 @@ use std::fmt::Write;
 use mojito_ast::ast::{
     EnumCase, Expr, ExprKind, Stmt, StmtKind, SumCases, SumKind, trait_entry_names,
 };
+use mojito_ast::lang_items::LangItem;
 use mojito_ast::visit::{MutVisitor, walk_annotation_mut, walk_block_mut};
 use mojito_common::error::ParseError;
 use mojito_common::token::Span;
@@ -75,7 +76,7 @@ pub fn synthesize_enum_members(program: &mut [Stmt], source: &str) -> Result<(),
         check_member_names(kind, cases, associated, methods)?;
         check_case_payloads(
             kind,
-            declares(mojito_ast::lang_items::LangItem::TrivialRegisterPassable.name()),
+            declares(LangItem::TrivialRegisterPassable.name()),
             cases,
             name,
             span,
@@ -87,16 +88,16 @@ pub fn synthesize_enum_members(program: &mut [Stmt], source: &str) -> Result<(),
         let written = |member: &str| methods.iter().any(|method| method.name == member);
         let mut text = generated_members(kind, name, cases, &payloads);
         for (member, payload) in [("write_to", "{}"), ("write_repr_to", "repr({})")] {
-            if declares("Writable") && !written(member) {
+            if declares(LangItem::Writable.name()) && !written(member) {
                 text.push_str(&generated_write(member, payload, name, cases, &payloads));
             }
         }
         if kind == SumKind::Enum {
-            let compares = declares("Comparable");
+            let compares = declares(LangItem::Comparable.name());
             for (member, requested) in [
-                ("__eq__", compares || declares("Equatable")),
+                ("__eq__", compares || declares(LangItem::Equatable.name())),
                 ("__lt__", compares),
-                ("__hash__", declares("Hashable")),
+                ("__hash__", declares(LangItem::Hashable.name())),
             ] {
                 if requested && !written(member) {
                     text.push_str(&derived_enum_member(member));
@@ -185,10 +186,6 @@ const ENUM_TRAIT: &str = "__module$std$builtin$$enum$__Enum";
 /// `std.builtin._enum.__Union`, which every `union` declares, and which
 /// brings `UnionLike`.
 const UNION_TRAIT: &str = "__module$std$builtin$$enum$__Union";
-
-/// `std.hash.hasher.Hasher` by its linked name, which a derived `__hash__`
-/// names because the prelude does not export it.
-const HASHER_TRAIT: &str = "__module$std$hash$hasher$Hasher";
 
 /// The names `__Enum` and the generated members declare, which no member
 /// written in an enum may declare. `_enum_is_exhaustive` is not among them:
@@ -531,15 +528,16 @@ impl MutVisitor for Relocate {
 }
 
 /// Names `Hasher` in a derived `__hash__`'s signature by its linked name,
-/// which the generated text cannot spell.
+/// which the generated text cannot spell because the prelude does not
+/// export it.
 struct LinkHasher;
 
 impl MutVisitor for LinkHasher {
     fn visit_expr_mut(&mut self, expr: &mut Expr) {
         if let ExprKind::Identifier(name) = &mut expr.kind
-            && name == "Hasher"
+            && name == LangItem::Hasher.name()
         {
-            *name = HASHER_TRAIT.to_string();
+            *name = LangItem::Hasher.linked().to_string();
         }
     }
 }

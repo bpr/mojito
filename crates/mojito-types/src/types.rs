@@ -3351,7 +3351,11 @@ pub fn is_range_type(ty: &TyKind) -> bool {
 /// parameter. A method with any other parameter is an ordinary overload, and
 /// the value displays through the reflective default instead.
 pub fn is_writer_parameter(ty: &Ty) -> bool {
-    matches!(ty.kind(), TyKind::Param { bounds, .. } if bounds.iter().any(|bound| bound == "Writer"))
+    matches!(
+        ty.kind(),
+        TyKind::Param { bounds, .. }
+            if bounds.iter().any(|bound| bound == mojito_ast::lang_items::LangItem::Writer.linked())
+    )
 }
 
 pub fn contains_infer(ty: &Ty) -> bool {

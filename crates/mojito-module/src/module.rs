@@ -2821,15 +2821,7 @@ fn implicit_public_identity(module: &str, declaration: &str) -> Option<&'static 
         return (item.linked() == item.name()).then_some(item.linked());
     }
     match (module, declaration) {
-        ("std.builtin.len", "Sized") => Some("Sized"),
-        ("std.builtin.len", "SizedRaising") => Some("SizedRaising"),
         ("std.builtin.len", "len") => Some("len"),
-        ("std.builtin.comparable", "Equatable") => Some("Equatable"),
-        ("std.builtin.comparable", "Comparable") => Some("Comparable"),
-        ("std.builtin.bool", "Boolable") => Some("Boolable"),
-        ("std.builtin.int", "Indexer") => Some("Indexer"),
-        ("std.builtin.int", "Intable") => Some("Intable"),
-        ("std.builtin.floatable", "Floatable") => Some("Floatable"),
         ("std.builtin.identifiable", "Identifiable") => Some("Identifiable"),
         ("std.memory.pointer", "MutPointer") => Some("MutPointer"),
         ("std.memory.pointer", "ImmPointer") => Some("ImmPointer"),
@@ -2878,12 +2870,7 @@ fn implicit_public_identity(module: &str, declaration: &str) -> Option<&'static 
         ("std.origin", "UnsafeAnyOrigin") => Some("UnsafeAnyOrigin"),
         ("std.origin", "MutUnsafeAnyOrigin") => Some("MutUnsafeAnyOrigin"),
         ("std.origin", "ImmUnsafeAnyOrigin") => Some("ImmUnsafeAnyOrigin"),
-        ("std.math.math", "Absable") => Some("Absable"),
-        ("std.math.math", "Roundable") => Some("Roundable"),
-        ("std.hash.hash", "Hashable") => Some("Hashable"),
         ("std.collections.optional", "OptionalReg") => Some("OptionalReg"),
-        ("std.format", "Writable") => Some("Writable"),
-        ("std.format", "Writer") => Some("Writer"),
         ("std.format.repr", "repr") => Some("repr"),
         ("std.io.io", "print") => Some("print"),
         ("std.range", "range") => Some("range"),

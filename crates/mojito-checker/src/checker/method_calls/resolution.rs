@@ -59,7 +59,7 @@ impl Checker {
                 Some((sname, targs)) => {
                     self.resolve_struct_method(site, sname, &targs, availability_failure)
                 }
-                None => self.resolve_builtin_method(site),
+                None => Ok(Ok(self.resolve_builtin_method(site))),
             },
         }
     }
@@ -778,12 +778,8 @@ impl Checker {
             .any(|signature| signature.names.get(index).is_some_and(|got| got != name))
     }
 
-    /// The methods a built-in value answers with no callee: `copy` and
-    /// the `std.math` operation dunders.
-    fn resolve_builtin_method(
-        &self,
-        site: MethodCallSite<'_>,
-    ) -> Result<MethodSelection, TypeError> {
+    /// The method a built-in value answers with no callee: `copy`.
+    fn resolve_builtin_method(&self, site: MethodCallSite<'_>) -> Option<MethodCallResolution> {
         let MethodCallSite {
             object,
             method,
@@ -812,39 +808,9 @@ impl Checker {
             if self.designates_place(object) {
                 self.record_at(object.source_span()).copy_place_value_use = true;
             }
-            return Ok(Ok(Some(intrinsic_resolution(
-                obj_ty.clone(),
-                vec![],
-                vec![],
-            ))));
+            return Some(intrinsic_resolution(obj_ty.clone(), vec![], vec![]));
         }
-        // A compiler-modelled scalar's `std.math` operation dunders are the
-        // methods its upstream struct declares for the trait owning each; the
-        // backends answer them intrinsically. A `SIMD`'s and a numeric
-        // literal's are their declared members and never reach here.
-        if kwargs.is_empty()
-            && param_args.is_empty()
-            && let Some(trait_name) = math_operation_requirement(method, args.len())
-            && mojito_types::conformance::modelled_declares(obj_ty, trait_name, &mut |_, _| true)
-        {
-            let param_types = vec![obj_ty.clone(); args.len()];
-            for (arg, expected) in args.iter().zip(&param_types) {
-                let found = self.builtin_args(method, 1, std::slice::from_ref(arg))?;
-                if !mojito_types::types::coerces(&found[0], expected) {
-                    return Err(TypeError::TypeMismatch {
-                        expected: expected.to_string(),
-                        found: found[0].to_string(),
-                        context: format!("argument to '{method}'"),
-                    });
-                }
-            }
-            return Ok(Ok(Some(intrinsic_resolution(
-                obj_ty.clone(),
-                vec![None; param_types.len()],
-                param_types,
-            ))));
-        }
-        Ok(Ok(None))
+        None
     }
 }
 
@@ -892,18 +858,6 @@ fn intrinsic_resolution(
         bracket_attributes: DeclaredAttributes::default(),
         refined_bound: None,
     }
-}
-
-/// The `std.math` trait whose requirement `method` with `argc` arguments
-/// is. Every parameter is `Self`.
-fn math_operation_requirement(method: &str, argc: usize) -> Option<&'static str> {
-    Some(match (method, argc) {
-        ("__abs__", 0) => "Absable",
-        ("__ceil__", 0) => "Ceilable",
-        ("__floor__", 0) => "Floorable",
-        ("__trunc__", 0) => "Truncable",
-        _ => return None,
-    })
 }
 
 /// Upstream's reason a method's sole candidate gives for rejecting a

@@ -3059,7 +3059,9 @@ impl Checker {
         let bounded = self.opaque_element(ty).unwrap_or_else(|| ty.clone());
         if ty.is_bool() {
             Ok(false)
-        } else if is_numeric(ty) || is_scalar_simd(ty) || self.param_has_bound(&bounded, "Boolable")
+        } else if is_numeric(ty)
+            || is_scalar_simd(ty)
+            || self.param_has_bound(&bounded, LangItem::Boolable.linked())
         {
             Ok(true)
         } else if let Some(result) = self.struct_dunder(ty, "__bool__", &[]) {

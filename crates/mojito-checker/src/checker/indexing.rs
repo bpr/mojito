@@ -310,7 +310,7 @@ impl Checker {
                         let idx_ty = self.infer(index)?;
                         if !self.is_index_type(&idx_ty) {
                             return Err(TypeError::TypeMismatch {
-                                expected: "Indexer".to_string(),
+                                expected: LangItem::Indexer.name().to_string(),
                                 found: idx_ty.to_string(),
                                 context: "index".to_string(),
                             });
@@ -1308,7 +1308,7 @@ impl Checker {
             let idx_ty = self.infer(index)?;
             if !self.is_index_type(&idx_ty) {
                 return Err(TypeError::TypeMismatch {
-                    expected: "Indexer".to_string(),
+                    expected: LangItem::Indexer.name().to_string(),
                     found: idx_ty.to_string(),
                     context: "variadic-pack index".to_string(),
                 });
@@ -1329,7 +1329,7 @@ impl Checker {
                 let idx_ty = self.infer(index)?;
                 if !self.is_index_type(&idx_ty) {
                     return Err(TypeError::TypeMismatch {
-                        expected: "Indexer".to_string(),
+                        expected: LangItem::Indexer.name().to_string(),
                         found: idx_ty.to_string(),
                         context: "index".to_string(),
                     });
@@ -1340,7 +1340,7 @@ impl Checker {
                 let idx_ty = self.infer(index)?;
                 if !self.is_index_type(&idx_ty) {
                     return Err(TypeError::TypeMismatch {
-                        expected: "Indexer".to_string(),
+                        expected: LangItem::Indexer.name().to_string(),
                         found: idx_ty.to_string(),
                         context: "index".to_string(),
                     });
@@ -1525,7 +1525,7 @@ impl Checker {
     pub(super) fn is_index_type(&self, ty: &Ty) -> bool {
         self.coerces_by_origins(ty, &Ty::int())
             || (ty.is_non_pointer_struct() || matches!(ty.kind(), TyKind::Param { .. }))
-                && self.conforms_to(ty, "Indexer")
+                && self.conforms_to(ty, LangItem::Indexer.linked())
     }
 
     /// Resolve the exact normalization method for a non-Int `Indexer`. The
@@ -1535,7 +1535,7 @@ impl Checker {
         match ty.kind() {
             struct_ty
                 if let Some((name, arguments)) = struct_ty.as_non_pointer_struct()
-                    && self.conforms_to(ty, "Indexer") =>
+                    && self.conforms_to(ty, LangItem::Indexer.linked()) =>
             {
                 let info = self.structs.get(name)?;
                 let substitution = struct_subst(&info.params, arguments);

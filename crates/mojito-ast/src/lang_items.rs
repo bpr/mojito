@@ -180,6 +180,27 @@ lang_item_table! {
         Enum => "std.builtin._enum", "__Enum", Trait, "__module$std$builtin$$enum$__Enum";
         Hasher => "std.hash.hasher", "Hasher", Trait, "__module$std$hash$hasher$Hasher";
         Defaultable => "std.builtin.value", "Defaultable", Trait;
+        Sized => "std.builtin.len", "Sized", Trait;
+        SizedRaising => "std.builtin.len", "SizedRaising", Trait;
+        Equatable => "std.builtin.comparable", "Equatable", Trait;
+        Comparable => "std.builtin.comparable", "Comparable", Trait;
+        Boolable => "std.builtin.bool", "Boolable", Trait;
+        Indexer => "std.builtin.int", "Indexer", Trait;
+        Intable => "std.builtin.int", "Intable", Trait;
+        Floatable => "std.builtin.floatable", "Floatable", Trait;
+        Absable => "std.math.math", "Absable", Trait;
+        Roundable => "std.math.math", "Roundable", Trait;
+        Ceilable => "std.math.math", "Ceilable", Trait, "__module$std$math$math$Ceilable";
+        Floorable => "std.math.math", "Floorable", Trait, "__module$std$math$math$Floorable";
+        Truncable => "std.math.math", "Truncable", Trait, "__module$std$math$math$Truncable";
+        Hashable => "std.hash.hash", "Hashable", Trait;
+        Writable => "std.format", "Writable", Trait;
+        Writer => "std.format", "Writer", Trait;
+        Iterable => "std.iter", "Iterable", Trait, "__module$std$iter$Iterable";
+        IterableOwned => "std.iter", "IterableOwned", Trait, "__module$std$iter$IterableOwned";
+        Iterator => "std.iter", "Iterator", Trait, "__module$std$iter$Iterator";
+        StopIteration => "std.iter", "StopIteration", Struct,
+            "__module$std$iter$StopIteration";
         RegisterPassable => "std.builtin.value", "RegisterPassable", Trait;
         TrivialRegisterPassable => "std.builtin.value", "TrivialRegisterPassable", Trait;
         MakeTString => "std.format.tstring", "__make_tstring", Function,

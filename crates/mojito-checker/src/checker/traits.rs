@@ -2145,10 +2145,8 @@ impl Checker {
             .and_then(|info| info.conformance_conditions.get(tr))
             .map(|condition| condition.compiled().cloned())
             .transpose()?;
-        // The focused checker can recognize protocol bounds without linking the
-        // implicit prelude, but a registered nominal trait is authoritative.
-        // In production `Iterator`/`Iterable` are ordinary stdlib traits; the
-        // builtin compatibility spelling must not bypass their requirements.
+        // A compiler-known lifecycle trait the program does not declare
+        // answers structurally; a registered nominal trait is authoritative.
         if COMPILER_TRAITS.contains(&tr) && !self.traits.contains_key(tr) {
             self.verify_builtin_conformance(name, tr, self_ty, declared_condition.as_ref())?;
             return Ok(None);
@@ -3645,21 +3643,24 @@ impl Checker {
                 })
         };
         match tr {
-            "Hashable" => {
+            hashable if hashable == LangItem::Hashable.linked() => {
                 let hashes = info.methods.get("__hash__");
                 if !info
                     .conforms
                     .iter()
-                    .any(|conformance| conformance == "Hashable")
+                    .any(|conformance| conformance == hashable)
                 {
-                    Some(format!("'{name}' does not declare Hashable conformance"))
+                    Some(format!(
+                        "'{name}' does not declare {} conformance",
+                        LangItem::Hashable.name()
+                    ))
                 } else if hashes.is_none() {
-                    field_failure(&|field_ty| self.conforms_to(field_ty, "Hashable"))
+                    field_failure(&|field_ty| self.conforms_to(field_ty, hashable))
                 } else {
-                    Some(
-                        "missing required operation '__hash__(self, mut hasher: Some[Hasher]) -> None'"
-                            .to_string(),
-                    )
+                    Some(format!(
+                        "missing required operation '__hash__(self, mut hasher: Some[{}]) -> None'",
+                        LangItem::Hasher.name()
+                    ))
                 }
             }
             "Copyable" => field_failure(&|field_ty| self.is_copyable(field_ty)),

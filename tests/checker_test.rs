@@ -6743,7 +6743,7 @@ fn user_iterator_protocol_typing() {
 }
 
 #[test]
-fn raising_iterator_protocol_uses_typed_stop_iteration_without_len() {
+fn raising_iterator_protocol_ends_on_its_typed_error_without_len() {
     let source = "@fieldwise_init\nstruct StopIteration:\n    var marker: Int\n\n@fieldwise_init\nstruct I:\n    var current: Int\n    var end: Int\n    def __next__(mut self) raises StopIteration -> Int:\n        if self.current >= self.end:\n            raise StopIteration(0)\n        var result = self.current\n        self.current += 1\n        return result\n\n@fieldwise_init\nstruct C:\n    var end: Int\n    def __iter__(self) -> I:\n        return I(0, self.end)\n\ndef main():\n    for value in C(3):\n        print(value)\n";
     let checked = checked_with_std(source).expect("check value-yielding iterator");
     let value = *own_declaring(&checked, "value")
@@ -6751,14 +6751,12 @@ fn raising_iterator_protocol_uses_typed_stop_iteration_without_len() {
         .expect("loop binding");
     assert_eq!(value.binding_ty.as_ref(), Some(&Ty::int()));
 
-    let error = err(
+    // The pin ends the loop on whatever `__next__` raises, not only on
+    // `StopIteration`.
+    checked_with_std(
         "@fieldwise_init\nstruct OtherError:\n    var marker: Int\n\n@fieldwise_init\nstruct I:\n    var current: Int\n    def __next__(mut self) raises OtherError -> Int:\n        raise OtherError(0)\n        return self.current\n\n@fieldwise_init\nstruct C:\n    var end: Int\n    def __iter__(self) -> I:\n        return I(self.end)\n\ndef main():\n    for value in C(3):\n        print(value)\n",
-    );
-    assert!(
-        matches!(error, TypeError::TypeMismatch { ref context, .. }
-            if context == "iterator '__next__' exhaustion contract"),
-        "got {error:?}"
-    );
+    )
+    .expect("an iterator raising another error type");
 }
 
 /// The loop protocols `checked` records outside the bundled library.

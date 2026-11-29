@@ -998,7 +998,8 @@ way, never by a literal spelling). Whether the link declared a struct row at
 all is `Checker::declares_lang_struct`: an unlinked program (a phase test's)
 declares none, so the operator rules that resolve through `SIMD`'s dunders
 stay the built-in ones there. Whether a declared trait is a trait row or
-refines it (`RegisterPassable`, `TrivialRegisterPassable`) is one
+refines it (`RegisterPassable`, `TrivialRegisterPassable`, and a
+generic `for` bound's `Iterable`/`IterableOwned`) is one
 `is_or_refines` predicate keyed by the row, `Checker::is_or_refines` in the
 check and `MirDeclarations::is_or_refines` below it. A row's kind is a struct, trait, function,
 or module `comptime` declaration; the `std.origin` aliases the checker prints

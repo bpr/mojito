@@ -428,14 +428,18 @@ impl Checker {
             TyKind::Param { .. } => {
                 let bounds = &self.refined_bound(ty).unwrap_or_default();
                 let owned = mode == IterationMode::Owned;
-                let required = if owned { "IterableOwned" } else { "Iterable" };
+                let required = if owned {
+                    LangItem::IterableOwned
+                } else {
+                    LangItem::Iterable
+                };
                 if !bounds
                     .iter()
-                    .any(|bound| names_iteration_trait(bound, required))
+                    .any(|bound| self.is_or_refines(bound, required))
                     && self.lookup_trait_assoc_type(bounds, "Element").is_none()
                 {
                     return Err(TypeError::TypeMismatch {
-                        expected: format!("a type conforming to {required}"),
+                        expected: format!("a type conforming to {}", required.name()),
                         found: ty.to_string(),
                         context: "for-loop iterable".to_string(),
                     });
@@ -443,12 +447,12 @@ impl Checker {
                 if owned
                     && !bounds
                         .iter()
-                        .any(|bound| names_iteration_trait(bound, "IterableOwned"))
+                        .any(|bound| self.is_or_refines(bound, LangItem::IterableOwned))
                 {
                     return Err(TypeError::TraitNotSatisfied {
                         param: "T".to_string(),
                         ty: ty.to_string(),
-                        trait_name: "IterableOwned".to_string(),
+                        trait_name: LangItem::IterableOwned.name().to_string(),
                         reason: Some(
                             "owned iteration requires an ownership-consuming iterator".to_string(),
                         ),
@@ -459,7 +463,7 @@ impl Checker {
                     name: "Element".to_string(),
                     args: Vec::new(),
                 });
-                let exhaustion = self.generic_iterator_exhaustion(bounds, required)?;
+                let exhaustion = self.generic_iterator_exhaustion(bounds)?;
                 let (iter, iter_bound) = self.generic_iter_requirement(ty, bounds, mode)?;
                 let iterator_ty = self.generic_iterator_ty(ty, &iter);
                 let (next, next_bound) = self.generic_next_requirement(&iterator_ty)?;
@@ -717,13 +721,6 @@ impl Checker {
             _ => Vec::new(),
         };
         let exhaustion = next_error.clone().unwrap_or_else(Ty::error);
-        if !names_iteration_decl(&exhaustion, "StopIteration") {
-            return Err(TypeError::TypeMismatch {
-                expected: "an '__next__' that raises StopIteration".to_string(),
-                found: format!("raises {exhaustion}"),
-                context: "iterator '__next__' exhaustion contract".to_string(),
-            });
-        }
         self.require_owned_iteration_element(mode, element)?;
         Ok((
             element.clone(),
@@ -919,14 +916,8 @@ impl Checker {
     /// `Iterator.__next__` requirement: what a `__next__` requirement raises,
     /// read from the first of the bound's own traits (or a trait they refine,
     /// or the bounds of an associated iterator type they declare) that
-    /// declares one, else from the `Iterator` homed beside the loop's
-    /// `Iterable`/`IterableOwned` bound (a program may declare its own
-    /// protocol), else from the bundled `std.iter`.
-    fn generic_iterator_exhaustion(
-        &self,
-        bounds: &[String],
-        required: &str,
-    ) -> Result<Ty, TypeError> {
+    /// declares one, else from the bundled `std.iter.Iterator`.
+    fn generic_iterator_exhaustion(&self, bounds: &[String]) -> Result<Ty, TypeError> {
         let next_error = |name: &str| {
             self.traits
                 .get(name)?
@@ -960,21 +951,11 @@ impl Checker {
                 );
             }
         }
-        let sibling = bounds
-            .iter()
-            .find(|bound| names_iteration_trait(bound, required))
-            .and_then(|bound| bound.strip_suffix(required))
-            .map(|prefix| format!("{prefix}Iterator"));
-        sibling
-            .as_deref()
-            .into_iter()
-            .chain([STD_ITERATOR_TRAIT])
-            .find_map(next_error)
-            .ok_or_else(|| {
-                TypeError::Unsupported(
-                    "generic iteration requires the bundled 'std.iter' Iterator trait".to_string(),
-                )
-            })
+        next_error(LangItem::Iterator.linked()).ok_or_else(|| {
+            TypeError::Unsupported(
+                "generic iteration requires the bundled 'std.iter' Iterator trait".to_string(),
+            )
+        })
     }
 
     /// Resolve a generic bound's borrowed iterator type at the loop site:
@@ -1038,10 +1019,10 @@ impl Checker {
         use mojito_checked::checked::IterationMode;
 
         let standard = match mode {
-            IterationMode::Owned => STD_ITERABLE_OWNED_TRAIT,
-            IterationMode::Borrowed => STD_ITERABLE_TRAIT,
+            IterationMode::Owned => LangItem::IterableOwned,
+            IterationMode::Borrowed => LangItem::Iterable,
         };
-        self.unique_requirement(bounds, standard, "__iter__", |sig| match mode {
+        self.unique_requirement(bounds, standard.linked(), "__iter__", |sig| match mode {
             IterationMode::Owned => sig.self_convention == Some(ArgConvention::Var),
             IterationMode::Borrowed => matches!(
                 sig.self_convention,
@@ -1063,7 +1044,7 @@ impl Checker {
         iterator_ty: &Ty,
     ) -> Result<(MethodSig, Vec<String>), TypeError> {
         let bounds = self.refined_bound(iterator_ty).unwrap_or_default();
-        self.unique_requirement(&bounds, STD_ITERATOR_TRAIT, "__next__", |_| true)
+        self.unique_requirement(&bounds, LangItem::Iterator.linked(), "__next__", |_| true)
             .ok_or_else(|| TypeError::TypeMismatch {
                 expected: "an iterator whose bound declares __next__".to_string(),
                 found: iterator_ty.to_string(),
@@ -1102,34 +1083,6 @@ fn recorded_selecting_bound(receiver: &Ty, bound: Vec<String>) -> Option<Vec<Str
         TyKind::Param { bounds, .. } if *bounds == bound => None,
         _ => Some(bound),
     }
-}
-
-/// The linked identity of the bundled `std.iter.Iterator` trait.
-const STD_ITERATOR_TRAIT: &str = "__module$std$iter$Iterator";
-
-/// The linked identity of the bundled `std.iter.Iterable` trait.
-const STD_ITERABLE_TRAIT: &str = "__module$std$iter$Iterable";
-
-/// The linked identity of the bundled `std.iter.IterableOwned` trait.
-const STD_ITERABLE_OWNED_TRAIT: &str = "__module$std$iter$IterableOwned";
-
-/// Whether a bound names an iteration trait, spelled either as the builtin
-/// name or through its linked `std.iter` identity.
-fn names_iteration_trait(bound: &str, trait_name: &str) -> bool {
-    bound == trait_name
-        || bound
-            .strip_suffix(trait_name)
-            .is_some_and(|prefix| prefix.ends_with('$'))
-}
-
-/// Whether a type is the argument-free nominal declaration `name`, in either
-/// spelling [`names_iteration_trait`] accepts.
-fn names_iteration_decl(ty: &Ty, name: &str) -> bool {
-    ty.kind()
-        .as_non_pointer_struct()
-        .is_some_and(|(declared, arguments)| {
-            arguments.is_empty() && names_iteration_trait(declared, name)
-        })
 }
 
 /// Whether a value of the declared struct may refer to another place. Origin

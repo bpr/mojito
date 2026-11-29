@@ -1145,6 +1145,10 @@ change that needs a new `MJRT_ABI_VERSION`.
   - Probe: the same over `struct V(Movable)` with one `Int` field and an
     `@implicit` constructor from another typed error `W`, raised through
     `def m() raises V: k()` for `def k() raises W`.
+  - Probe: a `for` loop whose iterator's `__next__` raises
+    `struct Boom(Copyable, Writable)` with one `Int` field at exhaustion,
+    which the loop catches and ends on (R2689), stops natively the same
+    way, where the VM and the pin end the loop.
   - Found while landing R1152 (2026-11-10).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -5003,8 +5007,8 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     their error from the `IterationProtocol`, which carries none.
   - Lever: carry each raising protocol call's conversion in
     `IterationProtocol` and have both MIR calls register it.
-  - Probe: the same with a typed `__next__` raising a `Writable` error
-    other than `StopIteration`.
+  - A `__next__` raise never reaches the caller: the pin and Mojito both
+    end the loop on it, whatever its type (R2689).
   - Found while landing R1152 (2026-11-10).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -10709,33 +10713,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     verification of `CompilationTarget.unsupported_target_error` first.
   - Probe: the same run with the package linked, and compare.
   - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R2689 Builtin operations name the protocol trait they require,
-  where upstream's library functions declare it**
-
-  The checker names the trait each builtin operation needs, 54 sites in
-  all.
-  - `len` names `Sized` and `SizedRaising` (`builtins.rs`,
-    `patterns.rs`), and subscripts name `Indexer` (`indexing.rs`).
-  - `for` names `Iterable`, `IterableOwned`, and `StopIteration`
-    (`iteration.rs`).
-  - Conversions name `Boolable`, `Intable`, and `Floatable`
-    (`mc_infer.rs`, `operators.rs`, `checker.rs`), and `resolution.rs`
-    maps `__abs__`, `__ceil__`, `__floor__`, and `__trunc__` to their
-    traits.
-  - `conformance.rs` answers these traits for the scalar kinds from a
-    hand table, and the parser's `enums.rs` derives members from trait
-    names.
-  - Upstream's `len[T: Sized]` and `abs[T: Absable]` are library
-    declarations whose bounds the call checks.
-  - The lever: where the library declares the function, check its
-    signature and delete the hand rule. Where the checker still answers
-    the operation itself, take the trait from R2681's table.
-  - Sites: `E-stdlib-names-census.md`, section R2689. The `Slice` and
-    `ContiguousSlice` lookups in `indexing.rs` already read the table.
-  - Found by the Redesign E census (2026-11-28).
-  - Depends on R2681.
   - Model: Opus, Not Planned.
 
 - [ ] **R2690 Each scalar kind's name is spelled in about fifteen separate

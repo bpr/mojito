@@ -8,6 +8,19 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- The protocol traits builtin operations require (`Sized`,
+  `SizedRaising`, `Indexer`, `Boolable`, `Intable`, `Floatable`, the
+  `std.math` operation traits, `Equatable`, `Comparable`, `Hashable`,
+  `Writable`, `Writer`, and the `std.iter` traits) and `StopIteration` are
+  lang-item rows the link checks, and `len`, subscripts, `abs`, `for`, the
+  modelled conformances, and the enum parser name them through those rows.
+  A generic `for` bound is or refines `Iterable`/`IterableOwned` by row
+  rather than by a name suffix. The checker's dead conversion- and
+  math-dunder rules for the numeric literals are gone, and `Writer` and the
+  iteration traits are no longer compiler-known names (R2689).
+- A `for` loop ends on whatever its iterator's `__next__` raises, as the
+  pin's does, instead of rejecting an error type other than
+  `StopIteration` (R2689).
 - A set or dictionary display, comprehension, or contextual display is
   checked as the `Set[T]` or `Dict[K, V]` application it builds, against
   the type parameters std's declaration states, by the bound check a

@@ -109,23 +109,6 @@ impl Checker {
         {
             return Ok(Ty::index());
         }
-        // The conversion dunders of the numeric literals are the methods
-        // upstream declares for `Boolable`, `Intable`, and `Floatable`; the
-        // backends answer them through the conversion built-in. A `SIMD`'s
-        // and a `Bool`'s are their declared members.
-        if let Some((trait_name, result)) = match method {
-            "__bool__" => Some(("Boolable", Ty::bool())),
-            "__int__" => Some(("Intable", Ty::int())),
-            "__float__" => Some(("Floatable", Ty::float64())),
-            _ => None,
-        } && args.is_empty()
-            && kwargs.is_empty()
-            && param_args.is_empty()
-            && obj_ty.kind().is_numeric_literal()
-            && mojito_types::conformance::modelled_declares(&obj_ty, trait_name, &mut |_, _| true)
-        {
-            return Ok(result);
-        }
         self.borrow_reference_receiver(object);
         let site = MethodCallSite {
             span,

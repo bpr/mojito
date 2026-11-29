@@ -72,7 +72,8 @@ impl Checker {
     /// Whether the type parameter `ty` is `Equatable` by its bounds or an
     /// assumed conformance, so `==` and `!=` call its requirements.
     pub(super) fn equatable_bound(&self, ty: &Ty) -> bool {
-        matches!(ty.kind(), TyKind::Param { .. }) && self.conforms_to(ty, "Equatable")
+        matches!(ty.kind(), TyKind::Param { .. })
+            && self.conforms_to(ty, LangItem::Equatable.linked())
     }
 
     /// Whether list elements of type `ty` can be compared for equality
@@ -229,9 +230,11 @@ impl Checker {
         let tys = self.builtin_args("abs", 1, args)?;
         // A numeric value, or an opaque `T: Absable` — `abs` returns the same type
         // (`__abs__(self) -> Self`); the concrete impl runs after type erasure.
-        if is_numeric(&tys[0]) || self.param_has_bound(&tys[0], "Absable") {
+        if is_numeric(&tys[0]) || self.param_has_bound(&tys[0], LangItem::Absable.linked()) {
             Ok(tys[0].clone())
-        } else if let Some(result) = self.struct_operation(&tys[0], "Absable", "__abs__", &[]) {
+        } else if let Some(result) =
+            self.struct_operation(&tys[0], LangItem::Absable.linked(), "__abs__", &[])
+        {
             // A concrete struct routes through `__abs__(self) -> Self`.
             result
         } else {
@@ -299,7 +302,7 @@ impl Checker {
         // A pack's storage answers `Sized` where it stands.
         if mojito_types::conformance::modelled_declares(
             &default_literal(ty),
-            "Sized",
+            LangItem::Sized.linked(),
             &mut |_, _| true,
         ) {
             return Ok(Some(Ty::int()));
@@ -320,7 +323,9 @@ impl Checker {
         // `SizedRaising` — the concrete type's `__len__` runs after
         // elaboration.
         if matches!(ty.kind(), TyKind::Param { .. })
-            && (self.conforms_to(ty, "Sized") || self.conforms_to(ty, "SizedRaising"))
+            && [LangItem::Sized, LangItem::SizedRaising]
+                .into_iter()
+                .any(|item| self.conforms_to(ty, item.linked()))
         {
             return Ok(Some(Ty::int()));
         }

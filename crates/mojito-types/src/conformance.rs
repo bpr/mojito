@@ -17,10 +17,6 @@ pub const COMPILER_TRAITS: &[&str] = &[
     "Movable",
     "Copyable",
     "ImplicitlyCopyable",
-    "Writer",
-    "Iterable",
-    "IterableOwned",
-    "Iterator",
 ];
 
 /// A conformance query's answer, upstream's `TriBool`: an archetype whose
@@ -214,7 +210,6 @@ pub fn leaf_conformance(
             }
             _ => Conformance::Proven,
         },
-        "Writer" => Conformance::Refuted,
         // `AnyType`, and the layout markers that stay shallow.
         _ => Conformance::Proven,
     })
@@ -272,16 +267,9 @@ pub fn modelled_conformance(
     trait_name: &str,
     element: &mut dyn FnMut(&Ty, &str) -> Conformance,
 ) -> Conformance {
-    // The `std.math.math` traits outside the prelude answer by their linked
-    // name.
-    let declares = match trait_name
-        .strip_prefix("__module$std$math$math$")
-        .unwrap_or(trait_name)
-    {
-        "Boolable" => ty.is_string_literal(),
-        "Intable" | "Floatable" | "Indexer" | "Equatable" | "Comparable" | "Ceilable"
-        | "Floorable" | "Truncable" | "Absable" | "Roundable" | "Hashable" => false,
-        "Writable" => match ty.kind() {
+    let declares = match LangItem::of_linked(trait_name) {
+        Some(LangItem::Boolable) => ty.is_string_literal(),
+        Some(LangItem::Writable) => match ty.kind() {
             TyKind::Tuple(items) | TyKind::RuntimePack(items) | TyKind::Variant(items) => {
                 return every(items, trait_name, element);
             }
@@ -307,22 +295,20 @@ pub fn modelled_conformance(
             | TyKind::TypeType => false,
             _ => true,
         },
-        "Defaultable" => match ty.kind() {
+        Some(LangItem::Defaultable) => match ty.kind() {
             TyKind::Tuple(items) | TyKind::RuntimePack(items) => {
                 return every(items, trait_name, element);
             }
             _ => is_numeric_like(ty) || ty.is_string_literal(),
         },
-        name if name == LangItem::TrivialRegisterPassable.linked() => {
-            modelled_trivial_register_passable(ty)
-        }
-        name if name == LangItem::RegisterPassable.linked() => match ty.kind() {
+        Some(LangItem::TrivialRegisterPassable) => modelled_trivial_register_passable(ty),
+        Some(LangItem::RegisterPassable) => match ty.kind() {
             TyKind::Tuple(items) | TyKind::RuntimePack(items) => {
                 return every(items, trait_name, element);
             }
             _ => modelled_trivial_register_passable(ty),
         },
-        "Sized" => matches!(
+        Some(LangItem::Sized) => matches!(
             ty.kind(),
             TyKind::Tuple(_)
                 | TyKind::RuntimePack(_)

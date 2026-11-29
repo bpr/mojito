@@ -97,7 +97,7 @@ impl Checker {
         // `not x` is `not x.__bool__()`, its operand's truthiness test,
         // raising what `__bool__` raises.
         if op == PrefixOp::Not
-            && (self.param_has_bound(&t, "Boolable")
+            && (self.param_has_bound(&t, LangItem::Boolable.linked())
                 || self.struct_dunder(&t, op.dunder(), &[]).is_some())
         {
             self.record_truthiness(operand, &t)?;

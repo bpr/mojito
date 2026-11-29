@@ -270,7 +270,7 @@ impl Checker {
     /// conformance of a parameter cannot be proved, any other type does not
     /// conform.
     pub(super) fn require_sized(&self, ty: &Ty) -> Result<(), TypeError> {
-        if self.conforms_to(ty, "Sized") {
+        if self.conforms_to(ty, LangItem::Sized.linked()) {
             return Ok(());
         }
         Err(TypeError::MatchPattern(
