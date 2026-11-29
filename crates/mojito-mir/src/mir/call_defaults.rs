@@ -292,16 +292,18 @@ fn fill_blocks(
             fill_blocks(region, function, caller, pending, invariant_errors);
         }
         let mut postlude = Vec::new();
-        if matches!(instruction, MirInstr::MultiSet { .. }) {
-            collect_subscript_store(
-                &mut instruction,
-                function,
-                caller,
-                (&mut filled, &mut postlude),
-            );
-        }
-        if let Some(record) = result_register(&instruction).and_then(|dest| pending.remove(&dest.0))
-        {
+        let record = match &instruction {
+            // A store writes no register a record could name; it is filled
+            // against the setter its contract selected.
+            MirInstr::MultiSet { value, call, .. } => Some(LoweredCall {
+                dest: *value,
+                callee: Some(call.target.clone()),
+                leading: 0,
+                keywords: Vec::new(),
+            }),
+            _ => result_register(&instruction).and_then(|dest| pending.remove(&dest.0)),
+        };
+        if let Some(record) = record {
             instruction = fill_call(
                 instruction,
                 &record,
@@ -318,6 +320,15 @@ fn fill_blocks(
                 caller.declarations,
                 &mut filled,
             );
+        }
+        if let Some(call) = crate::mir::instruction_subscript_call(&instruction)
+            && call.keyword_operands() > 0
+        {
+            invariant_errors.push(format!(
+                "{}: a subscript of '{}' passes keyword operands its accessor's layout does \
+                 not place",
+                caller.name, call.target
+            ));
         }
         let result = result_register(&instruction);
         filled.push(instruction);
@@ -436,10 +447,15 @@ fn fill_call(
             site.kwargs.push((default.name, argument));
         }
     }
-    if !matches!(instruction, MirInstr::MultiIndex { .. })
+    let shape = callee.shape();
+    let subscript = matches!(
+        instruction,
+        MirInstr::MultiIndex { .. } | MirInstr::MultiSet { .. }
+    );
+    if !subscript
         && let Err(error) = build_keyword_collector(
             &mut site,
-            &callee.shape(),
+            &shape,
             function,
             declarations,
             location.as_ref(),
@@ -453,116 +469,59 @@ fn fill_call(
     }
     build_collector(
         &mut site,
-        &callee.shape(),
-        matches!(instruction, MirInstr::MultiIndex { .. }),
+        &shape,
         function,
         location.as_ref(),
         prelude,
         postlude,
     );
-    if let (
-        Some(position),
-        MirInstr::MultiIndex {
-            call: Some(call), ..
-        },
-    ) = (site.spread, &mut instruction)
+    if let Some(position) = site.spread
+        && let Some(call) = crate::mir::instruction_subscript_call_mut(&mut instruction)
     {
         collect_contract_arguments(call, position, callee, function, site.args[position]);
     }
-    if !matches!(instruction, MirInstr::MultiIndex { .. })
-        && let Err(error) = place_positionally(&mut site, &callee.shape())
-    {
+    let placed = place_positionally(&mut site, &shape).and_then(|()| match &instruction {
+        MirInstr::MultiSet { value, .. } if site.args.last() != Some(value) => {
+            Err("the stored value binds no last slot".to_string())
+        }
+        _ => Ok(()),
+    });
+    if let Err(error) = &placed {
         invariant_errors.push(format!(
             "{}: a call of '{}' does not bind its callee's parameters in order: {error}",
             caller.name, site.callee
         ));
+        if subscript {
+            return instruction;
+        }
     }
     site.store(&mut instruction, &sources);
+    if let Some(call) = crate::mir::instruction_subscript_call_mut(&mut instruction) {
+        name_by_position(call, shape.layout);
+    }
     instruction
 }
 
-/// Build the positional collector of a subscript store (`g[1, 2] = v`) of
-/// a `__setitem__` declaring one, as [`build_collector`] builds a call's:
-/// its index operands are the overflow, its value the keyword argument
-/// `value_keyword` names.
-/// A store indexing by a slice keeps its operands.
-fn collect_subscript_store(
-    instruction: &mut MirInstr,
-    function: &mut MirFunction,
-    caller: &Caller<'_>,
-    (prelude, postlude): (&mut Vec<MirInstr>, &mut Vec<MirInstr>),
-) {
-    let MirInstr::MultiSet {
-        receiver,
-        args,
-        kwargs,
-        value,
-        value_keyword,
-        call,
-    } = instruction
-    else {
-        return;
-    };
-    let Some(callee) = caller
-        .declarations
-        .function(&call.target)
-        .filter(|callee| callee.variadic.is_some())
-    else {
-        return;
-    };
-    let Some(registers) = args
-        .iter()
-        .map(|argument| match argument {
-            MirSubscriptArg::Index(register) => Some(*register),
-        })
-        .collect::<Option<Vec<_>>>()
-    else {
-        return;
-    };
-    let receiver_ty = function.reg_types.get(&receiver.0).cloned();
-    let mut site = Site {
-        dest: *value,
-        callee: call.target.clone(),
-        leading: 0,
-        args: registers,
-        kwargs: kwargs
-            .iter()
-            .map(|(name, MirSubscriptArg::Index(register))| (name.clone(), *register))
-            .chain(std::iter::once((value_keyword.clone(), *value)))
-            .collect(),
-        bound: bindings_of(
-            &call.target,
-            callee,
-            (&[], &call.param_arg_regs),
-            receiver_ty.as_ref(),
-            caller,
-        ),
-        spread: None,
-        receiver: None,
-        self_type: None,
-    };
-    let location = function.spans.0.get(&value.0).map(|(span, _)| span.clone());
-    build_collector(
-        &mut site,
-        &CallShape::from(callee),
-        true,
-        function,
-        location.as_ref(),
-        prelude,
-        postlude,
-    );
-    let Some(position) = site.spread else {
-        return;
-    };
-    let collector = site.args[position];
-    *args = site.args.into_iter().map(MirSubscriptArg::Index).collect();
-    collect_contract_arguments(
-        call,
-        position,
-        DefaultedCallee::Declared(callee),
-        function,
-        collector,
-    );
+/// Name each argument of `call`, a placed subscript's contract, by the
+/// position of the operand it binds in its accessor's `layout`, as
+/// upstream's call binds each operand to the parameter at its position:
+/// a regular parameter's argument by its slot's, the collector's by the
+/// collector's. One the call still leaves to the callee stays a default.
+fn name_by_position(call: &mut crate::mir::MirSubscriptCall, layout: CallLayout) {
+    let collector = layout.position(LayoutSlot::Variadic);
+    for (index, argument) in call.arguments.iter_mut().enumerate() {
+        if argument.source == CheckedCallArgumentSource::Default {
+            continue;
+        }
+        let position = if index < layout.regular {
+            layout.position(LayoutSlot::Regular(index))
+        } else {
+            collector
+        };
+        if let Some(position) = position {
+            argument.source = CheckedCallArgumentSource::Positional(position);
+        }
+    }
 }
 
 /// Name the collector a subscript builds at `position` in its contract
@@ -1099,13 +1058,10 @@ fn keyword_collector_type(
 /// its position, so the shared matcher binds the collector operand alone
 /// ([`mojito_ast::call::bind_spread`]). A call that leaves such a slot out,
 /// or whose collector type the call's operands do not determine, keeps its
-/// operands, and so does a subscript (`keywords_stay`) a keyword of which
-/// fills such a slot: its contract names each operand by its source, which
-/// the move would rename.
+/// operands.
 fn build_collector(
     site: &mut Site,
     shape: &CallShape<'_>,
-    keywords_stay: bool,
     function: &mut MirFunction,
     location: Option<&SourceSpan>,
     prelude: &mut Vec<MirInstr>,
@@ -1139,13 +1095,6 @@ fn build_collector(
         .and_then(|limit| limit.checked_sub(skip))
         .unwrap_or(names.len())
         .min(names.len());
-    if keywords_stay
-        && matched.slots[..limit]
-            .iter()
-            .any(|slot| matches!(slot, ArgSlot::Keyword(_)))
-    {
-        return;
-    }
     let mut args = Vec::with_capacity(limit + 1);
     let mut moved = HashSet::new();
     for slot in &matched.slots[..limit] {
@@ -1794,7 +1743,6 @@ fn widen_index(instruction: MirInstr) -> MirInstr {
         dest,
         object: base,
         args: vec![MirSubscriptArg::Index(index)],
-        kwargs: Vec::new(),
         call,
     }
 }
@@ -1947,63 +1895,31 @@ impl Site {
                 dest,
                 object,
                 args,
-                kwargs,
                 call: Some(call),
             } => {
-                // Only `Index` operands bind the callee's slots; a slice
-                // descriptor's call keeps its slots.
-                let register = |argument: &MirSubscriptArg| match argument {
-                    MirSubscriptArg::Index(register) => Some(*register),
-                };
-                let receiver = function.reg_types.get(&object.0)?.clone();
-                let named = record.callee.clone().unwrap_or_else(|| call.target.clone());
-                let (callee, resolved) = resolve_callee(
-                    &named,
-                    Some(&receiver),
-                    call.refined_bound.as_deref(),
-                    declarations,
-                )?;
-                let bound = match resolved {
-                    DefaultedCallee::Declared(declaration) => bindings_of(
-                        &callee,
-                        declaration,
-                        (&[], &call.param_arg_regs),
-                        Some(&receiver),
-                        caller,
-                    ),
-                    DefaultedCallee::Required(requirement) => {
-                        let mut bound = passed_bindings(
-                            &requirement.param_decls,
-                            &[],
-                            &call.param_arg_regs,
-                            &caller.constants,
-                        );
-                        bound.extend(requirement_self_bindings(
-                            requirement,
-                            &receiver,
-                            declarations,
-                        ));
-                        bound
-                    }
-                };
-                return Some((
-                    Self {
-                        dest: *dest,
-                        callee,
-                        leading: 0,
-                        args: args.iter().map(register).collect::<Option<Vec<_>>>()?,
-                        kwargs: kwargs
-                            .iter()
-                            .map(|(name, argument)| Some((name.clone(), register(argument)?)))
-                            .collect::<Option<Vec<_>>>()?,
-                        bound,
-                        spread: None,
-                        receiver: None,
-                        self_type: matches!(resolved, DefaultedCallee::Required(_))
-                            .then(|| receiver.clone()),
-                    },
-                    resolved,
-                ));
+                return Self::of_subscript(
+                    *dest,
+                    (*object, args, None),
+                    call,
+                    record,
+                    function,
+                    caller,
+                );
+            }
+            MirInstr::MultiSet {
+                receiver,
+                args,
+                value,
+                call,
+            } => {
+                return Self::of_subscript(
+                    *value,
+                    (*receiver, args, Some(*value)),
+                    call,
+                    record,
+                    function,
+                    caller,
+                );
             }
             _ => return None,
         };
@@ -2028,6 +1944,84 @@ impl Site {
                 self_type: None,
             },
             DefaultedCallee::Declared(declaration),
+        ))
+    }
+
+    /// The subscript `call` over `object` passing `args`, and `value` for a
+    /// store, as its fill binds it, `dest` the register it is located at.
+    /// Its keyword operands, the last `args` and the value, are named by
+    /// the regular parameters the contract binds their keyword sources to.
+    fn of_subscript<'a>(
+        dest: Reg,
+        (object, args, value): (Reg, &[MirSubscriptArg], Option<Reg>),
+        call: &crate::mir::MirSubscriptCall,
+        record: &LoweredCall,
+        function: &MirFunction,
+        caller: &Caller<'a>,
+    ) -> Option<(Self, DefaultedCallee<'a>)> {
+        let declarations = caller.declarations;
+        // A receiver lowering left untyped binds no struct binder; only a
+        // default spelling one needs them.
+        let receiver = function.reg_types.get(&object.0).cloned();
+        let named = record.callee.clone().unwrap_or_else(|| call.target.clone());
+        let (callee, resolved) = resolve_callee(
+            &named,
+            receiver.as_ref(),
+            call.refined_bound.as_deref(),
+            declarations,
+        )?;
+        let bound = match resolved {
+            DefaultedCallee::Declared(declaration) => bindings_of(
+                &callee,
+                declaration,
+                (&[], &call.param_arg_regs),
+                receiver.as_ref(),
+                caller,
+            ),
+            DefaultedCallee::Required(requirement) => {
+                let mut bound = passed_bindings(
+                    &requirement.param_decls,
+                    &[],
+                    &call.param_arg_regs,
+                    &caller.constants,
+                );
+                bound.extend(requirement_self_bindings(
+                    requirement,
+                    receiver.as_ref()?,
+                    declarations,
+                ));
+                bound
+            }
+        };
+        let keywords = call.keyword_operands();
+        let mut names = vec![None; keywords];
+        for (slot, argument) in call.arguments.iter().enumerate() {
+            if let CheckedCallArgumentSource::Keyword(index) = argument.source
+                && let Some(name) = names.get_mut(index)
+            {
+                *name = resolved.param_names().get(slot).cloned();
+            }
+        }
+        let names = names.into_iter().collect::<Option<Vec<_>>>()?;
+        let mut operands: Vec<Reg> = args
+            .iter()
+            .map(|MirSubscriptArg::Index(register)| *register)
+            .chain(value)
+            .collect();
+        let keyword_operands = operands.split_off(operands.len().checked_sub(keywords)?);
+        Some((
+            Self {
+                dest,
+                callee,
+                leading: 0,
+                args: operands,
+                kwargs: names.into_iter().zip(keyword_operands).collect(),
+                bound,
+                spread: None,
+                receiver: None,
+                self_type: receiver.filter(|_| matches!(resolved, DefaultedCallee::Required(_))),
+            },
+            resolved,
         ))
     }
 
@@ -2057,23 +2051,38 @@ impl Site {
                 *spread = self.spread.map(|position| position + leading);
             }
             MirInstr::MultiIndex {
-                args, kwargs, call, ..
+                args,
+                call: Some(call),
+                ..
             } => {
                 *args = self.args.into_iter().map(MirSubscriptArg::Index).collect();
-                *kwargs = self
-                    .kwargs
+                name_filled_slots(call, sources);
+            }
+            MirInstr::MultiSet { args, call, .. } => {
+                // The value is the last operand ([`fill_call`]).
+                let operands = self.args.len().saturating_sub(1);
+                *args = self
+                    .args
                     .into_iter()
-                    .map(|(name, register)| (name, MirSubscriptArg::Index(register)))
+                    .take(operands)
+                    .map(MirSubscriptArg::Index)
                     .collect();
-                if let Some(call) = call {
-                    for (slot, source) in sources {
-                        if let Some(argument) = call.arguments.get_mut(*slot) {
-                            argument.source = *source;
-                        }
-                    }
-                }
+                name_filled_slots(call, sources);
             }
             _ => {}
+        }
+    }
+}
+
+/// Name the argument of subscript contract `call` at each filled `slot`
+/// by the operand `source` it now reads.
+fn name_filled_slots(
+    call: &mut crate::mir::MirSubscriptCall,
+    sources: &[(usize, CheckedCallArgumentSource)],
+) {
+    for (slot, source) in sources {
+        if let Some(argument) = call.arguments.get_mut(*slot) {
+            argument.source = *source;
         }
     }
 }

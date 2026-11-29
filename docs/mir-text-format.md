@@ -1,4 +1,4 @@
-# Mojito Textual MIR Format, Version 1.243
+# Mojito Textual MIR Format, Version 1.244
 
 This document is the normative specification of Mojito's textual verified-MIR
 artifact. The Rust data model in `crates/mojito-mir/src/mir.rs` and
@@ -7,7 +7,7 @@ is its stable inspection and interchange boundary. `docs/vm-instruction-set.md`
 explains execution semantics, while this document defines syntax and
 serialized data.
 
-Version 1.243 is implemented end to end for inspection and loading: canonical
+Version 1.244 is implemented end to end for inspection and loading: canonical
 in-memory disassembly, full-grammar assembly parsing, and artifact-loading
 verification (`mir::text::load_artifact`, which reports canonical-verifier
 findings at artifact source spans). Lossless print → parse → print round trips
@@ -25,10 +25,10 @@ which may be generic; it is always elaborated before it runs.
 Every artifact begins with exactly:
 
 ```text
-mojito-mir 1.243
+mojito-mir 1.244
 ```
 
-The writer emits 1.243. The reader accepts 1.0 through 1.243; *Schema 1.0*
+The writer emits 1.244. The reader accepts 1.0 through 1.244; *Schema 1.0*
 below says how a 1.0 artifact is read, and *Binder identity* under *Types*
 how a binder without an identity is.
 
@@ -1475,6 +1475,18 @@ closure-origin upgrade and the 1.232, 1.233, and 1.235 `ref`-field
 upgrades are gone with it. The checked field and interface records drop
 their `ref`-field facts, so the package format moves to
 `mojito-package 288` (R2668).
+
+Schema 1.244 removes the `kwargs` list of `index.multi` and
+`index.multi_set` and a store's `value_keyword`, as upstream's `s[byte=i]`
+and `a[k=i] = v` are the positional calls `s.__getitem__(i)` and
+`a.__setitem__(i, v)`: a subscript passes one operand per slot of its
+accessor's layout, a store's `value` last, and each contract argument's
+source is the `positional` index of its operand. A reader rejects a 1.244
+subscript that spells either field, skips an older one's empty list and
+value name, reading an older store's `keyword(0)` value source as the
+operand after its indexes, and rejects an older subscript passing a
+keyword index. `type.construct` keeps its `kwargs`. The package format
+moves to `mojito-package 291` (R2679).
 
 Schema 1.243 removes the `kwargs` list of `call`, `call.method`, and
 `call.indirect`, as upstream's call has no keyword operand: a call passes

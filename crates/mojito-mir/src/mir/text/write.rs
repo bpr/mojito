@@ -1415,7 +1415,6 @@ fn instruction_value(instruction: &MirInstr) -> String {
             dest,
             object,
             args,
-            kwargs,
             call,
         } => record(
             tag,
@@ -1423,41 +1422,20 @@ fn instruction_value(instruction: &MirInstr) -> String {
                 ("dest", reg_value(*dest)),
                 ("object", reg_value(*object)),
                 ("args", list(args.iter().map(subscript_arg))),
-                (
-                    "kwargs",
-                    list(kwargs.iter().map(|(name, value)| {
-                        record(
-                            "keyword",
-                            &[("name", symbol(name)), ("value", subscript_arg(value))],
-                        )
-                    })),
-                ),
                 ("call", option(call.as_deref().map(subscript_call))),
             ],
         ),
         MirInstr::MultiSet {
             receiver,
             args,
-            kwargs,
             value,
-            value_keyword,
             call,
         } => record(
             tag,
             &[
                 ("receiver", reg_value(*receiver)),
                 ("args", list(args.iter().map(subscript_arg))),
-                (
-                    "kwargs",
-                    list(kwargs.iter().map(|(name, value)| {
-                        record(
-                            "keyword",
-                            &[("name", symbol(name)), ("value", subscript_arg(value))],
-                        )
-                    })),
-                ),
                 ("value", reg_value(*value)),
-                ("value_keyword", quote(value_keyword)),
                 ("call", subscript_call(call)),
             ],
         ),

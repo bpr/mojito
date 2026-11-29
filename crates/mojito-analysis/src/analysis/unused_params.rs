@@ -641,7 +641,6 @@ fn self_argument_forwards(
     };
     for instruction in &block.instrs {
         if let Some(call) = SelfCall::of(name, instruction, addresses) {
-            let keywords: Vec<&str> = call.kwargs.iter().map(|(name, _)| *name).collect();
             let passed: Vec<VarId> = (0..n_params as VarId)
                 .filter(|&slot| {
                     if call.spread {
@@ -652,20 +651,12 @@ fn self_argument_forwards(
                             itself(slot, (Some(recv), recv_place))
                         });
                     }
-                    let Ok((positional, keyword)) =
-                        removed_argument_operands(declaration, &[slot], call.args.len(), &keywords)
-                    else {
-                        return false;
-                    };
-                    match (positional.len(), keyword.len()) {
-                        (1, 0) => positional
+                    let positional =
+                        removed_argument_operands(declaration, &[slot], call.args.len());
+                    positional.len() == 1
+                        && positional
                             .iter()
-                            .all(|&index| itself(slot, call.args[index])),
-                        (0, 1) => keyword
-                            .iter()
-                            .all(|&index| itself(slot, call.kwargs[index].1)),
-                        _ => false,
-                    }
+                            .all(|&index| itself(slot, call.args[index]))
                 })
                 .collect();
             match forwarded {
@@ -690,7 +681,6 @@ fn self_argument_forwards(
 struct SelfCall<'a> {
     receiver: Option<(Reg, Option<&'a MirPlace>)>,
     args: Vec<Operand<'a>>,
-    kwargs: Vec<(&'a str, Operand<'a>)>,
     /// Whether the call spreads a pack, which binds as many slots as it
     /// holds.
     spread: bool,
@@ -718,7 +708,6 @@ impl<'a> SelfCall<'a> {
                 return (target == name && operator_method(*op).is_some()).then(|| Self {
                     receiver: Some((*a, None)),
                     args: vec![(Some(*b), None)],
-                    kwargs: Vec::new(),
                     spread: false,
                 });
             }
@@ -736,7 +725,6 @@ impl<'a> SelfCall<'a> {
         let mut call = Self {
             receiver: None,
             args: Vec::new(),
-            kwargs: Vec::new(),
             spread: matches!(
                 instruction,
                 MirInstr::Call {
@@ -748,27 +736,15 @@ impl<'a> SelfCall<'a> {
                 }
             ),
         };
-        let keywords = keyword_names(instruction);
         for operand in call_operands(instruction) {
             let entry = (Some(operand.reg), addresses.address(&operand));
             match operand.slot {
                 OperandSlot::Receiver => call.receiver = Some((operand.reg, entry.1)),
                 OperandSlot::Positional(_) | OperandSlot::Index => call.args.push(entry),
-                OperandSlot::Keyword(index) => call.kwargs.push((keywords[index], entry)),
-                OperandSlot::Callee | OperandSlot::Value => {}
+                OperandSlot::Keyword(_) | OperandSlot::Callee | OperandSlot::Value => {}
             }
         }
         Some(call)
-    }
-}
-
-/// The keyword of each keyword operand of a subscript read.
-fn keyword_names(instruction: &MirInstr) -> Vec<&str> {
-    match instruction {
-        MirInstr::MultiIndex { kwargs, .. } => {
-            kwargs.iter().map(|(name, _)| name.as_str()).collect()
-        }
-        _ => Vec::new(),
     }
 }
 

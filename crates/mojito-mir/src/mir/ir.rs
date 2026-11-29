@@ -482,8 +482,8 @@ pub fn dunder_method_call(
 ///
 /// The call is `object.__setitem__(indexes..., value)` in the setter's
 /// layout ([`placed_operands`]), its `None` result `dest`, as upstream's
-/// `a[i] = v` is that call: the value binds the parameter its keyword
-/// names. Where the setter, so `declared`, collects its
+/// `a[i] = v` is that call: the value binds the setter's last slot. Where
+/// the setter, so `declared`, collects its
 /// indexes, each with its place, the collector
 /// the store builds is the operand the call spreads, as a call building
 /// one passes it. The call takes the contract's target, compile-time
@@ -495,28 +495,15 @@ pub fn subscript_store_call(
     dest: Reg,
     declared: &MirFunctionDeclaration,
 ) -> bool {
-    let MirInstr::MultiSet {
-        args,
-        kwargs,
-        value,
-        value_keyword,
-        ..
-    } = &*instruction
-    else {
+    let MirInstr::MultiSet { args, value, .. } = &*instruction else {
         return false;
     };
-    let positional: Vec<Reg> = args
+    let operands = args
         .iter()
-        .map(|argument| match argument {
-            MirSubscriptArg::Index(reg) => *reg,
-        })
+        .map(|MirSubscriptArg::Index(reg)| *reg)
+        .chain(std::iter::once(*value))
         .collect();
-    let keywords = kwargs
-        .iter()
-        .map(|(name, MirSubscriptArg::Index(reg))| (name.clone(), *reg))
-        .chain(std::iter::once((value_keyword.clone(), *value)))
-        .collect::<Vec<_>>();
-    let Some((positional, spread)) = placed_operands(declared, &positional, &keywords) else {
+    let Some((positional, spread)) = placed_operands(declared, operands) else {
         return false;
     };
     let MirInstr::MultiSet { receiver, call, .. } =
@@ -563,33 +550,27 @@ pub fn receiverless_subscript_call(
     instruction: &mut MirInstr,
     declared: &MirFunctionDeclaration,
 ) -> bool {
-    let index_operand = |argument: &MirSubscriptArg| match argument {
-        MirSubscriptArg::Index(reg) => *reg,
-    };
-    let (dest, args, keywords) = match &*instruction {
+    let (dest, args) = match &*instruction {
         MirInstr::Index {
             dest,
             index,
             call: Some(_),
             ..
-        } => (*dest, vec![*index], Vec::new()),
+        } => (*dest, vec![*index]),
         MirInstr::MultiIndex {
             dest,
             args,
-            kwargs,
             call: Some(_),
             ..
         } => (
             *dest,
-            args.iter().map(index_operand).collect(),
-            kwargs
-                .iter()
-                .map(|(name, argument)| (name.clone(), index_operand(argument)))
+            args.iter()
+                .map(|MirSubscriptArg::Index(reg)| *reg)
                 .collect(),
         ),
         _ => return false,
     };
-    let Some((args, spread)) = placed_operands(declared, &args, &keywords) else {
+    let Some((args, spread)) = placed_operands(declared, args) else {
         return false;
     };
     let (MirInstr::Index {
@@ -876,11 +857,10 @@ pub fn instruction_regs_mut(instruction: &mut MirInstr) -> Vec<&mut Reg> {
             dest,
             object,
             args,
-            kwargs,
             call,
         } => {
             out.extend([dest, object]);
-            for arg in args.iter_mut().chain(kwargs.iter_mut().map(|(_, arg)| arg)) {
+            for arg in args {
                 subscript_arg_regs_mut(arg, &mut out);
             }
             if let Some(call) = call {
@@ -890,13 +870,11 @@ pub fn instruction_regs_mut(instruction: &mut MirInstr) -> Vec<&mut Reg> {
         MirInstr::MultiSet {
             receiver,
             args,
-            kwargs,
             value,
             call,
-            ..
         } => {
             out.extend([receiver, value]);
-            for arg in args.iter_mut().chain(kwargs.iter_mut().map(|(_, arg)| arg)) {
+            for arg in args {
                 subscript_arg_regs_mut(arg, &mut out);
             }
             subscript_call_regs_mut(call, &mut out);
@@ -1186,38 +1164,23 @@ pub fn addressed_slots(block: &MirBlock) -> BTreeSet<VarId> {
     addressed
 }
 
-/// The operands of the call a subscript passing `positional` operands
-/// and `kwargs` to a function so `declared` becomes, in `declared`'s layout
-/// ([`mojito_ast::call::CallLayout`]), each keyword operand at the slot it
-/// names, beside the position of the collector the subscript builds, as
-/// upstream's `a[i] = v` is the positional `__setitem__` call. `None` for a
-/// subscript whose operands do not fill every slot, which no call can pass.
+/// The operands of the call a subscript passing `operands` to a function
+/// so `declared` becomes, beside the position of the collector the
+/// subscript builds: they are in `declared`'s layout
+/// ([`mojito_ast::call::CallLayout`]) already, as upstream's `a[i] = v` is
+/// the positional `__setitem__` call. `None` for a subscript whose operands
+/// do not fill every slot, which no call can pass.
 fn placed_operands(
     declared: &MirFunctionDeclaration,
-    positional: &[Reg],
-    kwargs: &[(String, Reg)],
+    operands: Vec<Reg>,
 ) -> Option<(Vec<Reg>, Option<usize>)> {
-    let keywords: Vec<&str> = kwargs.iter().map(|(name, _)| name.as_str()).collect();
     let layout = declared.call_layout();
-    let keyword_operands: Vec<Reg> = kwargs.iter().map(|(_, reg)| *reg).collect();
-    let placed = mojito_ast::call::match_call_slots(
-        &declared.param_names,
-        &declared.required,
-        declared.positional_only,
-        declared.keyword_only,
-        positional.len(),
-        &keywords,
-        mojito_ast::call::CallVariadics {
-            positional: declared.variadic.is_some(),
-            keyword: declared.kw_variadic.is_some(),
-        },
-    )
-    .ok()
-    .and_then(|matched| layout.place(&matched, positional, &keyword_operands))?;
-    Some((
-        placed,
-        layout.position(mojito_ast::call::LayoutSlot::Variadic),
-    ))
+    (operands.len() == layout.len()).then(|| {
+        (
+            operands,
+            layout.position(mojito_ast::call::LayoutSlot::Variadic),
+        )
+    })
 }
 
 /// The renumbering [`retire_slots`] and [`retire_parameters`] share. A
@@ -1880,6 +1843,24 @@ pub struct MirSubscriptCall {
     pub refined_bound: Option<Vec<String>>,
 }
 
+impl MirSubscriptCall {
+    /// How many of the subscript's operands its contract still binds by
+    /// keyword: those lowering writes after the positional ones, the value
+    /// of a store among them, until [`crate::mir::fill_omitted_arguments`]
+    /// places them and names every argument by its position.
+    pub fn keyword_operands(&self) -> usize {
+        self.arguments
+            .iter()
+            .filter(|argument| {
+                matches!(
+                    argument.source,
+                    mojito_checked::checked::CheckedCallArgumentSource::Keyword(_)
+                )
+            })
+            .count()
+    }
+}
+
 /// A raising instruction's error contract and its raise edge.
 ///
 /// Upstream's throwing `lit.call` returns an `i1` error flag as its result
@@ -2462,28 +2443,32 @@ pub enum MirInstr {
     },
     /// `object[a, b:c]`: variadic `__getitem__` dispatch with every slice
     /// descriptor selected by the checker and constructed explicitly by the VM.
+    /// The operands are positional, one per slot of the accessor's
+    /// [`mojito_ast::call::CallLayout`], as upstream's `s[byte=i]` is the
+    /// call `s.__getitem__(i)` after sema: each contract argument names
+    /// its operand by position. Lowering writes the keyword operands
+    /// (`s[byte=i]`, `s[byte=a:b]`) after the positional ones, in written
+    /// order, as the contract's keyword sources name them, until
+    /// [`crate::mir::fill_omitted_arguments`] places them.
     MultiIndex {
         dest: Reg,
         object: Reg,
         args: Vec<MirSubscriptArg>,
-        /// Keyword subscript actuals — index values (`s[byte=i]`) or slice
-        /// descriptors (`s[byte=a:b]`) — bound to keyword-only `__getitem__`
-        /// parameters through the checked contract's keyword sources.
-        kwargs: Vec<(String, MirSubscriptArg)>,
         call: Option<Box<MirSubscriptCall>>,
     },
     /// `object[a, b:c] = value`: checked `__setitem__` dispatch. A `mut self`
     /// implementation's receiver is a `ref.make` of the storage it writes,
-    /// as a method call's is. Keyword index actuals (`s[k=i] = v`) ride
-    /// `kwargs`, as `MultiIndex`'s do. The value is passed by keyword after
-    /// them, under `value_keyword`, the name of the first declared setter's
-    /// last argument (upstream's `SubscriptDLValue::emitStore`).
+    /// as a method call's is. The operands are `args`, then `value`, one per
+    /// slot of the setter's layout, as `MultiIndex`'s are: upstream's
+    /// `a[k=i] = v` is the positional call `a.__setitem__(i, v)`, the value
+    /// bound to the parameter `SubscriptDLValue::emitStore` names, the first
+    /// declared setter's last. Until the fill places them, keyword index
+    /// operands follow the positional ones in `args` and the value is the
+    /// contract's last keyword source.
     MultiSet {
         receiver: Reg,
         args: Vec<MirSubscriptArg>,
-        kwargs: Vec<(String, MirSubscriptArg)>,
         value: Reg,
-        value_keyword: String,
         call: Box<MirSubscriptCall>,
     },
     /// `place = src` — a write through a place (`p.x = e`, `xs[i] = e`, nested).

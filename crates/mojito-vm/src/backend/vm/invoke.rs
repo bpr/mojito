@@ -70,7 +70,6 @@ impl VmBackend {
         name: &str,
         sig: &FnSig,
         argv: &[Value],
-        kwargs: &[(String, Value)],
     ) -> Result<Vec<Value>, RuntimeError> {
         // Materialize omitted defaults. A `Construct` default runs its
         // converting constructor (e.g. the empty `Optional[T]` for a `None`
@@ -119,7 +118,7 @@ impl VmBackend {
                 ))),
             }
         };
-        bind_args(name, sig, argv, kwargs, make_default)
+        bind_args(name, sig, argv, make_default)
     }
 
     /// [`Self::bind_for_call`] of a call through a function value of
@@ -135,9 +134,9 @@ impl VmBackend {
         argv: &[Value],
     ) -> Result<Vec<Value>, RuntimeError> {
         let Some((receiver, arguments)) = argv.split_first().filter(|_| sig.has_receiver) else {
-            return self.bind_for_call(prog, name, sig, argv, &[]);
+            return self.bind_for_call(prog, name, sig, argv);
         };
-        let bound = self.bind_for_call(prog, name, sig, arguments, &[])?;
+        let bound = self.bind_for_call(prog, name, sig, arguments)?;
         Ok(std::iter::once(receiver.clone()).chain(bound).collect())
     }
 
@@ -159,7 +158,6 @@ impl VmBackend {
             resolved_name: resolved,
             result_adapter,
             arguments: args,
-            keyword_arguments: kwargs,
             receiver_operand,
         } = invocation;
         let CallerFrame {
@@ -265,7 +263,7 @@ impl VmBackend {
                 // Bind ordinary arguments through the same signature metadata as
                 // free functions, then prepend `self` in frame slot zero.
                 let bound = if let Some(signature) = prog.sigs.get(&fname) {
-                    self.bind_for_call(prog, &fname, signature, &args, &kwargs)?
+                    self.bind_for_call(prog, &fname, signature, &args)?
                 } else {
                     args
                 };

@@ -88,32 +88,6 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2679 A subscript passes its keyword operands by name below
-  lowering**
-
-  `index.multi` and `index.multi_set` keep `kwargs`, and a store its
-  `value_keyword`, so the VM (`bind_args`' `subscript_keywords_placed`),
-  Pliron (`lower/subscripts.rs`), `inline_parametric`'s
-  `subscript_operands`, and `call_addresses`' `slot_parameters` still
-  match them to parameter slots (`match_call_slots`). Upstream's `a[k=i] =
-  v` is the positional `__setitem__(i, v)` call.
-  - `fill_omitted_arguments` binds each subscript already: write its
-    operands in the accessor's `CallLayout` as it writes a call's, and
-    name each `MirSubscriptCall` argument by its position.
-  - `ir.rs`'s `placed_operands` then has no keyword left to place when a
-    subscript becomes a call; since R2678 it declines a subscript whose
-    operands do not fill the accessor's slots.
-  - Since R2678 only subscripts feed the keyword plumbing that is left:
-    the VM's `bind_for_call` keyword parameter and
-    `MethodInvocation::keyword_arguments`, `inline_parametric`'s
-    `CallArguments::kwargs`, `AddressedOperands::keyword`, and
-    `BoundOperand::keyword`. Each goes with the subscripts' keywords.
-  - Probe: a subscript spelling a keyword (`s[byte=i]`), and
-    `Pointer.__getitem__(unsafe_offset=)` in the bundled library, with
-    `MOJITO_PRE_ELABORATION=1` and `=0`, on both backends.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2671 A subscript's analysis-layer readers re-derive the
   accessor's value arguments from its operand registers**
 

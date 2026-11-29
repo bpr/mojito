@@ -615,7 +615,7 @@ impl FnLowering<'_> {
                 } else {
                     vec![SubscriptActual::Reg(*index)]
                 };
-                self.lower_subscript_call(ctx, *dest, call, *base, &positional, &[])
+                self.lower_subscript_call(ctx, *dest, call, *base, &positional)
             }
             MirInstr::Index {
                 dest,
@@ -628,38 +628,24 @@ impl FnLowering<'_> {
                 dest,
                 object,
                 args,
-                kwargs,
                 call: Some(call),
-                ..
             } => {
-                let positional = Self::subscript_actuals(args);
-                let keywords: Vec<_> = kwargs
-                    .iter()
-                    .map(|(name, arg)| (name.as_str(), Self::subscript_actual(arg)))
-                    .collect();
-                self.lower_subscript_call(ctx, *dest, call, *object, &positional, &keywords)
+                let operands = Self::subscript_actuals(args);
+                self.lower_subscript_call(ctx, *dest, call, *object, &operands)
             }
+            // The value is the setter's last operand.
             MirInstr::MultiSet {
                 receiver,
                 args,
-                kwargs,
                 value,
-                value_keyword,
                 call,
             } => {
                 // The discarded `__setitem__` result binds to a scratch
                 // register outside the function's register space.
                 let scratch = Reg(u32::MAX);
-                let positional = Self::subscript_actuals(args);
-                let keywords: Vec<_> = kwargs
-                    .iter()
-                    .map(|(name, arg)| (name.as_str(), Self::subscript_actual(arg)))
-                    .chain(std::iter::once((
-                        value_keyword.as_str(),
-                        SubscriptActual::Reg(*value),
-                    )))
-                    .collect();
-                self.lower_subscript_call(ctx, scratch, call, *receiver, &positional, &keywords)
+                let mut operands = Self::subscript_actuals(args);
+                operands.push(SubscriptActual::Reg(*value));
+                self.lower_subscript_call(ctx, scratch, call, *receiver, &operands)
             }
             MirInstr::MakeClosure {
                 dest,

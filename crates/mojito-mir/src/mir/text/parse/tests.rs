@@ -1349,16 +1349,19 @@ fn instruction_families_reprint_byte_identically() {
         MirInstr::MultiIndex {
             dest: Reg(23),
             object: Reg(0),
-            args: vec![MirSubscriptArg::Index(Reg(1))],
-            kwargs: vec![("byte".into(), MirSubscriptArg::Index(Reg(4)))],
+            args: vec![
+                MirSubscriptArg::Index(Reg(1)),
+                MirSubscriptArg::Index(Reg(4)),
+            ],
             call: Some(Box::new(sample_subscript_call())),
         },
         MirInstr::MultiSet {
             receiver: Reg(0),
-            args: vec![MirSubscriptArg::Index(Reg(1))],
-            kwargs: vec![("k".into(), MirSubscriptArg::Index(Reg(4)))],
+            args: vec![
+                MirSubscriptArg::Index(Reg(1)),
+                MirSubscriptArg::Index(Reg(4)),
+            ],
             value: Reg(2),
-            value_keyword: "value".to_string(),
             call: Box::new(sample_subscript_call()),
         },
         MirInstr::Store {
@@ -1876,7 +1879,7 @@ fn malformed_instruction_payloads_are_diagnosed() {
         diagnostics(&artifact_with_instruction(
             "index.multi { dest: %r0, object: %r0, args: [slice_arg { kind: slice, \
              lower: absent, upper: absent, step: absent }], object_place: absent, \
-             arg_places: [], kwargs: [], kwarg_places: [], call: absent }"
+             arg_places: [], kwarg_places: [], call: absent }"
         ))
         .iter()
         .any(|message| message.contains("expected subscript argument"))
@@ -6093,6 +6096,105 @@ fn a_1_243_call_spelling_kwargs_is_rejected() {
     let rejected = rejection(&call_with_kwargs_text(None, "[]"));
     assert!(
         rejected.contains("call records `kwargs`, which MIR 1.243 removed"),
+        "{rejected}"
+    );
+}
+
+/// A store `s[i] = v` of the setter `S.__setitem__(i, v)`, written at
+/// `minor` (the current one when `None`) with `fields` after its index
+/// operands; its contract binds the value by `value_source`.
+fn store_with_fields_text(
+    minor: Option<u16>,
+    value_source: CheckedCallArgumentSource,
+    fields: &str,
+) -> String {
+    let argument = |source| CheckedCallArgument {
+        source,
+        parameter_ty: Ty::int(),
+        requires_place: false,
+        convention: None,
+        by_address: false,
+    };
+    let call = MirSubscriptCall {
+        target: "S.__setitem__".into(),
+        raises: None,
+        result_ty: Ty::none(),
+        receiver_requires_place: false,
+        receiver_convention: None,
+        arguments: vec![
+            argument(CheckedCallArgumentSource::Positional(0)),
+            argument(value_source),
+        ],
+        capture_accesses: Vec::new(),
+        reference_result: None,
+        param_arg_regs: Vec::new(),
+        param_decls: Vec::new(),
+        instantiated_args: Vec::new(),
+        refined_bound: None,
+    };
+    let program = program_with(vec![(
+        "f".into(),
+        function_with(
+            vec![Ty::int(), Ty::int(), Ty::int()],
+            vec![MirInstr::MultiSet {
+                receiver: Reg(0),
+                args: vec![MirSubscriptArg::Index(Reg(1))],
+                value: Reg(2),
+                call: Box::new(call),
+            }],
+        ),
+    )]);
+    let text = match minor {
+        Some(minor) => legacy_text(&program, minor, &[String::new()]),
+        None => write::program(&program),
+    };
+    assert!(text.contains("args: [index(%r1)], "), "{text}");
+    text.replacen(
+        "args: [index(%r1)], ",
+        &format!("args: [index(%r1)], {fields}"),
+        1,
+    )
+}
+
+#[test]
+fn an_older_store_passes_its_value_after_its_indexes() {
+    let text = store_with_fields_text(
+        Some(243),
+        CheckedCallArgumentSource::Keyword(0),
+        "kwargs: [], value_keyword: \"v\", ",
+    );
+    let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("artifact reads");
+    let [MirInstr::MultiSet { call, .. }] = &parsed.program.functions[0].1.body.instrs[..] else {
+        panic!("one store");
+    };
+    assert_eq!(
+        call.arguments[1].source,
+        CheckedCallArgumentSource::Positional(1)
+    );
+}
+
+#[test]
+fn an_older_subscript_passing_a_keyword_index_is_rejected() {
+    let rejected = rejection(&store_with_fields_text(
+        Some(243),
+        CheckedCallArgumentSource::Keyword(1),
+        "kwargs: [keyword { name: k, value: index(%r1) }], value_keyword: \"v\", ",
+    ));
+    assert!(
+        rejected.contains("an older subscript passes keyword indexes"),
+        "{rejected}"
+    );
+}
+
+#[test]
+fn a_1_244_subscript_spelling_kwargs_is_rejected() {
+    let rejected = rejection(&store_with_fields_text(
+        None,
+        CheckedCallArgumentSource::Positional(1),
+        "kwargs: [], ",
+    ));
+    assert!(
+        rejected.contains("subscript records `kwargs`, which MIR 1.244 removed"),
         "{rejected}"
     );
 }

@@ -1092,9 +1092,7 @@ impl VmBackend {
                     };
                     let argv: Vec<Value> = args.iter().map(&mut operand).collect();
                     let bound = match prog.sigs.get(&func.0) {
-                        Some(signature) => {
-                            self.bind_for_call(prog, &func.0, signature, &argv, &[])?
-                        }
+                        Some(signature) => self.bind_for_call(prog, &func.0, signature, &argv)?,
                         None => argv,
                     };
                     check_reference_arguments(&prog.mir.functions[index].1, &func.0, &bound)?;
@@ -1253,7 +1251,6 @@ impl VmBackend {
                                 }
                             }),
                             arguments: argv,
-                            keyword_arguments: Vec::new(),
                             receiver_operand,
                         },
                         CallerFrame {
@@ -1446,7 +1443,6 @@ impl VmBackend {
                             resolved_name: Some(&call.target),
                             result_adapter: None,
                             arguments,
-                            keyword_arguments: Vec::new(),
                             receiver_operand,
                         },
                         CallerFrame {
@@ -1505,25 +1501,19 @@ impl VmBackend {
                 dest,
                 object,
                 args,
-                kwargs,
                 call,
-                ..
             } => {
-                let mut subscript_value = |argument: &MirSubscriptArg| match argument {
-                    MirSubscriptArg::Index(register) => {
+                let arguments: Vec<Value> = args
+                    .iter()
+                    .map(|MirSubscriptArg::Index(register)| {
                         self.call_operand(prog, function, (frame_id, regs, vars), *register)
-                    }
-                };
-                let arguments: Vec<Value> = args.iter().map(&mut subscript_value).collect();
+                    })
+                    .collect();
                 let call = call.as_ref().ok_or_else(|| {
                     RuntimeError::TypeError(
                         "vm: nominal multi-index lacks a checked call contract".to_string(),
                     )
                 })?;
-                let keyword_arguments: Vec<(String, Value)> = kwargs
-                    .iter()
-                    .map(|(name, argument)| (name.clone(), subscript_value(argument)))
-                    .collect();
                 let (receiver, receiver_ty, receiver_operand) =
                     self.receiver_operand(prog, function, (frame_id, regs, vars), *object)?;
                 let result = self.method_call(
@@ -1535,7 +1525,6 @@ impl VmBackend {
                         resolved_name: Some(&call.target),
                         result_adapter: None,
                         arguments,
-                        keyword_arguments,
                         receiver_operand,
                     },
                     CallerFrame {
@@ -1548,28 +1537,21 @@ impl VmBackend {
                 let target = prog.mir.functions[function].1.reg_types.get(&dest.0);
                 regs[dest.0 as usize] = self.materialize_checked_result(prog, result, target)?;
             }
+            // The value is the setter's last operand.
             MirInstr::MultiSet {
                 receiver,
                 args,
-                kwargs,
                 value,
-                value_keyword,
                 call,
             } => {
-                let mut operand = |register: Reg| {
-                    self.call_operand(prog, function, (frame_id, regs, vars), register)
-                };
                 let arguments = args
                     .iter()
-                    .map(|MirSubscriptArg::Index(register)| operand(*register))
-                    .collect::<Vec<_>>();
-                let mut keyword_arguments = kwargs
-                    .iter()
-                    .map(|(name, MirSubscriptArg::Index(register))| {
-                        (name.clone(), operand(*register))
+                    .map(|MirSubscriptArg::Index(register)| *register)
+                    .chain(std::iter::once(*value))
+                    .map(|register| {
+                        self.call_operand(prog, function, (frame_id, regs, vars), register)
                     })
                     .collect::<Vec<_>>();
-                keyword_arguments.push((value_keyword.clone(), operand(*value)));
                 let (receiver, receiver_ty, receiver_operand) =
                     self.receiver_operand(prog, function, (frame_id, regs, vars), *receiver)?;
                 let _ = self.method_call(
@@ -1581,7 +1563,6 @@ impl VmBackend {
                         resolved_name: Some(&call.target),
                         result_adapter: None,
                         arguments,
-                        keyword_arguments,
                         receiver_operand,
                     },
                     CallerFrame {

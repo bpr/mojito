@@ -48,7 +48,6 @@ pub(super) fn bind_args(
     name: &str,
     sig: &FnSig,
     argv: &[Value],
-    kwargs: &[(String, Value)],
     mut make_default: impl FnMut(usize) -> Result<Value, RuntimeError>,
 ) -> Result<Vec<Value>, RuntimeError> {
     let layout = CallLayout::new(
@@ -56,13 +55,6 @@ pub(super) fn bind_args(
         sig.variadic.as_ref().map(|_| sig.variadic_index),
         sig.kw_variadic.as_ref().map(|_| sig.kw_variadic_index),
     );
-    let placed;
-    let argv = if kwargs.is_empty() {
-        argv
-    } else {
-        placed = subscript_keywords_placed(name, sig, layout, argv, kwargs)?;
-        placed.as_slice()
-    };
     let operands = layout
         .bind(&sig.param_names, &sig.required, argv.len())
         .map_err(|error| runtime_match_error(error, name))?;
@@ -111,45 +103,6 @@ pub(super) fn bind_args(
         out.push(value);
     }
     Ok(out)
-}
-
-/// The operands of a subscript (`index.multi`, `index.multi_set`), which
-/// still passes keyword operands by name, in its accessor's `layout`, as
-/// the shared call matcher binds them.
-fn subscript_keywords_placed(
-    name: &str,
-    sig: &FnSig,
-    layout: CallLayout,
-    argv: &[Value],
-    kwargs: &[(String, Value)],
-) -> Result<Vec<Value>, RuntimeError> {
-    let keywords: Vec<&str> = kwargs.iter().map(|(keyword, _)| keyword.as_str()).collect();
-    let matched = match_call_slots(
-        &sig.param_names,
-        &sig.required,
-        sig.positional_only,
-        sig.keyword_only,
-        argv.len(),
-        &keywords,
-        CallVariadics {
-            positional: sig.variadic.is_some(),
-            keyword: sig.kw_variadic.is_some(),
-        },
-    )
-    .map_err(|error| runtime_match_error(error, name))?;
-    let positional: Vec<usize> = (0..argv.len()).collect();
-    let keyword: Vec<usize> = (argv.len()..argv.len() + kwargs.len()).collect();
-    let operands = layout
-        .place(&matched, &positional, &keyword)
-        .ok_or_else(|| no_collector(name))?;
-    Ok(operands
-        .into_iter()
-        .map(|index| {
-            argv.get(index)
-                .cloned()
-                .unwrap_or_else(|| kwargs[index - argv.len()].1.clone())
-        })
-        .collect())
 }
 
 /// The struct value `name` of one value per field, in declaration order,

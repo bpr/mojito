@@ -64,20 +64,17 @@ struct SubscriptSetter<'a> {
     indices: Vec<Node<'a>>,
     receiver: Reg,
     receiver_place: Option<MirPlace>,
+    /// The positional index operands, then the keyword ones in written
+    /// order ([`MirInstr::MultiSet`]).
     args: Vec<MirSubscriptArg>,
-    kwargs: Vec<(String, MirSubscriptArg)>,
-    value_keyword: String,
     call: MirSubscriptCall,
 }
 
 /// One `receiver[arguments] OP= rhs` store's checked facts: the subscript
-/// `target`, its accessor `plan`, the keyword the setter takes its value
-/// under (none for a store through the getter's reference), the operator,
-/// and the right-hand side.
+/// `target`, its accessor `plan`, the operator, and the right-hand side.
 struct AugmentedStore<'a> {
     target: Node<'a>,
     plan: mojito_checked::checked::CheckedAugmentedSubscript,
-    value_keyword: Option<String>,
     op: InfixOp,
     rhs: Node<'a>,
 }
@@ -85,14 +82,14 @@ struct AugmentedStore<'a> {
 /// One raw operand of a multi-argument augmented store, evaluated once for
 /// both accessors: its call `source`, its unadapted `argument`, the `place`
 /// it was read from when an accessor binds it by reference, the `span` of
-/// an index (`None` for a slice literal), and the keyword `name` it is
-/// passed under (`None` for a positional one).
+/// an index (`None` for a slice literal), and whether it is passed by
+/// keyword.
 struct AugmentedSubscriptOperand {
     source: mojito_checked::checked::CheckedCallArgumentSource,
     argument: MirSubscriptArg,
     place: Option<MirPlace>,
     span: Option<SourceSpan>,
-    name: Option<String>,
+    keyword: bool,
 }
 
 /// An augmented store's right-hand side as its operator step consumes it:
@@ -851,14 +848,14 @@ impl<'a> Flatten<'a> {
         let Some(plan) = target.augmented_subscript() else {
             return false;
         };
-        let (descriptors, value_keyword) = target
+        let descriptors = target
             .adjustments()
             .iter()
             .find_map(|adjustment| match adjustment {
                 mojito_checked::checked::SemanticAdjustment::SliceDescriptors {
                     descriptors,
-                    set_value_keyword,
-                } => Some((descriptors.clone(), set_value_keyword.clone())),
+                    ..
+                } => Some(descriptors.clone()),
                 _ => None,
             })
             .expect("checked augmented subscript has descriptor metadata");
@@ -866,7 +863,6 @@ impl<'a> Flatten<'a> {
         let store = AugmentedStore {
             target,
             plan,
-            value_keyword,
             op,
             rhs: rhs_expression,
         };
@@ -913,7 +909,6 @@ impl<'a> Flatten<'a> {
         let AugmentedStore {
             target,
             ref plan,
-            ref value_keyword,
             op,
             rhs: rhs_expression,
         } = *store;
@@ -1059,11 +1054,7 @@ impl<'a> Flatten<'a> {
         self.emit(MirInstr::MultiSet {
             receiver: setter_receiver,
             args: vec![MirSubscriptArg::Index(setter_index)],
-            kwargs: Vec::new(),
             value,
-            value_keyword: value_keyword
-                .clone()
-                .expect("a store through a setter names its value"),
             call: Box::new(setter_call),
         });
     }
@@ -1079,7 +1070,6 @@ impl<'a> Flatten<'a> {
         let AugmentedStore {
             target,
             ref plan,
-            ref value_keyword,
             op,
             rhs: rhs_expression,
         } = *store;
@@ -1145,11 +1135,7 @@ impl<'a> Flatten<'a> {
         self.emit(MirInstr::MultiSet {
             receiver: setter_receiver,
             args: vec![setter_argument],
-            kwargs: Vec::new(),
             value,
-            value_keyword: value_keyword
-                .clone()
-                .expect("a store through a setter names its value"),
             call: Box::new(setter_call),
         });
     }
@@ -1167,7 +1153,6 @@ impl<'a> Flatten<'a> {
         let AugmentedStore {
             target,
             ref plan,
-            ref value_keyword,
             op,
             rhs: rhs_expression,
         } = *store;
@@ -1188,18 +1173,14 @@ impl<'a> Flatten<'a> {
         let mut raw = Vec::with_capacity(source.len());
         let (mut positional, mut keyword) = (0, 0);
         for (argument, descriptor) in source.iter().zip(descriptors) {
-            let (call_source, name) = match argument {
+            let (call_source, by_keyword) = match argument {
                 CheckedSubscriptArg::Index(_) | CheckedSubscriptArg::Slice { .. } => {
                     positional += 1;
-                    (CheckedCallArgumentSource::Positional(positional - 1), None)
+                    (CheckedCallArgumentSource::Positional(positional - 1), false)
                 }
-                CheckedSubscriptArg::Keyword { name, .. }
-                | CheckedSubscriptArg::KeywordSlice { name, .. } => {
+                CheckedSubscriptArg::Keyword { .. } | CheckedSubscriptArg::KeywordSlice { .. } => {
                     keyword += 1;
-                    (
-                        CheckedCallArgumentSource::Keyword(keyword - 1),
-                        Some(name.clone()),
-                    )
+                    (CheckedCallArgumentSource::Keyword(keyword - 1), true)
                 }
             };
             match argument {
@@ -1216,7 +1197,7 @@ impl<'a> Flatten<'a> {
                         argument: MirSubscriptArg::Index(register),
                         place,
                         span: Some(index.location()),
-                        name,
+                        keyword: by_keyword,
                     });
                 }
                 CheckedSubscriptArg::Slice { lower, upper, step }
@@ -1235,7 +1216,7 @@ impl<'a> Flatten<'a> {
                         argument,
                         place,
                         span: None,
-                        name,
+                        keyword: by_keyword,
                     });
                 }
             }
@@ -1279,12 +1260,10 @@ impl<'a> Flatten<'a> {
         self.emit_checked_call_boundary(&plan.getter, &target.location());
         let current = self.fresh_typed(target.location(), None, plan.getter.result_ty.clone());
         self.record_call(current, Some(getter_call.target.clone()), 0);
-        let (args, kwargs) = split_keyword_operands(&raw, &getter_operands);
         self.emit(MirInstr::MultiIndex {
             dest: current,
             object: receiver,
-            args,
-            kwargs,
+            args: keywords_last(&raw, &getter_operands),
             call: Some(Box::new(getter_call)),
         });
         let result = self.apply_augmented_operator(target, current, plan, op, rhs);
@@ -1332,15 +1311,10 @@ impl<'a> Flatten<'a> {
             target.location(),
         );
         self.emit_checked_call_boundary(setter, &target.location());
-        let (args, kwargs) = split_keyword_operands(&raw, &setter_operands);
         self.emit(MirInstr::MultiSet {
             receiver: setter_receiver,
-            args,
-            kwargs,
+            args: keywords_last(&raw, &setter_operands),
             value,
-            value_keyword: value_keyword
-                .clone()
-                .expect("a store through a setter names its value"),
             call: Box::new(setter_call),
         });
     }
@@ -1368,18 +1342,14 @@ impl<'a> Flatten<'a> {
         let mut raw = Vec::with_capacity(source.len());
         let (mut positional, mut keyword) = (0, 0);
         for (argument, descriptor) in source.iter().zip(descriptors) {
-            let (call_source, name) = match argument {
+            let (call_source, by_keyword) = match argument {
                 CheckedSubscriptArg::Index(_) | CheckedSubscriptArg::Slice { .. } => {
                     positional += 1;
-                    (CheckedCallArgumentSource::Positional(positional - 1), None)
+                    (CheckedCallArgumentSource::Positional(positional - 1), false)
                 }
-                CheckedSubscriptArg::Keyword { name, .. }
-                | CheckedSubscriptArg::KeywordSlice { name, .. } => {
+                CheckedSubscriptArg::Keyword { .. } | CheckedSubscriptArg::KeywordSlice { .. } => {
                     keyword += 1;
-                    (
-                        CheckedCallArgumentSource::Keyword(keyword - 1),
-                        Some(name.clone()),
-                    )
+                    (CheckedCallArgumentSource::Keyword(keyword - 1), true)
                 }
             };
             match argument {
@@ -1393,7 +1363,7 @@ impl<'a> Flatten<'a> {
                         MirSubscriptArg::Index(register),
                         place,
                         Some(index.location()),
-                        name,
+                        by_keyword,
                     ));
                 }
                 CheckedSubscriptArg::Slice { lower, upper, step }
@@ -1407,14 +1377,14 @@ impl<'a> Flatten<'a> {
                     );
                     let (argument, place) =
                         self.share_augmented_slice(target.location(), plan, call_source, sliced);
-                    raw.push((call_source, argument, place, None, name));
+                    raw.push((call_source, argument, place, None, by_keyword));
                 }
             }
         }
         let mut args = Vec::new();
-        let mut kwargs = Vec::new();
+        let mut keywords = Vec::new();
         let mut operands = Vec::with_capacity(raw.len());
-        for (call_source, argument, place, span, name) in raw {
+        for (call_source, argument, place, span, by_keyword) in raw {
             let adapted = match span {
                 None => self.augmented_slice_operand(
                     getter,
@@ -1439,11 +1409,13 @@ impl<'a> Flatten<'a> {
                 }
             };
             operands.push((span, adapted.clone()));
-            match name {
-                Some(name) => kwargs.push((name, adapted)),
-                None => args.push(adapted),
+            if by_keyword {
+                keywords.push(adapted);
+            } else {
+                args.push(adapted);
             }
         }
+        args.append(&mut keywords);
         let mut getter_call =
             self.mir_subscript_call_contract(getter.clone(), &operands, target.location());
         self.convert_raised(
@@ -1458,7 +1430,6 @@ impl<'a> Flatten<'a> {
             dest: handle,
             object: receiver,
             args,
-            kwargs,
             call: Some(Box::new(getter_call)),
         });
         handle
@@ -2123,17 +2094,16 @@ impl<'a> Flatten<'a> {
         target: Node<'a>,
         between: impl FnOnce(&mut Self) -> R,
     ) -> Option<(SubscriptSetter<'a>, R)> {
-        let (descriptors, value_keyword) =
-            target
-                .adjustments()
-                .iter()
-                .find_map(|adjustment| match adjustment {
-                    mojito_checked::checked::SemanticAdjustment::SliceDescriptors {
-                        descriptors,
-                        set_value_keyword: Some(value_keyword),
-                    } => Some((descriptors.clone(), value_keyword.clone())),
-                    _ => None,
-                })?;
+        let descriptors = target
+            .adjustments()
+            .iter()
+            .find_map(|adjustment| match adjustment {
+                mojito_checked::checked::SemanticAdjustment::SliceDescriptors {
+                    descriptors,
+                    set_value_keyword: Some(_),
+                } => Some(descriptors.clone()),
+                _ => None,
+            })?;
         let (object, source_arguments) = match target.op() {
             CheckedOp::Slice {
                 object,
@@ -2212,10 +2182,10 @@ impl<'a> Flatten<'a> {
                         }
                     };
                     match argument {
-                        CheckedSubscriptArg::Keyword { name, .. }
-                        | CheckedSubscriptArg::KeywordSlice { name, .. } => {
+                        CheckedSubscriptArg::Keyword { .. }
+                        | CheckedSubscriptArg::KeywordSlice { .. } => {
                             keyword += 1;
-                            kwargs.push((name.clone(), lowered));
+                            kwargs.push(lowered);
                         }
                         CheckedSubscriptArg::Index(_) | CheckedSubscriptArg::Slice { .. } => {
                             positional += 1;
@@ -2223,6 +2193,7 @@ impl<'a> Flatten<'a> {
                         }
                     }
                 }
+                args.append(&mut kwargs);
                 args
             }
             SetArguments::Slice([lower, upper, step]) => {
@@ -2252,8 +2223,6 @@ impl<'a> Flatten<'a> {
                 receiver,
                 receiver_place,
                 args,
-                kwargs,
-                value_keyword,
                 call,
             },
             between,
@@ -2279,9 +2248,7 @@ impl<'a> Flatten<'a> {
         self.emit(MirInstr::MultiSet {
             receiver: setter.receiver,
             args: setter.args,
-            kwargs: setter.kwargs,
             value,
-            value_keyword: setter.value_keyword,
             call: Box::new(setter.call),
         });
     }
@@ -4598,19 +4565,20 @@ fn setter_value_source(target: Node<'_>) -> mojito_checked::checked::CheckedCall
     mojito_checked::checked::CheckedCallArgumentSource::Keyword(keywords)
 }
 
-/// One accessor's adapted `operands`, aligned with `raw`, split into the
-/// positional list and the keyword list a subscript instruction carries.
-fn split_keyword_operands(
+/// One accessor's adapted `operands`, aligned with `raw`, as a subscript
+/// instruction carries them before the fill places them: the positional
+/// ones, then the keyword ones in written order.
+fn keywords_last(
     raw: &[AugmentedSubscriptOperand],
     operands: &[super::facts::SubscriptOperand],
-) -> (Vec<MirSubscriptArg>, Vec<(String, MirSubscriptArg)>) {
-    let mut args = Vec::new();
-    let mut kwargs = Vec::new();
-    for (operand, (_, adapted)) in raw.iter().zip(operands) {
-        match &operand.name {
-            Some(name) => kwargs.push((name.clone(), adapted.clone())),
-            None => args.push(adapted.clone()),
-        }
-    }
-    (args, kwargs)
+) -> Vec<MirSubscriptArg> {
+    let (keywords, positional): (Vec<_>, Vec<_>) = raw
+        .iter()
+        .zip(operands)
+        .partition(|(operand, _)| operand.keyword);
+    positional
+        .into_iter()
+        .chain(keywords)
+        .map(|(_, (_, adapted))| adapted.clone())
+        .collect()
 }

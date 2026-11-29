@@ -180,10 +180,8 @@
 
 use super::pre_elaboration::{CallGraphPass, Callees, Cycles};
 use super::region_walk::region_op;
-use mojito_ast::ast::{ArgConvention, Dtype, FORWARDED_KWARGS_NAME};
-use mojito_ast::call::{
-    ArgSlot, CallSlots, CallVariadics, LayoutSlot, bind_spread, match_call_slots,
-};
+use mojito_ast::ast::{ArgConvention, Dtype};
+use mojito_ast::call::{ArgSlot, CallSlots, LayoutSlot, bind_spread};
 use mojito_checked::checked::ComptimeSequence;
 use mojito_checked::checked::{CheckedCallArgumentSource, CheckedConst, CheckedResultAdapter};
 use mojito_checked::declaration::{InlineLevel, SlotParameter};
@@ -585,64 +583,42 @@ impl HandleSource {
     }
 }
 
-/// The runtime arguments a call passes, positionally and by keyword, with
-/// the storage each by-address one addresses.
+/// The runtime arguments a call passes, in its callee's layout, with the
+/// storage each by-address one addresses.
 struct CallArguments<'a> {
     args: &'a [Reg],
     arg_places: &'a [Option<MirPlace>],
-    kwargs: &'a [(String, Reg)],
-    kwarg_places: &'a [Option<MirPlace>],
 }
 
 impl CallArguments<'_> {
     /// The argument each of `declaration`'s regular parameters past its
     /// first `captured`, a nested `def`'s captures, takes, and the
     /// argument its positional collector takes: the operand at its slot of
-    /// the callee's layout ([`mojito_ast::call::CallLayout`]), the keyword collector's apart
-    /// ([`Self::keyword_collector`]), or for a subscript still passing
-    /// keywords as the shared call matcher binds them; `None` when the
+    /// the callee's layout ([`mojito_ast::call::CallLayout`]), the keyword
+    /// collector's apart ([`Self::keyword_collector`]); `None` when the
     /// call does not bind.
     fn slots(&self, declaration: &MirFunctionDeclaration, captured: usize) -> Option<CallSlots> {
         if declaration.required.len() != declaration.param_names.len() {
             return None;
         }
-        if self.kwargs.is_empty() {
-            let operands = declaration
-                .call_layout()
-                .after(captured)
-                .bind(
-                    declaration.param_names.get(captured..)?,
-                    declaration.required.get(captured..)?,
-                    self.args.len(),
-                )
-                .ok()?;
-            return Some(CallSlots {
-                slots: operands
-                    .regular
-                    .iter()
-                    .map(|operand| operand.map_or(ArgSlot::Default, ArgSlot::Positional))
-                    .collect(),
-                positional_overflow: operands.variadic.into_iter().collect(),
-                keyword_overflow: Vec::new(),
-            });
-        }
-        let keywords: Vec<&str> = self.kwargs.iter().map(|(name, _)| name.as_str()).collect();
-        let marker = |index: Option<usize>| {
-            index.map_or(Some(None), |index| index.checked_sub(captured).map(Some))
-        };
-        match_call_slots(
-            declaration.param_names.get(captured..)?,
-            declaration.required.get(captured..)?,
-            marker(declaration.positional_only)?,
-            marker(declaration.keyword_only)?,
-            self.args.len(),
-            &keywords,
-            CallVariadics {
-                positional: declaration.variadic.is_some(),
-                keyword: declaration.kw_variadic.is_some(),
-            },
-        )
-        .ok()
+        let operands = declaration
+            .call_layout()
+            .after(captured)
+            .bind(
+                declaration.param_names.get(captured..)?,
+                declaration.required.get(captured..)?,
+                self.args.len(),
+            )
+            .ok()?;
+        Some(CallSlots {
+            slots: operands
+                .regular
+                .iter()
+                .map(|operand| operand.map_or(ArgSlot::Default, ArgSlot::Positional))
+                .collect(),
+            positional_overflow: operands.variadic.into_iter().collect(),
+            keyword_overflow: Vec::new(),
+        })
     }
 
     /// The operand a positional call passes `declaration`'s keyword
@@ -652,9 +628,6 @@ impl CallArguments<'_> {
         declaration: &MirFunctionDeclaration,
         captured: usize,
     ) -> Option<Reg> {
-        if !self.kwargs.is_empty() {
-            return None;
-        }
         declaration
             .call_layout()
             .after(captured)
@@ -1238,8 +1211,6 @@ impl<'c> Inliner<'_, 'c> {
                     CallArguments {
                         args,
                         arg_places: &arg_places,
-                        kwargs: &[],
-                        kwarg_places: &[],
                     },
                     Cow::Borrowed(instantiated_args.as_slice()),
                     param_arg_regs.as_slice(),
@@ -1267,8 +1238,6 @@ impl<'c> Inliner<'_, 'c> {
                 CallArguments {
                     args,
                     arg_places: &arg_places,
-                    kwargs: &[],
-                    kwarg_places: &[],
                 },
                 Cow::Borrowed(instantiated_args.as_slice()),
                 param_arg_regs.as_slice(),
@@ -1326,8 +1295,6 @@ impl<'c> Inliner<'_, 'c> {
                     CallArguments {
                         args,
                         arg_places: &arg_places,
-                        kwargs: &[],
-                        kwarg_places: &[],
                     },
                     Cow::Borrowed(instantiated_args.as_slice()),
                     param_arg_regs.as_slice(),
@@ -1340,16 +1307,6 @@ impl<'c> Inliner<'_, 'c> {
             }
             _ => return None,
         };
-        // A forwarded `**kwargs^` is the keyword collector's one argument,
-        // which the matcher does not see.
-        let forwarded_at = call
-            .kwargs
-            .iter()
-            .position(|(name, _)| name == FORWARDED_KWARGS_NAME);
-        let forwarded = forwarded_at.map(|at| call.kwargs[at].1);
-        let keyword_indexes: Vec<usize> = (0..call.kwargs.len())
-            .filter(|&at| Some(at) != forwarded_at)
-            .collect();
         let full = self.callees.body(&target)?;
         let full_declaration = self.scoped_declaration(&target)?;
         // A direct call names the generator without its removed arguments,
@@ -1360,23 +1317,12 @@ impl<'c> Inliner<'_, 'c> {
             _ if !captures.is_empty() => &[][..],
             _ => full.removed_args.as_slice(),
         };
-        let (reduced, declaration, positional, keyword) = if removed.is_empty() {
-            (
-                None,
-                Cow::Borrowed(full_declaration),
-                BTreeSet::new(),
-                BTreeSet::new(),
-            )
+        let (reduced, declaration, positional) = if removed.is_empty() {
+            (None, Cow::Borrowed(full_declaration), BTreeSet::new())
         } else {
-            let keywords: Vec<&str> = keyword_indexes
-                .iter()
-                .map(|&at| call.kwargs[at].0.as_str())
-                .collect();
-            let (positional, keyword) =
-                removed_argument_operands(full_declaration, removed, call.args.len(), &keywords)
-                    .ok()?;
+            let positional = removed_argument_operands(full_declaration, removed, call.args.len());
             let (body, declaration) = self.reduced_generator(full, full_declaration, removed);
-            (Some(body), Cow::Owned(declaration), positional, keyword)
+            (Some(body), Cow::Owned(declaration), positional)
         };
         let callee = reduced.as_ref().unwrap_or(full);
         let declaration = declaration.as_ref();
@@ -1399,22 +1345,12 @@ impl<'c> Inliner<'_, 'c> {
             .into_iter()
             .map(|index| call.arg_places[index].clone())
             .collect();
-        let kwargs: Vec<(String, Reg)> = kept(&keyword, keyword_indexes.len())
-            .into_iter()
-            .map(|index| call.kwargs[keyword_indexes[index]].clone())
-            .collect();
-        let kwarg_places: Vec<Option<MirPlace>> = kept(&keyword, keyword_indexes.len())
-            .into_iter()
-            .filter_map(|index| call.kwarg_places.get(keyword_indexes[index]).cloned())
-            .collect();
-        let mut dropped = !positional.is_empty() || !keyword.is_empty();
+        let mut dropped = !positional.is_empty();
         let call = CallArguments {
             args: &args,
             arg_places: &arg_places,
-            kwargs: &kwargs,
-            kwarg_places: &kwarg_places,
         };
-        let forwarded = forwarded.or_else(|| call.keyword_collector(declaration, captures.len()));
+        let forwarded = call.keyword_collector(declaration, captures.len());
         let collector_at = declaration
             .call_layout()
             .after(captures.len())
@@ -1657,11 +1593,7 @@ impl<'c> Inliner<'_, 'c> {
                             site.call.arg_places.get(*source).and_then(Option::as_ref),
                             None,
                         )?,
-                        ArgSlot::Keyword(source) => bind(
-                            site.call.kwargs[*source].1,
-                            site.call.kwarg_places.get(*source).and_then(Option::as_ref),
-                            None,
-                        )?,
+                        ArgSlot::Keyword(_) => return None,
                         ArgSlot::Default => {
                             let default = declaration.defaults.get(position)?.as_ref()?;
                             default_binding(callee, param, default, self.declarations)?
@@ -4626,8 +4558,6 @@ fn subscript_parameter_arguments(
 struct SubscriptOperands {
     args: Vec<Reg>,
     arg_places: Vec<Option<MirPlace>>,
-    kwargs: Vec<(String, Reg)>,
-    kwarg_places: Vec<Option<MirPlace>>,
 }
 
 impl SubscriptOperands {
@@ -4635,8 +4565,6 @@ impl SubscriptOperands {
         CallArguments {
             args: &self.args,
             arg_places: &self.arg_places,
-            kwargs: &self.kwargs,
-            kwarg_places: &self.kwarg_places,
         }
     }
 }
@@ -4653,7 +4581,7 @@ fn subscript_operands(
     addressed: &AddressedOperands<'_>,
     caller: &MirFunction,
 ) -> Option<SubscriptOperands> {
-    let (call, args, arg_places, kwargs, kwarg_places) = match instruction {
+    let (call, args, arg_places) = match instruction {
         MirInstr::Index {
             index,
             call: Some(call),
@@ -4662,12 +4590,9 @@ fn subscript_operands(
             call,
             vec![*index],
             vec![addressed.index.map(|address| bound_place(address, caller))],
-            Vec::new(),
-            Vec::new(),
         ),
         MirInstr::MultiIndex {
             args,
-            kwargs,
             call: Some(call),
             ..
         } => (
@@ -4676,11 +4601,6 @@ fn subscript_operands(
                 .map(|MirSubscriptArg::Index(reg)| *reg)
                 .collect(),
             bound_places(&addressed.positional, caller),
-            kwargs
-                .iter()
-                .map(|(name, MirSubscriptArg::Index(reg))| (name.clone(), *reg))
-                .collect(),
-            bound_places(&addressed.keyword, caller),
         ),
         _ => return None,
     };
@@ -4688,8 +4608,6 @@ fn subscript_operands(
         return Some(SubscriptOperands {
             args: Vec::new(),
             arg_places: Vec::new(),
-            kwargs: Vec::new(),
-            kwarg_places: Vec::new(),
         });
     }
     let takes = |source: CheckedCallArgumentSource| {
@@ -4697,14 +4615,9 @@ fn subscript_operands(
             .iter()
             .any(|argument| argument.source == source)
     };
-    ((0..args.len()).all(|at| takes(CheckedCallArgumentSource::Positional(at)))
-        && (0..kwargs.len()).all(|at| takes(CheckedCallArgumentSource::Keyword(at))))
-    .then_some(SubscriptOperands {
-        args,
-        arg_places,
-        kwargs,
-        kwarg_places,
-    })
+    (0..args.len())
+        .all(|at| takes(CheckedCallArgumentSource::Positional(at)))
+        .then_some(SubscriptOperands { args, arg_places })
 }
 
 /// The constant the last of `instructions` defining `reg` gives it, through

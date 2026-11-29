@@ -491,7 +491,7 @@ impl Specializer<'_> {
             let instance = self.enqueue(target, bindings, arguments)?;
             let generator = std::mem::replace(target, instance);
             if reduced && let Some(operands) = call {
-                dropped.extend(self.drop_removed_arguments(template, &generator, operands)?);
+                dropped.extend(self.drop_removed_arguments(&generator, operands));
             }
         }
         Ok(())

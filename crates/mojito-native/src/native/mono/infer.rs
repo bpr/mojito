@@ -7,24 +7,12 @@ use super::*;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 
-/// The runtime operands one subscript instruction passes its accessor
-/// past the receiver.
-#[derive(Clone, Copy)]
-pub(super) struct SubscriptOperands<'a> {
-    /// How many positional operands the instruction passes, inline slice
-    /// descriptors included.
-    pub(super) positional: usize,
-    /// The names of its keyword operands, in order.
-    pub(super) keywords: &'a [&'a str],
-}
-
 /// The operand indexes a subscript instruction sheds for its accessor's
 /// removed arguments, as upstream's rewritten call passes none for them.
 pub(super) struct DroppedOperands {
     /// The accessor's template, whose reduced generator the call names.
     pub(super) target: String,
     pub(super) positional: BTreeSet<usize>,
-    pub(super) keyword: BTreeSet<usize>,
 }
 
 /// What a receiver call demands of its callee besides the receiver.
@@ -51,14 +39,15 @@ impl Specializer<'_> {
     /// index's among them. A subscript is a call of its accessor, so it
     /// names the generator without the accessor's unused arguments, as
     /// upstream's rewritten call does, and its contract loses the arguments
-    /// that bound them: returns the operand indexes the instruction sheds,
-    /// or `None` when it keeps every operand.
+    /// that bound them: returns the operand indexes the instruction sheds
+    /// of the `operands` it passes past the receiver, in the accessor's
+    /// layout, or `None` when it keeps every operand.
     pub(super) fn rewrite_subscript_call(
         &mut self,
         owner: &str,
         function: &MirFunction,
         receiver: Reg,
-        operands: SubscriptOperands<'_>,
+        operands: usize,
         dest: Option<Reg>,
         call: &mut mojito_mir::mir::MirSubscriptCall,
     ) -> Result<Option<DroppedOperands>, MonoError> {
@@ -196,30 +185,18 @@ impl Specializer<'_> {
         ) else {
             return Ok(None);
         };
-        let (positional, keyword) = mojito_mir::mir::removed_argument_operands(
+        let positional = mojito_mir::mir::removed_argument_operands(
             declaration,
             &generator.removed_args,
-            operands.positional,
-            operands.keywords,
-        )
-        .map_err(|e| {
-            self.error(
-                Some(owner),
-                format!("binding subscript call to `{target}` during argument removal: {e:?}"),
-            )
-        })?;
+            operands,
+        );
         mojito_mir::mir::shed_subscript_contract(
             call,
             declaration,
             &generator.removed_args,
             &positional,
-            &keyword,
         );
-        Ok(Some(DroppedOperands {
-            target,
-            positional,
-            keyword,
-        }))
+        Ok(Some(DroppedOperands { target, positional }))
     }
 
     /// Bind a direct or method call's compile-time arguments and name its

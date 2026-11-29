@@ -248,28 +248,20 @@ impl<'a> Specializer<'a> {
     /// It gives the operand registers the call no longer passes.
     pub(super) fn drop_removed_arguments(
         &self,
-        owner: &str,
         target: &str,
         mut operands: mojito_mir::mir::CallOperands<'_>,
-    ) -> Result<Vec<Reg>, MonoError> {
+    ) -> Vec<Reg> {
         let (Some(declaration), Some(function)) =
             (self.declarations.get(target), self.functions.get(target))
         else {
-            return Ok(Vec::new());
+            return Vec::new();
         };
-        let (positional, _) = mojito_mir::mir::removed_argument_operands(
+        let positional = mojito_mir::mir::removed_argument_operands(
             declaration,
             &function.removed_args,
             operands.args.len(),
-            &[],
-        )
-        .map_err(|e| {
-            self.error(
-                Some(owner),
-                format!("binding call to `{target}` during argument removal: {e:?}"),
-            )
-        })?;
-        Ok(operands.remove(&positional))
+        );
+        operands.remove(&positional)
     }
 
     /// Rewrite the method call `instruction` of `target`'s reduced
@@ -278,12 +270,7 @@ impl<'a> Specializer<'a> {
     /// operand for a removed argument ([`Self::drop_removed_arguments`])
     /// and, where the generator removed its receiver, no receiver either,
     /// as upstream's rewritten call names `k3(q::Holder)_REMOVED_ARG()`.
-    pub(super) fn reduce_method_call(
-        &self,
-        owner: &str,
-        target: &str,
-        instruction: &mut MirInstr,
-    ) -> Result<(), MonoError> {
+    pub(super) fn reduce_method_call(&self, target: &str, instruction: &mut MirInstr) {
         let MirInstr::MethodCall {
             dest,
             resolved: Some(concrete),
@@ -294,13 +281,9 @@ impl<'a> Specializer<'a> {
             ..
         } = instruction
         else {
-            return Ok(());
+            return;
         };
-        self.drop_removed_arguments(
-            owner,
-            target,
-            mojito_mir::mir::CallOperands { args, spread },
-        )?;
+        self.drop_removed_arguments(target, mojito_mir::mir::CallOperands { args, spread });
         if self.removes_receiver(target) {
             let call = MirInstr::Call {
                 dest: *dest,
@@ -315,7 +298,6 @@ impl<'a> Specializer<'a> {
             };
             *instruction = call;
         }
-        Ok(())
     }
 
     /// Shed from the subscript read `instruction` of an accessor's reduced
@@ -335,11 +317,7 @@ impl<'a> Specializer<'a> {
             mojito_mir::mir::CallOperands { args, spread }.remove(&dropped.positional);
             return;
         }
-        mojito_mir::mir::shed_subscript_operands(
-            instruction,
-            &dropped.positional,
-            &dropped.keyword,
-        );
+        mojito_mir::mir::shed_subscript_operands(instruction, &dropped.positional);
     }
 
     /// [`Self::removed_params`] of `template` as binders, each with the
@@ -3510,10 +3488,9 @@ impl<'a> Specializer<'a> {
                     func.0 = self.enqueue(&target, bindings, arguments)?;
                     if reduced {
                         self.drop_removed_arguments(
-                            owner,
                             &target,
                             mojito_mir::mir::CallOperands { args, spread },
-                        )?;
+                        );
                     }
                     param_arg_regs.clear();
                     instantiated_args.clear();
@@ -3645,7 +3622,7 @@ impl<'a> Specializer<'a> {
                     // parameters, so the call to it keeps none either.
                     param_decls.clear();
                     if reduced {
-                        self.reduce_method_call(owner, &target, instruction)?;
+                        self.reduce_method_call(&target, instruction);
                     }
                 }
                 // An indirect call of a function value naming a known body
@@ -3767,10 +3744,9 @@ impl<'a> Specializer<'a> {
                             let concrete = self.enqueue(&target, bindings, arguments)?;
                             if reduced {
                                 self.drop_removed_arguments(
-                                    owner,
                                     &target,
                                     mojito_mir::mir::CallOperands { args, spread },
-                                )?;
+                                );
                             }
                             concrete
                         } else {
@@ -3978,10 +3954,7 @@ impl<'a> Specializer<'a> {
                         owner,
                         function,
                         base,
-                        SubscriptOperands {
-                            positional: 1,
-                            keywords: &[],
-                        },
+                        1,
                         Some(dest),
                         contract,
                     )?;
@@ -3993,21 +3966,14 @@ impl<'a> Specializer<'a> {
                     dest,
                     object,
                     args,
-                    kwargs,
                     call: Some(call),
-                    ..
                 } => {
                     let (dest, object) = (*dest, *object);
-                    let keywords: Vec<&str> =
-                        kwargs.iter().map(|(name, _)| name.as_str()).collect();
                     let dropped = self.rewrite_subscript_call(
                         owner,
                         function,
                         object,
-                        SubscriptOperands {
-                            positional: args.len(),
-                            keywords: &keywords,
-                        },
+                        args.len(),
                         Some(dest),
                         call,
                     )?;
@@ -4018,28 +3984,19 @@ impl<'a> Specializer<'a> {
                 // A store is the call of its setter: one naming the
                 // generator without the setter's unused arguments
                 // becomes that call, which passes none for them.
+                // The value is the setter's last operand.
                 MirInstr::MultiSet {
                     receiver,
                     args,
-                    kwargs,
-                    value_keyword,
                     call,
                     ..
                 } => {
                     let receiver = *receiver;
-                    let keywords: Vec<&str> = kwargs
-                        .iter()
-                        .map(|(name, _)| name.as_str())
-                        .chain(std::iter::once(value_keyword.as_str()))
-                        .collect();
                     let dropped = self.rewrite_subscript_call(
                         owner,
                         function,
                         receiver,
-                        SubscriptOperands {
-                            positional: args.len(),
-                            keywords: &keywords,
-                        },
+                        args.len() + 1,
                         None,
                         call,
                     )?;
@@ -4058,7 +4015,7 @@ impl<'a> Specializer<'a> {
                                 ),
                             ));
                         }
-                        self.reduce_method_call(owner, &dropped.target, instruction)?;
+                        self.reduce_method_call(&dropped.target, instruction);
                     }
                 }
                 _ => {}

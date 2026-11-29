@@ -254,10 +254,10 @@ impl<'f> RegisterEnds<'f> {
             } => self.subscript_consumed(
                 call,
                 (*base, operands.receiver),
-                &SubscriptArguments {
-                    args: &[MirSubscriptArg::Index(*index)],
+                &CallArguments {
+                    args: &[*index],
                     arg_places: vec![operands.index],
-                    ..SubscriptArguments::default()
+                    spread: None,
                 },
                 collectors,
                 out,
@@ -265,46 +265,42 @@ impl<'f> RegisterEnds<'f> {
             MirInstr::MultiIndex {
                 object,
                 args,
-                kwargs,
                 call: Some(call),
                 ..
-            } => self.subscript_consumed(
-                call,
-                (*object, operands.receiver),
-                &SubscriptArguments {
-                    args,
-                    arg_places: operands.positional,
-                    kwargs,
-                    kwarg_places: operands.keyword,
-                },
-                collectors,
-                out,
-            ),
+            } => {
+                let args = subscript_registers(args);
+                self.subscript_consumed(
+                    call,
+                    (*object, operands.receiver),
+                    &CallArguments {
+                        args: &args,
+                        arg_places: operands.positional,
+                        spread: None,
+                    },
+                    collectors,
+                    out,
+                );
+            }
+            // The value is the setter's last operand.
             MirInstr::MultiSet {
                 receiver,
                 args,
-                kwargs,
                 value,
                 call,
-                ..
             } => {
                 let Some(callee) = self.subscript_callee(call, *receiver) else {
                     return;
                 };
-                let contract = callee.contract();
-                SubscriptArguments {
-                    args,
-                    arg_places: operands.positional,
-                    kwargs,
-                    kwarg_places: operands.keyword,
+                let mut args = subscript_registers(args);
+                args.push(*value);
+                let mut arg_places = operands.positional;
+                arg_places.push(operands.value);
+                CallArguments {
+                    args: &args,
+                    arg_places,
+                    spread: None,
                 }
-                .consumed(&contract, collectors, out);
-                if operands.value.is_none()
-                    && let Some(slot) = contract.names.len().checked_sub(1)
-                    && contract.consumes(slot)
-                {
-                    out.push(*value);
-                }
+                .consumed(&callee.contract(), collectors, out);
             }
             _ => {}
         }
@@ -375,7 +371,7 @@ impl<'f> RegisterEnds<'f> {
         &self,
         call: &MirSubscriptCall,
         (receiver, place): (Reg, Option<&MirPlace>),
-        arguments: &SubscriptArguments<'_>,
+        arguments: &CallArguments<'_>,
         collectors: bool,
         out: &mut Vec<Reg>,
     ) {
@@ -781,55 +777,11 @@ fn callable_contract(ty: &Ty) -> Option<&FuncTy> {
     }
 }
 
-/// A subscript call's actuals beside the storage each by-address one
-/// addresses.
-#[derive(Default)]
-struct SubscriptArguments<'c> {
-    args: &'c [MirSubscriptArg],
-    arg_places: Vec<Option<&'c MirPlace>>,
-    kwargs: &'c [(String, MirSubscriptArg)],
-    kwarg_places: Vec<Option<&'c MirPlace>>,
-}
-
-impl SubscriptArguments<'_> {
-    /// Push each plain index `contract` takes ownership of with no
-    /// retained place: a positional one binding its slot or, from there
-    /// and with `collectors`, the collector, and a keyword one the slot of
-    /// its name.
-    fn consumed(&self, contract: &ParameterContract<'_>, collectors: bool, out: &mut Vec<Reg>) {
-        let placed = |places: &[Option<&MirPlace>], index: usize| {
-            places.get(index).is_some_and(Option::is_some)
-        };
-        for (index, argument) in self.args.iter().enumerate() {
-            let binding = if contract
-                .collector
-                .is_some_and(|collector| index >= collector)
-            {
-                ArgumentBinding::Collector
-            } else {
-                ArgumentBinding::Slot(index)
-            };
-            if let MirSubscriptArg::Index(reg) = argument
-                && !placed(&self.arg_places, index)
-                && (collectors || binding != ArgumentBinding::Collector)
-                && contract.consumes_binding(binding)
-            {
-                out.push(*reg);
-            }
-        }
-        for (index, (name, argument)) in self.kwargs.iter().enumerate() {
-            if let MirSubscriptArg::Index(reg) = argument
-                && !placed(&self.kwarg_places, index)
-                && contract
-                    .names
-                    .iter()
-                    .position(|parameter| parameter == name)
-                    .is_some_and(|slot| contract.consumes(slot))
-            {
-                out.push(*reg);
-            }
-        }
-    }
+/// A subscript's operand registers, in its accessor's layout.
+fn subscript_registers(args: &[MirSubscriptArg]) -> Vec<Reg> {
+    args.iter()
+        .map(|MirSubscriptArg::Index(reg)| *reg)
+        .collect()
 }
 
 #[cfg(test)]
@@ -1302,9 +1254,7 @@ mod tests {
         let set = MirInstr::MultiSet {
             receiver: Reg(0),
             args: vec![MirSubscriptArg::Index(Reg(1))],
-            kwargs: Vec::new(),
             value: Reg(2),
-            value_keyword: "value".to_string(),
             call: Box::new(call),
         };
         assert_eq!(consumed(&set, &declarations), vec![Reg(1), Reg(2)]);

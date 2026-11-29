@@ -186,32 +186,18 @@ pub fn call_operands(instruction: &MirInstr) -> Vec<CallOperand> {
             operands.push(CallOperand::new(*base, OperandSlot::Receiver));
             operands.push(CallOperand::new(*index, OperandSlot::Index));
         }
-        MirInstr::MultiIndex {
-            object,
-            args,
-            kwargs,
-            ..
-        } => {
+        MirInstr::MultiIndex { object, args, .. } => {
             operands.push(CallOperand::new(*object, OperandSlot::Receiver));
             push_positional(&mut operands, args.iter().map(subscript_reg));
-            push_keywords(
-                &mut operands,
-                kwargs.iter().map(|(_, argument)| subscript_reg(argument)),
-            );
         }
         MirInstr::MultiSet {
             receiver,
             args,
-            kwargs,
             value,
             ..
         } => {
             operands.push(CallOperand::new(*receiver, OperandSlot::Receiver));
             push_positional(&mut operands, args.iter().map(subscript_reg));
-            push_keywords(
-                &mut operands,
-                kwargs.iter().map(|(_, argument)| subscript_reg(argument)),
-            );
             operands.push(CallOperand::new(*value, OperandSlot::Value));
         }
         MirInstr::ConstructTypeParam { kwargs, .. } => {

@@ -470,15 +470,14 @@ pub(super) fn verify_direct_call(
 
 /// The operands `args` of a call, each beside the parameter `parameters`
 /// binds it to.
-pub(super) fn bound_operands<'i>(
+pub(super) fn bound_operands(
     args: &[Reg],
     parameters: &[Option<usize>],
-) -> Vec<crate::mir::BoundOperand<'i>> {
+) -> Vec<crate::mir::BoundOperand> {
     args.iter()
         .zip(parameters)
         .map(|(register, parameter)| crate::mir::BoundOperand {
             register: *register,
-            keyword: None,
             parameter: *parameter,
         })
         .collect()
@@ -491,13 +490,13 @@ pub(super) fn bound_operands<'i>(
 /// a reference to the caller's storage (`Flatten::address_operand`).
 ///
 /// `callee` names the callee in the message, `operands` lists each
-/// operand, positional then keyword.
+/// operand, in its callee's layout.
 pub(super) fn verify_operand_types(
     cx: &InstrCx<'_>,
     callee: &str,
     param_types: &[Ty],
     conventions: &[Option<mojito_ast::ast::ArgConvention>],
-    operands: &[crate::mir::BoundOperand<'_>],
+    operands: &[crate::mir::BoundOperand],
     errors: &mut Vec<String>,
 ) {
     for (index, operand) in operands.iter().enumerate() {
@@ -523,12 +522,8 @@ pub(super) fn verify_operand_types(
         if let Some(found) = found
             && !types_compatible(found, expected)
         {
-            let operand = operand.keyword.map_or_else(
-                || format!("argument {index}"),
-                |name| format!("keyword argument '{name}'"),
-            );
             errors.push(format!(
-                "{}: {operand} of '{callee}' has type {found}, declared {expected}",
+                "{}: argument {index} of '{callee}' has type {found}, declared {expected}",
                 cx.prefix
             ));
         }
@@ -538,14 +533,14 @@ pub(super) fn verify_operand_types(
 /// Require a reference at every operand of a call of `declaration` whose
 /// parameter `by_address_parameter` takes by address (`verify_direct_call`).
 ///
-/// `operands` lists each operand, positional then keyword. Each such
+/// `operands` lists each operand, in its callee's layout. Each such
 /// operand must be `ref<P>` against its parameter `P`
 /// ([`crate::mir::addressed_operand`]), so a parameter declared as a
 /// reference type takes a reference to a reference.
 pub(super) fn verify_by_address_operands(
     cx: &InstrCx<'_>,
     declaration: &MirFunctionDeclaration,
-    operands: &[crate::mir::BoundOperand<'_>],
+    operands: &[crate::mir::BoundOperand],
     errors: &mut Vec<String>,
 ) {
     for (index, operand) in operands.iter().enumerate() {
@@ -555,12 +550,8 @@ pub(super) fn verify_by_address_operands(
             && let Some(found) = cx.reg_ty(operand.register)
             && crate::mir::addressed_operand(found, expected).is_none()
         {
-            let operand = operand.keyword.map_or_else(
-                || format!("argument {index}"),
-                |name| format!("keyword argument '{name}'"),
-            );
             errors.push(format!(
-                "{}: {operand} of '{}' is received by address but passes a {found} value",
+                "{}: argument {index} of '{}' is received by address but passes a {found} value",
                 cx.prefix, declaration.lowered_name
             ));
         }
@@ -575,13 +566,13 @@ pub(super) fn verify_by_address_operands(
 /// ([`MirDeclarations::call_requirement`]), whose receiver convention
 /// `receiver` is checked against, as upstream's call of a requirement
 /// reads its signature. `operands` lists
-/// each regular operand, positional then keyword, with the parameter it
+/// each regular operand, in its callee's layout, with the parameter it
 /// binds, `None` when they do not bind the requirement's shape.
 pub(super) fn verify_requirement_call(
     cx: &InstrCx<'_>,
     requirement: &crate::mir::TraitRequirement,
     receiver: Reg,
-    operands: Option<&[crate::mir::BoundOperand<'_>]>,
+    operands: Option<&[crate::mir::BoundOperand]>,
     errors: &mut Vec<String>,
 ) {
     let dispatch = &requirement.dispatch;
@@ -615,12 +606,8 @@ pub(super) fn verify_requirement_call(
             )
             .is_some()
         {
-            let operand = operand.keyword.map_or_else(
-                || format!("argument {index}"),
-                |name| format!("keyword argument '{name}'"),
-            );
             errors.push(format!(
-                "{}: {operand} of '{dispatch}' is received by address but passes a {found} value",
+                "{}: argument {index} of '{dispatch}' is received by address but passes a {found} value",
                 cx.prefix
             ));
         }
@@ -1578,7 +1565,7 @@ type OwnerArguments<'a> = (
 fn owner_instance_param_types(
     cx: &InstrCx<'_>,
     declaration: &MirFunctionDeclaration,
-    operands: &[crate::mir::BoundOperand<'_>],
+    operands: &[crate::mir::BoundOperand],
 ) -> Option<Vec<Ty>> {
     let (owner, _) = mojito_symbol::symbol::split_method_symbol(&declaration.lowered_name)?;
     let decls = &cx.declarations.structure(owner)?.param_decls;

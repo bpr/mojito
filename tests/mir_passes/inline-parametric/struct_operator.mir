@@ -127,7 +127,7 @@ artifact {
               struct.create { dest: %r3, fields: [%r5] },
               ref.make { dest: %r0, place: place { root: $v0, root_type: present(struct_type { name: V, arguments: [] }), projections: [], type: present(struct_type { name: V, arguments: [] }), through: absent } },
               var.use { dest: %r1, var: $v1, mode: copy },
-              index.multi { dest: %r4, object: %r0, args: [index(%r1), index(%r3)], kwargs: [], call: present(subscript_call { target: "V.__getitem__", raises: absent, result_type: Int, receiver_requires_place: false, receiver_convention: absent, arguments: [call_argument { source: positional(0), parameter_type: Int, requires_place: false, convention: absent }, call_argument { source: positional(1), parameter_type: Int, requires_place: false, convention: absent }], capture_accesses: [], reference_result: absent, param_arg_regs: [], param_decls: [] }) }
+              index.multi { dest: %r4, object: %r0, args: [index(%r1), index(%r3)], call: present(subscript_call { target: "V.__getitem__", raises: absent, result_type: Int, receiver_requires_place: false, receiver_convention: absent, arguments: [call_argument { source: positional(0), parameter_type: Int, requires_place: false, convention: absent }, call_argument { source: positional(1), parameter_type: Int, requires_place: false, convention: absent }], capture_accesses: [], reference_result: absent, param_arg_regs: [], param_decls: [] }) }
             ],
             terminator: return { value: present(%r4) }
           }

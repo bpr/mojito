@@ -481,7 +481,6 @@ impl<'a> Flatten<'a> {
             dest,
             object,
             args: vec![argument],
-            kwargs: Vec::new(),
             call: call.map(Box::new),
         });
     }
@@ -515,26 +514,22 @@ impl<'a> Flatten<'a> {
         let mut positional = 0;
         let mut kwargs = Vec::new();
         let mut evaluated = Vec::new();
-        let lowered_args: Vec<_> = args
+        let mut lowered_args: Vec<_> = args
             .iter()
             .zip(descriptors.iter().cloned())
             .filter_map(|(argument, descriptor)| match argument {
-                CheckedSubscriptArg::Keyword { name, value } => {
+                CheckedSubscriptArg::Keyword { value, .. } => {
                     debug_assert!(descriptor.is_none());
                     let (register, _) = self.lower_call_argument(operand(*value));
                     evaluated.push((
                         Some(operand(*value).location()),
                         MirSubscriptArg::Index(register),
                     ));
-                    kwargs.push((name.clone(), MirSubscriptArg::Index(register)));
+                    kwargs.push(MirSubscriptArg::Index(register));
                     None
                 }
                 CheckedSubscriptArg::KeywordSlice {
-                    name,
-                    lower,
-                    upper,
-                    step,
-                    ..
+                    lower, upper, step, ..
                 } => {
                     let descriptor =
                         descriptor.expect("keyword slice argument has a bound literal");
@@ -544,7 +539,7 @@ impl<'a> Flatten<'a> {
                     });
                     let source = CheckedCallArgumentSource::Keyword(kwargs.len());
                     let (argument, _) = self.address_subscript_argument(e, source, sliced);
-                    kwargs.push((name.clone(), argument));
+                    kwargs.push(argument);
                     None
                 }
                 CheckedSubscriptArg::Index(value) => {
@@ -572,6 +567,9 @@ impl<'a> Flatten<'a> {
                 }
             })
             .collect();
+        // The keyword operands follow the positional ones until the fill
+        // places them.
+        lowered_args.append(&mut kwargs);
         if has_call {
             self.close_call_setup(None);
         }
@@ -588,7 +586,6 @@ impl<'a> Flatten<'a> {
             dest,
             object: object_reg,
             args: lowered_args,
-            kwargs,
             call: call.map(Box::new),
         });
         dest

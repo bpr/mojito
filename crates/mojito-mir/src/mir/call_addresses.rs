@@ -37,7 +37,7 @@ use crate::mir::{
     instruction_regions_mut, mir_place_handle_ty, place_holds_reference, place_value_ty,
 };
 use mojito_ast::ast::ArgConvention;
-use mojito_ast::call::{ArgSlot, CallLayout, CallVariadics, LayoutSlot, match_call_slots};
+use mojito_ast::call::{CallLayout, LayoutSlot};
 use mojito_hir::hir::VarId;
 use mojito_symbol::symbol::is_initializer_symbol;
 use mojito_types::origin::{Mutability, OriginParamId, RefTy};
@@ -104,10 +104,8 @@ pub fn signature_operand_parameters(
 
 /// One operand of a call as its callee's declaration binds it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BoundOperand<'i> {
+pub struct BoundOperand {
     pub register: Reg,
-    /// The keyword it is passed under, `None` for a positional operand.
-    pub keyword: Option<&'i str>,
     /// The regular parameter it binds, `None` for a collector's.
     pub parameter: Option<usize>,
 }
@@ -116,41 +114,28 @@ pub struct BoundOperand<'i> {
 /// `index.multi_set`) as a call of its accessor `declaration` binds them,
 /// its receiver excluded.
 ///
-/// One entry per positional operand, then one per keyword operand (a
-/// store's value under the setter's keyword). `None` overall when the instruction is no checked subscript or
-/// its operands do not bind.
+/// One entry per operand, in the accessor's layout, a store's value last.
+/// `None` overall when the instruction is no checked subscript or its
+/// operands do not bind.
 #[must_use]
-pub fn subscript_operand_parameters<'i>(
-    instruction: &'i MirInstr,
+pub fn subscript_operand_parameters(
+    instruction: &MirInstr,
     declaration: &MirFunctionDeclaration,
-) -> Option<Vec<BoundOperand<'i>>> {
+) -> Option<Vec<BoundOperand>> {
     subscript_operands(instruction, &CallShape::declared(declaration))
 }
 
 /// A checked subscript's operands as a call of shape `shape` binds them.
-fn subscript_operands<'i>(
-    instruction: &'i MirInstr,
-    shape: &CallShape<'_>,
-) -> Option<Vec<BoundOperand<'i>>> {
+fn subscript_operands(instruction: &MirInstr, shape: &CallShape<'_>) -> Option<Vec<BoundOperand>> {
     let subscript = SubscriptOperands::of(instruction)?;
-    let names: Vec<&str> = subscript.keywords.iter().map(|(name, _)| *name).collect();
-    let parameters = slot_parameters(shape, subscript.positional.len(), &names)?;
-    let operands = subscript
-        .positional
-        .into_iter()
-        .map(|register| (register, None))
-        .chain(
-            subscript
-                .keywords
-                .into_iter()
-                .map(|(name, register)| (register, Some(name))),
-        );
+    let parameters = operand_parameters(shape, subscript.operands.len(), None)?;
     Some(
-        operands
+        subscript
+            .operands
+            .into_iter()
             .zip(parameters)
-            .map(|((register, keyword), parameter)| BoundOperand {
+            .map(|(register, parameter)| BoundOperand {
                 register,
-                keyword,
                 parameter,
             })
             .collect(),
@@ -310,10 +295,10 @@ pub fn requirement_by_address_parameter(
 /// its accessor's `requirement` binds them, its receiver excluded
 /// ([`subscript_operand_parameters`]).
 #[must_use]
-pub fn subscript_requirement_operand_parameters<'i>(
-    instruction: &'i MirInstr,
+pub fn subscript_requirement_operand_parameters(
+    instruction: &MirInstr,
     requirement: &TraitRequirement,
-) -> Option<Vec<BoundOperand<'i>>> {
+) -> Option<Vec<BoundOperand>> {
     subscript_operands(instruction, &CallShape::required(requirement))
 }
 
@@ -753,12 +738,6 @@ impl<'a> Contract<'a> {
             Self::Signature(signature) => CallShape {
                 names: &signature.names,
                 required: &signature.required,
-                positional_only: signature.positional_only,
-                keyword_only: signature.keyword_only,
-                variadics: CallVariadics {
-                    positional: signature.variadic.is_some(),
-                    keyword: signature.kw_variadic.is_some(),
-                },
                 layout: signature.call_layout(),
             },
         })
@@ -851,15 +830,11 @@ fn signature_parameter(
     Some((convention, reference, ty))
 }
 
-/// The call shape a callee's operands bind by: its positional layout,
-/// and the parameter list [`match_call_slots`] reads a subscript's
-/// keyword operands by.
+/// The call shape a callee's operands bind by: its positional layout and
+/// the parameters it declares.
 struct CallShape<'a> {
     names: &'a [String],
     required: &'a [bool],
-    positional_only: Option<usize>,
-    keyword_only: Option<usize>,
-    variadics: CallVariadics,
     layout: CallLayout,
 }
 
@@ -868,12 +843,6 @@ impl<'a> CallShape<'a> {
         Self {
             names: &declaration.param_names,
             required: &declaration.required,
-            positional_only: declaration.positional_only,
-            keyword_only: declaration.keyword_only,
-            variadics: CallVariadics {
-                positional: declaration.variadic.is_some(),
-                keyword: declaration.kw_variadic.is_some(),
-            },
             layout: declaration.call_layout(),
         }
     }
@@ -882,12 +851,6 @@ impl<'a> CallShape<'a> {
         Self {
             names: &requirement.param_names,
             required: &requirement.required,
-            positional_only: requirement.positional_only,
-            keyword_only: requirement.keyword_only,
-            variadics: CallVariadics {
-                positional: requirement.variadic.is_some(),
-                keyword: requirement.kw_variadic.is_some(),
-            },
             layout: requirement.call_layout(),
         }
     }
@@ -945,34 +908,6 @@ fn operand_parameters(
             })
             .collect(),
     )
-}
-
-/// The regular parameter each of `positional` positional operands and the
-/// `keywords` operands binds by `shape`, with no pack spread.
-fn slot_parameters(
-    shape: &CallShape<'_>,
-    positional: usize,
-    keywords: &[&str],
-) -> Option<Vec<Option<usize>>> {
-    let matched = match_call_slots(
-        shape.names,
-        shape.required,
-        shape.positional_only,
-        shape.keyword_only,
-        positional,
-        keywords,
-        shape.variadics,
-    )
-    .ok()?;
-    let mut parameters = vec![None; positional + keywords.len()];
-    for (parameter, slot) in matched.slots.iter().enumerate() {
-        match slot {
-            ArgSlot::Positional(operand) => parameters[*operand] = Some(parameter),
-            ArgSlot::Keyword(operand) => parameters[positional + *operand] = Some(parameter),
-            ArgSlot::Default => {}
-        }
-    }
-    Some(parameters)
 }
 
 /// A resolved call's operands as its callee's contract binds them.
@@ -1119,9 +1054,8 @@ struct SubscriptOperands<'i> {
     callee: &'i str,
     /// The base.
     receiver: Reg,
-    positional: Vec<Reg>,
-    /// A keyword index, or a store's value under the setter's keyword.
-    keywords: Vec<(&'i str, Reg)>,
+    /// The operands in the accessor's layout, a store's value last.
+    operands: Vec<Reg>,
 }
 
 impl<'i> SubscriptOperands<'i> {
@@ -1129,6 +1063,11 @@ impl<'i> SubscriptOperands<'i> {
     /// `index.multi`, or an `index.multi_set`. An accessor keyed on value
     /// parameters of its own (`__getitem_param__`) takes no runtime index.
     fn of(instruction: &'i MirInstr) -> Option<Self> {
+        let index_operands = |args: &[MirSubscriptArg]| {
+            args.iter()
+                .map(|MirSubscriptArg::Index(reg)| *reg)
+                .collect::<Vec<_>>()
+        };
         match instruction {
             MirInstr::Index {
                 base,
@@ -1138,50 +1077,35 @@ impl<'i> SubscriptOperands<'i> {
             } => Some(Self {
                 callee: &call.target,
                 receiver: *base,
-                positional: (!call.arguments.is_empty())
+                operands: (!call.arguments.is_empty())
                     .then_some(*index)
                     .into_iter()
                     .collect(),
-                keywords: Vec::new(),
             }),
             MirInstr::MultiIndex {
                 object,
                 args,
-                kwargs,
                 call: Some(call),
                 ..
             } => Some(Self {
                 callee: &call.target,
                 receiver: *object,
-                positional: args
-                    .iter()
-                    .map(|MirSubscriptArg::Index(reg)| *reg)
-                    .collect(),
-                keywords: kwargs
-                    .iter()
-                    .map(|(name, MirSubscriptArg::Index(reg))| (name.as_str(), *reg))
-                    .collect(),
+                operands: index_operands(args),
             }),
             MirInstr::MultiSet {
                 receiver,
                 args,
-                kwargs,
                 value,
-                value_keyword,
                 call,
-            } => Some(Self {
-                callee: &call.target,
-                receiver: *receiver,
-                positional: args
-                    .iter()
-                    .map(|MirSubscriptArg::Index(reg)| *reg)
-                    .collect(),
-                keywords: kwargs
-                    .iter()
-                    .map(|(name, MirSubscriptArg::Index(reg))| (name.as_str(), *reg))
-                    .chain(std::iter::once((value_keyword.as_str(), *value)))
-                    .collect(),
-            }),
+            } => {
+                let mut operands = index_operands(args);
+                operands.push(*value);
+                Some(Self {
+                    callee: &call.target,
+                    receiver: *receiver,
+                    operands,
+                })
+            }
             _ => None,
         }
     }
@@ -1220,28 +1144,20 @@ fn operand_registers_mut(instruction: &mut MirInstr) -> (Option<&mut Reg>, Vec<&
                 vec![index]
             },
         ),
-        MirInstr::MultiIndex {
-            object,
-            args,
-            kwargs,
-            ..
-        } => (
+        MirInstr::MultiIndex { object, args, .. } => (
             Some(object),
             args.iter_mut()
-                .chain(kwargs.iter_mut().map(|(_, argument)| argument))
                 .map(|MirSubscriptArg::Index(register)| register)
                 .collect(),
         ),
         MirInstr::MultiSet {
             receiver,
             args,
-            kwargs,
             value,
             ..
         } => (
             Some(receiver),
             args.iter_mut()
-                .chain(kwargs.iter_mut().map(|(_, argument)| argument))
                 .map(|MirSubscriptArg::Index(register)| register)
                 .chain([value])
                 .collect(),

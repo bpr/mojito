@@ -539,11 +539,7 @@ fn retained_operand_places<'i>(
         })
     };
     let addressed = match instruction {
-        MirInstr::Call { .. } => operands
-            .positional
-            .into_iter()
-            .chain(operands.keyword)
-            .collect(),
+        MirInstr::Call { .. } => operands.positional,
         MirInstr::MethodCall {
             resolved: Some(resolved),
             ..

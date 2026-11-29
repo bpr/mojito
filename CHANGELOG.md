@@ -8,6 +8,19 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- An `index.multi` and an `index.multi_set` no longer have a `kwargs`
+  list, nor a store its `value_keyword`, as upstream's `s[byte=i]` and
+  `a[k=i] = v` are the positional calls `s.__getitem__(i)` and
+  `a.__setitem__(i, v)`: lowering writes a subscript's keyword operands
+  after its positional ones, and `fill_omitted_arguments` places them in
+  the accessor's layout, a store's value at the setter's last slot, naming
+  each contract argument by its position; a keyword it cannot place is an
+  invariant error, and the verifier rejects a contract still naming a
+  keyword source. The VM's `bind_args` and `MethodInvocation`, the
+  inliner's `CallArguments`, `BoundOperand`, and `removed_argument_operands`
+  lose their keyword operands. MIR text moves to 1.244, whose reader
+  rejects a subscript spelling either field and an older one passing a
+  keyword index, and the package format to `mojito-package 291` (R2679).
 - A `call`, `call.method`, or `call.indirect` no longer has a `kwargs`
   list, as upstream's call has no keyword operand: lowering appends a
   call's keyword operands after its positional ones and names them in its

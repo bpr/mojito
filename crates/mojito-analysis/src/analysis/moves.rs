@@ -850,28 +850,20 @@ fn move_context(f: &MirFunction, declarations: &MirDeclarations) -> MoveContext 
             call: Some(_),
             ..
         } => context.call_operands.extend([base.0, index.0]),
-        MirInstr::MultiIndex {
-            object,
-            args,
-            kwargs,
-            ..
-        } => context.call_operands.extend(
+        MirInstr::MultiIndex { object, args, .. } => context.call_operands.extend(
             std::iter::once(object.0).chain(
                 args.iter()
-                    .chain(kwargs.iter().map(|(_, argument)| argument))
                     .map(|MirSubscriptArg::Index(register)| register.0),
             ),
         ),
         MirInstr::MultiSet {
             receiver,
             args,
-            kwargs,
             value,
             ..
         } => context.call_operands.extend(
             [receiver.0, value.0].into_iter().chain(
                 args.iter()
-                    .chain(kwargs.iter().map(|(_, argument)| argument))
                     .map(|MirSubscriptArg::Index(register)| register.0),
             ),
         ),

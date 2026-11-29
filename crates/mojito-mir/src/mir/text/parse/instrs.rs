@@ -821,35 +821,39 @@ impl Decoder {
                     )
                 })?,
             }),
-            "index.multi" => Some(MirInstr::MultiIndex {
-                dest: self.req(value, fields, "dest", Self::reg)?,
-                object: self.req(value, fields, "object", Self::reg)?,
-                args: self.req(value, fields, "args", |d, v| Some(d.subscript_args(v)))?,
-                kwargs: self.req(value, fields, "kwargs", |d, v| Some(d.subscript_kwargs(v)))?,
-                call: (self.req(value, fields, "call", |d, v| {
-                    Some(d.option_value(Some(v)).and_then(|v| d.subscript_call(v)))
-                })?)
-                .map(Box::new),
-            }),
-            "index.multi_set" => Some(MirInstr::MultiSet {
-                receiver: self.req(value, fields, "receiver", Self::reg)?,
-                args: self.req(value, fields, "args", |d, v| Some(d.subscript_args(v)))?,
-                // Before 1.223 a setter passed no keyword index, and its
-                // record may omit the list.
-                kwargs: if self.minor >= 223 || self.field(fields, "kwargs").is_ok() {
-                    self.req(value, fields, "kwargs", |d, v| Some(d.subscript_kwargs(v)))?
-                } else {
-                    Vec::new()
-                },
-                value: self.req(value, fields, "value", Self::reg)?,
-                value_keyword: self.req(
-                    value,
-                    fields,
-                    "value_keyword",
-                    Self::setter_value_keyword,
-                )?,
-                call: Box::new(self.req(value, fields, "call", Self::subscript_call)?),
-            }),
+            "index.multi" => {
+                self.reject_subscript_keywords(fields);
+                Some(MirInstr::MultiIndex {
+                    dest: self.req(value, fields, "dest", Self::reg)?,
+                    object: self.req(value, fields, "object", Self::reg)?,
+                    args: self.req(value, fields, "args", |d, v| Some(d.subscript_args(v)))?,
+                    call: (self.req(value, fields, "call", |d, v| {
+                        Some(d.option_value(Some(v)).and_then(|v| d.subscript_call(v)))
+                    })?)
+                    .map(Box::new),
+                })
+            }
+            "index.multi_set" => {
+                self.reject_subscript_keywords(fields);
+                let args = self.req(value, fields, "args", |d, v| Some(d.subscript_args(v)))?;
+                let mut call = self.req(value, fields, "call", Self::subscript_call)?;
+                // Before 1.244 a store passed its value by keyword, the
+                // contract's one keyword source once no index is passed by
+                // keyword: it is the operand after the indexes.
+                if self.minor < 244 {
+                    for argument in &mut call.arguments {
+                        if argument.source == CheckedCallArgumentSource::Keyword(0) {
+                            argument.source = CheckedCallArgumentSource::Positional(args.len());
+                        }
+                    }
+                }
+                Some(MirInstr::MultiSet {
+                    receiver: self.req(value, fields, "receiver", Self::reg)?,
+                    args,
+                    value: self.req(value, fields, "value", Self::reg)?,
+                    call: Box::new(call),
+                })
+            }
             "place.store" => Some(MirInstr::Store {
                 place: self.req(value, fields, "place", Self::place)?,
                 src: self.req(value, fields, "src", Self::reg)?,
@@ -1318,6 +1322,35 @@ impl Decoder {
                     names.join(", ")
                 ),
             );
+        }
+    }
+
+    /// Reject a subscript's `kwargs` and `value_keyword`. MIR 1.244 removed
+    /// both, as upstream's `s[byte=i]` is the positional `__getitem__`
+    /// call: a subscript passes its operands in its accessor's layout. An
+    /// older subscript's empty list and value name are skipped, and an
+    /// older one passing a keyword index has no positional reading without
+    /// binding it against its accessor, so it is rejected.
+    fn reject_subscript_keywords(&mut self, fields: &[Field]) {
+        for name in ["kwargs", "value_keyword"] {
+            let Some(field) = fields.iter().find(|field| field.name == name) else {
+                continue;
+            };
+            if self.minor >= 244 {
+                self.error(
+                    field.name_span,
+                    format!(
+                        "subscript records `{name}`, which MIR 1.244 removed: a subscript passes \
+                         its operands in its accessor's layout"
+                    ),
+                );
+            } else if name == "kwargs" && !self.subscript_kwargs(&field.value).is_empty() {
+                self.error(
+                    field.name_span,
+                    "an older subscript passes keyword indexes, which MIR 1.244 removed and no \
+                     positional reading places; re-emit the artifact",
+                );
+            }
         }
     }
 

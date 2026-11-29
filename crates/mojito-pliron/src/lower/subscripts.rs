@@ -7,19 +7,19 @@ use mojito_types::types::TyKind;
 impl FnLowering<'_> {
     /// One checker-selected subscript invocation (`Index`/`MultiIndex`/
     /// `MultiSet` nominal dispatch): bind the receiver by its compiled
-    /// convention, match the actual index registers against the callee's
-    /// slots, and call — the VM's `method_call` over the subscript
-    /// contract. A by-address receiver or argument passes the reference its
-    /// operand is. `anchor` is the result register for the get forms and a
-    /// scratch register for `MultiSet` (whose result is discarded).
+    /// convention, pass each operand at its slot of the callee's layout,
+    /// as upstream's subscript is the positional call of its accessor, and
+    /// call — the VM's `method_call` over the subscript contract. A
+    /// by-address receiver or argument passes the reference its operand
+    /// is. `anchor` is the result register for the get forms and a scratch
+    /// register for `MultiSet` (whose result is discarded).
     pub(super) fn lower_subscript_call(
         &mut self,
         ctx: &mut Context,
         anchor: Reg,
         call: &mojito_mir::mir::MirSubscriptCall,
         recv: Reg,
-        positional: &[SubscriptActual],
-        keywords: &[(&str, SubscriptActual)],
+        operands: &[SubscriptActual],
     ) -> Result<(), PlironError> {
         let resolved = call.target.clone();
         let Some(signature) = self.signatures.get(&resolved) else {
@@ -48,28 +48,15 @@ impl FnLowering<'_> {
                 anchor,
             ));
         }
-        // A positional collector's slot takes the pack the subscript builds
-        // (`tuple.make`), its one overflow operand.
-        let collector = decl.variadic.as_ref().and(decl.variadic_index);
-        let kw_names: Vec<&str> = keywords.iter().map(|(name, _)| *name).collect();
-        let matched = match_call_slots(
-            &decl.param_names,
-            &decl.required,
-            decl.positional_only,
-            decl.keyword_only,
-            positional.len(),
-            &kw_names,
-            CallVariadics {
-                positional: collector.is_some(),
-                keyword: false,
-            },
-        )
-        .map_err(|error| {
-            self.unsupported_reg(
-                format!("subscript binding for `{resolved}` failed: {error:?}"),
-                anchor,
-            )
-        })?;
+        let layout = decl.call_layout();
+        let bound = layout
+            .bind(&decl.param_names, &decl.required, operands.len())
+            .map_err(|error| {
+                self.unsupported_reg(
+                    format!("subscript binding for `{resolved}` failed: {error:?}"),
+                    anchor,
+                )
+            })?;
         let defaults = decl.defaults.clone();
         let receiver_convention = decl.receiver_convention;
         let recv_owned = owned.first().copied().unwrap_or(false);
@@ -90,52 +77,48 @@ impl FnLowering<'_> {
         } else {
             &[]
         };
-        if matched.slots.len() + usize::from(collector.is_some()) != rest.len() {
+        if layout.len() != rest.len() {
             return Err(self.unsupported_reg(
                 format!("subscript binding for `{resolved}` disagrees with its compiled arity"),
                 anchor,
             ));
         }
-        let collector_value = match (collector, matched.positional_overflow.as_slice()) {
-            (None, _) => None,
-            (Some(_), [built]) => match &positional[*built] {
-                SubscriptActual::Reg(reg) => Some(self.reg_value(ctx, *reg, ScalarTy::PTR)?),
-            },
-            (Some(_), _) => None,
-        };
-        if collector.is_some() && collector_value.is_none() {
-            return Err(self.unsupported_reg(
-                format!("a subscript call of `{resolved}` passes no positional collector"),
-                anchor,
-            ));
-        }
-        let mut operands: Vec<Value> = recv_value.into_iter().collect();
-        let mut slots = matched.slots.iter().enumerate();
-        for (param, expected) in rest.iter().enumerate() {
-            if Some(param) == collector
-                && let Some(value) = collector_value
-            {
-                operands.push(value);
-                continue;
-            }
-            let Some((i, slot)) = slots.next() else {
-                return Err(self.unsupported_reg(
-                    format!("subscript binding for `{resolved}` disagrees with its compiled arity"),
-                    anchor,
-                ));
+        let mut values: Vec<Value> = recv_value.into_iter().collect();
+        for (position, expected) in rest.iter().enumerate() {
+            let slot = match layout.slot(position) {
+                // A positional collector's slot takes the pack the
+                // subscript builds (`tuple.make`), its one operand there.
+                Some(LayoutSlot::Variadic) => {
+                    let Some(SubscriptActual::Reg(reg)) =
+                        bound.variadic.map(|operand| &operands[operand])
+                    else {
+                        return Err(self.unsupported_reg(
+                            format!(
+                                "a subscript call of `{resolved}` passes no positional collector"
+                            ),
+                            anchor,
+                        ));
+                    };
+                    values.push(self.reg_value(ctx, *reg, ScalarTy::PTR)?);
+                    continue;
+                }
+                Some(LayoutSlot::Regular(slot)) => slot,
+                _ => {
+                    return Err(self.unsupported_reg(
+                        format!(
+                            "subscript binding for `{resolved}` disagrees with its compiled arity"
+                        ),
+                        anchor,
+                    ));
+                }
             };
             let expected = expected.clone();
-            let by_ref = rest_by_reference.get(param).copied().unwrap_or(false);
+            let by_ref = rest_by_reference.get(position).copied().unwrap_or(false);
             if !expected.has_slot(by_ref) {
                 continue;
             }
-            let owned = rest_owned.get(param).copied().unwrap_or(false);
-            let actual = match slot {
-                ArgSlot::Positional(p) => Some(&positional[*p]),
-                ArgSlot::Keyword(k) => Some(&keywords[*k].1),
-                ArgSlot::Default => None,
-            };
-            let value = match actual {
+            let owned = rest_owned.get(position).copied().unwrap_or(false);
+            let value = match bound.regular[slot].map(|operand| &operands[operand]) {
                 Some(SubscriptActual::Reg(reg)) if by_ref => {
                     self.by_address_operand(ctx, *reg, anchor)?
                 }
@@ -149,7 +132,7 @@ impl FnLowering<'_> {
                             anchor,
                         ));
                     }
-                    let Some(default) = defaults.get(i).and_then(Option::as_ref) else {
+                    let Some(default) = defaults.get(slot).and_then(Option::as_ref) else {
                         return Err(self.unsupported_reg(
                             format!("non-constant default argument in call to `{resolved}`"),
                             anchor,
@@ -159,9 +142,9 @@ impl FnLowering<'_> {
                     self.default_argument_value(ctx, &default, &expected, &resolved, anchor)?
                 }
             };
-            operands.push(value);
+            values.push(value);
         }
-        self.emit_bound_call(ctx, anchor, &resolved, operands)
+        self.emit_bound_call(ctx, anchor, &resolved, values)
     }
 
     /// One `MirSubscriptArg` as a lowered actual: its index register.

@@ -332,7 +332,7 @@ impl VmBackend {
         };
         let positional: Vec<Value> = args.iter().map(&mut operand).collect();
         let bound = match prog.sigs.get(&func.0) {
-            Some(signature) => self.bind_for_call(prog, &func.0, signature, &positional, &[])?,
+            Some(signature) => self.bind_for_call(prog, &func.0, signature, &positional)?,
             None => positional,
         };
         check_reference_arguments(&prog.mir.functions[index].1, &func.0, &bound)?;
@@ -436,9 +436,7 @@ impl VmBackend {
         };
         let positional: Vec<Value> = args.iter().map(&mut operand).collect();
         let bound = match prog.sigs.get(&function_name) {
-            Some(signature) => {
-                self.bind_for_call(prog, &function_name, signature, &positional, &[])?
-            }
+            Some(signature) => self.bind_for_call(prog, &function_name, signature, &positional)?,
             None => positional,
         };
         // The receiver enters by the rule [`Self::method_call`] applies: a

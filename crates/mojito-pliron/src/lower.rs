@@ -53,7 +53,7 @@ use pliron_llvm::ops::{
 use pliron_llvm::types::{ArrayType, FuncType, PointerType, VectorType, VectorTypeKind, VoidType};
 
 use mojito_ast::ast::{ArgConvention, Dtype, InfixOp, PrefixOp};
-use mojito_ast::call::{ArgSlot, CallVariadics, LayoutSlot, match_call_slots};
+use mojito_ast::call::LayoutSlot;
 use mojito_checked::checked::CheckedConst;
 use mojito_common::literal::FloatLiteral;
 use mojito_common::token::SourceSpan;

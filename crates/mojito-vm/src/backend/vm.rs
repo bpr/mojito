@@ -14,7 +14,6 @@ use crate::runtime::{
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use calls::*;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
-use mojito_ast::call::{CallVariadics, match_call_slots};
 use mojito_checked::checked::CheckedConst;
 use mojito_common::timing;
 use mojito_hir::hir::VarId;
@@ -1707,7 +1706,7 @@ fn arg1(name: &str, args: Vec<Value>) -> Result<Value, RuntimeError> {
 }
 
 /// A free function's calling signature (the MIR doesn't keep it), for matching
-/// positional + keyword arguments to parameter slots — filling defaults and
+/// a call's positional operands to parameter slots — filling defaults and
 /// collecting a trailing `*args`. Covers only the *regular* parameters;
 /// `variadic` is either the homogeneous element type or an explicit
 /// `TyKind::RuntimePack` sequence for a specialized heterogeneous collector.
@@ -1727,9 +1726,6 @@ struct FnSig {
     variadic_index: Option<usize>,
     kw_variadic: Option<Ty>,
     kw_variadic_index: Option<usize>,
-    /// Indexes into the regular-parameter list.
-    positional_only: Option<usize>,
-    keyword_only: Option<usize>,
     /// Whether the callable takes a receiver (a method or a lifecycle
     /// constructor), as opposed to a free or nested `def`.
     has_receiver: bool,
@@ -1908,7 +1904,6 @@ struct MethodInvocation<'a> {
     resolved_name: Option<&'a str>,
     result_adapter: Option<ResultAdapter<'a>>,
     arguments: Vec<Value>,
-    keyword_arguments: Vec<(String, Value)>,
     /// The receiver operand as the call passes it: the reference a
     /// by-address receiver is, which the method binds as its `self`.
     /// `None` for a receiver passed by value.
@@ -2048,8 +2043,6 @@ fn build_sigs(declarations: &mojito_mir::mir::MirDeclarations) -> HashMap<String
                     variadic_index: declaration.variadic_index,
                     kw_variadic: declaration.kw_variadic.clone(),
                     kw_variadic_index: declaration.kw_variadic_index,
-                    positional_only: declaration.positional_only,
-                    keyword_only: declaration.keyword_only,
                     has_receiver: declaration.has_receiver,
                 },
             )

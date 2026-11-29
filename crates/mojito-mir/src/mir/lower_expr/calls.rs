@@ -209,7 +209,6 @@ impl<'a> Flatten<'a> {
                 dest: element,
                 object: base,
                 args: index_regs.into_iter().map(MirSubscriptArg::Index).collect(),
-                kwargs: Vec::new(),
                 call: getter.map(Box::new),
             });
         }

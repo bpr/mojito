@@ -335,7 +335,6 @@ pub(super) fn interior_reference_uses(
         call: &mojito_mir::mir::MirSubscriptCall,
         receiver_place: Option<&MirPlace>,
         positional_places: &[Option<&MirPlace>],
-        keyword_places: &[Option<&MirPlace>],
         marker: Reg,
     ) {
         if call.receiver_requires_place
@@ -351,10 +350,8 @@ pub(super) fn interior_reference_uses(
                 mojito_checked::checked::CheckedCallArgumentSource::Positional(index) => {
                     positional_places.get(index).copied().flatten()
                 }
-                mojito_checked::checked::CheckedCallArgumentSource::Keyword(index) => {
-                    keyword_places.get(index).copied().flatten()
-                }
-                mojito_checked::checked::CheckedCallArgumentSource::Default => None,
+                mojito_checked::checked::CheckedCallArgumentSource::Keyword(_)
+                | mojito_checked::checked::CheckedCallArgumentSource::Default => None,
             };
             if let Some(place) = place {
                 add_place(uses, place, marker);
@@ -403,9 +400,8 @@ pub(super) fn interior_reference_uses(
                 &mut uses,
                 call,
                 operands.receiver,
-                &operands.positional,
                 &operands
-                    .keyword
+                    .positional
                     .iter()
                     .copied()
                     .chain(std::iter::once(operands.value))
@@ -419,14 +415,7 @@ pub(super) fn interior_reference_uses(
             ..
         } => {
             let operands = addresses.operands(instr);
-            add_subscript_call_places(
-                &mut uses,
-                call,
-                operands.receiver,
-                &[operands.index],
-                &[],
-                *dest,
-            );
+            add_subscript_call_places(&mut uses, call, operands.receiver, &[operands.index], *dest);
         }
         MirInstr::MultiIndex {
             dest,
@@ -439,7 +428,6 @@ pub(super) fn interior_reference_uses(
                 call,
                 operands.receiver,
                 &operands.positional,
-                &operands.keyword,
                 *dest,
             );
         }

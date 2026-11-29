@@ -367,7 +367,6 @@ pub(super) fn loan_accesses(
     let subscript_accesses = |call: &mojito_mir::mir::MirSubscriptCall,
                               receiver_place: Option<&MirPlace>,
                               positional_places: &[Option<&MirPlace>],
-                              keyword_places: &[Option<&MirPlace>],
                               marker: Reg| {
         let mut accesses = Vec::new();
         if let Some(place) = receiver_place {
@@ -382,10 +381,8 @@ pub(super) fn loan_accesses(
                 mojito_checked::checked::CheckedCallArgumentSource::Positional(index) => {
                     positional_places.get(index).copied().flatten()
                 }
-                mojito_checked::checked::CheckedCallArgumentSource::Keyword(index) => {
-                    keyword_places.get(index).copied().flatten()
-                }
-                mojito_checked::checked::CheckedCallArgumentSource::Default => None,
+                mojito_checked::checked::CheckedCallArgumentSource::Keyword(_)
+                | mojito_checked::checked::CheckedCallArgumentSource::Default => None,
             };
             if let Some(place) = place {
                 accesses.push((
@@ -428,14 +425,13 @@ pub(super) fn loan_accesses(
         MirInstr::StoreRef { place, reference } => {
             vec![(place.clone(), LoanAccess::Write, span_for(*reference))]
         }
-        // The stored value is the setter's last keyword, after any
-        // keyword index.
+        // The stored value is the setter's last operand, after the
+        // indexes.
         MirInstr::MultiSet { call, value, .. } => subscript_accesses(
             call,
             operands.receiver,
-            &operands.positional,
             &operands
-                .keyword
+                .positional
                 .iter()
                 .copied()
                 .chain(std::iter::once(operands.value))
@@ -444,7 +440,7 @@ pub(super) fn loan_accesses(
         ),
         MirInstr::Index { dest, call, .. } => {
             if let Some(call) = call {
-                subscript_accesses(call, operands.receiver, &[operands.index], &[], *dest)
+                subscript_accesses(call, operands.receiver, &[operands.index], *dest)
             } else {
                 operands
                     .receiver
@@ -457,13 +453,7 @@ pub(super) fn loan_accesses(
         }
         MirInstr::MultiIndex { dest, call, .. } => {
             if let Some(call) = call {
-                subscript_accesses(
-                    call,
-                    operands.receiver,
-                    &operands.positional,
-                    &operands.keyword,
-                    *dest,
-                )
+                subscript_accesses(call, operands.receiver, &operands.positional, *dest)
             } else {
                 operands
                     .receiver
@@ -539,10 +529,10 @@ pub(super) fn loan_accesses(
             capture_accesses,
             ..
         } => {
-            // A retained positional place is classified by the convention
-            // the callee's function type declares at that slot; a keyword
-            // place and a slot the type does not declare stay exclusive. The
-            // callee is a closure or function value, passed by value.
+            // A retained place is classified by the convention the callee's
+            // function type declares at that slot; a slot the type does not
+            // declare stays exclusive. The callee is a closure or function
+            // value, passed by value.
             let conventions = f
                 .reg_types
                 .get(&callee.0)
@@ -553,22 +543,16 @@ pub(super) fn loan_accesses(
                     .and_then(|conventions| conventions.get(parameter).copied())
                     .map_or(LoanAccess::Unclassified, access_for_convention)
             };
-            let mut accesses =
-                operands
-                    .keyword
-                    .iter()
-                    .copied()
-                    .flatten()
-                    .cloned()
-                    .map(|place| (place, LoanAccess::Write, span_for(*dest)))
-                    .chain(operands.positional.iter().enumerate().filter_map(
-                        |(parameter, place)| {
-                            place
-                                .cloned()
-                                .map(|place| (place, argument_access(parameter), span_for(*dest)))
-                        },
-                    ))
-                    .collect::<Vec<_>>();
+            let mut accesses = operands
+                .positional
+                .iter()
+                .enumerate()
+                .filter_map(|(parameter, place)| {
+                    place
+                        .cloned()
+                        .map(|place| (place, argument_access(parameter), span_for(*dest)))
+                })
+                .collect::<Vec<_>>();
             // The closure's storage is the slot its callee's defining load
             // reads.
             let storage = callee_slots.get(&callee.0).copied();

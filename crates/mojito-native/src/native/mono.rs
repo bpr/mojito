@@ -24,7 +24,7 @@ use unify::*;
 
 use availability::Availability;
 use catalog::{Catalog, StructCatalog};
-use infer::{DroppedOperands, ReceiverCall, SubscriptOperands};
+use infer::{DroppedOperands, ReceiverCall};
 use mojito_checked::checked::CheckedConst;
 use mojito_mir::mir::text::package::PackageBodies;
 use mojito_mir::mir::{

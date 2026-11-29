@@ -1844,14 +1844,11 @@ fn memory_only_slice_literal_is_read_from_its_call_result_slot() {
     let subscripts = nested_instructions(&main.body)
         .into_iter()
         .filter(|instruction| matches!(instruction, MirInstr::MultiIndex { .. }))
-        .map(|instruction| {
-            let operands = addresses.operands(instruction);
-            (operands.positional, operands.keyword)
-        })
+        .map(|instruction| addresses.operands(instruction).positional)
         .collect::<Vec<_>>();
     assert_eq!(subscripts.len(), 2, "{main:#?}");
-    assert!(slot_place(subscripts[0].0[0]), "{main:#?}");
-    assert!(slot_place(subscripts[1].1[0]), "{main:#?}");
+    assert!(slot_place(subscripts[0][0]), "{main:#?}");
+    assert!(slot_place(subscripts[1][0]), "{main:#?}");
 }
 
 #[test]

@@ -44,7 +44,6 @@ pub(super) fn verify_subscript_instruction(
                         receiver_ty: cx.reg_ty(*base),
                         method: "__getitem__",
                         positional_types: &positional_types,
-                        keyword_types: &[],
                         dest: Some(*dest),
                     },
                     errors,
@@ -65,16 +64,11 @@ pub(super) fn verify_subscript_instruction(
             dest,
             object,
             args,
-            kwargs,
             call,
         } => {
             let positional_types = args
                 .iter()
                 .map(|argument| subscript_argument_ty(cx.function, argument))
-                .collect::<Vec<_>>();
-            let keyword_types = kwargs
-                .iter()
-                .map(|(_, argument)| subscript_argument_ty(cx.function, argument))
                 .collect::<Vec<_>>();
             if let Some(call) = call {
                 verify_subscript_call(
@@ -86,7 +80,6 @@ pub(super) fn verify_subscript_instruction(
                         receiver_ty: cx.reg_ty(*object),
                         method: "__getitem__",
                         positional_types: &positional_types,
-                        keyword_types: &keyword_types,
                         dest: Some(*dest),
                     },
                     errors,
@@ -101,20 +94,13 @@ pub(super) fn verify_subscript_instruction(
         MirInstr::MultiSet {
             receiver,
             args,
-            kwargs,
             value,
             call,
-            ..
         } => {
+            // The value is the setter's last operand, after the indexes.
             let positional_types = args
                 .iter()
                 .map(|argument| subscript_argument_ty(cx.function, argument))
-                .collect::<Vec<_>>();
-            // The value is the setter's last keyword, after any keyword
-            // index.
-            let keyword_types = kwargs
-                .iter()
-                .map(|(_, argument)| subscript_argument_ty(cx.function, argument))
                 .chain(std::iter::once(cx.reg_ty(*value).cloned()))
                 .collect::<Vec<_>>();
             verify_subscript_call(
@@ -126,7 +112,6 @@ pub(super) fn verify_subscript_instruction(
                     receiver_ty: cx.reg_ty(*receiver),
                     method: "__setitem__",
                     positional_types: &positional_types,
-                    keyword_types: &keyword_types,
                     dest: None,
                 },
                 errors,
@@ -186,7 +171,6 @@ pub(super) fn verify_subscript_call(
         receiver_ty,
         method,
         positional_types,
-        keyword_types,
         dest,
     } = sources;
     verify_capture_accesses(prefix, function, &call.capture_accesses, errors);
@@ -246,7 +230,6 @@ pub(super) fn verify_subscript_call(
         ));
     }
     let mut positional_uses = vec![0usize; positional_types.len()];
-    let mut keyword_uses = vec![0usize; keyword_types.len()];
     for argument in &call.arguments {
         let actual_ty = match argument.source {
             mojito_checked::checked::CheckedCallArgumentSource::Positional(index) => {
@@ -259,15 +242,14 @@ pub(super) fn verify_subscript_call(
                 }
                 positional_types.get(index).and_then(Option::as_ref)
             }
+            // Upstream's subscript is the positional call of its
+            // accessor: the fill places each keyword operand.
             mojito_checked::checked::CheckedCallArgumentSource::Keyword(index) => {
-                if let Some(uses) = keyword_uses.get_mut(index) {
-                    *uses += 1;
-                } else {
-                    errors.push(format!(
-                        "{prefix}: selected subscript keyword source {index} is out of range"
-                    ));
-                }
-                keyword_types.get(index).and_then(Option::as_ref)
+                errors.push(format!(
+                    "{prefix}: a subscript passes keyword source {index}, which its accessor's \
+                     layout does not place"
+                ));
+                None
             }
             mojito_checked::checked::CheckedCallArgumentSource::Default => None,
         };
@@ -319,13 +301,6 @@ pub(super) fn verify_subscript_call(
         if *uses != 1 {
             errors.push(format!(
                 "{prefix}: subscript positional source {index} is represented {uses} times"
-            ));
-        }
-    }
-    for (index, uses) in keyword_uses.iter().enumerate() {
-        if *uses != 1 {
-            errors.push(format!(
-                "{prefix}: subscript keyword source {index} is represented {uses} times"
             ));
         }
     }

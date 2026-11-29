@@ -516,7 +516,7 @@ impl VmBackend {
                     // defaults) when a signature is known; else a plain
                     // positional call.
                     let bound = match prog.sigs.get(name) {
-                        Some(sig) => self.bind_for_call(prog, name, sig, &args, &[])?,
+                        Some(sig) => self.bind_for_call(prog, name, sig, &args)?,
                         None => args,
                     };
                     // An initializer of a receiver the VM holds as a value

@@ -18,7 +18,7 @@ use crate::mir::{
     instruction_subscript_call_mut, operator_method, retire_parameters, subscript_store_call,
     table_member,
 };
-use mojito_ast::call::{ArgSlot, CallVariadics, LayoutSlot, MatchError, match_call_slots};
+use mojito_ast::call::LayoutSlot;
 use mojito_checked::checked::CheckedCallArgumentSource;
 use mojito_hir::hir::VarId;
 use mojito_types::origin::Origin;
@@ -179,71 +179,32 @@ pub fn without_removed_arguments(
     (view, declaration)
 }
 
-/// The positional and keyword operand indexes that bind the `removed`
-/// slots of `declaration`'s function in a call passing `positional`
-/// arguments and `keywords`.
+/// The operand indexes that bind the `removed` slots of `declaration`'s
+/// function in a call passing `positional` operands.
 ///
 /// They are the operands upstream's rewritten call of the generator
-/// without those slots passes none of. A removed slot the call
-/// omits, whose default is never evaluated, binds none, and a removed
-/// collector binds every overflow operand of its kind.
+/// without those slots passes none of. A call passes its operands in the
+/// callee's layout, so a removed slot's operand is the one at its
+/// position; a removed slot the call omits, whose default is never
+/// evaluated, binds none.
 pub fn removed_argument_operands(
     declaration: &MirFunctionDeclaration,
     removed: &[VarId],
     positional: usize,
-    keywords: &[&str],
-) -> Result<(BTreeSet<usize>, BTreeSet<usize>), MatchError> {
-    if keywords.is_empty() {
-        // A call passes its operands in the callee's layout, so a removed
-        // slot's operand is the one at its position.
-        let layout = declaration.call_layout();
-        let positionals = removed
-            .iter()
-            .filter_map(|&slot| {
-                let slot = match declaration.slot_parameter(slot as usize) {
-                    SlotParameter::Position(position) => LayoutSlot::Regular(position),
-                    SlotParameter::Variadic => LayoutSlot::Variadic,
-                    SlotParameter::KwVariadic => LayoutSlot::KwVariadic,
-                    SlotParameter::Receiver => return None,
-                };
-                layout.position(slot).filter(|&at| at < positional)
-            })
-            .collect();
-        return Ok((positionals, BTreeSet::new()));
-    }
-    let slots = match_call_slots(
-        &declaration.param_names,
-        &declaration.required,
-        declaration.positional_only,
-        declaration.keyword_only,
-        positional,
-        keywords,
-        CallVariadics {
-            positional: declaration.variadic.is_some(),
-            keyword: declaration.kw_variadic.is_some(),
-        },
-    )?;
-    let mut positionals = BTreeSet::new();
-    let mut keyword_operands = BTreeSet::new();
-    for &slot in removed {
-        match declaration.slot_parameter(slot as usize) {
-            SlotParameter::Position(position) => match slots.slots.get(position) {
-                Some(ArgSlot::Positional(index)) => {
-                    positionals.insert(*index);
-                }
-                Some(ArgSlot::Keyword(index)) => {
-                    keyword_operands.insert(*index);
-                }
-                Some(ArgSlot::Default) | None => {}
-            },
-            SlotParameter::Variadic => positionals.extend(slots.positional_overflow.iter()),
-            SlotParameter::KwVariadic => {
-                keyword_operands.extend(slots.keyword_overflow.iter());
-            }
-            SlotParameter::Receiver => {}
-        }
-    }
-    Ok((positionals, keyword_operands))
+) -> BTreeSet<usize> {
+    let layout = declaration.call_layout();
+    removed
+        .iter()
+        .filter_map(|&slot| {
+            let slot = match declaration.slot_parameter(slot as usize) {
+                SlotParameter::Position(position) => LayoutSlot::Regular(position),
+                SlotParameter::Variadic => LayoutSlot::Variadic,
+                SlotParameter::KwVariadic => LayoutSlot::KwVariadic,
+                SlotParameter::Receiver => return None,
+            };
+            layout.position(slot).filter(|&at| at < positional)
+        })
+        .collect()
 }
 
 /// The callee `instruction` calls directly, whose removed arguments its
@@ -367,8 +328,7 @@ impl CallOperands<'_> {
         operands: Operands,
         dropped: &mut BTreeSet<u32>,
     ) -> Option<BTreeSet<usize>> {
-        let (positional, _) =
-            removed_argument_operands(declaration, slots, self.args.len(), &[]).ok()?;
+        let positional = removed_argument_operands(declaration, slots, self.args.len());
         match operands {
             Operands::Drop => dropped.extend(self.remove(&positional).into_iter().map(|reg| reg.0)),
             Operands::Keep => {
@@ -382,7 +342,7 @@ impl CallOperands<'_> {
 /// Remove from a subscript's checked `call` the arguments that bound the
 /// `removed` slots of its accessor, so declared.
 ///
-/// Those bound the operands at the `positional` and `keyword` indexes
+/// Those bound the operands at the `positional` indexes
 /// ([`removed_argument_operands`]). The contract lists one argument per
 /// declared parameter past the receiver, by position, then one per
 /// operand a collector takes; the kept ones name their operands by the
@@ -393,7 +353,6 @@ pub fn shed_subscript_contract(
     declaration: &MirFunctionDeclaration,
     removed: &[VarId],
     positional: &BTreeSet<usize>,
-    keyword: &BTreeSet<usize>,
 ) {
     let positions: BTreeSet<usize> = removed
         .iter()
@@ -408,30 +367,21 @@ pub fn shed_subscript_contract(
         let kept = if position < declared {
             !positions.contains(&position)
         } else {
-            match argument.source {
-                CheckedCallArgumentSource::Positional(index) => !positional.contains(&index),
-                CheckedCallArgumentSource::Keyword(index) => !keyword.contains(&index),
-                CheckedCallArgumentSource::Default => true,
-            }
+            !matches!(argument.source,
+                CheckedCallArgumentSource::Positional(index) if positional.contains(&index))
         };
         position += 1;
         kept
     });
     for argument in &mut call.arguments {
-        argument.source = match argument.source {
-            CheckedCallArgumentSource::Positional(index) => {
-                CheckedCallArgumentSource::Positional(index - positional.range(..index).count())
-            }
-            CheckedCallArgumentSource::Keyword(index) => {
-                CheckedCallArgumentSource::Keyword(index - keyword.range(..index).count())
-            }
-            CheckedCallArgumentSource::Default => CheckedCallArgumentSource::Default,
-        };
+        if let CheckedCallArgumentSource::Positional(index) = &mut argument.source {
+            *index -= positional.range(..*index).count();
+        }
     }
 }
 
 /// Remove from a subscript `instruction` the operands at the `positional`
-/// and `keyword` indexes; gives their registers.
+/// indexes; gives their registers.
 ///
 /// An `index.get` or a slice whose one operand goes becomes a
 /// multi-subscript with none, as upstream's rewritten call of the accessor
@@ -439,9 +389,8 @@ pub fn shed_subscript_contract(
 pub fn shed_subscript_operands(
     instruction: &mut MirInstr,
     positional: &BTreeSet<usize>,
-    keyword: &BTreeSet<usize>,
 ) -> Vec<Reg> {
-    let shed = subscript_operand_regs(instruction, positional, keyword);
+    let shed = subscript_operand_regs(instruction, positional);
     match instruction {
         MirInstr::Index {
             dest,
@@ -454,14 +403,10 @@ pub fn shed_subscript_operands(
                 dest,
                 object,
                 args: Vec::new(),
-                kwargs: Vec::new(),
                 call,
             };
         }
-        MirInstr::MultiIndex { args, kwargs, .. } => {
-            shed_indexes(args, positional);
-            shed_indexes(kwargs, keyword);
-        }
+        MirInstr::MultiIndex { args, .. } => shed_indexes(args, positional),
         _ => {}
     }
     shed
@@ -739,8 +684,7 @@ fn drop_removed_operands<'a>(
                     vec![*b],
                 );
             } else {
-                let mut changed = removed_argument_operands(declaration, slots, 1, &[])
-                    .is_ok_and(|(positional, _)| positional.contains(&0));
+                let mut changed = removed_argument_operands(declaration, slots, 1).contains(&0);
                 if changed {
                     dropped.insert(b.0);
                 }
@@ -775,22 +719,17 @@ fn drop_removed_operands<'a>(
             && let Some((slots, declaration)) = callee(&call.target)
         {
             let target = call.target.clone();
-            let (count, keywords): (usize, Vec<&str>) = match &*instruction {
-                MirInstr::MultiIndex { args, kwargs, .. } => (
-                    args.len(),
-                    kwargs.iter().map(|(name, _)| name.as_str()).collect(),
-                ),
-                _ => (1, Vec::new()),
+            let count = match &*instruction {
+                MirInstr::MultiIndex { args, .. } => args.len(),
+                _ => 1,
             };
-            let Ok((positional, keyword)) = (if call.arguments.is_empty() {
-                Ok(Default::default())
+            let positional = if call.arguments.is_empty() {
+                BTreeSet::new()
             } else {
-                removed_argument_operands(declaration, slots, count, &keywords)
-            }) else {
-                continue;
+                removed_argument_operands(declaration, slots, count)
             };
             let receiver = declaration.has_receiver && slots.contains(&0);
-            if positional.is_empty() && keyword.is_empty() && !receiver {
+            if positional.is_empty() && !receiver {
                 continue;
             }
             // The rewritten call passes no receiver, but still names its
@@ -807,15 +746,15 @@ fn drop_removed_operands<'a>(
             match operands {
                 Operands::Drop => {
                     if let Some(call) = instruction_subscript_call_mut(instruction) {
-                        shed_subscript_contract(call, declaration, slots, &positional, &keyword);
+                        shed_subscript_contract(call, declaration, slots, &positional);
                     }
-                    let shed = shed_subscript_operands(instruction, &positional, &keyword);
+                    let shed = shed_subscript_operands(instruction, &positional);
                     dropped.extend(shed.into_iter().map(|reg| reg.0));
                 }
                 // The elaborator sheds the operands and the contract's
                 // arguments as it names the accessor's generator.
                 Operands::Keep => {
-                    let kept = subscript_operand_regs(instruction, &positional, &keyword);
+                    let kept = subscript_operand_regs(instruction, &positional);
                     dropped.extend(kept.into_iter().map(|reg| reg.0));
                 }
             }
@@ -871,9 +810,8 @@ fn drop_removed_operands<'a>(
 /// `dropped`, and give it a receiver no instruction defines
 /// where the setter removed its own; returns whether it lost an operand.
 ///
-/// The value is the setter's last keyword argument, after any keyword
-/// index, as the call the store is passes it
-/// ([`crate::mir::subscript_store_call`]).
+/// The value is the setter's last operand, after the indexes, as the call
+/// the store is passes it ([`crate::mir::subscript_store_call`]).
 fn keep_store_operands(
     instruction: &mut MirInstr,
     receivers: &mut Receivers<'_>,
@@ -884,44 +822,20 @@ fn keep_store_operands(
     let MirInstr::MultiSet {
         receiver,
         args,
-        kwargs,
         value,
-        value_keyword,
         ..
     } = instruction
     else {
         return false;
     };
-    let keywords: Vec<&str> = kwargs
-        .iter()
-        .map(|(name, _)| name.as_str())
-        .chain(std::iter::once(value_keyword.as_str()))
-        .collect();
-    let Ok((positional, keyword)) =
-        removed_argument_operands(declaration, slots, args.len(), &keywords)
-    else {
-        return false;
-    };
-    let mut changed = !positional.is_empty() || !keyword.is_empty();
+    let positional = removed_argument_operands(declaration, slots, args.len() + 1);
+    let mut changed = !positional.is_empty();
     for &index in &positional {
-        match args.get(index) {
-            Some(MirSubscriptArg::Index(reg)) => {
-                dropped.insert(reg.0);
-            }
-            None => {
-                dropped.insert(value.0);
-            }
-        }
-    }
-    for &index in &keyword {
-        match kwargs.get(index) {
-            Some((_, MirSubscriptArg::Index(reg))) => {
-                dropped.insert(reg.0);
-            }
-            None => {
-                dropped.insert(value.0);
-            }
-        }
+        let reg = match args.get(index) {
+            Some(MirSubscriptArg::Index(reg)) => reg,
+            None => value,
+        };
+        dropped.insert(reg.0);
     }
     if declaration.has_receiver && slots.contains(&0) {
         changed = true;
@@ -933,27 +847,15 @@ fn keep_store_operands(
 }
 
 /// The registers of a subscript `instruction`'s operands at the
-/// `positional` and `keyword` indexes: an `index.get`'s index, a slice's
-/// bounds, a multi-subscript's indexes and bounds.
-fn subscript_operand_regs(
-    instruction: &MirInstr,
-    positional: &BTreeSet<usize>,
-    keyword: &BTreeSet<usize>,
-) -> Vec<Reg> {
-    let argument = |argument: &MirSubscriptArg| match argument {
-        MirSubscriptArg::Index(reg) => vec![*reg],
-    };
+/// `positional` indexes: an `index.get`'s index, a multi-subscript's
+/// indexes and slices.
+fn subscript_operand_regs(instruction: &MirInstr, positional: &BTreeSet<usize>) -> Vec<Reg> {
     match instruction {
         MirInstr::Index { index, .. } if positional.contains(&0) => vec![*index],
-        MirInstr::MultiIndex { args, kwargs, .. } => positional
+        MirInstr::MultiIndex { args, .. } => positional
             .iter()
             .filter_map(|&index| args.get(index))
-            .chain(
-                keyword
-                    .iter()
-                    .filter_map(|&index| kwargs.get(index).map(|(_, argument)| argument)),
-            )
-            .flat_map(argument)
+            .map(|MirSubscriptArg::Index(reg)| *reg)
             .collect(),
         _ => Vec::new(),
     }

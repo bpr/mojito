@@ -25,13 +25,12 @@ pub(super) struct PendingWriteBack<'a> {
 }
 
 /// One index argument of a written-back subscript: its `node`, the call
-/// `source` it binds, the keyword `name` it is passed under (`None` for a
-/// positional one), its value before either accessor's adaptation, and the
-/// place it was read from when an accessor binds it by reference.
+/// `source` it binds, a keyword one or positional, its value before
+/// either accessor's adaptation, and the place it was read from when an
+/// accessor binds it by reference.
 struct WriteBackIndex<'a> {
     node: Node<'a>,
     source: CheckedCallArgumentSource,
-    name: Option<String>,
     raw: Reg,
     place: Option<MirPlace>,
 }
@@ -48,13 +47,13 @@ impl<'a> Flatten<'a> {
         let plan = target.subscript_write_back()?;
         let object = target.object()?;
         let index_nodes = match target.op() {
-            CheckedOp::Index { .. } => vec![(target.index()?, None)],
+            CheckedOp::Index { .. } => vec![(target.index()?, false)],
             CheckedOp::MultiIndex { args, .. } => args
                 .iter()
                 .map(|argument| match argument {
-                    CheckedSubscriptArg::Index(id) => target.operand_of(*id).map(|n| (n, None)),
-                    CheckedSubscriptArg::Keyword { name, value } => {
-                        target.operand_of(*value).map(|n| (n, Some(name.clone())))
+                    CheckedSubscriptArg::Index(id) => target.operand_of(*id).map(|n| (n, false)),
+                    CheckedSubscriptArg::Keyword { value, .. } => {
+                        target.operand_of(*value).map(|n| (n, true))
                     }
                     _ => None,
                 })
@@ -67,8 +66,8 @@ impl<'a> Flatten<'a> {
         let (mut positional, mut keyword) = (0, 0);
         let indices = index_nodes
             .into_iter()
-            .map(|(node, name)| {
-                let source = if name.is_some() {
+            .map(|(node, by_keyword)| {
+                let source = if by_keyword {
                     keyword += 1;
                     CheckedCallArgumentSource::Keyword(keyword - 1)
                 } else {
@@ -81,7 +80,6 @@ impl<'a> Flatten<'a> {
                 WriteBackIndex {
                     node,
                     source,
-                    name,
                     raw,
                     place,
                 }
@@ -104,26 +102,23 @@ impl<'a> Flatten<'a> {
             &evaluated_indices(&indices, &operands),
             target.location(),
         );
-        let (args, kwargs) = split_keywords(&indices, operands);
+        let args = keywords_last(&indices, operands);
         self.emit_checked_call_boundary(&plan.getter, &target.location());
         let current = self.fresh_typed(target.location(), None, plan.getter.result_ty.clone());
         self.record_call(current, Some(getter_call.target.clone()), 0);
         let call = Some(Box::new(getter_call));
         self.emit(match (target.op(), args.as_slice()) {
-            (CheckedOp::Index { .. }, [MirSubscriptArg::Index(index)]) if kwargs.is_empty() => {
-                MirInstr::Index {
-                    dest: current,
-                    base: receiver,
-                    index: *index,
-                    call,
-                    intrinsic: None,
-                }
-            }
+            (CheckedOp::Index { .. }, [MirSubscriptArg::Index(index)]) => MirInstr::Index {
+                dest: current,
+                base: receiver,
+                index: *index,
+                call,
+                intrinsic: None,
+            },
             _ => MirInstr::MultiIndex {
                 dest: current,
                 object: receiver,
                 args,
-                kwargs,
                 call,
             },
         });
@@ -208,7 +203,10 @@ impl<'a> Flatten<'a> {
             ));
         }
         // The value is the setter's last keyword, after any keyword index.
-        let keywords = indices.iter().filter(|index| index.name.is_some()).count();
+        let keywords = indices
+            .iter()
+            .filter(|index| matches!(index.source, CheckedCallArgumentSource::Keyword(_)))
+            .count();
         let (value, _) = self.augmented_setter_value(
             target,
             setter,
@@ -220,14 +218,12 @@ impl<'a> Flatten<'a> {
             &evaluated_indices(&indices, &operands),
             target.location(),
         );
-        let (args, kwargs) = split_keywords(&indices, operands);
+        let args = keywords_last(&indices, operands);
         self.emit_checked_call_boundary(setter, &target.location());
         self.emit(MirInstr::MultiSet {
             receiver: setter_receiver,
             args,
-            kwargs,
             value,
-            value_keyword: plan.value_keyword.clone(),
             call: Box::new(setter_call),
         });
     }
@@ -246,20 +242,20 @@ fn evaluated_indices(
         .collect()
 }
 
-/// A write-back's adjusted index `operands`, aligned with `indices`, split
-/// into the positional list and the keyword list a subscript instruction
-/// carries.
-fn split_keywords(
+/// A write-back's adjusted index `operands`, aligned with `indices`, as a
+/// subscript instruction carries them before the fill places them: the
+/// positional ones, then the keyword ones in written order.
+fn keywords_last(
     indices: &[WriteBackIndex<'_>],
     operands: Vec<MirSubscriptArg>,
-) -> (Vec<MirSubscriptArg>, Vec<(String, MirSubscriptArg)>) {
-    let mut args = Vec::new();
-    let mut kwargs = Vec::new();
-    for (index, operand) in indices.iter().zip(operands) {
-        match &index.name {
-            Some(name) => kwargs.push((name.clone(), operand)),
-            None => args.push(operand),
-        }
-    }
-    (args, kwargs)
+) -> Vec<MirSubscriptArg> {
+    let (keywords, positional): (Vec<_>, Vec<_>) = indices
+        .iter()
+        .zip(operands)
+        .partition(|(index, _)| matches!(index.source, CheckedCallArgumentSource::Keyword(_)));
+    positional
+        .into_iter()
+        .chain(keywords)
+        .map(|(_, operand)| operand)
+        .collect()
 }
