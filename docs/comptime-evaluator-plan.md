@@ -1,0 +1,300 @@
+# One Compile-Time Evaluator, One Compile-Time Value: Staged Plan
+
+**Status:** plan recorded 2026-11-29 at `403f3f4a9`, as Redesign D
+(`redesign.md` §6). No slice has landed. The slices are entries on
+[`docs/roadmap.md`](roadmap.md)'s `pmir` track, one per slice below,
+chained by their Depends bullets. This document is their design record.
+Update it as slices land.
+
+**Scope rule.** A slice covers the shapes the corpus and the bundled
+library spell. If the new path cannot yet serve a rarer shape, the checker
+rejects that shape with an explicit error and `docs/non-goals.md` lists it
+with a spelling that runs. The slice does not file it as a new
+prerequisite, and it never adds a Depends bullet for a shape that no corpus
+fixture or library function needs. This is the rule
+`docs/call-application-plan.md` adopted on 2026-11-27, for the same reason.
+
+**Goal.** A compile-time call is checked by the same call check as a
+run-time call. It becomes an application that names the overload that check
+resolved, as upstream's `CallEmitter::emitCallInParamContext` does. Only two
+things then give a compile-time quantity its value:
+
+- the shared canonicalizer (`ParamContext` and `param_expr::fold`), for
+  operators over closed operands and for the bodies of
+  `@always_inline("builtin")` callees;
+- the elaborator's interpreter, for every other application.
+
+The checker never selects a callee by a rule of its own, and never builds a
+struct value a call would return. Above the elaborator, a compile-time
+quantity is a `ParamExpr`. A `CtValue` is only a closed leaf of one, or a
+result the interpreter returns.
+
+## What Mojo does
+
+- **One call emission, two outputs.** `emitCallUnchecked`
+  (`Mojo/lib/MojoParser/UncheckedCallEmission.cpp`, around line 1994) emits
+  a call's arguments through `CallEmitter::emitArgValues`, after ordinary
+  overload resolution. Then:
+  - in a parameter context (no builder), or for an `@always_inline("builtin")`
+    callee whose arguments are all parameter values (`shouldEmitParameterCall`,
+    line 1906), it calls `emitCallInParamContext` (line 1279);
+  - otherwise it emits an IR call.
+
+  No second resolver exists for compile-time positions.
+- **What `emitCallInParamContext` rejects.** A raising callee ("cannot call
+  raising function"), an async one, and a dynamic argument
+  (`emitErrorForDynamicValueInParameter`). A `ref` argument becomes a
+  `StoreToMemAttr`, and implicit origins bind to immortal references. The
+  result is `#pop.apply` (`POC::Apply`, or `POC::ApplyResultSlot` for a
+  memory-only result) over the resolved callee's symbol. The one exception
+  is an inline-builtin callee: `SharedState::foldInlineBuiltinFunction`
+  (`SharedState.cpp:2935`) folds its body in place, and the call keeps its
+  sugar.
+- **Sema canonicalizes; it does not interpret.**
+  `ParserEvaluationContext::getAndFold` (`ParserEvaluationContext.h`)
+  builds each attribute and simplifies it with the shared
+  `ParameterEvaluator` (`Mojo/lib/KGENDialect/ParameterEvaluator.cpp`), the
+  same simplifier the elaborator uses. A `#pop.apply` stays an apply.
+- **The elaborator interprets.** `IREvaluator::evaluateApplyLike`
+  (`Mojo/lib/Elaborator/IREvaluator.cpp:346`) demands the callee from the
+  worklist and interprets it, caching on `(FuncOp, ParameterExprArrayAttr)`.
+  It writes the result back as an attribute.
+  `Mojo/test/kgen/transforms/lift-and-fold-apply.mlir` shows
+  applications kept unevaluated in a generator's signature
+  (`!pop.array<apply(:(index) -> index @pass, N), index>`).
+- **A parameter value is an attribute.** A type's parameter is a
+  `TypedAttr`, whether closed or symbolic. No wrapper turns a symbolic
+  expression into a value.
+
+## What Mojito does
+
+These facts were measured at `403f3f4a9`.
+
+**Already Mojo-shaped (no slice):**
+
+- **The elaborator is the one interpreter.** Since R9 (2026-10-09), a
+  compile-time application below the check is a request.
+  `native::mono` evaluates it on first demand
+  (`Specializer::demand_application`), running the instance's closure as
+  concrete MIR on the VM under one fuel budget. The AST route and the
+  `mojito-vm → mojito-checker` edge are gone
+  (`docs/notes/ctfe-request-path.md`).
+- **The elaborator's `eval_ct` holds no arithmetic.**
+  `native/mono/symbolic.rs:18` does the shared replacement, answers
+  reflection queries, demands applications, and extracts the constant.
+  `closed_argument` keys an instance by an unevaluated closed application,
+  as the pin keys `S[h(3)]` by its `#kgen.apply`. This is upstream's
+  substitute-then-simplify, so it stays.
+- **`builtin_fold.rs` (1,562 lines) is upstream's
+  `foldInlineBuiltinFunction`.** It folds each `@always_inline("builtin")`
+  body once into the parameter expression a call substitutes into. It
+  stays. Its own gaps are standalone entries: R2008, R2049, R2051, and
+  R2052.
+- **Operators fold in one canonicalizer.** `compile_dependent_ct_expr`
+  builds every compile-time expression with `ParamContext`, and
+  `mojito_types::param_expr::fold` (1,409 lines) folds closed operators.
+  `constraints.rs`'s `where` checks (`validate_constraint_in_environment`,
+  `fold_closed_constraint`) read that same folder. That is upstream's
+  constraint simplification, not a second evaluator.
+- **`mojito-comptime` (3,671 lines) evaluates nothing** (R1388). It
+  normalizes declarations only.
+
+**Not Mojo-shaped (the slices):**
+
+1. **A second AST integer evaluator.** `Checker::eval_ct` and
+   `eval_ct_integer` (`checker/constraints.rs:69–113`) walk `Expr` syntax
+   for `Int` arithmetic, beside the builder. Callers:
+   - `indexing.rs:167` and `indexing.rs:178`, a tuple index's storage
+     type;
+   - `indexing.rs:1419`, `tuple_storage_element`;
+   - `statements.rs:2510`, a local `comptime` integer binding.
+2. **A second call resolver for compile-time positions.** The resolver
+   lives in `comptime_validation.rs` (8,647 lines):
+   - The builder's call arm resolves a call through
+     `called_application` → `applied_call` → `selection_at` (lines
+     2502–3780).
+   - `selection_at` takes the callee by the name the call spells and looks
+     its candidates up in a table keyed by that spelling,
+     `Checker::applicable_functions`.
+   - It reads the run-time check's overload (`run_time_overload`, the
+     node's `overload_target` fact) only as a hint. When that overload's
+     slots do not fit, it falls back to every overload
+     (`candidates(None)`) and ranks them itself.
+   - A miss answers `None`, so the caller reports the generic "not an
+     associated comptime expression" (`constraints.rs:3723`) and not the
+     overload failure.
+3. **A second signature reader.** The table is built from syntax:
+   - `applicable_declarations` (lines 1170–1450) and
+     `ApplicableShape::applicable` (lines 7617–7800) read each `def` and
+     static method's parameters from the AST.
+   - Slot types come from `SlotType` (22 uses) and `declares_slot_type`.
+   - It drops a callee with a callable binder (`callable_bound`), with a
+     `mut`/`out`/`deinit` parameter, or with a slot type outside the
+     list.
+   - `classify_applicable_signatures` and
+     `reclassify_signatures_over_folded_builtins` resolve those slots
+     before the struct's own `comptime` members register.
+   - `compile_application_constraints` emits each callable's `where`
+     clauses from a rebuilt scope (`in_signature_clause_scope`).
+   - The table is serialized into the package (`mojito-checked/package.rs`;
+     `interface.rs`, 8 uses).
+4. **The checker builds struct values a call returns.**
+   - `frozen_construction` and `frozen_struct_value`
+     (`constraints.rs:1346`) turn a closed fieldwise construction into a
+     `CtValue::Struct` at the check.
+   - `display_application` falls back to that freeze for a display element
+     (R1727).
+   - `frozen_display` and `closed_module_constant` (`constraints.rs:236`,
+     `constraints.rs:4123`) freeze a module display constant into a raw
+     `CtValue::List`/`Tuple` (R1728).
+   - At the pin, each of these is an `__init__` application the
+     interpreter evaluates. Probe: `tup[Tuple(1, Tag(8, "x"))]()` prints
+     `1 x` in Mojito, but the pin rejects materializing the
+     non-`ImplicitlyCopyable` tuple, because its value is an application
+     and not a frozen literal.
+5. **Two currencies wrap each other.**
+   - `ParamKind::Constant(CtValue)` is a closed leaf, as an attribute is.
+   - But `CtValue::Expr(ParamExpr)` wraps a symbolic expression back into
+     a value (218 references in 42 files: 108 in the checker, 47 in
+     `mojito-types`, 25 in MIR, 22 in `native`).
+   - The checker hands out compile-time results in that "transport form":
+     `ct_value` → `ct_transport` (`constraints.rs:2260`), read through
+     `eval_associated_ct` (19 calls in 8 files).
+   - A type's value argument is `TyArg::Val(CtValue)` (483 references in
+     59 files), so a symbolic argument is always the wrapped form.
+
+The probes for this plan are under `target/probes/plans/D/`. At the pin,
+`callable.mojo` prints `5`, `alias.mojo` prints `5`, and `conv.mojo` prints
+`2`. Mojito rejects all three: "not an associated comptime expression",
+"cannot use a dynamic value in a parameter list", and "'Int' conversion of
+a symbolic 'Float64' value".
+
+## The target invariant
+
+A compile-time call is a node of the ordinary call check. Its callee is the
+overload that check resolved, named by identity, and its operands are bound
+by `call.rs`. It is either the folded body of an inline-builtin callee or a
+`ParamKind::Apply` of that callee. No checker code selects, ranks, or
+classifies a compile-time callee, and none constructs the value a call
+returns. A compile-time quantity above the elaborator is a `ParamExpr`, and
+a `CtValue` appears only as `ParamKind::Constant`'s closed payload.
+
+## Slices
+
+Each slice is a cut-over that deletes the old form, so `cargo build` lists
+its sites. They are in dependency order.
+
+### D1. Delete the checker's AST integer evaluator (R2694)
+
+- Delete `Checker::eval_ct` and `eval_ct_integer`. The four callers read
+  `compile_dependent_ct_expr(expr)` folded, and take its constant
+  (`as_constant`, `to_i64`).
+- A tuple index is then whatever the builder folds: an alias, a
+  `comptime` constant, or an inline-builtin call.
+- Acceptance: `rg 'fn eval_ct' crates/mojito-checker` finds nothing, and
+  the tuple-index fixtures under `assets/ok` print as before.
+
+### D2. A module display constant is its literal constructor's application (R1728)
+
+- This is the existing entry, kept as it is. It goes before D3 because
+  D3's fallback deletion needs it: `Span([4, 5, 6])` resolves to `Span`'s
+  `List` overload at run time, and to its `Array` overload only because the
+  display is a raw list today.
+- It now waits for R1730: the bundled `Array` gets upstream's
+  `__literal_size__` constructor, so the application has the pin's shape.
+
+### D3. A compile-time call takes its overload from the call check (R2695)
+
+- `selection_at` takes the callee from the node's resolved overload
+  (`overload_target`, `run_time_overload`) and looks the table up by that
+  overload's identity, not by the spelled name. This is what lets an alias
+  callee (`WW(5)`, `V(5, 6)`) apply.
+- Delete the every-overload fallback (`candidates(None)`) and the
+  compile-time ranking (`overload_rank` in `comptime_validation.rs`).
+- A call whose check fails reports the check's own error. The generic
+  "not an associated comptime expression" stays only for a construct that
+  is not a call at all.
+- Absorbs R1646, R2000, and R1847.
+
+### D4. The applicable table reads checked signatures, not syntax (R2696)
+
+- Delete `applicable_declarations`, `ApplicableShape`, `SlotType`,
+  `declares_slot_type`, `classify_applicable_signatures`,
+  `reclassify_signatures_over_folded_builtins`, and the rebuilt-scope
+  constraint emission (`compile_application_constraints`,
+  `in_signature_clause_scope`).
+- An application's slots, conventions, defaults, collector, and `where`
+  clauses come from the selected overload's registered signature, at the
+  first demand.
+- Rejections narrow to the pin's (raising, async, dynamic argument, an
+  unmaterializable origin in the result). Anything else the elaborator
+  cannot yet run is rejected explicitly and listed in `docs/non-goals.md`,
+  under the scope rule.
+- A callable binder is no longer excluded: its argument is the
+  `FuncSymbol` the check already records (`mk[inc]`).
+- The package keeps only what `fold_builtin_bodies` needs, keyed by
+  overload identity, so `PACKAGE_FORMAT` is bumped.
+- Absorbs R396, R2007, R2075, and R1731.
+
+### D5. A construction is its initializer's application, not a frozen value (R2697)
+
+- Delete `frozen_construction`, `frozen_struct_value`, `frozen_display`,
+  and the freezing arms of `closed_module_constant` and
+  `display_application`.
+- A non-builtin construction in a compile-time position is its
+  `__init__`'s `ParamKind::Apply`. The elaborator evaluates it, and
+  `closed_argument` keys instances by it.
+- A `CtValue::Struct` is built only by an inline-builtin fold, a
+  `#lit.struct` attribute, or the interpreter's result.
+- Absorbs R1727. R2453 then reduces to `lit_struct_attribute`.
+
+### D6. The checker answers compile-time queries with `ParamExpr` (R2698)
+
+- Delete `ct_value`, `ct_transport`, and `eval_associated_ct`. Their 19
+  callers in 8 checker files take the folded `ParamExpr` and read a
+  constant through `as_constant`.
+- The checker constructs no `CtValue::Expr`. The wrapped form stays only
+  where `TyArg::Val` needs it, until D7.
+
+### D7. A type's value argument is a parameter expression (R2699)
+
+- `TyArg::Val` holds a `ParamExpr`, as upstream's type parameter is a
+  `TypedAttr`, and `CtValue::Expr` is deleted: 483 `TyArg::Val` and 218
+  `CtValue::Expr` references in `mojito-types`, the checker, MIR (its text
+  form, with a schema bump), `native`, `mojito-symbol`, and the VM.
+- Mangling and the specialization key read the closed constant, so their
+  spellings do not change.
+- This is the largest slice. It is marked Planned so its session first
+  sizes the cut-over crate by crate.
+
+## Out of scope
+
+- **`CtValue::Deferred`** (35 constructions in 31 files). It is the
+  declared-slot placeholder, used for `mut` binders, a struct's own unbound
+  arguments, and origins in type views. It is not an evaluator, and it
+  belongs with the binder representation, not with D. D4 removes its
+  callable-binder use.
+- **Lifted thunks** (`$comptime$<owner>$c<k>`, `lifted_application`). MIR
+  lifts a body's compile-time expression that is not a bare call into a
+  function the elaborator runs. Upstream composes the attribute instead.
+  Both evaluate in the one interpreter, so this is a structure gap for the
+  `pmir` track, not an evaluator one.
+- **Attribute payloads**: R2613 (a `String`'s representation), R2225 (a
+  `!kgen.dtype` code byte), and R522 (aliasing in a frozen pointer). These
+  are about what a closed value holds, which D does not change.
+- **The scalar kinds as library structs** (`redesign.md` §12 4(b)). That
+  is G's to plan.
+
+## What would stop a slice
+
+- **A compile-time call whose node the call check does not type**, for
+  example a synthesized spelling no node holds. The slice types it through
+  the check's evaluation probe (`run_time_typing`), which already reads
+  the callee from the node. It never restores a syntactic selector.
+- **Instance growth.** If keying an instance by an unevaluated
+  construction (D5) splits instances a frozen value merged, the `measure`
+  ratchet shows it. The slice files the growth, as the batch runner does,
+  and does not restore the freeze.
+- **Fuel.** If interpreting a construction where the checker froze one
+  exhausts the compilation's fuel budget on a corpus fixture, the slice
+  raises the budget and records why. It does not freeze again.

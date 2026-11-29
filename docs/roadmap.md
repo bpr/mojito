@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2694**.
+Next free ID: **R2739**.
 
 ## Ordered Work
 
@@ -158,6 +158,134 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
+- [ ] **R2694 The checker folds a compile-time `Int` with an AST evaluator
+  of its own beside the one builder**
+
+  `Checker::eval_ct` and `eval_ct_integer` (`checker/constraints.rs:69`)
+  walk `Expr` syntax for `Int` arithmetic, where every other compile-time
+  expression is built and folded by `compile_dependent_ct_expr`.
+  - Sites: `indexing.rs:167`, `indexing.rs:178`, `indexing.rs:1419`
+    (`tuple_storage_element`), and `statements.rs:2510`, plus the two
+    definitions.
+  - Delete both functions. Each caller reads the builder's folded
+    expression and takes its constant.
+  - Acceptance: `rg 'fn eval_ct' crates/mojito-checker` finds nothing, and
+    the tuple-index fixtures under `assets/ok` print as before.
+  - Plan: `docs/comptime-evaluator-plan.md` §D1.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2695 A compile-time call picks its callee by the name it spells,
+  not by the overload the call check resolved**
+
+  `selection_at` (`checker/comptime_validation.rs`, about lines
+  3467–3780) looks the spelled name up in `applicable_functions` and reads
+  the run-time check's overload (`run_time_overload`) only as a hint. When
+  that overload does not fit, it ranks every overload itself.
+  - So an alias-named callee applies nothing. `comptime u = WW(5)` over
+    `comptime WW = W` fails "cannot use a dynamic value in a parameter
+    list", where the pin prints `5` (`target/probes/plans/D/alias.mojo`).
+  - A call with no viable overload reports "not an associated comptime
+    expression" (`constraints.rs:3723`) and not the check's overload
+    failure.
+  - Take the callee from the node's `overload_target`, look the table up
+    by that overload's identity, and delete the every-overload fallback
+    (`candidates(None)`) and the compile-time `overload_rank` call.
+  - A call whose check fails reports the check's error.
+  - Closes R1646, R2000, and R1847, whose probes are this slice's
+    acceptance.
+  - Plan: `docs/comptime-evaluator-plan.md` §D3.
+  - Depends on R1728 (the fallback serves `Span([4, 5, 6])` only while a
+    display constant is a raw list).
+  - Model: Opus, Not Planned.
+
+- [ ] **R2696 The compile-time call table re-reads each callable's
+  signature from syntax**
+
+  `applicable_declarations` and `ApplicableShape::applicable`
+  (`checker/comptime_validation.rs`, lines 1170–1450 and 7617–7800) build
+  `ApplicableFunction` slots from AST parameters. That is a second
+  signature reader beside the registered one, with its own exclusions.
+  - It drops a callee with a callable binder, so `g[mk[inc](4)]()`
+    fails "not an associated comptime expression", where the pin prints
+    `5` (`target/probes/plans/D/callable.mojo`).
+  - It resolves slots before a struct's `comptime` members register
+    (`classify_applicable_signatures`, `reclassify_signatures_over_folded_builtins`),
+    and it emits `where` clauses from a rebuilt scope
+    (`compile_application_constraints`, `in_signature_clause_scope`).
+  - Delete those, plus `SlotType` (22 uses) and `declares_slot_type` (5).
+    An application reads the selected overload's registered signature at
+    first demand.
+  - Rejections narrow to the pin's (`emitCallInParamContext`): raising,
+    async, a dynamic argument, and an unmaterializable origin. Anything else
+    the elaborator cannot run is rejected explicitly and listed in
+    `docs/non-goals.md`.
+  - The package (`mojito-checked/package.rs`, `interface.rs`'s 8 uses)
+    keeps only what `fold_builtin_bodies` needs, so `PACKAGE_FORMAT` is
+    bumped.
+  - Closes R396 (`conv.mojo` prints `2` at the pin), R2007, R2075, and
+    R1731.
+  - Plan: `docs/comptime-evaluator-plan.md` §D4.
+  - Depends on R2695.
+  - Model: Opus, Planned.
+
+- [ ] **R2697 The checker freezes a compile-time construction into a struct
+  value instead of applying its initializer**
+
+  `frozen_construction` and `frozen_struct_value`
+  (`checker/constraints.rs:1346`) build a `CtValue::Struct` from a closed
+  fieldwise construction. `frozen_display` and `closed_module_constant`
+  (`constraints.rs:236`, `constraints.rs:4123`) freeze display elements the
+  same way.
+  - At the pin each is an `__init__` application the interpreter
+    evaluates.
+  - Probe: `tup[Tuple(1, Tag(8, "x"))]()` over a non-`ImplicitlyCopyable`
+    `Tag` prints `1 x`, where the pin rejects materializing the tuple
+    (`target/probes/plans/D/fieldwise2.mojo`).
+  - Delete those four functions' freezing arms and
+    `display_application`'s fallback (4, 4, 2, 6, and 10 references).
+    A construction becomes `ParamKind::Apply`, and `closed_argument` keys
+    instances by it.
+  - Closes R1727.
+  - Plan: `docs/comptime-evaluator-plan.md` §D5.
+  - Depends on R2696.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2698 The checker hands out compile-time results as `CtValue`
+  transport values**
+
+  `ct_value` and `ct_transport` (`checker/constraints.rs:2260`) fold the
+  builder's `ParamExpr` and wrap a symbolic one as `CtValue::Expr`.
+  `eval_associated_ct` hands that out to 19 callers in 8 checker files.
+  - Upstream's sema hands out the attribute itself.
+  - Delete the three functions. Callers take the folded `ParamExpr` and
+    read a constant through `as_constant`.
+  - Sites: `constraints.rs` (6), `type_resolution.rs` (6), `statements.rs`
+    (2), and one each in `annotations.rs`, `comptime_validation.rs`,
+    `generics.rs`, `declarations.rs`, and `checker.rs`.
+  - Plan: `docs/comptime-evaluator-plan.md` §D6.
+  - Depends on R2697.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2699 A type's value argument is a `CtValue`, so a symbolic one is
+  a parameter expression wrapped as a value**
+
+  `TyArg::Val(CtValue)` holds a symbolic argument as
+  `CtValue::Expr(ParamExpr)`, where upstream's type parameter is one
+  `TypedAttr`, closed or not.
+  - Sites: 483 `TyArg::Val` references in 59 files, and 218
+    `CtValue::Expr` references in 42 files (`mojito-types` 47, checker
+    108, MIR 25, `native` 22, `mojito-symbol` 6).
+  - `TyArg::Val` holds a `ParamExpr`, and `CtValue::Expr` is deleted.
+    Bump the MIR text schema. Mangling and the specialization key read the
+    closed constant, so their spellings do not change.
+  - The plan pass sizes the cut-over crate by crate. If it is more than
+    one session, it splits into chained entries, each deleting one crate's
+    uses.
+  - Plan: `docs/comptime-evaluator-plan.md` §D7.
+  - Depends on R2698.
+  - Model: Opus, Planned.
+
 - [ ] **R1731 A callee with a callable compile-time parameter, or a
   parameter holding a function, is no compile-time application**
 
@@ -181,7 +309,7 @@ slice.
     `ct_func_symbol("inc")`); admit `callable_bound` binders and
     function-typed slots.
   - Found while landing R1644 (2026-10-30).
-  - Depends on nothing.
+  - Depends on R2696 (Redesign D's slice, which closes this entry).
   - Model: Fable, Not Planned.
 
 - [ ] **R1727 A `@fieldwise_init` struct that declares another `__init__`
@@ -202,7 +330,7 @@ slice.
   - Probe: `tup[Tuple(1, Tag(8, "x"))]()` over `p: Tuple[Int, Tag]` fails
     the same way; the pin prints `1`, `x`.
   - Found while landing R1529 (2026-10-30).
-  - Depends on nothing.
+  - Depends on R2697 (Redesign D's slice, which closes this entry).
   - Model: Opus, Not Planned.
 
 - [ ] **R1728 A module display constant is a raw element list, not its
@@ -236,8 +364,9 @@ slice.
     read (`BoundDisplay`). `module_values` is serialized, so this bumps
     `PACKAGE_FORMAT`.
   - Found while landing R1529 (2026-10-30), from R901's probe.
-  - Depends on R1530 and R1643.
-  - Model: Fable, Not Planned.
+  - Depends on R1530, R1643, and R1730 (the `__literal_size__`
+    constructor).
+  - Model: Opus, Not Planned.
 
 - [ ] **R1730 The bundled `Array`'s list-literal constructor lacks
   upstream's `__literal_size__` parameter**
@@ -256,6 +385,308 @@ slice.
     constructor with no own parameters.
   - Found while landing R1529 (2026-10-30).
   - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2724 Concrete MIR has no list of the ops a backend must implement**
+
+  Concrete verification rejects ten parametric ops and admits the other
+  77 of `MirInstr`'s 87 by default, so neither backend knows which ops
+  are its contract. Each op's effects are three private predicates that
+  disagree (R2072).
+  - The lever: `mir/core.rs`, one row per op concrete MIR may hold:
+    mnemonic, upstream op, effects (`pure`, `reads`, `writes`,
+    `may_trap`, `calls`), operand typing. A pending list holds each
+    non-core op still produced, naming the entry that removes it.
+  - `verify/concrete.rs` rejects any op that is neither core nor pending.
+  - Sites: `cse::free_of_effects` (`analysis/cse.rs:105`),
+    `hoist_trivial_invariants::may_trap` (`:297`), and
+    `copy_calls::writes_nothing` (`mir/copy_calls.rs:347`) read the
+    table; `struct.create` becomes pure there.
+  - Add a "Core MIR" section to `docs/architecture.md` pointing at
+    `docs/core-mir-plan.md` (G1).
+  - Done when the R2072 probes merge and hoist the construction, and
+    `scripts/smoke --suites` passes.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2725 `pop.offset` lowers to `binary add`, so `binary` means
+  pointer arithmetic as well as a lane op**
+
+  `lower_expr/mlir_op.rs:147` emits `binary add` over a pointer and an
+  `index` (5,430 times in a 161-fixture sample), and the VM's
+  `apply_binop` and `apply_infix` also keep pointer subtraction and
+  equality, membership, string `+`, and mixed numeric promotion.
+  - The lever: `Pop { op: PopOp::Offset }`, beside `PointerToIndex`;
+    the core typing of `binary` and `unary` is lanes of one scalar or
+    SIMD storage type, or `Bool`.
+  - Sites: `mlir_op.rs` (1); `vm/values.rs::apply_binop` (4 pointer
+    arms); `vm/runtime.rs::apply_infix` (membership, string, and
+    promotion paths, 11 references); Pliron `lower/binops.rs` (the
+    pointer arm at `:53`).
+  - Remove `binary` over a pointer from R2724's pending list.
+  - Done when concrete verification finds no `binary` over a pointer in
+    `scripts/smoke --suites`, and the pointer fixtures run on both
+    backends.
+  - Depends on R2724, whose pending list this edits.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2726 `external_call` is a `call` to a name no function has**
+
+  The FFI call reaches both backends as `call @external_call` (1,951 in
+  483 fixtures), which the VM and Pliron each recognize by name. Upstream's
+  is the op `pop.external_call`.
+  - The lever: `MirInstr::ExternalCall { dest, symbol, args }`, emitted
+    where `checker/ffi_calls.rs` types an `external_call[...]`.
+  - Sites: `checker/ffi_calls.rs` (15) for what it records;
+    `vm/dispatch.rs` (4) and `vm/libc.rs` (10), keyed by the op's symbol;
+    Pliron `lower/externs.rs` (13) and `lower/instr.rs` (2);
+    `BUILTIN_CALLEES` loses the row.
+  - Bump the MIR text schema.
+  - Depends on R2724, whose core table gains the op.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2727 `Pointer.alloc`, `alloc_aligned`, `unsafe_dangling`, `free`,
+  and `unsafe_free` are checker rules both backends implement by name**
+
+  Upstream declares them as library bodies over `external_call`; Mojito
+  answers them in the checker (`POINTER_RULE_MEMBERS`) and each backend
+  implements the call (3,786, 655, and 7,525 uses in 483 fixtures).
+  - The lever: declare the members verbatim over `external_call` to the
+    runtime's `mjrt_alloc` and `mjrt_free` (`native-core/src/rt_abi.rs`
+    `:139`, `:151`); symbols and signatures stay, so no ABI bump.
+  - Withdraws `free` (absorbs R2444) and declares `unsafe_free` with
+    upstream's signature (absorbs R2495).
+  - Sites: `checker/method_calls/builtin_types.rs` (`POINTER_RULE_MEMBERS`
+    and the `free`/`unsafe_free` arm, 3), `statics.rs` (7),
+    `inference.rs` (1); `vm/builtins.rs` (5 rows), `vm/dispatch.rs` (3),
+    `vm/invoke.rs` (2 arms); Pliron `lower/calls.rs` (3),
+    `lower/builtins.rs` (`free` arm), `lower/vars.rs` (1).
+  - The VM implements `mjrt_alloc` and `mjrt_free` in its external table
+    over the arena.
+  - Respell the eight fixtures' `.free()` as `.unsafe_free()` (R2444's
+    list).
+  - Depends on R2726, the op the bodies call.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2728 A `call` may name a builtin no program function declares**
+
+  `_mojito_abort` (1,511 in 483 fixtures), `_mojito_float_text` (95 in
+  76), and the checker's `len`, `abs`, `min`, `max`, `input`, and `range`
+  callees reach the backends as calls of names that only
+  `BUILTIN_CALLEES` and Pliron's `lower_call` know.
+  - The lever: `abort(message)` (`stdlib/std/os/os.mojo:88`) calls
+    `external_call["mjrt_abort"]` (`rt_abi.rs:261`); `_format_float`
+    (`builtin/_format_float.mojo:28`) calls the runtime formatter through
+    `external_call`; the checker resolves the numeric and IO callees to
+    the library functions their lang-item rows name, and rejects them
+    with no library linked.
+  - Sites: `checker/call_inference.rs:199–226` (9),
+    `checker/builtins.rs` (10); `vm/dispatch.rs` (10 arms),
+    `vm/builtins.rs` (`BUILTIN_CALLEES`, deleted); Pliron
+    `lower/calls.rs::lower_call` (9), `lower/builtins.rs`,
+    `lower/methods.rs` (1), `capability.rs` (1); the elaborator's `abs`
+    and `input` tests (`mono/specializer.rs:3285`, `:5032`).
+  - Concrete verification then rejects a `call` whose callee is no
+    program function.
+  - Depends on R2726, the op the bodies call, and R2727, which empties
+    the rest of `BUILTIN_CALLEES`.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2729 A method call may reach a backend with no resolved method**
+
+  `__len__` on a specialized pack's storage, the rounding dunders on a
+  scalar, and a pointer's `copy` and `__int__` arrive as `call.method`
+  with `resolved: None`, which `INTRINSIC_METHODS` and each backend answer
+  by name.
+  - The lever: the elaborator resolves each. A pack's `__len__` is its
+    constant count, the rounding dunders call `SIMD`'s declared members,
+    and `copy` and `__int__` call `Pointer`'s.
+  - Sites: `vm/invoke.rs` (5), `vm/frames.rs` (1), `vm/exec.rs` (1),
+    `vm/builtins.rs` (`INTRINSIC_METHODS`, deleted); Pliron
+    `lower/methods.rs` (2), `lower/builtins.rs` (1).
+  - Concrete verification rejects an unresolved `call.method`.
+  - Depends on R2727, which removes `free` and `unsafe_free` from the
+    list first.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2730 Concrete MIR keeps method calls, which upstream does not
+  have**
+
+  Upstream's method call is a `kgen.call` of the method with the receiver
+  as operand 0. Both backends keep a method-call path of their own (31,371
+  in 483 fixtures): the VM boxes and binds the receiver and applies result
+  adapters, and Pliron re-derives the receiver convention.
+  - The lever: once the elaborator names the instance, it emits a `call`.
+    A by-address receiver stays the `ref.make` it is, and a
+    `result_adapter` becomes an explicit `value.copy`.
+  - Sites: `mono/specializer.rs` (8), `substitute.rs`, and `spread.rs`;
+    `vm/invoke.rs::method_call` (`:148`), `vm/exec.rs::receiver_operand`
+    (`:119`), `vm.rs::runtime_method_name` (`:1643`), `vm/adapters.rs`;
+    Pliron `lower/methods.rs` (306 lines), `lib.rs:990`, `support.rs`
+    (3); the post-elaboration passes `automatic_inline`, `sroa`,
+    `mem2reg`, and `dead_arguments`, which see the new calls.
+  - Before elaboration `call.method` stays.
+  - Needs a plan pass: how the post-elaboration passes and the
+    `measure` ratchet take the new calls.
+  - Depends on R2729, so that every method call has a callee to name.
+  - Model: Opus, Planned.
+
+- [ ] **R2731 A subscript and a tuple literal reach the backends as ops of
+  their own**
+
+  `index.get` (4,669 in 483 fixtures), `index.multi`, and
+  `index.multi_set` are `__getitem__` and `__setitem__` calls or reads of
+  compiler-private storage. `tuple.make` (515 in 114) builds what
+  `struct.create` builds.
+  - The lever, in concrete MIR:
+    - a recorded subscript call becomes that `call`;
+    - a `TupleStorage` read (1,260 of a 161-fixture sample's, all of a
+      `!lit.ref.pack`) becomes `struct.extract` at a constant index;
+    - a `VariadicStorage` read calls `VariadicList.__getitem__`;
+    - `tuple.make` becomes `struct.create`.
+  - Sites: `mono/specializer.rs` (3 each), `spread.rs` (2 `Index`, 5
+    `MakeTuple`); `vm/exec.rs` (4 arms); Pliron `lower/subscripts.rs`,
+    `instr.rs` (3), `support.rs` (5), `lib.rs` (2).
+  - The four ops leave the core.
+  - Depends on R2730, since a subscript call becomes the `call` that
+    slice gives method calls.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2732 A `for` over a `VariadicList` iterates compiler-private
+  storage with three ops of its own**
+
+  The checker's `builtin` iteration protocol (`checker/iteration.rs:369`,
+  six producers) lowers to `iter.init`, `iter.has_next`, and `iter.next`
+  (566 each in 454 fixtures), where upstream calls the library's
+  `__iter__` and `__next__`.
+  - The lever: `VariadicList` and `ParameterList` iterate through their
+    declared `__iter__` (`builtin/variadics.mojo:587`, `:350`). A `*xs`
+    typed as the compiler's `VariadicPack` iterates as its
+    `VariadicList`. The abstract `List`/`Set`/`Dict`/range seams reject
+    without the linked library.
+  - Owned iteration then copies, as the pin's does (absorbs R32).
+  - Deletes `MirInstr::GetIter`, `HasNext`, and `Next`.
+  - Sites: `checker/iteration.rs` (6); `mir/lower_stmt.rs:519`,
+    `lower_expr/ctrl.rs`; `verify/iteration.rs`, `regs.rs`, `instr.rs`;
+    analysis `scan.rs`, `moves.rs`, `register_loans.rs`, `interior.rs`,
+    `inline_parametric.rs` (2); `vm/exec.rs` (3 arms) and
+    `variadic_list_span`; Pliron `lower/iter.rs` (404 lines),
+    `instr.rs`, `support.rs`.
+  - Bump the MIR text schema.
+  - Depends on R2724.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2733 `pointer.take` and `pointer.destroy` are ops of their own
+  below drop elaboration**
+
+  Upstream's `take_pointee` and `destroy_pointee` bodies are a
+  `lit.load.consume`, which `LowerLIT` makes a load, plus a destructor
+  call. Mojito keeps both ops to the backends (470 in 187 and 2,100 in 457
+  fixtures).
+  - The lever: `lower-lit` rewrites `pointer.take` as a `pointer.convert`
+    to an untracked `!lit.ref` and a `ref.read`. It rewrites
+    `pointer.destroy` as that plus the `call` of its named destructor, or
+    as nothing when it names none.
+  - Ownership and drop elaboration still read the ops before
+    `lower-lit`.
+  - Sites: `analysis/lower_lit.rs`; `vm/exec.rs` (2 arms); Pliron
+    `instr.rs`, `support.rs`, `lib.rs`; `mono/symbolic.rs` (2),
+    `specializer.rs` (1).
+  - The `uninit.*` ops are R2622's.
+  - Depends on R2724.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2734 `scalar.cast` casts a lane, tests for zero, or reads a
+  pointer's address, by its operand's type**
+
+  The op (4,189 in 471 fixtures) stands where upstream inlines
+  `SIMD.__init__` (`pop.cast`), `Bool.__init__` (`pop.cmp`), or reads
+  `pop.pointer_to_index`.
+  - The lever: `lower-lit` rewrites it by operand type into `simd.cast`,
+    `binary ne` against zero, or `Pop { PointerToIndex }`. A literal
+    operand stays `literal.materialize`.
+  - Sites: `analysis/lower_lit.rs`; `vm/exec.rs` (10), `runtime.rs` (2);
+    Pliron `lower/variants.rs` (6), `instr.rs`, `support.rs`; the folders
+    in `canonicalize.rs` (3), `hoist_trivial_invariants.rs` (3), `cse.rs`,
+    and `sccp.rs`.
+  - `scalar.cast` leaves the core. MIR lowering
+    (`lower_expr/ctrl.rs:79`, `expr_call.rs:154`) still emits it.
+  - Depends on R2724.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2735 `variant.take`, `variant.replace`, and `variant.set` each
+  carry a second meaning in a field**
+
+  `checked` makes a take or replace trap on a tag mismatch or not, and
+  `variant.set` destroys the old payload by tag through its `destructors`
+  list as well as writing.
+  - The lever: `lower-lit` rewrites a checked take or replace as a
+    `variant.is` test, an abort arm, and the unchecked op, as upstream's
+    `take` asserts before `unsafe_take`. It rewrites `variant.set` as a
+    tag switch over named destructor calls (upstream's `Variant.__del__`),
+    then the write.
+  - Both fields go.
+  - Sites: `vm/exec.rs` (3), Pliron `lower/variants.rs` and `instr.rs`
+    (3), `support.rs`; `mono/specializer.rs` (2); analysis `moves.rs` (4),
+    `loans.rs`, `scan.rs`, `interior.rs`.
+  - Bump the MIR text schema.
+  - Depends on R2724.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2736 A drop or copy with no named member runs code chosen by its
+  operand's type in each backend**
+
+  Every concrete drop is unnamed, so Pliron's `emit_drop` and the VM walk
+  the type. In a 161-fixture sample, 5 `drop.var`s of a `Variant` storage
+  run code, and all 9,516 `drop.reg`s drop a `!kgen.string`, which
+  `drop_runs_no_code` does not call trivial. No rule bounds a by-type
+  copy (40,368 `var.use copy` in 483 fixtures).
+  - The lever: after elaboration, `lower_drops` (`mir/drop_calls.rs:36`)
+    expands an unnamed drop that runs code into per-element named drops
+    (R2735's tag switch for a `Variant`), then erases every drop that
+    runs none. `drop.*` leaves the core.
+  - The core typing of a constructor-less copy requires
+    `MirDeclarations::copy_is_identity`. A failing copy is fixed in this
+    slice.
+  - Sites: `mir/drop_calls.rs`, `mir.rs::drop_runs_no_code` (`:799`);
+    Pliron `lower/drops.rs` (389 lines) and `release.rs` (445); the VM's
+    drop by type.
+  - Depends on R2735, whose tag switch a `Variant` drop uses.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2737 A pure op's value is computed by the folder and again by the
+  VM**
+
+  `MirInstr::folded_constant` (`mir/ir.rs:3368`, over
+  `param_expr::fold::fold_infix`) and the VM's `apply_infix`,
+  `numeric_op`, and `simd_binop` each compute `binary`, `unary`, and the
+  `simd.*` ops. Upstream's folder is its interpreter's semantics.
+  - The lever: one evaluator per op in `mojito-types::mlir`, beside the
+    `pop_*_lane` functions, which the folder and the VM both call. The
+    core table names it.
+  - A unit test runs every pure core op's evaluator against the VM arm on
+    a lane grid.
+  - Sites: `mir/ir.rs` (`folded_constant`, `fold_binary`), `fold.rs`;
+    `vm/runtime.rs` (`apply_infix`, `numeric_op`, `simd_binop`),
+    `vm/values.rs`.
+  - `fold_infix` keeps only what parameter expressions need.
+  - Depends on R2725, which leaves `binary` one meaning to share.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2738 The core list still has a pending list beside it**
+
+  Once every slice has landed, the pending list in `mir/core.rs` is empty,
+  but concrete verification and both backends still carry the arms it
+  allowed.
+  - The lever: delete the pending list. Concrete verification admits the
+    core table's ops alone, and each backend's dispatch keeps one arm for
+    the non-core ops, which reports a verifier bypass.
+  - `docs/architecture.md`'s "Core MIR" section lists the core ops and
+    what F builds on (`docs/core-mir-plan.md`, "What G leaves in place
+    for F").
+  - Depends on R2725, R2726, R2727, R2728, R2729, R2730, R2731, R2732,
+    R2733, R2734, R2735, R2736, and R2737, the slices that empty the list,
+    and R2622, which removes the `uninit.*` ops.
   - Model: Opus, Not Planned.
 
 - [ ] **R2075 A callable's `where` clauses are emitted eagerly from a
@@ -302,7 +733,7 @@ slice.
   - Probe: a trace where `publish_constraints` fills an empty slot fires
     for no callable while the bundled library packages.
   - Found while landing R1948 (2026-11-09).
-  - Depends on nothing.
+  - Depends on R2696 (Redesign D's slice, which closes this entry).
   - Model: Fable, Not Planned.
 
 - [ ] **R2074 `stack-reuse` counts a `ref.make` of a slot as an escape**
@@ -353,7 +784,7 @@ slice.
   - The lever: list `MakeStruct` of a register-passable trivial result in
     `free_of_effects`, then check that both backends read a merged or
     hoisted construction as a value no reader writes.
-  - Depends on nothing.
+  - Depends on R2724 (Redesign G's slice, which closes this entry).
   - Model: Opus, Not Planned.
 
 - [ ] **R1429 An erased (`_REMOVED_ARG`) instance spells a capturing
@@ -2080,7 +2511,7 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     into the list, where upstream's `consume_elements` moves it once:
     `var a = [mk(1), mk(2)]; print(a[0].n)` over an `M` whose move
     initializer adds 1000 prints `1001` at the pin, `2001` in Mojito.
-  - Depends on nothing.
+  - Depends on R2732 (Redesign G's slice, which closes this entry).
   - Model: Opus, Not Planned.
 
 - [ ] **R1613 A list display of elements that are not `Deinitable` fails to
@@ -4619,7 +5050,8 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     the pin prints `[6, 9, 14, 21]`; the non-parametric `Plain.sub`
     already runs (`assets/ok/generic_function_value_binder.mojo`).
   - Found while landing R2110 (2026-11-12).
-  - Depends on nothing.
+  - Depends on R2699 (a symbolic symbol becomes a parameter-expression
+    argument).
   - Model: Fable, Not Planned.
 
 - [ ] **R2142 A callable default cannot apply an earlier generic callable
@@ -5266,7 +5698,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `` __mlir_type.`!kgen.none` `` where upstream writes
     `NoneType._mlir_type`, which fails the same way at `_plugin/_trait.mojo`'s
     `OptionalReg[...] = None` members. Restore it once this lands.
-  - Depends on nothing.
+  - Depends on R2696 (Redesign D's slice, which closes this entry).
   - Model: Opus, Not Planned.
 
 - [ ] **R1942 A lifted compile-time expression calling a local
@@ -5452,7 +5884,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     type alias to its struct too, as `SIMD[...](x)`, `Pt(1)`, and a
     struct's `Self(...)` already lift (found while landing R1791).
   - Found while landing R1641 (2026-10-29).
-  - Depends on nothing.
+  - Depends on R2695 (Redesign D's slice, which closes this entry).
   - Model: Opus, Not Planned.
 
 - [ ] **R2171 A compile-time call of a nested `def` the check cannot
@@ -6427,7 +6859,8 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Probe: `var h = twice[m]` then `h()` runs; only the `comptime`
     binding fails.
   - Found while landing R452 (2026-11-12).
-  - Depends on nothing.
+  - Depends on R2699 (a symbolic symbol becomes a parameter-expression
+    argument).
   - Model: Fable, Not Planned.
 
 - [ ] **R2153 A struct's `comptime` member holding a function is no value
@@ -6515,7 +6948,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - A call through a `comptime` constant is now the call of the function it
     folds to (R1707); a binder folds only per instance.
   - Found while planning R1707 (2026-11-12).
-  - Depends on nothing.
+  - Depends on R2696 (callable binders become applications).
   - Model: Fable, Planned.
 
 - [ ] **R2175 A non-struct type has no metatype**
@@ -6578,7 +7011,8 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `Bool.__init__` calls, already builds as an application.
   - Found while landing the callee shapes a signature applies (2026-10-06).
   - Depends on R386, which gives the parameter domain a value meta for a
-    `Float64` and a `String`.
+    `Float64` and a `String`, and R2696 (Redesign D's slice, which closes
+    this entry).
   - Model: Fable, Not Planned.
 
 - [ ] **R2043 An `Array` display's constant subscript in a signature is no
@@ -7056,7 +7490,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     (`Tag[Bool(mlir_value=b)]` over `b: Bool`) can then pin "no matching
     function in initialization" with `# expect:`.
   - Found while landing R1788 (2026-11-02).
-  - Depends on nothing.
+  - Depends on R2695 (Redesign D's slice, which closes this entry).
   - Model: Opus, Not Planned.
 
 - [ ] **R2000 A construction through a module type alias in a module
@@ -7078,7 +7512,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Probe: `assets/ok/module_type_alias_reads.mojo` runs (it fails in
     `run`, `vm_ok`, `verify`, and `roundtrip` today).
   - Found while landing R1996 (2026-11-07).
-  - Depends on nothing.
+  - Depends on R2695 (Redesign D's slice, which closes this entry).
   - Model: Opus, Not Planned.
 
 - [ ] **R1846 A `SIMD[…]` type application before `SIMD`'s shell
@@ -9722,7 +10156,7 @@ retained on purpose and re-probed rather than fixed; they are listed in
     callee's inline level (the target `declared_collector` finds), and
     move the statement and operator rules into the same ordered walk.
   - Found while landing R1991 (2026-11-08).
-  - Depends on nothing.
+  - Depends on R2695 (the callee is the resolved overload).
   - Model: Opus, Not Planned.
 
 - [ ] **R2050 A read of a function-local `comptime` application is
@@ -10275,7 +10709,7 @@ retained on purpose and re-probed rather than fixed; they are listed in
     `conformance/fixtures/projected_pointer_subscript.mojo` for this name
     alone; respelled, it accepts them.
   - Found while landing R2416 (2026-11-20).
-  - Depends on nothing.
+  - Depends on R2727 (Redesign G's slice, which closes this entry).
   - Model: Opus, Not Planned.
 
 - [ ] **R2456 An instance method named through its type reports a
@@ -10329,6 +10763,411 @@ below is a candidate port toward Mojo's shape, and a port is preferred over any
 new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
+
+- [ ] **R2709 An operand's simple conversions are adjustments, not nodes**
+
+  A literal's materialization, a scalar cast, a `rebind`, a truthiness
+  test's `__bool__`, an index's `__mlir_index__`, and a function's inflation
+  to a `def(...)` bound are `SemanticAdjustment`s on the operand's node.
+  Upstream's emitter emits each as an op on the operand's value.
+  - The lever: the wrapping mechanism of `docs/implicit-operations-plan.md`
+    (C2a). The check records an `ImplicitOp` on the operand's emitted node.
+    The seal allocates a wrapper node per op and maps the parent's operand
+    to it.
+  - Deletes `MaterializeLiteral`, `ScalarCast`, `ConvertedArgument`,
+    `Rebind`, `Truthiness`, `IndexNormalization`, and `InflateFunction`.
+  - Sites:
+    - `mir/lower_expr/entry.rs` (`expr`, `rebind_value`,
+      `expr_with_adjustments`);
+    - `mir/lower_expr/ctrl.rs`'s condition lowering;
+    - `mir/facts.rs` accessors (`rebind_target`, `is_truthiness_test`,
+      `truthiness_call`, `index_normalization`, `literal_materialization`);
+    - `node_adjustments` (`mojito-checked/src/checked.rs`);
+    - the checker's 26 `truthiness_condition` and 3 `rebind_assertion`
+      writes.
+  - Done when the seven variants are gone, and `emit-mir` of
+    `indexer_normalization.mojo`, `collection_truthiness.mojo`,
+    `and_or_left_operand_converts.mojo`, and a sample of the `rebind[`
+    fixtures is unchanged.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2710 An `@implicit` conversion is ten records on its operand, not
+  one op**
+
+  An `@implicit` constructor conversion spreads over `ImplicitConversion`
+  and nine companion adjustments at one span. `Flatten::expr_with_adjustments`
+  (`mir/lower_expr/entry.rs:190`) reassembles them, where upstream's
+  `emitImplicitConversionToType` emits the constructor's call.
+  - The lever: one `ImplicitConstruct` wrapper op whose fields are the
+    constructor's `SymbolRef`, the result type, the struct arguments, what
+    it raises, the source-literal parameter, the materialization, how it
+    takes its source, and whether its result is indirect (plan C2b).
+  - Deletes `ImplicitConversion`, `ConversionResultType`,
+    `ConversionRaises`, `ConversionInstantiatedArguments`,
+    `ConversionSourceLiteral`, `ConversionMaterializesSource`,
+    `ConversionIndirectResult`, `ConversionReadsSource`, and
+    `BorrowConversionSource`, and the `NodeFacts` fields that feed them.
+  - `RaiseConversion` stays for R2718.
+  - Sites:
+    - `entry.rs` lines 222–476 (`apply_conversion`,
+      `borrowed_conversion_source`, `conversion_source_loans`);
+    - `facts.rs` (`implicit_conversion`, `conversion_source_literal`,
+      `conversion_materialization`, `conversion_reads_source`, the
+      `aggregate_borrows` arm);
+    - the checker's 14 `implicit_conversion` writes (`checker.rs`,
+      `method_calls/selection.rs`, `origins/actuals.rs`, `operators.rs`,
+      `indexing.rs`).
+  - Done when the nine variants are gone, and `emit-mir` of a sample of
+    the 68 `@implicit` fixtures and the `StringSlice` view-conversion
+    fixtures is unchanged.
+  - Depends on R2709, which builds the wrapping mechanism.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2711 A materialized temporary is an owner field on eight
+  adjustments, not a node**
+
+  A temporary held in a hidden slot so a borrow has a place is recorded
+  as `MaterializeBorrowSource`, or as a `materialized` field on seven
+  other variants. Upstream holds the temporary in a slot for as long as
+  its borrower lives.
+  - The lever: a `MaterializeTemporary { owner, mutable }` wrapper node
+    (plan C2c).
+  - Deletes `MaterializeBorrowSource`, and the `materialized` field of
+    `MaterializeLiteral`'s op, `BorrowRefArguments`, `BorrowViewResult`,
+    `ConstructCollection`, `ConstructArrayLiteral`, `ParamValue`,
+    `CallableCaptureAccesses`, and `PointerToPlace`.
+  - Deletes `materialized_borrow_owner` and
+    `materialized_borrow_mutability`.
+  - Sites:
+    - their 19 MIR call sites (`calls.rs` 8, `lower_stmt.rs`, `entry.rs`,
+      `facts.rs`, `call_results.rs`, `mir.rs`);
+    - `Flatten::materialize_borrow_slot`;
+    - the 21 `materialized:` sites in `checked.rs` and the 9 in
+      `checked/rewrite_types.rs`;
+    - the checker's 5 `MaterializeBorrowSource` builders.
+  - Done when no adjustment carries an owner, and `emit-mir` of the
+    `assign_*_view_temporary_*` fixtures is unchanged.
+  - Depends on R2709, which builds the wrapping mechanism.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2712 Copies, borrows, and transfers are adjustments, not ops**
+
+  A place copied into an owning context, a borrowed reference, a
+  compile-time load, a copied consuming receiver, a `^` transfer's
+  verdict, and a `__del__`'s destroyed receiver are adjustments.
+  Upstream's emitter emits them as ops (`emitCopyOfValue`, `emitBValue`,
+  `emitTransfer`).
+  - The lever: `Copy`, `Borrow { mutable }`, and `LoadNoCopy` wrapper
+    nodes. The `TransferVerdict` becomes a field of `CheckedOp::Transfer`
+    (plan C2d).
+  - Deletes `BorrowShared`, `BorrowMutable`, `CopyPlaceValue`,
+    `CompileTimeLoad`, `ImplicitlyCopyConsumingReceiver`, `Transfer`, and
+    `ExplicitDestroy`.
+  - Sites:
+    - `entry.rs`'s borrow arm and `loads_compile_time_result`;
+    - `facts.rs` (`borrow_mutability`, `transfer_verdict`,
+      `destroyed_receiver`, `implicitly_copies_consuming_receiver`);
+    - `calls.rs` (10);
+    - the checker's `reference_value_use` (11), `copy_place_value_use`
+      (8), and `compile_time_load` writes.
+  - Done when the seven variants are gone, and `emit-mir` of
+    `chained_comparison_operand_copy.mojo`,
+    `augmented_store_copies_nothing.mojo`, and the transfer fixtures is
+    unchanged.
+  - Depends on R2709, which builds the wrapping mechanism.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2713 How an argument or a result passes is six flags, not the
+  op's form**
+
+  Whether a read argument passes by value or by address, a `mut` argument
+  keeps its place, a `deinit` receiver is consumed by address, and a
+  result returns through a slot are the flags `RetainCallPlace`,
+  `BorrowReadArgument`, `RegisterPassableRead`, `RegisterPassableConsume`,
+  `RegisterPassableResult`, and `IndirectResult`. Upstream decides each
+  one by the value category it emits, and by a `ByRefResult` argument.
+  - The lever (plan C2e):
+    - an argument becomes R2712's `Borrow` node with a by-value or
+      by-address field;
+    - a consumed receiver becomes a `Consume { by_address }` wrapper;
+    - the result-producing ops gain a `result: Direct | Slot` field.
+  - Deletes the six variants.
+  - Sites:
+    - `facts.rs` (`register_passable_read` with 10 call sites,
+      `register_passable_consume`, `register_passable_result`,
+      `indirect_result` with 10, `unconverted_indirect_result`,
+      `lends_to_view`, `binds_temporary`);
+    - `call_results.rs`;
+    - the `indirect_result` op filter in `node_adjustments`;
+    - the checker's `borrowed_read_call_place` (11) and `call_place_use`
+      writes.
+  - Done when the six variants are gone, and `emit-mir` of the
+    memory-only `read`/`mut` argument fixtures and the raising-call
+    fixtures is unchanged.
+  - Depends on R2712, whose `Borrow` node the arguments become.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2714 A reference result read as a value is an adjustment, not a
+  read op**
+
+  A call returning a reference that is read through is marked
+  `ReferenceResult`, and MIR's 26 `reference_result` call sites decide
+  where to emit the `ReadRef`. Upstream emits the read explicitly on the
+  reference.
+  - The lever: a `ReadReference` wrapper over the call node, and a
+    `FieldRef(step)` op for `reflect[T].field_ref[i](s)` (plan C2f).
+  - Deletes `ReferenceResult` and `ReflectedField`.
+  - Sites:
+    - `reference_result`'s call sites (`calls.rs`, `mir.rs`, `facts.rs`,
+      `lower_expr/{calls,entry,expr_access,expr_call}.rs`,
+      `lower_stmt.rs`);
+    - `entry.rs`'s `reference_result_value`;
+    - `reflected_field`;
+    - the checker's 16 `ReferenceResult` builders.
+  - Done when both variants are gone, and `emit-mir` of the `ref`-returning
+    accessor fixtures and a sample of the `reflect[` fixtures is unchanged.
+  - Depends on R2709, which builds the wrapping mechanism.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2715 Pointer and uninitialized-storage operations are
+  adjustments on rewritten method calls**
+
+  The checker rewrites `__get_address_as_owned_value(p)` into a spelled
+  `unsafe_take_pointee` method call carrying `PointerStorageTake`
+  (`checker/operators.rs:1279`), and records the other pointee and
+  storage operations the same way. Upstream's parser emits the address
+  builtins as builtin nodes, and the storage marks are `__mlir_op` ops.
+  - The lever: an `Address(AddressOp, operands)` op that replaces the
+    syntax op, through R2717's mechanism (plan C2g).
+  - Deletes `PointerToPlace`, `LitRefPlace`, `PointerStorageTake`,
+    `PointerStorageDestroy`, `UninitStorageMake`, `UninitStorageWrite`,
+    `UninitStorageTake`, `UninitStorageDestroy`, `PointerWrite`,
+    `MarkInitialized`, and `MarkDestroyed`.
+  - Sites:
+    - `checker/operators.rs` (7), `method_calls/mlir_op.rs` (4), and
+      `method_calls/builtin_types.rs` (3);
+    - `mir/lower_expr/expr_method.rs` (7) and `expr_call.rs`;
+    - `hir.rs:2137`;
+    - `facts.rs` (`litref_place_operand`, the
+      `aggregate_borrows_unmaterialized` arm).
+  - Done when the eleven variants are gone, and `emit-mir` of
+    `variant_payload_moved_in.mojo` and the `MaybeUninit`/`UnsafePointer`
+    fixtures is unchanged.
+  - Depends on R2717, which builds the replacing mechanism, and R2711,
+    which removes `PointerToPlace`'s owner.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2716 Variant operations are adjustments on method calls**
+
+  `Variant`'s tag read, `isa`, projection, set, take, replace, and
+  construction are method calls carrying one of eight `Variant*`
+  adjustments. Upstream's are `pop.variant.*` ops.
+  - The lever: a `Variant(VariantOp, operands)` op with its alternatives
+    and index, replacing the call op through R2717's mechanism (plan C2h).
+  - Not here: moving `Variant` out of `TyKind` into the library, which is
+    planned with Redesign G.
+  - Deletes `ConstructVariant`, `ConstructVariantInitWith`, `VariantTag`,
+    `VariantIs`, `VariantProject`, `VariantSet`, `VariantTake`, and
+    `VariantReplace`.
+  - Sites:
+    - `checker/inference.rs` (12);
+    - `mir/lower_expr/expr_call.rs` (16);
+    - `lower_stmt.rs`'s `variant_projection_index` (6);
+    - `hir.rs:642`.
+  - Done when the eight variants are gone, and `emit-mir` of the 14
+    `Variant[` fixtures is unchanged.
+  - Depends on R2717, which builds the replacing mechanism.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2717 A builtin MLIR op is an adjustment on the call that spells
+  it**
+
+  `__mlir_op.X(…)`, `llvm_intrinsic`, and the `kgen`/`pop` builtins check
+  as calls carrying one of 16 adjustments (`MlirOp`, `PopArrayGet`, …),
+  where upstream emits the op itself.
+  - The lever: the replacing mechanism of the plan (C2i). The check
+    records `NodeFacts::operation`, the op it decided the occurrence is,
+    and the seal installs it as the node's op with the syntax op's
+    operands, as it already does for spelled constructions.
+  - Adds `Mlir(MlirOpKind, operands)`.
+  - Deletes `MlirOp`, `MlirPointerOp`, `MlirAtomicOp`, `LlvmIntrinsic`,
+    `KgenStructExtract`, `KgenStructLoadIndirect`, `KgenSourceLoc`,
+    `PopSimdShuffle`, `SimdShuffle`, `PopArrayRepeat`, `PopArrayGet`,
+    `PopArrayReplace`, `PopArrayGep`, `DtypeConstant`, `SimdLength`, and
+    `ParamListAddress`.
+  - Sites:
+    - `checker/method_calls/{mlir_op,pop_ops,pop_array_ops,llvm_intrinsic,pointer_ops,atomic_ops}.rs`
+      (25);
+    - `mir/lower_expr/mlir_op.rs` (16);
+    - `expr_call.rs` (3);
+    - `facts.rs` (`is_dtype_constant`, `simd_length`);
+    - `checker/indexing.rs`.
+  - Done when the sixteen variants are gone, and `emit-mir` of a sample
+    of the 41 `__mlir_op` fixtures and the SIMD shuffle fixtures is
+    unchanged.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2718 A call's selected callee and application are adjustments
+  beside its op**
+
+  A call's resolved callable, selected contract, instantiated arguments,
+  method parameter declarations, callable contract, conventions, capture
+  accesses, and error conversion are eight adjustments beside the
+  `Call`/`MethodCall`/`Invoke` op. Upstream's `kgen.call @callee<…>`
+  carries them as the op's own attributes.
+  - The lever: a `callee: CheckedCallee` field on the three call ops,
+    which the seal sets from the call's facts (plan C2j).
+  - Deletes `ResolveCallable`, `SelectedCall`, `InstantiatedArguments`,
+    `ParameterizedMethodCall`, `InstantiatedCallableContract`,
+    `CallConventions`, `CallableCaptureAccesses`, and `RaiseConversion`.
+  - Sites:
+    - `facts.rs` accessors and their call sites: `instantiated_args` (15),
+      `call_capture_accesses` (12), `receiver_convention` and
+      `argument_binding` (11), `raise_conversion` (13),
+      `resolved_callable`, `instantiated_callable_contract`, and
+      `call_contract`;
+    - `node_adjustments`;
+    - `checked/encoding.rs`.
+  - The checker's `overload_target`, `selected_call`,
+    `generic_instantiation`, and `method_instantiation` writes stay
+    facts. Only the seal changes.
+  - Done when the eight variants are gone, and `emit-mir` of the
+    call-application fixtures (`docs/call-application-plan.md`) and the
+    raising-call fixtures is unchanged.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2719 A call's loans are adjustments, not part of its callee
+  record**
+
+  The arguments a view construction borrows, a view result's interior
+  tags, an interior reference, and the interiors a call invalidates are
+  `BorrowRefArguments`, `BorrowViewResult`, `InteriorReference`, and
+  `InvalidateInteriors`.
+  - The lever: fields of R2718's `CheckedCallee` (plan C2k).
+  - Deletes the four variants.
+  - Sites:
+    - `facts.rs` (`call_anchors_arguments` with 11 call sites,
+      `borrows_view_result`, `reference_places`, `interior_references`,
+      `interior_invalidations`, `aggregate_borrows_unmaterialized`,
+      `construction_origin_loans`);
+    - the checker's `interior_reference` (6) and `interior_invalidations`
+      (10) writes, and its 7 `BorrowViewResult` builders.
+  - Done when the four variants are gone, and `emit-mir` of
+    `assign_interior_view_to_other_local.mojo` and the interior
+    invalidation fixtures is unchanged.
+  - Depends on R2718, whose record the loans join, and R2711, which
+    removes their owner fields.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2720 A rewritten operator or receiver call is an adjustment on
+  the syntax op**
+
+  `T.method(x, …)`, a reflected operator (`1 + m`), a chained comparison,
+  a call through a callable field, and a call on a subscripted element
+  keep their syntax op, and carry the rewrite the check chose as an
+  adjustment.
+  - The lever: the rewritten op replaces the syntax op through R2717's
+    mechanism (plan C2l):
+    - a `MethodCall` on the first argument;
+    - the swapped dunder call;
+    - a `Compare` chain;
+    - an indirect call over the field or element read.
+  - Deletes `ReceiverFromFirstArgument`, `ReflectedOperator`,
+    `CompareLinks`, `FieldInvocation`, and `ElementInvocation`.
+  - Sites:
+    - `facts.rs` (`compare_links`, `element_invocation`);
+    - `mir/lower_expr/ctrl.rs`, `expr_call.rs`, and `expr_method.rs`;
+    - `checker/method_calls/{type_receivers,statics}.rs`.
+  - Done when the five variants are gone, and `emit-mir` of
+    `bound_operator_requirement_call.mojo`,
+    `chained_comparison_operand_copy.mojo`, and the stored-closure field
+    fixtures is unchanged.
+  - Depends on R2717, which builds the replacing mechanism, and R2718,
+    whose callee record the rewritten calls carry.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2721 Augmented stores, tuple unpacking, and `for` protocols are
+  adjustments on their statements**
+
+  `x[i] += v`, `counter += 2`, `a, b = t`, and a `for` loop carry their
+  getter and setter pair, `__iadd__` call, per-element accessors, or
+  iteration protocol as `AugmentedSubscript`, `SubscriptWriteBack`,
+  `AugmentedInPlace`, `TupleUnpack`, and `Iterate`.
+  - The lever: each becomes the statement or expression op's own fields
+    (plan C2m).
+  - Deletes the five variants.
+  - Sites:
+    - `lower_stmt.rs` (`augmented_subscript`, `augmented_in_place_contract`,
+      `tuple_unpack_plan`);
+    - `subscript_write_back` (`calls.rs`, `write_back.rs`);
+    - `hir.rs:1855`;
+    - `checker/statements.rs`.
+  - Done when the five variants are gone, and `emit-mir` of a sample of
+    the `] +=` fixtures, `tuple_unpack_call.mojo`, and
+    `unpack_assign_call_over_viewed_local.mojo` is unchanged.
+  - Depends on R2718, whose callee record the call pairs carry.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2722 A display or type construction is an adjustment naming
+  the construction**
+
+  A collection or array display, a spelled construction, and a
+  type-parameter, pack-element, or reflected-type construction carry one
+  of six adjustments that point lowering at the construction. Upstream
+  emits a display as its constructor's call.
+  - The lever: the construction's call op replaces the sugar's op. The
+    seal already substitutes spelled constructions (`emitted.rs`,
+    `substituted`) (plan C2n).
+  - Deletes `SpelledConstruction`, `ConstructCollection`,
+    `ConstructArrayLiteral`, `ConstructTypeParam`, `ConstructPackElement`,
+    and `ConstructType`.
+  - Sites:
+    - `checker/inference.rs` (5), `emit.rs` (3), `call_inference.rs`,
+      `initializer_list.rs`, and `builtins.rs`;
+    - `emitted/seal.rs`;
+    - `mir/lower_expr/expr_call.rs` (5), `ctrl.rs` (3), and
+      `expr_method.rs`.
+  - Done when the six variants are gone, and `emit-mir` of the list,
+    dict, and set display fixtures and the `field_types()` construction
+    fixtures is unchanged.
+  - Depends on R2717, which builds the replacing mechanism, and R2711,
+    which removes the displays' owner fields.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2723 Compile-time tests and constants are adjustments, and
+  `SemanticAdjustment` still exists**
+
+  A parameter constant, a compile-time `if` or assertion's value, a
+  `comptime for` range, a lifted display or application, and an instance
+  assertion are the last seven adjustments. Upstream's are
+  `hlcf.comptime.if`, `kgen.param.assert`, and parameter-constant ops.
+  - The lever (plan C2o):
+    - a `ParamConstant` op;
+    - compile-time value fields on `IfExpr` and the `if`/`for`/`assert`
+      statement ops;
+    - a `ParamAssert` op.
+  - Deletes `ParamValue`, `ComptimeConditional`, `ComptimeCondition`,
+    `ComptimeIteration`, `ComptimeDisplay`, `ComptimeApplication`, and
+    `InstanceAssertion`.
+  - Then deletes `SemanticAdjustment`, `CheckedExpr::adjustments` and its
+    encoding attribute, `NodeFacts::adjustment`, and `node_adjustments`.
+  - Sites:
+    - `checker/comptime_validation.rs` (10);
+    - `mir.rs` (7);
+    - `checked/closure_uses.rs` (5);
+    - `checked.rs` (17);
+    - the checker's 20 `ParamValue` builders.
+  - Planned because Redesign D decides whether the lifted applications
+    stay as lifted functions.
+  - Depends on R2709, R2710, R2711, R2712, R2713, R2714, R2715, R2716,
+    R2717, R2718, R2719, R2720, R2721, and R2722, which delete every
+    other variant. Also on R1422, which deletes `SliceDescriptors`, and
+    R2697, Redesign D's slice that makes a lifted construction or display
+    an application.
+  - Model: Opus, Planned.
 
 - [ ] **R2396 Pre-check auto-parameterization reads an origin binder by
   its `Origin` spelling, so the parser keeps its `Origin[mut=…]` special
@@ -10387,7 +11226,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     structural verifier rule that a `DefVar` source matches its slot type
     then pins it.
   - Found while landing R865 (2026-10-14).
-  - Depends on nothing.
+  - Depends on R2709 (which builds the wrapping node the literal arm becomes).
   - Model: Opus, Not Planned.
 
 - [ ] **R2181 `sroa` types a split pointer field's slot from the erased
@@ -11052,7 +11891,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Lever: type the constant with `ParamContext::constant_typed` at the
     applied struct, its field types through `substitute_at`.
   - Found while landing R2407 (2026-11-21).
-  - Depends on nothing.
+  - Depends on R2697.
   - Model: Opus, Not Planned.
 
 - [ ] **R2443 `Pointer` declares no implicit mut-to-imm `__init__`**
@@ -11086,7 +11925,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Probe: `var x = 1; Pointer(to=x).unsafe_free()` is rejected by the
     rule and compiles at the pin.
   - Found while landing R2468 (2026-11-22).
-  - Depends on R2444.
+  - Depends on R2444 and R2727 (Redesign G's slice, which closes this
+    entry).
   - Model: Opus, Not Planned.
 
 - [ ] **R2496 `Pointer.swap_pointees` and the `unsafe_load`/`unsafe_store`
@@ -12416,7 +13256,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `assets/ok/always_inline_builtin_arithmetic_fold.mojo` and
     `simd_operator_dunder_application.mojo` keep their output.
   - Found while landing R1994 (2026-11-08).
-  - Depends on nothing.
+  - Depends on R2695 (the callee is the resolved overload).
   - Model: Opus, Not Planned.
 
 - [ ] **R1790 A `_` in a binding's annotation is not solved by its

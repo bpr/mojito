@@ -55,7 +55,7 @@ Entries are named by their stable IDs (`R12`), which never change, and the
 order is `scripts/roadmap.py`'s work order, recomputed before every task: the
 open entries top-down, each preceded by its open prerequisites from any track.
 `--track` and `--task` narrow the entries the run is for; their prerequisites
-still run first. `--only` runs exactly the named entries. `--start` and
+still run first. `--only` runs exactly the named entries, in work order. `--start` and
 `--until` cut a range out of the work order as it stands at launch, and the run
 keeps to that range: an entry filed while it runs waits for a later run, even
 one that sorts inside the range.
@@ -189,7 +189,8 @@ def run_order(args, rm: roadmap.Roadmap, fixed: set[str] | None) -> list[Task]:
     """The open entries this run is for, in work order, kept to `fixed`, the
     `--start`/`--until` range, when there is one."""
     if args.only:
-        order = [e for e in rm.open() if e.id in args.only]
+        named = [e for e in rm.open() if e.id in args.only]
+        order = [e for e in rm.work_order(named) if e.id in args.only]
     elif args.task:
         order = rm.work_order([e for e in rm.open() if e.id in args.task])
     else:

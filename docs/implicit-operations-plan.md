@@ -1,0 +1,560 @@
+# Implicit Operations Become Nodes: Staged Plan
+
+**Status:** plan recorded 2026-11-29 at `403f3f4a9`, after Redesign C's
+first half (R764–R769, R2567–R2579) and Redesign B (B1–B3) landed. No
+slice has landed. The scheduled tasks are on
+[`docs/roadmap.md`](roadmap.md)'s `mojo-shape` track, R2709–R2723, one
+entry per slice below, chained by their Depends bullets. This document is
+their design record. Update it as slices land.
+
+**Scope rule.** A slice covers the shapes the corpus and the bundled
+library spell. If a rarer shape cannot yet be written as the slice's node,
+the checker rejects it with an explicit error and `docs/non-goals.md`
+lists it with a spelling that runs. The slice does not file it as a
+prerequisite, and it never adds a Depends bullet for a shape no corpus
+fixture or library function needs (the 2026-11-27 triage rule of
+`docs/call-application-plan.md`).
+
+**Goal.** Every implicit operation the check decides is an op in the
+checked tree, as upstream's emitter makes each one an op when it decides
+it. This covers a conversion, a copy, a borrow, a temporary's
+materialization, a reference read, a builtin MLIR op, a variant op, a
+call's selected callee, and a compile-time test. HIR and MIR lowering
+dispatch on `CheckedOp` and read only the op's own fields. No later phase
+reads a `SemanticAdjustment`, and the enum is deleted.
+
+## What Mojo does
+
+Upstream's emitter has no annotation layer. The parser's typed AST is
+emitted straight to `lit`/`kgen`/`pop` ops, and every decision the check
+makes is an op or an op's attribute when it is emitted. Paths below are
+under the pin's `Mojo/lib/MojoParser/`.
+
+- **A conversion is a call op.**
+  - `IREmitter::emitImplicitConversionToType` (`ExprConversions.cpp:2499`)
+    emits the selected `@implicit` constructor's call on the converted
+    value. `classifyImplicitConversionImpl` (`ExprConversions.cpp:2184`)
+    only decides that the conversion exists, and is kept "in lockstep"
+    with the emitter.
+  - A function bound to a `def(...)` bound is inflated to a closure
+    struct at the conversion (`getInflatedClosureTarget`,
+    `ExprConversions.cpp:1041`).
+  - A truthiness test emits `__bool__`'s call (`IREmitter::emitScalarBool`,
+    `IREmitter.cpp:1612`). An index normalizes through `__index__`'s call
+    (`IREmitter::emitIndex`, `IREmitter.cpp:1902`). `rebind` is a
+    `lit.rebind`-style op (`IREmitter::emitRebindOpIfNeeded`,
+    `IREmitter.cpp:795`).
+- **A copy is an op too.** `IREmitter::emitCopyOfValue`
+  (`IREmitter.cpp:1064`) loads a register-passable value into a register
+  (`emitPValueToSRValue`, `IREmitter.cpp:525`). Otherwise it emits the
+  type's copy initializer into the destination.
+- **A borrow is a value category.** `emitBValue`, `emitLValue`,
+  `emitMRValue`, and `emitRefValue` (`IREmitter.cpp:402`, `468`, `649`,
+  `764`) produce a reference or an address where the convention needs one.
+  So whether an argument passes by value or by address is decided when
+  the argument's op is emitted, not recorded beside it. A `^` is
+  `emitTransfer` (`ExprNodes.h:767`).
+- **A memory result is a slot.** A callee with a memory-only result takes
+  a `ByRefResult` argument (`ASTDecl.cpp:183`). The caller emits the
+  `__call_result_tmp__` slot at the call
+  (`UncheckedCallEmission.cpp:1189`).
+- **Address builtins and storage marks are ops a body spells.**
+  - `__get_address_as_owned_value` and `__get_address_as_uninit_lvalue`
+    are keyword builtins the parser emits as reference ops
+    (`ExprNodes.cpp:5242–5310`, `ParserExprs.cpp:450`).
+  - `lit.ownership.mark_initialized` is a `__mlir_op` the library writes
+    (`stdlib/std/memory/maybe_uninit.mojo:236`).
+  - Variant ops are `pop.variant.*` ops in `Variant`'s own body
+    (`stdlib/std/utils/variant.mojo:363`).
+- **Compile-time control is ops.** `hlcf.comptime.if`,
+  `kgen.param.assert`, and parameter constants are ops whose attributes
+  are parameter expressions.
+
+## What Mojito does
+
+Measured at `403f3f4a9`. The probe scripts are
+`target/probes/plans/C2/{variants,families}.py`.
+
+- **The facts sit on nodes; the operations do not.** C's first half put
+  every fact the check decides on the emitted node it concerns
+  (`NodeFacts`, `mojito-checked/src/checked.rs:6394`). But the seal
+  (`emitted/seal.rs`) composes those facts back into
+  `CheckedExpr::adjustments: Vec<SemanticAdjustment>`
+  (`node_adjustments`, `checked.rs:6097`). Lowering then asks each node
+  which adjustments it carries.
+- **A node's op never changes.** It is set from its syntax when the node
+  is allocated (`checker/emit.rs`, module docs). So a conversion of an
+  operand is a fact on the operand's node, and a builtin op a call
+  resolves to is a fact on the call's node (`NodeFacts::adjustment`, "the
+  single per-span operation record", 130 checker writes).
+- **`SemanticAdjustment` has 103 variants** (`checked.rs:708`). It is
+  referenced about 475 times by variant name:
+  - the checker, 176 (it builds them, and reads some back);
+  - `mojito-checked`, about 100 (`node_adjustments`, the
+    materialized-owner helpers, `rewrite_types.rs`, `closure_uses.rs`,
+    the seal, the encoding);
+  - MIR lowering, 198, mostly through 50 accessors in `mir/facts.rs`
+    whose call sites span `calls.rs`, `call_results.rs`, `lower_stmt.rs`,
+    and `lower_expr/{entry,ctrl,expr,expr_call,expr_method,expr_access,mlir_op}.rs`;
+  - HIR, 4 (`hir.rs:642`, `1855`, `2137`).
+- **The families,** with variant-name references and where most of them
+  sit:
+
+| Family | Variants | Refs | Heaviest files |
+|---|---|---|---|
+| Conversions | 17 | 66 | `checked.rs` 21, `mir/facts.rs` 18, `mir.rs` 7, `lower_expr/entry.rs` 7 |
+| Borrows, copies, materialization, references | 16 | 93 | `checked.rs` 24, `mir/facts.rs` 17, `mir/calls.rs` 10, `checker/origins/actuals.rs` 7 |
+| Register-passable passing | 4 | 21 | `checked.rs` 14, `mir/facts.rs` 4 |
+| Pointer and uninitialized storage | 11 | 38 | `checker/operators.rs` 7, `lower_expr/expr_method.rs` 7 |
+| Variant ops | 8 | 36 | `lower_expr/expr_call.rs` 16, `checker/inference.rs` 12 |
+| Builtin MLIR ops | 16 | 51 | `lower_expr/mlir_op.rs` 16, `checker/method_calls/*` 25 |
+| Call selection | 10 | 42 | `checked.rs` 18, `mir/facts.rs` 6, `mir.rs` 4 |
+| Call shapes | 8 | 29 | `checked.rs` 8, `mir/facts.rs` 6, `mir/lower_stmt.rs` 4 |
+| Constructions | 6 | 37 | `checked.rs` 8, `checker/inference.rs` 5, `lower_expr/expr_call.rs` 5 |
+| Compile-time ops | 7 | 62 | `checked.rs` 17, `checker/comptime_validation.rs` 10, `mir.rs` 7 |
+
+- **Accessor call counts measure MIR's reliance better than variant
+  names do.** `reference_result` has 26 call sites, `aggregate_borrows`
+  22, `instantiated_args` 15, `raise_conversion` 13, `call_capture_accesses`
+  12, `call_anchors_arguments` 11, and `implicit_conversion`,
+  `register_passable_read`, and `indirect_result` 10 each
+  (`target/probes/plans/C2/accessors.txt`).
+- **The materialized-temporary owner is spread over eight variants.**
+  `MaterializeBorrowSource`, and the `materialized` field of
+  `MaterializeLiteral`, `BorrowRefArguments`, `BorrowViewResult`,
+  `ConstructCollection`, `ConstructArrayLiteral`, `ParamValue`,
+  `CallableCaptureAccesses`, and `PointerToPlace`. They are read through
+  `materialized_borrow_owner` (19 call sites) and
+  `materialized_borrow_mutability`.
+- **One conversion is spread over up to ten records at one span.**
+  `ImplicitConversion` names the constructor, then `ConversionResultType`,
+  `ConversionRaises`, `ConversionInstantiatedArguments`,
+  `ConversionSourceLiteral`, `ConversionMaterializesSource`,
+  `ConversionIndirectResult`, `ConversionReadsSource`, and
+  `BorrowConversionSource` each add one decision to it.
+  `Flatten::expr_with_adjustments` (`lower_expr/entry.rs:190`) reassembles
+  them in a fixed order.
+
+## The target invariant
+
+- `CheckedExpr` has no `adjustments` field, and `SemanticAdjustment` does
+  not exist.
+- Every implicit operation is a node whose op names its operand node:
+  - a conversion;
+  - a copy, a borrow, or a transfer;
+  - a temporary's materialization;
+  - a reference read;
+  - a read or consumed argument's passing.
+- Every operation a call or name resolves to is the node's op, with its
+  decisions as the op's fields. That covers a builtin MLIR op, an address
+  builtin, a variant op, a construction, and a compile-time test or
+  constant.
+- A call op carries its selected callee, its application, its
+  conventions, its loans, and its result passing as fields. These are not
+  facts beside it.
+- HIR's children follow the new ops' operands (`HirExpr::children`
+  already follows `CheckedOp::operands`). MIR lowering matches on the op.
+- **Acceptance for every slice:** the MIR each slice's fixtures lower to
+  is unchanged, byte for byte. Run `emit-mir` twice after the rebuild and
+  compare the second runs, since the first run after a rebuild shifts
+  syntax ids. A difference is a bug in the slice, unless it moves the
+  output toward the pin, and then the slice records it.
+
+## The two mechanisms
+
+The slices use two mechanisms. The first slice of each kind builds its
+mechanism.
+
+1. **Wrapping (an operand's implicit operation).** The check records each
+   operation it applies to an operand node as an `ImplicitOp`, in
+   application order, innermost first, on the operand's emitted node
+   (`EmittedExpr::implicit`).
+   - The seal allocates one node per `ImplicitOp` after the operand's
+     node, each naming the previous as its operand. It then maps the
+     parent op's operand to the outermost of them, through the
+     `NodeMap` the seal already uses (`NodeFacts::map_operands`).
+   - The wrapper's `ty` is the operation's result type. The operand keeps
+     its own type, so the `implicit_conversion_type` fact, an emit-site
+     type, goes away.
+   - The span index keeps naming the operand's node, so the check's own
+     reads by occurrence are unchanged. A wrapper's location is its
+     operand's.
+   - This is upstream's order: the operand's op is emitted first, then
+     the conversion's op on its value.
+   - Built by R2709.
+2. **Replacing (an occurrence that is a different operation).** The
+   check records the op it decided the occurrence is,
+   `NodeFacts::operation: Box<CheckedOp>`. The seal installs it as the
+   node's op, with the syntax op's operands mapped onto it.
+   - This is how the seal already substitutes a sugar by its spelled
+     construction (`emitted.rs`, `substituted`).
+   - `NodeFacts::adjustment` shrinks as each op slice moves its variants
+     to `CheckedOp`. It goes with the last of them.
+   - Built by R2717.
+
+In both, the op a node holds is decided by the check and never re-derived.
+The node's syntax op stays the emitter's allocation-time op. The rule in
+`checker/emit.rs`'s module docs gains one sentence: the seal installs a
+decided operation or wraps a decided implicit operation, and lowering
+sees only the result.
+
+## Slices
+
+Each slice deletes its variants, and the `NodeFacts` fields that only
+fed them. The new op is then the only way to say the old thing. Each
+slice updates `docs/architecture.md`'s checked-handoff section and
+`docs/symbol-map.md` for the ops it adds.
+
+### C2a. Wrapping, and the simple conversions (R2709)
+
+- Builds the wrapping mechanism.
+- Deletes `MaterializeLiteral`, `ScalarCast`, `ConvertedArgument`,
+  `Rebind`, `Truthiness`, `IndexNormalization`, and `InflateFunction`.
+- Adds the ops `Materialize(literal target)`, `ScalarCast`, `Rebind`,
+  `Truthy(call)`, `IndexOf(method)`, and `Inflate(ty, signature)`. A
+  converted argument is just its operand's node, so `ConvertedArgument`
+  needs no op.
+- `MaterializeLiteral`'s `materialized` owner rides on the new op until
+  C2c.
+- Sites:
+  - `entry.rs` `expr_with_adjustments`, `expr`, and `rebind_value`;
+  - `ctrl.rs`'s condition lowering;
+  - accessors in `facts.rs`: `rebind_target`, `is_truthiness_test`,
+    `truthiness_call`, `index_normalization`, and
+    `literal_materialization`;
+  - the checker's 26 `truthiness_condition` writes and 3
+    `rebind_assertion` writes;
+  - `node_adjustments`.
+- Fixtures: `indexer_normalization.mojo`, `collection_truthiness.mojo`,
+  `and_or_left_operand_converts.mojo`, the 22 `rebind[` fixtures, and the
+  `def(...)`-bound fixtures that inflate a function.
+
+### C2b. `@implicit` constructor conversions (R2710)
+
+- Deletes `ImplicitConversion`, `ConversionResultType`,
+  `ConversionRaises`, `ConversionInstantiatedArguments`,
+  `ConversionSourceLiteral`, `ConversionMaterializesSource`,
+  `ConversionIndirectResult`, `ConversionReadsSource`, and
+  `BorrowConversionSource`, with the `NodeFacts` fields that feed them.
+- Adds one op, `ImplicitConstruct`. Its fields are the constructor's
+  `SymbolRef`, the result type, the struct arguments, what it raises,
+  the source-literal parameter, the materialization, how it takes its
+  source (read in place, borrowed, or owned), and whether its result is
+  indirect.
+- `apply_conversion` reads the op instead of ten records.
+- `RaiseConversion` is not a wrapper: the raised error has no node. It
+  moves with the call op in C2j.
+- Sites:
+  - `entry.rs` lines 222–476;
+  - the accessors in `facts.rs`: `implicit_conversion`,
+    `conversion_source_literal`, `conversion_materialization`,
+    `conversion_reads_source`, and the `ConversionIndirectResult` arm of
+    `indirect_result`;
+  - `aggregate_borrows`'s `BorrowConversionSource` arm;
+  - the checker's 14 `implicit_conversion` writes and their companion
+    fields (`checker.rs`, `method_calls/selection.rs`,
+    `origins/actuals.rs`, `operators.rs`, `indexing.rs`).
+- Fixtures: the 68 `@implicit` fixtures, sampled, and the
+  `StringSlice`/`StringSpan` view-conversion fixtures.
+
+### C2c. Temporaries materialize as nodes (R2711)
+
+- Deletes `MaterializeBorrowSource`, and the `materialized` field of
+  every other variant and op that carries one: `MaterializeLiteral`'s op,
+  `BorrowRefArguments`, `BorrowViewResult`, `ConstructCollection`,
+  `ConstructArrayLiteral`, `ParamValue`, `CallableCaptureAccesses`, and
+  `PointerToPlace`.
+- Adds `MaterializeTemporary { owner, mutable }`, a wrapper. It is
+  upstream's temporary held in a slot for as long as its borrower lives.
+- `materialized_borrow_owner` and `materialized_borrow_mutability` go.
+  Their 19 MIR call sites (`calls.rs` 8, `lower_stmt.rs`, `entry.rs`,
+  `facts.rs`, `call_results.rs`, `mir.rs`) and
+  `Flatten::materialize_borrow_slot` dispatch on the node.
+- The 21 `materialized:` sites in `checked.rs` and the 9 in
+  `rewrite_types.rs` go.
+- Fixtures: the `assign_*_view_temporary_*` fixtures, and
+  `String("a").codepoints()`-shaped receivers.
+
+### C2d. Copies, borrows, and transfers (R2712)
+
+- Deletes `BorrowShared`, `BorrowMutable`, `CopyPlaceValue`,
+  `CompileTimeLoad`, `ImplicitlyCopyConsumingReceiver`, `Transfer`, and
+  `ExplicitDestroy`.
+- Adds the wrappers `Copy`, `Borrow { mutable }`, and `LoadNoCopy`. The
+  existing `CheckedOp::Transfer` gains its `TransferVerdict` as a field,
+  and a `__del__` call gains its destroyed receiver.
+- Sites:
+  - `entry.rs`'s borrow arm;
+  - accessors in `facts.rs`: `borrow_mutability`, `transfer_verdict`,
+    `destroyed_receiver`, and `implicitly_copies_consuming_receiver`;
+  - `loads_compile_time_result`;
+  - `calls.rs`;
+  - the checker's `reference_value_use` (11), `copy_place_value_use` (8),
+    and `compile_time_load` (2) writes.
+- Fixtures: `chained_comparison_operand_copy.mojo`,
+  `augmented_store_copies_nothing.mojo`, and the `^`-transfer and
+  ownership fixtures.
+
+### C2e. Argument and result passing (R2713)
+
+- Deletes `RetainCallPlace`, `BorrowReadArgument`,
+  `RegisterPassableRead`, `RegisterPassableConsume`,
+  `RegisterPassableResult`, and `IndirectResult`.
+- A read argument becomes a `Borrow` node (C2d) with a by-value or
+  by-address field, which is upstream's value category. A retained
+  `mut`/`ref` argument becomes a mutable `Borrow`, and a consumed `deinit`
+  receiver a `Consume { by_address }` wrapper.
+- `IndirectResult` and `RegisterPassableResult` become a `result` field
+  (`Direct` or `Slot`) on the ops that produce a fresh result: the call
+  ops, the operator and subscript ops, the display and comprehension
+  ops, and `IfExpr`.
+- Sites:
+  - `register_passable_read` (10 call sites, `calls.rs` and `ctrl.rs`),
+    `register_passable_consume`, `register_passable_result`,
+    `unconverted_indirect_result`, `indirect_result` (10), `lends_to_view`,
+    and `binds_temporary` in `facts.rs`;
+  - `call_results.rs`;
+  - the checker's `borrowed_read_call_place` (11) and `call_place_use`
+    writes;
+  - the `indirect_result` op filter in `node_adjustments`.
+- Fixtures: the ownership fixtures with `read`/`mut` arguments of
+  memory-only types, and the raising-call fixtures.
+
+### C2f. Reference reads (R2714)
+
+- Deletes `ReferenceResult` and `ReflectedField`.
+- A call that returns a reference, read as a value, becomes a
+  `ReadReference` wrapper over the call node, the explicit `ReadRef`
+  that MIR emits today. A reference-valued context takes the call node
+  itself.
+- `reflect[T].field_ref[i](s)` becomes a `FieldRef(step)` op.
+- Sites:
+  - `reference_result` (26 call sites, across `calls.rs`, `mir.rs`,
+    `facts.rs`, `lower_expr/{calls,entry,expr_access,expr_call}.rs`, and
+    `lower_stmt.rs`);
+  - `reference_result_value` in `entry.rs`;
+  - `reflected_field`;
+  - the checker's 16 `ReferenceResult` builders (`places.rs`,
+    `method_calls/*`, `origins/*`).
+- Fixtures: the `ref`-returning accessor fixtures, and the 34 `reflect[`
+  fixtures, sampled.
+
+### C2g. Pointer and uninitialized storage (R2715)
+
+- Deletes `PointerToPlace`, `LitRefPlace`, `PointerStorageTake`,
+  `PointerStorageDestroy`, `UninitStorageMake`, `UninitStorageWrite`,
+  `UninitStorageTake`, `UninitStorageDestroy`, `PointerWrite`,
+  `MarkInitialized`, and `MarkDestroyed`.
+- Adds `Address(AddressOp, operands)`, replacing (C2i's mechanism).
+  - The address builtins `__get_address_as_owned_value` and
+    `__get_address_as_uninit_lvalue` stop being rewritten into a spelled
+    `unsafe_take_pointee` method call (`checker/operators.rs:1279`), as
+    upstream's parser emits them as builtin nodes.
+  - The ownership marks become the `__mlir_op` ops the library already
+    spells.
+- Sites:
+  - `checker/operators.rs` (7), `method_calls/mlir_op.rs` (4), and
+    `method_calls/builtin_types.rs` (3);
+  - `lower_expr/expr_method.rs` (7) and `lower_expr/expr_call.rs`;
+  - `hir.rs:2137`;
+  - `facts.rs` `litref_place_operand`, and the `PointerToPlace` arm of
+    `aggregate_borrows_unmaterialized`.
+- Fixtures: `variant_payload_moved_in.mojo`, and the `MaybeUninit`,
+  `UnsafePointer`, and `__get_address_as_*` library paths.
+
+### C2h. Variant ops (R2716)
+
+- Deletes `ConstructVariant`, `ConstructVariantInitWith`, `VariantTag`,
+  `VariantIs`, `VariantProject`, `VariantSet`, `VariantTake`, and
+  `VariantReplace`.
+- Adds `Variant(VariantOp, operands)`, replacing, with the alternatives
+  and index as fields.
+- Sites:
+  - `checker/inference.rs` (12);
+  - `lower_expr/expr_call.rs` (16);
+  - `lower_stmt.rs`'s `variant_projection_index` (6);
+  - `hir.rs:642`.
+- Fixtures: the 14 `Variant[` fixtures, and `variant_owning_api.mojo`.
+
+### C2i. Builtin MLIR ops, and the replacing mechanism (R2717)
+
+- Builds `NodeFacts::operation`.
+- Deletes `MlirOp`, `MlirPointerOp`, `MlirAtomicOp`, `LlvmIntrinsic`,
+  `KgenStructExtract`, `KgenStructLoadIndirect`, `KgenSourceLoc`,
+  `PopSimdShuffle`, `SimdShuffle`, `PopArrayRepeat`, `PopArrayGet`,
+  `PopArrayReplace`, `PopArrayGep`, `DtypeConstant`, `SimdLength`, and
+  `ParamListAddress`.
+- Adds `Mlir(MlirOpKind, operands)` with the attributes each one carries
+  today. This is the op `__mlir_op.X` emits upstream.
+- Sites:
+  - `checker/method_calls/{mlir_op,pop_ops,pop_array_ops,llvm_intrinsic,pointer_ops,atomic_ops}.rs`
+    (25);
+  - `lower_expr/mlir_op.rs` (16);
+  - `expr_call.rs` (3);
+  - `facts.rs`'s `is_dtype_constant` and `simd_length`;
+  - `indexing.rs`.
+- Fixtures: the 41 `__mlir_op` fixtures, sampled, and the SIMD
+  shuffle/insert fixtures.
+
+### C2j. The call op carries its callee record (R2718)
+
+- Deletes `ResolveCallable`, `SelectedCall`, `InstantiatedArguments`,
+  `ParameterizedMethodCall`, `InstantiatedCallableContract`,
+  `CallConventions`, `CallableCaptureAccesses`, and `RaiseConversion`.
+- `CheckedOp::Call`, `MethodCall`, and `Invoke` gain one
+  `callee: CheckedCallee` field, set by the seal. It holds the
+  `SymbolRef`, the contract, the application in declaration order (B1's
+  record), the parameter declarations, the conventions, the capture
+  accesses, and the error conversion. This is upstream's
+  `kgen.call @callee<…>` with its attributes.
+- Sites:
+  - `instantiated_args` (15 call sites);
+  - `call_capture_accesses` (12);
+  - `receiver_convention` and `argument_binding` (11);
+  - `resolved_callable`;
+  - `raise_conversion` (13);
+  - `instantiated_callable_contract`;
+  - the checker's `overload_target` (34), `selected_call` (34),
+    `generic_instantiation` (13), and `method_instantiation` (5)
+    writes, which stay facts that the seal folds into the field.
+- Fixtures: the B-plan fixtures (`docs/call-application-plan.md`), and
+  the raising-call fixtures.
+
+### C2k. Call loans (R2719)
+
+- Deletes `BorrowRefArguments`, `BorrowViewResult`, `InteriorReference`,
+  and `InvalidateInteriors`.
+- They become `CheckedCallee` fields: the arguments a view construction
+  borrows, the result's interior tags, the interior reference, and the
+  invalidations.
+- Sites:
+  - `call_anchors_arguments` (11 call sites);
+  - `borrows_view_result`;
+  - `reference_places` and `interior_references`;
+  - `interior_invalidations`;
+  - `aggregate_borrows_unmaterialized`, and `construction_origin_loans`
+    in `facts.rs`;
+  - the checker's `interior_reference` (6) and `interior_invalidations`
+    (10) writes, and the 7 `BorrowViewResult` builders.
+- Fixtures: `assign_interior_view_to_other_local.mojo`, and the
+  `ownership_error` interior-invalidation fixtures.
+
+### C2l. Operator and receiver rewrites (R2720)
+
+- Deletes `ReceiverFromFirstArgument`, `ReflectedOperator`,
+  `CompareLinks`, `FieldInvocation`, and `ElementInvocation`.
+- Each becomes the op the check rewrote the syntax to, replacing:
+  - `T.method(x, …)` is a `MethodCall` on `x`;
+  - `1 + m` is `m.__radd__(1)` with its operands swapped;
+  - `a < b < c` is a `Compare` chain of the selected dunders;
+  - `holder.callback(1)` and `objs[0](3)` are indirect calls over the
+    field or element read.
+- Sites:
+  - `compare_links`;
+  - `element_invocation`;
+  - `ctrl.rs`;
+  - `expr_call.rs` and `expr_method.rs`;
+  - `checker/method_calls/{type_receivers,statics}.rs`.
+- Fixtures: `bound_operator_requirement_call.mojo`,
+  `chained_comparison_operand_copy.mojo`, and the stored-closure field
+  fixtures.
+
+### C2m. Place-writing call shapes (R2721)
+
+- Deletes `AugmentedSubscript`, `SubscriptWriteBack`, `AugmentedInPlace`,
+  `TupleUnpack`, and `Iterate`.
+- Each becomes a statement or expression op holding its call pair or
+  protocol:
+  - `x[i] += v` holds its getter and setter calls;
+  - `counter += 2` is the `__iadd__` call;
+  - `a, b = t` holds its per-element accessors;
+  - a `for` holds its iteration protocol.
+- Sites:
+  - `lower_stmt.rs`: `augmented_subscript`, `augmented_in_place_contract`,
+    and `tuple_unpack_plan`;
+  - `subscript_write_back` (`calls.rs`, `write_back.rs`);
+  - `hir.rs:1855`;
+  - `checker/statements.rs`.
+- Fixtures: the 48 `] +=` fixtures, sampled, `tuple_unpack_call.mojo`,
+  and `unpack_assign_call_over_viewed_local.mojo`.
+
+### C2n. Constructions (R2722)
+
+- Deletes `SpelledConstruction`, `ConstructCollection`,
+  `ConstructArrayLiteral`, `ConstructTypeParam`, `ConstructPackElement`,
+  and `ConstructType`.
+- A display, an initializer list, or a type-parameter construction is the
+  construction's call op, replacing. This is upstream's display emitted
+  as a constructor call. The seal already substitutes spelled
+  constructions, so this deletes the adjustment that names them.
+- Sites:
+  - `checker/inference.rs` (5), `emit.rs` (3), `call_inference.rs`,
+    `initializer_list.rs`, and `builtins.rs`;
+  - `emitted/seal.rs` (2);
+  - `expr_call.rs` (5), `ctrl.rs` (3), and `expr_method.rs`.
+- Fixtures: the list, dict, and set display fixtures, and the
+  `comptime for` over `field_types()` fixtures.
+
+### C2o. Compile-time ops, and the enum's deletion (R2723)
+
+- Deletes `ParamValue`, `ComptimeConditional`, `ComptimeCondition`,
+  `ComptimeIteration`, `ComptimeDisplay`, `ComptimeApplication`, and
+  `InstanceAssertion`. They become:
+  - a `ParamConstant(value)` op;
+  - `IfExpr` and `if`/`for`/`assert` ops whose compile-time value or
+    range is a field, as upstream's `hlcf.comptime.if` and
+    `kgen.param.assert` take it;
+  - a `ParamAssert` op.
+- Then deletes `SemanticAdjustment`, `CheckedExpr::adjustments`, its
+  encoding attribute, `NodeFacts::adjustment`, and `node_adjustments`.
+- Sites:
+  - `checker/comptime_validation.rs` (10);
+  - `mir.rs` (7);
+  - `closure_uses.rs` (5);
+  - `checked.rs` (17);
+  - the 20 checker `ParamValue` builders.
+- Waits for Redesign D's plan, which decides whether the checker keeps
+  `ComptimeApplication` and `ComptimeDisplay` as lifted functions at all.
+- Waits for R1422 too, which deletes the last variant outside this plan,
+  `SliceDescriptors`.
+
+## Order
+
+- The wrapping slices: C2a first, then C2b, C2c, C2d, and C2f. C2e
+  follows C2d.
+- The replacing slices: C2i first, then C2h. C2g and C2n follow C2i and
+  C2c, since C2c first removes `PointerToPlace`'s and the displays'
+  `materialized` fields.
+- C2j depends on nothing. C2m follows it, C2k follows it and C2c, and C2l
+  follows it and C2i.
+- C2o is last.
+- The two chains touch different lowering entry points (`entry.rs` and
+  `calls.rs` for wrapping, `expr_call.rs` and `mlir_op.rs` for
+  replacing), so they can interleave.
+
+## Out of scope
+
+- **MIR's ops.** Each slice keeps the MIR it emits. What a MIR op means,
+  and any lowering to a smaller core, is Redesign G's.
+- **Who evaluates a compile-time value** (Redesign D). C2o turns D's
+  results into ops, and it does not change them.
+- **`Variant`, the scalars, and the pointer types as library structs.**
+  Upstream spells `pop.variant.*` in `Variant`'s body. Mojito's `Variant`
+  is `TyKind::Variant`, with compiler-built methods. C2h makes those
+  methods ops in the checked tree. Moving them into the library is
+  E/G-scale, and is planned with G, beside the scalar kinds (`redesign.md`
+  §12 step 4(b)).
+- **The slice literal** (R1422), which deletes `SliceDescriptors` with
+  its side table.
+
+## What would stop a slice
+
+- **A shape the new op cannot express.** By the scope rule, the checker
+  rejects it explicitly, and `docs/non-goals.md` lists it.
+- **A MIR difference.** The acceptance is unchanged MIR. If wrapping
+  changes the order MIR evaluates a conversion's source in, the slice
+  restores the old order in lowering. It does not keep the adjustment.
+- **A reader outside HIR and MIR.** The package encoding, `rewrite_types`,
+  and `closure_uses` walk the adjustments today. Each slice moves them to
+  the op in the same change, since a fact they lose is a failure the
+  slice caused.
