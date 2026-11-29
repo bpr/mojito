@@ -47,7 +47,7 @@ impl Checker {
                 name == LangItem::Optional.linked()
                     && matches!(args.as_slice(), [TyArg::Ty(ty)] if ty.is_int())
             })
-            && !self.structs.contains_key(LangItem::Optional.linked())
+            && !self.declares_lang_struct(LangItem::Optional)
         {
             return self.infer_raw_optional_method(site).map(Some);
         }

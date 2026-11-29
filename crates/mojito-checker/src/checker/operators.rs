@@ -180,7 +180,7 @@ impl Checker {
             && (matches!(
                 op,
                 Add | Sub | Mul | Div | FloorDiv | Mod | Pow | BitAnd | BitOr | BitXor | Shl | Shr
-            ) || (comparison && self.structs.contains_key("SIMD")))
+            ) || (comparison && self.declares_lang_struct(LangItem::Simd)))
             && (lt.is_simd() || rt.is_simd())
             && !pointer_or_archetype(&lt)
             && !pointer_or_archetype(&rt)
@@ -285,7 +285,7 @@ impl Checker {
         if let Some(span) = &span
             && matches!(op, Pow)
             && common.as_ref().is_some_and(Ty::is_float_literal)
-            && self.structs.contains_key("SIMD")
+            && self.declares_lang_struct(LangItem::Simd)
         {
             let receiver = mojito_types::types::default_literal(&lt);
             self.record_literal_materializations(left, &lt, &receiver)?;
@@ -299,7 +299,7 @@ impl Checker {
         // the reflected one (a comparison has none) applies.
         if let Some(span) = &span
             && numeric_literals(&lt, &rt)
-            && self.structs.contains_key("SIMD")
+            && self.declares_lang_struct(LangItem::Simd)
         {
             let receiver = mojito_types::types::default_literal(&lt);
             self.record_literal_materializations(left, &lt, &receiver)?;

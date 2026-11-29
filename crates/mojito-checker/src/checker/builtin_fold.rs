@@ -805,7 +805,7 @@ impl Checker {
     /// over a non-literal operand calls it.
     fn simd_dunder_is_builtin(&self, method: &str) -> bool {
         self.applicable_functions
-            .get(&format!("SIMD.{method}"))
+            .get(&format!("{}.{method}", LangItem::Simd.linked()))
             .is_some_and(|overloads| {
                 overloads
                     .iter()

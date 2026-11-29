@@ -143,6 +143,7 @@ lang_item_table! {
         NoneType => "std.builtin.none", "NoneType", Struct;
         Bool => "std.builtin.bool", "Bool", Struct;
         Simd => "std.simd", "SIMD", Struct;
+        Scalar => "std.simd", "Scalar", Comptime;
         StringLiteral => "std.builtin.string_literal", "StringLiteral", Struct;
         IntLiteral => "std.builtin.int_literal", "IntLiteral", Struct;
         FloatLiteral => "std.builtin.float_literal", "FloatLiteral", Struct;

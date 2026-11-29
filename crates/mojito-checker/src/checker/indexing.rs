@@ -2123,7 +2123,7 @@ impl Checker {
             mojito_ast::ast::Dtype::from_name(field)
                 .map(SimdDtype::Known)
                 .ok_or_else(|| TypeError::NoSuchField {
-                    object_type: "DType".to_string(),
+                    object_type: LangItem::DType.name().to_string(),
                     field: field.to_string(),
                 }),
         )

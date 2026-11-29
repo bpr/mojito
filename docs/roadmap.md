@@ -10705,25 +10705,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2686 `SIMD`, `Scalar`, and `DType` are recognized by spelling**
-
-  The checker and the elaborator match `name == "SIMD"`, `"Scalar"`, and
-  an identifier `DType` in 23 places.
-  - `constraints.rs`, `type_resolution.rs`, `annotations.rs`,
-    `indexing.rs`, `builtin_fold.rs` (`format!("SIMD.{method}")`),
-    `comptime/synth.rs`, `comptime/params.rs`, `comptime.rs`, and
-    `ast/simd_width.rs`.
-  - `operators.rs` asks `self.structs.contains_key("SIMD")` to learn
-    whether the library is linked at all.
-  - Upstream reads both through their declarations, over `!pop.simd` and
-    `!kgen.dtype`.
-  - The lever: R2681's table for the identity, and an explicit
-    linked-library fact for the presence test.
-  - Sites: `E-stdlib-names-census.md`, section R2686.
-  - Found by the Redesign E census (2026-11-28).
-  - Depends on R2681.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2687 `RegisterPassable` and `TrivialRegisterPassable` are tested
   by spelling in nine files**
 

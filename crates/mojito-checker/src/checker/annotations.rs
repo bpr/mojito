@@ -52,7 +52,7 @@ impl Checker {
         {
             // A leading-dot member (`.int32`) is `DType`'s, the slot's type.
             if let ExprKind::Identifier(ns) = &object.kind
-                && (ns == "DType" || ns == mojito_ast::ast::CONTEXTUAL_SENTINEL)
+                && (ns == LangItem::DType.linked() || ns == mojito_ast::ast::CONTEXTUAL_SENTINEL)
                 && let Some(dtype) = Dtype::from_name(field)
             {
                 return Ok(SimdDtype::Known(dtype));
@@ -114,7 +114,7 @@ impl Checker {
                 kind: ExprKind::Member { field, .. },
                 ..
             }) => {
-                format!("DType.{field}")
+                format!("{}.{field}", LangItem::DType.name())
             }
             mojito_ast::ast::ParamArg::Value(Expr {
                 kind: ExprKind::Identifier(name),

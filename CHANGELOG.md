@@ -8,6 +8,11 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- The checker and the elaborator recognize `SIMD`, `Scalar` (a new
+  `comptime` lang-item row over `std.simd`), `DType`, and `Bool` through
+  their lang-item rows rather than by spelling, and the scalar-operator
+  rules ask whether the link declared `SIMD` through one explicit
+  lang-struct query instead of probing the struct table by name (R2686).
 - The checker tests `Origin` through its lang-item row and its `std.origin`
   declaration, and the origin aliases it prints or synthesizes are new
   `comptime` lang-item rows the link checks. The hand-kept table mapping

@@ -425,7 +425,7 @@ pub(super) fn fold_simd_alias_bounds(
         // `Int`, `UInt`, and `Float64` spell their own alias, which value
         // parameter classification reads by name.
         mojito_types::ct::source_call_head(ty, mojito_common::token::DUMMY_SPAN)
-            .and_then(|(name, args)| (name == "SIMD").then_some(args))
+            .and_then(|(name, args)| (name == LangItem::Simd.linked()).then_some(args))
     };
     let aliases: HashMap<&str, &Expr> = program
         .iter()
@@ -455,7 +455,8 @@ pub(super) fn fold_simd_alias_bounds(
             if parameter.value_type.is_none()
                 && let Some(only) = parameter.lone_bound()
                 && let Some(args) = own.get(only).cloned().or_else(|| imported(only))
-                && let Some(annotation) = mojito_ast::ast::named_subscript("SIMD", &args, span)
+                && let Some(annotation) =
+                    mojito_ast::ast::named_subscript(LangItem::Simd.linked(), &args, span)
             {
                 parameter.value_type = Some(annotation);
                 parameter.bounds = Vec::new();
@@ -490,7 +491,7 @@ fn own_simd_alias(aliases: &HashMap<&str, &Expr>, name: &str) -> Option<Vec<Para
                     .collect();
                 filled.extend(supplied_args);
                 let args = filled;
-                if name == "SIMD" {
+                if name == LangItem::Simd.linked() {
                     let positional = simd_positional_args(args)?;
                     return simd_source_dims(&positional).map(|_| positional);
                 }

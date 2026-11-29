@@ -1025,6 +1025,13 @@ impl Checker {
         Self::new_seeded(HashMap::new(), HashMap::new())
     }
 
+    /// Whether the program's link declares the lang struct `item`, as every
+    /// program linking the bundled library does; an unlinked program (a
+    /// phase test's) declares none.
+    pub(crate) fn declares_lang_struct(&self, item: LangItem) -> bool {
+        self.structs.contains_key(item.linked())
+    }
+
     /// Whether a value of `ty` is memory-only, which upstream passes to and
     /// returns from a call by address. A compiler-known type upstream
     /// declares `TrivialRegisterPassable` (a scalar, a pointer, a literal)

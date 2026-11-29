@@ -1601,7 +1601,7 @@ impl Checker {
         name: &str,
         param_args: &[mojito_ast::ast::ParamArg],
     ) -> Option<(Dtype, i64)> {
-        if name == "SIMD" {
+        if name == LangItem::Simd.linked() {
             if param_args.len() != 2 {
                 return None;
             }
@@ -1644,7 +1644,7 @@ impl Checker {
                 .and_then(|lanes| simd_construction(dtype, width as usize, &lanes))
                 .and_then(|vector| self.ct_param(vector))
         };
-        if name != "SIMD"
+        if name != LangItem::Simd.linked()
             && let [first, _, ..] = args
         {
             let construction = (|| {
@@ -1656,7 +1656,7 @@ impl Checker {
                 .to_vec();
                 let mut call = Expr::new(
                     ExprKind::Call {
-                        name: "SIMD".to_string(),
+                        name: LangItem::Simd.linked().to_string(),
                         param_args,
                         args: args.to_vec(),
                         kwargs: Vec::new(),
@@ -1674,14 +1674,17 @@ impl Checker {
             return None;
         };
         match self.ct_value(argument, recording) {
-            Ok(literal @ (CtValue::IntLiteral(_) | CtValue::FloatLiteral(_))) => (name != "SIMD")
-                .then(|| {
+            Ok(literal @ (CtValue::IntLiteral(_) | CtValue::FloatLiteral(_))) => {
+                (name != LangItem::Simd.linked()).then(|| {
                     self.literal_initializer_body(
                         &mojito_types::types::canonical_simd_ty(dtype, width),
                         literal,
                     )
-                }),
-            value if name != "SIMD" => Some(vector(value.map(|value| vec![value]))),
+                })
+            }
+            value if name != LangItem::Simd.linked() => {
+                Some(vector(value.map(|value| vec![value])))
+            }
             _ => None,
         }
     }
@@ -2474,7 +2477,7 @@ impl Checker {
             // `DType.int`: a compile-time element-type value, as it appears
             // in a `dtype: DType` argument (`_StridedRange[DType.int]`).
             ExprKind::Member { object, field }
-                if matches!(&object.kind, ExprKind::Identifier(name) if name == "DType")
+                if matches!(&object.kind, ExprKind::Identifier(name) if name == LangItem::DType.linked())
                     && let Some(dtype) = Dtype::from_name(field) =>
             {
                 self.ct_param(mojito_types::types::dtype_value(dtype))
@@ -3648,7 +3651,8 @@ impl Checker {
             return Ok(self.param_context.type_shape(ty));
         }
         if let ExprKind::Member { object, field } = &expr.kind {
-            if matches!(&object.kind, ExprKind::Identifier(name) if name == "DType") {
+            if matches!(&object.kind, ExprKind::Identifier(name) if name == LangItem::DType.linked())
+            {
                 return Err(TypeError::Unsupported(format!(
                     "unknown DType member '{field}'"
                 )));

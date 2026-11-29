@@ -144,7 +144,7 @@ pub(super) fn simd_source_dims(args: &[ParamArg]) -> Option<(mojito_ast::ast::Dt
     else {
         return None;
     };
-    if !matches!(&object.kind, ExprKind::Identifier(name) if name == "DType") {
+    if !matches!(&object.kind, ExprKind::Identifier(name) if name == LangItem::DType.linked()) {
         return None;
     }
     let dtype = mojito_ast::ast::Dtype::from_name(field)?;

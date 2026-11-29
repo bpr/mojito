@@ -2,6 +2,7 @@
 //! its own parameters spell.
 
 use crate::ast::{Expr, ExprKind, Method, TypeParam};
+use crate::lang_items::LangItem;
 
 /// Whether a struct method's template body constructs a vector at a lane its
 /// own parameters spell (`Scalar[dt](x)`, `SIMD[DType.int32, w](v)`).
@@ -35,7 +36,7 @@ pub fn method_constructs_at_own_lane(method: &Method) -> bool {
             else {
                 return;
             };
-            if name != "SIMD" && name != "Scalar" {
+            if name != LangItem::Simd.linked() && name != LangItem::Scalar.linked() {
                 return;
             }
             let mut names = Names {

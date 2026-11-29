@@ -2166,10 +2166,10 @@ impl Checker {
         }
         // `Bool` is still the compiler's own spelling; `Int`, `UInt`, and
         // `Float64` resolve through `std.simd`'s comptime aliases.
-        if args.is_empty() && name == "Bool" {
+        if args.is_empty() && name == LangItem::Bool.linked() {
             return Ok(Some((Ty::bool(), DeclaredAttributes::default())));
         }
-        if name == "SIMD" && !self.simd_declared_application(args) {
+        if name == LangItem::Simd.linked() && !self.simd_declared_application(args) {
             return self.simd_type(args).map(Some);
         }
         if name == "$pack" {
@@ -2227,7 +2227,10 @@ impl Checker {
         if name == "_" && args.is_empty() {
             return Ok(Some((Ty::infer(), DeclaredAttributes::default())));
         }
-        if name == "DType" && args.is_empty() && !self.structs.contains_key(name) {
+        if name == LangItem::DType.linked()
+            && args.is_empty()
+            && !self.declares_lang_struct(LangItem::DType)
+        {
             return Ok(Some((Ty::dtype(), DeclaredAttributes::default())));
         }
         Ok(None)
@@ -5214,7 +5217,7 @@ impl Checker {
     /// ahead of the structs, R1846), nor over a `_` width a binding's
     /// initializer solves (R1790), which only the positional reader holds.
     fn simd_declared_application(&self, args: &[mojito_ast::ast::ParamArg]) -> bool {
-        self.structs.contains_key(LangItem::Simd.linked()) && !args.iter().any(is_hole_argument)
+        self.declares_lang_struct(LangItem::Simd) && !args.iter().any(is_hole_argument)
     }
 
     /// Resolve `SIMD[DType.<dt>, width]` from its two positional arguments
@@ -5334,7 +5337,7 @@ impl Checker {
             )
             .ok()
         };
-        if !self.structs.contains_key(LangItem::SimdLength.linked()) {
+        if !self.declares_lang_struct(LangItem::SimdLength) {
             return by_symbol();
         }
         // A field type resolved before the bundled `SIMDLength`'s
