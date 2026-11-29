@@ -10705,24 +10705,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2684 The elaborator, MIR, the linker, and both backends
-  recognize collection types by spelling**
-
-  Eleven sites below the checker match `List`, `Array`, `Tuple`, or
-  `StringDict` by name.
-  - `comptime.rs` matches `("List", [element])` and `("Tuple", args)`.
-  - `mir.rs` builds `SymbolRef::new("StringDict")`, and `module.rs` binds
-    `StringDict` by name.
-  - Pliron's `abi.rs` tests `name.split("$mono").next() == Some("List")`,
-    and its `calls.rs` builds `instance_symbol("StringDict", …)`.
-  - The VM's `references.rs` tests `name == "List" ||
-    name.ends_with("$List")`.
-  - The lever: R2681's table, read through the declarations MIR carries.
-  - Sites: `E-stdlib-names-census.md`, section R2684.
-  - Found by the Redesign E census (2026-11-28).
-  - Depends on R2681.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2685 The origin types and their aliases are recognized and
   translated by spelling**
 

@@ -22,6 +22,7 @@
 use mojito_ast::ast::DeclaredParam;
 use mojito_ast::ast::{ArgConvention, Dtype, InfixOp, ParamKind, PrefixOp};
 use mojito_ast::call::{effective_keyword_only_index, regular_marker_index};
+use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::GenericSite;
 use mojito_checked::checked::{
     CheckedConst, CheckedNodeId, CheckedOp, CheckedParamArg, CheckedProgram, CheckedStmt,
@@ -5234,7 +5235,7 @@ fn body_parameter_ty<P: DeclaredParam>(parameter: &P, ty: Ty) -> Ty {
             mojito_types::types::variadic_collector_type(ty, parameter.convention())
         }
         (ParamKind::KwVariadic, _) => TyKind::Struct(
-            SymbolRef::new("StringDict"),
+            SymbolRef::from(LangItem::StringDict),
             vec![mojito_types::types::TyArg::Ty(ty)],
         )
         .into(),

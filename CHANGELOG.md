@@ -8,6 +8,11 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- Below the checker, the elaborator, MIR, and both backends recognize
+  `List`, `Array`, `Tuple`, `SIMD`, and `StringDict` through their
+  lang-item rows rather than by spelling. The VM's `List` element
+  projection no longer accepts any struct whose name ends in `$List`, so a
+  program's own `List` declaration is never read as std's (R2684).
 - The checker tests and builds the collection and pack types (`List`,
   `Set`, `Dict`, `Array`, `Tuple`, `Variant`, `Optional`, `StringDict`)
   through their lang-item rows rather than by spelling, and its

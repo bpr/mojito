@@ -3,7 +3,8 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_types::types::{SimdDtype, SimdWidth};
+use mojito_ast::lang_items::LangItem;
+use mojito_types::types::{SimdDtype, SimdWidth, struct_template};
 
 impl FnLowering<'_> {
     /// The bound operand value of one argument at its expected lowered type.
@@ -37,13 +38,13 @@ impl FnLowering<'_> {
                     && ty
                         .kind()
                         .as_non_simd_struct()
-                        .is_some_and(|(name, _)| name.split("$mono").next() == Some("List"))
+                        .is_some_and(|(name, _)| struct_template(name) == LangItem::List.linked())
                     && self
                         .func
                         .reg_types
                         .get(&reg.0)
                         .and_then(|ty| ty.kind().as_non_simd_struct())
-                        .is_some_and(|(name, _)| name.split("$mono").next() == Some("Array"))
+                        .is_some_and(|(name, _)| struct_template(name) == LangItem::Array.linked())
                 {
                     return self.materialize_owned_array_as_list(ctx, reg, dest);
                 }

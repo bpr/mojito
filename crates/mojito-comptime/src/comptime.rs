@@ -24,6 +24,7 @@
 use mojito_ast::ast::{
     Expr, ExprKind, InfixOp, ParamArg, PrefixOp, Stmt, StmtKind, TypeParam, WithItem,
 };
+use mojito_ast::lang_items::LangItem;
 pub use mojito_symbol::symbol::mangle;
 use mojito_types::types::TyKind;
 
@@ -311,21 +312,23 @@ fn ct_param_source_type(source: &Expr) -> Option<Ty> {
 }
 
 /// The type an applied name names: a scalar alias, or a `List`, `Tuple`,
-/// or `SIMD` application.
+/// or `SIMD` application, each found by its lang-item row. After linking, a
+/// bare name is std's, since a program's own declaration is renamed.
 fn ct_param_applied_type(source: &Expr) -> Option<Ty> {
     let (name, args) = applied_name(source)?;
-    match (name, args.as_ref()) {
-        // A scalar alias (`Int`, `Float64`, `Int8`): after linking, a bare
-        // alias name is std's, since a program's own declaration is renamed.
-        (name, []) => scalar_type_name(name),
-        ("List", [element]) => Some(list_type(ct_param_argument_type(element)?)),
-        ("Tuple", args) => args
+    if args.is_empty() {
+        // A scalar alias (`Int`, `Float64`, `Int8`).
+        return scalar_type_name(name);
+    }
+    match (LangItem::of_linked(name)?, args.as_ref()) {
+        (LangItem::List, [element]) => Some(list_type(ct_param_argument_type(element)?)),
+        (LangItem::Tuple, args) => args
             .iter()
             .map(ct_param_argument_type)
             .collect::<Option<Vec<_>>>()
             .map(tuple_type),
         // A vector-typed value parameter (`[key: SIMD[DType.uint64, 4]]`).
-        ("SIMD", args) => simd_source_dims(args)
+        (LangItem::Simd, args) => simd_source_dims(args)
             .map(|(dtype, width)| mojito_types::types::canonical_simd_ty(dtype, width)),
         _ => None,
     }

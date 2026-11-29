@@ -4,6 +4,8 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_ast::lang_items::LangItem;
+use mojito_types::types::struct_template;
 
 /// The storage a handle designates: a frame (or compile-time memory, or
 /// the interned heap pointers), a slot of it, and a projection within.
@@ -501,7 +503,7 @@ impl VmBackend {
                     self.heap_read(allocation, offset, 0)?
                 }
                 (RefProjection::Index(index), Value::Struct { name, fields, .. })
-                    if name == "List" || name.ends_with("$List") =>
+                    if struct_template(&name) == LangItem::List.linked() =>
                 {
                     let (allocation, offset) = list_storage_pointer(&fields)?;
                     self.heap_read(allocation, offset, *index as i64)?
@@ -574,7 +576,7 @@ impl VmBackend {
                     }));
                 }
                 (RefProjection::Index(index), Value::Struct { name, fields, .. })
-                    if name == "List" || name.ends_with("$List") =>
+                    if struct_template(&name) == LangItem::List.linked() =>
                 {
                     let (allocation, offset) = list_storage_pointer(&fields)?;
                     return Ok(Some(ReferencePointerBoundary {
