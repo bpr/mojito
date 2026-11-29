@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- The checker tests and builds the collection and pack types (`List`,
+  `Set`, `Dict`, `Array`, `Tuple`, `Variant`, `Optional`, `StringDict`)
+  through their lang-item rows rather than by spelling, and its
+  diagnostics print each row's declared name. The `List.append` and
+  `List.insert` transfer effects are keyed by new lang-method rows, which
+  the link checks against the library (R2683).
 - The prelude binds every public name `std.prelude` imports, as
   upstream wildcard-imports its prelude into every module, replacing the
   linker's hand-kept `PRELUDE_EXPORTS` list. A new prelude name is now

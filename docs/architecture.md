@@ -991,7 +991,10 @@ recording its declaring module, its declared name and kind, and its linked
 identity, as upstream's `getBuiltinType`, `getBuiltinTrait`, and
 `getBuiltinFunction` find each one by module path. A compiler reference to
 one reads its row: the linked identity for a type, trait, or symbol it
-compares or builds, the declared name for a spelling it prints. The linker
+compares or builds, the declared name for a spelling it prints, and
+`LangItem::of_linked` for a test that asks which row a linked name is (the
+checker's collection and pack types, `List` to `StringDict`, are tested this
+way, never by a literal spelling). The linker
 resolves the rows of every module it loads from source
 (`module::resolve_lang_items`): the module must declare each row's name with
 its kind, link it as the row's identity, and declare each lang method's

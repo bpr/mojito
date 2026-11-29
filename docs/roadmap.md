@@ -10705,27 +10705,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2683 The checker recognizes the collection and pack types by
-  their spelling**
-
-  `List`, `Set`, `Dict`, `Array`, `Tuple`, `Variant`, `Optional`, and
-  `StringDict` are matched as `name == "List"` and built as
-  `SymbolRef::new("Dict")` across the checker, 71 sites in all.
-  - `inference.rs`: display and comprehension typing, and `Variant`
-    member calls built as `"Variant.isa"`, `"Variant.set"`, and
-    `format!("Variant.{field}")`.
-  - `call_inference.rs`'s construction arms, `initializer_list.rs`,
-    `comptime_requests.rs`, and `checker.rs`.
-  - `intrinsic_receivers.rs` (`Set.add`, `Optional.or_else`) and
-    `overload_support.rs` (the `List.append` and `List.insert` effects).
-  - The lever: test and build through R2681's table, which holds the
-    linked identity, so that R607 can qualify the names.
-  - Not here: the bracket tables R2129 owns.
-  - Sites: `E-stdlib-names-census.md`, section R2683.
-  - Found by the Redesign E census (2026-11-28).
-  - Depends on R2681.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2684 The elaborator, MIR, the linker, and both backends
   recognize collection types by spelling**
 
@@ -10882,6 +10861,12 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - `symbol.rs`'s qualified spellings name modules by hand, as in
     `qualify("std.builtin.bool", "Bool")`.
   - `param_expr.rs`, `ffi.rs`, and Pliron's `lower/print.rs` do the same.
+  - Probe: the checker's comptime-crossing rejections print a collection
+    type by hand: `comptime_validation.rs`'s
+    `materialized_collection_spelling` (`"Tuple[{}]"`, `"Dict[{}, {}]"`,
+    `"List[{}]"`, `"Set[{}]"`, `"Array[{}, Int({length})]"`),
+    `comptime_iteration.rs`'s `"Tuple[{}]"`, and `reflection.rs`'s
+    `"Array[String, Int({length})]"`.
   - Upstream prints a type by its declaration's name and module.
   - The lever: print and mangle from R2681's table rows. Mangled
     spellings stay byte-identical, so package and MIR goldens do not

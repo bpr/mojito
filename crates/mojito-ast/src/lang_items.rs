@@ -64,6 +64,11 @@ macro_rules! lang_item_table {
                     .copied()
                     .find(|item| item.module() == module && item.name() == name)
             }
+
+            /// The lang item the link names `linked`.
+            pub fn of_linked(linked: &str) -> Option<LangItem> {
+                Self::ALL.iter().copied().find(|item| item.linked() == linked)
+            }
         }
 
         /// A member function of a lang item the compiler names by symbol.
@@ -193,6 +198,8 @@ lang_item_table! {
         StringDictInsert => StringDict, "_insert",
             "StringDict._insert$ov$StringLiteral$V$value$key$V$Movable";
         VariadicListInit => VariadicList, "__init__", "VariadicList.__init__";
+        ListAppend => List, "append", "List.append";
+        ListInsert => List, "insert", "List.insert";
     }
 }
 
@@ -262,6 +269,7 @@ mod tests {
         for (index, item) in LangItem::ALL.iter().enumerate() {
             assert_eq!(*item as usize, index);
             assert_eq!(LangItem::find(item.module(), item.name()), Some(*item));
+            assert_eq!(LangItem::of_linked(item.linked()), Some(*item));
         }
         for (index, method) in LangMethod::ALL.iter().enumerate() {
             assert_eq!(*method as usize, index);

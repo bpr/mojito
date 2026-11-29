@@ -676,13 +676,15 @@ impl Checker {
                 let expected_elements = tuple_elements(expected).expect("tuple elements");
                 let values = match &expr.kind {
                     ExprKind::TupleLit(values) => Some(values.as_slice()),
-                    ExprKind::Call { name, args, .. } if name == "Tuple" => Some(args.as_slice()),
+                    ExprKind::Call { name, args, .. } if name == LangItem::Tuple.linked() => {
+                        Some(args.as_slice())
+                    }
                     _ => None,
                 };
                 if let Some(values) = values {
                     if values.len() != expected_elements.len() {
                         return Err(TypeError::ArityMismatch {
-                            name: "Tuple".to_string(),
+                            name: LangItem::Tuple.name().to_string(),
                             expected: expected_elements.len(),
                             got: values.len(),
                         });
@@ -703,7 +705,9 @@ impl Checker {
                 let expected_element = list_element(expected).expect("list element");
                 let values = match &expr.kind {
                     ExprKind::ListLit(values) => Some(values.as_slice()),
-                    ExprKind::Call { name, args, .. } if name == "List" => Some(args.as_slice()),
+                    ExprKind::Call { name, args, .. } if name == LangItem::List.linked() => {
+                        Some(args.as_slice())
+                    }
                     _ => None,
                 };
                 if let Some(values) = values {
@@ -1449,7 +1453,7 @@ impl Checker {
             // An empty list literal needs a contextual element type; the
             // context-aware paths never reach this uncontextualized inference.
             ExprKind::ListLit(elems) if elems.is_empty() => Err(TypeError::CannotInferTypeParam {
-                name: "Array".to_string(),
+                name: LangItem::Array.name().to_string(),
                 param: "T".to_string(),
             }),
             // An uncontextualized display materializes as the fixed-size
@@ -1670,7 +1674,7 @@ impl Checker {
         Some((|| {
             if !kwargs.is_empty() {
                 return Err(TypeError::BadCall {
-                    func: format!("Variant.{field}"),
+                    func: format!("{}.{field}", LangItem::Variant.name()),
                     reason: "keyword arguments are not supported".to_string(),
                 });
             }
@@ -1680,7 +1684,7 @@ impl Checker {
                     _ => T_PARAMS,
                 };
                 let attributes = DeclaredAttributes::of_builtin(
-                    &format!("Variant.{field}"),
+                    &format!("{}.{field}", LangItem::Variant.name()),
                     params,
                     param_args,
                     types_attributes(param_args, types),
@@ -1695,7 +1699,7 @@ impl Checker {
                     record(std::slice::from_ref(&alternative))?;
                     if !args.is_empty() {
                         return Err(TypeError::ArityMismatch {
-                            name: "Variant.isa".to_string(),
+                            name: format!("{}.isa", LangItem::Variant.name()),
                             expected: 0,
                             got: args.len(),
                         });
@@ -1717,7 +1721,7 @@ impl Checker {
                     record(std::slice::from_ref(&alternative))?;
                     if !args.is_empty() {
                         return Err(TypeError::ArityMismatch {
-                            name: "Variant.unsafe_get".to_string(),
+                            name: format!("{}.unsafe_get", LangItem::Variant.name()),
                             expected: 0,
                             got: args.len(),
                         });
@@ -1739,7 +1743,7 @@ impl Checker {
                     record(std::slice::from_ref(&alternative))?;
                     if args.len() != 1 {
                         return Err(TypeError::ArityMismatch {
-                            name: "Variant.set".to_string(),
+                            name: format!("{}.set", LangItem::Variant.name()),
                             expected: 1,
                             got: args.len(),
                         });
@@ -1770,14 +1774,14 @@ impl Checker {
                     record(std::slice::from_ref(&alternative))?;
                     if !args.is_empty() {
                         return Err(TypeError::ArityMismatch {
-                            name: format!("Variant.{field}"),
+                            name: format!("{}.{field}", LangItem::Variant.name()),
                             expected: 0,
                             got: args.len(),
                         });
                     }
                     if !is_place_expr(object) {
                         return Err(TypeError::BadCall {
-                            func: format!("Variant.{field}"),
+                            func: format!("{}.{field}", LangItem::Variant.name()),
                             reason: "consuming receiver must be an owned place".to_string(),
                         });
                     }
@@ -1794,20 +1798,21 @@ impl Checker {
                 "replace" | "unsafe_replace" => {
                     if param_args.len() != 2 {
                         return Err(TypeError::WrongTypeArgCount {
-                            name: format!("Variant.{field}"),
+                            name: format!("{}.{field}", LangItem::Variant.name()),
                             expected: 2,
                             got: param_args.len(),
                         });
                     }
                     if args.len() != 1 {
                         return Err(TypeError::ArityMismatch {
-                            name: format!("Variant.{field}"),
+                            name: format!("{}.{field}", LangItem::Variant.name()),
                             expected: 1,
                             got: args.len(),
                         });
                     }
-                    let input = self.type_param_argument(&param_args[0], "Variant.replace")?;
-                    let output = self.type_param_argument(&param_args[1], "Variant.replace")?;
+                    let replace = format!("{}.replace", LangItem::Variant.name());
+                    let input = self.type_param_argument(&param_args[0], &replace)?;
+                    let output = self.type_param_argument(&param_args[1], &replace)?;
                     record(&[input.clone(), output.clone()])?;
                     let input_index = self
                         .variant_index(alternatives, &input, |alternative| alternative == &input)
@@ -1871,7 +1876,7 @@ impl Checker {
         for alternative in alternatives {
             if !self.is_deinitable(alternative) {
                 return Err(TypeError::TraitNotSatisfied {
-                    param: "Variant.set alternative".to_string(),
+                    param: format!("{}.set alternative", LangItem::Variant.name()),
                     ty: alternative.to_string(),
                     trait_name: "Deinitable".to_string(),
                     reason: self
@@ -2090,7 +2095,7 @@ impl Checker {
             {
                 if values.is_empty() {
                     return Err(TypeError::CannotInferTypeParam {
-                        name: "List".to_string(),
+                        name: LangItem::List.name().to_string(),
                         param: "T".to_string(),
                     });
                 }
@@ -2102,7 +2107,7 @@ impl Checker {
             {
                 if entries.is_empty() {
                     return Err(TypeError::CannotInferTypeParam {
-                        name: "Set".to_string(),
+                        name: LangItem::Set.name().to_string(),
                         param: "T".to_string(),
                     });
                 }
@@ -2122,7 +2127,7 @@ impl Checker {
                     && entries.is_empty()
                 {
                     return Err(TypeError::CannotInferTypeParam {
-                        name: "Dict".to_string(),
+                        name: LangItem::Dict.name().to_string(),
                         param: "K or V".to_string(),
                     });
                 }
@@ -2172,7 +2177,7 @@ impl Checker {
         {
             if values.len() != expected_elements.len() {
                 return Err(TypeError::ArityMismatch {
-                    name: "Tuple".to_string(),
+                    name: LangItem::Tuple.name().to_string(),
                     expected: expected_elements.len(),
                     got: values.len(),
                 });
@@ -2484,7 +2489,7 @@ impl Checker {
         for (value, ty) in values.iter().zip(&tys) {
             if *ty != component && !self.record_implicit_conversion(value, ty, &component)? {
                 return Err(TypeError::BadCall {
-                    func: "Dict".to_string(),
+                    func: LangItem::Dict.name().to_string(),
                     reason: format!(
                         "no matching function in initialization: an entry of type '{ty}' \
                          does not convert to '{component}'"
@@ -2640,7 +2645,7 @@ impl Checker {
         }
         let name = match ty.kind() {
             struct_ty if let Some((name, _)) = struct_ty.as_non_pointer_struct() => name.as_str(),
-            kind if kind.is_simd() => "SIMD",
+            kind if kind.is_simd() => LangItem::Simd.linked(),
             _ => return false,
         };
         self.structs
@@ -2926,7 +2931,7 @@ impl Checker {
         }
         if args.is_empty() {
             return Err(TypeError::CannotInferTypeParam {
-                name: "List".to_string(),
+                name: LangItem::List.name().to_string(),
                 param: "T".to_string(),
             });
         }
@@ -2963,7 +2968,7 @@ impl Checker {
             .collect::<Vec<_>>();
         if elements.len() != args.len() {
             return Err(TypeError::ArityMismatch {
-                name: "Tuple".to_string(),
+                name: LangItem::Tuple.name().to_string(),
                 expected: elements.len(),
                 got: args.len(),
             });
@@ -3108,7 +3113,7 @@ impl Checker {
         {
             if !args.is_empty() {
                 return Err(TypeError::ArityMismatch {
-                    name: "Variant".to_string(),
+                    name: LangItem::Variant.name().to_string(),
                     expected: 0,
                     got: args.len(),
                 });
@@ -3146,13 +3151,13 @@ impl Checker {
         }
         if !kwargs.is_empty() {
             return Err(TypeError::BadCall {
-                func: "Variant".to_string(),
+                func: LangItem::Variant.name().to_string(),
                 reason: "keyword arguments are not supported".to_string(),
             });
         }
         if args.len() != 1 {
             return Err(TypeError::ArityMismatch {
-                name: "Variant".to_string(),
+                name: LangItem::Variant.name().to_string(),
                 expected: 1,
                 got: args.len(),
             });
@@ -3222,7 +3227,7 @@ impl Checker {
         };
         let [(index, selected)] = candidates.as_slice() else {
             return Err(TypeError::BadCall {
-                func: "Variant".to_string(),
+                func: LangItem::Variant.name().to_string(),
                 reason: if candidates.is_empty() {
                     format!("'{actual}' is not one of its declared alternatives")
                 } else {

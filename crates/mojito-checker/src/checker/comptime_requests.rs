@@ -4,6 +4,7 @@
 //! `docs/notes/ctfe-request-path.md`.
 
 use mojito_ast::ast::{Expr, ExprKind};
+use mojito_ast::lang_items::LangItem;
 use mojito_symbol::symbol::OverloadLookup;
 
 /// What a call by name applies, as the phase asking sees its declarations.
@@ -57,7 +58,7 @@ pub fn applies_callable(expression: &Expr, oracle: &impl CalleeOracle) -> bool {
                         "range" | "reflect" | "conforms_to" | "materialize"
                     ) && match self.oracle.callee(name) {
                         Callee::Function => true,
-                        Callee::Struct => !matches!(name.as_str(), "Dict" | "Set"),
+                        Callee::Struct => !is_keyed_collection(name),
                         Callee::Other => false,
                     }
                 }
@@ -148,10 +149,16 @@ fn is_keyed_display(expression: &Expr, oracle: &impl CalleeOracle) -> bool {
     match &expression.kind {
         ExprKind::BraceLit(_) => true,
         ExprKind::Call { name, .. } => {
-            matches!(name.as_str(), "Dict" | "Set") && oracle.callee(name) == Callee::Struct
+            is_keyed_collection(name) && oracle.callee(name) == Callee::Struct
         }
         _ => false,
     }
+}
+
+/// Whether `name` is the linked `Dict` or `Set`, the collections a keyed
+/// display builds.
+fn is_keyed_collection(name: &str) -> bool {
+    LangItem::of_linked(name).is_some_and(|item| matches!(item, LangItem::Dict | LangItem::Set))
 }
 
 /// Whether `expression` is a tuple display, `(1, 2)`.
@@ -171,7 +178,7 @@ fn is_literal(expression: &Expr, oracle: &impl CalleeOracle) -> bool {
         | ExprKind::TupleLit(_)
         | ExprKind::BraceLit(_) => true,
         ExprKind::Call { name, .. } => {
-            matches!(name.as_str(), "Dict" | "Set") && oracle.callee(name) == Callee::Struct
+            is_keyed_collection(name) && oracle.callee(name) == Callee::Struct
         }
         _ => false,
     }

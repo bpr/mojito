@@ -3507,7 +3507,7 @@ impl Checker {
                 if instance
                     .kind()
                     .as_non_pointer_struct()
-                    .is_some_and(|(owner, _)| template_name(owner) == "Array")
+                    .is_some_and(|(owner, _)| template_name(owner) == LangItem::Array.linked())
                 {
                     return None;
                 }

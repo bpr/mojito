@@ -2732,7 +2732,9 @@ impl Checker {
         {
             let values = match &expression.kind {
                 ExprKind::ListLit(values) => Some(values.as_slice()),
-                ExprKind::Call { name, args, .. } if name == "List" => Some(args.as_slice()),
+                ExprKind::Call { name, args, .. } if name == LangItem::List.linked() => {
+                    Some(args.as_slice())
+                }
                 _ => None,
             };
             for value in values.into_iter().flatten() {
@@ -2960,7 +2962,11 @@ impl Checker {
                 "{context} cannot contain references until keyword collectors carry origin metadata"
             )));
         }
-        Ok(TyKind::Struct(SymbolRef::new("StringDict"), vec![TyArg::Ty(element)]).into())
+        Ok(TyKind::Struct(
+            SymbolRef::from(LangItem::StringDict),
+            vec![TyArg::Ty(element)],
+        )
+        .into())
     }
 
     /// Require `expr` to be usable as a condition (`if`/`while`/ternary/

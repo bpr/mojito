@@ -4,6 +4,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_ast::lang_items::LangMethod;
 use mojito_types::types::TyKind;
 pub use mojito_types::types::canonical_generic_signature;
 use mojito_types::types::{FuncTy, GenericFuncTy};
@@ -308,8 +309,8 @@ pub(super) fn seeded_transfer_effects()
         }]
     };
     HashMap::from([
-        ("List.append".to_string(), effect(0)),
-        ("List.insert".to_string(), effect(1)),
+        (LangMethod::ListAppend.symbol().to_string(), effect(0)),
+        (LangMethod::ListInsert.symbol().to_string(), effect(1)),
     ])
 }
 

@@ -1699,17 +1699,12 @@ impl Checker {
         }
         // Literal families are lang items: direct `_` holes are solved
         // from an initializer before ordinary generic-bound checking.
-        if name == "List" {
-            return self.list_type(args);
-        }
-        if name == "Set" {
-            return self.set_type(args);
-        }
-        if name == "Dict" {
-            return self.dict_type(args);
-        }
-        if name == "Tuple" {
-            return self.tuple_type(args);
+        match LangItem::of_linked(name) {
+            Some(LangItem::List) => return self.list_type(args),
+            Some(LangItem::Set) => return self.set_type(args),
+            Some(LangItem::Dict) => return self.dict_type(args),
+            Some(LangItem::Tuple) => return self.tuple_type(args),
+            _ => {}
         }
         // Generic comptime aliases share the redeclaration-checked
         // type namespace with structs; expand an application into the

@@ -472,7 +472,12 @@ impl Checker {
         // name types the resolver applies itself, never a value.
         if param_args.is_empty()
             || name == mojito_types::types::ENUM_STORAGE_TYPE_NAME
-            || matches!(name, "List" | "Set" | "Dict" | "Tuple")
+            || LangItem::of_linked(name).is_some_and(|item| {
+                matches!(
+                    item,
+                    LangItem::List | LangItem::Set | LangItem::Dict | LangItem::Tuple
+                )
+            })
             || self
                 .lookup(name)
                 .is_some_and(|ty| !matches!(ty.kind(), TyKind::Generator(_)))

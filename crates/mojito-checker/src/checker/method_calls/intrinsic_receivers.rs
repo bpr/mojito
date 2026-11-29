@@ -44,9 +44,10 @@ impl Checker {
             .kind()
             .as_non_pointer_struct()
             .is_some_and(|(name, args)| {
-                name == "Optional" && matches!(args.as_slice(), [TyArg::Ty(ty)] if ty.is_int())
+                name == LangItem::Optional.linked()
+                    && matches!(args.as_slice(), [TyArg::Ty(ty)] if ty.is_int())
             })
-            && !self.structs.contains_key("Optional")
+            && !self.structs.contains_key(LangItem::Optional.linked())
         {
             return self.infer_raw_optional_method(site).map(Some);
         }
@@ -155,15 +156,16 @@ impl Checker {
         match method {
             "add" => {
                 self.check_place(object)?;
-                let values = self.builtin_args("Set.add", 1, args)?;
+                let add = format!("{}.add", LangItem::Set.name());
+                let values = self.builtin_args(&add, 1, args)?;
                 if !self.coerces_by_origins(&values[0], element) {
                     return Err(TypeError::TypeMismatch {
                         expected: element.to_string(),
                         found: values[0].to_string(),
-                        context: "Set.add value".to_string(),
+                        context: format!("{add} value"),
                     });
                 }
-                self.check_consuming(&args[0], &values[0], "Set.add value")?;
+                self.check_consuming(&args[0], &values[0], &format!("{add} value"))?;
                 Ok(Ty::none())
             }
             _ => Err(TypeError::NoSuchMethod {
@@ -185,14 +187,15 @@ impl Checker {
         reject_kwargs(kwargs)?;
         match method {
             "or_else" => {
-                let types = self.builtin_args("Optional.or_else", 1, args)?;
+                let or_else = format!("{}.or_else", LangItem::Optional.name());
+                let types = self.builtin_args(&or_else, 1, args)?;
                 if self.coerces_by_origins(&types[0], &Ty::int()) {
                     Ok(Ty::int())
                 } else {
                     Err(TypeError::TypeMismatch {
                         expected: "Int".to_string(),
                         found: types[0].to_string(),
-                        context: "Optional.or_else default".to_string(),
+                        context: format!("{or_else} default"),
                     })
                 }
             }

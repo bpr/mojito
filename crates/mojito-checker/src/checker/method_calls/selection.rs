@@ -591,8 +591,8 @@ impl Checker {
                 && actual != *element
             {
                 return Err(TypeError::TypeMismatch {
-                    expected: format!("StringDict[{element}]"),
-                    found: format!("StringDict[{actual}]"),
+                    expected: format!("{}[{element}]", LangItem::StringDict.name()),
+                    found: format!("{}[{actual}]", LangItem::StringDict.name()),
                     context: "forwarded keyword arguments to method".to_string(),
                 });
             }

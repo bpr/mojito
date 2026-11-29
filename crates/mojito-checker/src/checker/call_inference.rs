@@ -224,8 +224,10 @@ impl Checker {
             "input" => self.infer_input(span, args),
             "len" => self.infer_len(args),
             "range" => self.infer_range(args),
-            "List" => self.infer_list_construction(&span, param_args, args),
-            "Set" => {
+            _ if name == LangItem::List.linked() => {
+                self.infer_list_construction(&span, param_args, args)
+            }
+            _ if name == LangItem::Set.linked() => {
                 let (collection, attributes) = self.set_type(param_args)?;
                 self.record_declared_attributes(span, &attributes);
                 let element = set_element(&collection)
@@ -245,10 +247,10 @@ impl Checker {
                 }
                 Ok(self.nominal_set(element))
             }
-            "Dict" => {
+            _ if name == LangItem::Dict.linked() => {
                 if !args.is_empty() {
                     return Err(TypeError::ArityMismatch {
-                        name: "Dict".to_string(),
+                        name: LangItem::Dict.name().to_string(),
                         expected: 0,
                         got: args.len(),
                     });
@@ -257,7 +259,7 @@ impl Checker {
                 self.record_declared_attributes(span, &attributes);
                 Ok(dict)
             }
-            "Tuple" => {
+            _ if name == LangItem::Tuple.linked() => {
                 let tuple = self.infer_tuple_construction(&span, param_args, args)?;
                 if let Some((target, _)) = tuple.kind().as_non_pointer_struct()
                     && target != LangItem::Tuple.linked()
@@ -1798,8 +1800,8 @@ impl Checker {
                 && found != elem
             {
                 return Err(TypeError::TypeMismatch {
-                    expected: format!("StringDict[{elem}]"),
-                    found: format!("StringDict[{found}]"),
+                    expected: format!("{}[{elem}]", LangItem::StringDict.name()),
+                    found: format!("{}[{found}]", LangItem::StringDict.name()),
                     context: format!("forwarded keyword arguments to '{name}'"),
                 });
             }
@@ -2456,17 +2458,18 @@ impl Checker {
         match found.kind() {
             struct_ty
                 if let Some((name, args)) = struct_ty.as_non_pointer_struct()
-                    && name == "StringDict" =>
+                    && name == LangItem::StringDict.linked() =>
             {
                 match args.as_slice() {
                     [TyArg::Ty(element)] => Ok(Some(element.clone())),
-                    _ => Err(TypeError::InvariantViolation(
-                        "StringDict must carry one value type".to_string(),
-                    )),
+                    _ => Err(TypeError::InvariantViolation(format!(
+                        "{} must carry one value type",
+                        LangItem::StringDict.name()
+                    ))),
                 }
             }
             other => Err(TypeError::TypeMismatch {
-                expected: "StringDict[T]".to_string(),
+                expected: format!("{}[T]", LangItem::StringDict.name()),
                 found: other.to_string(),
                 context: format!("forwarded keyword arguments to '{callee}'"),
             }),
@@ -3202,8 +3205,8 @@ impl Checker {
             && actual != *expected
         {
             return Err(TypeError::TypeMismatch {
-                expected: format!("StringDict[{expected}]"),
-                found: format!("StringDict[{actual}]"),
+                expected: format!("{}[{expected}]", LangItem::StringDict.name()),
+                found: format!("{}[{actual}]", LangItem::StringDict.name()),
                 context: format!("forwarded keyword arguments to '{name}'"),
             });
         }
