@@ -118,7 +118,7 @@ pub(super) fn function_closure_captures(
         .filter_map(|instruction| match instruction {
             MirInstr::MakeClosure {
                 function, captures, ..
-            } if !captures.is_empty() => Some((function.clone(), captures.clone())),
+            } if !captures.is_empty() => Some((function.to_string(), captures.clone())),
             _ => None,
         })
         .collect()
@@ -422,7 +422,7 @@ fn register_constant(
                 Const::Bool(value) => Some(CtValue::Bool(*value)),
                 Const::Dtype(value) => Some(CtValue::Dtype(*value)),
                 Const::Function(function) => Some(CtValue::FuncSymbol(
-                    mojito_types::ct::FuncSymbolRef::bare(function.clone()),
+                    mojito_types::ct::FuncSymbolRef::bare(function.as_str()),
                 )),
                 // A reified type argument names its struct as a string.
                 Const::Str(text) => Some(CtValue::Str(text.clone())),

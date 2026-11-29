@@ -3,6 +3,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 
 /// The checked types a named call carries: the compile-time arguments a
@@ -247,7 +248,7 @@ impl VmBackend {
         &mut self,
         prog: &Prog,
         old: Value,
-        destructors: &[Option<String>],
+        destructors: &[Option<SymbolRef>],
     ) -> Result<(), RuntimeError> {
         let Value::Variant {
             alternatives,

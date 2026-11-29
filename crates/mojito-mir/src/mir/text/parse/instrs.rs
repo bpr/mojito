@@ -452,7 +452,7 @@ impl Decoder {
             }),
             "closure.make" => Some(MirInstr::MakeClosure {
                 dest: self.req(value, fields, "dest", Self::reg)?,
-                function: self.req(value, fields, "function", Self::symbol)?,
+                function: self.req(value, fields, "function", Self::symbol_ref)?,
                 captures: self.req(value, fields, "captures", |d, v| {
                     Some(d.closure_captures(v))
                 })?,
@@ -608,13 +608,15 @@ impl Decoder {
                 dest: self.req(value, fields, "dest", Self::reg)?,
                 a: self.req(value, fields, "a", Self::reg)?,
                 b: self.req(value, fields, "b", Self::reg)?,
-                resolved: self.req(value, fields, "resolved", |d, v| Some(d.option_symbol(v)))?,
+                resolved: self.req(value, fields, "resolved", |d, v| {
+                    Some(d.option_symbol_ref(v))
+                })?,
                 raises: self.req(value, fields, "raises", |d, v| Some(d.option_raises(v)))?,
                 refined_bound: self.refined_bound(fields).map(MirRefinedBound::boxed),
                 fastmath: self.fastmath(fields),
             }),
             "call" => {
-                let func_name = self.req(value, fields, "func", Self::symbol);
+                let func_name = self.req(value, fields, "func", Self::symbol_ref);
                 self.reject_argument_conventions(fields);
                 self.reject_call_keywords(fields);
                 Some(MirInstr::Call {
@@ -659,8 +661,9 @@ impl Decoder {
                 Some(MirInstr::CallIndirect {
                     dest: self.req(value, fields, "dest", Self::reg)?,
                     callee: self.req(value, fields, "callee", Self::reg)?,
-                    resolved: self
-                        .req(value, fields, "resolved", |d, v| Some(d.option_symbol(v)))?,
+                    resolved: self.req(value, fields, "resolved", |d, v| {
+                        Some(d.option_symbol_ref(v))
+                    })?,
                     raises: self.req(value, fields, "raises", |d, v| Some(d.option_raises(v)))?,
                     args: self.req(value, fields, "args", |d, v| Some(d.regs(v)))?,
                     capture_accesses: self.req(value, fields, "capture_accesses", |d, v| {
@@ -696,8 +699,9 @@ impl Decoder {
                     dest: self.req(value, fields, "dest", Self::reg)?,
                     recv: self.req(value, fields, "recv", Self::reg)?,
                     method: self.req(value, fields, "method", Self::symbol)?,
-                    resolved: self
-                        .req(value, fields, "resolved", |d, v| Some(d.option_symbol(v)))?,
+                    resolved: self.req(value, fields, "resolved", |d, v| {
+                        Some(d.option_symbol_ref(v))
+                    })?,
                     raises: self.req(value, fields, "raises", |d, v| Some(d.option_raises(v)))?,
                     reference_result: (self.req(value, fields, "reference_result", |d, v| {
                         Some(d.option_value(Some(v)).and_then(|v| d.ref_ty(v)))
@@ -1362,16 +1366,16 @@ impl Decoder {
             .and_then(|value| self.constant(value))
     }
 
-    fn lifecycle_symbol(&mut self, fields: &[Field], key: &str) -> Option<String> {
+    fn lifecycle_symbol(&mut self, fields: &[Field], key: &str) -> Option<SymbolRef> {
         self.field(fields, key)
             .ok()
-            .and_then(|value| self.symbol(value))
+            .and_then(|value| self.symbol_ref(value))
     }
 
     /// The per-alternative destructors a variant store names
     /// (`destructors`, schema 1.73), each present or absent; empty when the
     /// field is absent, as before 1.73.
-    fn lifecycle_symbols(&mut self, fields: &[Field], key: &str) -> Vec<Option<String>> {
+    fn lifecycle_symbols(&mut self, fields: &[Field], key: &str) -> Vec<Option<SymbolRef>> {
         let Ok(value) = self.field(fields, key) else {
             return Vec::new();
         };
@@ -1380,7 +1384,7 @@ impl Decoder {
         };
         values
             .iter()
-            .map(|value| self.option_symbol(value))
+            .map(|value| self.option_symbol_ref(value))
             .collect()
     }
 

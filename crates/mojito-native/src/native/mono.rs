@@ -10,6 +10,7 @@ use mojito_mir::mir::{
     addressed_slots, callable_targets, destroyed_structs, dunder_method_call, nested_instructions,
     relocated_structs, retire_slots,
 };
+use mojito_types::symbol_ref::SymbolRef;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use spread::*;
 use std::cell::RefCell;
@@ -420,7 +421,7 @@ enum InstanceState {
 #[derive(Default)]
 struct FunctionFrame {
     constant_values: HashMap<u32, CtValue>,
-    callable_targets: HashMap<u32, (String, bool)>,
+    callable_targets: HashMap<u32, (SymbolRef, bool)>,
     closure_captures: HashMap<String, Vec<MirClosureCapture>>,
     enclosing: Bindings,
 }
@@ -683,7 +684,7 @@ struct Specializer<'a> {
     /// nested type's conformance reads its level below's.
     conformance_answers: RefCell<HashMap<(Ty, String), Option<bool>>>,
     constant_values: HashMap<u32, CtValue>,
-    callable_targets: HashMap<u32, (String, bool)>,
+    callable_targets: HashMap<u32, (SymbolRef, bool)>,
     /// The environment of each lifted body closed over in the function being
     /// specialized (see [`equiv::function_closure_captures`]).
     closure_captures: HashMap<String, Vec<MirClosureCapture>>,

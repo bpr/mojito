@@ -479,7 +479,7 @@ impl Checker {
                         prepare_param_decls: Vec::new(),
                         prepare_instantiated_args: Vec::new(),
                         next: Some(Box::new(mojito_checked::checked::CheckedIteratorCall {
-                            target: method_lowered_name(TRAIT_DISPATCH, "__next__", &next, None),
+                            target: SymbolRef::new(method_lowered_name(TRAIT_DISPATCH, "__next__", &next, None)),
                             result_ty: element,
                             reference_result: None,
                             raises: Some(exhaustion.clone()),
@@ -686,7 +686,7 @@ impl Checker {
             format!("{iname}.__next__")
         };
         let checked_next = mojito_checked::checked::CheckedIteratorCall {
-            target: next_symbol,
+            target: SymbolRef::new(next_symbol),
             result_ty: element.clone(),
             reference_result: reference_result.clone(),
             raises: next_error.clone(),

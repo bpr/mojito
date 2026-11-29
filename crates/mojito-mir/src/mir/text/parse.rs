@@ -21,6 +21,7 @@ use mojito_types::origin::{
 use mojito_types::param_expr::{
     MetaTy, PackQuery, ParamContext, ParamExpr, ParamId, ParamOp, ParamRef,
 };
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
     CallableDefault, ConstraintOperand, DependentType, GenericConstraint, PackPredicateRef,
     ParamDecl, TrivialLifecycle, Ty, TyArg,

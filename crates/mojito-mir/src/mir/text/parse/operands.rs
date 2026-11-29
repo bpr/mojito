@@ -351,7 +351,7 @@ impl Decoder {
 
     pub(super) fn subscript_call(&mut self, value: &Value) -> Option<MirSubscriptCall> {
         let fields = self.record(value, "subscript_call").ok()?;
-        let target = self.req(value, fields, "target", Self::symbol)?;
+        let target = self.req(value, fields, "target", Self::symbol_ref)?;
         let raises = self.req(value, fields, "raises", |d, v| Some(d.option_raises(v)))?;
         let result_ty = self.req(value, fields, "result_type", Self::ty)?;
         let receiver_requires_place =
@@ -562,6 +562,11 @@ impl Decoder {
         self.option_value(Some(value)).and_then(|v| self.symbol(v))
     }
 
+    pub(super) fn option_symbol_ref(&mut self, value: &Value) -> Option<SymbolRef> {
+        self.option_value(Some(value))
+            .and_then(|v| self.symbol_ref(v))
+    }
+
     pub(super) fn kwargs(&mut self, value: &Value) -> Vec<(String, Reg)> {
         let Ok(values) = self.list(value) else {
             return Vec::new();
@@ -583,7 +588,7 @@ impl Decoder {
             ValueKind::Atom(tag) if tag == "none" => Some(Const::None),
             ValueKind::Atom(tag) if tag == "uninitmem" => Some(Const::UninitMem),
             ValueKind::Record(tag, fields) if tag == "function_instance" => {
-                let function = self.req(value, fields, "function", Self::symbol);
+                let function = self.req(value, fields, "function", Self::symbol_ref);
                 let arguments = self.req(value, fields, "arguments", |d, v| Some(d.ty_args(v)));
                 // Schema 1.179 records a static's struct instance; an older
                 // artifact carries none.
@@ -609,7 +614,7 @@ impl Decoder {
                 "float_literal" => self.float_literal(inner).map(Const::FloatLiteral),
                 "bool" => self.boolean(inner).map(Const::Bool),
                 "string" => self.string(inner).map(Const::Str),
-                "function" => self.symbol(inner).map(Const::Function),
+                "function" => self.symbol_ref(inner).map(Const::Function),
                 "dtype" => self.dtype(inner).map(Const::Dtype),
                 "param" => self.param_expr(inner).map(Const::Param),
                 "value" => self.ct_value(inner).map(Const::Value),

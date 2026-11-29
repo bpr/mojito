@@ -2221,7 +2221,7 @@ fn const_value(k: &Const) -> Result<Value, RuntimeError> {
         }
         Const::Bool(b) => Value::Bool(*b),
         Const::Str(s) => Value::Str(s.clone()),
-        Const::Function(name) => Value::Function(name.clone()),
+        Const::Function(name) => Value::Function(name.to_string()),
         Const::Dtype(dtype) => Value::Dtype(*dtype),
         Const::None => Value::None,
         Const::UninitMem => Value::UninitStorage(None),

@@ -23,6 +23,7 @@ use crate::mir::visit::{
 use mojito_types::ct::CtValue;
 use mojito_types::param_expr::ParamRef;
 use mojito_types::param_expr::{MetaTy, ParamExpr, ParamId, ParamKind};
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 use mojito_types::types::{DependentType, FuncTy, GenericFuncTy, SimdDtype, SimdWidth};
 
@@ -325,7 +326,7 @@ struct ScopeCx<'a> {
     family: Family,
     /// The callee the instruction names, whose scope its contract's
     /// declarations are spelled in.
-    callee: Option<String>,
+    callee: Option<SymbolRef>,
 }
 
 impl ScopeCx<'_> {
@@ -1317,7 +1318,7 @@ pub(super) mod tests {
             dest: Reg(1),
             recv: Reg(0),
             method: "show".into(),
-            resolved: Some("S.show".into()),
+            resolved: Some(SymbolRef::new("S.show")),
             raises: None,
             reference_result: None,
             result_adapter: None,
@@ -1633,7 +1634,7 @@ pub(super) mod tests {
             dest: Reg(1),
             recv: Reg(0),
             method: "get".into(),
-            resolved: Some("S.get".into()),
+            resolved: Some(SymbolRef::new("S.get")),
             raises: None,
             reference_result: Some(Box::new(reference_to(referent))),
             result_adapter: None,
@@ -1657,7 +1658,7 @@ pub(super) mod tests {
             base: Reg(0),
             index: Reg(0),
             call: Some(Box::new(crate::mir::MirSubscriptCall {
-                target: "S.__getitem__".into(),
+                target: SymbolRef::new("S.__getitem__"),
                 raises: None,
                 result_ty: Ty::int(),
                 receiver_requires_place: false,

@@ -331,7 +331,7 @@ impl VmBackend {
             )
         };
         let positional: Vec<Value> = args.iter().map(&mut operand).collect();
-        let bound = match prog.sigs.get(&func.0) {
+        let bound = match prog.sigs.get(func.0.as_str()) {
             Some(signature) => self.bind_for_call(prog, &func.0, signature, &positional)?,
             None => positional,
         };

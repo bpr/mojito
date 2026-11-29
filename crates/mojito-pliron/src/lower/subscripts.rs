@@ -21,7 +21,7 @@ impl FnLowering<'_> {
         recv: Reg,
         operands: &[SubscriptActual],
     ) -> Result<(), PlironError> {
-        let resolved = call.target.clone();
+        let resolved = call.target.to_string();
         let Some(signature) = self.signatures.get(&resolved) else {
             return Err(
                 self.unsupported_reg(format!("subscript call to uncompiled `{resolved}`"), anchor)

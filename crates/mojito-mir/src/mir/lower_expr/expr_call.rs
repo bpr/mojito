@@ -348,7 +348,7 @@ impl<'a> Flatten<'a> {
                 MirInstr::CallIndirect {
                     dest: payload,
                     callee: factory,
-                    resolved: bound_target,
+                    resolved: bound_target.map(SymbolRef::new),
                     raises: None,
                     args: Vec::new(),
                     capture_accesses: Vec::new(),
@@ -650,7 +650,7 @@ impl<'a> Flatten<'a> {
             _ => (regs, arg_places, kw, kwarg_places),
         };
         let target = callable_target(&node.adjustments)
-            .unwrap_or_else(|| self.overloaded_name(name, args.len()));
+            .unwrap_or_else(|| SymbolRef::new(self.overloaded_name(name, args.len())));
         let d = self.fresh(call.location(), None);
         self.emit_call_invalidations(call, args, kwargs);
         let capture_accesses = self.call_capture_accesses(call);
@@ -828,8 +828,8 @@ impl<'a> Flatten<'a> {
             let keywords = Self::append_keywords(&mut regs, self.lower_call_keywords(kwargs).0);
             self.close_call_setup(Some(call));
             let dest = self.fresh(call.location(), None);
-            let target =
-                callable_target(&node.adjustments).unwrap_or_else(|| format!("{name}.{field}"));
+            let target = callable_target(&node.adjustments)
+                .unwrap_or_else(|| SymbolRef::new(format!("{name}.{field}")));
             self.emit_call_invalidations(call, args, kwargs);
             let receiver = Self::static_receiver(object);
             self.record_keyword_call(dest, Some(target.clone()), 0, keywords);

@@ -474,7 +474,7 @@ fn follow_moved_contracts(
                 param_decls,
                 ..
             } = instruction
-                && moved.contains(callee)
+                && moved.contains(callee.as_str())
                 && let Some(declaration) = declarations.function(callee)
             {
                 param_decls.clone_from(&declaration.param_decls);
@@ -1255,7 +1255,7 @@ fn lower_storage_call_witness(
         dest,
         recv,
         method: method_name(method),
-        resolved: Some(method.lowered_name.clone()),
+        resolved: Some(SymbolRef::new(method.lowered_name.clone())),
         raises: raises.clone(),
         reference_result: reference.map(Box::new),
         result_adapter: None,

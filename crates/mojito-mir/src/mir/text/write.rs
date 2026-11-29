@@ -13,6 +13,7 @@ use mojito_types::origin::{
     RefTy, SigMutability, SigOrigin,
 };
 use mojito_types::param_expr::{MetaTy, PackQuery, ParamExpr, ParamKind};
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 use mojito_types::types::{
     CallableDefault, ConstraintOperand, DependentType, FuncTy, GenericConstraint, GenericFuncTy,
@@ -1985,7 +1986,7 @@ fn with_fastmath<'a>(
 fn with_symbols<'a>(
     mut fields: Vec<(&'a str, String)>,
     key: &'a str,
-    members: &[Option<String>],
+    members: &[Option<SymbolRef>],
 ) -> Vec<(&'a str, String)> {
     if !members.is_empty() {
         fields.push((

@@ -479,7 +479,7 @@ impl Specializer<'_> {
             };
             if generic {
                 let (bindings, arguments) = self.nested_bindings(target, iteration, false)?;
-                *target = self.nested_generator(target, bindings, &arguments);
+                *target = SymbolRef::new(self.nested_generator(target, bindings, &arguments));
                 continue;
             }
             let reduced = call.is_some()
@@ -489,7 +489,7 @@ impl Specializer<'_> {
                     .is_some_and(|function| !function.removed_args.is_empty());
             let (bindings, arguments) = self.nested_bindings(target, iteration, reduced)?;
             let instance = self.enqueue(target, bindings, arguments)?;
-            let generator = std::mem::replace(target, instance);
+            let generator = std::mem::replace(target, SymbolRef::new(instance));
             if reduced && let Some(operands) = call {
                 dropped.extend(self.drop_removed_arguments(&generator, operands));
             }

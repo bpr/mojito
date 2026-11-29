@@ -256,7 +256,7 @@ impl<'a> Flatten<'a> {
     /// [`crate::mir::fill_omitted_arguments`]: the callee the checked call
     /// selected, whose regular parameter slots begin after `leading`
     /// operands its declaration does not list.
-    pub(super) fn record_call(&mut self, dest: Reg, callee: Option<String>, leading: usize) {
+    pub(super) fn record_call(&mut self, dest: Reg, callee: Option<SymbolRef>, leading: usize) {
         self.record_keyword_call(dest, callee, leading, Vec::new());
     }
 
@@ -266,7 +266,7 @@ impl<'a> Flatten<'a> {
     pub(super) fn record_keyword_call(
         &mut self,
         dest: Reg,
-        callee: Option<String>,
+        callee: Option<SymbolRef>,
         leading: usize,
         keywords: Vec<String>,
     ) {
@@ -1372,7 +1372,7 @@ impl<'a> Flatten<'a> {
                     );
                     self.emit(MirInstr::Const {
                         dest,
-                        k: Const::Function(target.clone()),
+                        k: Const::Function(SymbolRef::new(target.clone())),
                     });
                     dest
                 }
@@ -1408,7 +1408,7 @@ impl<'a> Flatten<'a> {
                         dest,
                         recv: value,
                         method: "__mlir_index__".to_string(),
-                        resolved: Some(target.clone()),
+                        resolved: Some(SymbolRef::new(target.clone())),
                         raises: None,
                         reference_result: None,
                         result_adapter: None,

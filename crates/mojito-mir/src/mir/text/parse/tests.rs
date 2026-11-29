@@ -573,14 +573,14 @@ fn constant_families_reprint_byte_identically() {
         Const::FloatLiteral(FloatLiteral::parse_exact("42.0").unwrap()),
         Const::Bool(true),
         Const::Str("line\n\"quoted\"\t\u{7}".into()),
-        Const::Function("needs quoting!".into()),
+        Const::Function(SymbolRef::new("needs quoting!")),
         Const::FunctionInstance {
-            function: "twice".into(),
+            function: SymbolRef::new("twice"),
             arguments: vec![TyArg::Val(CtValue::Int(4)), TyArg::Ty(Ty::int())],
             receiver: None,
         },
         Const::FunctionInstance {
-            function: "P.st".into(),
+            function: SymbolRef::new("P.st"),
             arguments: Vec::new(),
             receiver: Some(Ty::new(TyKind::Struct(
                 SymbolRef::new("P"),
@@ -1018,7 +1018,7 @@ fn sample_place(root: u32) -> MirPlace {
 
 fn sample_subscript_call() -> MirSubscriptCall {
     MirSubscriptCall {
-        target: "List::__getitem__".into(),
+        target: SymbolRef::new("List::__getitem__"),
         raises: Some(Raises {
             ty: Ty::error(),
             flag: Reg(60),
@@ -1143,7 +1143,7 @@ fn instruction_families_reprint_byte_identically() {
         MirInstr::CopyValue {
             dest: Reg(4),
             value: Reg(3),
-            constructor: Some("D.__copyinit__".into()),
+            constructor: Some(SymbolRef::new("D.__copyinit__")),
         },
         MirInstr::WriteRef {
             reference: Reg(2),
@@ -1151,7 +1151,7 @@ fn instruction_families_reprint_byte_identically() {
         },
         MirInstr::MakeClosure {
             dest: Reg(5),
-            function: "outer::lambda#1".into(),
+            function: SymbolRef::new("outer::lambda#1"),
             captures: vec![
                 MirClosureCapture { place: place(0) },
                 MirClosureCapture { place: place(1) },
@@ -1197,7 +1197,7 @@ fn instruction_families_reprint_byte_identically() {
             dest: Reg(9),
             a: Reg(7),
             b: Reg(8),
-            resolved: Some("Tuple::__contains__".into()),
+            resolved: Some(SymbolRef::new("Tuple::__contains__")),
             raises: Some(Raises {
                 ty: Ty::error(),
                 flag: Reg(66),
@@ -1208,7 +1208,7 @@ fn instruction_families_reprint_byte_identically() {
         },
         MirInstr::Call {
             dest: Reg(10),
-            func: FuncRef("std::print".into()),
+            func: FuncRef(SymbolRef::new("std::print")),
             raises: Some(Raises {
                 ty: Ty::error(),
                 flag: Reg(68),
@@ -1232,7 +1232,7 @@ fn instruction_families_reprint_byte_identically() {
         MirInstr::CallIndirect {
             dest: Reg(11),
             callee: Reg(5),
-            resolved: Some("Adder::__call__".into()),
+            resolved: Some(SymbolRef::new("Adder::__call__")),
             raises: None,
             args: vec![Reg(1)],
             capture_accesses: Vec::new(),
@@ -1274,7 +1274,7 @@ fn instruction_families_reprint_byte_identically() {
             dest: Reg(12),
             recv: Reg(0),
             method: "append".into(),
-            resolved: Some("List::append".into()),
+            resolved: Some(SymbolRef::new("List::append")),
             raises: None,
             reference_result: Some(Box::new(RefTy {
                 referent: Ty::int(),
@@ -1569,7 +1569,7 @@ fn instruction_families_reprint_byte_identically() {
         },
         MirInstr::Drop {
             reg: Reg(2),
-            destructor: Some("D.__deinit__".into()),
+            destructor: Some(SymbolRef::new("D.__deinit__")),
         },
         MirInstr::DeclareVar { var: 1 },
         MirInstr::UseVar {
@@ -1582,7 +1582,7 @@ fn instruction_families_reprint_byte_identically() {
             dest: Reg(4),
             var: 1,
             mode: UseMode::Move,
-            constructor: Some("D.__moveinit__".into()),
+            constructor: Some(SymbolRef::new("D.__moveinit__")),
         },
         MirInstr::DropVar {
             var: 1,
@@ -1591,7 +1591,7 @@ fn instruction_families_reprint_byte_identically() {
         MirInstr::ConsumeVar { var: 2 },
         MirInstr::DropPlace {
             place: place(0),
-            destructor: Some("D.__deinit__".into()),
+            destructor: Some(SymbolRef::new("D.__deinit__")),
         },
         MirInstr::MarkInitialized { place: place(0) },
         MirInstr::MarkDestroyed { place: place(0) },
@@ -2109,11 +2109,11 @@ fn declaration_metadata_reprints_byte_identically() {
             Some(CheckedConst::None),
             None,
             Some(CheckedConst::Evaluate {
-                function: "$default$aaa_first$made".into(),
+                function: SymbolRef::new("$default$aaa_first$made"),
                 arguments: Vec::new(),
             }),
             Some(CheckedConst::Evaluate {
-                function: "$default$T.g$x".into(),
+                function: SymbolRef::new("$default$T.g$x"),
                 arguments: vec![
                     TyArg::Ty(TyKind::Struct(SymbolRef::new("A"), Vec::new()).into()),
                     TyArg::Val(CtValue::Int(4)),
@@ -2204,7 +2204,7 @@ fn metadata_traits() -> Vec<TraitDeclaration> {
                     defaults: vec![
                         None,
                         Some(CheckedConst::Evaluate {
-                            function: "$default$Shape.area$other".into(),
+                            function: SymbolRef::new("$default$Shape.area$other"),
                             arguments: Vec::new(),
                         }),
                     ],
@@ -3676,7 +3676,7 @@ fn converted_default_application_round_trips_and_reads_from_older_artifacts() {
         declaration.ref_params = vec![false];
         declaration.param_writes = vec![false];
         declaration.defaults = vec![Some(CheckedConst::Construct {
-            target: "StringSpan.__init__".into(),
+            target: SymbolRef::new("StringSpan.__init__"),
             arg: Box::new(CheckedConst::String("x".into())),
             parameter: None,
             instantiated_args,
@@ -3728,7 +3728,7 @@ fn method_instantiated_arguments_round_trip_and_read_from_older_artifacts() {
                     dest: Reg(1),
                     recv: Reg(0),
                     method: "name".into(),
-                    resolved: Some("S.name".into()),
+                    resolved: Some(SymbolRef::new("S.name")),
                     raises: None,
                     reference_result: None,
                     result_adapter: None,
@@ -5307,7 +5307,7 @@ fn older_raise_edge_writes_a_slot_of_its_own() {
         vec![
             MirInstr::Call {
                 dest: Reg(0),
-                func: FuncRef("g".into()),
+                func: FuncRef(SymbolRef::new("g")),
                 raises: Some(Raises {
                     ty: Ty::error(),
                     flag: Reg(1),
@@ -5393,7 +5393,7 @@ fn older_mut_argument_loads_as_its_address() {
             },
             MirInstr::Call {
                 dest: Reg(1),
-                func: FuncRef("inc".into()),
+                func: FuncRef(SymbolRef::new("inc")),
                 raises: None,
                 args: vec![Reg(0)],
                 capture_accesses: Vec::new(),
@@ -5439,7 +5439,7 @@ fn an_artifact_older_than_1_200_passes_a_deinit_receiver_as_its_operand() {
                     dest: Reg(1),
                     recv: Reg(0),
                     method: "take".into(),
-                    resolved: Some("S.take".into()),
+                    resolved: Some(SymbolRef::new("S.take")),
                     raises: None,
                     reference_result: None,
                     result_adapter: None,
@@ -5556,7 +5556,7 @@ fn a_current_artifact_naming_an_operand_place_is_rejected() {
         vec![Ty::int(), Ty::none()],
         vec![MirInstr::Call {
             dest: Reg(1),
-            func: FuncRef("g".into()),
+            func: FuncRef(SymbolRef::new("g")),
             raises: None,
             args: vec![Reg(0)],
             capture_accesses: Vec::new(),
@@ -5635,7 +5635,7 @@ fn older_call_places_pair_with_their_calls_in_every_region() {
             },
             MirInstr::Call {
                 dest: Reg(CALLS + var),
-                func: FuncRef("inc".into()),
+                func: FuncRef(SymbolRef::new("inc")),
                 raises: None,
                 args: vec![Reg(var)],
                 capture_accesses: Vec::new(),
@@ -5784,7 +5784,7 @@ fn unpaired_legacy_operand_places_are_rejected() {
         vec![Ty::int(), Ty::none()],
         vec![MirInstr::Call {
             dest: Reg(1),
-            func: FuncRef("inc".into()),
+            func: FuncRef(SymbolRef::new("inc")),
             raises: None,
             args: vec![Reg(0)],
             capture_accesses: Vec::new(),
@@ -5990,7 +5990,7 @@ fn call_with_conventions_text(minor: Option<u16>) -> String {
             vec![Ty::int(), Ty::none()],
             vec![MirInstr::Call {
                 dest: Reg(1),
-                func: FuncRef("g".into()),
+                func: FuncRef(SymbolRef::new("g")),
                 raises: None,
                 args: vec![Reg(0)],
                 capture_accesses: Vec::new(),
@@ -6043,7 +6043,7 @@ fn call_with_kwargs_text(minor: Option<u16>, kwargs: &str) -> String {
             vec![Ty::int(), Ty::none()],
             vec![MirInstr::Call {
                 dest: Reg(1),
-                func: FuncRef("g".into()),
+                func: FuncRef(SymbolRef::new("g")),
                 raises: None,
                 args: vec![Reg(0)],
                 capture_accesses: Vec::new(),
@@ -6116,7 +6116,7 @@ fn store_with_fields_text(
         by_address: false,
     };
     let call = MirSubscriptCall {
-        target: "S.__setitem__".into(),
+        target: SymbolRef::new("S.__setitem__"),
         raises: None,
         result_ty: Ty::none(),
         receiver_requires_place: false,

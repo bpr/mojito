@@ -1252,7 +1252,7 @@ mod tests {
         );
         let constructor_call = MirInstr::Call {
             dest: Reg(0),
-            func: FuncRef(init_symbol.clone()),
+            func: FuncRef(SymbolRef::new(init_symbol.as_str())),
             raises: None,
             args: vec![Reg(1)],
             capture_accesses: Vec::new(),

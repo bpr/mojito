@@ -204,7 +204,7 @@ pub fn replace_abstract_self(ty: &Ty, replacement: &Ty) -> Option<Ty> {
 struct Caller<'a> {
     name: &'a str,
     declarations: &'a MirDeclarations,
-    targets: HashMap<u32, (String, bool)>,
+    targets: HashMap<u32, (SymbolRef, bool)>,
     /// The closed scalar each register the body defines as a constant
     /// holds ([`register_constants`]).
     constants: HashMap<u32, CtValue>,
@@ -979,7 +979,7 @@ fn build_keyword_collector(
             dest: fresh_register(function, Ty::none(), location),
             recv: receiver,
             method: "_insert".to_string(),
-            resolved: Some(insert.clone()),
+            resolved: Some(SymbolRef::new(insert.clone())),
             raises: None,
             reference_result: None,
             result_adapter: None,
@@ -1776,7 +1776,7 @@ impl Site {
             } => {
                 let (args, kwargs) = record.split_operands(args)?;
                 (
-                    record.callee.clone().unwrap_or_else(|| func.0.clone()),
+                    record.callee.as_ref().unwrap_or(&func.0).to_string(),
                     receiver.clone(),
                     (instantiated_args, &[][..]),
                     args,
@@ -1870,7 +1870,7 @@ impl Site {
                         return None;
                     }
                     leading = 0;
-                    target.clone()
+                    target.to_string()
                 };
                 // An instance method's value takes its receiver first.
                 let declaration = declarations.function(&target)?;
@@ -2963,7 +2963,7 @@ mod tests {
             n_regs: 2,
             lowered_calls: vec![LoweredCall {
                 dest: Reg(1),
-                callee: Some(callee.to_string()),
+                callee: Some(SymbolRef::new(callee.to_string())),
                 leading: 0,
                 keywords: keywords.iter().map(ToString::to_string).collect(),
             }],

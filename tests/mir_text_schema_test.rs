@@ -8,6 +8,7 @@ use mojito::mir::text::{
 };
 use mojito::mir::{Const, MirInstr, MirIntrinsicSubscript, MirTerm, Proj, Reg, UseMode};
 use mojito::types::{Ty, TyKind};
+use mojito_types::symbol_ref::SymbolRef;
 use std::collections::HashSet;
 
 #[test]
@@ -81,12 +82,12 @@ fn representative_instruction_and_terminator_mappings_are_pinned() {
 fn constants_and_types_use_schema_tags() {
     assert_eq!(constant_spelling(&Const::None), "none");
     assert_eq!(
-        constant_spelling(&Const::Function("main".into())),
+        constant_spelling(&Const::Function(SymbolRef::new("main"))),
         "function"
     );
     assert_eq!(
         constant_spelling(&Const::FunctionInstance {
-            function: "twice".into(),
+            function: SymbolRef::new("twice"),
             arguments: Vec::new(),
             receiver: None,
         }),

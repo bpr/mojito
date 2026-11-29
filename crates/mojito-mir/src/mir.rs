@@ -2229,7 +2229,7 @@ fn mir_default(checked: &CheckedProgram, default: CheckedNodeId) -> Option<Check
         });
     match conversion {
         Some(target) => Some(CheckedConst::Construct {
-            target,
+            target: SymbolRef::new(target),
             arg: Box::new(base),
             parameter: adjustments.iter().find_map(|adjustment| match adjustment {
                 mojito_checked::checked::SemanticAdjustment::ConversionSourceLiteral(ty) => {
@@ -2914,7 +2914,7 @@ fn lower_default<P: DeclaredParam>(
         invariant_errors,
     );
     Some(CheckedConst::Evaluate {
-        function,
+        function: SymbolRef::new(function),
         arguments: Vec::new(),
     })
 }
@@ -3383,9 +3383,11 @@ fn selected_call(
 
 /// The function an expression names, among its `adjustments`: its selected
 /// call's target, else the callable the check resolved it to.
-fn callable_target(adjustments: &[mojito_checked::checked::SemanticAdjustment]) -> Option<String> {
+fn callable_target(
+    adjustments: &[mojito_checked::checked::SemanticAdjustment],
+) -> Option<SymbolRef> {
     selected_call(adjustments)
-        .map(|contract| contract.target)
+        .map(|contract| SymbolRef::new(contract.target))
         .or_else(|| resolved_callable(adjustments))
 }
 
@@ -3393,10 +3395,10 @@ fn callable_target(adjustments: &[mojito_checked::checked::SemanticAdjustment]) 
 /// `adjustments`, when it records no selected call.
 fn resolved_callable(
     adjustments: &[mojito_checked::checked::SemanticAdjustment],
-) -> Option<String> {
+) -> Option<SymbolRef> {
     adjustments.iter().find_map(|adjustment| match adjustment {
         mojito_checked::checked::SemanticAdjustment::ResolveCallable(target) => {
-            Some(target.clone())
+            Some(SymbolRef::new(target.as_str()))
         }
         _ => None,
     })
@@ -4206,7 +4208,7 @@ impl<'a> Flatten<'a> {
                     instantiated_args: conversion.instantiated_args,
                     spread: None,
                 });
-                self.record_call(error, Some(conversion.constructor), 0);
+                self.record_call(error, Some(SymbolRef::new(conversion.constructor)), 0);
                 let (exit, term) = self.raise_exit(error);
                 self.f.body.instrs.extend(exit);
                 term

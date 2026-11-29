@@ -13,6 +13,7 @@ use crate::mir::{
     instruction_regions,
 };
 use mojito_types::origin::Mutability;
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 use std::collections::{HashMap, HashSet};
 
@@ -25,7 +26,7 @@ use std::collections::{HashMap, HashSet};
 /// only while nothing writes it but its definitions (see
 /// [`rebound_variables`]) and every definition holds the same callable
 /// (`var g = use; g = use`). The walk descends into every region.
-pub fn callable_targets(function: &MirFunction) -> HashMap<u32, (String, bool)> {
+pub fn callable_targets(function: &MirFunction) -> HashMap<u32, (SymbolRef, bool)> {
     let mut rebound = rebound_variables(function);
     loop {
         let mut registers = HashMap::new();
@@ -66,8 +67,8 @@ pub fn nested_instructions(block: &MirBlock) -> Vec<&MirInstr> {
 fn visit_callables(
     block: &MirBlock,
     rebound: &HashSet<u32>,
-    registers: &mut HashMap<u32, (String, bool)>,
-    variables: &mut HashMap<u32, (String, bool)>,
+    registers: &mut HashMap<u32, (SymbolRef, bool)>,
+    variables: &mut HashMap<u32, (SymbolRef, bool)>,
     conflicting: &mut HashSet<u32>,
 ) -> bool {
     let mut changed = false;

@@ -695,7 +695,7 @@ fn drop_removed_operands<'a>(
                     dropped.insert(fresh.0);
                 }
                 if changed {
-                    discounted.insert(target.clone());
+                    discounted.insert(target.to_string());
                 }
                 continue;
             }
@@ -703,7 +703,7 @@ fn drop_removed_operands<'a>(
         if let MirInstr::MultiSet { call, .. } = instruction
             && let Some((slots, declaration)) = callee(&call.target)
         {
-            let target = call.target.clone();
+            let target = call.target.to_string();
             // A store whose operands do not fill the setter's slots is no
             // call, and keeps them as the elaborator's store does.
             let rewritten = operands == Operands::Drop
@@ -718,7 +718,7 @@ fn drop_removed_operands<'a>(
         if let Some(call) = instruction_subscript_call(instruction)
             && let Some((slots, declaration)) = callee(&call.target)
         {
-            let target = call.target.clone();
+            let target = call.target.to_string();
             let count = match &*instruction {
                 MirInstr::MultiIndex { args, .. } => args.len(),
                 _ => 1,
@@ -769,7 +769,7 @@ fn drop_removed_operands<'a>(
                 if let Some((slots, declaration)) = callee(&func.0)
                     && call.drop(declaration, slots, operands, dropped).is_some()
                 {
-                    discounted.insert(func.0.clone());
+                    discounted.insert(func.0.to_string());
                 }
             }
             MirInstr::MethodCall {
@@ -782,7 +782,7 @@ fn drop_removed_operands<'a>(
                 let Some((slots, declaration)) = callee(target) else {
                     continue;
                 };
-                let name = target.clone();
+                let name = target.to_string();
                 // A collector spread whole binds its slot alone, as the
                 // collector a call builds does.
                 let call = CallOperands { args, spread };

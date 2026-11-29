@@ -213,6 +213,7 @@ use mojito_types::origin::{Mutability, Origin, OriginParamId, RefTy};
 use mojito_types::param_expr::{
     MetaTy, ParamBindings, ParamContext, ParamError, ParamExpr, ParamId, ParamKind, ParamRef,
 };
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
     LaneMask, ParamDecl, Ty, TyArg, TyKind, TyRewrite, VariantIndex, default_literal,
     erase_origins, is_operand_verification_message, is_scalar_simd, names_binder, nominal_parts,
@@ -445,7 +446,7 @@ struct Inliner<'f, 'c> {
     /// The function each register of the caller statically holds, beside
     /// whether its value captures nothing: what a callable binder's
     /// argument register names.
-    function_values: HashMap<u32, (String, bool)>,
+    function_values: HashMap<u32, (SymbolRef, bool)>,
     /// The caller's name: a member's body spells its own struct as `Self`.
     caller: &'c str,
     /// Which callees the pass inlines.
@@ -697,7 +698,7 @@ impl Closures {
                     self.made.insert(
                         dest.0,
                         Closure {
-                            function: function.clone(),
+                            function: function.to_string(),
                             captures: captures.clone(),
                         },
                     );
@@ -767,7 +768,7 @@ impl DefaultValue {
             return None;
         }
         Some(Self::Constructed {
-            target: target.clone(),
+            target: target.to_string(),
             arg: Literal::of(arg, converted.as_ref().unwrap_or(parameter))?,
             ty: ty.clone(),
         })
@@ -1673,7 +1674,7 @@ impl<'c> Inliner<'_, 'c> {
             return Some(CallableArgument::Closure(argument));
         }
         match self.function_values.get(&argument.0) {
-            Some((function, true)) => Some(CallableArgument::Function(function.clone())),
+            Some((function, true)) => Some(CallableArgument::Function(function.to_string())),
             Some((_, false)) => None,
             None => {
                 match defined_constant(
@@ -1681,7 +1682,9 @@ impl<'c> Inliner<'_, 'c> {
                     &block.instrs[run_start(block, index)..index],
                     argument,
                 )? {
-                    Const::Function(function) => Some(CallableArgument::Function(function.clone())),
+                    Const::Function(function) => {
+                        Some(CallableArgument::Function(function.to_string()))
+                    }
                     _ => None,
                 }
             }
@@ -2011,7 +2014,8 @@ impl<'c> Inliner<'_, 'c> {
                     .var_tys
                     .get(&var)
                     .and_then(|ty| declarations.destructor(ty))
-                    .map(str::to_owned),
+                    .map(str::to_owned)
+                    .map(SymbolRef::new),
             })
         }));
         resumed.extend(after.into_iter().map(|instruction| match instruction {
@@ -2317,7 +2321,7 @@ fn record_lowered_callees(function: &mut MirFunction, callees: &Callees<'_>) {
 fn call_targets_in(block: &MirBlock, out: &mut Vec<String>) {
     for instruction in &block.instrs {
         if let MirInstr::Call { func, .. } = instruction {
-            out.push(func.0.clone());
+            out.push(func.0.to_string());
         }
         for region in instruction_regions(instruction) {
             call_targets_in(region, out);
@@ -4357,7 +4361,7 @@ fn fold_witnesses(block: &mut MirBlock, function: &MirFunction, declarations: &M
             }) && declaration.argument_view().len()
                 == ParamDecl::argument_view(param_decls).len() =>
             {
-                *resolved = Some(member);
+                *resolved = Some(SymbolRef::new(member));
                 mojito_mir::mir::witness_arguments(
                     param_decls,
                     &declaration.param_decls,
@@ -4382,7 +4386,7 @@ fn fold_witnesses(block: &mut MirBlock, function: &MirFunction, declarations: &M
                 && declaration.argument_view().len()
                     == ParamDecl::argument_view(param_decls).len() =>
             {
-                *resolved = Some(member);
+                *resolved = Some(SymbolRef::new(member));
                 mojito_mir::mir::witness_arguments(
                     param_decls,
                     &declaration.param_decls,
@@ -4402,8 +4406,14 @@ fn fold_witnesses(block: &mut MirBlock, function: &MirFunction, declarations: &M
             } if declaration.argument_binders().next().is_none()
                 && let Some(method) = operator_method(*op) =>
             {
-                let mut call =
-                    dunder_method_call(*dest, *a, method, Some(member), raises.take(), vec![*b]);
+                let mut call = dunder_method_call(
+                    *dest,
+                    *a,
+                    method,
+                    Some(SymbolRef::new(member)),
+                    raises.take(),
+                    vec![*b],
+                );
                 if let MirInstr::MethodCall {
                     receiver_convention,
                     ..
@@ -4414,7 +4424,7 @@ fn fold_witnesses(block: &mut MirBlock, function: &MirFunction, declarations: &M
                 *instruction = call;
             }
             MirInstr::BinOp { resolved, .. } if declaration.argument_binders().next().is_none() => {
-                *resolved = Some(member);
+                *resolved = Some(SymbolRef::new(member));
             }
             instruction => {
                 // The call's application keeps one argument per binder
@@ -4424,7 +4434,7 @@ fn fold_witnesses(block: &mut MirBlock, function: &MirFunction, declarations: &M
                         == ParamDecl::argument_view(&call.param_decls).len()
                     && declaration.param_decls.len() == call.instantiated_args.len()
                 {
-                    call.target = member;
+                    call.target = SymbolRef::new(member);
                     mojito_mir::mir::witness_arguments(
                         &call.param_decls,
                         &declaration.param_decls,

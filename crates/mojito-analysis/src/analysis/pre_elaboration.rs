@@ -552,7 +552,7 @@ fn followed_callees(
     fn walk(block: &mojito_mir::mir::MirBlock, out: &mut Vec<String>) {
         for instruction in &block.instrs {
             match instruction {
-                MirInstr::Call { func, .. } => out.push(func.0.clone()),
+                MirInstr::Call { func, .. } => out.push(func.0.to_string()),
                 MirInstr::MethodCall {
                     resolved: Some(target),
                     ..
@@ -560,15 +560,15 @@ fn followed_callees(
                 | MirInstr::BinOp {
                     resolved: Some(target),
                     ..
-                } => out.push(target.clone()),
+                } => out.push(target.to_string()),
                 MirInstr::MakeClosure { function, .. }
                 | MirInstr::Const {
                     k: Const::Function(function) | Const::FunctionInstance { function, .. },
                     ..
-                } => out.push(function.clone()),
+                } => out.push(function.to_string()),
                 _ => out.extend(
                     mojito_mir::mir::instruction_subscript_call(instruction)
-                        .map(|call| call.target.clone()),
+                        .map(|call| call.target.to_string()),
                 ),
             }
             for region in instruction_regions(instruction) {

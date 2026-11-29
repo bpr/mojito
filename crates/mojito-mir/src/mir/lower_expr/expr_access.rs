@@ -294,7 +294,7 @@ impl<'a> Flatten<'a> {
             dest,
             recv,
             method: "__getitem_param__".to_string(),
-            resolved: Some(contract.target),
+            resolved: Some(SymbolRef::new(contract.target)),
             raises,
             reference_result: contract.reference_result.map(Box::new),
             result_adapter: contract.result_adapter.map(MirResultAdapter::new),

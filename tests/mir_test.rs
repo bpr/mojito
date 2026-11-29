@@ -3522,7 +3522,7 @@ fn alias_bracket_hole_records_the_inferred_origin() {
                     instantiated_args,
                     ..
                 } if func.0 == "first" || func.0 == "pair" => {
-                    Some((func.0.clone(), instantiated_args.clone()))
+                    Some((func.0.to_string(), instantiated_args.clone()))
                 }
                 _ => None,
             })
@@ -7361,7 +7361,7 @@ fn nominal_indirect_call_mir_retains_and_verifies_the_selected_overload() {
     /// The selected target of `main`'s `__call__` method call: a call on a
     /// struct value is that method call, as upstream's `CallNode` resolves
     /// it; only the `def(...)` value goes indirect.
-    fn nominal(program: &mut mojito::mir::MirProgram) -> &mut Option<String> {
+    fn nominal(program: &mut mojito::mir::MirProgram) -> &mut Option<SymbolRef> {
         program
             .functions
             .iter_mut()
@@ -7383,7 +7383,7 @@ fn nominal_indirect_call_mir_retains_and_verifies_the_selected_overload() {
     fn indirect_target<'a>(
         program: &'a mut mojito::mir::MirProgram,
         function_name: &str,
-    ) -> &'a mut Option<String> {
+    ) -> &'a mut Option<SymbolRef> {
         program
             .functions
             .iter_mut()
@@ -7428,7 +7428,8 @@ fn nominal_indirect_call_mir_retains_and_verifies_the_selected_overload() {
     assert_eq!(nominal(&mut mir).as_deref(), Some("Choose.__call__$ov$Int"));
     assert_eq!(target(&mir, "invoke"), "__trait_dispatch.__call__$ov$Int");
 
-    *indirect_target(&mut mir, "invoke") = Some("__trait_dispatch.__call__$ov$Bool".to_string());
+    *indirect_target(&mut mir, "invoke") =
+        Some(SymbolRef::new("__trait_dispatch.__call__$ov$Bool"));
     let errors = mojito::mir::verify::verify(&mir);
     assert!(
         errors
@@ -7436,9 +7437,9 @@ fn nominal_indirect_call_mir_retains_and_verifies_the_selected_overload() {
             .any(|error| error.contains("does not match callable contract")),
         "the verifier must reject a stale abstract callable target: {errors:?}"
     );
-    *indirect_target(&mut mir, "invoke") = Some("__trait_dispatch.__call__$ov$Int".to_string());
+    *indirect_target(&mut mir, "invoke") = Some(SymbolRef::new("__trait_dispatch.__call__$ov$Int"));
 
-    *nominal(&mut mir) = Some("Choose.__call__$ov$Bool".to_string());
+    *nominal(&mut mir) = Some(SymbolRef::new("Choose.__call__$ov$Bool"));
     let errors = mojito::mir::verify::verify(&mir);
     assert!(
         errors
@@ -7446,7 +7447,7 @@ fn nominal_indirect_call_mir_retains_and_verifies_the_selected_overload() {
             .any(|error| error.contains("argument 0 of") && error.contains("declared Bool")),
         "the verifier must reject a stale/wrong nominal overload target: {errors:?}"
     );
-    *nominal(&mut mir) = Some("Choose.__call__$ov$Int".to_string());
+    *nominal(&mut mir) = Some(SymbolRef::new("Choose.__call__$ov$Int"));
 
     // A struct value's call is its `__call__` method call: an indirect call
     // on one is no checked program's.

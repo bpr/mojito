@@ -856,23 +856,6 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R934 A symbol reference is an encoding tag, not a MIR type**
-
-  Each MIR and checked field that names a function is a `String` whose
-  serde encoding `mojito_types::symbol_ref` tags, where MLIR's
-  `SymbolRefAttr` is a typed attribute.
-  - A new symbol-naming field added untagged is invisible to
-    `eliminate-dead-symbols`, which then removes a live body.
-  - No pass can rename references in place, as MLIR's
-    `replaceAllSymbolUses` does, without re-serializing.
-  - Retype `MakeClosure::function`, `Const::Function`, every `resolved`,
-    `MirSubscriptCall::target`, and the checked
-    `CheckedIteratorCall::target` and `CheckedConst` targets as
-    `mojito_types::symbol_ref::SymbolRef`, the type a struct type's name
-    already has, and drop that module's `serialize_with` functions.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 ### Measure Instantiation And Test The Passes That Shrink It
 
 Track: `measure`.

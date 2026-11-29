@@ -1,14 +1,15 @@
 //! Symbol references: the names of a program's symbols, a function or a
 //! struct, after MLIR's `SymbolRefAttr`.
 //!
-//! A struct type, a frozen struct value, and a compile-time application hold
-//! their symbol as a [`SymbolRef`]. It encodes as a newtype every encoding
-//! Mojito uses passes through, so a package's bytes are those of the bare
-//! string. A walk over a value's encoding (`mir::SymbolTable`) tells a
+//! Every field of a MIR body, type, or value that refers to a symbol holds
+//! it as a [`SymbolRef`]: a struct type, a frozen struct value, a
+//! compile-time application, a callee, a selected method or operator, a
+//! subscript or iterator target, a closure's function, a function
+//! constant, a lifecycle member, and a checked default's evaluator or
+//! conversion. It encodes as a newtype every encoding Mojito uses passes
+//! through, so a package's bytes are those of the bare string. A walk over a value's encoding (`mir::SymbolTable`) tells a
 //! reference from a local, field, or literal spelling by the newtype's name,
-//! as MLIR's `getSymbolUses` visits only `SymbolRefAttr`s. A MIR or checked
-//! field still spelled as a string encodes the same way through this
-//! module's `serialize_with` functions.
+//! as MLIR's `getSymbolUses` visits only `SymbolRefAttr`s.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
@@ -37,6 +38,14 @@ impl SymbolRef {
     /// The symbol's name, as an owned string.
     pub fn into_string(self) -> String {
         self.0
+    }
+}
+
+/// A reference hashes and compares as its name, so a table keyed by
+/// references is searched by a name.
+impl std::borrow::Borrow<str> for SymbolRef {
+    fn borrow(&self) -> &str {
+        &self.0
     }
 }
 
@@ -107,33 +116,6 @@ impl<'de> Deserialize<'de> for SymbolRef {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         String::deserialize(deserializer).map(Self)
     }
-}
-
-/// Encode the symbol name `name` as a reference: a field's
-/// `serialize_with`.
-pub fn serialize<S: Serializer>(name: &str, serializer: S) -> Result<S::Ok, S::Error> {
-    Tagged(name).serialize(serializer)
-}
-
-/// Encode an optional symbol name as a reference.
-pub fn serialize_option<S: Serializer>(
-    name: &Option<String>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    name.as_deref().map(Tagged).serialize(serializer)
-}
-
-/// Encode a list of symbol names as references.
-pub fn serialize_seq<S: Serializer>(names: &[String], serializer: S) -> Result<S::Ok, S::Error> {
-    serializer.collect_seq(names.iter().map(|name| Tagged(name)))
-}
-
-/// Encode a list of optional symbol names as references.
-pub fn serialize_option_seq<S: Serializer>(
-    names: &[Option<String>],
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    serializer.collect_seq(names.iter().map(|name| name.as_deref().map(Tagged)))
 }
 
 /// The struct whose member `member` (`__init__`) the function symbol

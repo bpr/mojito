@@ -89,7 +89,7 @@ fn iterator_slot(function: &MirFunction) -> u32 {
 
 /// The target of each `__iter__` method call `block` and their regions
 /// hold.
-fn iter_targets(block: &MirBlock) -> Vec<&String> {
+fn iter_targets(block: &MirBlock) -> Vec<&str> {
     nested_instructions(block)
         .into_iter()
         .filter_map(|instruction| match instruction {
@@ -97,7 +97,7 @@ fn iter_targets(block: &MirBlock) -> Vec<&String> {
                 method,
                 resolved: Some(target),
                 ..
-            } if method == "__iter__" => Some(target),
+            } if method == "__iter__" => Some(target.as_str()),
             _ => None,
         })
         .collect()
@@ -1741,7 +1741,7 @@ fn method_call_spread_passes_the_bound_pack_itself() {
         Reg(3),
         Reg(1),
         "tagged",
-        Some("Sink.tagged".into()),
+        Some(SymbolRef::new("Sink.tagged")),
         None,
         vec![Reg(2), Reg(0)],
     );
@@ -1875,7 +1875,7 @@ fn spread_of_an_unbound_pack_is_the_instance_boundary() {
         Reg(3),
         Reg(1),
         "tagged",
-        Some("Sink.tagged".into()),
+        Some(SymbolRef::new("Sink.tagged")),
         None,
         vec![Reg(0)],
     );
@@ -2226,7 +2226,7 @@ fn main_callees(program: &SpecializedProgram, template: &str) -> Vec<String> {
         .into_iter()
         .filter_map(|instruction| match instruction {
             MirInstr::Call { func, .. } if func.0.starts_with(&format!("{template}$mono")) => {
-                Some(func.0.clone())
+                Some(func.0.to_string())
             }
             _ => None,
         })
@@ -3190,7 +3190,7 @@ fn a_subscript_store_sheds_the_setters_unused_value() {
                 resolved: Some(resolved),
                 args,
                 ..
-            } if method == "__setitem__" => Some((resolved.clone(), args.len())),
+            } if method == "__setitem__" => Some((resolved.to_string(), args.len())),
             MirInstr::MultiSet { .. } => Some((String::new(), usize::MAX)),
             _ => None,
         })
@@ -3302,7 +3302,7 @@ fn a_forward_to_a_removed_argument_leaves_one_reduced_instance() {
         .into_iter()
         .find_map(|instruction| match instruction {
             MirInstr::Call { func, args, .. } if func.0.starts_with("fa") => {
-                Some((func.0.clone(), args.len()))
+                Some((func.0.to_string(), args.len()))
             }
             _ => None,
         });
@@ -3385,12 +3385,12 @@ fn a_nested_body_ignoring_its_argument_is_called_as_its_reduced_generator() {
     let calls = instructions(&function(&specialized, "outer").body)
         .into_iter()
         .filter_map(|instruction| match instruction {
-            MirInstr::Call { func, args, .. } => Some((func.0.clone(), args.len())),
+            MirInstr::Call { func, args, .. } => Some((func.0.to_string(), args.len())),
             MirInstr::MethodCall {
                 resolved: Some(resolved),
                 args,
                 ..
-            } => Some((resolved.clone(), args.len())),
+            } => Some((resolved.to_string(), args.len())),
             _ => None,
         })
         .collect::<Vec<_>>();

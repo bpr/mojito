@@ -51,6 +51,7 @@ use mojito_mir::mir::{
 };
 use mojito_types::ct::ScalarConversion;
 use mojito_types::origin::{CaptureAccess, OriginSeg};
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, has_host_scalar_value};
 use std::collections::{HashMap, HashSet};
 
@@ -757,7 +758,7 @@ fn direct_call(
             dest: *dest,
             recv: *recv,
             method: method.to_owned(),
-            resolved: Some(callee.name.clone()),
+            resolved: Some(SymbolRef::new(callee.name.clone())),
             raises: raises.take(),
             reference_result: None,
             result_adapter: None,
@@ -805,7 +806,7 @@ fn direct_call(
     }
     *instruction = MirInstr::Call {
         dest: *dest,
-        func: FuncRef(callee.name.clone()),
+        func: FuncRef(SymbolRef::new(callee.name.clone())),
         raises: raises.take(),
         args: operands
             .iter()

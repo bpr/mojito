@@ -1690,11 +1690,11 @@ fn verifier_rejects_cross_receiver_and_fabricated_reference_subscript_contracts(
     let source = "@fieldwise_init\nstruct Item:\n    var value: Int\n\n@fieldwise_init\nstruct Box:\n    var item: Item\n    def __getitem__(ref self, index: Int) -> ref[origin_of(self.item)] Item:\n        return self.item\n\n@fieldwise_init\nstruct Other:\n    var item: Item\n    def __getitem__(ref self, index: Int) -> ref[origin_of(self.item)] Item:\n        return self.item\n\ndef main():\n    var box = Box(Item(1))\n    print(box[0].value)\n";
 
     let mut wrong_owner = lower_source(source);
-    first_index_call(&mut wrong_owner).target = "Other.__getitem__".to_string();
+    first_index_call(&mut wrong_owner).target = SymbolRef::new("Other.__getitem__".to_string());
     expect_finding(&wrong_owner, "does not belong to receiver type Box");
 
     let mut wrong_family = lower_source(source);
-    first_index_call(&mut wrong_family).target = "Box.__setitem__".to_string();
+    first_index_call(&mut wrong_family).target = SymbolRef::new("Box.__setitem__".to_string());
     expect_finding(&wrong_family, "is not in the __getitem__ method family");
 
     let mut wrong_referent = lower_source(source);
@@ -1997,7 +1997,7 @@ fn verifier_rejects_an_undeclared_lifted_closure_target() {
         block(
             vec![MirInstr::MakeClosure {
                 dest: Reg(0),
-                function: "missing$nested".to_string(),
+                function: SymbolRef::new("missing$nested".to_string()),
                 captures: Vec::new(),
                 arguments: Vec::new(),
             }],
@@ -2582,7 +2582,7 @@ fn verifier_rejects_missing_or_value_step_iterator_result_adapters() {
             _ => None,
         })
         .expect("abstract iterator next");
-    *call = "IntRefIter.__len__".to_string();
+    *call = SymbolRef::new("IntRefIter.__len__".to_string());
     expect_finding(
         &concrete,
         "copy-reference result adapter is not attached to a value-yielding __next__ call",
@@ -2637,7 +2637,7 @@ fn verifier_distinguishes_method_result_abi_from_a_reference_shaped_value() {
                     dest: Reg(1),
                     recv: Reg(0),
                     method: "__next__".to_string(),
-                    resolved: Some("__trait_dispatch.__next__".to_string()),
+                    resolved: Some(SymbolRef::new("__trait_dispatch.__next__".to_string())),
                     raises: None,
                     reference_result,
                     result_adapter,
@@ -2794,7 +2794,7 @@ fn verifier_rejects_a_method_call_spread_of_a_non_pack_register() {
                     dest: Reg(2),
                     recv: Reg(0),
                     method: "take".to_string(),
-                    resolved,
+                    resolved: resolved.map(SymbolRef::new),
                     raises: None,
                     reference_result: None,
                     result_adapter: None,
@@ -3252,7 +3252,7 @@ fn verifier_rejects_a_drop_of_an_argument_a_bound_call_took() {
         dest: Reg(3),
         recv: Reg(2),
         method: "absorb".into(),
-        resolved: Some(dispatch.into()),
+        resolved: Some(SymbolRef::new(dispatch)),
         raises: None,
         reference_result: None,
         result_adapter: None,
@@ -3327,7 +3327,7 @@ fn deinit_call(dest: u32, recv: u32) -> MirInstr {
         dest: Reg(dest),
         recv: Reg(recv),
         method: "__deinit__".into(),
-        resolved: Some("S.__del__".into()),
+        resolved: Some(SymbolRef::new("S.__del__")),
         raises: None,
         reference_result: None,
         result_adapter: None,
@@ -3363,7 +3363,7 @@ fn verifier_rejects_a_destroy_of_a_memory_only_register() {
     };
     let named_drop = |reg| MirInstr::Drop {
         reg: Reg(reg),
-        destructor: Some("S.__del__".into()),
+        destructor: Some(SymbolRef::new("S.__del__")),
     };
     assert_eq!(
         findings([copy_x_and_condition(), vec![named_drop(0)]].concat()),
@@ -3851,7 +3851,9 @@ fn verifier_checks_a_def_bound_requirement_call() {
 
     let mut wrong_target = program.clone();
     if let MirInstr::MethodCall { resolved, .. } = bound_call(&mut wrong_target) {
-        *resolved = Some("__trait_dispatch.__call__$ov$Bool".to_string());
+        *resolved = Some(SymbolRef::new(
+            "__trait_dispatch.__call__$ov$Bool".to_string(),
+        ));
     }
     assert!(
         apply_findings(&wrong_target)

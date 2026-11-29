@@ -172,7 +172,7 @@ impl Specializer<'_> {
             }
         }
         let reduced = bindings.reduced;
-        call.target = self.enqueue(&target, bindings, arguments)?;
+        call.target = SymbolRef::new(self.enqueue(&target, bindings, arguments)?);
         call.param_arg_regs.clear();
         call.param_decls.clear();
         call.instantiated_args.clear();

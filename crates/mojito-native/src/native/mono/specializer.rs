@@ -1023,7 +1023,7 @@ impl<'a> Specializer<'a> {
             .extend(self.callable_targets.iter().map(|(reg, (target, _))| {
                 (
                     *reg,
-                    CtValue::FuncSymbol(FuncSymbolRef::bare(target.clone())),
+                    CtValue::FuncSymbol(FuncSymbolRef::bare(target.as_str())),
                 )
             }));
         // Take the blocks out so call rewriting can read the function's
@@ -2629,7 +2629,7 @@ impl<'a> Specializer<'a> {
             let Some(resolved) = self.constructed_default_target(target) else {
                 continue;
             };
-            *target = resolved;
+            *target = SymbolRef::new(resolved);
             let Some(param_ty) = declaration.param_types.get(index) else {
                 continue;
             };
@@ -2656,7 +2656,7 @@ impl<'a> Specializer<'a> {
                 if function_types(body).any(is_symbolic) {
                     continue;
                 }
-                *target = self.enqueue(target, self.base_bindings(), Vec::new())?;
+                *target = SymbolRef::new(self.enqueue(target, self.base_bindings(), Vec::new())?);
                 continue;
             }
             let (bindings, arguments, _) =
@@ -2676,7 +2676,7 @@ impl<'a> Specializer<'a> {
                 continue;
             }
             let instance = self.enqueue(target, bindings, arguments)?;
-            *target = instance;
+            *target = SymbolRef::new(instance);
         }
         Ok(())
     }
@@ -2755,7 +2755,7 @@ impl<'a> Specializer<'a> {
                         .is_some_and(|ty| matches!(ty.kind(), TyKind::GenericFunc(_)))
                     && self.nested_application_scope(target).len() == arguments.len() =>
                 {
-                    let mut generator = std::mem::take(target);
+                    let mut generator = target.clone();
                     self.apply_nested_generator(owner, &mut generator, arguments)?;
                     *instruction = MirInstr::Const {
                         dest: *dest,
@@ -2778,7 +2778,7 @@ impl<'a> Specializer<'a> {
                 {
                     let (bindings, arguments) =
                         self.nested_bindings(target, &self.enclosing, false)?;
-                    *target = self.enqueue(target, bindings, arguments)?;
+                    *target = SymbolRef::new(self.enqueue(target, bindings, arguments)?);
                 }
                 // A bracket binding a generic nested body's own parameters
                 // (`inner[1]`) makes the closure of that instance.
@@ -2794,7 +2794,7 @@ impl<'a> Specializer<'a> {
                             declaration.enclosing.as_deref() == Some(owner)
                         }) =>
                 {
-                    *target = self.nested_value_instance(owner, target, arguments)?;
+                    *target = SymbolRef::new(self.nested_value_instance(owner, target, arguments)?);
                     arguments.clear();
                 }
                 MirInstr::MakeClosure {
@@ -2813,7 +2813,7 @@ impl<'a> Specializer<'a> {
                     if arguments.is_empty() && bindings.self_instance.is_none() {
                         continue;
                     }
-                    *target = self.nested_generator(target, bindings, &arguments);
+                    *target = SymbolRef::new(self.nested_generator(target, bindings, &arguments));
                 }
                 instruction => {
                     for region in mojito_mir::mir::instruction_regions_mut(instruction) {
@@ -2941,7 +2941,7 @@ impl<'a> Specializer<'a> {
     fn apply_nested_generator(
         &mut self,
         owner: &str,
-        target: &mut String,
+        target: &mut SymbolRef,
         arguments: &mut Vec<TyArg>,
     ) -> Result<(), MonoError> {
         let scope = self.nested_application_scope(target);
@@ -2961,7 +2961,7 @@ impl<'a> Specializer<'a> {
             .collect::<Result<Vec<_>, _>>()?;
         let bound = self.bound_enclosing_arguments(owner, target, &scope, &enclosing)?;
         let (bindings, instance_arguments) = self.nested_bindings(target, &bound, false)?;
-        *target = self.nested_generator(target, bindings, &instance_arguments);
+        *target = SymbolRef::new(self.nested_generator(target, bindings, &instance_arguments));
         Ok(())
     }
 
@@ -3433,7 +3433,7 @@ impl<'a> Specializer<'a> {
                     // instance inherits.
                     let region = self.nested_generators.get(func.0.as_str()).cloned();
                     if let Some((template, _)) = &region {
-                        func.0.clone_from(template);
+                        func.0 = SymbolRef::new(template);
                     }
                     if !self.functions.contains_key(func.0.as_str()) {
                         // Every construction names the `__init__` its
@@ -3485,7 +3485,7 @@ impl<'a> Specializer<'a> {
                         )
                     })?;
                     let reduced = bindings.reduced;
-                    func.0 = self.enqueue(&target, bindings, arguments)?;
+                    func.0 = SymbolRef::new(self.enqueue(&target, bindings, arguments)?);
                     if reduced {
                         self.drop_removed_arguments(
                             &target,
@@ -3615,7 +3615,7 @@ impl<'a> Specializer<'a> {
                             .get(target.as_str())
                             .and_then(|declaration| declaration.receiver_convention);
                     }
-                    *resolved = Some(concrete);
+                    *resolved = Some(SymbolRef::new(concrete));
                     param_arg_regs.clear();
                     instantiated_args.clear();
                     // The instance's declaration keeps no compile-time
@@ -3668,7 +3668,7 @@ impl<'a> Specializer<'a> {
                                         != Some(mojito_ast::ast::ArgConvention::Out)
                             })
                     {
-                        let target = callable.clone();
+                        let target = callable.to_string();
                         // The lifted body takes its environment as leading
                         // reference parameters: the direct call passes the
                         // captured places themselves.
@@ -3754,7 +3754,7 @@ impl<'a> Specializer<'a> {
                         };
                         *instruction = MirInstr::Call {
                             dest: *dest,
-                            func: mojito_mir::mir::FuncRef(concrete),
+                            func: mojito_mir::mir::FuncRef(SymbolRef::new(concrete)),
                             raises: raises.clone(),
                             args: std::mem::take(args),
                             capture_accesses: std::mem::take(capture_accesses),
@@ -3785,7 +3785,7 @@ impl<'a> Specializer<'a> {
                         && let Some(contract) =
                             mojito_symbol::symbol::callable_contract_target(receiver)
                     {
-                        *target = contract;
+                        *target = SymbolRef::new(contract);
                     }
                 }
                 // A generic function's value names its instance at the
@@ -3807,7 +3807,7 @@ impl<'a> Specializer<'a> {
                     )?;
                     *instruction = MirInstr::Const {
                         dest: *dest,
-                        k: Const::Function(instance),
+                        k: Const::Function(SymbolRef::new(instance)),
                     };
                 }
                 // A retained callable names its lifted body on the
@@ -3825,7 +3825,7 @@ impl<'a> Specializer<'a> {
                     ..
                 } => {
                     if let Some(instance) = self.enqueue_function_value(target)? {
-                        *target = instance;
+                        *target = SymbolRef::new(instance);
                     }
                 }
                 // A pack of callables' static list holds the functions
@@ -4426,7 +4426,7 @@ impl<'a> Specializer<'a> {
         owner: &str,
         function: &mut MirFunction,
     ) -> Result<(), MonoError> {
-        let mut named: HashMap<(Ty, &'static str), Option<String>> = HashMap::new();
+        let mut named: HashMap<(Ty, &'static str), Option<SymbolRef>> = HashMap::new();
         for_each_lifecycle_site_mut(
             &mut function.body,
             &function.var_tys,
@@ -4435,7 +4435,7 @@ impl<'a> Specializer<'a> {
                 let key = (ty.clone(), member);
                 if !named.contains_key(&key) {
                     let instance = self.lifecycle_instance(owner, ty, member)?;
-                    named.insert(key.clone(), instance);
+                    named.insert(key.clone(), instance.map(SymbolRef::new));
                 }
                 symbol.clone_from(&named[&key]);
                 Ok(())
@@ -5044,15 +5044,15 @@ fn effectful_callee(
 fn collect_referenced_functions(instructions: &[MirInstr], referenced: &mut Vec<String>) {
     for instruction in instructions {
         match instruction {
-            MirInstr::Call { func, .. } => referenced.push(func.0.clone()),
+            MirInstr::Call { func, .. } => referenced.push(func.0.to_string()),
             MirInstr::MethodCall { resolved, .. } | MirInstr::CallIndirect { resolved, .. } => {
-                referenced.extend(resolved.iter().cloned());
+                referenced.extend(resolved.iter().map(SymbolRef::to_string));
             }
-            MirInstr::MakeClosure { function, .. } => referenced.push(function.clone()),
+            MirInstr::MakeClosure { function, .. } => referenced.push(function.to_string()),
             MirInstr::Index { call, .. } | MirInstr::MultiIndex { call, .. } => {
-                referenced.extend(call.iter().map(|call| call.target.clone()));
+                referenced.extend(call.iter().map(|call| call.target.to_string()));
             }
-            MirInstr::MultiSet { call, .. } => referenced.push(call.target.clone()),
+            MirInstr::MultiSet { call, .. } => referenced.push(call.target.to_string()),
             instruction => {
                 for block in mojito_mir::mir::instruction_regions(instruction) {
                     collect_referenced_functions(&block.instrs, referenced);
@@ -5137,14 +5137,14 @@ fn elaboration_counts(
 /// What [`for_each_lifecycle_site_mut`] calls on each site: its value's
 /// type, the lifecycle member it runs, and its symbol operand.
 type LifecycleNamer<'n> =
-    dyn FnMut(&Ty, &'static str, &mut Option<String>) -> Result<(), MonoError> + 'n;
+    dyn FnMut(&Ty, &'static str, &mut Option<SymbolRef>) -> Result<(), MonoError> + 'n;
 
 /// Name, through `name`, the destructor each alternative of the variant at
 /// `place` runs when a store replaces it: one `destructors` entry per
 /// alternative.
 fn name_variant_destructors(
     place: &MirPlace,
-    destructors: &mut Vec<Option<String>>,
+    destructors: &mut Vec<Option<SymbolRef>>,
     var_tys: &HashMap<mojito_hir::hir::VarId, Ty>,
     name: &mut LifecycleNamer<'_>,
 ) -> Result<(), MonoError> {

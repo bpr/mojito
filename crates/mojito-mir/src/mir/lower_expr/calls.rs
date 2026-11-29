@@ -49,7 +49,12 @@ impl<'a> Flatten<'a> {
         self.close_call_setup(Some(call));
         let dest = self.fresh(call.location(), None);
         self.emit_call_invalidations(call, args, kwargs);
-        self.record_keyword_call(dest, Some(contract.target.clone()), 0, keywords);
+        self.record_keyword_call(
+            dest,
+            Some(SymbolRef::new(contract.target.clone())),
+            0,
+            keywords,
+        );
         let raises = self.call_raises(call, call.raises());
         self.emit_call(MirInstr::Call {
             dest,
@@ -81,7 +86,7 @@ impl<'a> Flatten<'a> {
         callee: Reg,
         callee_place: Option<&MirPlace>,
         callable_ty: Option<&Ty>,
-        resolved: Option<String>,
+        resolved: Option<SymbolRef>,
         raises: Option<Ty>,
         param_arg_regs: Vec<MirParamArg>,
         args: &[Node<'a>],
@@ -239,7 +244,7 @@ impl<'a> Flatten<'a> {
             callee,
             callee_place.as_ref(),
             Some(&plan.callable),
-            plan.target,
+            plan.target.map(SymbolRef::new),
             plan.raises,
             Vec::new(),
             args,
@@ -294,7 +299,12 @@ impl<'a> Flatten<'a> {
                 .map_or((None, Vec::new()), |(contract, arguments)| {
                     (Some(contract), arguments)
                 });
-        self.record_keyword_call(d, Some(info.mangled.clone()), info.captures.len(), keywords);
+        self.record_keyword_call(
+            d,
+            Some(SymbolRef::new(info.mangled.clone())),
+            info.captures.len(),
+            keywords,
+        );
         let raises = self.call_raises(call, call.raises());
         self.emit_call(MirInstr::CallIndirect {
             dest: d,
@@ -451,12 +461,12 @@ impl<'a> Flatten<'a> {
         if info.storage.is_some()
             && let [(recv, _)] = captured.as_slice()
         {
-            self.record_keyword_call(d, Some(info.mangled.clone()), 0, keywords);
+            self.record_keyword_call(d, Some(SymbolRef::new(info.mangled.clone())), 0, keywords);
             self.emit_call(MirInstr::MethodCall {
                 dest: d,
                 recv: *recv,
                 method: info.source_name.clone(),
-                resolved: Some(info.mangled.clone()),
+                resolved: Some(SymbolRef::new(info.mangled.clone())),
                 raises: raises.clone(),
                 reference_result: call.reference_result().map(Box::new),
                 result_adapter: None,
@@ -488,7 +498,7 @@ impl<'a> Flatten<'a> {
         let spread = Self::spread_position(args).map(|position| position + captured_count);
         // The captured places fill the lifted body's leading parameters,
         // which its declaration lists.
-        self.record_keyword_call(d, Some(info.mangled.clone()), 0, keywords);
+        self.record_keyword_call(d, Some(SymbolRef::new(info.mangled.clone())), 0, keywords);
         let mut all_args: Vec<Reg> = captured.iter().map(|(reg, _)| *reg).collect();
         all_args.extend(arg_regs);
         self.emit_call(MirInstr::Call {
@@ -693,7 +703,7 @@ impl<'a> Flatten<'a> {
         };
         self.emit(MirInstr::MakeClosure {
             dest,
-            function: info.mangled.clone(),
+            function: SymbolRef::new(info.mangled.clone()),
             captures,
             arguments,
         });

@@ -1525,7 +1525,7 @@ impl<'a> Flatten<'a> {
             dest,
             recv,
             method,
-            resolved: Some(contract.target.clone()),
+            resolved: Some(SymbolRef::new(contract.target.clone())),
             raises: raises.clone(),
             reference_result: contract.reference_result.clone().map(Box::new),
             result_adapter: contract.result_adapter.map(MirResultAdapter::new),
@@ -2819,7 +2819,7 @@ impl<'a> Flatten<'a> {
         };
         let constructor = format!("{structure}.__init__");
         let dest = self.fresh_typed(at.clone(), None, storage.instance_ty.clone());
-        self.record_call(dest, Some(constructor.clone()), 0);
+        self.record_call(dest, Some(SymbolRef::new(constructor.clone())), 0);
         self.emit_call(MirInstr::Call {
             dest,
             func: FuncRef::named(&constructor),
@@ -3475,7 +3475,7 @@ impl<'a> Flatten<'a> {
             );
             let raw = self.fresh_typed(location.clone(), None, raw_ty.clone());
             let call = extraction.accessor.clone().map(|target| MirSubscriptCall {
-                target,
+                target: SymbolRef::new(target),
                 raises: None,
                 result_ty: raw_ty.clone(),
                 receiver_requires_place: extraction.reference.is_some(),
@@ -4394,13 +4394,13 @@ impl<'a> Flatten<'a> {
             }),
         }
         let iterator = self.fresh_typed(span.clone(), Some(dest), protocol.iterator_ty.clone());
-        self.record_call(iterator, Some(selected.to_string()), 0);
+        self.record_call(iterator, Some(SymbolRef::new(selected.to_string())), 0);
         let raises = self.raises(error.cloned(), span);
         self.emit_call(MirInstr::MethodCall {
             dest: iterator,
             recv,
             method: "__iter__".to_string(),
-            resolved: Some(selected.to_string()),
+            resolved: Some(SymbolRef::new(selected.to_string())),
             raises: raises.clone(),
             reference_result: None,
             result_adapter: None,

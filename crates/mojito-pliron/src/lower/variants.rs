@@ -1,9 +1,10 @@
 //! `Convert` and variant (`MakeVariant`/`VariantIs`/`Get`/`Take`/`Set`/
 //! `Replace`) lowering.
 
-#[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_types::ct::ScalarConversion;
+#[allow(clippy::wildcard_imports, reason = "page of one split module")]
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 use mojito_types::types::VariantIndex;
 
@@ -13,7 +14,7 @@ use mojito_types::types::VariantIndex;
 #[derive(Clone, Copy)]
 pub(super) struct VariantStoreMembers<'m> {
     pub constructor: Option<&'m str>,
-    pub destructors: &'m [Option<String>],
+    pub destructors: &'m [Option<SymbolRef>],
 }
 
 impl FnLowering<'_> {
@@ -492,7 +493,7 @@ impl FnLowering<'_> {
         ptr: Value,
         alternatives: &[Ty],
         payload_offset: u64,
-        destructors: &[Option<String>],
+        destructors: &[Option<SymbolRef>],
     ) -> Result<(), PlironError> {
         let destructor = |lowering: &Self, position: usize, alternative: &Ty| {
             if destructors.is_empty() {

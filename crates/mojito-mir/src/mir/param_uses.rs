@@ -857,7 +857,7 @@ fn drop_removed_arguments<'a>(
                     && spellings == Spellings::Drop
                     && drop_receiver_arguments(receiver, declarations, ids)
                 {
-                    discounted.insert(func.0.clone());
+                    discounted.insert(func.0.to_string());
                 }
                 (
                     &func.0,
@@ -892,7 +892,7 @@ fn drop_removed_arguments<'a>(
                             param_decls.remove(index);
                         }
                     }
-                    discounted.insert(target.clone());
+                    discounted.insert(target.to_string());
                 }
                 continue;
             }
@@ -901,7 +901,7 @@ fn drop_removed_arguments<'a>(
         if let Some(ids) = removed(target)
             && drop_arguments(target, decls, ids, param_arg_regs, instantiated_args).is_some()
         {
-            discounted.insert(target.clone());
+            discounted.insert(target.to_string());
         }
     }
 }
@@ -1020,7 +1020,7 @@ fn drop_subscript_arguments<'a>(
             }
         }
     }
-    Some(call.target.clone())
+    Some(call.target.to_string())
 }
 
 /// The index operands among a subscript's bracket arguments, mutably.

@@ -493,7 +493,7 @@ fn borrowed_operands(
             args,
             ..
         } => {
-            let Some(declaration) = declarations.get(resolved) else {
+            let Some(declaration) = declarations.get(resolved.as_str()) else {
                 return Vec::new();
             };
             if declaration.kw_variadic.is_some() {
@@ -517,7 +517,7 @@ fn borrowed_operands(
             // A construction of a struct with one `__init__` names the
             // struct; its arguments bind by that initializer's conventions.
             let declaration = declarations
-                .get(&func.0)
+                .get(func.0.as_str())
                 .or_else(|| declarations.get(&format!("{}.__init__", func.0)));
             match declaration {
                 Some(declaration) if declaration.kw_variadic.is_none() => {

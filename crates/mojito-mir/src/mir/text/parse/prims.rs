@@ -249,6 +249,10 @@ impl Decoder {
             }
         }
     }
+    /// A symbol spelling read as a reference to that symbol.
+    pub(super) fn symbol_ref(&mut self, value: &Value) -> Option<SymbolRef> {
+        self.symbol(value).map(SymbolRef::new)
+    }
     pub(super) fn uint(&mut self, value: &Value) -> Option<usize> {
         self.atom(value)?.parse().ok().or_else(|| {
             self.error(value.span, "expected unsigned integer");

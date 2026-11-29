@@ -24,6 +24,7 @@ use crate::mir::{
     instruction_regions_mut,
 };
 use mojito_hir::hir::VarId;
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, TyKind, VariantIndex, struct_template};
 use std::collections::{HashMap, HashSet};
 
@@ -89,7 +90,7 @@ fn name_in_blocks(
     let named = |ty: Option<&Ty>, member: Option<&str>| {
         ty.zip(member)
             .and_then(|(ty, member)| declarations.struct_member(ty, member))
-            .map(str::to_owned)
+            .map(SymbolRef::new)
     };
     let copied = |ty: Option<&Ty>| named(ty, Some("__copyinit__"));
     let moved = |ty: Option<&Ty>| named(ty, Some("__moveinit__"));

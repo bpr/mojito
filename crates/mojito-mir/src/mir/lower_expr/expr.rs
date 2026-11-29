@@ -13,7 +13,7 @@ use mojito_types::types::TyKind;
 /// lowered symbol (`None` for a built-in operator), and the error type its
 /// call raises.
 pub(in crate::mir) struct OperatorDispatch {
-    pub(in crate::mir) resolved: Option<String>,
+    pub(in crate::mir) resolved: Option<SymbolRef>,
     pub(in crate::mir) raises: Option<Ty>,
     /// The conversion the raised error takes to the error type the
     /// context propagates.
@@ -462,7 +462,7 @@ impl<'a> Flatten<'a> {
         let instantiated_args = instantiated_args.clone();
         let dest = self.fresh_typed(node.location(), None, ty);
         let keywords = Self::append_keywords(&mut args, kwargs);
-        self.record_keyword_call(dest, Some(func.to_string()), 0, keywords);
+        self.record_keyword_call(dest, Some(SymbolRef::new(func.to_string())), 0, keywords);
         self.emit(MirInstr::Call {
             dest,
             func: FuncRef::named(func),
@@ -497,7 +497,7 @@ impl<'a> Flatten<'a> {
             let d = self.fresh_typed(node.location(), None, target);
             let keywords =
                 Self::append_keywords(&mut regs, vec![("__list_literal__".to_string(), none)]);
-            self.record_keyword_call(d, Some(constructor.clone()), 0, keywords);
+            self.record_keyword_call(d, Some(SymbolRef::new(constructor.clone())), 0, keywords);
             self.emit(MirInstr::Call {
                 dest: d,
                 func: FuncRef::named(&constructor),
@@ -588,7 +588,7 @@ impl<'a> Flatten<'a> {
             let elements: Vec<Node<'a>> = node.operands().collect();
             let regs = self.display_elements(node, &elements);
             let dest = self.fresh_typed(node.location(), None, target.clone());
-            self.record_call(dest, Some(constructor.to_string()), 0);
+            self.record_call(dest, Some(SymbolRef::new(constructor.to_string())), 0);
             self.emit(MirInstr::Call {
                 dest,
                 func: FuncRef::named(constructor),
@@ -1022,7 +1022,7 @@ impl<'a> Flatten<'a> {
             return self.param_value_register(node, value);
         }
         if local.is_none() && self.overloads.is_function(&name) {
-            return self.literal(checked, Const::Function(name));
+            return self.literal(checked, Const::Function(SymbolRef::new(name)));
         }
         // In a lifted thunk, an enclosing `comptime for` index or local
         // `comptime` binding is the parameter expression it denotes.
@@ -1050,7 +1050,7 @@ impl<'a> Flatten<'a> {
 
     /// The constant naming `function`, which `node` reads, at the
     /// arguments its bracket bound.
-    fn callable_constant(&mut self, node: Node<'a>, function: String) -> Reg {
+    fn callable_constant(&mut self, node: Node<'a>, function: SymbolRef) -> Reg {
         let arguments = node.instantiated_args();
         let receiver = static_value_receiver(node);
         self.literal(

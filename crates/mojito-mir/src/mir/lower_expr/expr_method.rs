@@ -62,7 +62,7 @@ impl<'a> Flatten<'a> {
         // occupy its `param_arg_regs` slots.
         if let Some(type_name) = self.type_receiver_name(object) {
             let target = callable_target(&node.adjustments)
-                .unwrap_or_else(|| format!("{type_name}.{method}"));
+                .unwrap_or_else(|| SymbolRef::new(format!("{type_name}.{method}")));
             let receiver = Self::static_receiver(object);
             return self.static_method_call(call, &target, receiver, None, args, kwargs);
         }
@@ -209,7 +209,7 @@ impl<'a> Flatten<'a> {
         } else {
             (Vec::new(), Vec::new())
         };
-        self.record_keyword_call(dest, Some(target.to_string()), 0, keywords);
+        self.record_keyword_call(dest, Some(SymbolRef::new(target.to_string())), 0, keywords);
         let raises = self.call_raises(call, call.raises());
         self.emit_call(MirInstr::Call {
             dest,

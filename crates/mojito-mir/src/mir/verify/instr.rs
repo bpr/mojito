@@ -3,6 +3,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::ast::ArgConvention;
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 use mojito_types::types::storage_ty;
 
@@ -376,7 +377,7 @@ fn verify_effect_instruction(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &
 fn verify_variant_destructors(
     cx: &InstrCx<'_>,
     place: &MirPlace,
-    destructors: &[Option<String>],
+    destructors: &[Option<SymbolRef>],
     errors: &mut Vec<String>,
 ) {
     let Some(alternatives) = crate::mir::variant_place_alternatives(place, &cx.function.var_tys)

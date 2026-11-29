@@ -285,6 +285,7 @@ mod tests {
     };
     use mojito_ast::ast::ArgConvention;
     use mojito_types::origin::{Mutability, Origin, RefTy};
+    use mojito_types::symbol_ref::SymbolRef;
     use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
 
     fn reference(referent: Ty) -> Ty {
@@ -353,7 +354,7 @@ mod tests {
                 },
                 MirInstr::Call {
                     dest: Reg(2),
-                    func: FuncRef("take".into()),
+                    func: FuncRef(SymbolRef::new("take")),
                     raises: None,
                     args: vec![Reg(0), Reg(1)],
                     capture_accesses: Vec::new(),

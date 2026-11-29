@@ -832,7 +832,7 @@ mod tests {
     fn call(args: Vec<Reg>) -> MirInstr {
         MirInstr::Call {
             dest: Reg(9),
-            func: FuncRef("take".into()),
+            func: FuncRef(SymbolRef::new("take")),
             raises: None,
             args,
             capture_accesses: Vec::new(),
@@ -884,7 +884,7 @@ mod tests {
             dest: Reg(9),
             recv,
             method: "m".into(),
-            resolved: Some(resolved.into()),
+            resolved: Some(SymbolRef::new(resolved)),
             raises: None,
             reference_result: None,
             result_adapter: None,
@@ -1057,7 +1057,7 @@ mod tests {
             dest: Reg(9),
             a: Reg(0),
             b: Reg(1),
-            resolved: Some(dispatch.into()),
+            resolved: Some(SymbolRef::new(dispatch)),
             raises: None,
             refined_bound: None,
             fastmath: None,
@@ -1092,7 +1092,7 @@ mod tests {
         // A construction names its initializer, as upstream's does.
         let mut construct = call(vec![Reg(1)]);
         if let MirInstr::Call { func, .. } = &mut construct {
-            *func = FuncRef("S.__init__".into());
+            *func = FuncRef(SymbolRef::new("S.__init__"));
         }
         assert_eq!(consumed(&construct, &declarations), vec![Reg(1)]);
     }
@@ -1104,7 +1104,7 @@ mod tests {
         let call = MirInstr::CallIndirect {
             dest: Reg(9),
             callee: Reg(0),
-            resolved: Some("Keeper.__call__".into()),
+            resolved: Some(SymbolRef::new("Keeper.__call__")),
             raises: None,
             args: vec![Reg(1), Reg(2)],
             capture_accesses: Vec::new(),
@@ -1238,7 +1238,7 @@ mod tests {
             declarations_with(vec![Some(ArgConvention::Var), Some(ArgConvention::Var)]);
         declarations.functions[0].lowered_name = "Dict.__setitem__".into();
         let call = MirSubscriptCall {
-            target: "Dict.__setitem__".into(),
+            target: SymbolRef::new("Dict.__setitem__"),
             raises: None,
             result_ty: Ty::none(),
             receiver_requires_place: true,

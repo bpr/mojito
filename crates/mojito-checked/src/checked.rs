@@ -392,8 +392,7 @@ impl CheckedIterationBinding {
 /// records the selected exhaustion effect.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CheckedIteratorCall {
-    #[serde(serialize_with = "mojito_types::symbol_ref::serialize")]
-    pub target: String,
+    pub target: SymbolRef,
     pub result_ty: Ty,
     pub reference_result: Option<mojito_types::origin::RefTy>,
     pub raises: Option<Ty>,
@@ -5105,8 +5104,7 @@ pub enum CheckedConst {
     /// the empty-Optional constructor). Produced only when the checker recorded
     /// an implicit conversion at the default expression's span.
     Construct {
-        #[serde(serialize_with = "mojito_types::symbol_ref::serialize")]
-        target: String,
+        target: SymbolRef,
         arg: Box<Self>,
         /// The constructor parameter a numeric-literal `arg` materializes
         /// at before the call, as a written conversion's literal source
@@ -5136,8 +5134,7 @@ pub enum CheckedConst {
     /// default's owner declares the function, whose binders it binds by
     /// identity.
     Evaluate {
-        #[serde(serialize_with = "mojito_types::symbol_ref::serialize")]
-        function: String,
+        function: SymbolRef,
         arguments: Vec<mojito_types::types::TyArg>,
     },
 }

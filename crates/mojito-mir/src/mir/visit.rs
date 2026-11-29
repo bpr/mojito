@@ -671,6 +671,7 @@ type_visitor! {
 mod tests {
     use super::*;
     use crate::mir::{MirTerm, Reg, TryLabel};
+    use mojito_types::symbol_ref::SymbolRef;
 
     /// Counts each hook's visits and the sites its types sit at.
     #[derive(Debug, Default, PartialEq, Eq)]
@@ -872,7 +873,7 @@ mod tests {
             dest: Reg(6),
             recv: Reg(0),
             method: "get".into(),
-            resolved: Some("S.get".into()),
+            resolved: Some(SymbolRef::new("S.get")),
             raises: None,
             reference_result: Some(Box::new(mojito_types::origin::RefTy {
                 referent: Ty::int(),

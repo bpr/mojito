@@ -19,7 +19,7 @@ use crate::mir::{
 };
 use mojito_symbol::symbol::member_table_name;
 use mojito_types::ct::CtValue;
-use mojito_types::symbol_ref::SYMBOL_REF;
+use mojito_types::symbol_ref::{SYMBOL_REF, SymbolRef};
 use mojito_types::types::{Ty, TyKind, mentions};
 use serde::Serialize;
 use serde::ser;
@@ -227,7 +227,7 @@ impl<'t> SymbolTable<'t> {
 /// type, a compile-time value, or a declaration is not visited, so a
 /// client that must reach every use of a symbol counts the references this
 /// reaches against [`SymbolTable::function_uses`].
-pub fn replace_symbol_uses(block: &mut MirBlock, replace: &mut dyn FnMut(&mut String)) {
+pub fn replace_symbol_uses(block: &mut MirBlock, replace: &mut dyn FnMut(&mut SymbolRef)) {
     for instruction in &mut block.instrs {
         match instruction {
             MirInstr::Call { func, .. } => replace(&mut func.0),
@@ -680,13 +680,13 @@ mod tests {
             call("f"),
             MirInstr::MakeClosure {
                 dest: Reg(1),
-                function: "g".to_string(),
+                function: SymbolRef::new("g".to_string()),
                 captures: Vec::new(),
                 arguments: Vec::new(),
             },
             MirInstr::Const {
                 dest: Reg(2),
-                k: Const::Function("h".to_string()),
+                k: Const::Function(SymbolRef::new("h".to_string())),
             },
             call("not_in_the_table"),
         ]);

@@ -876,7 +876,7 @@ impl Decoder {
                 "checked_bool" => self.boolean(inner).map(CheckedConst::Bool),
                 "checked_string" => self.string(inner).map(CheckedConst::String),
                 "checked_evaluate" => self.string(inner).map(|function| CheckedConst::Evaluate {
-                    function,
+                    function: SymbolRef::new(function),
                     arguments: Vec::new(),
                 }),
                 other => {
@@ -887,7 +887,7 @@ impl Decoder {
             // Schema 1.43 applies an evaluated default's function to the
             // arguments of its own binders.
             ValueKind::Record(tag, fields) if tag == "checked_evaluate" => {
-                let function = self.string(self.field(fields, "function").ok()?)?;
+                let function = SymbolRef::new(self.string(self.field(fields, "function").ok()?)?);
                 let arguments = self.ty_args(self.field(fields, "arguments").ok()?);
                 let arguments = self.upgraded_named_arguments(&function, arguments);
                 Some(CheckedConst::Evaluate {
@@ -896,7 +896,7 @@ impl Decoder {
                 })
             }
             ValueKind::Record(tag, fields) if tag == "checked_construct" => {
-                let target = self.string(self.field(fields, "target").ok()?)?;
+                let target = SymbolRef::new(self.string(self.field(fields, "target").ok()?)?);
                 let arg = self.checked_const(self.field(fields, "arg").ok()?)?;
                 // Schema 1.173 names the parameter a literal `arg`
                 // materializes at; an older artifact's has none.

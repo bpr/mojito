@@ -8,6 +8,18 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- Every MIR field, and each checked field MIR carries, that names a
+  function is a typed `SymbolRef`, as upstream's callee and symbol
+  constants hold a `SymbolRefAttr`: `FuncRef`, `Const::Function` and
+  `FunctionInstance`, `MakeClosure::function`, every `resolved`, each
+  lifecycle site's
+  `constructor` and `destructor`, `MirSubscriptCall::target`,
+  `CheckedIteratorCall::target`, and the `CheckedConst` targets, with the
+  lowering record `LoweredCall::callee` and `callable_targets`. The
+  `serialize_with` taggers are gone, so a new reference cannot be encoded
+  untagged and missed by `eliminate-dead-symbols`, and
+  `replace_symbol_uses` rewrites a `&mut SymbolRef` in place. MIR text,
+  the package encoding, and every symbol are unchanged (R934).
 - An `index.multi` and an `index.multi_set` no longer have a `kwargs`
   list, nor a store its `value_keyword`, as upstream's `s[byte=i]` and
   `a[k=i] = v` are the positional calls `s.__getitem__(i)` and

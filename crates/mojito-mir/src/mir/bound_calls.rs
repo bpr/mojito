@@ -12,6 +12,7 @@ use super::legacy_places::{LegacyCursor, LegacyOperandTables};
 use super::{MirFunction, MirInstr};
 use mojito_symbol::symbol::{callable_requirement_target, is_callable_contract_dispatch};
 use mojito_types::origin::{Mutability, RefTy};
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{FuncTy, Ty, TyKind};
 use std::collections::HashMap;
 use std::hash::BuildHasher;
@@ -95,7 +96,7 @@ pub fn direct_from_inflated_bound_call(
     let bound = std::mem::take(param_decls);
     *instruction = MirInstr::Call {
         dest: *dest,
-        func: super::FuncRef(callee.symbol.to_string()),
+        func: super::FuncRef(callee.symbol.clone()),
         raises: raises.take(),
         args: std::mem::take(args),
         capture_accesses: std::mem::take(capture_accesses),
@@ -158,6 +159,7 @@ pub(super) fn bound_call_from_indirect(
         .map(peel_refs)
         .filter(|ty| is_callable_bound(ty))
         .and_then(callable_requirement_target)
+        .map(SymbolRef::new)
         .filter(|requirement| {
             matches!(
                 &instruction,

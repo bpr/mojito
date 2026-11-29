@@ -453,7 +453,7 @@ pub fn dunder_method_call(
     dest: Reg,
     recv: Reg,
     method: &str,
-    resolved: Option<String>,
+    resolved: Option<SymbolRef>,
     raises: Option<Raises>,
     args: Vec<Reg>,
 ) -> MirInstr {
@@ -1449,7 +1449,7 @@ pub enum Const {
     FloatLiteral(mojito_common::literal::FloatLiteral),
     Bool(bool),
     Str(String),
-    Function(#[serde(serialize_with = "mojito_types::symbol_ref::serialize")] String),
+    Function(SymbolRef),
     /// A generic function's instance at the compile-time arguments its
     /// value's bracket bound, in declaration order (`twice[4]`,
     /// `ident[Point]`): upstream's symbol reference to a specialization. The
@@ -1459,8 +1459,7 @@ pub enum Const {
     /// upstream's reference names the struct's specialization and the
     /// method's together.
     FunctionInstance {
-        #[serde(serialize_with = "mojito_types::symbol_ref::serialize")]
-        function: String,
+        function: SymbolRef,
         arguments: Vec<TyArg>,
         receiver: Option<Ty>,
     },
@@ -1551,10 +1550,10 @@ impl Const {
             CtValue::None => Some(Self::None),
             CtValue::Dtype(value) => Some(Self::Dtype(*value)),
             CtValue::FuncSymbol(function) if function.is_bare() => {
-                Some(Self::Function(function.symbol.to_string()))
+                Some(Self::Function(function.symbol.clone()))
             }
             CtValue::FuncSymbol(function) => Some(Self::FunctionInstance {
-                function: function.symbol.to_string(),
+                function: function.symbol.clone(),
                 arguments: function.arguments.clone(),
                 receiver: None,
             }),
@@ -1617,10 +1616,10 @@ impl Const {
 /// The callee of a `MirInstr::Call` — a function/struct-constructor/builtin name.
 /// (Resolution to a concrete target happens in the backend's assembler.)
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct FuncRef(#[serde(serialize_with = "mojito_types::symbol_ref::serialize")] pub String);
+pub struct FuncRef(pub SymbolRef);
 impl FuncRef {
     pub fn named(name: &str) -> Self {
-        Self(name.to_string())
+        Self(SymbolRef::new(name))
     }
 }
 
@@ -1820,8 +1819,7 @@ pub struct MirLoan {
 /// Intrinsic pointer/SIMD/private-storage operations carry no such payload.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct MirSubscriptCall {
-    #[serde(serialize_with = "mojito_types::symbol_ref::serialize")]
-    pub target: String,
+    pub target: SymbolRef,
     pub raises: Option<Raises>,
     /// Checker-selected executable result type, including the instantiated
     /// origin and mutability of a reference result.
@@ -1940,8 +1938,7 @@ pub enum MirInstr {
     CopyValue {
         dest: Reg,
         value: Reg,
-        #[serde(serialize_with = "mojito_types::symbol_ref::serialize_option")]
-        constructor: Option<String>,
+        constructor: Option<SymbolRef>,
     },
     WriteRef {
         reference: Reg,
@@ -1951,8 +1948,7 @@ pub enum MirInstr {
     /// environment: a reference handle to each captured place.
     MakeClosure {
         dest: Reg,
-        #[serde(serialize_with = "mojito_types::symbol_ref::serialize")]
-        function: String,
+        function: SymbolRef,
         captures: Vec<MirClosureCapture>,
         /// The compile-time arguments a bracket bound to a generic nested
         /// `def`'s own parameters (`inner[1]`), naming that instance's
@@ -2155,8 +2151,7 @@ pub enum MirInstr {
         dest: Reg,
         var: VarId,
         mode: UseMode,
-        #[serde(serialize_with = "mojito_types::symbol_ref::serialize_option")]
-        constructor: Option<String>,
+        constructor: Option<SymbolRef>,
     },
     /// A **partial move** `p.a^`, or a constant-index move from compiler-private
     /// Tuple storage — transfer one independently owned sub-place out of a
@@ -2211,8 +2206,7 @@ pub enum MirInstr {
         /// Checker-selected operator implementation when nominal overload
         /// resolution was required (notably a concrete Tuple membership
         /// overload). Backends must not reselect it by name/arity.
-        #[serde(serialize_with = "mojito_types::symbol_ref::serialize_option")]
-        resolved: Option<String>,
+        resolved: Option<SymbolRef>,
         /// The error contract of the operator call, as a call's `raises`;
         /// `None` for a built-in or non-raising operator.
         raises: Option<Raises>,
@@ -2282,8 +2276,7 @@ pub enum MirInstr {
         /// Exact checker-selected nominal `__call__` target, or a
         /// signature-qualified abstract target for a `def(...)` value. The VM
         /// consults this only when `callee` is a nominal callable struct.
-        #[serde(serialize_with = "mojito_types::symbol_ref::serialize_option")]
-        resolved: Option<String>,
+        resolved: Option<SymbolRef>,
         /// Checker-selected error contract of the callable value.
         raises: Option<Raises>,
         args: Vec<Reg>,
@@ -2323,8 +2316,7 @@ pub enum MirInstr {
         dest: Reg,
         recv: Reg,
         method: String,
-        #[serde(serialize_with = "mojito_types::symbol_ref::serialize_option")]
-        resolved: Option<String>,
+        resolved: Option<SymbolRef>,
         /// Checker-selected concrete or trait-requirement error contract.
         raises: Option<Raises>,
         /// Reference-return ABI retained independently from the destination
@@ -2395,8 +2387,7 @@ pub enum MirInstr {
         pointer: Reg,
         index: Reg,
         element: Ty,
-        #[serde(serialize_with = "mojito_types::symbol_ref::serialize_option")]
-        destructor: Option<String>,
+        destructor: Option<SymbolRef>,
     },
     /// Construct compiler-private inline possibly-uninitialized storage
     /// (`MaybeUninit`'s field): uninitialized when `init` is absent,
@@ -2419,8 +2410,7 @@ pub enum MirInstr {
         dest: Reg,
         storage: Reg,
         element: Ty,
-        #[serde(serialize_with = "mojito_types::symbol_ref::serialize_option")]
-        destructor: Option<String>,
+        destructor: Option<SymbolRef>,
     },
     /// Struct/field *read* `base.field` inside an rvalue (name-based; the backend
     /// resolves layout). Field/index *writes* go through `Store`/a `MirPlace`.
@@ -2574,8 +2564,7 @@ pub enum MirInstr {
         alternatives: Vec<Ty>,
         index: mojito_types::types::VariantIndex,
         value: Reg,
-        #[serde(serialize_with = "mojito_types::symbol_ref::serialize_option")]
-        constructor: Option<String>,
+        constructor: Option<SymbolRef>,
     },
     /// Test a tag selected during semantic checking.
     VariantIs {
@@ -2607,10 +2596,8 @@ pub enum MirInstr {
         place: MirPlace,
         index: mojito_types::types::VariantIndex,
         value: Reg,
-        #[serde(serialize_with = "mojito_types::symbol_ref::serialize_option")]
-        constructor: Option<String>,
-        #[serde(serialize_with = "mojito_types::symbol_ref::serialize_option_seq")]
-        destructors: Vec<Option<String>>,
+        constructor: Option<SymbolRef>,
+        destructors: Vec<Option<SymbolRef>>,
     },
     /// Move a payload out of an already-consumed variant value.
     VariantTake {
@@ -2629,8 +2616,7 @@ pub enum MirInstr {
         output_index: mojito_types::types::VariantIndex,
         value: Reg,
         checked: bool,
-        #[serde(serialize_with = "mojito_types::symbol_ref::serialize_option")]
-        constructor: Option<String>,
+        constructor: Option<SymbolRef>,
     },
     /// SIMD construction `SIMD[DType.<dt>, width](elems)` (or a scalar-alias like
     /// `Int32(x)`). The element `dtype`/`width` are the construction type's
@@ -2871,8 +2857,7 @@ pub enum MirInstr {
     /// fields are dropped by their types.
     Drop {
         reg: Reg,
-        #[serde(serialize_with = "mojito_types::symbol_ref::serialize_option")]
-        destructor: Option<String>,
+        destructor: Option<SymbolRef>,
     },
     /// Drop the value in a variable slot — placed by drop elaboration at a
     /// variable's last use (ASAP destruction) — and leave the slot empty.
@@ -2884,8 +2869,7 @@ pub enum MirInstr {
     /// for values without anything to destroy.
     DropVar {
         var: VarId,
-        #[serde(serialize_with = "mojito_types::symbol_ref::serialize_option")]
-        destructor: Option<String>,
+        destructor: Option<SymbolRef>,
     },
     /// End a variable without running implicit destruction, upstream's
     /// exit `mark_destroyed`: a `deinit` parameter's or pack's end before
@@ -2926,8 +2910,7 @@ pub enum MirInstr {
     /// named yet.
     DropPlace {
         place: MirPlace,
-        #[serde(serialize_with = "mojito_types::symbol_ref::serialize_option")]
-        destructor: Option<String>,
+        destructor: Option<SymbolRef>,
     },
     /// A construct the MIR/backends don't lower yet (a `try` with its exceptional
     /// edges, a nested declaration). Kept as an explicit node — rather than a
@@ -3641,8 +3624,7 @@ impl MirRefinedBound {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MirResultAdapter {
     pub kind: mojito_checked::checked::CheckedResultAdapter,
-    #[serde(serialize_with = "mojito_types::symbol_ref::serialize_option")]
-    pub constructor: Option<String>,
+    pub constructor: Option<SymbolRef>,
 }
 
 impl MirResultAdapter {
@@ -3999,7 +3981,7 @@ pub type KeywordOperands = Vec<(String, Reg)>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoweredCall {
     pub dest: Reg,
-    pub callee: Option<String>,
+    pub callee: Option<SymbolRef>,
     pub leading: usize,
     pub keywords: Vec<String>,
 }
@@ -5033,7 +5015,7 @@ mod tests {
             dest: Reg(2),
             a: Reg(0),
             b: Reg(1),
-            resolved: Some("Int.__add__".into()),
+            resolved: Some(SymbolRef::new("Int.__add__")),
             raises: None,
             refined_bound: None,
             fastmath: None,

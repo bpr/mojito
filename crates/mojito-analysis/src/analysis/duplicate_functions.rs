@@ -16,6 +16,7 @@ use mojito_mir::mir::text::package::{FunctionIdentity, function_identity};
 use mojito_mir::mir::{
     MirFunction, MirProgram, MirStructDeclaration, SymbolTable, entry_roots, replace_symbol_uses,
 };
+use mojito_types::symbol_ref::SymbolRef;
 use std::collections::{HashMap, HashSet};
 
 /// The pass, under upstream's flag spelling.
@@ -73,7 +74,7 @@ pub fn eliminate_duplicate_functions(program: &mut MirProgram, exports: &[String
             let mut changed = false;
             replace_symbol_uses(&mut function.body, &mut |symbol| {
                 if let Some(survivor) = replaced.get(symbol.as_str()) {
-                    symbol.clone_from(survivor);
+                    *symbol = SymbolRef::new(survivor);
                     changed = true;
                 }
             });
@@ -178,7 +179,7 @@ fn identity(program: &MirProgram, name: &str, function: &MirFunction) -> Option<
     let mut function = function.clone();
     replace_symbol_uses(&mut function.body, &mut |symbol| {
         if symbol == name {
-            symbol.clear();
+            *symbol = SymbolRef::new("");
         }
     });
     let declaration = program.declarations.function(name);
@@ -210,7 +211,7 @@ fn rewritten_uses(program: &mut MirProgram) -> HashMap<String, usize> {
     let mut rewritten: HashMap<String, usize> = HashMap::new();
     for (_, function) in &mut program.functions {
         replace_symbol_uses(&mut function.body, &mut |name| {
-            *rewritten.entry(name.clone()).or_default() += 1;
+            *rewritten.entry(name.to_string()).or_default() += 1;
         });
     }
     rewritten

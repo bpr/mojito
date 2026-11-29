@@ -115,7 +115,7 @@ impl<'a> Flatten<'a> {
             dest,
             recv: value,
             method: "__bool__".to_string(),
-            resolved: Some(call.target.clone()),
+            resolved: Some(SymbolRef::new(call.target.clone())),
             raises: raises.clone(),
             reference_result: None,
             result_adapter: None,
@@ -670,7 +670,7 @@ impl<'a> Flatten<'a> {
             dest,
             recv,
             method,
-            resolved: Some(resolved.to_string()),
+            resolved: Some(SymbolRef::new(resolved.to_string())),
             raises: None,
             reference_result: None,
             result_adapter: None,
@@ -1417,7 +1417,7 @@ impl<'a> Flatten<'a> {
         if argument_lent {
             self.emit_interior_invalidations(operand, None);
         }
-        let resolved = link.and_then(|link| link.target.clone());
+        let resolved = link.and_then(|link| link.target.as_deref().map(SymbolRef::new));
         // A link raises what the chain does; its own effects are its
         // operands' bindings and its interior invalidations.
         let dispatch = OperatorDispatch {

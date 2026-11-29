@@ -557,7 +557,7 @@ impl VmBackend {
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 regs[dest.0 as usize] = Value::Closure {
-                    function: target.clone(),
+                    function: target.to_string(),
                     captures: environment,
                 };
             }
@@ -1091,7 +1091,7 @@ impl VmBackend {
                         self.call_operand(prog, function, (frame_id, regs, vars), *register)
                     };
                     let argv: Vec<Value> = args.iter().map(&mut operand).collect();
-                    let bound = match prog.sigs.get(&func.0) {
+                    let bound = match prog.sigs.get(func.0.as_str()) {
                         Some(signature) => self.bind_for_call(prog, &func.0, signature, &argv)?,
                         None => argv,
                     };

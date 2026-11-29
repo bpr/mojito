@@ -22,6 +22,7 @@ use mojito_mir::mir::{
     MirBlock, MirDeclarations, MirFunction, MirInstr, instruction_regions_mut, lower_drops,
     name_teardown_destructors,
 };
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::Ty;
 use std::collections::HashMap;
 
@@ -54,7 +55,7 @@ fn name_in_blocks(
 ) {
     let named = |ty: Option<&Ty>| {
         ty.and_then(|ty| declarations.destructor(ty))
-            .map(str::to_owned)
+            .map(SymbolRef::new)
     };
     for instruction in &mut block.instrs {
         match instruction {

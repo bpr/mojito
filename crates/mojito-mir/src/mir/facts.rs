@@ -642,7 +642,7 @@ impl<'a> Node<'a> {
         origin_bearing_pointer(self.checked.ty.as_ref())
     }
 
-    pub(super) fn resolved_callable(self) -> Option<String> {
+    pub(super) fn resolved_callable(self) -> Option<SymbolRef> {
         callable_target(self.adjustments())
     }
 
@@ -1442,7 +1442,7 @@ impl<'a> Flatten<'a> {
             self.converted_parameter_arguments(&contract.param_decls, param_arg_regs, &span);
         let raises = self.raises(contract.raises, span);
         MirSubscriptCall {
-            target: contract.target,
+            target: SymbolRef::new(contract.target),
             raises,
             result_ty: contract.result_ty,
             receiver_requires_place: contract.receiver_requires_place,
