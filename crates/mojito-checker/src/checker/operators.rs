@@ -1506,14 +1506,14 @@ fn untracked_pointer_spelling(call: &Expr, operand: &Expr) -> Expr {
     let origin = spelled_node(
         call,
         2,
-        ExprKind::Identifier("MutUntrackedOrigin".to_string()),
+        ExprKind::Identifier(LangItem::MutUntrackedOrigin.linked().to_string()),
         call.span,
     );
     spelled_node(
         call,
         1,
         ExprKind::Call {
-            name: "Pointer".to_string(),
+            name: LangItem::Pointer.linked().to_string(),
             param_args: vec![mojito_ast::ast::ParamArg::Named {
                 name: "origin".to_string(),
                 value: Box::new(mojito_ast::ast::ParamArg::Value(origin)),

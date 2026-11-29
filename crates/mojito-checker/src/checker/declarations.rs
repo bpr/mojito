@@ -1578,7 +1578,10 @@ impl Checker {
                 name: "mut".to_string(),
                 value: Box::new(mojito_ast::ast::ParamArg::Value(mutability.clone())),
             };
-            return Some(self.applied_type("Origin", &[mutability]).map(|(ty, _)| ty));
+            return Some(
+                self.applied_type(LangItem::Origin.linked(), &[mutability])
+                    .map(|(ty, _)| ty),
+            );
         }
         tp.lone_bound()?;
         Some(self.emit_expr_type(tp.bounds.first()?))
@@ -1600,7 +1603,7 @@ impl Checker {
                 _ => value_type.bracket_application()?,
             },
             (None, Some(mutability)) => (
-                "Origin",
+                LangItem::Origin.linked(),
                 Cow::Owned(vec![mojito_ast::ast::ParamArg::Named {
                     name: "mut".to_string(),
                     value: Box::new(mojito_ast::ast::ParamArg::Value(mutability.clone())),
@@ -1614,18 +1617,20 @@ impl Checker {
     /// The slot of the library `Origin`'s binder `name` (`mut`,
     /// `_mlir_origin`) in its declared list.
     fn origin_struct_slot(&self, name: &str) -> Option<usize> {
-        self.structs
-            .get("Origin")
+        self.library_origin()
             .and_then(|info| info.params.iter().position(|decl| decl.name() == name))
     }
 
     /// Whether the struct `name` names is `std.origin`'s `Origin`.
     pub(in crate::checker) fn is_library_origin(&self, name: &str) -> bool {
-        name == LangItem::Origin.linked()
-            && self
-                .structs
-                .get(name)
-                .is_some_and(|info| info.module == LangItem::Origin.module())
+        name == LangItem::Origin.linked() && self.library_origin().is_some()
+    }
+
+    /// The declaration of `std.origin`'s `Origin`, when the program links it.
+    pub(in crate::checker) fn library_origin(&self) -> Option<&StructInfo> {
+        self.structs
+            .get(LangItem::Origin.linked())
+            .filter(|info| info.module == LangItem::Origin.module())
     }
 
     /// The trait-valued binder `name` names where a list being classified

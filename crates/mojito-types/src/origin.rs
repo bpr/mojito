@@ -7,6 +7,7 @@
 use std::cmp::Ordering;
 
 use crate::types::LitOriginMut;
+use mojito_ast::lang_items::LangItem;
 
 /// Stable identity of a value binding in one checker run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -796,8 +797,10 @@ impl std::fmt::Display for Origin {
                 }
                 Ok(())
             }
-            Self::Static => write!(f, "ImmStaticOrigin"),
-            Self::MutCast(inner, LitOriginMut::Known(false)) => write!(f, "ImmOrigin({inner})"),
+            Self::Static => write!(f, "{}", LangItem::ImmStaticOrigin.name()),
+            Self::MutCast(inner, LitOriginMut::Known(false)) => {
+                write!(f, "{}({inner})", LangItem::ImmOrigin.name())
+            }
             Self::MutCast(inner, LitOriginMut::Known(mutable)) => {
                 write!(
                     f,

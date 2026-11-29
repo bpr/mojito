@@ -727,14 +727,16 @@ fn exact_origin_mismatch(
 ) -> Option<&'static str> {
     use mojito_types::origin::{Origin, SigOrigin};
     match signature {
-        SigOrigin::Static => (!matches!(actual, Origin::Static)).then_some("ImmStaticOrigin"),
+        SigOrigin::Static => {
+            (!matches!(actual, Origin::Static)).then_some(LangItem::ImmStaticOrigin.name())
+        }
         SigOrigin::Untracked { mutable } => {
             let satisfied =
                 matches!(actual, Origin::Untracked { mutable: have } if !*mutable || *have);
             (!satisfied).then_some(if *mutable {
-                "MutUntrackedOrigin"
+                LangItem::MutUntrackedOrigin.name()
             } else {
-                "ImmUntrackedOrigin"
+                LangItem::ImmUntrackedOrigin.name()
             })
         }
         _ => None,

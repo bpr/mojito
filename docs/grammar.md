@@ -356,7 +356,8 @@ the immutable-origin capability cast `ImmOrigin(origin)` (equivalently
 to read-only independent of the inner origin parameter's own `mut=` while
 keeping its provenance (the upgrade direction, `MutOrigin(origin)`, is
 rejected). The removed `Origin[mut=...].cast_from[origin]` spelling still
-parses and is rejected by the checker with a migration diagnostic. The call
+parses and is rejected by the checker, since `Origin` declares no
+`cast_from`. The call
 form is also an ordinary origin argument (a struct or
 `Pointer` origin slot, an `unsafe_origin_cast` target), and a bracket
 holding it is classified by its base as any bracket is. Named

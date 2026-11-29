@@ -994,7 +994,10 @@ one reads its row: the linked identity for a type, trait, or symbol it
 compares or builds, the declared name for a spelling it prints, and
 `LangItem::of_linked` for a test that asks which row a linked name is (the
 checker's collection and pack types, `List` to `StringDict`, are tested this
-way, never by a literal spelling). The linker
+way, never by a literal spelling). A row's kind is a struct, trait, function,
+or module `comptime` declaration; the `std.origin` aliases the checker prints
+or synthesizes (`MutUntrackedOrigin`) are `comptime` rows, while what an
+alias names is read from its declaration. The linker
 resolves the rows of every module it loads from source
 (`module::resolve_lang_items`): the module must declare each row's name with
 its kind, link it as the row's identity, and declare each lang method's

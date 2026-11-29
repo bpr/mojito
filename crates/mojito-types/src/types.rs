@@ -3516,11 +3516,16 @@ impl OriginMutability {
 impl fmt::Display for OriginMutability {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Fixed(fixed) => {
-                write!(f, "Origin[mut={}]", if *fixed { "True" } else { "False" })
+            Self::Fixed(fixed) => write!(
+                f,
+                "{}[mut={}]",
+                LangItem::Origin.name(),
+                if *fixed { "True" } else { "False" }
+            ),
+            Self::Binder(binder) => {
+                write!(f, "{}[mut={}]", LangItem::Origin.name(), binder.name)
             }
-            Self::Binder(binder) => write!(f, "Origin[mut={}]", binder.name),
-            Self::Set => write!(f, "OriginSet"),
+            Self::Set => write!(f, "{}", LangItem::OriginSet.name()),
         }
     }
 }

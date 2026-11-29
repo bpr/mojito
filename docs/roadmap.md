@@ -10705,26 +10705,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2685 The origin types and their aliases are recognized and
-  translated by spelling**
-
-  `origins/sig.rs` maps one alias spelling to another by hand
-  (`"ImmutUntrackedOrigin" => "ImmUntrackedOrigin"`,
-  `"StaticConstantOrigin" => "ImmStaticOrigin"`), where upstream's
-  aliases are the library's `comptime` declarations.
-  - `origins/binders.rs`, `origins/solve.rs`, `declarations.rs`,
-    `operators.rs`, and `ast.rs` (`Some("Origin" | "OriginSet")`) name
-    `Origin` and its aliases directly.
-  - `is_library_origin` guards only some of them.
-  - Not here: the parser's `Origin[mut=…]` special case and
-    `is_erased_origin_param`, which R2396 owns.
-  - The lever: resolve each alias through its declaration, and test
-    `Origin` by R2681's identity.
-  - Sites: `E-stdlib-names-census.md`, section R2685 (30 sites).
-  - Found by the Redesign E census (2026-11-28).
-  - Depends on R2681.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2686 `SIMD`, `Scalar`, and `DType` are recognized by spelling**
 
   The checker and the elaborator match `name == "SIMD"`, `"Scalar"`, and

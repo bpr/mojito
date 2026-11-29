@@ -307,7 +307,7 @@ impl Checker {
             Err(_) => return None,
         };
         let (head, arguments) = callee.kind().as_non_pointer_struct()?;
-        if head != "Origin" || !self.is_library_origin(head) {
+        if !self.is_library_origin(head) {
             return None;
         }
         let info = self.structs.get(head)?;
@@ -455,9 +455,6 @@ impl Checker {
         if let Some(base) = super::raw_origin_argument(argument) {
             return self.explicit_origin_argument(&base);
         }
-        if let Some(error) = super::removed_origin_alias(argument) {
-            return Err(error);
-        }
         let expression = match argument {
             ParamArg::Value(expression) => expression,
             ParamArg::Named { value, .. } => return self.explicit_origin_argument(value),
@@ -468,9 +465,6 @@ impl Checker {
         // A conversion (`ImmOrigin(o)`) or cast (`o.unsafe_mut_cast[m]()`)
         // names `o`'s provenance; origin arguments carry no capability, so
         // the cast erases here.
-        if let Some(error) = super::removed_origin_cast_from(expression) {
-            return Err(error);
-        }
         if let Some(read) = self
             .origin_method_cast(expression)
             .or_else(|| self.origin_conversion(expression))
@@ -634,9 +628,6 @@ impl Checker {
         if let Some(base) = super::raw_origin_argument(argument) {
             return self.resolve_origin_param_arg(&base);
         }
-        if let Some(error) = super::removed_origin_alias(argument) {
-            return Err(error);
-        }
         if let Some(read) = self.named_origin_value(argument) {
             return read.map(|(origin, mutable)| (origin, Some(Mutability::of(mutable))));
         }
@@ -644,9 +635,6 @@ impl Checker {
             ParamArg::Value(expression) => expression,
             ParamArg::Named { value, .. } => return self.resolve_origin_param_arg(value),
         };
-        if let Some(error) = super::removed_origin_cast_from(expression) {
-            return Err(error);
-        }
         if let Some(read) = self
             .lit_origin_attribute(expression)
             .or_else(|| self.origin_method_cast(expression))
@@ -890,7 +878,7 @@ pub(in crate::checker) fn origin_construction(
         index: Box::new(node(ExprKind::Identifier(attribute))),
     });
     Ok(node(ExprKind::Call {
-        name: "Origin".to_string(),
+        name: LangItem::Origin.linked().to_string(),
         param_args: vec![ParamArg::Named {
             name: "_mlir_origin".to_string(),
             value: Box::new(ParamArg::Value(attribute)),
@@ -1027,10 +1015,7 @@ impl Checker {
         if !args.is_empty() || !kwargs.is_empty() {
             return None;
         }
-        let info = self
-            .structs
-            .get("Origin")
-            .filter(|_| self.is_library_origin("Origin"))?;
+        let info = self.library_origin()?;
         let [sig] = info.methods.get(field)?.as_slice() else {
             return None;
         };
@@ -1038,7 +1023,7 @@ impl Checker {
             return None;
         }
         let template = match sig.ret.kind() {
-            TyKind::Struct(name, arguments) if name == "Origin" => {
+            TyKind::Struct(name, arguments) if name == LangItem::Origin.linked() => {
                 arguments.iter().find_map(|argument| match argument {
                     TyArg::Origin(origin) => Some(origin),
                     _ => None,
@@ -1310,7 +1295,7 @@ fn origin_construction_attribute(value: &Expr) -> Option<&Expr> {
     else {
         return None;
     };
-    if name != "Origin" || !args.is_empty() || !kwargs.is_empty() {
+    if name != LangItem::Origin.linked() || !args.is_empty() || !kwargs.is_empty() {
         return None;
     }
     param_args.iter().find_map(|argument| match argument {

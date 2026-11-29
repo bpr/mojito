@@ -143,9 +143,9 @@ pub(in crate::checker) fn origin_value_type(fixed: Option<bool>, lit: bool) -> S
     match (fixed, lit) {
         (Some(fixed), true) => mojito_types::types::LitOriginMut::Known(fixed).to_string(),
         (None, true) => "LITOrigin".to_string(),
-        (Some(true), false) => "MutOrigin".to_string(),
-        (Some(false), false) => "ImmOrigin".to_string(),
-        (None, false) => "Origin".to_string(),
+        (Some(true), false) => LangItem::MutOrigin.name().to_string(),
+        (Some(false), false) => LangItem::ImmOrigin.name().to_string(),
+        (None, false) => LangItem::Origin.name().to_string(),
     }
 }
 
@@ -246,61 +246,12 @@ pub(in crate::checker) fn reject_subtree_origin_here(context: &str) -> TypeError
     ))
 }
 
-/// The migration diagnostic of an origin alias upstream removed in its
-/// 2026-08 rename, spelled as a bare origin argument; `None` for any other
-/// argument.
-pub(in crate::checker) fn removed_origin_alias(
-    argument: &mojito_ast::ast::ParamArg,
-) -> Option<TypeError> {
-    use mojito_ast::ast::ParamArg;
-    let name = match argument {
-        ParamArg::Value(Expr {
-            kind: ExprKind::Identifier(name),
-            ..
-        }) => name.as_str(),
-        _ => return None,
-    };
-    let surviving = match name {
-        "ImmutUntrackedOrigin" | "ImmutExternalOrigin" => "ImmUntrackedOrigin",
-        "ImmutUnsafeAnyOrigin" => "ImmUnsafeAnyOrigin",
-        "StaticConstantOrigin" => "ImmStaticOrigin",
-        "ExternalOrigin" => "UntrackedOrigin",
-        "MutExternalOrigin" => "MutUntrackedOrigin",
-        _ => return None,
-    };
-    Some(TypeError::Unsupported(format!(
-        "'{name}' was removed; use '{surviving}'"
-    )))
-}
-
 /// The rejection of a projection below `._subtree`: subtree is terminal, as
 /// it already designates its base and every descendant.
 pub(in crate::checker) fn subtree_is_terminal_error() -> TypeError {
     TypeError::Unsupported(
         "'_subtree' is a terminal origin projection: nothing can be projected below it".to_string(),
     )
-}
-
-/// The removed `Origin[mut=...].cast_from[o]` spelling's migration
-/// diagnostic, as `StaticConstantOrigin`'s is; `None` for any other
-/// expression.
-pub(in crate::checker) fn removed_origin_cast_from(expression: &Expr) -> Option<TypeError> {
-    let ExprKind::Index { object, .. } = &expression.kind else {
-        return None;
-    };
-    let ExprKind::Member {
-        object: applied,
-        field,
-    } = &object.kind
-    else {
-        return None;
-    };
-    let (name, _) = applied.bracket_application()?;
-    (field == "cast_from" && name == "Origin").then(|| {
-        TypeError::Unsupported(
-            "'Origin[mut=...].cast_from[o]' was removed; use 'ImmOrigin(o)'".to_string(),
-        )
-    })
 }
 
 /// The operand of a call with one positional argument (`ImmOrigin(o)`,
@@ -356,9 +307,6 @@ pub(in crate::checker) fn validate_origin_expr(
     value_params: &HashSet<&str>,
     values: &dyn OriginDecls,
 ) -> Result<(), TypeError> {
-    if let Some(error) = removed_origin_cast_from(expr) {
-        return Err(error);
-    }
     if let Some(conversion) = values.conversion(expr) {
         return validate_origin_expr(conversion?.0, origin_params, value_params, values);
     }
@@ -881,9 +829,6 @@ pub(in crate::checker) fn lower_ref_sig(
         let mut expression = expression;
         let mut outermost = None;
         loop {
-            if let Some(error) = removed_origin_cast_from(expression) {
-                return Err(error);
-            }
             if let Some(conversion) = values.conversion(expression) {
                 let (operand, mutable) = conversion?;
                 outermost.get_or_insert(if mutable {

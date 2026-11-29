@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- The checker tests `Origin` through its lang-item row and its `std.origin`
+  declaration, and the origin aliases it prints or synthesizes are new
+  `comptime` lang-item rows the link checks. The hand-kept table mapping
+  removed origin aliases (`StaticConstantOrigin`, the `External*` family)
+  to their successors, and the `Origin[mut=...].cast_from[o]` migration
+  diagnostic, are gone: such a spelling names no `std.origin` declaration
+  and is rejected as the pin rejects it (R2685).
 - Below the checker, the elaborator, MIR, and both backends recognize
   `List`, `Array`, `Tuple`, `SIMD`, and `StringDict` through their
   lang-item rows rather than by spelling. The VM's `List` element

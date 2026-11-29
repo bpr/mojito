@@ -1,6 +1,6 @@
-# expect: was removed; use 'ImmOrigin(o)'
-# `Origin[mut=False].cast_from[o]` does not exist at the pinned head; the
-# capability cast is spelled `ImmOrigin(o)`.
+# expect: invalid origin place
+# `Origin` declares no `cast_from`, so `Origin[mut=False].cast_from[o]` names
+# no origin at the pinned head; the capability cast is spelled `ImmOrigin(o)`.
 struct Cell[m: Bool, //, o: Origin[mut=m]]:
     var p: Pointer[Int, Self.o]
 

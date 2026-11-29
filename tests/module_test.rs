@@ -1365,8 +1365,9 @@ fn lang_item_row_resolves_against_its_declaration() {
             LangItemKind::Function,
             "__module$pkg$items$helper",
         ),
+        lang_item_row("Alias", LangItemKind::Comptime, "__module$pkg$items$Alias"),
     ];
-    let source = "struct Box:\n    var x: Int\n\ntrait Shape:\n    def area(self) -> Int: ...\n\ndef helper():\n    pass\n";
+    let source = "struct Box:\n    var x: Int\n\ntrait Shape:\n    def area(self) -> Int: ...\n\ndef helper():\n    pass\n\ncomptime Alias = Box\n";
     resolve_lang_item_rows(source, &rows).expect("every row resolves");
 }
 
@@ -1375,6 +1376,7 @@ fn lang_item_row_fails_the_link_naming_it() {
     let cases = [
         ("struct Other:\n    var x: Int\n", "no top-level"),
         ("def Box():\n    pass\n", "no top-level Struct"),
+        ("comptime Box = Int\n", "no top-level Struct"),
         (
             "struct Box:\n    var x: Int\n",
             "links as '__module$pkg$items$Box'",

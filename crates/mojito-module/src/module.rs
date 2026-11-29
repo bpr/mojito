@@ -2364,6 +2364,7 @@ const fn declares_kind(stmt: &Stmt, kind: LangItemKind) -> bool {
         (StmtKind::Struct { .. }, LangItemKind::Struct)
             | (StmtKind::Trait { .. }, LangItemKind::Trait)
             | (StmtKind::Def { .. }, LangItemKind::Function)
+            | (StmtKind::Comptime { .. }, LangItemKind::Comptime)
     )
 }
 

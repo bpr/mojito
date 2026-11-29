@@ -5876,39 +5876,39 @@ fn checks_current_pointer_origin_aggregate_fields() {
 }
 
 #[test]
-fn removed_origin_alias_spellings_reject_with_migration_diagnostics() {
-    // Upstream removed the pre-rename origin aliases (2026-08); each rejects
-    // with a targeted message naming the surviving spelling.
-    for (removed, surviving) in [
-        ("ImmutUntrackedOrigin", "ImmUntrackedOrigin"),
-        ("ImmutExternalOrigin", "ImmUntrackedOrigin"),
-        ("ImmutUnsafeAnyOrigin", "ImmUnsafeAnyOrigin"),
-        ("StaticConstantOrigin", "ImmStaticOrigin"),
-        ("ExternalOrigin", "UntrackedOrigin"),
-        ("MutExternalOrigin", "MutUntrackedOrigin"),
+fn removed_origin_alias_spellings_name_no_origin() {
+    // Upstream removed the pre-rename origin aliases (2026-08), and the pin
+    // rejects each as an unknown declaration: no library `comptime` declares
+    // it, so it names no origin.
+    for removed in [
+        "ImmutUntrackedOrigin",
+        "ImmutExternalOrigin",
+        "ImmutUnsafeAnyOrigin",
+        "StaticConstantOrigin",
+        "ExternalOrigin",
+        "MutExternalOrigin",
     ] {
+        let names_no_origin = |source: &str| {
+            matches!(
+                check_source(source),
+                Err(TypeError::TypeMismatch { found, context, .. })
+                    if context == "explicit origin argument" && found.contains(removed)
+            )
+        };
         let source = format!(
             "def f(p: Pointer[Int, {removed}]) -> Int:\n    return p[0]\n\ndef main():\n    print(1)\n"
         );
         assert!(
-            matches!(
-                check_source(&source),
-                Err(TypeError::Unsupported(message))
-                    if message.contains("was removed") && message.contains(surviving)
-            ),
-            "expected a migration diagnostic for {removed}"
+            names_no_origin(&source),
+            "expected {removed} to name no origin"
         );
         // A struct's origin argument resolves as a pointer's does.
         let source = format!(
             "struct S[mut: Bool, //, o: Origin[mut=mut]]:\n    def __init__(out self):\n        pass\n\ndef f(s: S[{removed}]) -> Int:\n    return 1\n\ndef main():\n    print(1)\n"
         );
         assert!(
-            matches!(
-                check_source(&source),
-                Err(TypeError::Unsupported(message))
-                    if message.contains("was removed") && message.contains(surviving)
-            ),
-            "expected a struct-argument migration diagnostic for {removed}"
+            names_no_origin(&source),
+            "expected {removed} to name no origin as a struct argument"
         );
     }
 }
@@ -8116,15 +8116,14 @@ fn origin_conversion_reads_through_any_origin_callee() {
 }
 
 #[test]
-fn origin_cast_from_is_rejected_with_a_migration_diagnostic() {
+fn origin_cast_from_is_rejected() {
+    // `Origin` declares no `cast_from`, so the removed spelling names no
+    // origin, as the pin's "'ImmOrigin' value has no attribute 'cast_from'".
     let src = "struct Cell[m: Bool, //, o: Origin[mut=m]]:\n    var p: Pointer[Int, Self.o]\n    def __init__(out self, ref [Self.o] x: Int):\n        self.p = Pointer(to=x)\n    def first(self) -> ref[Origin[mut=False].cast_from[Self.o]] Int:\n        return self.p[]\n\ndef main():\n    var x = 4\n    var c = Cell(x)\n    print(c.first())\n";
     let TypeError::Unsupported(message) = err(src) else {
-        panic!("expected the migration diagnostic");
+        panic!("expected the cast to name no origin");
     };
-    assert!(
-        message.contains("was removed; use 'ImmOrigin(o)'"),
-        "{message}"
-    );
+    assert!(message.contains("invalid origin place"), "{message}");
 }
 
 #[test]

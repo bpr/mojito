@@ -147,6 +147,12 @@ lang_item_table! {
         IntLiteral => "std.builtin.int_literal", "IntLiteral", Struct;
         FloatLiteral => "std.builtin.float_literal", "FloatLiteral", Struct;
         Origin => "std.origin", "Origin", Struct;
+        ImmOrigin => "std.origin", "ImmOrigin", Comptime;
+        MutOrigin => "std.origin", "MutOrigin", Comptime;
+        ImmStaticOrigin => "std.origin", "ImmStaticOrigin", Comptime;
+        ImmUntrackedOrigin => "std.origin", "ImmUntrackedOrigin", Comptime;
+        MutUntrackedOrigin => "std.origin", "MutUntrackedOrigin", Comptime;
+        OriginSet => "std.origin", "OriginSet", Comptime;
         TString => "std.format.tstring", "TString", Struct;
         Span => "std.span", "Span", Struct;
         StringSpan => "std.string", "StringSpan", Struct;
@@ -213,6 +219,9 @@ pub enum LangItemKind {
     Struct,
     Trait,
     Function,
+    /// A module `comptime` declaration: an alias or a named value
+    /// (`comptime MutUntrackedOrigin = UntrackedOrigin[mut=True]`).
+    Comptime,
 }
 
 /// One declaration the compiler names: where the library declares it, and
