@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2680**.
+Next free ID: **R2692**.
 
 ## Ordered Work
 
@@ -10705,6 +10705,233 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
+- [ ] **R2681 The compiler's lang items are about forty scattered
+  constants, not one table resolved at link time**
+
+  The declarations the compiler must know are spelled as separate
+  constants and literals in several crates, and nothing checks that the
+  bundled library still declares them.
+  - The `*_TYPE_NAME` constants and the literal-splat symbols
+    (`mojito-types/src/types.rs`), `KEYWORD_COLLECTOR_STRUCT` and
+    `SIMD_LENGTH_FROM_INT` (`mojito-symbol`), `PARAMETER_LIST` and
+    `TYPE_LIST` (`checker/comptime_validation.rs`), and the
+    `linked_item_name` lookups in `checker.rs`.
+  - About 133 `"std.…"` module-path literals locate them.
+  - Upstream's compiler knows a short list of declarations (the literal
+    types, the collection-literal hooks, the register-passable traits)
+    and finds each in the library.
+  - The lever: one table in `mojito-types`, a row per item with its
+    declaring module and name. The linker resolves every row against the
+    bundled library and fails the link naming any row it cannot find.
+  - Done when each constant above is a table row and its readers read
+    the table.
+  - Sites: `E-stdlib-names-census.md` (repo root), section R2681.
+  - Found by the Redesign E census (2026-11-28).
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R2682 The prelude's names are a hand-kept list beside the prelude
+  module that already imports them**
+
+  `PRELUDE_EXPORTS` (`mojito-module/src/module.rs`, about 140 names)
+  repeats the `from … import` lines of `stdlib/std/prelude.mojo`.
+  - The linker binds the list's names out of the module and fails on a
+    name the module does not import, so each new prelude name is added
+    twice.
+  - Upstream binds whatever its prelude module imports.
+  - The lever: bind every name `std.prelude` imports. Its
+    `import std._plugin` binds no prelude name.
+  - Done when `PRELUDE_EXPORTS` is gone and the corpus resolves the same
+    names.
+  - Found by the Redesign E census (2026-11-28).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2683 The checker recognizes the collection and pack types by
+  their spelling**
+
+  `List`, `Set`, `Dict`, `Array`, `Tuple`, `Variant`, `Optional`, and
+  `StringDict` are matched as `name == "List"` and built as
+  `SymbolRef::new("Dict")` across the checker, 71 sites in all.
+  - `inference.rs`: display and comprehension typing, and `Variant`
+    member calls built as `"Variant.isa"`, `"Variant.set"`, and
+    `format!("Variant.{field}")`.
+  - `call_inference.rs`'s construction arms, `initializer_list.rs`,
+    `comptime_requests.rs`, and `checker.rs`.
+  - `intrinsic_receivers.rs` (`Set.add`, `Optional.or_else`) and
+    `overload_support.rs` (the `List.append` and `List.insert` effects).
+  - The lever: test and build through R2681's table, which holds the
+    linked identity, so that R607 can qualify the names.
+  - Not here: the bracket tables R2129 owns.
+  - Sites: `E-stdlib-names-census.md`, section R2683.
+  - Found by the Redesign E census (2026-11-28).
+  - Depends on R2681.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2684 The elaborator, MIR, the linker, and both backends
+  recognize collection types by spelling**
+
+  Eleven sites below the checker match `List`, `Array`, `Tuple`, or
+  `StringDict` by name.
+  - `comptime.rs` matches `("List", [element])` and `("Tuple", args)`.
+  - `mir.rs` builds `SymbolRef::new("StringDict")`, and `module.rs` binds
+    `StringDict` by name.
+  - Pliron's `abi.rs` tests `name.split("$mono").next() == Some("List")`,
+    and its `calls.rs` builds `instance_symbol("StringDict", …)`.
+  - The VM's `references.rs` tests `name == "List" ||
+    name.ends_with("$List")`.
+  - The lever: R2681's table, read through the declarations MIR carries.
+  - Sites: `E-stdlib-names-census.md`, section R2684.
+  - Found by the Redesign E census (2026-11-28).
+  - Depends on R2681.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2685 The origin types and their aliases are recognized and
+  translated by spelling**
+
+  `origins/sig.rs` maps one alias spelling to another by hand
+  (`"ImmutUntrackedOrigin" => "ImmUntrackedOrigin"`,
+  `"StaticConstantOrigin" => "ImmStaticOrigin"`), where upstream's
+  aliases are the library's `comptime` declarations.
+  - `origins/binders.rs`, `origins/solve.rs`, `declarations.rs`,
+    `operators.rs`, and `ast.rs` (`Some("Origin" | "OriginSet")`) name
+    `Origin` and its aliases directly.
+  - `is_library_origin` guards only some of them.
+  - Not here: the parser's `Origin[mut=…]` special case and
+    `is_erased_origin_param`, which R2396 owns.
+  - The lever: resolve each alias through its declaration, and test
+    `Origin` by R2681's identity.
+  - Sites: `E-stdlib-names-census.md`, section R2685 (30 sites).
+  - Found by the Redesign E census (2026-11-28).
+  - Depends on R2681.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2686 `SIMD`, `Scalar`, and `DType` are recognized by spelling**
+
+  The checker and the elaborator match `name == "SIMD"`, `"Scalar"`, and
+  an identifier `DType` in 23 places.
+  - `constraints.rs`, `type_resolution.rs`, `annotations.rs`,
+    `indexing.rs`, `builtin_fold.rs` (`format!("SIMD.{method}")`),
+    `comptime/synth.rs`, `comptime/params.rs`, `comptime.rs`, and
+    `ast/simd_width.rs`.
+  - `operators.rs` asks `self.structs.contains_key("SIMD")` to learn
+    whether the library is linked at all.
+  - Upstream reads both through their declarations, over `!pop.simd` and
+    `!kgen.dtype`.
+  - The lever: R2681's table for the identity, and an explicit
+    linked-library fact for the presence test.
+  - Sites: `E-stdlib-names-census.md`, section R2686.
+  - Found by the Redesign E census (2026-11-28).
+  - Depends on R2681.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2687 `RegisterPassable` and `TrivialRegisterPassable` are tested
+  by spelling in nine files**
+
+  Each site repeats "is this trait, or refines it" as
+  `declared == "TrivialRegisterPassable" || self.trait_refines(declared,
+  "TrivialRegisterPassable")`.
+  - `traits.rs`, `mir.rs`, `mir/nested.rs`, `analysis/sroa.rs`,
+    `statements.rs`, `symbol.rs`, `builtin_fold.rs`, `conformance.rs`,
+    and the parser's `enums.rs`.
+  - Upstream's compiler does know these two traits, so they become rows
+    of R2681's table rather than going away.
+  - The lever: one predicate per trait, keyed by the table's identity.
+  - Sites: `E-stdlib-names-census.md`, section R2687 (28 sites).
+  - Found by the Redesign E census (2026-11-28).
+  - Depends on R2681.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2688 The checker repeats trait bounds that library declarations
+  already state**
+
+  A set display or comprehension checks `conforms_to(element,
+  "Hashable")` by hand, where `Set`'s declaration requires `T: Hashable &
+  Equatable & Movable`.
+  - The hand check tests only `Hashable` and reports its own wording,
+    not the declaration's bound.
+  - `Dict` keys get the same six hand checks (`inference.rs`).
+  - `Defaultable` is checked by hand in `comptime_validation.rs`,
+    `type_receivers.rs`, `reflection.rs`, `traits.rs`, and `mir.rs`, and
+    `Writable` in `template_string.rs`.
+  - Upstream checks a type application against its declaration's
+    parameters, and a call against its callee's signature.
+  - The lever: check `Set[T]` and `Dict[K, V]` against the declared
+    parameters, and each construct against the library function it
+    calls, then delete the hand checks.
+  - Sites: `E-stdlib-names-census.md`, section R2688 (16 sites).
+  - Found by the Redesign E census (2026-11-28).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2689 Builtin operations name the protocol trait they require,
+  where upstream's library functions declare it**
+
+  The checker names the trait each builtin operation needs, 54 sites in
+  all.
+  - `len` names `Sized` and `SizedRaising` (`builtins.rs`,
+    `patterns.rs`), and subscripts name `Indexer` (`indexing.rs`).
+  - `for` names `Iterable`, `IterableOwned`, and `StopIteration`
+    (`iteration.rs`).
+  - Conversions name `Boolable`, `Intable`, and `Floatable`
+    (`mc_infer.rs`, `operators.rs`, `checker.rs`), and `resolution.rs`
+    maps `__abs__`, `__ceil__`, `__floor__`, and `__trunc__` to their
+    traits.
+  - `conformance.rs` answers these traits for the scalar kinds from a
+    hand table, and the parser's `enums.rs` derives members from trait
+    names.
+  - Upstream's `len[T: Sized]` and `abs[T: Absable]` are library
+    declarations whose bounds the call checks.
+  - The lever: where the library declares the function, check its
+    signature and delete the hand rule. Where the checker still answers
+    the operation itself, take the trait from R2681's table.
+  - Sites: `E-stdlib-names-census.md`, section R2689.
+  - Found by the Redesign E census (2026-11-28).
+  - Depends on R2681.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2690 Each scalar kind's name is spelled in about fifteen separate
+  maps**
+
+  `Int`, `UInt`, `Float64`, `Bool`, the three literal types, and the
+  sized aliases (`Int8` to `Float32`) are mapped to and from their names
+  in each phase separately.
+  - `ct.rs` holds three maps. MIR text's writer and reader hold four
+    (`text.rs`, `write.rs`, `parse/types.rs`, `parse/instrs.rs`).
+  - The VM's `runtime.rs`, Pliron's `capability.rs` and `lower/types.rs`,
+    `comptime.rs`, `comptime/params.rs`, `annotations.rs`,
+    `lower_expr/calls.rs`, `ast.rs`, `comptime_validation.rs`,
+    `comptime_iteration.rs`, and `pointer_ops.rs` hold the rest.
+  - About thirty diagnostics spell the expected type by hand
+    (`expected: "Bool".to_string()`).
+  - The lever: one name per kind, beside `TyKind`, read by every map and
+    every diagnostic.
+  - These are Mojito's compiler kinds, where upstream's are library
+    structs over MLIR types. Closing that gap is a larger redesign, not
+    this entry.
+  - Sites: `E-stdlib-names-census.md`, section R2690 (173 sites).
+  - Found by the Redesign E census (2026-11-28).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2691 The type printer and the symbol mangler spell builtin kinds
+  by hand**
+
+  `types.rs`'s `Display` writes `"Tuple["`, `"Variant["`,
+  `"Scalar[{dtype}]"`, and `"String"` itself, and `symbol.rs`'s overload
+  keys write `"Tuple$"`, `"Variant$"`, and `"Pointer$…"`.
+  - `symbol.rs`'s qualified spellings name modules by hand, as in
+    `qualify("std.builtin.bool", "Bool")`.
+  - `param_expr.rs`, `ffi.rs`, and Pliron's `lower/print.rs` do the same.
+  - Upstream prints a type by its declaration's name and module.
+  - The lever: print and mangle from R2681's table rows. Mangled
+    spellings stay byte-identical, so package and MIR goldens do not
+    move.
+  - Sites: `E-stdlib-names-census.md`, section R2691 (65 sites).
+  - Found by the Redesign E census (2026-11-28).
+  - Depends on R2681.
+  - Model: Opus, Not Planned.
+
 - [ ] **R607 The bundled publics keep bare linked names the compiler
   recognizes by spelling**
 
@@ -10724,7 +10951,9 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     checks, since the file's declarations are renamed while the checker
     still recognizes them by spelling.
   - Found while landing R605 (2026-10-10).
-  - Depends on nothing.
+  - Depends on R2681 (the lang-item table), and R2683, R2684, R2685,
+    R2686, and R2687, whose spelling tests break once the names are
+    qualified.
   - Model: Opus, Not Planned.
 
 - [ ] **R1422 A slice literal is not an expression node**
@@ -14434,6 +14663,27 @@ residue found inside a task moves to the task that owns its fix.
 ### Packaging, Artifacts, And Developer Tooling
 
 Track: `tooling`.
+
+- [ ] **R2680 Nothing stops new code from testing a stdlib name by its
+  spelling**
+
+  The Redesign E census counts 839 stdlib-name string literals in
+  compiler code, and no check keeps the count from growing while the
+  entries that remove them land.
+  - The census and its script are in `E-stdlib-names-census.md` (repo
+    root).
+  - Add `scripts/check-stdlib-names`. It runs the census and compares
+    per-file counts with a committed manifest,
+    `conformance/stdlib-names.tsv`.
+  - A file whose count grows, or a new file, fails with its new sites
+    listed. A file whose count drops prints the lowered row to commit.
+  - R2681's table file, once it lands, is the one file exempt from the
+    count.
+  - Run it from `scripts/check` beside the parity-manifest step. It must
+    take seconds.
+  - Found by the Redesign E census (2026-11-28).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R1954 An older artifact's parameterized associated type keeps
   its one-binder pack arguments**
