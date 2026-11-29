@@ -179,6 +179,7 @@ lang_item_table! {
             "__module$std$builtin$enum$like$UnionLike";
         Enum => "std.builtin._enum", "__Enum", Trait, "__module$std$builtin$$enum$__Enum";
         Hasher => "std.hash.hasher", "Hasher", Trait, "__module$std$hash$hasher$Hasher";
+        Defaultable => "std.builtin.value", "Defaultable", Trait;
         RegisterPassable => "std.builtin.value", "RegisterPassable", Trait;
         TrivialRegisterPassable => "std.builtin.value", "TrivialRegisterPassable", Trait;
         MakeTString => "std.format.tstring", "__make_tstring", Function,

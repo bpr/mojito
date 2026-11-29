@@ -58,19 +58,8 @@ impl Checker {
                     )
                     .map(Some);
             }
-            let bound_constructs = matches!(ty.kind(), TyKind::Param { .. })
-                && self.refined_bound(&ty).is_some_and(|bounds| {
-                    bounds
-                        .iter()
-                        .any(|bound| self.bound_default_constructs(bound))
-                });
-            if !bound_constructs && !self.conforms_to(&ty, "Defaultable") {
-                return Err(TypeError::TraitNotSatisfied {
-                    param: method.to_string(),
-                    ty: ty.to_string(),
-                    trait_name: "Defaultable".to_string(),
-                    reason: self.trait_failure_reason(&ty, "Defaultable"),
-                });
+            if !self.default_constructs(&ty) {
+                return Err(self.not_default_constructible(method, &ty));
             }
             self.record_at(span.clone()).adjustment = Some(Box::new(
                 mojito_checked::checked::SemanticAdjustment::ConstructTypeParam {

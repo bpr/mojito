@@ -369,13 +369,13 @@ impl Checker {
     /// construction is recorded for MIR, which constructs the type the
     /// expression denotes.
     pub(super) fn construct_dependent(&self, span: SourceSpan, ty: Ty) -> Result<Ty, TypeError> {
-        let view = self.opaque_element(&ty).unwrap_or_else(|| ty.clone());
-        if !self.conforms_to(&view, "Defaultable") {
+        if !self.default_constructs(&ty) {
             return Err(TypeError::BadCall {
                 func: "__init__".to_string(),
                 reason: format!(
-                    "type '{ty}' does not conform to trait 'Defaultable'; either prove the \
-                     conformance with 'conforms_to', or add conformance"
+                    "type '{ty}' does not conform to trait '{}'; either prove the \
+                     conformance with 'conforms_to', or add conformance",
+                    LangItem::Defaultable.name()
                 ),
             });
         }

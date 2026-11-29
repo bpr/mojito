@@ -174,32 +174,15 @@ impl Checker {
             self.check_consuming(value, &value_ty, "collection comprehension element")?;
             let result_ty = match kind {
                 mojito_ast::ast::CollectionKind::List => list_type(value_ty),
-                mojito_ast::ast::CollectionKind::Set => {
-                    if !self.conforms_to(&value_ty, "Hashable") {
-                        return Err(TypeError::TraitNotSatisfied {
-                            param: "T".to_string(),
-                            ty: value_ty.to_string(),
-                            trait_name: "Hashable".to_string(),
-                            reason: self.trait_failure_reason(&value_ty, "Hashable"),
-                        });
-                    }
-                    self.nominal_set(value_ty)
-                }
+                mojito_ast::ast::CollectionKind::Set => self.nominal_set(value_ty),
                 mojito_ast::ast::CollectionKind::Dict => {
                     let key = key.as_ref().expect("dictionary comprehension has a key");
                     let key_ty = self.recorded_element_ty(key)?;
                     self.check_consuming(key, &key_ty, "dictionary comprehension key")?;
-                    if !self.conforms_to(&key_ty, "Hashable") {
-                        return Err(TypeError::TraitNotSatisfied {
-                            param: "K".to_string(),
-                            ty: key_ty.to_string(),
-                            trait_name: "Hashable".to_string(),
-                            reason: self.trait_failure_reason(&key_ty, "Hashable"),
-                        });
-                    }
                     self.nominal_dict(key_ty, value_ty)
                 }
             };
+            self.check_declared_application(&result_ty)?;
             self.record_comprehension_construction(expression.source_span(), &result_ty)?;
             self.record_at(expression.source_span()).ty = Some(result_ty);
             self.record_at(expression.source_span())
@@ -1103,16 +1086,9 @@ impl Checker {
                 for key in &keys {
                     self.check_consuming(key, &key_ty, "collection display element")?;
                 }
-                if !self.conforms_to(&key_ty, "Hashable") {
-                    return Err(TypeError::TraitNotSatisfied {
-                        param: "K".to_string(),
-                        ty: key_ty.to_string(),
-                        trait_name: "Hashable".to_string(),
-                        reason: self.trait_failure_reason(&key_ty, "Hashable"),
-                    });
-                }
                 if !dictionary {
                     let result = self.nominal_set(key_ty);
+                    self.check_declared_application(&result)?;
                     self.record_display_construction(expr, &result, true)?;
                     return Ok(result);
                 }
@@ -1129,6 +1105,7 @@ impl Checker {
                     self.check_consuming(value, &value_ty, "dictionary display value")?;
                 }
                 let result = self.nominal_dict(key_ty, value_ty);
+                self.check_declared_application(&result)?;
                 self.record_display_construction(expr, &result, true)?;
                 self.record_dict_literal_construction(expr.source_span(), &result, false, true)?;
                 Ok(result)
@@ -2307,25 +2284,8 @@ impl Checker {
         let Some(elements) = elements else {
             return self.infer(expression);
         };
-        if let Some(element) = set_element(expected)
-            && !self.conforms_to(element, "Hashable")
-        {
-            return Err(TypeError::TraitNotSatisfied {
-                param: "T".to_string(),
-                ty: element.to_string(),
-                trait_name: "Hashable".to_string(),
-                reason: self.trait_failure_reason(element, "Hashable"),
-            });
-        }
-        if let Some((key, _)) = dict_elements(expected)
-            && !self.conforms_to(key, "Hashable")
-        {
-            return Err(TypeError::TraitNotSatisfied {
-                param: "K".to_string(),
-                ty: key.to_string(),
-                trait_name: "Hashable".to_string(),
-                reason: self.trait_failure_reason(key, "Hashable"),
-            });
+        if set_element(expected).is_some() || dict_elements(expected).is_some() {
+            self.check_declared_application(expected)?;
         }
 
         for (value, element, context) in elements {

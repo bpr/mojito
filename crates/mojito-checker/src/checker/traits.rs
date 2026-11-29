@@ -3532,16 +3532,57 @@ impl Checker {
     }
 
     /// Whether a type parameter bounded by `bound` constructs with no
-    /// arguments (`HasherType()`): the bound is or refines `Defaultable`, or
-    /// requires a nullary `__init__` of its own.
+    /// arguments (`HasherType()`): the bound, or a trait it refines,
+    /// declares the nullary `__init__` requirement the construction calls,
+    /// as the library's `Defaultable` does.
     pub(super) fn bound_default_constructs(&self, bound: &str) -> bool {
-        bound == "Defaultable"
-            || self.trait_refines(bound, "Defaultable")
-            || self.traits.get(bound).is_some_and(|info| {
-                info.methods
-                    .get("__init__")
-                    .is_some_and(|inits| inits.iter().any(|init| init.params.is_empty()))
-            })
+        let mut seen = Vec::new();
+        let mut pending = vec![bound];
+        while let Some(name) = pending.pop() {
+            if seen.contains(&name) {
+                continue;
+            }
+            seen.push(name);
+            let Some(info) = self.traits.get(name) else {
+                continue;
+            };
+            if info
+                .methods
+                .get("__init__")
+                .is_some_and(|inits| inits.iter().any(|init| init.params.is_empty()))
+            {
+                return true;
+            }
+            pending.extend(info.refines.iter().map(String::as_str));
+        }
+        false
+    }
+
+    /// Whether `ty` constructs with no arguments (`T()`, `Ts[i]()`, `FT()`):
+    /// an archetype through a bound or assumption that declares the nullary
+    /// `__init__` ([`Self::bound_default_constructs`]), and any type through
+    /// its conformance to the library's `Defaultable`, which the pin asks
+    /// of a type it cannot see into.
+    pub(super) fn default_constructs(&self, ty: &Ty) -> bool {
+        let view = self.opaque_element(ty).unwrap_or_else(|| ty.clone());
+        self.refined_bound(&view).is_some_and(|bounds| {
+            bounds
+                .iter()
+                .any(|bound| self.bound_default_constructs(bound))
+        }) || self.conforms_to(&view, LangItem::Defaultable.linked())
+    }
+
+    /// The error for a default construction of `ty`, which binds the
+    /// parameter `param`, that [`Self::default_constructs`] refutes.
+    pub(super) fn not_default_constructible(&self, param: &str, ty: &Ty) -> TypeError {
+        let defaultable = LangItem::Defaultable.linked();
+        let view = self.opaque_element(ty).unwrap_or_else(|| ty.clone());
+        TypeError::TraitNotSatisfied {
+            param: param.to_string(),
+            ty: ty.to_string(),
+            trait_name: LangItem::Defaultable.name().to_string(),
+            reason: self.trait_failure_reason(&view, defaultable),
+        }
     }
 
     /// Whether `premise` proves `consequence`, as

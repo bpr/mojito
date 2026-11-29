@@ -43,14 +43,6 @@ impl Checker {
                 }
                 TStringPart::Expr(value) => {
                     let ty = self.infer(value)?;
-                    if !self.conforms_to(&ty, "Writable") {
-                        return Err(TypeError::TraitNotSatisfied {
-                            param: "interpolation".to_string(),
-                            ty: ty.to_string(),
-                            trait_name: "Writable".to_string(),
-                            reason: self.trait_failure_reason(&ty, "Writable"),
-                        });
-                    }
                     let value = value.as_ref().clone();
                     if is_place_expr(&value) && !self.is_implicitly_copyable(&ty) {
                         let span = value.span;

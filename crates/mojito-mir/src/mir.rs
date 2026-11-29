@@ -403,7 +403,7 @@ impl MirDeclarations {
             return None;
         };
         let requirement = self
-            .trait_declaration("Defaultable")?
+            .trait_declaration(LangItem::Defaultable.linked())?
             .requirements
             .iter()
             .find(|requirement| requirement.name == "__init__" && requirement.arity == 0)?;

@@ -8,6 +8,19 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- A set or dictionary display, comprehension, or contextual display is
+  checked as the `Set[T]` or `Dict[K, V]` application it builds, against
+  the type parameters std's declaration states, by the bound check a
+  written struct application uses, rather than by a hand-written
+  `Hashable` test. A written `Set[P]` or `Dict[P, V]` annotation is
+  checked the same way, so a signature over a non-key `P`, and a set of a
+  `Hashable` element that is not `Equatable`, are rejected as the pin
+  rejects them. A t-string's `Writable` requirement is
+  `__make_tstring`'s declared bound, checked at its call. `Defaultable`
+  is a lang-item trait row, and every default construction (`T()`,
+  `Ts[i]()`, a reflected `FT()`) asks one predicate, whose bound test
+  finds the nullary `__init__` requirement in the trait declarations
+  (R2688).
 - `RegisterPassable` and `TrivialRegisterPassable` are lang-item trait rows
   over `std.builtin.value` that the link checks. The checker, MIR, SROA,
   the closure storage, the inflated function types, the modelled

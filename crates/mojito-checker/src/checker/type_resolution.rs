@@ -3706,16 +3706,7 @@ impl Checker {
                         return self.resolve_param_arg(decl, value);
                     }
                 };
-                for bound in bounds {
-                    if !self.conforms_to(&ty, bound) {
-                        return Err(TypeError::TraitNotSatisfied {
-                            param: name.clone(),
-                            ty: ty.to_string(),
-                            trait_name: bound.clone(),
-                            reason: self.trait_failure_reason(&ty, bound),
-                        });
-                    }
-                }
+                self.check_type_argument_bounds(name, bounds, &ty)?;
                 Ok(TyArg::Ty(ty).into())
             }
             ParamDecl::Value { ty, .. } if let TyKind::AnyTrait(bound) = ty.kind() => self
@@ -4097,7 +4088,7 @@ impl Checker {
             [element] => vec![self.collection_type_argument("Set", element)?],
             [element, hasher] => vec![
                 self.collection_type_argument("Set", element)?,
-                self.hasher_type_argument("Set", hasher)?,
+                self.collection_type_argument("Set", hasher)?,
             ],
             _ => {
                 return Err(TypeError::WrongTypeArgCount {
@@ -4114,6 +4105,7 @@ impl Checker {
                 mojito_types::types::set_type_with(element.clone(), hasher.clone())
             }
         };
+        self.check_declared_application(&ty)?;
         let attributes = types_attributes(args, &types);
         Ok((
             ty,
@@ -4134,7 +4126,7 @@ impl Checker {
             [key, value, hasher] => vec![
                 self.collection_type_argument("Dict", key)?,
                 self.collection_type_argument("Dict", value)?,
-                self.hasher_type_argument("Dict", hasher)?,
+                self.collection_type_argument("Dict", hasher)?,
             ],
             _ => {
                 return Err(TypeError::WrongTypeArgCount {
@@ -4151,6 +4143,7 @@ impl Checker {
             }
             _ => self.nominal_dict(Ty::infer(), Ty::infer()),
         };
+        self.check_declared_application(&ty)?;
         let attributes = types_attributes(args, &types);
         Ok((
             ty,
@@ -4177,6 +4170,32 @@ impl Checker {
         }
     }
 
+    /// Check the type arguments of `ty`, an application of a linked struct,
+    /// against the bounds its declaration's type parameters state, as
+    /// upstream checks a type application against its declaration
+    /// (`'Set' parameter 'T' has 'KeyElement' type`). A collection display or
+    /// comprehension is checked as the application it builds. An inference
+    /// hole is checked once its binding solves it.
+    pub(super) fn check_declared_application(&self, ty: &Ty) -> Result<(), TypeError> {
+        let Some((name, arguments)) = ty.kind().as_non_pointer_struct() else {
+            return Ok(());
+        };
+        let Some(info) = self.structs.get(name.as_str()) else {
+            return Ok(());
+        };
+        info.params
+            .iter()
+            .zip(arguments)
+            .try_for_each(|(decl, argument)| match (decl, argument) {
+                (ParamDecl::Type { name, bounds, .. }, TyArg::Ty(argument))
+                    if *argument != TyKind::Infer =>
+                {
+                    self.check_type_argument_bounds(name, bounds, argument)
+                }
+                _ => Ok(()),
+            })
+    }
+
     /// The declared default of a hash collection's trailing `H: Hasher`
     /// parameter, when the collection is linked with one.
     fn default_hasher_argument(&self, collection: &str) -> Option<Ty> {
@@ -4196,24 +4215,23 @@ impl Checker {
         }
     }
 
-    /// Resolve an explicit hasher type argument of a hash collection; it
-    /// must name a `Hasher` conformer.
-    fn hasher_type_argument(
+    /// Check `ty`, bound to the type parameter `param`, against each of the
+    /// parameter's declared `bounds`.
+    fn check_type_argument_bounds(
         &self,
-        collection: &str,
-        argument: &mojito_ast::ast::ParamArg,
-    ) -> Result<Ty, TypeError> {
-        let hasher = self.collection_type_argument(collection, argument)?;
-        let hasher_trait = LangItem::Hasher.linked();
-        if !self.conforms_to(&hasher, hasher_trait) {
-            return Err(TypeError::TraitNotSatisfied {
-                param: "H".to_string(),
-                ty: hasher.to_string(),
-                reason: self.trait_failure_reason(&hasher, hasher_trait),
-                trait_name: hasher_trait.to_string(),
-            });
+        param: &str,
+        bounds: &[String],
+        ty: &Ty,
+    ) -> Result<(), TypeError> {
+        match bounds.iter().find(|bound| !self.conforms_to(ty, bound)) {
+            Some(bound) => Err(TypeError::TraitNotSatisfied {
+                param: param.to_string(),
+                ty: ty.to_string(),
+                trait_name: bound.clone(),
+                reason: self.trait_failure_reason(ty, bound),
+            }),
+            None => Ok(()),
         }
-        Ok(hasher)
     }
 
     /// Resolve a `Pointer[...]` bracket by [`Self::pointer_bracket`]. The pin's

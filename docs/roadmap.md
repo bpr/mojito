@@ -8525,6 +8525,12 @@ retained on purpose and re-probed rather than fixed; they are listed in
     say '__module$std$math$math$exp' and '…$log' the same way
     (`assets/type_error/math_exp_integral_dtype.mojo`,
     `assets/type_error/math_log_integral_dtype.mojo`).
+  - Probe: a t-string interpolating a value that is not `Writable`
+    (`t"{P(1)}"`) reports "invalid call to
+    '__module$std$format$tstring$__make_tstring'", and one interpolating
+    a non-`ImplicitlyCopyable` place reports "invalid call to
+    '__module$std$string$String'", where the pin says "no matching
+    function in initialization".
   - The lever: diagnostics spell a type through `unqualified_type_name`,
     as runtime type names already do.
   - Found while landing R605 (2026-10-10).
@@ -10702,28 +10708,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - It was hidden until R1934 (2026-11-08): the source-linked run failed
     verification of `CompilationTarget.unsupported_target_error` first.
   - Probe: the same run with the package linked, and compare.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R2688 The checker repeats trait bounds that library declarations
-  already state**
-
-  A set display or comprehension checks `conforms_to(element,
-  "Hashable")` by hand, where `Set`'s declaration requires `T: Hashable &
-  Equatable & Movable`.
-  - The hand check tests only `Hashable` and reports its own wording,
-    not the declaration's bound.
-  - `Dict` keys get the same six hand checks (`inference.rs`).
-  - `Defaultable` is checked by hand in `comptime_validation.rs`,
-    `type_receivers.rs`, `reflection.rs`, `traits.rs`, and `mir.rs`, and
-    `Writable` in `template_string.rs`.
-  - Upstream checks a type application against its declaration's
-    parameters, and a call against its callee's signature.
-  - The lever: check `Set[T]` and `Dict[K, V]` against the declared
-    parameters, and each construct against the library function it
-    calls, then delete the hand checks.
-  - Sites: `E-stdlib-names-census.md`, section R2688 (16 sites).
-  - Found by the Redesign E census (2026-11-28).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -12951,6 +12935,11 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     branch on `conforms_to(Self, EnumLike)` to `_enum_reflection_eq` and
     print `False True True` for `x == y, x == x, x != y`;
     `synthesize_equatable_eq` matches only a declaration without cases.
+  - Probe: `trait_failure_reason` (`checker/traits.rs`) explains a
+    failed `Hashable` bound by its own `"Hashable"` arm, naming the field
+    the per-conformer synthesis cannot hash and a hand-written `__hash__`
+    signature. It goes with the synthesis: the reason is then the
+    trait's default body's own `_field_conforms_to_error` assertion.
   - Found while landing R1383 (2026-10-26), refiled from R269.
   - Depends on R77 and R1210.
   - Model: Fable, Not Planned.

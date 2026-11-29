@@ -6169,10 +6169,7 @@ impl Checker {
             (self.lookup_tparam(&starred)?, pack.to_string(), reference)
         };
         Some(self.pack_element_type(&pack_ty, index).and_then(|element| {
-            let view = self
-                .opaque_element(&element)
-                .unwrap_or_else(|| element.clone());
-            if self.conforms_to(&view, "Defaultable") {
+            if self.default_constructs(&element) {
                 // A symbolic element is the template's construction,
                 // which the elaborator resolves per instance; a closed
                 // one is an ordinary construction of its type.
@@ -6188,12 +6185,7 @@ impl Checker {
                 }
                 Ok(element)
             } else {
-                Err(TypeError::TraitNotSatisfied {
-                    param: spelled,
-                    ty: element.to_string(),
-                    trait_name: "Defaultable".to_string(),
-                    reason: self.trait_failure_reason(&view, "Defaultable"),
-                })
+                Err(self.not_default_constructible(&spelled, &element))
             }
         }))
     }
