@@ -16,6 +16,7 @@
 use crate::types::TyKind;
 use crate::types::{Ty, scalar_simd_dtype};
 use mojito_ast::ast::Dtype;
+use mojito_ast::lang_items::LangItem;
 
 /// One C parameter or return kind.
 ///
@@ -76,18 +77,27 @@ impl CType {
     }
 
     /// The type vocabulary a diagnostic names for the kind.
-    pub const fn describe(self) -> &'static str {
+    pub fn describe(self) -> String {
+        let pointer = LangItem::Pointer.name();
+        let integer = |c_type: &str, scalar: LangItem| {
+            format!("a C {c_type} ({} or an integer scalar)", scalar.name())
+        };
         match self {
-            Self::Int => "a C int (Int32 or an integer scalar)",
-            Self::UInt => "a C unsigned int (UInt32 or an integer scalar)",
-            Self::SizeT => "a C size_t (UInt or an integer scalar)",
-            Self::SSizeT => "a C ssize_t (Int or an integer scalar)",
-            Self::OffT => "a C off_t (Int64 or an integer scalar)",
-            Self::ConstCharPtr => "a C string (CStringSlice or Pointer[Int8]/Pointer[UInt8])",
-            Self::CharPtr => "a byte Pointer",
-            Self::VoidPtr => "a Pointer",
-            Self::IntPtr => "Pointer[Int32, _]",
-            Self::Void => "NoneType",
+            Self::Int => integer("int", LangItem::Int32),
+            Self::UInt => integer("unsigned int", LangItem::UInt32),
+            Self::SizeT => integer("size_t", LangItem::UInt),
+            Self::SSizeT => integer("ssize_t", LangItem::Int),
+            Self::OffT => integer("off_t", LangItem::Int64),
+            Self::ConstCharPtr => format!(
+                "a C string ({} or {pointer}[{}]/{pointer}[{}])",
+                LangItem::CStringSlice.name(),
+                LangItem::Int8.name(),
+                LangItem::UInt8.name()
+            ),
+            Self::CharPtr => format!("a byte {pointer}"),
+            Self::VoidPtr => format!("a {pointer}"),
+            Self::IntPtr => format!("{pointer}[{}, _]", LangItem::Int32.name()),
+            Self::Void => LangItem::NoneType.name().to_string(),
         }
     }
 }
@@ -341,7 +351,11 @@ pub fn accepts_ret(kind: CType, ty: &Ty) -> bool {
 
 /// Whether `name` is the stdlib `CStringSlice` view (qualified or bare).
 pub fn is_c_string_slice_struct(name: &str) -> bool {
-    name == "CStringSlice" || name.ends_with("$CStringSlice")
+    let declared = LangItem::CStringSlice.name();
+    name == declared
+        || name
+            .strip_suffix(declared)
+            .is_some_and(|head| head.ends_with('$'))
 }
 
 fn is_integer_scalar(ty: &Ty) -> bool {

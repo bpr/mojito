@@ -751,7 +751,10 @@ impl Checker {
             .reflection_list_count(value.clone())
             .map_or_else(|| "_".to_string(), |count| count.to_string());
         Err(TypeError::ComptimeCrossing(format!(
-            "Array[String, Int({length})]"
+            "{}[{}, {}({length})]",
+            LangItem::Array.name(),
+            LangItem::String.name(),
+            LangItem::Int.name()
         )))
     }
 

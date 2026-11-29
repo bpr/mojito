@@ -139,6 +139,8 @@ lang_item_table! {
         DType => "std.builtin.dtype", "DType", Struct;
         AddressSpace => "std.memory.address_space", "AddressSpace", Struct;
         Pointer => "std.memory.pointer", "Pointer", Struct;
+        OwnedPointer => "std.memory.owned_pointer", "OwnedPointer", Struct,
+            "__module$std$memory$owned$pointer$OwnedPointer";
         Error => "std.builtin.error", "Error", Struct;
         NoneType => "std.builtin.none", "NoneType", Struct;
         Bool => "std.builtin.bool", "Bool", Struct;
@@ -171,6 +173,8 @@ lang_item_table! {
         TString => "std.format.tstring", "TString", Struct;
         Span => "std.span", "Span", Struct;
         StringSpan => "std.string", "StringSpan", Struct;
+        CStringSlice => "std.string", "CStringSlice", Struct,
+            "__module$std$string$CStringSlice";
         Slice => "std.builtin.builtin_slice", "Slice", Struct;
         String => "std.string", "String", Struct, "__module$std$string$String";
         Variant => "std.utils.variant", "Variant", Struct,

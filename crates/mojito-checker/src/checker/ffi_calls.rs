@@ -60,7 +60,7 @@ impl Checker {
         attributes[1] = bracket_attribute(return_arg, &TyArg::Ty(ret.clone()));
         if !ffi::accepts_ret(row.ret, &ret) {
             return Err(TypeError::TypeMismatch {
-                expected: row.ret.describe().to_string(),
+                expected: row.ret.describe(),
                 found: ret.to_string(),
                 context: format!("return type of external_call[\"{callee_name}\"]"),
             });
@@ -119,7 +119,7 @@ impl Checker {
             }
             if !ffi::accepts_arg(kind, &ty) {
                 return Err(TypeError::TypeMismatch {
-                    expected: kind.describe().to_string(),
+                    expected: kind.describe(),
                     found: ty.to_string(),
                     context: format!("argument {} to external_call[\"{callee_name}\"]", index + 1),
                 });

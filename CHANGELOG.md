@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- The type printer, the symbol mangler's overload and instance keys, the
+  reflected type names, the native backend's `DType` text, and the
+  comptime-crossing diagnostics spell each builtin kind by its lang-item
+  row's name, and a qualified reflected name takes its module from the
+  row, instead of writing the names and modules by hand. `OwnedPointer`
+  and `CStringSlice` gain rows the link checks. Printed and mangled
+  spellings are unchanged (R2691).
 - `Int`, `UInt`, `Float64`, and the sized scalar aliases (`Int8` to
   `Float32`, and `Byte`) are `comptime` lang-item rows over `std.simd`
   that the link checks, and each built-in scalar kind (those, `Bool`, and

@@ -114,7 +114,7 @@ impl FnLowering<'_> {
     ) -> (Value, Value) {
         let text = |name: &str| {
             if repr {
-                format!("DType.{name}")
+                format!("{}.{name}", mojito_ast::lang_items::LangItem::DType.name())
             } else {
                 name.to_string()
             }

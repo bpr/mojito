@@ -205,7 +205,7 @@ impl SimdDtype {
 impl fmt::Display for SimdDtype {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Known(dtype) => write!(f, "DType.{}", dtype.name()),
+            Self::Known(dtype) => write!(f, "{}.{}", LangItem::DType.name(), dtype.name()),
             Self::Expr(expr) => write!(f, "{expr}"),
         }
     }
@@ -243,7 +243,7 @@ impl SimdWidth {
     pub fn of_length(context: &ParamContext, length: ParamExpr) -> Result<Self, ParamError> {
         if !length.meta().as_value().is_some_and(is_simd_length) {
             return Err(ParamError::TypeMismatch {
-                operation: "SIMD width".to_string(),
+                operation: format!("{} width", LangItem::Simd.name()),
                 expected: LangItem::SimdLength.name().to_string(),
                 found: length.meta().to_string(),
             });
@@ -2916,7 +2916,7 @@ pub fn optional_element(ty: &TyKind) -> Option<&Ty> {
 }
 
 pub fn owned_pointer_element(ty: &TyKind) -> Option<&Ty> {
-    let arguments = nominal_type_arguments(ty, "OwnedPointer")?;
+    let arguments = nominal_type_arguments(ty, LangItem::OwnedPointer.name())?;
     let [element] = arguments.as_slice() else {
         return None;
     };
@@ -2952,12 +2952,16 @@ pub fn tuple_type(elements: Vec<Ty>) -> Ty {
 pub fn unqualified_value_argument(value: &CtValue) -> String {
     match value {
         CtValue::Bool(value) => (if *value { "True" } else { "False" }).to_string(),
-        CtValue::Int(_) | CtValue::IntLiteral(_) => format!("{value} : SIMD[DType.int, 1]"),
-        CtValue::UInt(value) => format!("{value} : SIMD[DType.uint, 1]"),
-        CtValue::Float(bits) => {
-            format!("{:?} : SIMD[DType.float64, 1]", f64::from_bits(*bits))
+        CtValue::Int(_) | CtValue::IntLiteral(_) => {
+            format!("{value} : {}", scalar_spelling(Dtype::Int))
         }
-        CtValue::FloatLiteral(_) => format!("{value} : SIMD[DType.float64, 1]"),
+        CtValue::UInt(value) => format!("{value} : {}", scalar_spelling(Dtype::UInt)),
+        CtValue::Float(bits) => format!(
+            "{:?} : {}",
+            f64::from_bits(*bits),
+            scalar_spelling(Dtype::Float64)
+        ),
+        CtValue::FloatLiteral(_) => format!("{value} : {}", scalar_spelling(Dtype::Float64)),
         CtValue::Type(ty) => unqualified_type_name(ty),
         other => other.to_string(),
     }
@@ -2975,10 +2979,12 @@ pub fn unqualified_value_argument(value: &CtValue) -> String {
 /// that decodes the baked arguments at every nesting level.
 pub fn unqualified_type_name(ty: &Ty) -> String {
     match ty.kind() {
-        kind if kind.is_int_literal() => "SIMD[DType.int, 1]".to_string(),
-        kind if kind.is_float_literal() => "SIMD[DType.float64, 1]".to_string(),
-        kind if let Some((dtype, width)) = kind.as_simd() => format!("SIMD[{dtype}, {width}]"),
-        kind if kind.is_string_literal() => "StringLiteral".to_string(),
+        kind if kind.is_int_literal() => scalar_spelling(Dtype::Int),
+        kind if kind.is_float_literal() => scalar_spelling(Dtype::Float64),
+        kind if let Some((dtype, width)) = kind.as_simd() => {
+            format!("{}[{dtype}, {width}]", LangItem::Simd.name())
+        }
+        kind if kind.is_string_literal() => LangItem::StringLiteral.name().to_string(),
         kind if kind.is_pointer() => kind.to_string(),
         TyKind::None => "None".to_string(),
         TyKind::Struct(name, args) => {
@@ -2990,7 +2996,7 @@ pub fn unqualified_type_name(ty: &Ty) -> String {
                     .map(unqualified_type_name)
                     .collect::<Vec<_>>()
                     .join(", ");
-                return format!("Tuple[{elements}]");
+                return format!("{}[{elements}]", LangItem::Tuple.name());
             }
             let base = name
                 .strip_prefix("__module$")
@@ -3030,7 +3036,8 @@ pub fn unqualified_type_name(ty: &Ty) -> String {
             }
         }
         TyKind::Variant(alternatives) => format!(
-            "Variant[{}]",
+            "{}[{}]",
+            LangItem::Variant.name(),
             alternatives
                 .iter()
                 .map(unqualified_type_name)
@@ -3503,7 +3510,11 @@ pub fn laneless_simd_dtype(ty: &Ty) -> Option<Dtype> {
 /// The construct a refusal of `SIMD` lanes of `dtype` names, lanes
 /// [`Dtype::has_lane`] does not admit.
 pub fn laneless_simd_message(dtype: Dtype) -> String {
-    format!("SIMD lanes of DType.{}", dtype.name())
+    format!(
+        "{} lanes of {}",
+        LangItem::Simd.name(),
+        SimdDtype::Known(dtype)
+    )
 }
 
 /// A declared compile-time parameter of a generic `struct`/`def`, classified
@@ -3971,10 +3982,18 @@ impl fmt::Display for GenericConstraint {
                     PackPredicateRef::Trivial(kind) => trivial_predicate_spelling(*kind),
                     PackPredicateRef::Alias(name) => name,
                 };
-                write!(f, "TypeList[{operand}.values]().{reduction}[{predicate}]()")
+                write!(
+                    f,
+                    "{}[{operand}.values]().{reduction}[{predicate}]()",
+                    LangItem::TypeList.name()
+                )
             }
             Self::PackContains { operand, element } => {
-                write!(f, "TypeList[{operand}.values]().contains[{element}]()")
+                write!(
+                    f,
+                    "{}[{operand}.values]().contains[{element}]()",
+                    LangItem::TypeList.name()
+                )
             }
             Self::Trivial(kind, operand) => {
                 write!(f, "{}[{operand}]", trivial_predicate_spelling(*kind))
@@ -4013,7 +4032,7 @@ impl fmt::Display for ConstraintOperand {
             Self::Value(value) => write!(f, "{value}"),
             Self::Type(ty) => write!(f, "{ty}"),
             Self::PackLength(name) => {
-                write!(f, "TypeList[{name}.values]().length")
+                write!(f, "{}[{name}.values]().length", LangItem::TypeList.name())
             }
             Self::Expr(expr) => write!(f, "{expr}"),
         }
@@ -5055,10 +5074,15 @@ impl fmt::Display for TyKind {
             return fmt_simd(f, &dtype, &width);
         }
         if let Some(value) = self.float_literal_value() {
-            return write!(f, "FloatLiteral[{}]", value.pop_attribute_spelling());
+            return write!(
+                f,
+                "{}[{}]",
+                LangItem::FloatLiteral.name(),
+                value.pop_attribute_spelling()
+            );
         }
         if let Some(reference) = self.pointer_lit_ref() {
-            write!(f, "Pointer[{}, ", reference.referent)?;
+            write!(f, "{}[{}, ", LangItem::Pointer.name(), reference.referent)?;
             fmt_origin_parts(f, &reference.origin, reference.mutability)?;
             if !reference.address_space.is_generic() {
                 write!(f, ", address_space={}", reference.address_space)?;
@@ -5166,7 +5190,7 @@ impl fmt::Display for TyKind {
                 write!(f, " {}", generator.result)
             }
             Self::Tuple(elems) => {
-                write!(f, "Tuple[")?;
+                write!(f, "{}[", LangItem::Tuple.name())?;
                 for (i, t) in elems.iter().enumerate() {
                     if i > 0 {
                         write!(f, ", ")?;
@@ -5190,7 +5214,7 @@ impl fmt::Display for TyKind {
             }
             Self::VariadicPack(element) => write!(f, "$variadic[{element}]"),
             Self::Variant(alternatives) => {
-                write!(f, "Variant[")?;
+                write!(f, "{}[", LangItem::Variant.name())?;
                 for (i, ty) in alternatives.iter().enumerate() {
                     if i > 0 {
                         write!(f, ", ")?;
@@ -5214,7 +5238,7 @@ impl fmt::Display for TyKind {
                 // The prelude-qualified nominal String prints its public
                 // spelling rather than leaking the module-qualified symbol.
                 if args.is_empty() && is_stdlib_string_struct(name) {
-                    return write!(f, "String");
+                    return f.write_str(LangItem::String.name());
                 }
                 write!(f, "{name}")?;
                 // The origin tail is checked identity, not part of the
@@ -6337,8 +6361,8 @@ pub fn simd_ty_from_slots(dtype: SimdDtype, width: SimdWidth) -> Result<Ty, Para
             Some(value) if let Some(dtype) = dtype_of_value(value) => SimdDtype::Known(dtype),
             Some(other) => {
                 return Err(ParamError::TypeMismatch {
-                    operation: "SIMD element type".to_string(),
-                    expected: "DType".to_string(),
+                    operation: format!("{} element type", LangItem::Simd.name()),
+                    expected: LangItem::DType.name().to_string(),
                     found: other.to_string(),
                 });
             }
@@ -9907,11 +9931,17 @@ fn fmt_simd(f: &mut fmt::Formatter<'_>, dtype: &SimdDtype, width: &SimdWidth) ->
     match (dtype, width) {
         (SimdDtype::Known(dtype), SimdWidth::Known(1)) => match dtype.repr_alias() {
             Some(alias) => write!(f, "{alias}"),
-            None => write!(f, "SIMD[DType.{}, 1]", dtype.name()),
+            None => f.write_str(&scalar_spelling(*dtype)),
         },
-        (dtype, SimdWidth::Known(1)) => write!(f, "Scalar[{dtype}]"),
-        (dtype, width) => write!(f, "SIMD[{dtype}, {width}]"),
+        (dtype, SimdWidth::Known(1)) => write!(f, "{}[{dtype}]", LangItem::Scalar.name()),
+        (dtype, width) => write!(f, "{}[{dtype}, {width}]", LangItem::Simd.name()),
     }
+}
+
+/// The width-one `SIMD` application of `dtype` as current Mojo spells it
+/// in a type name (`SIMD[DType.int, 1]`).
+fn scalar_spelling(dtype: Dtype) -> String {
+    format!("{}[{}, 1]", LangItem::Simd.name(), SimdDtype::Known(dtype))
 }
 
 /// A `Pointer`'s or a `!lit.ref`'s origin and mutability, spelled through
@@ -9942,7 +9972,7 @@ fn fmt_origin_parts(
         Origin::Place(_) | Origin::Param(_) | Origin::SelfParam
     );
     if immutable && tracked {
-        write!(f, "ImmOrigin(")?;
+        write!(f, "{}(", LangItem::ImmOrigin.name())?;
     }
     match base {
         Origin::Place(place) => write!(f, "origin@{}", place.root.0)?,
@@ -9970,7 +10000,7 @@ fn fmt_bare_origin(
     mutability: crate::origin::Mutability,
 ) -> fmt::Result {
     if mutability == crate::origin::Mutability::Immutable {
-        write!(f, "ImmOrigin({origin})")
+        write!(f, "{}({origin})", LangItem::ImmOrigin.name())
     } else {
         write!(f, "{origin}")
     }

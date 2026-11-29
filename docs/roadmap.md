@@ -10715,30 +10715,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2691 The type printer and the symbol mangler spell builtin kinds
-  by hand**
-
-  `types.rs`'s `Display` writes `"Tuple["`, `"Variant["`,
-  `"Scalar[{dtype}]"`, and `"String"` itself, and `symbol.rs`'s overload
-  keys write `"Tuple$"`, `"Variant$"`, and `"Pointer$…"`.
-  - `symbol.rs`'s qualified spellings name modules by hand, as in
-    `qualify("std.builtin.bool", "Bool")`.
-  - `param_expr.rs`, `ffi.rs`, and Pliron's `lower/print.rs` do the same.
-  - Probe: the checker's comptime-crossing rejections print a collection
-    type by hand: `comptime_validation.rs`'s
-    `materialized_collection_spelling` (`"Tuple[{}]"`, `"Dict[{}, {}]"`,
-    `"List[{}]"`, `"Set[{}]"`, `"Array[{}, Int({length})]"`),
-    `comptime_iteration.rs`'s `"Tuple[{}]"`, and `reflection.rs`'s
-    `"Array[String, Int({length})]"`.
-  - Upstream prints a type by its declaration's name and module.
-  - The lever: print and mangle from R2681's table rows. Mangled
-    spellings stay byte-identical, so package and MIR goldens do not
-    move.
-  - Sites: `E-stdlib-names-census.md`, section R2691 (65 sites).
-  - Found by the Redesign E census (2026-11-28).
-  - Depends on R2681.
-  - Model: Opus, Not Planned.
-
 - [ ] **R607 The bundled publics keep bare linked names the compiler
   recognizes by spelling**
 

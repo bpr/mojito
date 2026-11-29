@@ -6243,7 +6243,7 @@ fn require_bool(op: ParamOp, operand: &ParamExpr) -> Result<(), ParamError> {
     } else {
         Err(ParamError::TypeMismatch {
             operation: op.name().to_string(),
-            expected: "Bool".to_string(),
+            expected: LangItem::Bool.name().to_string(),
             found: operand.meta().to_string(),
         })
     }
@@ -6372,7 +6372,7 @@ const fn source_operator(op: ParamOp) -> &'static str {
         ParamOp::Neg => "-",
         ParamOp::Cond => "if",
         ParamOp::CastToBuiltin => ".__mlir_index__()",
-        ParamOp::CastFromBuiltin => "Int(mlir_value=)",
+        ParamOp::CastFromBuiltin => ParamOp::CastFromBuiltin.name(),
         ParamOp::DataToStr => "data_to_str",
         ParamOp::StringConcat => "pop.string_concat",
         ParamOp::StringSize => "pop.string.size",
@@ -6500,12 +6500,12 @@ fn write_expr(f: &mut fmt::Formatter<'_>, expr: &ParamExpr, parent: u8) -> fmt::
                 (ParamOp::CastFromBuiltin, [operand])
                     if matches!(operand.meta().as_value().map(Ty::kind), Some(TyKind::I1)) =>
                 {
-                    write!(f, "Bool(value=")?;
+                    write!(f, "{}(value=", LangItem::Bool.name())?;
                     write_expr(f, operand, 0)?;
                     write!(f, ")._mlir_value")?;
                 }
                 (ParamOp::CastFromBuiltin, [operand]) => {
-                    write!(f, "Int(mlir_value=")?;
+                    write!(f, "{}(mlir_value=", LangItem::Int.name())?;
                     write_expr(f, operand, 0)?;
                     write!(f, ")._mlir_value")?;
                 }
@@ -6624,7 +6624,12 @@ fn write_expr(f: &mut fmt::Formatter<'_>, expr: &ParamExpr, parent: u8) -> fmt::
                 write_pack_elements(f, pack)?;
                 write!(f, "]()")
             }
-            PackQuery::Length => write!(f, "TypeList[{}]().length", PackList(pack)),
+            PackQuery::Length => write!(
+                f,
+                "{}[{}]().length",
+                LangItem::TypeList.name(),
+                PackList(pack)
+            ),
             PackQuery::Conforms(trait_name) => {
                 write!(f, "conforms_to({}, {trait_name})", PackList(pack))
             }
@@ -6638,12 +6643,18 @@ fn write_expr(f: &mut fmt::Formatter<'_>, expr: &ParamExpr, parent: u8) -> fmt::
                 };
                 write!(
                     f,
-                    "TypeList[{}]().{reduction}[{predicate}]()",
+                    "{}[{}]().{reduction}[{predicate}]()",
+                    LangItem::TypeList.name(),
                     PackList(pack)
                 )
             }
             PackQuery::Contains(element) => {
-                write!(f, "TypeList[{}]().contains[{element}]()", PackList(pack))
+                write!(
+                    f,
+                    "{}[{}]().contains[{element}]()",
+                    LangItem::TypeList.name(),
+                    PackList(pack)
+                )
             }
         },
         // Mojo-shaped: a type argument in brackets, a value in parentheses.

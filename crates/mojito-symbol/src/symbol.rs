@@ -21,11 +21,13 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
-use mojito_ast::ast::{AnnotatedParam, ArgConvention, FnParam, Method, ParamKind, Stmt, StmtKind};
+use mojito_ast::ast::{
+    AnnotatedParam, ArgConvention, Dtype, FnParam, Method, ParamKind, Stmt, StmtKind,
+};
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_types::ct::{CtLane, CtValue};
 use mojito_types::param_expr::MetaTy;
-use mojito_types::types::{FuncTy, Ty, TyArg, canonical_simd_ty, default_literal};
+use mojito_types::types::{FuncTy, SimdDtype, Ty, TyArg, canonical_simd_ty, default_literal};
 use sha2::{Digest, Sha256};
 
 /// The receiver of a method symbol selected through a trait bound, which the
@@ -1316,8 +1318,12 @@ fn ty_raw_in(ty: &Ty, self_ty: Option<&Ty>, mode: KeyMode) -> String {
         // An `IntLiteral` (`FloatLiteral`) parameter is an overload of its
         // own beside an `Int` (`Float64`) one, as upstream's `IntLiteral[_]`
         // is; an instance argument materializes the literal.
-        kind if kind.is_int_literal() && mode == KeyMode::Overload => "IntLiteral".to_string(),
-        kind if kind.is_float_literal() && mode == KeyMode::Overload => "FloatLiteral".to_string(),
+        kind if kind.is_int_literal() && mode == KeyMode::Overload => {
+            LangItem::IntLiteral.name().to_string()
+        }
+        kind if kind.is_float_literal() && mode == KeyMode::Overload => {
+            LangItem::FloatLiteral.name().to_string()
+        }
         // A literal application `IntLiteral[value]` (`FloatLiteral[value]`)
         // spells its value as an instance argument.
         kind if let Some(value) = kind.int_literal_slot() => format!(
@@ -1328,13 +1334,13 @@ fn ty_raw_in(ty: &Ty, self_ty: Option<&Ty>, mode: KeyMode) -> String {
             "{}$V{value}",
             encode_identifier(LangItem::FloatLiteral.linked())
         ),
-        kind if kind.is_int() => "Int".to_string(),
-        kind if kind.is_uint() => "UInt".to_string(),
-        kind if kind.is_float64() => "Float64".to_string(),
+        kind if kind.is_int() => LangItem::Int.name().to_string(),
+        kind if kind.is_uint() => LangItem::UInt.name().to_string(),
+        kind if kind.is_float64() => LangItem::Float64.name().to_string(),
         // A `SIMD` application spells as its display (`Int32`,
         // `SIMD[DType.int32, 4]`), not as a struct's arguments.
         kind if kind.is_simd() => kind.to_string(),
-        kind if kind.is_bool() => "Bool".to_string(),
+        kind if kind.is_bool() => LangItem::Bool.name().to_string(),
         // A literal's application spells its text as an instance argument,
         // each byte an instance spelling would collapse escaped, so two
         // texts (`"a\nb"`, `"a b"`) never name one instance.
@@ -1366,7 +1372,8 @@ fn ty_raw_in(ty: &Ty, self_ty: Option<&Ty>, mode: KeyMode) -> String {
                 .map_or_else(|| ty.to_string(), |vector| ty_raw_in(&vector, None, mode))
         ),
         TyKind::Tuple(elems) => format!(
-            "Tuple${}",
+            "{}${}",
+            LangItem::Tuple.name(),
             elems
                 .iter()
                 .map(|elem| ty_raw_in(elem, self_ty, mode))
@@ -1383,7 +1390,8 @@ fn ty_raw_in(ty: &Ty, self_ty: Option<&Ty>, mode: KeyMode) -> String {
         ),
         TyKind::VariadicPack(element) => format!("$variadic${}", ty_raw_in(element, self_ty, mode)),
         TyKind::Variant(alternatives) => format!(
-            "Variant${}",
+            "{}${}",
+            LangItem::Variant.name(),
             alternatives
                 .iter()
                 .map(|alt| ty_raw_in(alt, self_ty, mode))
@@ -1399,7 +1407,7 @@ fn ty_raw_in(ty: &Ty, self_ty: Option<&Ty>, mode: KeyMode) -> String {
                 && args.is_empty()
                 && is_stdlib_string_struct(name) =>
         {
-            "String".to_string()
+            LangItem::String.name().to_string()
         }
         // A minted generic instance (`W$mono$TInt`) spells as its own symbol:
         // that symbol already carries every argument, so re-encoding it and
@@ -1475,7 +1483,8 @@ fn ty_raw_in(ty: &Ty, self_ty: Option<&Ty>, mode: KeyMode) -> String {
                 _ => String::new(),
             };
             format!(
-                "Pointer${mutability}{}{}",
+                "{}${mutability}{}{}",
+                LangItem::Pointer.name(),
                 ty_raw_in(&reference.referent, self_ty, mode),
                 address_space_raw(&reference.address_space)
             )
@@ -1850,7 +1859,7 @@ pub fn unqualified_instance_name(ty: &Ty) -> String {
                     .map(unqualified_instance_name)
                     .collect::<Vec<_>>()
                     .join(", ");
-                return format!("Tuple[{elements}]");
+                return format!("{}[{elements}]", LangItem::Tuple.name());
             }
             // An elaborated instance (`AHasher$mono$…`) keeps its arguments
             // and spells its template's name.
@@ -1897,7 +1906,8 @@ pub fn unqualified_instance_name(ty: &Ty) -> String {
             }
         }
         TyKind::Variant(alternatives) => format!(
-            "Variant[{}]",
+            "{}[{}]",
+            LangItem::Variant.name(),
             alternatives
                 .iter()
                 .map(unqualified_instance_name)
@@ -2512,21 +2522,27 @@ impl TypeNameSpeller<'_> {
             return self.simd(&dtype, &width);
         }
         match ty.kind() {
-            kind if kind.is_int_literal() => self.simd(&"DType.int", &1),
-            kind if kind.is_float_literal() => self.simd(&"DType.float64", &1),
-            kind if kind.is_bool() => self.qualify("std.builtin.bool", "Bool"),
-            kind if kind.is_error() => self.qualify("std.builtin.error", "Error"),
-            kind if kind.is_string_literal() => {
-                self.qualify("std.builtin.string_literal", "StringLiteral")
-            }
+            kind if kind.is_int_literal() => self.scalar(Dtype::Int),
+            kind if kind.is_float_literal() => self.scalar(Dtype::Float64),
+            kind if kind.is_bool() => self.item(LangItem::Bool),
+            kind if kind.is_error() => self.item(LangItem::Error),
+            kind if kind.is_string_literal() => self.item(LangItem::StringLiteral),
             // A variadic type pack spells as upstream's printer shows one.
-            TyKind::Variant(_) => self.applied("std.utils.variant", "Variant", &Self::pack()),
+            TyKind::Variant(_) => self.applied(
+                LangItem::Variant.module(),
+                LangItem::Variant.name(),
+                &Self::pack(),
+            ),
             struct_ty
                 if let Some(_) = struct_ty.as_non_pointer_struct()
                     && mojito_types::types::tuple_elements(ty).is_some() =>
             {
                 let module = (self.module_of)(LangItem::Tuple.linked());
-                self.applied(&module.unwrap_or_default(), "Tuple", &Self::pack())
+                self.applied(
+                    &module.unwrap_or_default(),
+                    LangItem::Tuple.name(),
+                    &Self::pack(),
+                )
             }
             struct_ty if let Some((name, arguments)) = struct_ty.as_non_pointer_struct() => {
                 let template = mojito_types::types::struct_template(name);
@@ -2564,15 +2580,15 @@ impl TypeNameSpeller<'_> {
         match value {
             CtValue::Bool(value) => (if *value { "True" } else { "False" }).to_string(),
             CtValue::Int(_) | CtValue::IntLiteral(_) => {
-                format!("{value} : {}", self.simd(&"DType.int", &1))
+                format!("{value} : {}", self.scalar(Dtype::Int))
             }
-            CtValue::UInt(lane) => format!("{lane} : {}", self.simd(&"DType.uint", &1)),
+            CtValue::UInt(lane) => format!("{lane} : {}", self.scalar(Dtype::UInt)),
             CtValue::Float(bits) => format!(
                 "{:?} : {}",
                 f64::from_bits(*bits),
-                self.simd(&"DType.float64", &1)
+                self.scalar(Dtype::Float64)
             ),
-            CtValue::FloatLiteral(_) => format!("{value} : {}", self.simd(&"DType.float64", &1)),
+            CtValue::FloatLiteral(_) => format!("{value} : {}", self.scalar(Dtype::Float64)),
             CtValue::Simd { dtype, lanes } => {
                 let shown = value.to_string();
                 let elements = shown.split(" : ").next().unwrap_or(&shown);
@@ -2580,8 +2596,10 @@ impl TypeNameSpeller<'_> {
                     [_] => elements.trim_start_matches('[').trim_end_matches(']'),
                     _ => elements,
                 };
-                let lane = format!("DType.{}", dtype.name());
-                format!("{elements} : {}", self.simd(&lane, &lanes.len()))
+                format!(
+                    "{elements} : {}",
+                    self.simd(&SimdDtype::Known(*dtype), &lanes.len())
+                )
             }
             CtValue::Struct { .. } if mojito_types::types::dtype_of_value(value).is_some() => {
                 self.dtype(value)
@@ -2614,8 +2632,12 @@ impl TypeNameSpeller<'_> {
     /// `base` qualified by `module`, a library builtin bare unless the
     /// form qualifies builtins.
     fn qualify(&self, module: &str, base: &str) -> String {
-        let builtin = matches!(base, "SIMD" | "Bool" | "String" | "List")
-            && (module == "std" || module.starts_with("std."));
+        let builtin = LangItem::find(module, base).is_some_and(|item| {
+            matches!(
+                item,
+                LangItem::Simd | LangItem::Bool | LangItem::String | LangItem::List
+            )
+        });
         if builtin && !self.qualified_builtins || module.is_empty() {
             base.to_string()
         } else {
@@ -2623,17 +2645,27 @@ impl TypeNameSpeller<'_> {
         }
     }
 
+    /// A lang item's declaration spelled through its row.
+    fn item(&self, item: LangItem) -> String {
+        self.qualify(item.module(), item.name())
+    }
+
+    /// The width-one `SIMD` application of `dtype`.
+    fn scalar(&self, dtype: Dtype) -> String {
+        self.simd(&SimdDtype::Known(dtype), &1)
+    }
+
     fn simd(&self, dtype: &dyn std::fmt::Display, width: &dyn std::fmt::Display) -> String {
         format!(
             "{}[{}, {width}]",
-            self.qualify("std.simd", "SIMD"),
+            self.item(LangItem::Simd),
             self.dtype(dtype)
         )
     }
 
     fn dtype(&self, dtype: &dyn std::fmt::Display) -> String {
         if self.qualified_builtins {
-            format!("std.builtin.dtype.{dtype}")
+            format!("{}.{dtype}", LangItem::DType.module())
         } else {
             dtype.to_string()
         }
@@ -2648,17 +2680,16 @@ impl TypeNameSpeller<'_> {
 /// name, without module or parameters.
 fn reflected_base_name(ty: &Ty) -> String {
     match ty.kind() {
-        kind if kind.is_simd() || kind.is_numeric_literal() => "SIMD",
-
-        kind if kind.is_bool() => "Bool",
-        kind if kind.is_error() => "Error",
-        kind if kind.is_string_literal() => "StringLiteral",
-        TyKind::Variant(_) => "Variant",
+        kind if kind.is_simd() || kind.is_numeric_literal() => LangItem::Simd.name(),
+        kind if kind.is_bool() => LangItem::Bool.name(),
+        kind if kind.is_error() => LangItem::Error.name(),
+        kind if kind.is_string_literal() => LangItem::StringLiteral.name(),
+        TyKind::Variant(_) => LangItem::Variant.name(),
         struct_ty
             if let Some(_) = struct_ty.as_non_pointer_struct()
                 && mojito_types::types::tuple_elements(ty).is_some() =>
         {
-            "Tuple"
+            LangItem::Tuple.name()
         }
         struct_ty if let Some((name, _)) = struct_ty.as_non_pointer_struct() => {
             let template = mojito_types::types::struct_template(name);
