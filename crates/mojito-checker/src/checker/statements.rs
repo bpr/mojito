@@ -4598,12 +4598,17 @@ impl Checker {
         }
         match storage.passability {
             StoragePassability::MemoryOnly => {}
-            StoragePassability::RegisterPassable => conforms.push("RegisterPassable".to_string()),
+            StoragePassability::RegisterPassable => {
+                conforms.push(LangItem::RegisterPassable.linked().to_string());
+            }
             StoragePassability::TriviallyRegisterPassable => {
-                conforms.extend([
-                    "RegisterPassable".to_string(),
-                    "TrivialRegisterPassable".to_string(),
-                ]);
+                conforms.extend(
+                    [
+                        LangItem::RegisterPassable,
+                        LangItem::TrivialRegisterPassable,
+                    ]
+                    .map(|item| item.linked().to_string()),
+                );
             }
         }
         mojito_types::closure_trait::declare_closure_trait(&name, &contract);

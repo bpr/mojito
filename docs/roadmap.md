@@ -10705,23 +10705,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2687 `RegisterPassable` and `TrivialRegisterPassable` are tested
-  by spelling in nine files**
-
-  Each site repeats "is this trait, or refines it" as
-  `declared == "TrivialRegisterPassable" || self.trait_refines(declared,
-  "TrivialRegisterPassable")`.
-  - `traits.rs`, `mir.rs`, `mir/nested.rs`, `analysis/sroa.rs`,
-    `statements.rs`, `symbol.rs`, `builtin_fold.rs`, `conformance.rs`,
-    and the parser's `enums.rs`.
-  - Upstream's compiler does know these two traits, so they become rows
-    of R2681's table rather than going away.
-  - The lever: one predicate per trait, keyed by the table's identity.
-  - Sites: `E-stdlib-names-census.md`, section R2687 (28 sites).
-  - Found by the Redesign E census (2026-11-28).
-  - Depends on R2681.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2688 The checker repeats trait bounds that library declarations
   already state**
 

@@ -7,6 +7,7 @@
 
 use crate::types::TyKind;
 use crate::types::{Ty, default_literal, simd_shape, trivial_predicate_name};
+use mojito_ast::lang_items::LangItem;
 
 /// Mojo's built-in traits the compiler knows by name. A program may also
 /// declare a trait of one of these names; its declaration then decides.
@@ -312,8 +313,10 @@ pub fn modelled_conformance(
             }
             _ => is_numeric_like(ty) || ty.is_string_literal(),
         },
-        "TrivialRegisterPassable" => modelled_trivial_register_passable(ty),
-        "RegisterPassable" => match ty.kind() {
+        name if name == LangItem::TrivialRegisterPassable.linked() => {
+            modelled_trivial_register_passable(ty)
+        }
+        name if name == LangItem::RegisterPassable.linked() => match ty.kind() {
             TyKind::Tuple(items) | TyKind::RuntimePack(items) => {
                 return every(items, trait_name, element);
             }

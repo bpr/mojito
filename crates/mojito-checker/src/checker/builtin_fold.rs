@@ -527,7 +527,8 @@ impl Checker {
     /// Whether a builtin callable's fold takes a `ty` argument by value in
     /// a register: `ty` is trivially register-passable.
     fn passes_in_register(&self, ty: &Ty) -> bool {
-        self.is_trivial_register_passable(ty) || self.conforms_to(ty, "TrivialRegisterPassable")
+        self.is_trivial_register_passable(ty)
+            || self.conforms_to(ty, LangItem::TrivialRegisterPassable.linked())
     }
 
     /// Whether the call at `span` passes one of its arguments by reference

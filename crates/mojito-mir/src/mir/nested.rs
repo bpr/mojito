@@ -1084,17 +1084,18 @@ fn lower_closure_storage(
                 [
                     (
                         storage.declared.trivially_register_passable(),
-                        "TrivialRegisterPassable",
+                        mojito_ast::lang_items::LangItem::TrivialRegisterPassable,
                     ),
-                    (storage.declared.register_passable(), "RegisterPassable"),
+                    (
+                        storage.declared.register_passable(),
+                        mojito_ast::lang_items::LangItem::RegisterPassable,
+                    ),
                 ]
                 .into_iter()
                 .filter(|(holds, _)| *holds)
-                .map(|(_, trait_name)| {
-                    mojito_checked::checked::StructConformance {
-                        trait_name: trait_name.to_string(),
-                        conditions: vec![GenericConstraint::Bool(true)],
-                    }
+                .map(|(_, item)| mojito_checked::checked::StructConformance {
+                    trait_name: item.linked().to_string(),
+                    conditions: vec![GenericConstraint::Bool(true)],
                 }),
             )
             .collect(),

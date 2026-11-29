@@ -1119,8 +1119,8 @@ pub const INFLATED_FUNCTION_CONFORMANCES: [&str; 5] = [
     "Movable",
     "Copyable",
     "ImplicitlyCopyable",
-    "RegisterPassable",
-    "TrivialRegisterPassable",
+    LangItem::RegisterPassable.linked(),
+    LangItem::TrivialRegisterPassable.linked(),
 ];
 
 /// The callee an inflated function type `ty` (through any references)

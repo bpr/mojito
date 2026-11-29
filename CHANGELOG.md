@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- `RegisterPassable` and `TrivialRegisterPassable` are lang-item trait rows
+  over `std.builtin.value` that the link checks. The checker, MIR, SROA,
+  the closure storage, the inflated function types, the modelled
+  conformances, and the enum parser name them through those rows, and ask
+  whether a declared trait is or refines one through a single
+  `is_or_refines` predicate keyed by the row rather than by spelling
+  (R2687).
 - The checker and the elaborator recognize `SIMD`, `Scalar` (a new
   `comptime` lang-item row over `std.simd`), `DType`, and `Bool` through
   their lang-item rows rather than by spelling, and the scalar-operator

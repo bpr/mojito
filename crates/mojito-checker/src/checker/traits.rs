@@ -3310,8 +3310,7 @@ impl Checker {
             |declared: &str| declared == required || self.trait_refines(declared, required);
         if let Some(kind) = trivial {
             let register_passable = declared(&|declared: &str| {
-                declared == "TrivialRegisterPassable"
-                    || self.trait_refines(declared, "TrivialRegisterPassable")
+                self.is_or_refines(declared, LangItem::TrivialRegisterPassable)
             });
             return self.trivial_lifecycle_conditions(name, info, kind, register_passable);
         }
@@ -3505,6 +3504,12 @@ impl Checker {
 
     pub(super) fn trait_refines(&self, candidate: &str, required: &str) -> bool {
         refines_trait(&self.traits, candidate, required)
+    }
+
+    /// Whether the declared trait `candidate` is the lang trait `item` or
+    /// refines it.
+    pub(super) fn is_or_refines(&self, candidate: &str, item: LangItem) -> bool {
+        candidate == item.linked() || self.trait_refines(candidate, item.linked())
     }
 
     /// The owner of the own binders of trait `trait_name`'s `comptime`
@@ -3707,18 +3712,25 @@ impl Checker {
             || ty.is_string_literal()
             || super::builtins::simd_valued_ty(ty)
             || match ty.kind() {
-                struct_ty if let Some((name, args)) = struct_ty.as_non_pointer_struct() => {
-                    self.struct_conformance_applies(name, args, "TrivialRegisterPassable")
-                }
+                struct_ty if let Some((name, args)) = struct_ty.as_non_pointer_struct() => self
+                    .struct_conformance_applies(
+                        name,
+                        args,
+                        LangItem::TrivialRegisterPassable.linked(),
+                    ),
                 // The declared `Pointer` answers through its declaration;
                 // without one, upstream's unconditional conformance.
                 kind if kind.is_pointer() => self.nominal_struct(ty).is_none_or(|(name, args)| {
-                    self.struct_conformance_applies(name, &args, "TrivialRegisterPassable")
+                    self.struct_conformance_applies(
+                        name,
+                        &args,
+                        LangItem::TrivialRegisterPassable.linked(),
+                    )
                 }),
                 TyKind::Param { .. } => self.refined_bound(ty).is_some_and(|bounds| {
-                    bounds
-                        .iter()
-                        .any(|bound| self.trait_implies(bound, "TrivialRegisterPassable"))
+                    bounds.iter().any(|bound| {
+                        self.trait_implies(bound, LangItem::TrivialRegisterPassable.linked())
+                    })
                 }),
                 _ => false,
             }
@@ -3738,7 +3750,7 @@ impl Checker {
         if self.is_trivial_register_passable(ty) {
             return Proven;
         }
-        let proves = |bound: &str| self.trait_implies(bound, "RegisterPassable");
+        let proves = |bound: &str| self.trait_implies(bound, LangItem::RegisterPassable.linked());
         match ty.kind() {
             kind if kind.is_string_literal() => Proven,
             TyKind::None => Proven,
@@ -3757,7 +3769,8 @@ impl Checker {
                 }
             }),
             struct_ty if let Some((name, args)) = struct_ty.as_non_pointer_struct() => {
-                if self.struct_conformance_applies(name, args, "RegisterPassable") {
+                if self.struct_conformance_applies(name, args, LangItem::RegisterPassable.linked())
+                {
                     return Proven;
                 }
                 let conditional = self.structs.get(name).is_some_and(|info| {
@@ -3819,13 +3832,12 @@ impl Checker {
         // consult only a declared conformance or a parameter bound;
         // primitives already prove triviality structurally below.
         let trp_conforms = match ty.kind() {
-            struct_ty if let Some((name, args)) = struct_ty.as_non_pointer_struct() => {
-                self.struct_conformance_applies(name, args, "TrivialRegisterPassable")
-            }
+            struct_ty if let Some((name, args)) = struct_ty.as_non_pointer_struct() => self
+                .struct_conformance_applies(name, args, LangItem::TrivialRegisterPassable.linked()),
             TyKind::Param { .. } => self.refined_bound(ty).is_some_and(|bounds| {
-                bounds
-                    .iter()
-                    .any(|bound| self.trait_implies(bound, "TrivialRegisterPassable"))
+                bounds.iter().any(|bound| {
+                    self.trait_implies(bound, LangItem::TrivialRegisterPassable.linked())
+                })
             }),
             _ => false,
         };

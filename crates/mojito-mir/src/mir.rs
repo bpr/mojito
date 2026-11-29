@@ -474,6 +474,12 @@ impl MirDeclarations {
         )
     }
 
+    /// Whether the declared trait `candidate` is the lang trait `item` or
+    /// refines it.
+    pub fn is_or_refines(&self, candidate: &str, item: LangItem) -> bool {
+        candidate == item.linked() || self.trait_refines(candidate, item.linked())
+    }
+
     /// The declaration a value of the struct type `ty` instantiates, beside
     /// the arguments it is read at. Upstream's `SIMD[dt, n]` is its
     /// instance, which the elaborator declares for every closed `SIMD` a
@@ -545,7 +551,7 @@ impl MirDeclarations {
             TyKind::Param { bounds, .. } => {
                 return bounds
                     .iter()
-                    .any(|bound| self.refines_trivial_register_passable(bound));
+                    .any(|bound| self.is_or_refines(bound, LangItem::TrivialRegisterPassable));
             }
             _ => return false,
         };
@@ -690,9 +696,9 @@ impl MirDeclarations {
     /// [`Self::copy_is_identity`], and an `IsTrivially*` predicate by
     /// [`Self::trivial_lifecycle`]; `None` for any other trait.
     fn passability_conformance(&self, ty: &Ty, trait_name: &str) -> Option<bool> {
-        match trait_name {
-            "RegisterPassable" => Some(self.register_passable(ty)),
-            "TrivialRegisterPassable" => Some(self.copy_is_identity(ty)),
+        match LangItem::of_linked(trait_name) {
+            Some(LangItem::RegisterPassable) => Some(self.register_passable(ty)),
+            Some(LangItem::TrivialRegisterPassable) => Some(self.copy_is_identity(ty)),
             _ => mojito_types::types::trivial_predicate_name(trait_name)
                 .and_then(|kind| self.trivial_lifecycle(ty, kind)),
         }
@@ -752,25 +758,22 @@ impl MirDeclarations {
     /// `__copyinit__` or `__deinit__`, which the trait forbids.
     fn declares_trivial_register_passable(&self, declaration: &MirStructDeclaration) -> bool {
         declaration.declared.iter().any(|row| {
-            self.refines_trivial_register_passable(&row.trait_name)
+            self.is_or_refines(&row.trait_name, LangItem::TrivialRegisterPassable)
                 && matches!(row.conditions.as_slice(), [GenericConstraint::Bool(true)])
         }) && ["__copyinit__", "__deinit__"]
             .iter()
             .all(|member| declaration.member(member).is_none())
     }
 
-    /// Whether `trait_name` is or refines `TrivialRegisterPassable`.
-    fn refines_trivial_register_passable(&self, trait_name: &str) -> bool {
-        trait_name == "TrivialRegisterPassable"
-            || self.trait_refines(trait_name, "TrivialRegisterPassable")
-    }
-
     /// Whether `trait_name` is or refines `RegisterPassable` or
     /// `TrivialRegisterPassable`.
     fn refines_register_passable(&self, trait_name: &str) -> bool {
-        ["RegisterPassable", "TrivialRegisterPassable"]
-            .iter()
-            .any(|required| trait_name == *required || self.trait_refines(trait_name, required))
+        [
+            LangItem::RegisterPassable,
+            LangItem::TrivialRegisterPassable,
+        ]
+        .into_iter()
+        .any(|item| self.is_or_refines(trait_name, item))
     }
 
     /// Whether dropping a value of `ty` runs no code, as upstream's

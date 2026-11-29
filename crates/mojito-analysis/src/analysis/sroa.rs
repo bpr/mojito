@@ -451,9 +451,10 @@ fn declares_trivially_register_passable(ty: &Ty, declarations: &MirDeclarations)
     };
     declarations.structure(name).is_some_and(|declaration| {
         declaration.declared.iter().any(|row| {
-            (row.trait_name == "TrivialRegisterPassable"
-                || declarations.trait_refines(&row.trait_name, "TrivialRegisterPassable"))
-                && matches!(row.conditions.as_slice(), [GenericConstraint::Bool(true)])
+            declarations.is_or_refines(
+                &row.trait_name,
+                mojito_ast::lang_items::LangItem::TrivialRegisterPassable,
+            ) && matches!(row.conditions.as_slice(), [GenericConstraint::Bool(true)])
         })
     })
 }

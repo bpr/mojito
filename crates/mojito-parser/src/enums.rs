@@ -73,7 +73,13 @@ pub fn synthesize_enum_members(program: &mut [Stmt], source: &str) -> Result<(),
                 && !opted_out(conformance)
         };
         check_member_names(kind, cases, associated, methods)?;
-        check_case_payloads(kind, declares("TrivialRegisterPassable"), cases, name, span)?;
+        check_case_payloads(
+            kind,
+            declares(mojito_ast::lang_items::LangItem::TrivialRegisterPassable.name()),
+            cases,
+            name,
+            span,
+        )?;
         let payloads = cases
             .iter()
             .map(|case| payload_spellings(case, source))
