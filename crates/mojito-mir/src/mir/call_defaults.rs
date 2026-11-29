@@ -94,7 +94,13 @@ pub fn fill_omitted_arguments(
 ) {
     for (name, function) in functions {
         let records = std::mem::take(&mut function.lowered_calls);
-        if records.is_empty() {
+        // A subscript store records no call; the fill builds its record
+        // from the setter it selected.
+        if records.is_empty()
+            && !nested_instructions(&function.body)
+                .into_iter()
+                .any(|instruction| matches!(instruction, MirInstr::MultiSet { .. }))
+        {
             continue;
         }
         let mut pending: HashMap<u32, LoweredCall> = records

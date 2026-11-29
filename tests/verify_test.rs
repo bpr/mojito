@@ -1724,9 +1724,15 @@ fn verifier_rejects_cross_receiver_and_fabricated_reference_subscript_contracts(
         mojito::Mutability::Immutable | mojito::Mutability::Param(_) => mojito::Mutability::Mutable,
         mojito::Mutability::Mutable => mojito::Mutability::Immutable,
     };
+    // The metadata's flipped mutability shows in its origin; the origin's
+    // id is the program's own.
     expect_finding(
         &wrong_reference_permission,
-        "reference-result metadata ref Item does not match selected result type ref Item",
+        "reference-result metadata ref[ImmOrigin(origin@",
+    );
+    expect_finding(
+        &wrong_reference_permission,
+        "does not match selected result type ref[origin@",
     );
 }
 

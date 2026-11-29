@@ -21,6 +21,10 @@ to evolve under the `0.x` compatibility rules.
   lose their keyword operands. MIR text moves to 1.244, whose reader
   rejects a subscript spelling either field and an older one passing a
   keyword index, and the package format to `mojito-package 291` (R2679).
+- `fill_omitted_arguments` now visits a function whose only call is a
+  subscript store, which lowering records no call for, so a SIMD lane
+  store `v[i] = x` in such a function names its value by position too
+  (R2679).
 - A `call`, `call.method`, or `call.indirect` no longer has a `kwargs`
   list, as upstream's call has no keyword operand: lowering appends a
   call's keyword operands after its positional ones and names them in its
