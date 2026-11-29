@@ -4371,6 +4371,7 @@ fn comptime_exits_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mojito_ast::lang_items::LangItem;
     use mojito_types::symbol_ref::SymbolRef;
 
     #[test]
