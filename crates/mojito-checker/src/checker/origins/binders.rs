@@ -953,7 +953,8 @@ impl Checker {
             let unapplied = || TypeError::TypeMismatch {
                 expected: "an Origin value".to_string(),
                 found: format!(
-                    "'{name}', a generator over [{}] that is not applied",
+                    "'{}', a generator over [{}] that is not applied",
+                    mojito_common::error::declared_spelling(name),
                     decl.binders.join(", ")
                 ),
                 context: "origin argument".to_string(),

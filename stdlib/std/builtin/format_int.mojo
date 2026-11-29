@@ -12,6 +12,7 @@ from std.math import abs, max
 from std.span import Span
 from std.string import StaticString, StringSlice
 from std.sys import bit_width_of
+from std.builtin.len import len
 
 comptime _DEFAULT_DIGIT_CHARS = "0123456789abcdefghijklmnopqrstuvwxyz"
 

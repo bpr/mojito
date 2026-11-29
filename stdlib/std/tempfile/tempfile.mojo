@@ -7,6 +7,7 @@ from std.collections.optional import Optional
 from std.os import abort, getenv, listdir, mkdir, remove, rmdir
 from std.os.path import exists, isdir, isfile, islink, join
 from std.pathlib import cwd
+from std.range import range
 
 comptime TMP_MAX = 10000
 

@@ -24,6 +24,8 @@ from std.traits import (
     IsTriviallyDeinitable,
     IsTriviallyMovable,
 )
+from std.builtin.len import len
+from std.range import range
 
 # ===-----------------------------------------------------------------------===#
 # StaticTuple

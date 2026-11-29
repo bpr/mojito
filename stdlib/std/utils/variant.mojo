@@ -13,6 +13,7 @@ from std.reflection.type_info import _unqualified_type_name
 from std.range import range
 from std.hash.hasher import Hasher
 from std.os import abort
+from std.format.repr import repr
 
 comptime _InvalidTypeIndex: Int = -1
 

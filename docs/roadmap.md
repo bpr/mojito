@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2692**.
+Next free ID: **R2694**.
 
 ## Ordered Work
 
@@ -3935,6 +3935,18 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     constant and the second reads `std._plugin` while it is loading
     ("not a compile-time Int constant: unsupported associated comptime
     member access"). Restore upstream's defaults when this lands.
+  - Probe: a run-time parameter's default naming a struct-valued module
+    constant declared below its function (`def f(x: FD = later)` above
+    `comptime later = FD(1)`) fails with "Undefined
+    variable 'later'"; the same program with the constant first prints
+    `1`.
+  - Probe: `std/hash/hash.mojo`, `std/hash/_ahash.mojo`, and
+    `std/builtin/debug_assert.mojo` spell `Pointer[…, _]` where
+    upstream's spell `ImmPointer[…, _]`: importing `ImmPointer` into any two
+    of them stops packaging with "Undefined variable
+    '__module$std$sys$$io$stdout'", since the new cycle puts `std.io.io`'s
+    `print`, whose `file` defaults to `stdout`, ahead of `std.sys._io`.
+    Restore `ImmPointer` when this lands.
   - Found while landing R551 (2026-10-10).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -8535,6 +8547,9 @@ retained on purpose and re-probed rather than fixed; they are listed in
     a non-`ImplicitlyCopyable` place reports "invalid call to
     '__module$std$string$String'", where the pin says "no matching
     function in initialization".
+  - Probe: `var x: OptionalReg[Int] = "a"` reports "expected
+    `__module$std$collections$optional$OptionalReg[Int]`", since R607 links
+    every bundled declaration but a bare lang-item row module-qualified.
   - The lever: diagnostics spell a type through `unqualified_type_name`,
     as runtime type names already do.
   - Found while landing R605 (2026-10-10).
@@ -10719,31 +10734,30 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R607 The bundled publics keep bare linked names the compiler
-  recognizes by spelling**
+- [ ] **R2692 The bare lang-item rows link under their declared names, not
+  their modules'**
 
-  The library's `List`, `range`, `Writer`, `Slice`, and their kin link
-  under their bare names, and the checker finds them by that spelling,
-  while upstream names every declaration by its module
-  (`std.collections.list.List`).
-  - `implicit_public_identity` and `builtin_module_exports`
-    (`crates/mojito-module/src/module.rs`) keep the names bare; checker
-    sites match `"List"`, `"String"`, and others directly.
-  - The entry's own declaration of such a name is qualified instead
-    (`module::entry_item_name`, R605), so a program can shadow one, but no
-    other module's declarations are.
-  - Running a library file as the entry fails for the same reason:
-    `mojito run stdlib/std/collections/optional.mojo` reports an origin
-    error, and `list.mojo`, `string.mojo`, and `dict.mojo` fail their
-    checks, since the file's declarations are renamed while the checker
-    still recognizes them by spelling.
-  - Probe: `scripts/check-stdlib-names --list crates/mojito-module/src/module.rs`
-    shows `implicit_public_identity`'s 68 spellings; landing this lowers
-    its row of `conformance/stdlib-names.tsv`.
-  - Found while landing R605 (2026-10-10).
-  - Depends on R2681 (the lang-item table), and R2683, R2684, R2685,
-    R2686, and R2687, whose spelling tests break once the names are
-    qualified.
+  `List`, `Int`, `Bool`, `SIMD`, `Pointer`, `Slice`, and the other rows
+  whose `linked` column is the bare name link unqualified, while upstream
+  names every declaration by its module (`std.collections.list.List`).
+  - They cannot qualify yet because a type's `Display` is both its identity
+    text (specialization symbols, reflection, MIR text) and its diagnostic
+    spelling, so a qualified row prints its linked name in every message.
+  - `String` qualified only by teaching each reader both spellings
+    (`types::is_stdlib_string_struct`); repeating that per row is the
+    shortcut, not the fix.
+  - Probe: with `List`'s row qualified, `f(List[Int]())` against `x: Int`
+    reports "expected Int, found `__module$std$collections$list$List[Int]`".
+  - Probe: qualifying `List` needs imports in
+    `stdlib/std/builtin/reversed.mojo`, `builtin/string_literal.mojo`, and
+    `math/math.mojo`, which name it without one; a new import must not
+    reorder `std.sys._io` after `std.io.io` (R592).
+  - Probe: `mojito run stdlib/std/collections/list.mojo` (and `dict.mojo`)
+    fails an origin check, though the entry's declarations are renamed to
+    `__main__`.
+  - Found while landing R607 (2026-11-29).
+  - Depends on R606, whose diagnostic spelling through `unqualified_type_name`
+    frees `Display` to stay identity text, and R592.
   - Model: Opus, Not Planned.
 
 - [ ] **R1422 A slice literal is not an expression node**

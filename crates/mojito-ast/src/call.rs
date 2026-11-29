@@ -52,6 +52,7 @@ pub struct CallVariadics {
 /// Checker-facing adaptation: the structural mismatch as a `TypeError`.
 impl MatchError {
     pub fn into_type_error(self, func: &str) -> TypeError {
+        let func = mojito_common::error::declared_spelling(func);
         match self {
             Self::TooManyPositional { expected, got } => TypeError::ArityMismatch {
                 name: func.to_string(),

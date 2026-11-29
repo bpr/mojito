@@ -11,6 +11,7 @@
 from std.iter import Iterable, Iterator, StopIteration
 from std.collections.optional import Optional
 from std.math import fma
+from std.builtin.len import len
 
 def _range_length(start: Int, stop: Int, step: Int) -> Int:
     if step == 0:

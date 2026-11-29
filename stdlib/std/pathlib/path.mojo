@@ -8,6 +8,8 @@ from std.os import PathLike, listdir as _listdir
 from std.os.path import basename as _basename, exists as _exists, expanduser as _expanduser
 from std.os.path import isdir as _isdir, isfile as _isfile
 from std.span import Span
+from std.builtin.len import len
+from std.range import range
 
 comptime DIR_SEPARATOR = "/"
 

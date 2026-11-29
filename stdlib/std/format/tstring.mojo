@@ -8,6 +8,7 @@
 # Writable machinery.
 
 from std.range import range
+from std.builtin.len import len
 
 
 struct TString[*Ts: Movable & Writable](Deinitable, Movable, Writable):

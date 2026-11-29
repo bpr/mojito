@@ -3,6 +3,7 @@
 # to work during the migration.
 
 from std.builtin.tuple import Tuple
+from std.builtin.len import len
 
 struct PackTuple[*Ts: Copyable & Movable & Deinitable](Copyable, Movable, Sized):
     var storage: Tuple[*Self.Ts]

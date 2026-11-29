@@ -11,6 +11,7 @@ from std.collections.list import List
 from std.hash import default_hasher, hash
 from std.iter import Iterable
 from std.collections.optional import Optional
+from std.builtin.len import len
 
 struct StringDict[V: Movable](
     Copyable where conforms_to(V, Copyable),

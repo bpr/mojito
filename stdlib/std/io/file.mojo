@@ -9,6 +9,7 @@ from std.os.pathlike import PathLike as stdPathLike
 from std.span import Span
 from std.string import String, StringSlice, StringSpan
 from std.sys._libc_errno import get_errno
+from std.builtin.len import len
 
 # open() syscall flags (Linux; upstream selects them per platform).
 comptime O_RDONLY = 0x0000

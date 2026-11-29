@@ -4784,7 +4784,7 @@ impl Checker {
                 param_args,
                 args,
                 kwargs,
-            } if name == "len" && param_args.is_empty() && kwargs.is_empty() => {
+            } if super::builtins::names_len(name) && param_args.is_empty() && kwargs.is_empty() => {
                 let [list] = args.as_slice() else {
                     return None;
                 };

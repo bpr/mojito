@@ -15,6 +15,7 @@ operations."""
 from std.collections.optional import Optional
 from std.iter import Iterable, Iterator, StopIteration
 from std.string import Codepoint, StringSpan
+from std.iter import next
 
 
 struct CodepointSliceIter[

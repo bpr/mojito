@@ -1142,7 +1142,10 @@ impl Checker {
                         if let Some(error) = error.filter(|ty| *ty != TyKind::Never) {
                             self.require_call_error(
                                 span.clone(),
-                                format!("call to raising function '{name}'"),
+                                format!(
+                                    "call to raising function '{}'",
+                                    mojito_common::error::declared_spelling(name)
+                                ),
                                 error,
                             )?;
                         }
@@ -1156,7 +1159,7 @@ impl Checker {
                         // stdlib-set guard (a candidate returning a range-family
                         // struct) keeps a user's shadowing `range` overloads on
                         // the ordinary diagnostic path.
-                        if name == "range"
+                        if super::builtins::names_range(name)
                             && param_args.is_empty()
                             && kwargs.is_empty()
                             && candidates.iter().filter_map(Ty::as_func).any(|func| {
@@ -1340,7 +1343,11 @@ impl Checker {
         }
         let ret = self.bind_call_result_origins(&span, ret);
         if let Some(error) = error.filter(|ty| *ty != TyKind::Never) {
-            self.require_call_error(span, format!("call to raising function '{name}'"), error)?;
+            let message = format!(
+                "call to raising function '{}'",
+                mojito_common::error::declared_spelling(name)
+            );
+            self.require_call_error(span, message, error)?;
         }
         Ok(ret)
     }
@@ -2083,7 +2090,10 @@ impl Checker {
                 return Err(TypeError::TypeMismatch {
                     expected: expected.to_string(),
                     found: actual.to_string(),
-                    context: format!("argument to '{name}'"),
+                    context: format!(
+                        "argument to '{}'",
+                        mojito_common::error::declared_spelling(name)
+                    ),
                 });
             }
             conversions += conversion_count(&actual, &expected);
@@ -3135,7 +3145,7 @@ impl Checker {
             return failure;
         }
         TypeError::BadCall {
-            func: name.to_string(),
+            func: mojito_common::error::declared_spelling(name).to_string(),
             reason: format!(
                 "an element of '{collector}' with type '{ty}' does not conform to trait \
                  '{trait_name}'; either prove the conformance with 'conforms_to', or add \
@@ -3720,6 +3730,7 @@ fn reject_generic_function_value(
 /// `param` of `callee`, declared `expected`: a type passed as a value is
 /// upstream's metatype conversion failure.
 fn argument_mismatch(callee: &str, param: &str, expected: &Ty, found: &Ty) -> TypeError {
+    let callee = mojito_common::error::declared_spelling(callee);
     if mojito_types::types::is_metatype(found) {
         return TypeError::MetatypeArgument {
             callee: callee.to_string(),

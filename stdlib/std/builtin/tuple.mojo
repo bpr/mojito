@@ -10,6 +10,8 @@
 from std.reflection.type_info import _unqualified_type_name
 from std.range import range
 from std.hash.hasher import Hasher
+from std.builtin.len import len
+from std.format.repr import repr
 
 
 @explicit_destroy(

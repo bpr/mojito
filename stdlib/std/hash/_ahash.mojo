@@ -1,4 +1,5 @@
 from .hasher import Hasher
+from std.builtin.len import len
 
 comptime U256 = SIMD[DType.uint64, 4]
 comptime U128 = SIMD[DType.uint64, 2]
@@ -122,7 +123,7 @@ struct AHasher[key: U256](Defaultable, Hasher):
 # body.
 comptime _ZeroKeyAHasher = AHasher[U256(0)]
 
-def hash_seeded_bytes(data: ImmPointer[UInt8, _], n: Int, seed: U256) -> UInt64:
+def hash_seeded_bytes(data: Pointer[UInt8, _], n: Int, seed: U256) -> UInt64:
     var hasher = _ZeroKeyAHasher(seed)
     hasher._update_with_bytes(Span[Byte](unsafe_ptr=data, length=n))
     return hasher^.finish()

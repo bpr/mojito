@@ -94,7 +94,11 @@ impl Checker {
                 param_args,
                 args,
                 kwargs,
-            } if name == "len" && param_args.is_empty() && args.len() == 1 && kwargs.is_empty() => {
+            } if super::builtins::names_len(name)
+                && param_args.is_empty()
+                && args.len() == 1
+                && kwargs.is_empty() =>
+            {
                 Ok(self.reflection_list_length(expr, &args[0])?)
             }
             // `types[i]()`: a construction of the field type at `i`.
@@ -192,7 +196,7 @@ impl Checker {
                 param_args,
                 args,
                 kwargs,
-            } if name == "len" && param_args.is_empty() && kwargs.is_empty() => {
+            } if super::builtins::names_len(name) && param_args.is_empty() && kwargs.is_empty() => {
                 match args.as_slice() {
                     [list] => list,
                     _ => return Ok(None),

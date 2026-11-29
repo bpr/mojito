@@ -22,6 +22,18 @@ pub(super) fn float_literal_conversion_error(target: &impl std::fmt::Display) ->
     }
 }
 
+/// Whether a call's linked callee is `len`: the library's lang item, or the
+/// checker's own builtin of a program linked without the prelude.
+pub(super) fn names_len(callee: &str) -> bool {
+    callee == LangItem::Len.linked() || callee == "len"
+}
+
+/// Whether a call's linked callee is `range`: the library's lang item, or
+/// the checker's own builtin of a program linked without the prelude.
+pub(super) fn names_range(callee: &str) -> bool {
+    callee == LangItem::Range.linked() || callee == "range"
+}
+
 /// Enforce that a builtin-driven dunder (`__len__`/`__str__`/`__contains__`)
 /// returns its Mojo-mandated type, so `len`/`String`/`in` on a user struct stay
 /// well-typed.

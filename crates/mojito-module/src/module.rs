@@ -583,6 +583,8 @@ fn rewrite_expr(
             }
             rewrite_expr(value, names, namespaces);
         }
+        ExprKind::Lambda { def } => rewrite_stmt(def, names, namespaces),
+        ExprKind::Spread(spread) => rewrite_expr(spread, names, namespaces),
         _ => {}
     }
 }
@@ -2475,6 +2477,9 @@ fn rewrite_stmt(
             }
             for p in &mut *params {
                 rewrite_expr(&mut p.ty, names, namespaces);
+                for origin in p.origin.iter_mut().flatten() {
+                    rewrite_expr(origin, names, namespaces);
+                }
                 if let Some(v) = &mut p.default {
                     rewrite_expr(v, names, namespaces);
                 }
@@ -2562,6 +2567,9 @@ fn rewrite_stmt(
                 rewrite_expr(&mut a.value, names, namespaces);
             }
             for m in methods {
+                for argument in m.decorators.iter_mut().flat_map(|d| &mut d.args) {
+                    rewrite_expr(argument, names, namespaces);
+                }
                 let (names, namespaces) =
                     &without_parameter_names(names, namespaces, &m.type_params);
                 for parameter in &mut m.type_params {
@@ -2569,9 +2577,15 @@ fn rewrite_stmt(
                 }
                 for p in &mut m.params {
                     rewrite_expr(&mut p.ty, names, namespaces);
+                    for origin in p.origin.iter_mut().flatten() {
+                        rewrite_expr(origin, names, namespaces);
+                    }
                     if let Some(v) = &mut p.default {
                         rewrite_expr(v, names, namespaces);
                     }
+                }
+                for origin in m.self_origin.iter_mut().flatten() {
+                    rewrite_expr(origin, names, namespaces);
                 }
                 if let Some(error) = &mut m.raises_type {
                     rewrite_expr(error, names, namespaces);
@@ -2753,6 +2767,9 @@ fn rewrite_trait_method(
     let (own_names, own_namespaces) = &without_parameter_names(names, namespaces, &m.type_params);
     for p in &mut m.params {
         rewrite_expr(&mut p.ty, names, namespaces);
+        for origin in p.origin.iter_mut().flatten() {
+            rewrite_expr(origin, names, namespaces);
+        }
         if let Some(v) = &mut p.default {
             rewrite_expr(v, own_names, own_namespaces);
         }
@@ -2768,6 +2785,9 @@ fn rewrite_trait_method(
     }
     if let Some(receiver) = &mut m.self_type {
         rewrite_expr(receiver, names, namespaces);
+    }
+    for origin in m.self_origin.iter_mut().flatten() {
+        rewrite_expr(origin, names, namespaces);
     }
     for condition in &mut m.where_clauses {
         rewrite_expr(condition, names, namespaces);
@@ -2813,58 +2833,12 @@ fn installed_share(prefix: &Path) -> PathBuf {
     prefix.join("share").join("mojito")
 }
 
-/// Compiler-bundled declarations whose public identity is intentionally stable
-/// and unqualified: the lang items the table keeps bare, and the names below.
-/// Their implementation helpers remain module-qualified.
+/// The bare linked identity of a bundled declaration: a lang item the table
+/// keeps unqualified. Every other declaration links module-qualified.
 fn implicit_public_identity(module: &str, declaration: &str) -> Option<&'static str> {
-    if let Some(item) = LangItem::find(module, declaration) {
-        return (item.linked() == item.name()).then_some(item.linked());
-    }
-    match (module, declaration) {
-        ("std.builtin.len", "len") => Some("len"),
-        ("std.builtin.identifiable", "Identifiable") => Some("Identifiable"),
-        ("std.memory.pointer", "MutPointer") => Some("MutPointer"),
-        ("std.memory.pointer", "ImmPointer") => Some("ImmPointer"),
-        ("std.memory.pointer", "OptionalPointer") => Some("OptionalPointer"),
-        ("std.memory.pointer", "OptionalMutPointer") => Some("OptionalMutPointer"),
-        ("std.memory.pointer", "OptionalImmPointer") => Some("OptionalImmPointer"),
-        ("std.memory.pointer", "OpaquePointer") => Some("OpaquePointer"),
-        ("std.memory.pointer", "MutOpaquePointer") => Some("MutOpaquePointer"),
-        ("std.memory.pointer", "ImmOpaquePointer") => Some("ImmOpaquePointer"),
-        ("std.simd", "BFloat16") => Some("BFloat16"),
-        ("std.simd", "Float4_e2m1fn") => Some("Float4_e2m1fn"),
-        ("std.simd", "Float8_e4m3fn") => Some("Float8_e4m3fn"),
-        ("std.simd", "Float8_e4m3fnuz") => Some("Float8_e4m3fnuz"),
-        ("std.simd", "Float8_e5m2") => Some("Float8_e5m2"),
-        ("std.simd", "Float8_e5m2fnuz") => Some("Float8_e5m2fnuz"),
-        ("std.simd", "Float8_e8m0fnu") => Some("Float8_e8m0fnu"),
-        ("std.simd", "Int128") => Some("Int128"),
-        ("std.simd", "Int256") => Some("Int256"),
-        ("std.simd", "UInt128") => Some("UInt128"),
-        ("std.simd", "UInt256") => Some("UInt256"),
-        ("std.origin", "ImmOrigin") => Some("ImmOrigin"),
-        ("std.origin", "MutOrigin") => Some("MutOrigin"),
-        ("std.origin", "AnyOrigin") => Some("AnyOrigin"),
-        ("std.origin", "ImmutAnyOrigin") => Some("ImmutAnyOrigin"),
-        ("std.origin", "MutAnyOrigin") => Some("MutAnyOrigin"),
-        ("std.origin", "OriginSet") => Some("OriginSet"),
-        ("std.origin", "ImmStaticOrigin") => Some("ImmStaticOrigin"),
-        ("std.origin", "UntrackedOrigin") => Some("UntrackedOrigin"),
-        ("std.origin", "ImmUntrackedOrigin") => Some("ImmUntrackedOrigin"),
-        ("std.origin", "MutUntrackedOrigin") => Some("MutUntrackedOrigin"),
-        ("std.origin", "UnsafeAnyOrigin") => Some("UnsafeAnyOrigin"),
-        ("std.origin", "MutUnsafeAnyOrigin") => Some("MutUnsafeAnyOrigin"),
-        ("std.origin", "ImmUnsafeAnyOrigin") => Some("ImmUnsafeAnyOrigin"),
-        ("std.collections.optional", "OptionalReg") => Some("OptionalReg"),
-        ("std.format.repr", "repr") => Some("repr"),
-        ("std.io.io", "print") => Some("print"),
-        ("std.range", "range") => Some("range"),
-        ("std.builtin.builtin_slice", "slice") => Some("slice"),
-        ("std.iter", "next") => Some("next"),
-        ("std.builtin.reversed", "reversed") => Some("reversed"),
-        ("std.memory.alloc", "alloc") => Some("alloc"),
-        _ => None,
-    }
+    LangItem::find(module, declaration)
+        .filter(|item| item.linked() == item.name())
+        .map(LangItem::linked)
 }
 
 fn lexical_binding_name(statement: &Stmt) -> Option<&str> {

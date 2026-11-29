@@ -8,6 +8,18 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- The bundled library's `len`, `range`, `print`, `repr`, `next`,
+  `reversed`, `slice`, `alloc`, `Identifiable`, `OptionalReg`, and its
+  pointer, float, and origin aliases link under their module-qualified
+  names instead of bare ones, as the pin names every declaration by its
+  module. Only a lang-item row the table keeps bare stays unqualified;
+  `len` and `range` gain function rows the checker's compile-time tests
+  read, and the library modules that called these names without importing
+  them now import them. The link now also renames names inside a lambda's
+  body, a parameter's or receiver's `ref[...]` origin clause, a method's
+  decorator arguments, and a `*spread` argument, which the bare names had
+  hidden, and call diagnostics name a library function by its declared
+  name (R607).
 - `scripts/check-stdlib-names`, run from `scripts/check`, counts the string
   literals compiler code spells a bundled library declaration's name with,
   per file, against `conformance/stdlib-names.tsv`, and fails when a count

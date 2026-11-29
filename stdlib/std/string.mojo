@@ -36,6 +36,7 @@ from std.collections.string.iterators import (
 from std.range import range
 from std.hash.hasher import Hasher
 from std._string_tables import _lower_table, _pow5_table, _upper_table, _upper2_table, _upper3_table
+from std.builtin.len import len
 
 # Shared strict contiguous-slice bounds checking with the audited head's
 # abort messages (upstream std/collections/check_bounds.mojo): start

@@ -8,6 +8,10 @@ from std.math.polynomial import polynomial_evaluate
 ```
 """
 
+from std.builtin.len import len
+from std.range import range
+from std.builtin.reversed import reversed
+
 
 # ===-----------------------------------------------------------------------===#
 # polynomial_evaluate

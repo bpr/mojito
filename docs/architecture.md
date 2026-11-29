@@ -972,9 +972,13 @@ the same source name without merging declarations or overload sets. A module
 exports top-level `def`, `struct`, `trait`, and `comptime` declarations except
 `main`; wildcard imports omit underscore-prefixed names.
 
-The entry module's declarations keep their source names, except that one
-whose name a loaded module links bare (the bundled publics
-`implicit_public_identity` keeps unqualified, such as `List` or `range`),
+Every bundled declaration links under its module-qualified name except a
+lang-item row the table keeps bare (`implicit_public_identity`, such as
+`List` or `Int`): the library's `range`, `len`, `print`, and the pointer,
+float, and origin aliases are `__module$std$…` names like any module's, so
+a library module calls one only through an import or the prelude, as the
+pin's do. The entry module's declarations keep their source names, except
+that one whose name a loaded module links bare (a bare lang-item row),
 a compiler builtin identity (`builtin_module_exports`, such as `Movable`), or
 a prelude name (such as `String`) takes the entry module's qualified name
 (`module::entry_item_name`, module `__main__`), as every Mojo declaration

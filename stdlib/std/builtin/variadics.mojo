@@ -53,6 +53,7 @@ from std.range import range
 from std.reflection.type_info import _unqualified_type_name
 from std.span import Span
 from std.string import StaticString, StringSpan
+from std.builtin.len import len
 
 
 struct _MLIR:

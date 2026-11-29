@@ -15,6 +15,7 @@ from std.memory.alloc import unsafe_alloc
 from std.builtin.enum_like import UnionLike
 from std.builtin.variadics import ParameterList, TypeList, _MLIR
 from std.hash.hasher import Hasher
+from std.format.repr import repr
 
 @fieldwise_init
 struct EmptyOptionalError[T: AnyType](ImplicitlyCopyable, Movable, Writable):

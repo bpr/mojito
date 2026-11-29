@@ -15,6 +15,7 @@ from std.builtin.int import Indexer, index
 from std.iter import Iterable, Iterator, StopIteration
 from std.collections.optional import Optional
 from std.string import String, StringSpan
+from std.builtin.len import len
 
 # The audited head's strict-slice abort messages with the index and valid
 # range interpolated, mirroring `std.string.check_slice_bounds`. This module

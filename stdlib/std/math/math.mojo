@@ -42,6 +42,7 @@ from std.utils.static_tuple import StaticTuple
 from std._plugin import CurrentPlugin
 
 from . import pi, inf, isfinite, isinf, isnan, nan
+from std.range import range
 from .constants import log2e
 from .polynomial import polynomial_evaluate
 

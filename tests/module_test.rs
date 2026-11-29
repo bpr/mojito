@@ -94,7 +94,7 @@ fn implicit_prelude_loads_each_core_collection_identity_once() {
         // `range` is one public overload set with one-, two-, and three-argument
         // declarations, all under the same stable identity. The range structs
         // themselves are private (underscore) module members, like upstream.
-        ("range", 3),
+        (LangItem::Range.linked(), 3),
     ] {
         assert_eq!(
             declaration_count(&program, name),
@@ -113,7 +113,7 @@ fn explicit_core_imports_and_aliases_reuse_prelude_declarations() {
     );
     let program = link(&main).expect("link explicit core aliases");
 
-    for (name, expected) in [("List", 1), ("Tuple", 1), ("range", 3)] {
+    for (name, expected) in [("List", 1), ("Tuple", 1), (LangItem::Range.linked(), 3)] {
         assert_eq!(
             declaration_count(&program, name),
             expected,
@@ -152,7 +152,7 @@ fn parsed_snippets_can_inject_the_same_prelude_without_an_entry_path() {
         ("Dict", 1),
         ("Optional", 1),
         ("Tuple", 1),
-        ("range", 3),
+        (LangItem::Range.linked(), 3),
     ] {
         assert_eq!(
             declaration_count(&program, name),
@@ -1258,7 +1258,7 @@ fn an_entry_declaration_of_a_bare_library_name_is_the_entry_modules_own() {
     assert_eq!(declaration_count(&program, &own_list), 1);
     assert_eq!(declaration_count(&program, "List"), 1);
     assert_eq!(declaration_count(&program, &own_range), 1);
-    assert!(declaration_count(&program, "range") > 0);
+    assert!(declaration_count(&program, LangItem::Range.linked()) > 0);
     assert_eq!(run(&main).unwrap(), "3 8 2\n");
 }
 
@@ -1316,7 +1316,10 @@ fn bundled_library_binds_no_trait_member() {
     let directory = package.declarations.directory();
     assert!(
         directory
-            .key_declaration(InterfaceTable::Bindings, "print")
+            .key_declaration(
+                InterfaceTable::Bindings,
+                &mojito::module::linked_item_name("std.io.io", "print")
+            )
             .is_some(),
         "a module function is a module binding"
     );

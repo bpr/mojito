@@ -15,6 +15,8 @@ from std.collections.optional import Optional
 from std.reflection.type_info import _unqualified_type_name
 from std.traits import IsTriviallyDeinitable
 from std.string import check_bounds
+from std.builtin.len import len
+from std.format.repr import repr
 
 @fieldwise_init
 struct _ArrayIter[

@@ -533,7 +533,7 @@ def debug_assert[
 
 @inline(.never)
 def _debug_assert_msg(
-    message: ImmPointer[Byte, _], length: Int, loc: SourceLocation
+    message: Pointer[Byte, _], length: Int, loc: SourceLocation
 ):
     """Aborts with (or prints) the given message and location.
 

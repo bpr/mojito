@@ -119,6 +119,8 @@ from std.utils.numerics import min_finite as _min_finite
 from std.utils.numerics import min_or_neg_inf as _min_or_neg_inf
 from std.utils.numerics import isnan as _isnan
 from std.utils.numerics import nan as _nan
+from std.builtin.len import len
+from std.range import range
 
 # ===----------------------------------------------------------------------=== #
 # Type Aliases

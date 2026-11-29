@@ -5627,10 +5627,9 @@ impl Checker {
         impl mojito_ast::visit::Visitor for Finder<'_> {
             fn visit_expr(&mut self, expr: &Expr) {
                 if let ExprKind::Call { name, .. } = &expr.kind {
-                    self.found |= !matches!(
-                        name.as_str(),
-                        "range" | "reflect" | "conforms_to" | "materialize"
-                    ) && self.checker.binding_scope(name).is_none()
+                    self.found |= !super::builtins::names_range(name)
+                        && !matches!(name.as_str(), "reflect" | "conforms_to" | "materialize")
+                        && self.checker.binding_scope(name).is_none()
                         && super::CalleeOracle::callee(self.checker, name) == super::Callee::Other;
                 }
             }

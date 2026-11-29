@@ -3357,7 +3357,7 @@ fn bundled_def_over_loan_carrying_argument_keeps_its_template() {
         "from std.memory import Layout, dealloc\nfrom std.algorithms import first_or\n\ndef run(xs: List[Int]):\n    var a = alloc(Layout[Span[Int, origin_of(xs)]](count=2))\n    var p = a.unsafe_ptr()\n    p.unsafe_offset(0).unsafe_write(Span(xs))\n    print(len(p[0]))\n    dealloc(a^)\n    var l = List[Span[Int, origin_of(xs)]]()\n    l.append(Span(xs))\n    print(first_or(l, Span(xs))[2])\n    print(xs[0])\n\ndef main():\n    run([1, 2, 3])\n",
         "3\n3\n1\n",
         &[
-            "alloc",
+            "__module$std$memory$alloc$alloc",
             "__module$std$memory$alloc$dealloc",
             "__module$std$algorithms$first_or",
         ],
@@ -3385,7 +3385,7 @@ fn pointer_type_argument_keeps_its_template() {
     assert_defs_served_by_template(
         include_str!("../assets/ok/pointer_type_argument_clone_binder.mojo"),
         "1 2\n7 9\n11 13\n",
-        &["alloc", "first"],
+        &["__module$std$memory$alloc$alloc", "first"],
     );
 }
 
@@ -3410,7 +3410,7 @@ fn receiver_origin_iterator_argument_keeps_its_template() {
     assert_defs_served_by_template(
         include_str!("../assets/ok/receiver_origin_iterator_argument.mojo"),
         "3 4\n6\n5\n",
-        &["next", "advance"],
+        &["__module$std$iter$next", "advance"],
     );
 }
 

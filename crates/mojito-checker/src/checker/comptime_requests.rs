@@ -53,14 +53,13 @@ pub fn applies_callable(expression: &Expr, oracle: &impl CalleeOracle) -> bool {
         fn visit_expr(&mut self, expr: &Expr) {
             self.found |= match &expr.kind {
                 ExprKind::Call { name, .. } => {
-                    !matches!(
-                        name.as_str(),
-                        "range" | "reflect" | "conforms_to" | "materialize"
-                    ) && match self.oracle.callee(name) {
-                        Callee::Function => true,
-                        Callee::Struct => !is_keyed_collection(name),
-                        Callee::Other => false,
-                    }
+                    !super::builtins::names_range(name)
+                        && !matches!(name.as_str(), "reflect" | "conforms_to" | "materialize")
+                        && match self.oracle.callee(name) {
+                            Callee::Function => true,
+                            Callee::Struct => !is_keyed_collection(name),
+                            Callee::Other => false,
+                        }
                 }
                 ExprKind::MethodCall { object, .. } => {
                     matches!(&object.kind,

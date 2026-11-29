@@ -221,6 +221,8 @@ lang_item_table! {
             "__module$std$iter$StopIteration";
         RegisterPassable => "std.builtin.value", "RegisterPassable", Trait;
         TrivialRegisterPassable => "std.builtin.value", "TrivialRegisterPassable", Trait;
+        Len => "std.builtin.len", "len", Function, "__module$std$builtin$len$len";
+        Range => "std.range", "range", Function, "__module$std$range$range";
         MakeTString => "std.format.tstring", "__make_tstring", Function,
             "__module$std$format$tstring$__make_tstring";
         DebugAssert => "std.builtin.debug_assert", "debug_assert", Function,

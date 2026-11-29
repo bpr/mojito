@@ -22,6 +22,8 @@ from std.iter import Iterable, IterableOwned, Iterator, StopIteration, iter
 from std.builtin.rebind import rebind_var
 
 from std.collections.optional import Optional
+from std.builtin.len import len
+from std.format.repr import repr
 
 
 @fieldwise_init

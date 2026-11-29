@@ -3,6 +3,8 @@ from std.reflection.type_info import _unqualified_type_name
 from std.hash import Hasher, default_hasher, hash
 from std.iter import Iterable, IterableOwned, Iterator, StopIteration
 from std.collections.optional import Optional
+from std.builtin.len import len
+from std.format.repr import repr
 
 @fieldwise_init
 struct _SetIter[

@@ -6,6 +6,7 @@ from std.os import abort
 from std.span import Span
 from std.string import String, StringSpan
 from .file import FileHandle
+from std.builtin.len import len
 
 
 struct RawFileDescriptor(TrivialRegisterPassable, Writer):

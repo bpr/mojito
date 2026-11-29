@@ -3,7 +3,6 @@
 file	sites
 crates/mojito-checker/src/checker/type_resolution.rs	20
 crates/mojito-comptime/src/comptime/synth.rs	9
-crates/mojito-module/src/module.rs	68
 crates/mojito-pliron/src/lower/calls.rs	3
 crates/mojito-pliron/src/lower/support.rs	1
 crates/mojito-vm/src/backend/vm/dispatch.rs	3

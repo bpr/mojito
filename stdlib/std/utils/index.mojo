@@ -35,6 +35,7 @@ from std.range import range
 from std.string import String
 
 from .static_tuple import StaticTuple
+from std.builtin.reversed import reversed
 
 # ===-----------------------------------------------------------------------===#
 # Utilities

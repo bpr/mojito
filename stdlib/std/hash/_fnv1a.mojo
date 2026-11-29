@@ -1,4 +1,5 @@
 from .hasher import Hasher
+from std.builtin.len import len
 
 struct Fnv1a(Defaultable, Hasher):
     var _value: UInt64
