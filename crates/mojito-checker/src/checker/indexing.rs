@@ -164,7 +164,7 @@ impl Checker {
     pub(super) fn index_storage_ty(&self, object: &Expr, index: &Expr) -> Option<Ty> {
         let object_ty = self.infer(object).ok()?;
         if let Some(elements) = tuple_elements(&object_ty) {
-            let index = usize::try_from(self.eval_ct(index).ok()?.to_i64()?).ok()?;
+            let index = usize::try_from(self.ct_int_index(index)?.to_i64()?).ok()?;
             return elements.get(index).map(|element| (*element).clone());
         }
         if let Some(element) = list_element(&object_ty) {
@@ -175,7 +175,7 @@ impl Checker {
         }
         match object_ty.kind() {
             TyKind::Tuple(elements) => {
-                let index = usize::try_from(self.eval_ct(index).ok()?.to_i64()?).ok()?;
+                let index = usize::try_from(self.ct_int_index(index)?.to_i64()?).ok()?;
                 elements.get(index).cloned()
             }
             pointer if let Some(element) = pointer.pointer_element() => Some(element.clone()),
@@ -1416,11 +1416,13 @@ impl Checker {
         {
             return self.pack_element_type(pack, index);
         }
-        let exact = self.eval_ct(index).map_err(|_| TypeError::TypeMismatch {
-            expected: "a compile-time Int index".to_string(),
-            found: "a runtime value".to_string(),
-            context: "tuple index".to_string(),
-        })?;
+        let exact = self
+            .ct_int_index(index)
+            .ok_or_else(|| TypeError::TypeMismatch {
+                expected: "a compile-time Int index".to_string(),
+                found: "a runtime value".to_string(),
+                context: "tuple index".to_string(),
+            })?;
         let i = exact.to_i64().ok_or_else(|| TypeError::TypeMismatch {
             expected: format!("a tuple index in 0..{}", elements.len()),
             found: exact.to_string(),
@@ -2256,6 +2258,18 @@ pub(super) fn simd_dtype(ty: &Ty) -> Option<Result<SimdDtype, TypeError>> {
 }
 
 impl Checker {
+    /// The integer a tuple index folds to by the one builder: a literal, an
+    /// `Int`, an alias, a `comptime` constant, or an inline-builtin call.
+    /// `None` for an index that reads a run-time value or folds to a
+    /// symbolic or non-integer value.
+    fn ct_int_index(&self, index: &Expr) -> Option<mojito_common::literal::IntLiteral> {
+        match self.compile_dependent_ct_expr(index).ok()?.as_constant()? {
+            CtValue::IntLiteral(value) => Some(value.clone()),
+            CtValue::Int(value) => Some((*value).into()),
+            _ => None,
+        }
+    }
+
     /// The type member `field` of the type `base` names or constructs
     /// (`T.plugin`, `S[2]().H`), or of the type of the call `base` spells
     /// (`Picker.make().Chosen`), resolved against that type, as upstream

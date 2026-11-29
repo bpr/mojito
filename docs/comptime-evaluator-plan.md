@@ -1,7 +1,7 @@
 # One Compile-Time Evaluator, One Compile-Time Value: Staged Plan
 
 **Status:** plan recorded 2026-11-29 at `403f3f4a9`, as Redesign D
-(`redesign.md` §6). No slice has landed. The slices are entries on
+(`redesign.md` §6). D1 has landed (2026-11-29). The slices are entries on
 [`docs/roadmap.md`](roadmap.md)'s `pmir` track, one per slice below,
 chained by their Depends bullets. This document is their design record.
 Update it as slices land.
@@ -101,7 +101,7 @@ These facts were measured at `403f3f4a9`.
 
 **Not Mojo-shaped (the slices):**
 
-1. **A second AST integer evaluator.** `Checker::eval_ct` and
+1. **A second AST integer evaluator (removed by D1).** `Checker::eval_ct` and
    `eval_ct_integer` (`checker/constraints.rs:69–113`) walk `Expr` syntax
    for `Int` arithmetic, beside the builder. Callers:
    - `indexing.rs:167` and `indexing.rs:178`, a tuple index's storage
@@ -185,6 +185,10 @@ Each slice is a cut-over that deletes the old form, so `cargo build` lists
 its sites. They are in dependency order.
 
 ### D1. Delete the checker's AST integer evaluator (R2694)
+
+Landed 2026-11-29: the four callers read the builder's folded constant
+(`ct_int_index` in `indexing.rs`, and the local `comptime` fold in
+`statements.rs`).
 
 - Delete `Checker::eval_ct` and `eval_ct_integer`. The four callers read
   `compile_dependent_ct_expr(expr)` folded, and take its constant

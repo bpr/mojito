@@ -8,6 +8,10 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- A tuple index and a body's own `comptime` integer constant fold through
+  the one compile-time builder instead of a checker-private walk over
+  `Int` arithmetic syntax, so they accept what every other compile-time
+  position folds (R2694).
 - The bundled library's `len`, `range`, `print`, `repr`, `next`,
   `reversed`, `slice`, `alloc`, `Identifiable`, `OptionalReg`, and its
   pointer, float, and origin aliases link under their module-qualified

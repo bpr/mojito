@@ -2507,8 +2507,13 @@ impl Checker {
                 } else {
                     // A fold through an `Int` constant is an `Int`, which
                     // the binding takes from its inferred type.
-                    match self.eval_ct_integer(value) {
-                        Ok(CtValue::IntLiteral(literal)) => Ok(literal),
+                    match self
+                        .compile_dependent_ct_expr(value)
+                        .ok()
+                        .as_ref()
+                        .and_then(ParamExpr::as_constant)
+                    {
+                        Some(CtValue::IntLiteral(literal)) => Ok(literal.clone()),
                         _ => Err(()),
                     }
                 };

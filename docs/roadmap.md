@@ -158,23 +158,6 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2694 The checker folds a compile-time `Int` with an AST evaluator
-  of its own beside the one builder**
-
-  `Checker::eval_ct` and `eval_ct_integer` (`checker/constraints.rs:69`)
-  walk `Expr` syntax for `Int` arithmetic, where every other compile-time
-  expression is built and folded by `compile_dependent_ct_expr`.
-  - Sites: `indexing.rs:167`, `indexing.rs:178`, `indexing.rs:1419`
-    (`tuple_storage_element`), and `statements.rs:2510`, plus the two
-    definitions.
-  - Delete both functions. Each caller reads the builder's folded
-    expression and takes its constant.
-  - Acceptance: `rg 'fn eval_ct' crates/mojito-checker` finds nothing, and
-    the tuple-index fixtures under `assets/ok` print as before.
-  - Plan: `docs/comptime-evaluator-plan.md` §D1.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2695 A compile-time call picks its callee by the name it spells,
   not by the overload the call check resolved**
 

@@ -63,58 +63,6 @@ impl MemberBodyError {
 }
 
 impl Checker {
-    /// Evaluate a compile-time `Int` expression: literals, `comptime` constants,
-    /// and `+ - * // % **` / unary `-`. Rejects anything non-comptime (a value
-    /// parameter, a call, a non-`Int` operation).
-    pub(super) fn eval_ct(
-        &self,
-        expr: &Expr,
-    ) -> Result<mojito_common::literal::IntLiteral, TypeError> {
-        match self.eval_ct_integer(expr)? {
-            CtValue::IntLiteral(value) => Ok(value),
-            CtValue::Int(value) => Ok(value.into()),
-            _ => Err(TypeError::NotComptime(
-                "unsupported comptime operation".to_string(),
-            )),
-        }
-    }
-
-    /// The integer `expr` folds to, with the operators of its operands'
-    /// types: a literal pair's, or `Int`'s once an `Int` constant takes part.
-    pub(super) fn eval_ct_integer(&self, expr: &Expr) -> Result<CtValue, TypeError> {
-        match &expr.kind {
-            ExprKind::Int(n) => Ok(CtValue::IntLiteral(n.clone())),
-            ExprKind::Identifier(name) => self.module_comptime(name).ok_or_else(|| {
-                // A bare struct value parameter (`SIMD[d, length]`) is
-                // upstream's `use 'Self.length'` error, not a missing constant.
-                if self.is_enclosing_struct_param(name) {
-                    TypeError::UnqualifiedStructParam(name.clone())
-                } else {
-                    TypeError::NotComptime(name.clone())
-                }
-            }),
-            ExprKind::Prefix(PrefixOp::Neg, e) => {
-                mojito_types::param_expr::fold::fold_neg(&self.eval_ct_integer(e)?)
-                    .map_err(param_error)
-            }
-            ExprKind::Prefix(PrefixOp::Pos, e) => self.eval_ct_integer(e),
-            ExprKind::Infix(op, l, r) => {
-                let (a, b) = (self.eval_ct_integer(l)?, self.eval_ct_integer(r)?);
-                match mojito_types::param_expr::fold::fold_infix(*op, &a, &b)
-                    .map_err(param_error)?
-                {
-                    folded @ (CtValue::IntLiteral(_) | CtValue::Int(_)) => Ok(folded),
-                    _ => Err(TypeError::NotComptime(
-                        "unsupported comptime operation".to_string(),
-                    )),
-                }
-            }
-            _ => Err(TypeError::NotComptime(
-                "not a comptime Int expression".to_string(),
-            )),
-        }
-    }
-
     /// Fold every closed top-level constant of `stmts` once, in source
     /// order, with the one parameter-expression builder: an integer literal
     /// into the module's constants and the program's table every symbol
