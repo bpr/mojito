@@ -89,6 +89,27 @@ failing corpus trial to its file through the harness); a
 fixture that is red today waits for the entry that owns it, so the tier
 stays green until something regresses.
 
+### Stdlib-name literals
+
+`scripts/check-stdlib-names` (a `scripts/check` step, under a second) keeps
+compiler code from naming more bundled library declarations by their
+spelling. It counts, per file under `crates/`, the string literals that spell
+a top-level `struct`, `trait`, or `comptime` name from `stdlib/std` (or `Int`
+and `UInt`), alone or followed by `.member`, `[`, `$`, or punctuation, and
+compares the counts with `conformance/stdlib-names.tsv`. Comments, character
+literals, test code (`tests/` directories, `tests.rs`, `*_tests.rs`, and
+`#[cfg(test)]` items), `mojito-runtime`, and the lang-item table
+(`crates/mojito-ast/src/lang_items.rs`) are not counted. A file whose count
+grows fails with the sites `HEAD` lacks; a name the compiler needs belongs in
+the lang-item table. A file whose count falls fails too, printing the lowered
+row, so the manifest stays tight.
+
+```sh
+scripts/check-stdlib-names                 # compare with the manifest
+scripts/check-stdlib-names --update        # rewrite it after a drop
+scripts/check-stdlib-names --list [FILE]   # every counted site
+```
+
 ## CLI Usage
 
 Run a compiler stage over a file:

@@ -10230,6 +10230,10 @@ retained on purpose and re-probed rather than fixed; they are listed in
   - Declare upstream's `_malloc` (its `pop`/external crossing) and route
     `_RawAlloc` through it, then delete the static arm.
   - Related: R146 (the path gate) and R36 (`Layout` alignment).
+  - Probe: `scripts/check-stdlib-names --list` shows the 9
+    `Pointer.alloc`/`alloc_aligned`/`unsafe_dangling` spellings in
+    `vm/builtins.rs`, `vm/dispatch.rs`, and Pliron's `lower/calls.rs`;
+    landing this deletes their rows of `conformance/stdlib-names.tsv`.
   - Found while landing R2417 (2026-11-20).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -10733,6 +10737,9 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     error, and `list.mojo`, `string.mojo`, and `dict.mojo` fail their
     checks, since the file's declarations are renamed while the checker
     still recognizes them by spelling.
+  - Probe: `scripts/check-stdlib-names --list crates/mojito-module/src/module.rs`
+    shows `implicit_public_identity`'s 68 spellings; landing this lowers
+    its row of `conformance/stdlib-names.tsv`.
   - Found while landing R605 (2026-10-10).
   - Depends on R2681 (the lang-item table), and R2683, R2684, R2685,
     R2686, and R2687, whose spelling tests break once the names are
@@ -11370,6 +11377,10 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - The lever: key by the linked struct's `ParamDecl`s, keeping a table
     only for a seam program linked without the library.
   - Done when no table names a type the bundled library declares.
+  - Probe: `scripts/check-stdlib-names --list
+    crates/mojito-checker/src/checker/type_resolution.rs` shows the 20
+    spellings the tables' callers pass; landing this lowers its row of
+    `conformance/stdlib-names.tsv`.
   - Found while landing R2125 (2026-11-12).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -12869,6 +12880,10 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     the per-conformer synthesis cannot hash and a hand-written `__hash__`
     signature. It goes with the synthesis: the reason is then the
     trait's default body's own `_field_conforms_to_error` assertion.
+  - Probe: `scripts/check-stdlib-names --list
+    crates/mojito-comptime/src/comptime/synth.rs` shows the synthesis's 9
+    trait and `Bool` spellings; landing this deletes its row of
+    `conformance/stdlib-names.tsv`.
   - Found while landing R1383 (2026-10-26), refiled from R269.
   - Depends on R77 and R1210.
   - Model: Fable, Not Planned.
@@ -14451,27 +14466,6 @@ residue found inside a task moves to the task that owns its fix.
 ### Packaging, Artifacts, And Developer Tooling
 
 Track: `tooling`.
-
-- [ ] **R2680 Nothing stops new code from testing a stdlib name by its
-  spelling**
-
-  The Redesign E census counts 839 stdlib-name string literals in
-  compiler code, and no check keeps the count from growing while the
-  entries that remove them land.
-  - The census and its script are in `E-stdlib-names-census.md` (repo
-    root).
-  - Add `scripts/check-stdlib-names`. It runs the census and compares
-    per-file counts with a committed manifest,
-    `conformance/stdlib-names.tsv`.
-  - A file whose count grows, or a new file, fails with its new sites
-    listed. A file whose count drops prints the lowered row to commit.
-  - The lang-item table, `crates/mojito-ast/src/lang_items.rs`, is the
-    one file exempt from the count.
-  - Run it from `scripts/check` beside the parity-manifest step. It must
-    take seconds.
-  - Found by the Redesign E census (2026-11-28).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R1954 An older artifact's parameterized associated type keeps
   its one-binder pack arguments**

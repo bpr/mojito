@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- `scripts/check-stdlib-names`, run from `scripts/check`, counts the string
+  literals compiler code spells a bundled library declaration's name with,
+  per file, against `conformance/stdlib-names.tsv`, and fails when a count
+  grows (listing the new sites) or falls (printing the lowered row), so no
+  new code tests a stdlib name by its spelling; the lang-item table is
+  exempt. The parser's origin-binder bound reads `Origin`'s lang-item row
+  (R2680).
 - The type printer, the symbol mangler's overload and instance keys, the
   reflected type names, the native backend's `DType` text, and the
   comptime-crossing diagnostics spell each builtin kind by its lang-item

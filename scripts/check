@@ -19,6 +19,7 @@ run_step() {
 
 run_step "roadmap lint" scripts/roadmap.py lint
 run_step "parity manifest" scripts/check-parity-manifest
+run_step "stdlib-name literals" scripts/check-stdlib-names
 
 run_step "cargo fmt --all --check" cargo fmt --all --check
 

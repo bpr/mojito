@@ -2,6 +2,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_ast::lang_items::LangItem;
 
 impl<I: Iterator<Item = Result<(Token, Span), LexError>>> Parser<I> {
     /// Parses a type annotation as the expression upstream keeps: one whole
@@ -553,7 +554,7 @@ fn type_param_bound(expr: &Expr) -> Result<TypeParamBound, ParseError> {
         if let ExprKind::Identifier(_) = &member.kind {
             bound.bounds.push((*member).clone());
         } else if let Some(mutability) = origin_binder_mutability(member) {
-            bound.bounds.push(named("Origin"));
+            bound.bounds.push(named(LangItem::Origin.name()));
             bound.origin_mutability = Some(mutability);
         } else if let Some(name) = empty_application(member) {
             bound.bounds.push(named(name));
@@ -607,7 +608,9 @@ fn empty_application(member: &Expr) -> Option<&str> {
 fn origin_binder_mutability(member: &Expr) -> Option<Expr> {
     let (head, args) = member.bracket_application()?;
     match (head, args.as_ref()) {
-        ("Origin", [mojito_ast::ast::ParamArg::Named { name, value }]) if name == "mut" => {
+        (head, [mojito_ast::ast::ParamArg::Named { name, value }])
+            if head == LangItem::Origin.name() && name == "mut" =>
+        {
             match value.as_ref() {
                 mojito_ast::ast::ParamArg::Value(mutability) => Some(mutability.clone()),
                 mojito_ast::ast::ParamArg::Named { .. } => None,

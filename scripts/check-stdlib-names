@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""Keep compiler code from naming more stdlib declarations by their spelling.
+
+A *site* is a Rust string literal in compiler code that spells a declaration
+the bundled library makes: a top-level `struct`, `trait`, or `comptime` in
+`stdlib/std/**/*.mojo`, or `Int`/`UInt`, which Mojito keeps as scalar kinds.
+The literal is the name exactly, or the name followed by `.member`, `[`, `$`,
+or another non-word character. A literal holding whitespace is a diagnostic
+sentence and counts only when it is exactly a name. The compiler should name
+those declarations through their lang-item rows
+(`crates/mojito-ast/src/lang_items.rs`, the one file exempt), so the count
+only falls.
+
+Compiler code is every `.rs` file under `crates/` except `mojito-runtime`,
+`tests/` directories, `tests.rs` and `*_tests.rs` files, and items marked
+`#[cfg(test)]`. Comments and character literals are skipped.
+
+`conformance/stdlib-names.tsv` records each file's count. The check fails
+when a file's count grows or a new file has sites, listing the sites that are
+new against `HEAD`. It also fails on a count that fell, printing the lowered
+row, so the manifest stays a tight ratchet; `--update` rewrites it.
+
+Usage:
+  scripts/check-stdlib-names            compare with the manifest
+  scripts/check-stdlib-names --update   rewrite the manifest
+  scripts/check-stdlib-names --list [FILE...]   print every site
+"""
+
+from __future__ import annotations
+
+import argparse
+import bisect
+import re
+import subprocess
+import sys
+from collections import Counter
+from dataclasses import dataclass
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+MANIFEST = ROOT / "conformance" / "stdlib-names.tsv"
+EXEMPT = {"crates/mojito-ast/src/lang_items.rs"}
+HEADER = "file\tsites"
+PREAMBLE = (
+    "# Stdlib-name string literals per compiler file; scripts/check-stdlib-names\n"
+    "# fails when a count grows or falls. Regenerate with --update after a drop.\n"
+)
+
+
+@dataclass(frozen=True)
+class Site:
+    line: int
+    literal: str
+    source: str
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--update", action="store_true", help="rewrite the manifest")
+    parser.add_argument("--list", nargs="*", metavar="FILE", help="print sites")
+    args = parser.parse_args()
+
+    names = stdlib_names()
+    sites = {rel: found for rel in compiler_files() if (found := file_sites(rel, read(rel), names))}
+
+    if args.list is not None:
+        for rel in sorted(args.list or sites):
+            for site in sites.get(rel, []):
+                print(f"{rel}:{site.line}: \"{site.literal}\"  {site.source}")
+        return 0
+    if args.update:
+        write_manifest({rel: len(found) for rel, found in sites.items()})
+        print(f"wrote {MANIFEST.relative_to(ROOT)}: {sum(map(len, sites.values()))} sites")
+        return 0
+    return compare(sites, read_manifest(), names)
+
+
+def stdlib_names() -> set[str]:
+    decl = re.compile(r"^(?:@\S+\s+)*(?:struct|trait|comptime)\s+([A-Z]\w*)", re.M)
+    names = {
+        m.group(1)
+        for path in (ROOT / "stdlib" / "std").rglob("*.mojo")
+        for m in decl.finditer(path.read_text())
+    }
+    return {n for n in names if len(n) > 1} | {"Int", "UInt"}
+
+
+def compiler_files() -> list[str]:
+    files = []
+    for path in sorted((ROOT / "crates").rglob("*.rs")):
+        rel = path.relative_to(ROOT)
+        if (
+            "tests" in rel.parts
+            or "mojito-runtime" in rel.parts
+            or path.name == "tests.rs"
+            or path.name.endswith("_tests.rs")
+            or rel.as_posix() in EXEMPT
+        ):
+            continue
+        files.append(rel.as_posix())
+    return files
+
+
+def file_sites(rel: str, text: str, names: set[str]) -> list[Site]:
+    lines = text.splitlines()
+    starts = [0] + [m.end() for m in re.finditer("\n", text)]
+    sites = []
+    for offset, literal in string_literals(text):
+        if is_site(literal, names):
+            line = bisect.bisect_right(starts, offset)
+            sites.append(Site(line, literal, lines[line - 1].strip()[:160]))
+    return sites
+
+
+def read(rel: str) -> str:
+    return (ROOT / rel).read_text()
+
+
+def compare(sites: dict[str, list[Site]], manifest: dict[str, int], names: set[str]) -> int:
+    grew, fell = [], []
+    for rel in sorted(set(sites) | set(manifest)):
+        now, was = len(sites.get(rel, [])), manifest.get(rel, 0)
+        if now > was:
+            grew.append((rel, was, now))
+        elif now < was:
+            fell.append((rel, was, now))
+
+    for rel, was, now in grew:
+        label = "not in the manifest" if was == 0 else f"{was} -> {now}"
+        print(f"stdlib-name literals grew in {rel} ({label}):", file=sys.stderr)
+        for site in new_sites(rel, sites[rel], now - was, names):
+            print(f"  {rel}:{site.line}: \"{site.literal}\"  {site.source}", file=sys.stderr)
+    if grew:
+        print(
+            "Name these declarations through their lang-item rows "
+            "(crates/mojito-ast/src/lang_items.rs) instead of by spelling.",
+            file=sys.stderr,
+        )
+    if fell:
+        print("stdlib-name literals fell; commit the lowered rows "
+              "(scripts/check-stdlib-names --update writes them):", file=sys.stderr)
+        for rel, _was, now in fell:
+            print(f"  {rel}\t{now}" if now else f"  delete the row for {rel}", file=sys.stderr)
+    if grew or fell:
+        return 1
+    print(f"stdlib-name literals: {sum(manifest.values())} sites in {len(manifest)} files, unchanged")
+    return 0
+
+
+def new_sites(rel: str, current: list[Site], growth: int, names: set[str]) -> list[Site]:
+    """The sites `HEAD`'s copy of `rel` lacks, or all of them if that finds too few."""
+    head = subprocess.run(
+        ["git", "show", f"HEAD:{rel}"], cwd=ROOT, capture_output=True, text=True
+    )
+    if head.returncode != 0:
+        return current
+    old = Counter((s.literal, s.source) for s in file_sites(rel, head.stdout, names))
+    added = []
+    for site in current:
+        key = (site.literal, site.source)
+        if old[key]:
+            old[key] -= 1
+        else:
+            added.append(site)
+    return added if len(added) >= growth else current
+
+
+def read_manifest() -> dict[str, int]:
+    if not MANIFEST.exists():
+        return {}
+    rows = {}
+    for line in MANIFEST.read_text().splitlines():
+        if not line or line.startswith("#") or line == HEADER:
+            continue
+        rel, count = line.split("\t")
+        rows[rel] = int(count)
+    return rows
+
+
+def write_manifest(counts: dict[str, int]) -> None:
+    body = "".join(f"{rel}\t{counts[rel]}\n" for rel in sorted(counts))
+    MANIFEST.write_text(f"{PREAMBLE}{HEADER}\n{body}")
+
+
+def is_site(literal: str, names: set[str]) -> bool:
+    head = re.match(r"[A-Za-z_]\w*", literal)
+    if not head or head.group(0) not in names:
+        return False
+    rest = literal[head.end():]
+    if rest == "":
+        return True
+    return not re.match(r"\w", rest) and not re.search(r"\s", literal)
+
+
+# Normal mode looks only for what starts a literal, a comment, or a test item;
+# skip mode, inside a `#[cfg(test)]` item, also tracks brackets and `;`.
+_LITERAL = r"""
+    (?P<line_comment>//[^\n]*)
+  | (?P<block_comment>/\*)
+  | (?<![\w])(?P<raw>b?r(?P<hashes>\#*)")
+  | (?<![\w])(?P<string>b?"(?P<body>(?:[^"\\]|\\.)*)")
+  | (?P<char>b?'(?:[^'\\\n]|\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|.))')
+"""
+_NORMAL = re.compile(_LITERAL + r"| (?P<cfg_test>\#\[cfg\(test\)\])", re.X | re.S)
+_SKIP = re.compile(_LITERAL + r"| (?P<open>[{(\[]) | (?P<close>[})\]]) | (?P<semi>;)", re.X | re.S)
+_BLOCK = re.compile(r"/\*|\*/")
+
+
+def string_literals(text: str):
+    """Yield `(offset, contents)` for every string literal outside test items."""
+    pos, skipping, depth, opened_brace = 0, False, 0, False
+    while True:
+        m = (_SKIP if skipping else _NORMAL).search(text, pos)
+        if not m:
+            return
+        pos = m.end()
+        kind = next(k for k in ("line_comment", "block_comment", "raw", "string", "char",
+                                "cfg_test", "open", "close", "semi") if m.groupdict().get(k))
+        if kind == "block_comment":
+            pos = _skip_block_comment(text, pos)
+        elif kind == "raw":
+            end = text.find('"' + m.group("hashes"), pos)
+            end = len(text) if end < 0 else end
+            if not skipping:
+                yield m.start(), text[pos:end]
+            pos = end + 1 + len(m.group("hashes"))
+        elif kind == "string":
+            if not skipping:
+                yield m.start(), m.group("body")
+        elif kind == "cfg_test":
+            skipping, depth, opened_brace = True, 0, False
+        elif kind == "open":
+            depth += 1
+            opened_brace |= depth == 1 and m.group("open") == "{"
+        elif kind == "close":
+            depth -= 1
+            if depth == 0 and opened_brace and m.group("close") == "}":
+                skipping = False
+        elif kind == "semi" and depth == 0:
+            skipping = False
+
+
+def _skip_block_comment(text: str, pos: int) -> int:
+    depth = 1
+    while depth:
+        m = _BLOCK.search(text, pos)
+        if not m:
+            return len(text)
+        depth += 1 if m.group(0) == "/*" else -1
+        pos = m.end()
+    return pos
+
+
+if __name__ == "__main__":
+    sys.exit(main())
