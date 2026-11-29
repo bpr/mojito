@@ -3,6 +3,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_ast::lang_items::LangItem;
 
 /// The origin `X` a raw-origin argument `X._mlir_origin` reads: upstream's
 /// `!lit.origin` attribute the `Origin` value `X` holds, spelled as a value
@@ -54,10 +55,10 @@ pub(in crate::checker) trait OriginDecls {
 pub(in crate::checker) fn is_address_space_operand(expr: &Expr, decls: &[ParamDecl]) -> bool {
     let names_type = |expression: &Expr| {
         matches!(&expression.kind, ExprKind::Identifier(name)
-            if name == mojito_types::types::ADDRESS_SPACE_TYPE_NAME)
+            if name == LangItem::AddressSpace.linked())
     };
     match &expr.kind {
-        ExprKind::Call { name, .. } => name == mojito_types::types::ADDRESS_SPACE_TYPE_NAME,
+        ExprKind::Call { name, .. } => name == LangItem::AddressSpace.linked(),
         ExprKind::Member { object, .. } if names_type(object) => true,
         _ if super::super::inference::contextual_root_span(expr).is_some() => true,
         _ => origin_binder_name(expr).is_some_and(|name| {

@@ -43,6 +43,7 @@ use super::indexing::SubscriptLValue;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::ast::{BindingMode, DestructureTarget, DestructureTargetKind, SequenceTarget};
+use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::{CheckedTupleUnpackElement, DeclaredLeaf};
 use mojito_types::origin::{Mutability, Origin, OriginPlace, RefTy};
 
@@ -243,10 +244,11 @@ impl Checker {
         let (anchor, ty, _) =
             self.anchor_subject(&synth, &anchor_name, value, true, ret, in_loop)?;
         self.require_sized(&ty)?;
-        let check_list_length = builtin_stub("check_list_length");
-        if self.lookup(&check_list_length).is_none() {
+        let check_list_length = LangItem::CheckListLength.linked();
+        if self.lookup(check_list_length).is_none() {
             return Err(TypeError::Unsupported(format!(
-                "sequence destructuring needs the bundled '{STUBS_MODULE}' module"
+                "sequence destructuring needs the bundled '{}' module",
+                LangItem::CheckListLength.module()
             )));
         }
         if !self.raising_allowed() {
@@ -255,7 +257,7 @@ impl Checker {
             ));
         }
         let length_check = synth.stmt(StmtKind::Expr(synth.expr(ExprKind::Call {
-            name: check_list_length,
+            name: check_list_length.to_string(),
             param_args: Vec::new(),
             args: vec![
                 synth.identifier(&anchor_name),

@@ -6,6 +6,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::ast::trait_entry_names;
+use mojito_ast::lang_items::LangItem;
 use mojito_types::types::{TYPE_OF_ALL_TYPES, TyKind};
 
 /// Materialize the `Copyable` trait's default `copy` method (current Mojo:
@@ -223,7 +224,7 @@ pub(super) fn synthesize_hashable_hash(program: &mut [Stmt]) {
                     ExprKind::Index {
                         object: Box::new(Expr::new(ExprKind::Identifier("Some".to_string()), span)),
                         index: Box::new(Expr::new(
-                            ExprKind::Identifier(mojito_checker::checker::hasher_trait()),
+                            ExprKind::Identifier(LangItem::Hasher.linked().to_string()),
                             span,
                         )),
                     },

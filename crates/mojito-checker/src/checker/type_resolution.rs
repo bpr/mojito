@@ -6,6 +6,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::ast::FunctionTypeExpr;
+use mojito_ast::lang_items::{LangItem, LangMethod};
 use mojito_checked::checked::BracketBound as BoundAttribute;
 use mojito_types::origin::CallableEnvironment;
 use mojito_types::symbol_ref::SymbolRef;
@@ -1738,7 +1739,7 @@ impl Checker {
         }
         // The declared `Pointer` struct's applications are the compiler's
         // pointer type (`Ty::new` folds them), so its bracket binds here.
-        if name == mojito_types::types::POINTER_TYPE_NAME {
+        if name == LangItem::Pointer.linked() {
             return self.pointer_type(args);
         }
         if let Some(info) = self.structs.get(name) {
@@ -4163,7 +4164,7 @@ impl Checker {
     /// default (`H: Hasher = default_hasher`); a seam program without the
     /// stdlib keeps the element-only spelling.
     pub(super) fn nominal_set(&self, element: Ty) -> Ty {
-        match self.default_hasher_argument(mojito_types::types::SET_TYPE_NAME) {
+        match self.default_hasher_argument(LangItem::Set.linked()) {
             Some(hasher) => mojito_types::types::set_type_with(element, hasher),
             None => set_type(element),
         }
@@ -4172,7 +4173,7 @@ impl Checker {
     /// `Dict[K, V]` with the hasher argument filled from the linked
     /// declaration's default; see [`Self::nominal_set`].
     pub(super) fn nominal_dict(&self, key: Ty, value: Ty) -> Ty {
-        match self.default_hasher_argument(mojito_types::types::DICT_TYPE_NAME) {
+        match self.default_hasher_argument(LangItem::Dict.linked()) {
             Some(hasher) => mojito_types::types::dict_type_with(key, value, hasher),
             None => dict_type(key, value),
         }
@@ -4187,7 +4188,10 @@ impl Checker {
                 bounds,
                 default: Some(default),
                 ..
-            } if bounds.iter().any(|bound| *bound == super::hasher_trait()) => {
+            } if bounds
+                .iter()
+                .any(|bound| bound == LangItem::Hasher.linked()) =>
+            {
                 Some((*default).clone())
             }
             _ => None,
@@ -4202,13 +4206,13 @@ impl Checker {
         argument: &mojito_ast::ast::ParamArg,
     ) -> Result<Ty, TypeError> {
         let hasher = self.collection_type_argument(collection, argument)?;
-        let hasher_trait = super::hasher_trait();
-        if !self.conforms_to(&hasher, &hasher_trait) {
+        let hasher_trait = LangItem::Hasher.linked();
+        if !self.conforms_to(&hasher, hasher_trait) {
             return Err(TypeError::TraitNotSatisfied {
                 param: "H".to_string(),
                 ty: hasher.to_string(),
-                reason: self.trait_failure_reason(&hasher, &hasher_trait),
-                trait_name: hasher_trait,
+                reason: self.trait_failure_reason(&hasher, hasher_trait),
+                trait_name: hasher_trait.to_string(),
             });
         }
         Ok(hasher)
@@ -4225,13 +4229,13 @@ impl Checker {
         let bracket = self.pointer_bracket(args)?;
         let Some(element) = bracket.element else {
             return Err(TypeError::BadCall {
-                func: mojito_types::types::POINTER_TYPE_NAME.to_string(),
+                func: LangItem::Pointer.linked().to_string(),
                 reason: "failed to infer parameter 'T'".to_string(),
             });
         };
         let Some((origin, mutability)) = bracket.origin else {
             return Err(TypeError::CannotInferParam {
-                name: mojito_types::types::POINTER_TYPE_NAME.to_string(),
+                name: LangItem::Pointer.linked().to_string(),
                 param: "origin".to_string(),
             });
         };
@@ -4270,7 +4274,7 @@ impl Checker {
         args: &[mojito_ast::ast::ParamArg],
     ) -> Result<PointerBracket, TypeError> {
         use mojito_ast::ast::ParamArg;
-        let name = mojito_types::types::POINTER_TYPE_NAME;
+        let name = LangItem::Pointer.linked();
         let keywords = mojito_ast::call::bracket_keywords(args);
         let slots = mojito_ast::call::match_parameter_slots(POINTER_PARAMS, &keywords)
             .map_err(|error| error.into_type_error(name))?;
@@ -4414,7 +4418,7 @@ impl Checker {
             ParamArg::Value(expr) if super::inference::contextual_root_span(expr).is_some() => {
                 rewritten = ParamArg::Value(super::inference::with_contextual_root(
                     expr,
-                    &ExprKind::Identifier(mojito_types::types::ADDRESS_SPACE_TYPE_NAME.to_string()),
+                    &ExprKind::Identifier(LangItem::AddressSpace.linked().to_string()),
                 ));
                 &rewritten
             }
@@ -4423,7 +4427,7 @@ impl Checker {
         let found = self.slot_value(value)?;
         mojito_types::types::AddressSpaceSlot::of_value(&found).ok_or_else(|| {
             TypeError::TypeMismatch {
-                expected: mojito_types::types::ADDRESS_SPACE_TYPE_NAME.to_string(),
+                expected: LangItem::AddressSpace.linked().to_string(),
                 found: found.to_string(),
                 context: "a pointer's address space".to_string(),
             }
@@ -4556,11 +4560,8 @@ impl Checker {
                         "a spread type argument takes a pack or a type list".to_string(),
                     )
                 })?;
-                let spread = mojito_types::types::spread_arguments(
-                    mojito_types::types::TUPLE_TYPE_NAME,
-                    &list,
-                )
-                .map_err(param_error)?;
+                let spread = mojito_types::types::spread_arguments(LangItem::Tuple.linked(), &list)
+                    .map_err(param_error)?;
                 elems.extend(spread.into_iter().filter_map(|argument| match argument {
                     TyArg::Ty(ty) => Some(ty),
                     TyArg::Val(_) | TyArg::Origin(_) => None,
@@ -5218,9 +5219,7 @@ impl Checker {
     /// ahead of the structs, R1846), nor over a `_` width a binding's
     /// initializer solves (R1790), which only the positional reader holds.
     fn simd_declared_application(&self, args: &[mojito_ast::ast::ParamArg]) -> bool {
-        self.structs
-            .contains_key(mojito_types::types::SIMD_TYPE_NAME)
-            && !args.iter().any(is_hole_argument)
+        self.structs.contains_key(LangItem::Simd.linked()) && !args.iter().any(is_hole_argument)
     }
 
     /// Resolve `SIMD[DType.<dt>, width]` from its two positional arguments
@@ -5260,7 +5259,7 @@ impl Checker {
         if !self.simd_declared_application(args) {
             return self.simd_type(args);
         }
-        let name = mojito_types::types::SIMD_TYPE_NAME;
+        let name = LangItem::Simd.linked();
         let info = &self.structs[name];
         let decls = info.decls().into_owned();
         let BoundParameters {
@@ -5279,12 +5278,8 @@ impl Checker {
         args: &[mojito_ast::ast::ParamArg],
     ) -> Result<(Ty, DeclaredAttributes), TypeError> {
         let (dtype, width, attributes) = self.positional_simd_dims(args)?;
-        let attributes = DeclaredAttributes::of_builtin(
-            mojito_types::types::SIMD_TYPE_NAME,
-            SIMD_PARAMS,
-            args,
-            attributes,
-        )?;
+        let attributes =
+            DeclaredAttributes::of_builtin(LangItem::Simd.linked(), SIMD_PARAMS, args, attributes)?;
         Ok((simd_of(dtype, width)?, attributes))
     }
 
@@ -5339,15 +5334,12 @@ impl Checker {
         let by_symbol = || {
             mojito_types::types::simd_length_converted(
                 &self.param_context,
-                mojito_symbol::symbol::SIMD_LENGTH_FROM_INT,
+                LangMethod::SimdLengthFromInt.symbol(),
                 lanes,
             )
             .ok()
         };
-        if !self
-            .structs
-            .contains_key(mojito_types::types::SIMD_LENGTH_TYPE_NAME)
-        {
+        if !self.structs.contains_key(LangItem::SimdLength.linked()) {
             return by_symbol();
         }
         // A field type resolved before the bundled `SIMDLength`'s
@@ -5855,7 +5847,7 @@ fn pointer_spelling(
     };
     format!(
         "{}[{element}, {origin}, address_space=_]",
-        mojito_types::types::POINTER_TYPE_NAME
+        LangItem::Pointer.linked()
     )
 }
 

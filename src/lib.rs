@@ -1,4 +1,4 @@
-pub use mojito_ast::{ast, call};
+pub use mojito_ast::{ast, call, lang_items};
 pub use mojito_checked::package as checked_package;
 pub use mojito_checked::unit as checked_unit;
 pub use mojito_checked::{checked, declaration};

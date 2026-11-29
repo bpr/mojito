@@ -12,8 +12,9 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_ast::lang_items::LangItem;
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{PARAMETER_LIST_TYPE_NAME, TYPE_LIST_TYPE_NAME, TyKind};
+use mojito_types::types::TyKind;
 
 /// Every parameter list of an older artifact that declares a pack as one
 /// binder, by the owner of its binders.
@@ -114,7 +115,7 @@ impl Decoder {
                     id: visible_id,
                     name,
                     ty: TyKind::Struct(
-                        SymbolRef::new(PARAMETER_LIST_TYPE_NAME),
+                        SymbolRef::from(LangItem::ParameterList),
                         vec![TyArg::Ty(element), TyArg::Val(CtValue::Expr(reference))],
                     )
                     .into(),
@@ -164,7 +165,7 @@ impl Decoder {
                 };
                 let reference = list.list_reference(list.id());
                 let visible_ty = TyKind::Struct(
-                    SymbolRef::new(TYPE_LIST_TYPE_NAME),
+                    SymbolRef::from(LangItem::TypeList),
                     vec![
                         TyArg::Val(trait_value),
                         TyArg::Val(CtValue::Expr(reference)),

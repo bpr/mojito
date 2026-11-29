@@ -5,6 +5,7 @@
 //! of `checker.rs` lets [`CtValue`](crate::ct::CtValue) represent `Type(Ty)`
 //! without making the checker the owner of all type-level facts.
 
+use mojito_ast::lang_items::LangItem;
 use std::collections::HashMap;
 use std::fmt;
 use std::ops::{Deref, DerefMut};
@@ -243,7 +244,7 @@ impl SimdWidth {
         if !length.meta().as_value().is_some_and(is_simd_length) {
             return Err(ParamError::TypeMismatch {
                 operation: "SIMD width".to_string(),
-                expected: SIMD_LENGTH_TYPE_NAME.to_string(),
+                expected: LangItem::SimdLength.name().to_string(),
                 found: length.meta().to_string(),
             });
         }
@@ -397,7 +398,7 @@ impl LitOriginMut {
         {
             return Err(ParamError::TypeMismatch {
                 operation: "'!lit.origin' mutability".to_string(),
-                expected: BOOL_TYPE_NAME.to_string(),
+                expected: LangItem::Bool.name().to_string(),
                 found: mutability.meta().to_string(),
             });
         }
@@ -471,7 +472,7 @@ impl AddressSpaceSlot {
         if !space.meta().as_value().is_some_and(is_address_space) {
             return Err(ParamError::TypeMismatch {
                 operation: "pointer address space".to_string(),
-                expected: ADDRESS_SPACE_TYPE_NAME.to_string(),
+                expected: LangItem::AddressSpace.name().to_string(),
                 found: space.meta().to_string(),
             });
         }
@@ -559,28 +560,28 @@ impl fmt::Display for AddressSpaceSlot {
             Some(4) => "CONSTANT",
             Some(5) => "LOCAL",
             Some(7) => "SHARED_CLUSTER",
-            Some(space) => return write!(f, "{ADDRESS_SPACE_TYPE_NAME}({space})"),
+            Some(space) => return write!(f, "{}({space})", LangItem::AddressSpace.name()),
             None => return write!(f, "{}", self.expr().expect("a symbolic slot")),
         };
-        write!(f, "{ADDRESS_SPACE_TYPE_NAME}.{name}")
+        write!(f, "{}.{name}", LangItem::AddressSpace.name())
     }
 }
 
 /// Upstream's `AddressSpace` (`std.memory.address_space`), the type of a
 /// pointer's address-space slot.
 pub fn address_space_ty() -> Ty {
-    TyKind::Struct(SymbolRef::new(ADDRESS_SPACE_TYPE_NAME), Vec::new()).into()
+    TyKind::Struct(SymbolRef::from(LangItem::AddressSpace), Vec::new()).into()
 }
 
 /// Whether `ty` is upstream's `AddressSpace`.
 pub fn is_address_space(ty: &Ty) -> bool {
-    matches!(ty.kind(), TyKind::Struct(name, args) if name == ADDRESS_SPACE_TYPE_NAME && args.is_empty())
+    matches!(ty.kind(), TyKind::Struct(name, args) if name == LangItem::AddressSpace.linked() && args.is_empty())
 }
 
 /// The closed `AddressSpace(space)`: its one `SIMDLength` field `_value`.
 pub fn address_space_value(space: u32) -> CtValue {
     CtValue::Struct {
-        name: SymbolRef::new(ADDRESS_SPACE_TYPE_NAME),
+        name: SymbolRef::from(LangItem::AddressSpace),
         fields: vec![(
             ADDRESS_SPACE_VALUE_FIELD.to_string(),
             simd_length_value(i64::from(space)),
@@ -613,7 +614,7 @@ pub fn address_space_of_value(value: &CtValue) -> Option<u32> {
     let CtValue::Struct { name, fields } = value else {
         return None;
     };
-    if name != ADDRESS_SPACE_TYPE_NAME {
+    if name != LangItem::AddressSpace.linked() {
         return None;
     }
     let [(_, length)] = fields.as_slice() else {
@@ -628,12 +629,12 @@ pub fn address_space_of_value(value: &CtValue) -> Option<u32> {
 
 /// Upstream's `SIMDLength`, the type of a `SIMD` width slot.
 pub fn simd_length_ty() -> Ty {
-    TyKind::Struct(SymbolRef::new(SIMD_LENGTH_TYPE_NAME), Vec::new()).into()
+    TyKind::Struct(SymbolRef::from(LangItem::SimdLength), Vec::new()).into()
 }
 
 /// Whether `ty` is upstream's `SIMDLength`.
 pub fn is_simd_length(ty: &Ty) -> bool {
-    matches!(ty.kind(), TyKind::Struct(name, args) if name == SIMD_LENGTH_TYPE_NAME && args.is_empty())
+    matches!(ty.kind(), TyKind::Struct(name, args) if name == LangItem::SimdLength.linked() && args.is_empty())
 }
 
 /// Whether `ty` is upstream's `Error`.
@@ -643,14 +644,14 @@ pub fn is_error(ty: &Ty) -> bool {
 
 /// Whether `ty` is upstream's `DType`.
 pub fn is_dtype(ty: &Ty) -> bool {
-    matches!(ty.kind(), TyKind::Struct(name, args) if name == DTYPE_TYPE_NAME && args.is_empty())
+    matches!(ty.kind(), TyKind::Struct(name, args) if name == LangItem::DType.linked() && args.is_empty())
 }
 
 /// The closed `DType` value of `dtype`: upstream's `DType.<name>` member,
 /// the struct over its one `#kgen.dtype.constant` field.
 pub fn dtype_value(dtype: Dtype) -> CtValue {
     CtValue::Struct {
-        name: SymbolRef::new(DTYPE_TYPE_NAME),
+        name: SymbolRef::from(LangItem::DType),
         fields: vec![(
             crate::ct::MLIR_VALUE_FIELD.to_string(),
             CtValue::Dtype(dtype),
@@ -662,10 +663,12 @@ pub fn dtype_value(dtype: Dtype) -> CtValue {
 /// any other value.
 pub fn dtype_of_value(value: &CtValue) -> Option<Dtype> {
     match value {
-        CtValue::Struct { name, fields } if name == DTYPE_TYPE_NAME => match fields.as_slice() {
-            [(_, CtValue::Dtype(dtype))] => Some(*dtype),
-            _ => None,
-        },
+        CtValue::Struct { name, fields } if name == LangItem::DType.linked() => {
+            match fields.as_slice() {
+                [(_, CtValue::Dtype(dtype))] => Some(*dtype),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
@@ -688,7 +691,7 @@ pub fn simd_length_image(
 /// one `index` field the count.
 pub fn simd_length_value(lanes: i64) -> CtValue {
     CtValue::Struct {
-        name: SymbolRef::new(SIMD_LENGTH_TYPE_NAME),
+        name: SymbolRef::from(LangItem::SimdLength),
         fields: vec![(
             crate::ct::MLIR_VALUE_FIELD.to_string(),
             CtValue::Index(lanes),
@@ -700,7 +703,7 @@ pub fn simd_length_value(lanes: i64) -> CtValue {
 /// its one field an `Index`.
 pub fn known_simd_length(value: &CtValue) -> Option<i64> {
     match value {
-        CtValue::Struct { name, fields } if name == SIMD_LENGTH_TYPE_NAME => {
+        CtValue::Struct { name, fields } if name == LangItem::SimdLength.linked() => {
             match fields.as_slice() {
                 [(_, CtValue::Index(lanes))] => Some(*lanes),
                 _ => None,
@@ -1221,7 +1224,7 @@ impl Ty {
     pub fn bool() -> Self {
         static TY: LazyLock<Ty> = LazyLock::new(|| {
             Ty(Arc::new(TyNode::new(TyKind::Struct(
-                SymbolRef::new(BOOL_TYPE_NAME),
+                SymbolRef::from(LangItem::Bool),
                 Vec::new(),
             ))))
         });
@@ -1231,7 +1234,7 @@ impl Ty {
     pub fn none_type() -> Self {
         static TY: LazyLock<Ty> = LazyLock::new(|| {
             Ty(Arc::new(TyNode::new(TyKind::Struct(
-                SymbolRef::new(NONE_TYPE_NAME),
+                SymbolRef::from(LangItem::NoneType),
                 Vec::new(),
             ))))
         });
@@ -1260,7 +1263,7 @@ impl Ty {
     pub fn dtype() -> Self {
         static TY: LazyLock<Ty> = LazyLock::new(|| {
             Ty(Arc::new(TyNode::new(TyKind::Struct(
-                SymbolRef::new(DTYPE_TYPE_NAME),
+                SymbolRef::from(LangItem::DType),
                 Vec::new(),
             ))))
         });
@@ -1270,7 +1273,7 @@ impl Ty {
     pub fn error() -> Self {
         static TY: LazyLock<Ty> = LazyLock::new(|| {
             Ty(Arc::new(TyNode::new(TyKind::Struct(
-                SymbolRef::new(ERROR_TYPE_NAME),
+                SymbolRef::from(LangItem::Error),
                 Vec::new(),
             ))))
         });
@@ -1341,7 +1344,7 @@ impl Ty {
     /// [`CtValue::KgenString`] or a `!kgen.string` expression.
     pub fn string_literal_at(slot: CtValue) -> Self {
         Self::new(TyKind::Struct(
-            SymbolRef::new(STRING_LITERAL_TYPE_NAME),
+            SymbolRef::from(LangItem::StringLiteral),
             vec![TyArg::Val(slot)],
         ))
     }
@@ -1366,7 +1369,7 @@ impl Ty {
     /// [`CtValue::PopIntLiteral`] or a `!pop.int_literal` expression.
     pub fn int_literal_at(slot: CtValue) -> Self {
         Self::new(TyKind::Struct(
-            SymbolRef::new(INT_LITERAL_TYPE_NAME),
+            SymbolRef::from(LangItem::IntLiteral),
             vec![TyArg::Val(slot)],
         ))
     }
@@ -1375,7 +1378,7 @@ impl Ty {
     /// `!pop.float_literal` slot.
     pub fn float_literal_at(slot: CtValue) -> Self {
         Self::new(TyKind::Struct(
-            SymbolRef::new(FLOAT_LITERAL_TYPE_NAME),
+            SymbolRef::from(LangItem::FloatLiteral),
             vec![TyArg::Val(slot)],
         ))
     }
@@ -1547,7 +1550,7 @@ impl Ty {
         address_space: AddressSpaceSlot,
     ) -> Self {
         Self::new(TyKind::Struct(
-            SymbolRef::new(POINTER_TYPE_NAME),
+            SymbolRef::from(LangItem::Pointer),
             vec![
                 TyArg::Val(mutability.mut_argument()),
                 TyArg::Ty(element),
@@ -1602,12 +1605,12 @@ impl Ty {
 impl TyKind {
     /// Whether this is `Bool`, the struct `std.builtin.bool` declares.
     pub fn is_bool(&self) -> bool {
-        matches!(self, Self::Struct(name, args) if name == BOOL_TYPE_NAME && args.is_empty())
+        matches!(self, Self::Struct(name, args) if name == LangItem::Bool.linked() && args.is_empty())
     }
 
     /// Whether this is `NoneType`, the struct `std.builtin.none` declares.
     pub fn is_none_type(&self) -> bool {
-        matches!(self, Self::Struct(name, args) if name == NONE_TYPE_NAME && args.is_empty())
+        matches!(self, Self::Struct(name, args) if name == LangItem::NoneType.linked() && args.is_empty())
     }
 
     /// Whether this is `Int`.
@@ -1766,7 +1769,7 @@ impl TyKind {
         else {
             return None;
         };
-        (name == POINTER_TYPE_NAME)
+        (name == LangItem::Pointer.linked())
             .then(|| AddressSpaceSlot::of_value(address_space))
             .flatten()
             .map(|space| (element, space))
@@ -1810,7 +1813,7 @@ impl TyKind {
 
     /// Whether this is upstream's `Error`, the `std.builtin.error` struct.
     pub fn is_error(&self) -> bool {
-        matches!(self, Self::Struct(name, args) if name == ERROR_TYPE_NAME && args.is_empty())
+        matches!(self, Self::Struct(name, args) if name == LangItem::Error.linked() && args.is_empty())
     }
 
     /// The `value` argument of a `StringLiteral[value]` application whose
@@ -1819,7 +1822,9 @@ impl TyKind {
     /// application answers `None`.
     pub fn string_literal_value(&self) -> Option<&CtValue> {
         match self {
-            Self::Struct(name, args) if name == STRING_LITERAL_TYPE_NAME => match args.as_slice() {
+            Self::Struct(name, args) if name == LangItem::StringLiteral.linked() => match args
+                .as_slice()
+            {
                 [TyArg::Val(value @ CtValue::KgenString(_))] => Some(value),
                 [TyArg::Val(value @ CtValue::Expr(expr))]
                     if matches!(expr.meta().as_value().map(Ty::kind), Some(Self::KgenString)) =>
@@ -2191,11 +2196,6 @@ impl GeneratorTy {
     }
 }
 
-pub const ARRAY_TYPE_NAME: &str = "Array";
-
-/// The library struct an origin value has as its type (`std.origin.Origin`).
-pub const ORIGIN_TYPE_NAME: &str = "Origin";
-
 /// The declared parameters of `Array[T: AnyType, length: Int]`, which an
 /// array literal's construction names its compile-time arguments by.
 pub const ARRAY_ELEMENT_PARAM: &str = "T";
@@ -2210,78 +2210,9 @@ pub const GENERATOR_BINDER_OWNER: &str = "$generator";
 /// identity, so contracts differing only in binder spelling compare equal.
 pub const CONTRACT_BINDER_OWNER: &str = "$contract";
 
-pub const LIST_TYPE_NAME: &str = "List";
-
-pub const SET_TYPE_NAME: &str = "Set";
-
-pub const DICT_TYPE_NAME: &str = "Dict";
-
-pub const TUPLE_TYPE_NAME: &str = "Tuple";
-
-/// The name of upstream's `ParameterList`, declared in
-/// `std.builtin.variadics`: the type a value pack's visible binder has.
-pub const PARAMETER_LIST_TYPE_NAME: &str = "ParameterList";
-
-/// The name of upstream's `TypeList`, declared in `std.builtin.variadics`:
-/// the type a type pack's visible binder has.
-pub const TYPE_LIST_TYPE_NAME: &str = "TypeList";
-
-/// The name of upstream's `SIMDLength`, the type of `SIMD`'s width.
-pub const SIMD_LENGTH_TYPE_NAME: &str = "SIMDLength";
-
-/// Upstream's `AddressSpace` struct, the type of a pointer's address-space
-/// parameter.
-pub const ADDRESS_SPACE_TYPE_NAME: &str = "AddressSpace";
-
 /// The one field of an `AddressSpace`, the `SIMDLength` index its raw
 /// spellings read (`address_space._value._mlir_value`).
 pub const ADDRESS_SPACE_VALUE_FIELD: &str = "_value";
-
-/// The name of upstream's `DType`, declared in `std.builtin.dtype`: the
-/// type of `SIMD`'s element slot.
-pub const DTYPE_TYPE_NAME: &str = "DType";
-
-/// The name of upstream's `Error`, declared in `std.builtin.error`.
-pub const ERROR_TYPE_NAME: &str = "Error";
-
-/// The name of upstream's `SIMD`, declared in `std.simd`.
-pub const SIMD_TYPE_NAME: &str = "SIMD";
-
-/// The name of upstream's `Pointer`, declared in `std.memory.pointer`.
-pub const POINTER_TYPE_NAME: &str = "Pointer";
-
-/// The symbol of upstream's `@implicit SIMD.__init__(IntLiteral)`, which
-/// splats an integer literal across a vector's lanes.
-pub const SIMD_FROM_INT_LITERAL: &str = "SIMD.__init__$ov$IntLiteral";
-
-/// The symbol of upstream's `@implicit SIMD.__init__(FloatLiteral)`, which
-/// splats a float literal across a vector's lanes.
-pub const SIMD_FROM_FLOAT_LITERAL: &str = "SIMD.__init__$ov$FloatLiteral";
-
-/// The symbol of upstream's `@implicit NoneType.__init__(!kgen.none)`,
-/// which converts the `None` a display passes as its literal marker
-/// (`__list_literal__=None`) to the marker's `NoneType` parameter.
-pub const NONE_TYPE_FROM_NONE: &str = "NoneType.__init__$ov$None";
-
-/// The name of upstream's `Bool`, declared in `std.builtin.bool`
-/// ([`Ty::is_bool`]).
-pub const BOOL_TYPE_NAME: &str = "Bool";
-
-/// The name of upstream's `NoneType`, declared in `std.builtin.none`
-/// ([`TyKind::is_none_type`]).
-pub const NONE_TYPE_NAME: &str = "NoneType";
-
-/// The name `std.builtin.string_literal` declares a string literal's struct
-/// under ([`TyKind::string_literal_value`]).
-pub const STRING_LITERAL_TYPE_NAME: &str = "StringLiteral";
-
-/// The name `std.builtin.int_literal` declares an integer literal's struct
-/// under ([`TyKind::int_literal_slot`]).
-pub const INT_LITERAL_TYPE_NAME: &str = "IntLiteral";
-
-/// The name `std.builtin.float_literal` declares a float literal's struct
-/// under ([`TyKind::float_literal_slot`]).
-pub const FLOAT_LITERAL_TYPE_NAME: &str = "FloatLiteral";
 
 /// The bound of a type binder whose type is upstream's `!kgen.type`
 /// ([`TyKind::TypeType`]), the name the pin prints for it: every type
@@ -2324,20 +2255,15 @@ pub const MLIR_UI8_TYPE_SPELLING: &str = "__mlir_type.ui8";
 /// as the pin prints it.
 pub const KGEN_DTYPE_TYPE_SPELLING: &str = "__mlir_type.`!kgen.dtype`";
 
-pub const TSTRING_TYPE_NAME: &str = "TString";
-/// The public `Variant` struct's name.
-pub const VARIANT_TYPE_NAME: &str = "Variant";
-
 pub const RANGE_TYPE_NAME: &str = "Range";
 
 /// The nominal scalar range family mirroring current Mojo's three private
 /// range structs, in `range(...)` arity order (1, 2, 3 arguments).
-pub const SCALAR_RANGE_FAMILY: [&str; 3] =
-    ["_ZeroStartingRange", "_SequentialRange", "_StridedRange"];
-
-/// The floating-point strided range: upstream's `_StridedRange` float path,
-/// which iterates by index through a fused multiply-add rather than by value.
-pub const FLOAT_STRIDED_RANGE: &str = "_FloatStridedRange";
+pub const SCALAR_RANGE_FAMILY: [LangItem; 3] = [
+    LangItem::ZeroStartingRange,
+    LangItem::SequentialRange,
+    LangItem::StridedRange,
+];
 
 /// The MLIR type an `` __mlir_type.`name` `` spelling names.
 ///
@@ -2531,9 +2457,11 @@ pub fn mlir_value_operand(arg: &mojito_ast::ast::ParamArg) -> Option<mojito_ast:
     }
 }
 
-/// Decompose a checker-abstract scalar-range type — a struct naming a
-/// [`SCALAR_RANGE_FAMILY`] member or [`FLOAT_STRIDED_RANGE`] (plain or
-/// module-qualified) with one concrete dtype value argument.
+/// Decompose a checker-abstract scalar-range type: a range struct, plain
+/// or module-qualified, at one concrete dtype.
+///
+/// The struct is a [`SCALAR_RANGE_FAMILY`] member or
+/// [`LangItem::FloatStridedRange`].
 ///
 /// This form exists only in the discovery round: the specialization fixpoint
 /// rewrites every occurrence into a construction of the linked range struct
@@ -2544,15 +2472,14 @@ pub fn scalar_range_parts(ty: &TyKind) -> Option<(&'static str, mojito_ast::ast:
     };
     let family = SCALAR_RANGE_FAMILY
         .iter()
-        .chain(std::iter::once(&FLOAT_STRIDED_RANGE))
+        .chain(std::iter::once(&LangItem::FloatStridedRange))
+        .map(|family| family.name())
         .find(|family| *family == name || name.ends_with(&format!("${family}")))?;
     let [TyArg::Val(dtype)] = arguments.as_slice() else {
         return None;
     };
     Some((family, dtype_of_value(dtype)?))
 }
-
-pub const OPTIONAL_TYPE_NAME: &str = "Optional";
 
 /// Compiler-private inline possibly-uninitialized storage, the field type of
 /// `MaybeUninit`.
@@ -2586,7 +2513,7 @@ pub fn nominal_type(name: impl Into<String>, arguments: Vec<Ty>) -> Ty {
 }
 
 pub fn list_type(element: Ty) -> Ty {
-    nominal_type(LIST_TYPE_NAME, vec![element])
+    nominal_type(LangItem::List.linked(), vec![element])
 }
 
 pub fn array_type(element: Ty, length: i64) -> Ty {
@@ -2597,7 +2524,7 @@ pub fn array_type(element: Ty, length: i64) -> Ty {
 /// reflected list over a type parameter is sized by its field count.
 pub fn array_type_of(element: Ty, length: CtValue) -> Ty {
     TyKind::Struct(
-        SymbolRef::new(ARRAY_TYPE_NAME),
+        SymbolRef::from(LangItem::Array),
         vec![TyArg::Ty(element), TyArg::Val(length)],
     )
     .into()
@@ -2620,7 +2547,9 @@ pub fn array_element(ty: &TyKind) -> Option<&Ty> {
     let TyKind::Struct(name, arguments) = ty else {
         return None;
     };
-    if name != ARRAY_TYPE_NAME && !name.ends_with(&format!("${ARRAY_TYPE_NAME}")) {
+    if name != LangItem::Array.linked()
+        && !name.ends_with(&format!("${}", LangItem::Array.linked()))
+    {
         return None;
     }
     let [TyArg::Ty(element), TyArg::Val(_)] = arguments.as_slice() else {
@@ -2687,14 +2616,6 @@ pub fn uninit_storage_element(ty: &Ty) -> Option<&Ty> {
     Some(element)
 }
 
-/// The bundled `VariadicList`, the struct a run-time homogeneous collector
-/// (`*xs: T`) is, as upstream's.
-pub const VARIADIC_LIST_TYPE_NAME: &str = "VariadicList";
-
-/// The bundled `Span`, the struct a `VariadicList` holds its element
-/// pointers in, as upstream's.
-pub const SPAN_TYPE_NAME: &str = "Span";
-
 /// `VariadicList[elt_is_mutable, origin, element, is_owned]`, a `*xs:
 /// element` collector's type in its callee's body.
 ///
@@ -2709,7 +2630,7 @@ pub fn variadic_list_type(
     origin: crate::origin::Origin,
 ) -> Ty {
     TyKind::Struct(
-        SymbolRef::new(VARIADIC_LIST_TYPE_NAME),
+        SymbolRef::from(LangItem::VariadicList),
         vec![
             TyArg::Val(CtValue::Bool(mutable)),
             TyArg::Origin(origin),
@@ -2719,10 +2640,6 @@ pub fn variadic_list_type(
     )
     .into()
 }
-
-/// The bundled `VariadicPack`, upstream's heterogeneous argument
-/// collector.
-pub const VARIADIC_PACK_TYPE_NAME: &str = "VariadicPack";
 
 /// `VariadicPack[origin=origin, element_trait=trait, is_owned, *Ts]` over
 /// the type pack `pack` (`*Ts`), a `read` heterogeneous collector's type in
@@ -2770,7 +2687,7 @@ pub fn variadic_pack_owned(ty: &TyKind) -> Option<bool> {
     let TyKind::Struct(name, arguments) = ty else {
         return None;
     };
-    (struct_template(name) == VARIADIC_PACK_TYPE_NAME).then(|| {
+    (struct_template(name) == LangItem::VariadicPack.linked()).then(|| {
         arguments
             .iter()
             .rev()
@@ -2865,7 +2782,7 @@ pub fn variadic_list_element(ty: &TyKind) -> Option<&Ty> {
     let TyKind::Struct(name, arguments) = ty else {
         return None;
     };
-    if struct_template(name) != VARIADIC_LIST_TYPE_NAME {
+    if struct_template(name) != LangItem::VariadicList.linked() {
         return None;
     }
     arguments.iter().find_map(|argument| match argument {
@@ -2875,7 +2792,7 @@ pub fn variadic_list_element(ty: &TyKind) -> Option<&Ty> {
 }
 
 pub fn list_element(ty: &TyKind) -> Option<&Ty> {
-    let arguments = nominal_type_arguments(ty, LIST_TYPE_NAME)?;
+    let arguments = nominal_type_arguments(ty, LangItem::List.linked())?;
     let [element] = arguments.as_slice() else {
         return None;
     };
@@ -2883,16 +2800,16 @@ pub fn list_element(ty: &TyKind) -> Option<&Ty> {
 }
 
 pub fn set_type(element: Ty) -> Ty {
-    nominal_type(SET_TYPE_NAME, vec![element])
+    nominal_type(LangItem::Set.linked(), vec![element])
 }
 
 /// `Set[T, H]` with an explicit hasher argument.
 pub fn set_type_with(element: Ty, hasher: Ty) -> Ty {
-    nominal_type(SET_TYPE_NAME, vec![element, hasher])
+    nominal_type(LangItem::Set.linked(), vec![element, hasher])
 }
 
 pub fn set_element(ty: &TyKind) -> Option<&Ty> {
-    let arguments = nominal_type_arguments(ty, SET_TYPE_NAME)?;
+    let arguments = nominal_type_arguments(ty, LangItem::Set.linked())?;
     let ([element] | [element, _]) = arguments.as_slice() else {
         return None;
     };
@@ -2900,7 +2817,7 @@ pub fn set_element(ty: &TyKind) -> Option<&Ty> {
 }
 
 pub fn optional_element(ty: &TyKind) -> Option<&Ty> {
-    let arguments = nominal_type_arguments(ty, OPTIONAL_TYPE_NAME)?;
+    let arguments = nominal_type_arguments(ty, LangItem::Optional.linked())?;
     let [element] = arguments.as_slice() else {
         return None;
     };
@@ -2916,16 +2833,16 @@ pub fn owned_pointer_element(ty: &TyKind) -> Option<&Ty> {
 }
 
 pub fn dict_type(key: Ty, value: Ty) -> Ty {
-    nominal_type(DICT_TYPE_NAME, vec![key, value])
+    nominal_type(LangItem::Dict.linked(), vec![key, value])
 }
 
 /// `Dict[K, V, H]` with an explicit hasher argument.
 pub fn dict_type_with(key: Ty, value: Ty, hasher: Ty) -> Ty {
-    nominal_type(DICT_TYPE_NAME, vec![key, value, hasher])
+    nominal_type(LangItem::Dict.linked(), vec![key, value, hasher])
 }
 
 pub fn dict_elements(ty: &TyKind) -> Option<(&Ty, &Ty)> {
-    let arguments = nominal_type_arguments(ty, DICT_TYPE_NAME)?;
+    let arguments = nominal_type_arguments(ty, LangItem::Dict.linked())?;
     let ([key, value] | [key, value, _]) = arguments.as_slice() else {
         return None;
     };
@@ -2933,7 +2850,7 @@ pub fn dict_elements(ty: &TyKind) -> Option<(&Ty, &Ty)> {
 }
 
 pub fn tuple_type(elements: Vec<Ty>) -> Ty {
-    nominal_type(TUPLE_TYPE_NAME, elements)
+    nominal_type(LangItem::Tuple.linked(), elements)
 }
 
 /// Current Mojo's spelling of a value argument inside a type name.
@@ -3227,9 +3144,13 @@ pub fn spread_arguments(name: &str, list: &ParamExpr) -> Result<Vec<TyArg>, Para
 /// (`Variant[Int, String]`).
 pub fn binds_pack_elementwise(name: &str) -> bool {
     let template = struct_template(name);
-    [TUPLE_TYPE_NAME, TSTRING_TYPE_NAME, VARIANT_TYPE_NAME]
-        .iter()
-        .any(|public| template == *public || template.ends_with(&format!("${public}")))
+    [
+        LangItem::Tuple.linked(),
+        LangItem::TString.linked(),
+        LangItem::Variant.name(),
+    ]
+    .iter()
+    .any(|public| template == *public || template.ends_with(&format!("${public}")))
 }
 
 /// The canonical argument list of an application of the struct `name`.
@@ -3404,7 +3325,7 @@ pub fn tuple_elements(ty: &TyKind) -> Option<Vec<&Ty>> {
     // `$` cannot be written in a source identifier: besides the ordinary
     // name, accept the historically module-qualified public one and a
     // backend-monomorphized instance, which keeps its element arguments.
-    if !is_nominal_instance(name, TUPLE_TYPE_NAME) {
+    if !is_nominal_instance(name, LangItem::Tuple.linked()) {
         return None;
     }
     arguments
@@ -4565,7 +4486,7 @@ impl ParamDecl {
                 list.binder_meta(),
             );
             let ty = TyKind::Struct(
-                SymbolRef::new(PARAMETER_LIST_TYPE_NAME),
+                SymbolRef::from(LangItem::ParameterList),
                 vec![TyArg::Ty(element), TyArg::Val(CtValue::Expr(reference))],
             );
             (list, ty.into())
@@ -4602,7 +4523,7 @@ impl ParamDecl {
             };
             let reference = list.list_reference(list.id());
             let ty = TyKind::Struct(
-                SymbolRef::new(TYPE_LIST_TYPE_NAME),
+                SymbolRef::from(LangItem::TypeList),
                 vec![
                     TyArg::Val(trait_value),
                     TyArg::Val(CtValue::Expr(reference)),
@@ -4617,7 +4538,7 @@ impl ParamDecl {
     /// carries the list.
     pub fn parameter_list_value() -> CtValue {
         CtValue::Struct {
-            name: SymbolRef::new(PARAMETER_LIST_TYPE_NAME),
+            name: SymbolRef::from(LangItem::ParameterList),
             fields: Vec::new(),
         }
     }
@@ -4627,7 +4548,7 @@ impl ParamDecl {
     /// carries the list.
     pub fn type_list_value() -> CtValue {
         CtValue::Struct {
-            name: SymbolRef::new(TYPE_LIST_TYPE_NAME),
+            name: SymbolRef::from(LangItem::TypeList),
             fields: Vec::new(),
         }
     }
@@ -4637,7 +4558,7 @@ impl ParamDecl {
     pub fn is_pack_value(value: &CtValue) -> bool {
         matches!(value, CtValue::Struct { name, fields }
             if fields.is_empty()
-                && (name == PARAMETER_LIST_TYPE_NAME || name == TYPE_LIST_TYPE_NAME))
+                && (name == LangItem::ParameterList.linked() || name == LangItem::TypeList.linked()))
     }
 
     /// The value this pack's visible binder always has
@@ -4655,13 +4576,13 @@ impl ParamDecl {
     /// Whether this is a type pack's visible binder (`Ts: TypeList[Tr,
     /// Ts.values]`).
     pub fn is_type_pack(&self) -> bool {
-        self.pack_list_struct() == Some(TYPE_LIST_TYPE_NAME)
+        self.pack_list_struct() == Some(LangItem::TypeList.linked())
     }
 
     /// Whether this is a value pack's visible binder (`vs: ParameterList[T,
     /// vs.values]`).
     pub fn is_value_pack(&self) -> bool {
-        self.pack_list_struct() == Some(PARAMETER_LIST_TYPE_NAME)
+        self.pack_list_struct() == Some(LangItem::ParameterList.linked())
     }
 
     /// The list binder (`Ts.values`) of the type pack `decls` declares as
@@ -4773,7 +4694,7 @@ impl ParamDecl {
             Self::Value {
                 ty, variadic: true, ..
             } => Some(match ty.kind() {
-                TyKind::Struct(name, arguments) if name == PARAMETER_LIST_TYPE_NAME => {
+                TyKind::Struct(name, arguments) if name == LangItem::ParameterList.linked() => {
                     match arguments.first() {
                         Some(TyArg::Ty(element)) => element,
                         _ => ty,
@@ -4926,10 +4847,12 @@ impl ParamDecl {
             return None;
         };
         match ty.kind() {
-            TyKind::Struct(name, _) if name == PARAMETER_LIST_TYPE_NAME => {
-                Some(PARAMETER_LIST_TYPE_NAME)
+            TyKind::Struct(name, _) if name == LangItem::ParameterList.linked() => {
+                Some(LangItem::ParameterList.linked())
             }
-            TyKind::Struct(name, _) if name == TYPE_LIST_TYPE_NAME => Some(TYPE_LIST_TYPE_NAME),
+            TyKind::Struct(name, _) if name == LangItem::TypeList.linked() => {
+                Some(LangItem::TypeList.linked())
+            }
             _ => None,
         }
     }
@@ -5461,7 +5384,7 @@ pub fn symbolic_cast_pointer(
         return Err(element);
     };
     Ok(TyKind::Struct(
-        SymbolRef::new(POINTER_TYPE_NAME),
+        SymbolRef::from(LangItem::Pointer),
         vec![
             TyArg::Val(CtValue::Expr(mutable)),
             TyArg::Ty(element),
@@ -5495,7 +5418,7 @@ pub fn settle_symbolic_cast_pointers(ty: &Ty) -> Ty {
             else {
                 return None;
             };
-            if name != POINTER_TYPE_NAME {
+            if name != LangItem::Pointer.linked() {
                 return None;
             }
             origin.symbolic_cast_mutability()?;
@@ -6091,7 +6014,7 @@ fn simd_node(dtype: SimdDtype, width: SimdWidth) -> Ty {
         SimdWidth::Expr(length) => CtValue::Expr(length),
     };
     Ty(Arc::new(TyNode::new(TyKind::Struct(
-        SymbolRef::new(SIMD_TYPE_NAME),
+        SymbolRef::from(LangItem::Simd),
         vec![TyArg::Val(dtype), TyArg::Val(length)],
     ))))
 }
@@ -6102,7 +6025,7 @@ fn simd_struct_slots(kind: &TyKind) -> Option<(SimdDtype, SimdWidth)> {
     let TyKind::Struct(name, args) = kind else {
         return None;
     };
-    if name != SIMD_TYPE_NAME {
+    if name != LangItem::Simd.linked() {
         return None;
     }
     let [TyArg::Val(dtype), TyArg::Val(length)] = args.as_slice() else {
@@ -6142,13 +6065,13 @@ fn canonical_simd_application(kind: &TyKind) -> Option<Ty> {
     let [TyArg::Val(dtype), TyArg::Val(length)] = args.as_slice() else {
         return None;
     };
-    if name != SIMD_TYPE_NAME {
+    if name != LangItem::Simd.linked() {
         return None;
     }
     let dtype = simd_dtype_slot(dtype)?;
     let width = match (length, known_simd_length(length)) {
         (_, Some(lanes)) => SimdWidth::Known(lanes),
-        (CtValue::Struct { name, .. }, None) if name == SIMD_LENGTH_TYPE_NAME => {
+        (CtValue::Struct { name, .. }, None) if name == LangItem::SimdLength.linked() => {
             SimdWidth::of_length(
                 &ParamContext::detached(),
                 ParamContext::detached().constant(length.clone()).ok()?,
@@ -6183,7 +6106,7 @@ fn canonical_pointer_application(kind: &TyKind) -> Option<Ty> {
     else {
         return None;
     };
-    if name != POINTER_TYPE_NAME {
+    if name != LangItem::Pointer.linked() {
         return None;
     }
     // The receiver's origin (`origin_of(self)`) has the receiver's
@@ -6240,7 +6163,7 @@ fn raw_pointer(
     address_space: AddressSpaceSlot,
 ) -> Ty {
     Ty(Arc::new(TyNode::new(TyKind::Struct(
-        SymbolRef::new(POINTER_TYPE_NAME),
+        SymbolRef::from(LangItem::Pointer),
         vec![
             TyArg::Val(mutability.mut_argument()),
             TyArg::Ty(element),
@@ -6285,7 +6208,7 @@ fn pointer_arguments(kind: &TyKind) -> Option<PointerArguments<'_>> {
     else {
         return None;
     };
-    if name != POINTER_TYPE_NAME {
+    if name != LangItem::Pointer.linked() {
         return None;
     }
     let mutability = match mutable {
@@ -8556,12 +8479,10 @@ pub fn callable_convention_accepts(
     }
 }
 
-pub const STDLIB_STRING_STRUCT: &str = "__module$std$string$String";
-
 /// Whether `name` is the bundled nominal `String` struct — the linked
 /// qualified identity, or the bare name in unlinked/focused contexts.
 pub fn is_stdlib_string_struct(name: &str) -> bool {
-    name == "String" || name == STDLIB_STRING_STRUCT
+    name == LangItem::String.name() || name == LangItem::String.linked()
 }
 
 /// Whether `ty` is the nominal `String`.
@@ -8570,28 +8491,20 @@ pub fn is_nominal_string(ty: &Ty) -> bool {
         if args.is_empty() && is_stdlib_string_struct(name))
 }
 
-/// The bundled borrowed string view.
-///
-/// Unlike `String`, `StringSpan` is prelude-bare in MIR (no module-qualified
-/// takeover identity), so its bare name is its checked identity — a user
-/// struct spelled `StringSpan` shadows it, the caveat the other stdlib
-/// collection name lists share.
-pub const STDLIB_STRING_SPAN_STRUCT: &str = "StringSpan";
-
 /// Whether `name` is the bundled `StringSpan` view struct, whose
 /// `StringLiteral` constructor the backends replace with a literal bridge.
 pub fn is_stdlib_string_span_struct(name: &str) -> bool {
-    name == STDLIB_STRING_SPAN_STRUCT
+    name == LangItem::StringSpan.linked()
 }
 
 /// Whether `name` is the bundled `RawFileDescriptor` struct (`std.io`), the only
 /// accepted `file=` argument of `print`.
 ///
-/// Its checked identity is the linker's module-qualified spelling of
-/// `std/io/file_descriptor.mojo`; the bare name is the prelude spelling and
-/// shares the other stdlib name lists' shadowing caveat.
+/// Its checked identity is its lang item's linked name; the bare name is the
+/// prelude spelling and shares the other stdlib name lists' shadowing caveat.
 pub fn is_stdlib_file_descriptor_struct(name: &str) -> bool {
-    name == "RawFileDescriptor" || name.ends_with("file$descriptor$RawFileDescriptor")
+    let item = LangItem::RawFileDescriptor;
+    name == item.name() || name == item.linked()
 }
 
 /// A trait composition read without the trait table: each trait once, in
@@ -9777,7 +9690,7 @@ fn canonical_string_literal_application(kind: &TyKind) -> Option<Ty> {
     let [TyArg::Val(CtValue::Expr(expr))] = args.as_slice() else {
         return None;
     };
-    if name != STRING_LITERAL_TYPE_NAME {
+    if name != LangItem::StringLiteral.linked() {
         return None;
     }
     let value @ CtValue::KgenString(_) = expr.as_constant()? else {
@@ -9802,8 +9715,8 @@ fn canonical_numeric_literal_application(kind: &TyKind) -> Option<Ty> {
         return None;
     };
     let float = match name.as_str() {
-        INT_LITERAL_TYPE_NAME => false,
-        FLOAT_LITERAL_TYPE_NAME => true,
+        name if name == LangItem::IntLiteral.linked() => false,
+        name if name == LangItem::FloatLiteral.linked() => true,
         _ => return None,
     };
     let value = expr.as_constant()?;
@@ -9823,9 +9736,9 @@ fn numeric_literal_application_slot(kind: &TyKind, float: bool) -> Option<&CtVal
         return None;
     };
     let family = if float {
-        FLOAT_LITERAL_TYPE_NAME
+        LangItem::FloatLiteral.linked()
     } else {
-        INT_LITERAL_TYPE_NAME
+        LangItem::IntLiteral.linked()
     };
     let [TyArg::Val(value)] = args.as_slice() else {
         return None;
@@ -10215,7 +10128,7 @@ fn variadic_pack_over(
     origin: crate::origin::Origin,
 ) -> Ty {
     TyKind::Struct(
-        SymbolRef::new(VARIADIC_PACK_TYPE_NAME),
+        SymbolRef::from(LangItem::VariadicPack),
         vec![
             TyArg::Val(CtValue::Bool(mutable)),
             TyArg::Origin(origin),
@@ -10394,7 +10307,7 @@ fn origin_binder_ty(
 /// `Origin[mut=mutable, _mlir_origin=origin]`.
 fn origin_struct_ty(mutable: CtValue, origin: crate::origin::Origin) -> Ty {
     TyKind::Struct(
-        SymbolRef::new(ORIGIN_TYPE_NAME),
+        SymbolRef::from(LangItem::Origin),
         vec![TyArg::Val(mutable), TyArg::Origin(origin)],
     )
     .into()
@@ -11127,7 +11040,7 @@ mod string_literal_application_tests {
 
     fn application(args: Vec<TyArg>) -> Ty {
         Ty::new(TyKind::Struct(
-            SymbolRef::new(STRING_LITERAL_TYPE_NAME),
+            SymbolRef::from(LangItem::StringLiteral),
             args,
         ))
     }
@@ -11135,12 +11048,14 @@ mod string_literal_application_tests {
     #[test]
     fn a_string_literal_is_the_declared_struct_application() {
         let ab = Ty::string_literal_of("ab");
-        assert!(matches!(ab.kind(), TyKind::Struct(name, _) if name == STRING_LITERAL_TYPE_NAME));
+        assert!(
+            matches!(ab.kind(), TyKind::Struct(name, _) if name == LangItem::StringLiteral.linked())
+        );
         assert!(ab.is_string_literal());
         assert_eq!(ab.kind().string_literal_text(), Some("ab"));
         assert!(ab.kind().is_non_simd_struct());
         let (name, args) = nominal_parts(&ab).expect("a literal is an instance");
-        assert_eq!(name, STRING_LITERAL_TYPE_NAME);
+        assert_eq!(name, LangItem::StringLiteral.linked());
         assert_eq!(application(args.into_owned()), ab);
         assert_eq!(ab.to_string(), "StringLiteral[\"ab\"]");
     }
@@ -11179,7 +11094,7 @@ mod pointer_application_tests {
     use crate::origin::{Mutability, Origin, OriginParamId, OriginPlace, OriginSeg, OwnerId};
 
     fn application(args: Vec<TyArg>) -> Ty {
-        Ty::new(TyKind::Struct(SymbolRef::new(POINTER_TYPE_NAME), args))
+        Ty::new(TyKind::Struct(SymbolRef::from(LangItem::Pointer), args))
     }
 
     fn pointer_args(mutable: CtValue, origin: Origin, space: CtValue) -> Vec<TyArg> {
@@ -11198,14 +11113,14 @@ mod pointer_application_tests {
     /// The declaration's own `mut` binder, which its `Self` spells.
     fn declared_mut() -> ParamRef {
         ParamRef {
-            id: ParamId::new(POINTER_TYPE_NAME, 0),
+            id: ParamId::new(LangItem::Pointer.linked(), 0),
             name: Arc::from("mut"),
         }
     }
 
     fn symbolic_space() -> AddressSpaceSlot {
         AddressSpaceSlot::of(ParamContext::detached().decl_ref(
-            ParamId::new(POINTER_TYPE_NAME, 3),
+            ParamId::new(LangItem::Pointer.linked(), 3),
             "address_space",
             MetaTy::value(address_space_ty()),
         ))
@@ -11371,7 +11286,7 @@ mod pointer_application_tests {
                 });
                 assert!(pointer.is_pointer(), "{origin:?}");
                 let (name, args) = nominal_parts(&pointer).expect("a pointer is an instance");
-                assert_eq!(name, POINTER_TYPE_NAME);
+                assert_eq!(name, LangItem::Pointer.linked());
                 assert_eq!(application(args.into_owned()), pointer, "{origin:?}");
             }
         }
@@ -11405,7 +11320,10 @@ mod numeric_literal_application_tests {
 
     #[test]
     fn an_int_literal_application_is_the_literal_type_carrying_its_value() {
-        let four = application(INT_LITERAL_TYPE_NAME, CtValue::PopIntLiteral(4.into()));
+        let four = application(
+            LangItem::IntLiteral.linked(),
+            CtValue::PopIntLiteral(4.into()),
+        );
         assert_eq!(four, Ty::int_literal_of(&4.into()));
         let (name, args) = nominal_parts(&four).expect("a carried literal is an instance");
         let [TyArg::Val(value)] = args.as_ref() else {
@@ -11419,7 +11337,9 @@ mod numeric_literal_application_tests {
             &Ty::float_literal_of(&FloatLiteral::from_int(&4.into()))
         ));
         assert_eq!(four.to_string(), "IntLiteral[4]");
-        assert!(matches!(four.kind(), TyKind::Struct(name, _) if name == INT_LITERAL_TYPE_NAME));
+        assert!(
+            matches!(four.kind(), TyKind::Struct(name, _) if name == LangItem::IntLiteral.linked())
+        );
         assert!(four.kind().is_non_simd_struct());
     }
 
@@ -11430,7 +11350,7 @@ mod numeric_literal_application_tests {
             .constant(CtValue::PopIntLiteral(4.into()))
             .expect("a literal attribute is a constant");
         assert_eq!(
-            application(INT_LITERAL_TYPE_NAME, CtValue::Expr(closed)),
+            application(LangItem::IntLiteral.linked(), CtValue::Expr(closed)),
             Ty::int_literal_of(&4.into())
         );
     }
@@ -11438,7 +11358,7 @@ mod numeric_literal_application_tests {
     #[test]
     fn a_slot_of_the_other_family_is_no_literal() {
         let float_slot = application(
-            INT_LITERAL_TYPE_NAME,
+            LangItem::IntLiteral.linked(),
             CtValue::PopFloatLiteral(FloatLiteral::from_int(&4.into())),
         );
         assert!(!float_slot.is_numeric_literal());
@@ -11544,7 +11464,8 @@ mod type_pack_decl_tests {
         };
         ParamDecl::push_type_pack(&mut decls, list, &CtValue::Trait(Vec::new()));
         let canonical = vec![TyArg::Ty(Ty::int()), TyArg::Ty(Ty::bool())];
-        let declared = declared_pack_arguments(TUPLE_TYPE_NAME, &decls, &canonical).into_owned();
+        let declared =
+            declared_pack_arguments(LangItem::Tuple.linked(), &decls, &canonical).into_owned();
         assert_eq!(
             declared,
             vec![
@@ -11556,7 +11477,7 @@ mod type_pack_decl_tests {
             ]
         );
         assert_eq!(
-            canonical_pack_arguments(TUPLE_TYPE_NAME, declared),
+            canonical_pack_arguments(LangItem::Tuple.linked(), declared),
             canonical
         );
     }
@@ -11587,7 +11508,7 @@ mod variadic_pack_origin_tests {
         let TyKind::Struct(name, arguments) = collector.kind() else {
             panic!("a read collector is a VariadicPack: {collector}");
         };
-        assert_eq!(name, VARIADIC_PACK_TYPE_NAME);
+        assert_eq!(name, LangItem::VariadicPack.linked());
         assert_eq!(
             arguments.last(),
             Some(&TyArg::Origin(Origin::Param(OriginParamId::pack_binder())))

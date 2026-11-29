@@ -4,6 +4,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_ast::lang_items::LangItem;
 use mojito_mir::mir::verify::instruction_places;
 use mojito_types::types::TyKind;
 use mojito_types::types::storage_simd;
@@ -2445,8 +2446,7 @@ fn held_variadic_list(prog: &Prog, function: usize, var: u32) -> bool {
         .get(&var)
         .and_then(|ty| ty.kind().as_non_simd_struct())
         .is_some_and(|(name, _)| {
-            mojito_types::types::struct_template(name)
-                == mojito_types::types::VARIADIC_LIST_TYPE_NAME
+            mojito_types::types::struct_template(name) == LangItem::VariadicList.linked()
         })
 }
 
@@ -2491,8 +2491,7 @@ fn set_variadic_list_span(value: &mut Value, (elements, length): (Value, Value),
 fn variadic_list_span_fields(value: &Value) -> Option<&[(String, Value)]> {
     match value {
         Value::Struct { name, fields }
-            if mojito_types::types::struct_template(name)
-                == mojito_types::types::VARIADIC_LIST_TYPE_NAME =>
+            if mojito_types::types::struct_template(name) == LangItem::VariadicList.linked() =>
         {
             match fields.as_slice() {
                 [(_, Value::Struct { fields: span, .. })] => Some(span),

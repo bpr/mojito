@@ -3,6 +3,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_ast::lang_items::{LangItem, LangMethod};
 use mojito_checked::checked::ComptimeSequence;
 use mojito_checked::declaration::AssociatedLookupError;
 use mojito_hir::hir::VarId;
@@ -370,8 +371,8 @@ pub(super) fn substitute_ty(ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoErro
             // rejection. A `Pointer` application keeps its name, so it
             // folds to the compiler's pointer type.
             let concrete_name = if args.iter().any(arg_has_symbolic)
-                || name == mojito_types::types::SIMD_TYPE_NAME
-                || name == mojito_types::types::POINTER_TYPE_NAME
+                || name == LangItem::Simd.linked()
+                || name == LangItem::Pointer.linked()
                 || nominal_template(name) != name
                 || !bindings.structs.is_generic(name)
             {
@@ -960,7 +961,7 @@ pub(super) fn array_display_construction(
                 return Err(unsupported());
             }
             let constructor = decls
-                .list_literal_constructor(mojito_types::types::ARRAY_TYPE_NAME)
+                .list_literal_constructor(LangItem::Array.linked())
                 .ok_or_else(unsupported)?;
             let owned = decls.functions.get(constructor).is_some_and(|declaration| {
                 declaration.variadic_convention == Some(mojito_ast::ast::ArgConvention::Var)
@@ -1375,7 +1376,7 @@ fn constructed_parts<'v>(
 /// included.
 fn array_instance_parts(ty: &Ty) -> Option<(&Ty, i64)> {
     let (name, arguments) = ty.kind().as_non_simd_struct()?;
-    if nominal_template(name) != mojito_types::types::ARRAY_TYPE_NAME {
+    if nominal_template(name) != LangItem::Array.linked() {
         return None;
     }
     match arguments.as_slice() {
@@ -1427,7 +1428,7 @@ fn array_literal_construction(
         },
         MirInstr::Call {
             dest: marker,
-            func: mojito_mir::mir::FuncRef::named(mojito_types::types::NONE_TYPE_FROM_NONE),
+            func: mojito_mir::mir::FuncRef::named(LangMethod::NoneFromNone.symbol()),
             raises: None,
             args: vec![none],
             capture_accesses: Vec::new(),

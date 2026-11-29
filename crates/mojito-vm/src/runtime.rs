@@ -4,6 +4,7 @@
 //! operations, coercion, and the utility built-ins — the shared value layer
 //! the backend consumes.
 
+use mojito_ast::lang_items::LangItem;
 use std::cmp::Ordering;
 use std::fmt;
 use std::io::{self, Write};
@@ -379,11 +380,11 @@ impl fmt::Display for Value {
 /// any other type.
 pub fn literal_value(ty: &Ty) -> Option<Value> {
     let name = if ty.is_int_literal() {
-        mojito_types::types::INT_LITERAL_TYPE_NAME
+        LangItem::IntLiteral.linked()
     } else if ty.is_float_literal() {
-        mojito_types::types::FLOAT_LITERAL_TYPE_NAME
+        LangItem::FloatLiteral.linked()
     } else if ty.is_string_literal() {
-        mojito_types::types::STRING_LITERAL_TYPE_NAME
+        LangItem::StringLiteral.linked()
     } else {
         return None;
     };

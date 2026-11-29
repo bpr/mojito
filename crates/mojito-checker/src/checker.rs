@@ -29,6 +29,7 @@ use constraints::ConstraintEnvironment;
 use declarations::*;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use generics::*;
+use mojito_ast::lang_items::LangItem;
 use mojito_checked::fact_store::{FactMap, FactSet};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
@@ -329,14 +330,6 @@ pub fn enum_support_source() -> Option<String> {
     })
 }
 
-/// The linked name of the `std.builtin._stubs` function `name`, which no
-/// user spelling reaches: the compiler calls these by module path, as
-/// upstream's `getBuiltinFunction` names them (`list_length_matches` for a
-/// sequence pattern, `paramfor_*` for a `comptime for`).
-pub(crate) fn builtin_stub(name: &str) -> String {
-    mojito_module::module::linked_item_name(STUBS_MODULE, name)
-}
-
 /// Whether `ty` is a closure's own value: its storage struct, nested in the
 /// closure's declaration ([`mojito_symbol::symbol::nested_closure_storage_name`]).
 pub(crate) fn is_closure_storage(ty: &Ty) -> bool {
@@ -359,33 +352,6 @@ pub(crate) fn parametric_runtime_closure(ty: &Ty) -> TypeError {
 /// infers no specialization from the slot a reference fills.
 pub(crate) fn is_unbound_parametric_function(ty: &Ty) -> bool {
     first_unbound_parameter(ty).is_some()
-}
-
-/// The module holding the functions the compiler calls by module path.
-pub(crate) const STUBS_MODULE: &str = "std.builtin._stubs";
-
-/// The linked name of the bundled `SumType` trait, which pattern matching
-/// reads a subject's cases through: the compiler names it by module path,
-/// as upstream's `getBuiltinTrait` does, never by its spelling.
-pub(crate) fn sum_type_trait() -> String {
-    mojito_module::module::linked_item_name("std.builtin.enum_like", "SumType")
-}
-
-/// The linked name of the bundled `UnionLike` trait, whose conformers' case
-/// patterns take a parenthesized payload pattern.
-pub(crate) fn union_like_trait() -> String {
-    mojito_module::module::linked_item_name("std.builtin.enum_like", "UnionLike")
-}
-
-/// The linked name of the bundled `__Enum` trait every `enum` declares.
-pub(crate) fn enum_trait() -> String {
-    mojito_module::module::linked_item_name("std.builtin._enum", "__Enum")
-}
-
-/// The linked name of the bundled `Hasher` trait, which the prelude does
-/// not export: the compiler names it by module path, never by its spelling.
-pub fn hasher_trait() -> String {
-    mojito_module::module::linked_item_name("std.hash.hasher", "Hasher")
 }
 
 /// A static type checker over the parsed AST.
@@ -2732,7 +2698,7 @@ impl Checker {
                 && from.kind().is_float_literal()
                 && self
                     .structs
-                    .get(mojito_types::types::SIMD_TYPE_NAME)
+                    .get(LangItem::Simd.linked())
                     .is_some_and(|info| info.methods.contains_key("__init__"))
                 && let Some(selected) = self.implicit_conversion_constructor(from, to)?
             {
@@ -4600,8 +4566,6 @@ mod initializer_list;
 mod template_string;
 
 mod comptime_iteration;
-
-pub use template_string::template_string_entry;
 
 mod indexing;
 

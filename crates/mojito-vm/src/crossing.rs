@@ -10,6 +10,7 @@
 //! declared here too.
 
 use crate::runtime::{RuntimeError, SimdLanes, Value};
+use mojito_ast::lang_items::LangItem;
 use mojito_types::ct::{CtLane, CtValue, FuncSymbolRef};
 
 /// The quota of compile-time execution steps per compilation: elaboration
@@ -225,6 +226,6 @@ pub(crate) fn thawed_payload(alternative: Option<&mojito_types::types::Ty>, valu
 pub(crate) fn is_nominal_tuple(name: &str) -> bool {
     let template = name.split_once("$mono$").map_or(name, |(base, _)| base);
     template
-        .strip_suffix(mojito_types::types::TUPLE_TYPE_NAME)
+        .strip_suffix(LangItem::Tuple.linked())
         .is_some_and(|module| module.is_empty() || module.ends_with('$'))
 }

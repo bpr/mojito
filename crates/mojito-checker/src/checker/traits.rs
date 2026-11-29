@@ -8,6 +8,7 @@ use super::decorators::DecoratorSite;
 use super::*;
 use crate::explicit_destroy::Linear;
 use mojito_ast::ast::trait_entry_names;
+use mojito_ast::lang_items::LangItem;
 use mojito_checked::declaration::{Witness, WitnessTable};
 use mojito_symbol::symbol::{OverloadLookup, TRAIT_DISPATCH, qualified_method_symbol};
 use mojito_types::conformance::{
@@ -1376,7 +1377,7 @@ impl Checker {
                         if let Some((name, arguments)) = struct_ty.as_non_pointer_struct()
                             && mojito_types::types::is_nominal_instance(
                                 name,
-                                mojito_types::types::TUPLE_TYPE_NAME,
+                                LangItem::Tuple.linked(),
                             )
                             && matches!(
                                 (mojito_types::types::pack_spread_argument(arguments)).map(Ty::kind),

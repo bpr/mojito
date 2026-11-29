@@ -11,6 +11,7 @@
 //! reference from a local, field, or literal spelling by the newtype's name,
 //! as MLIR's `getSymbolUses` visits only `SymbolRefAttr`s.
 
+use mojito_ast::lang_items::LangItem;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 
@@ -43,6 +44,13 @@ impl SymbolRef {
 
 /// A reference hashes and compares as its name, so a table keyed by
 /// references is searched by a name.
+/// A lang item's linked identity.
+impl From<LangItem> for SymbolRef {
+    fn from(item: LangItem) -> Self {
+        Self::new(item.linked())
+    }
+}
+
 impl std::borrow::Borrow<str> for SymbolRef {
     fn borrow(&self) -> &str {
         &self.0

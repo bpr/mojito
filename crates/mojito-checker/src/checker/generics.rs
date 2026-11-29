@@ -3,6 +3,7 @@
 use super::constraints::LACKING_EVIDENCE;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_ast::lang_items::LangItem;
 pub(super) use mojito_symbol::symbol::materialized_pack_element;
 use mojito_types::origin::{RefSig, SigOrigin};
 use mojito_types::symbol_ref::SymbolRef;
@@ -470,7 +471,7 @@ pub(super) fn solve_value_args(pattern: &Ty, actual: &Ty, out: &mut HashMap<Stri
                 (mojito_types::types::pack_spread_argument(pargs)).map(Ty::kind)
                 && mojito_types::types::pack_spread_argument(aargs).is_none()
                 && (pn == an
-                    || (pn == mojito_types::types::TUPLE_TYPE_NAME
+                    || (pn == LangItem::Tuple.linked()
                         && mojito_types::types::tuple_elements(actual).is_some())) =>
         {
             let element_types =
@@ -480,10 +481,8 @@ pub(super) fn solve_value_args(pattern: &Ty, actual: &Ty, out: &mut HashMap<Stri
             // element types are the list either way.
             let elements = match aargs.as_slice() {
                 [TyArg::Val(value @ CtValue::Tuple(_))] => Some(value.clone()),
-                _ if pn == mojito_types::types::TUPLE_TYPE_NAME => {
-                    mojito_types::types::tuple_elements(actual)
-                        .map(|types| element_types(types.into_iter().cloned().collect()))
-                }
+                _ if pn == LangItem::Tuple.linked() => mojito_types::types::tuple_elements(actual)
+                    .map(|types| element_types(types.into_iter().cloned().collect())),
                 _ => aargs
                     .iter()
                     .map(|argument| match argument {
@@ -1383,9 +1382,7 @@ impl Checker {
         else {
             return ty;
         };
-        if name != mojito_types::types::POINTER_TYPE_NAME
-            || origin.symbolic_cast_mutability().is_none()
-        {
+        if name != LangItem::Pointer.linked() || origin.symbolic_cast_mutability().is_none() {
             return ty;
         }
         let base = origin.uncast();

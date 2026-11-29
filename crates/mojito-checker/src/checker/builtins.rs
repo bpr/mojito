@@ -2,6 +2,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_ast::lang_items::LangItem;
 use mojito_types::types::TyKind;
 pub use mojito_types::types::{builtin_copy_is_value_read, callable_environment_coerces, coerces};
 
@@ -454,9 +455,9 @@ impl Checker {
             }
         }
         let family = if dtype.is_float() {
-            mojito_types::types::FLOAT_STRIDED_RANGE
+            LangItem::FloatStridedRange.name()
         } else {
-            mojito_types::types::SCALAR_RANGE_FAMILY[args.len() - 1]
+            mojito_types::types::SCALAR_RANGE_FAMILY[args.len() - 1].name()
         };
         // The pin's overloads return the family struct at the inferred
         // dtype: the call is spelled as that struct's construction, under

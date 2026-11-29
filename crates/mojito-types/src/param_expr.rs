@@ -21,6 +21,7 @@
 //! `docs/notes/param-expr-attributes.md` records the design and the pin
 //! evidence behind each rule.
 
+use mojito_ast::lang_items::{LangItem, LangMethod};
 pub mod fold;
 
 use crate::ct::CtValue;
@@ -3224,11 +3225,11 @@ impl ParamContext {
         let (op, init) = match value {
             CtValue::IntLiteral(_) => (
                 ParamOp::IntLiteralConvert,
-                crate::types::SIMD_FROM_INT_LITERAL,
+                LangMethod::SimdFromIntLiteral.symbol(),
             ),
             _ => (
                 ParamOp::FloatLiteralConvert,
-                crate::types::SIMD_FROM_FLOAT_LITERAL,
+                LangMethod::SimdFromFloatLiteral.symbol(),
             ),
         };
         let literal = self.constant(value.literal_value()?).ok()?;
@@ -5868,7 +5869,7 @@ impl IntDomain {
     /// The domain's name in a diagnostic.
     fn name(self) -> String {
         self.ty().map_or_else(
-            || crate::types::INT_LITERAL_TYPE_NAME.to_string(),
+            || LangItem::IntLiteral.linked().to_string(),
             |ty| ty.to_string(),
         )
     }

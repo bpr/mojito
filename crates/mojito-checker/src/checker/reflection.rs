@@ -11,6 +11,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::ast::ParamArg;
+use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::{ReflectedFieldStep, SemanticAdjustment};
 use mojito_types::param_expr::{ParamKind, ReflectQuery, TypeNameForm};
 use mojito_types::symbol_ref::SymbolRef;
@@ -325,7 +326,7 @@ impl Checker {
     /// `!kgen.string` initializer the elaborator applies once `name` is
     /// closed, as upstream's `name()` and `base_name()` construct one.
     pub(super) fn static_string_of(&self, name: ParamExpr) -> Result<ParamExpr, TypeError> {
-        let owner = mojito_types::types::STDLIB_STRING_SPAN_STRUCT;
+        let owner = LangItem::StringSpan.linked();
         let initializer = self
             .structs
             .get(owner)
@@ -784,10 +785,7 @@ impl Checker {
     fn reflected_names_array_ty(&self, list: CtValue) -> Option<Ty> {
         self.reflection_list_count(list).map(|count| {
             mojito_types::types::array_type_of(
-                mojito_types::types::nominal_type(
-                    mojito_symbol::symbol::STDLIB_STRING_STRUCT,
-                    Vec::new(),
-                ),
+                mojito_types::types::nominal_type(LangItem::String.linked(), Vec::new()),
                 count,
             )
         })
@@ -895,7 +893,7 @@ fn reflection_value_ty(
 /// `StaticString`, `StringSpan[ImmStaticOrigin]`.
 fn static_string_ty() -> Ty {
     Ty::new(TyKind::Struct(
-        SymbolRef::new(mojito_types::types::STDLIB_STRING_SPAN_STRUCT),
+        SymbolRef::from(LangItem::StringSpan),
         vec![
             mojito_types::types::TyArg::Val(mojito_types::ct::CtValue::Bool(false)),
             mojito_types::types::TyArg::Origin(mojito_types::origin::Origin::Static),

@@ -14,6 +14,7 @@
 //! the callee a call selects, so both spell one key. No key is spelled from an
 //! annotation's syntax.
 
+use mojito_ast::lang_items::{LangItem, LangMethod};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 use std::borrow::Cow;
@@ -30,10 +31,6 @@ use sha2::{Digest, Sha256};
 /// The receiver of a method symbol selected through a trait bound, which the
 /// concrete type replaces at run time (`__trait_dispatch.copy$ov$`).
 pub const TRAIT_DISPATCH: &str = "__trait_dispatch";
-
-/// The symbol of upstream's `@implicit SIMDLength.__init__(Int)`, which
-/// spells the length a vector's `Int` width converts to.
-pub const SIMD_LENGTH_FROM_INT: &str = "SIMDLength.__init__$ov$Int";
 
 /// The synthetic module initializer, whose slots are the module's bindings,
 /// and under whose name the check names the closures declared at module
@@ -251,7 +248,7 @@ pub fn member_table_name(ty: &Ty) -> Option<Cow<'_, str>> {
             kind.string_literal_value() =>
         {
             Some(Cow::Owned(instance_symbol(
-                mojito_types::types::STRING_LITERAL_TYPE_NAME,
+                LangItem::StringLiteral.linked(),
                 &[InstanceArg::Value(value.clone())],
             )))
         }
@@ -269,7 +266,7 @@ pub fn member_table_name(ty: &Ty) -> Option<Cow<'_, str>> {
                 })
                 .collect::<Option<Vec<_>>>()?;
             Some(Cow::Owned(instance_symbol(
-                mojito_types::types::SIMD_TYPE_NAME,
+                LangItem::Simd.linked(),
                 &arguments,
             )))
         }
@@ -547,64 +544,24 @@ impl VariadicKey {
     }
 }
 
-/// The bundled stdlib's nominal `String` struct under its linked module
-/// identity. The checker's construction routing and the VM's
-/// literal-to-struct bridge both key on this exact declaration.
-pub use mojito_types::types::{
-    STDLIB_STRING_SPAN_STRUCT, STDLIB_STRING_STRUCT, is_stdlib_string_span_struct,
-    is_stdlib_string_struct,
-};
-
-/// The lang items' overload symbols the crates below this one name: the
-/// literal splats and `None`'s conversion, each one constant beside its type.
-pub use mojito_types::types::{
-    NONE_TYPE_FROM_NONE, SIMD_FROM_FLOAT_LITERAL, SIMD_FROM_INT_LITERAL,
-};
+/// The bundled stdlib's nominal `String` and `StringSpan` structs, whose
+/// lang items the checker's construction routing and the VM's
+/// literal-to-struct bridge key on.
+pub use mojito_types::types::{is_stdlib_string_span_struct, is_stdlib_string_struct};
 
 /// The lowered symbol of an overloaded free function: `pick$ov$Int`.
 pub fn function_symbol(base: &str, sig: &SignatureKey) -> String {
     format!("{base}{}", sig.suffix())
 }
 
-/// The nominal String's `StringLiteral` constructor symbol — the wrap that
-/// materializes a compile-time string result (`String("abc")`,
-/// `input(...)`) as the nominal struct.
-pub fn nominal_string_literal_ctor_symbol() -> String {
-    format!("{STDLIB_STRING_STRUCT}.__init__$ov$StringLiteral")
-}
-
-/// The struct a `**kwargs` collector is, `StringDict[V]`, as upstream's.
-pub const KEYWORD_COLLECTOR_STRUCT: &str = "StringDict";
-
-/// The keyword collector's empty constructor, which a call building one names.
-///
-/// Upstream's call constructs the dictionary its callee's `**kwargs` takes
-/// the same way.
-pub fn keyword_collector_constructor_symbol() -> String {
-    format!("{KEYWORD_COLLECTOR_STRUCT}.__init__")
-}
-
-/// `VariadicList`'s `@implicit` constructor from the `!lit.ref` of a
-/// `!pop.array` of element references, which a call building the list its
+/// Whether `symbol` names `VariadicList`'s `@implicit` constructor
+/// ([`LangMethod::VariadicListInit`]), which a call building the list its
 /// callee's homogeneous `*xs` takes names, as upstream's does.
-pub fn variadic_list_constructor_symbol() -> String {
-    format!("{}.__init__", mojito_types::types::VARIADIC_LIST_TYPE_NAME)
-}
-
-/// Whether `symbol` names [`variadic_list_constructor_symbol`].
 pub fn is_variadic_list_constructor(symbol: &str) -> bool {
+    let constructor = LangMethod::VariadicListInit;
     split_method_symbol(symbol).is_some_and(|(owner, method)| {
-        owner == mojito_types::types::VARIADIC_LIST_TYPE_NAME && method == "__init__"
+        owner == constructor.owner().linked() && method == constructor.member()
     })
-}
-
-/// The `_insert` a call building a keyword collector names per keyword.
-///
-/// It is the overload taking the keyword's literal key, as upstream's call
-/// inserts each keyword under its `StringLiteral`; the bare annotation
-/// auto-parameterizes as `StringLiteral[$value_key]`.
-pub fn keyword_collector_insert_symbol() -> String {
-    format!("{KEYWORD_COLLECTOR_STRUCT}._insert$ov$StringLiteral$V$value$key$V$Movable")
 }
 
 /// Whether a constructor declaration is its struct's list-literal
@@ -1365,11 +1322,11 @@ fn ty_raw_in(ty: &Ty, self_ty: Option<&Ty>, mode: KeyMode) -> String {
         // spells its value as an instance argument.
         kind if let Some(value) = kind.int_literal_slot() => format!(
             "{}$V{value}",
-            encode_identifier(mojito_types::types::INT_LITERAL_TYPE_NAME)
+            encode_identifier(LangItem::IntLiteral.linked())
         ),
         kind if let Some(value) = kind.float_literal_slot() => format!(
             "{}$V{value}",
-            encode_identifier(mojito_types::types::FLOAT_LITERAL_TYPE_NAME)
+            encode_identifier(LangItem::FloatLiteral.linked())
         ),
         kind if kind.is_int() => "Int".to_string(),
         kind if kind.is_uint() => "UInt".to_string(),
@@ -1385,7 +1342,7 @@ fn ty_raw_in(ty: &Ty, self_ty: Option<&Ty>, mode: KeyMode) -> String {
             let text = value.to_string();
             format!(
                 "{}$V{}",
-                encode_identifier(mojito_types::types::STRING_LITERAL_TYPE_NAME),
+                encode_identifier(LangItem::StringLiteral.linked()),
                 match mode {
                     KeyMode::Instance => escape_bytes(&text),
                     KeyMode::Overload => text,
@@ -2568,7 +2525,7 @@ impl TypeNameSpeller<'_> {
                 if let Some(_) = struct_ty.as_non_pointer_struct()
                     && mojito_types::types::tuple_elements(ty).is_some() =>
             {
-                let module = (self.module_of)(mojito_types::types::TUPLE_TYPE_NAME);
+                let module = (self.module_of)(LangItem::Tuple.linked());
                 self.applied(&module.unwrap_or_default(), "Tuple", &Self::pack())
             }
             struct_ty if let Some((name, arguments)) = struct_ty.as_non_pointer_struct() => {

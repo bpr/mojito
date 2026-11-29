@@ -17,6 +17,7 @@
 use crate::mir::{
     Const, MirBlock, MirFunction, MirInstr, MirStructDeclaration, instruction_regions_mut,
 };
+use mojito_ast::lang_items::LangItem;
 use mojito_symbol::symbol::member_table_name;
 use mojito_types::ct::CtValue;
 use mojito_types::symbol_ref::{SYMBOL_REF, SymbolRef};
@@ -196,7 +197,7 @@ impl<'t> SymbolTable<'t> {
         let template = tabled
             .iter()
             .any(|nested| nested.is_simd())
-            .then(|| self.lookup(mojito_types::types::SIMD_TYPE_NAME))
+            .then(|| self.lookup(LangItem::Simd.linked()))
             .flatten();
         tabled
             .iter()

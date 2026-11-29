@@ -3,6 +3,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_ast::lang_items::LangItem;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 
@@ -147,7 +148,10 @@ impl Checker {
         if let TyKind::AnyStruct(ty) = obj_ty.kind() {
             if let Some((name, _)) = ty.kind().as_non_pointer_struct()
                 && let Some(info) = self.structs.get(name)
-                && info.conforms.contains(&super::super::enum_trait())
+                && info
+                    .conforms
+                    .iter()
+                    .any(|name| name == LangItem::Enum.linked())
                 && info.associated_value_types.contains_key(method)
             {
                 return Err(TypeError::EnumCaseCalled {

@@ -10705,31 +10705,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2681 The compiler's lang items are about forty scattered
-  constants, not one table resolved at link time**
-
-  The declarations the compiler must know are spelled as separate
-  constants and literals in several crates, and nothing checks that the
-  bundled library still declares them.
-  - The `*_TYPE_NAME` constants and the literal-splat symbols
-    (`mojito-types/src/types.rs`), `KEYWORD_COLLECTOR_STRUCT` and
-    `SIMD_LENGTH_FROM_INT` (`mojito-symbol`), `PARAMETER_LIST` and
-    `TYPE_LIST` (`checker/comptime_validation.rs`), and the
-    `linked_item_name` lookups in `checker.rs`.
-  - About 133 `"std.…"` module-path literals locate them.
-  - Upstream's compiler knows a short list of declarations (the literal
-    types, the collection-literal hooks, the register-passable traits)
-    and finds each in the library.
-  - The lever: one table in `mojito-types`, a row per item with its
-    declaring module and name. The linker resolves every row against the
-    bundled library and fails the link naming any row it cannot find.
-  - Done when each constant above is a table row and its readers read
-    the table.
-  - Sites: `E-stdlib-names-census.md` (repo root), section R2681.
-  - Found by the Redesign E census (2026-11-28).
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R2682 The prelude's names are a hand-kept list beside the prelude
   module that already imports them**
 
@@ -10885,7 +10860,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - The lever: where the library declares the function, check its
     signature and delete the hand rule. Where the checker still answers
     the operation itself, take the trait from R2681's table.
-  - Sites: `E-stdlib-names-census.md`, section R2689.
+  - Sites: `E-stdlib-names-census.md`, section R2689. The `Slice` and
+    `ContiguousSlice` lookups in `indexing.rs` already read the table.
   - Found by the Redesign E census (2026-11-28).
   - Depends on R2681.
   - Model: Opus, Not Planned.
@@ -14677,8 +14653,8 @@ Track: `tooling`.
     `conformance/stdlib-names.tsv`.
   - A file whose count grows, or a new file, fails with its new sites
     listed. A file whose count drops prints the lowered row to commit.
-  - R2681's table file, once it lands, is the one file exempt from the
-    count.
+  - The lang-item table, `crates/mojito-ast/src/lang_items.rs`, is the
+    one file exempt from the count.
   - Run it from `scripts/check` beside the parity-manifest step. It must
     take seconds.
   - Found by the Redesign E census (2026-11-28).

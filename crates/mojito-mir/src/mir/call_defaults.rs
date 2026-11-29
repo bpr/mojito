@@ -43,6 +43,7 @@ use mojito_ast::ast::{ArgConvention, FORWARDED_KWARGS_NAME};
 use mojito_ast::call::{
     ArgSlot, CallLayout, CallVariadics, LayoutSlot, bind_spread, match_call_slots,
 };
+use mojito_ast::lang_items::{LangItem, LangMethod};
 use mojito_checked::checked::{CheckedCallArgumentSource, CheckedConst};
 use mojito_checked::declaration::TraitRequirement;
 use mojito_common::token::SourceSpan;
@@ -814,8 +815,7 @@ fn is_struct_named_copy(
     matches!(record.keywords.as_slice(), [keyword] if keyword == "copy")
         && args.len() == 1
         && declarations.function(&func.0).is_none()
-        && (template == mojito_types::types::POINTER_TYPE_NAME
-            || declarations.structure(template).is_some())
+        && (template == LangItem::Pointer.linked() || declarations.structure(template).is_some())
 }
 
 /// Write `site`'s operands in its callee's layout ([`CallLayout`]), as
@@ -918,14 +918,14 @@ fn build_keyword_collector(
     let collector = fresh_register(function, ty.clone(), location);
     prelude.push(MirInstr::Call {
         dest: collector,
-        func: FuncRef::named(&mojito_symbol::symbol::keyword_collector_constructor_symbol()),
+        func: FuncRef::named(LangMethod::StringDictInit.symbol()),
         raises: None,
         args: Vec::new(),
         capture_accesses: Vec::new(),
         param_arg_regs: Vec::new(),
         receiver: None,
         instantiated_args: constructed_arguments(
-            &mojito_symbol::symbol::keyword_collector_constructor_symbol(),
+            LangMethod::StringDictInit.symbol(),
             &ty,
             declarations,
         ),
@@ -945,9 +945,9 @@ fn build_keyword_collector(
     });
     // The insert's key is auto-parameterized by its text, which the key
     // register's literal type solves.
-    let insert = mojito_symbol::symbol::keyword_collector_insert_symbol();
+    let insert = LangMethod::StringDictInsert.symbol();
     let insert_decls = declarations
-        .function(&insert)
+        .function(insert)
         .map(|declaration| declaration.param_decls.clone())
         .unwrap_or_default();
     for &index in &collected {
@@ -979,7 +979,7 @@ fn build_keyword_collector(
             dest: fresh_register(function, Ty::none(), location),
             recv: receiver,
             method: "_insert".to_string(),
-            resolved: Some(SymbolRef::new(insert.clone())),
+            resolved: Some(SymbolRef::new(insert)),
             raises: None,
             reference_result: None,
             result_adapter: None,
@@ -1025,7 +1025,7 @@ fn keyword_collector_type(
 ) -> Option<Ty> {
     let collector = |element: Ty| {
         Ty::new(TyKind::Struct(
-            SymbolRef::new(mojito_symbol::symbol::KEYWORD_COLLECTOR_STRUCT),
+            SymbolRef::from(LangItem::StringDict),
             vec![TyArg::Ty(element)],
         ))
     };

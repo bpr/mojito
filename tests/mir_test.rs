@@ -3,6 +3,7 @@
 //! produces one function per `def` / method.
 
 use mojito::hir::Cfg;
+use mojito::lang_items::LangItem;
 use mojito::mir::{
     LoopLabel, MirBlock, MirDeclarations, MirFunction, MirInstr, MirPlace, MirProgram,
     MirSubscriptArg, MirTerm, Proj, Reg, SpanTable, UseMode, lower_cfg, lower_program,
@@ -2869,7 +2870,7 @@ fn production_tstrings_call_the_bundled_entry_point() {
         .expect("main lowered")
         .1;
     let instrs = main.body.instrs.iter().collect::<Vec<_>>();
-    let entry = mojito::checker::template_string_entry();
+    let entry = mojito::lang_items::LangItem::MakeTString.linked();
     assert!(
         instrs.iter().any(|instruction| matches!(
             instruction,
@@ -2877,7 +2878,7 @@ fn production_tstrings_call_the_bundled_entry_point() {
         )),
         "expected a call of {entry} in main"
     );
-    let string_init = format!("{}.__init__", mojito::symbol::STDLIB_STRING_STRUCT);
+    let string_init = format!("{}.__init__", LangItem::String.linked());
     assert_eq!(
         instrs
             .iter()

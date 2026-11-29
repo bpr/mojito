@@ -3,6 +3,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_ast::lang_items::LangItem;
 use mojito_hir::hir::VarId;
 use mojito_types::ct::FuncSymbolRef;
 use mojito_types::param_expr::ParamOp;
@@ -639,8 +640,8 @@ impl<'a> Specializer<'a> {
     /// receiver carries its instance in its slots, not as a
     /// `self_instance`.
     fn slot_instance_ty(&self, owner: &str, bindings: &Bindings) -> Option<Ty> {
-        let simd = owner == mojito_types::types::SIMD_TYPE_NAME;
-        if !simd && owner != mojito_types::types::STRING_LITERAL_TYPE_NAME {
+        let simd = owner == LangItem::Simd.linked();
+        if !simd && owner != LangItem::StringLiteral.linked() {
             return None;
         }
         let arguments = self
@@ -4189,7 +4190,7 @@ impl<'a> Specializer<'a> {
             return Ok(());
         }
         let (Some(template), Some((_, arguments)), Some((dtype, width))) = (
-            self.structs.get(mojito_types::types::SIMD_TYPE_NAME),
+            self.structs.get(LangItem::Simd.linked()),
             mojito_types::types::nominal_parts(ty),
             ty.kind().known_simd(),
         ) else {
@@ -4239,8 +4240,7 @@ impl<'a> Specializer<'a> {
             return Ok(());
         }
         let (Some(template), Some((_, arguments))) = (
-            self.structs
-                .get(mojito_types::types::STRING_LITERAL_TYPE_NAME),
+            self.structs.get(LangItem::StringLiteral.linked()),
             mojito_types::types::nominal_parts(ty),
         ) else {
             return Ok(());

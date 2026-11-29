@@ -6,6 +6,7 @@ use super::patterns::StmtReach;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::ast::DeclaredParam;
+use mojito_ast::lang_items::LangItem;
 use mojito_types::ct::FuncSymbolRef;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{FuncTy, GenericFuncTy};
@@ -1620,11 +1621,11 @@ impl Checker {
 
     /// Whether the struct `name` names is `std.origin`'s `Origin`.
     pub(in crate::checker) fn is_library_origin(&self, name: &str) -> bool {
-        name == "Origin"
+        name == LangItem::Origin.linked()
             && self
                 .structs
                 .get(name)
-                .is_some_and(|info| info.module == ORIGIN_MODULE)
+                .is_some_and(|info| info.module == LangItem::Origin.module())
     }
 
     /// The trait-valued binder `name` names where a list being classified
@@ -3309,8 +3310,8 @@ impl Checker {
         param_args: &[mojito_ast::ast::ParamArg],
     ) -> Option<&'d str> {
         if !param_args.is_empty()
-            || name == mojito_types::types::TUPLE_TYPE_NAME
-            || name == mojito_types::types::TSTRING_TYPE_NAME
+            || name == LangItem::Tuple.linked()
+            || name == LangItem::TString.linked()
         {
             return None;
         }
@@ -5058,7 +5059,7 @@ impl Checker {
         let list = self.type_list_operand(operand)?.ok_or_else(|| {
             TypeError::Unsupported("a spread type argument takes a pack or a type list".to_string())
         })?;
-        mojito_types::types::spread_arguments(mojito_types::types::TUPLE_TYPE_NAME, &list)
+        mojito_types::types::spread_arguments(LangItem::Tuple.linked(), &list)
             .map_err(param_error)
             .map(|arguments| {
                 arguments
@@ -6910,9 +6911,6 @@ fn fieldwise_arguments(
         })
         .collect())
 }
-
-/// The module declaring the library `Origin` an origin binder's type resolves to.
-const ORIGIN_MODULE: &str = "std.origin";
 
 /// The `TyKind::Param` of the earlier, non-variadic type binder `name` names in a
 /// list being classified.

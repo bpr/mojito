@@ -2,6 +2,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_ast::lang_items::LangItem;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 
@@ -32,7 +33,7 @@ impl Checker {
         args: &[Expr],
     ) -> Result<Ty, TypeError> {
         let source = receiver.source.as_deref();
-        if tyname != mojito_types::types::POINTER_TYPE_NAME {
+        if tyname != LangItem::Pointer.linked() {
             return Err(TypeError::NoSuchMethod {
                 object_type: format!("{tyname}[…]"),
                 method: method.to_string(),
@@ -48,7 +49,7 @@ impl Checker {
                 }
                 "unsafe_dangling" => uninferred_parent_parameter(method, bracket.mutability),
                 _ => TypeError::NoTypeAttribute {
-                    type_name: format!("{}[{element}, _]", mojito_types::types::POINTER_TYPE_NAME),
+                    type_name: format!("{}[{element}, _]", LangItem::Pointer.linked()),
                     attribute: method.to_string(),
                 },
             });

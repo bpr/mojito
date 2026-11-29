@@ -4,6 +4,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_ast::lang_items::LangItem;
 use mojito_types::origin::RefTy;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
@@ -2110,7 +2111,7 @@ impl Checker {
         // The bundled struct's members answer once registered; before then
         // (a builtin body folded while the struct's own members check), and
         // for a name it does not declare, the member is read by name.
-        if name != mojito_types::types::DTYPE_TYPE_NAME
+        if name != LangItem::DType.linked()
             || self.lookup(name).is_some()
             || self
                 .type_member_value(object, field)
@@ -2375,19 +2376,12 @@ impl Checker {
     /// it: `ContiguousSlice` when the stride is omitted or `None`, `Slice`
     /// otherwise.
     fn slice_literal_default_type(stride: Option<&Expr>) -> Ty {
-        let name = if stride.is_none_or(|stride| matches!(stride.kind, ExprKind::None)) {
-            "ContiguousSlice"
+        let item = if stride.is_none_or(|stride| matches!(stride.kind, ExprKind::None)) {
+            LangItem::ContiguousSlice
         } else {
-            "Slice"
+            LangItem::Slice
         };
-        TyKind::Struct(
-            SymbolRef::new(mojito_module::module::linked_item_name(
-                "std.builtin.builtin_slice",
-                name,
-            )),
-            Vec::new(),
-        )
-        .into()
+        TyKind::Struct(SymbolRef::from(item), Vec::new()).into()
     }
 
     /// The call of `target`'s `__slice_literal__` constructor a slice literal

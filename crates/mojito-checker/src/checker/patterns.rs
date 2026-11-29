@@ -53,6 +53,7 @@ use super::desugar::Synth;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::ast::{BindingMode, MatchCase, MatchPattern, MatchPatternKind, SequencePattern};
+use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::{
     CheckedCommand, CheckedNodeId, CheckedPathRead, CheckedStmtId, MatchEmission, MatchPlan,
 };
@@ -925,10 +926,11 @@ impl Checker {
             )));
         }
         self.require_sized(&subject.ty)?;
-        let length_matches = builtin_stub("list_length_matches");
-        if self.lookup(&length_matches).is_none() {
+        let length_matches = LangItem::ListLengthMatches.linked();
+        if self.lookup(length_matches).is_none() {
             return Err(TypeError::Unsupported(format!(
-                "a sequence pattern needs the bundled '{STUBS_MODULE}' module"
+                "a sequence pattern needs the bundled '{}' module",
+                LangItem::ListLengthMatches.module()
             )));
         }
         let synth = subject.synth;
@@ -943,7 +945,7 @@ impl Checker {
         }
         let (tested, reads) = self.materialize(subject, commands)?;
         let test = synth.expr(ExprKind::Call {
-            name: length_matches,
+            name: length_matches.to_string(),
             param_args: Vec::new(),
             args: vec![
                 tested.value(),
@@ -1264,14 +1266,14 @@ impl Checker {
     /// Whether `subject` is a typed value whose type declares the bundled
     /// `SumType`, which makes its patterns cases.
     fn is_sum_type(&self, subject: &MatchSubject) -> bool {
-        !subject.untyped() && self.conforms_to(&subject.ty, &sum_type_trait())
+        !subject.untyped() && self.conforms_to(&subject.ty, LangItem::SumType.linked())
     }
 
     /// Whether `subject` is a typed value whose type declares the bundled
     /// `UnionLike`, whose case patterns always take a parenthesized payload
     /// pattern.
     fn is_union_like(&self, subject: &MatchSubject) -> bool {
-        !subject.untyped() && self.conforms_to(&subject.ty, &union_like_trait())
+        !subject.untyped() && self.conforms_to(&subject.ty, LangItem::UnionLike.linked())
     }
 
     /// The index of the case `name` in `ty`'s `_sum_case_names`, the first

@@ -61,7 +61,7 @@ names. Bottom-up dependency order (Cargo-enforced):
 
 ```text
 mojito-common      token/literal/error vocabulary (no mojito deps)
-mojito-ast         AST + structural call binding (call.rs)
+mojito-ast         AST + structural call binding (call.rs) + lang-item table
 mojito-types       Ty lattice + pure coercion/contract predicates, origins, ct
 mojito-symbol      callable identity / overload + specialization mangling
 mojito-checked     the CheckedProgram semantic handoff

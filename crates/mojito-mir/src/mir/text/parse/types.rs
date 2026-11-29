@@ -3,6 +3,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_ast::lang_items::LangMethod;
 use mojito_types::ct::FuncSymbolRef;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
@@ -1780,7 +1781,7 @@ fn legacy_lane_count_length(
 ) -> Result<ParamExpr, mojito_types::param_expr::ParamError> {
     mojito_types::types::simd_length_converted(
         context,
-        mojito_symbol::symbol::SIMD_LENGTH_FROM_INT,
+        LangMethod::SimdLengthFromInt.symbol(),
         lanes,
     )
 }

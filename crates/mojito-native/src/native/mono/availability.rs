@@ -10,6 +10,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::ast::InfixOp;
+use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::StructConformance;
 use mojito_types::conformance::{StructTraitRule, struct_trait_rule};
 use mojito_types::param_expr::fold::comparison_holds;
@@ -273,11 +274,11 @@ impl Specializer<'_> {
         // A `SIMD`, a `Bool`, or a `Pointer` answers a trait its declaration
         // lists, or one such a trait refines, as the struct it is.
         let bridged = if ty.is_simd() {
-            Some(mojito_types::types::SIMD_TYPE_NAME)
+            Some(LangItem::Simd.linked())
         } else if ty.kind().is_bool() {
-            Some(mojito_types::types::BOOL_TYPE_NAME)
+            Some(LangItem::Bool.linked())
         } else if ty.is_pointer() {
-            Some(mojito_types::types::POINTER_TYPE_NAME)
+            Some(LangItem::Pointer.linked())
         } else {
             None
         };

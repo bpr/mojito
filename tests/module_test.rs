@@ -3,6 +3,8 @@
 //! multi-file layout into a unique temp directory, then either inspect linking or
 //! compile and run the entry through the authoritative whole-program pipeline.
 
+use mojito::lang_items::{LangItem, LangItemKind, LangItemRow};
+use mojito::module::resolve_lang_items;
 use mojito::{BackendKind, Compiler, LinkOptions, ModuleError, inject_prelude, link, parse};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1313,5 +1315,72 @@ fn bundled_library_packages_with_its_capture_list_closures() {
     assert!(
         package.is_some(),
         "the bundled library compiles from source"
+    );
+}
+
+fn lang_item_row(name: &'static str, kind: LangItemKind, linked: &'static str) -> LangItemRow {
+    LangItemRow {
+        module: "pkg.items",
+        name,
+        kind,
+        linked,
+    }
+}
+
+fn resolve_lang_item_rows(source: &str, rows: &[LangItemRow]) -> Result<(), ModuleError> {
+    let declarations = parse(source).expect("snippet parses");
+    let module = rows.first().map_or("pkg.items", |row| row.module);
+    resolve_lang_items(module, &declarations, rows)
+}
+
+#[test]
+fn lang_item_row_resolves_against_its_declaration() {
+    let rows = [
+        lang_item_row("Box", LangItemKind::Struct, "__module$pkg$items$Box"),
+        lang_item_row("Shape", LangItemKind::Trait, "__module$pkg$items$Shape"),
+        lang_item_row(
+            "helper",
+            LangItemKind::Function,
+            "__module$pkg$items$helper",
+        ),
+    ];
+    let source = "struct Box:\n    var x: Int\n\ntrait Shape:\n    def area(self) -> Int: ...\n\ndef helper():\n    pass\n";
+    resolve_lang_item_rows(source, &rows).expect("every row resolves");
+}
+
+#[test]
+fn lang_item_row_fails_the_link_naming_it() {
+    let cases = [
+        ("struct Other:\n    var x: Int\n", "no top-level"),
+        ("def Box():\n    pass\n", "no top-level Struct"),
+        (
+            "struct Box:\n    var x: Int\n",
+            "links as '__module$pkg$items$Box'",
+        ),
+    ];
+    let row = lang_item_row("Box", LangItemKind::Struct, "Box");
+    for (source, problem) in cases {
+        let error = resolve_lang_item_rows(source, &[row]).expect_err("the row is unresolved");
+        let message = error.to_string();
+        assert!(
+            matches!(error, ModuleError::LangItem { ref name, .. } if name == "Box")
+                && message.contains("'pkg.items' must declare 'Box'")
+                && message.contains(problem),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn lang_item_row_needs_its_lang_methods() {
+    let row = *LangItem::StringDict.row();
+    let source =
+        "struct StringDict:\n    var x: Int\n    def __init__(out self):\n        self.x = 0\n";
+    let message = resolve_lang_item_rows(source, &[row])
+        .expect_err("the struct lacks `_insert`")
+        .to_string();
+    assert!(
+        message.contains("declares no method '_insert'"),
+        "{message}"
     );
 }

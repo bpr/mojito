@@ -6,6 +6,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::ast::KwArg;
+use mojito_ast::lang_items::LangItem;
 use mojito_types::types::TyKind;
 
 impl Checker {
@@ -1197,16 +1198,14 @@ impl Checker {
             struct_ty if let Some((name, _)) = struct_ty.as_non_pointer_struct() => {
                 name.to_string()
             }
-            kind if kind.is_simd() => mojito_types::types::SIMD_TYPE_NAME.to_string(),
+            kind if kind.is_simd() => LangItem::Simd.linked().to_string(),
             kind if kind.string_literal_value().is_some() => {
-                mojito_types::types::STRING_LITERAL_TYPE_NAME.to_string()
+                LangItem::StringLiteral.linked().to_string()
             }
-            kind if kind.is_int_literal() => mojito_types::types::INT_LITERAL_TYPE_NAME.to_string(),
-            kind if kind.is_float_literal() => {
-                mojito_types::types::FLOAT_LITERAL_TYPE_NAME.to_string()
-            }
+            kind if kind.is_int_literal() => LangItem::IntLiteral.linked().to_string(),
+            kind if kind.is_float_literal() => LangItem::FloatLiteral.linked().to_string(),
             TyKind::Dependent(_) => instance.to_string(),
-            kind if kind.is_pointer() => mojito_types::types::POINTER_TYPE_NAME.to_string(),
+            kind if kind.is_pointer() => LangItem::Pointer.linked().to_string(),
             _ => return None,
         };
         let construction = derived_construction(

@@ -21,6 +21,7 @@
 
 use crate::mir::param_uses::Removals;
 use crate::mir::{MirDeclarations, has_no_destructor};
+use mojito_ast::lang_items::LangItem;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{ParamDecl, Ty, TyArg, TyKind, names_binder};
 use std::cell::RefCell;
@@ -157,8 +158,8 @@ impl<'d, 'a> StructReads<'d, 'a> {
         // the number from its type's `value` argument, so that argument is
         // read wherever the type is.
         let reads_every_argument = [
-            mojito_types::types::INT_LITERAL_TYPE_NAME,
-            mojito_types::types::FLOAT_LITERAL_TYPE_NAME,
+            LangItem::IntLiteral.linked(),
+            LangItem::FloatLiteral.linked(),
         ]
         .contains(&name);
         let Some(structure) = self

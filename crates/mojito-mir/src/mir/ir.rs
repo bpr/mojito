@@ -4516,7 +4516,7 @@ mod tests {
                 // `StringLiteral` is the library's field-less
                 // `TrivialRegisterPassable` struct.
                 structure(
-                    mojito_types::types::STRING_LITERAL_TYPE_NAME,
+                    LangItem::StringLiteral.linked(),
                     Vec::new(),
                     trivial,
                     unconditional(),
@@ -4859,7 +4859,7 @@ mod tests {
     fn string_literal_declarations() -> MirDeclarations {
         MirDeclarations {
             structs: vec![MirStructDeclaration {
-                name: mojito_types::types::STRING_LITERAL_TYPE_NAME.into(),
+                name: LangItem::StringLiteral.linked().into(),
                 module: String::new(),
                 fields: Vec::new(),
                 fieldwise_init: false,

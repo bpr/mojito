@@ -17,6 +17,7 @@
 use super::patterns::Step;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::Warning;
 
 /// One command of a case's pattern as coverage reads it, at its path from
@@ -255,7 +256,7 @@ impl Checker {
     /// `_sum_case_names` folds to and the `_enum_is_exhaustive` flag, each
     /// unknown when it does not fold.
     fn enum_constructors(&self, ty: &Ty) -> Result<Option<Constructors>, TypeError> {
-        if !self.conforms_to(ty, &sum_type_trait()) {
+        if !self.conforms_to(ty, LangItem::SumType.linked()) {
             return Ok(None);
         }
         let names = self.sum_type_list(ty, "_sum_case_names")?.map(|names| {

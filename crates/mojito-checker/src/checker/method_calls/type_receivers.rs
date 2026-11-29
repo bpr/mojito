@@ -2,6 +2,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_ast::lang_items::LangItem;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 
@@ -123,7 +124,7 @@ impl Checker {
         if let Some((name, targs)) = object.bracket_application()
             && self.lookup(name).is_none()
         {
-            let pointer = name == mojito_types::types::POINTER_TYPE_NAME;
+            let pointer = name == LangItem::Pointer.linked();
             let signatures = self
                 .structs
                 .get(name)

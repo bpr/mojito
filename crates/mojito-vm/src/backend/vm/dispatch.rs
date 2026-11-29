@@ -3,6 +3,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_ast::lang_items::LangItem;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 
@@ -464,9 +465,7 @@ impl VmBackend {
                     line => line?,
                 };
                 match line {
-                    Value::Str(text)
-                        if constructed == Some(mojito_symbol::symbol::STDLIB_STRING_STRUCT) =>
-                    {
+                    Value::Str(text) if constructed == Some(LangItem::String.linked()) => {
                         self.nominal_string_value(prog, &text)
                     }
                     line => Ok(line),

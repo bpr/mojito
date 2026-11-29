@@ -8,17 +8,12 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::ast::{CaptureList, ParamArg};
+use mojito_ast::lang_items::{LangItem, STUBS_MODULE};
 use mojito_types::conformance::Conformance;
 use mojito_types::ct::FuncSymbolRef;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{ConstraintOperand, GenericConstraint};
 use mojito_types::types::{TyKind, is_simd_length};
-
-/// The bundled `ParameterList`'s linked name, its implicit public identity.
-pub(super) const PARAMETER_LIST: &str = "ParameterList";
-
-/// The bundled `TypeList`'s linked name, its implicit public identity.
-pub(super) const TYPE_LIST: &str = "TypeList";
 
 /// A local `comptime` binding of a display the elaborator evaluates per
 /// instance (`comptime L = [n, n + 1]`).
@@ -2447,13 +2442,18 @@ impl Checker {
         {
             return;
         }
-        let stub = super::builtin_stub("");
+        let is_stub = |function: &str| {
+            LangItem::ALL
+                .iter()
+                .filter(|item| item.module() == STUBS_MODULE)
+                .any(|item| function.starts_with(item.linked()))
+        };
         let mut applies = false;
         expression.visit(&mut |node| {
             applies |= matches!(
                 node.kind(),
                 mojito_types::param_expr::ParamKind::Apply { function, .. }
-                    if !function.starts_with(&stub)
+                    if !is_stub(function)
             );
         });
         let scalar = expression
@@ -2591,7 +2591,7 @@ impl Checker {
     ) -> Result<Option<ParamExpr>, TypeError> {
         let owner = match ty.kind() {
             struct_ty if let Some((owner, _)) = struct_ty.as_non_pointer_struct() => owner.as_str(),
-            kind if kind.is_simd() => mojito_types::types::SIMD_TYPE_NAME,
+            kind if kind.is_simd() => LangItem::Simd.linked(),
             _ => return Ok(None),
         };
         let name = template_name(owner).to_string();
@@ -4210,9 +4210,9 @@ impl Checker {
         // vector is `SIMD`'s, whose builtin members fold (`v.lt(w)`) and
         // whose others the elaborator runs (`v.reduce_add()`).
         let owner = match instance.kind() {
-            kind if kind.is_int_literal() => mojito_types::types::INT_LITERAL_TYPE_NAME,
-            kind if kind.is_float_literal() => mojito_types::types::FLOAT_LITERAL_TYPE_NAME,
-            _ if instance.is_simd() => mojito_types::types::SIMD_TYPE_NAME,
+            kind if kind.is_int_literal() => LangItem::IntLiteral.linked(),
+            kind if kind.is_float_literal() => LangItem::FloatLiteral.linked(),
+            _ if instance.is_simd() => LangItem::Simd.linked(),
             kind => kind.as_non_pointer_struct()?.0.as_str(),
         };
         let name = format!("{}.{method}", template_name(owner));
@@ -5714,7 +5714,7 @@ impl Checker {
             .meta()
             .as_value()
             .and_then(|ty| ty.kind().as_non_pointer_struct())
-            .is_some_and(|(collection, _)| collection != mojito_types::types::ARRAY_TYPE_NAME);
+            .is_some_and(|(collection, _)| collection != LangItem::Array.linked());
         let meta = match &value.kind {
             ExprKind::ListLit(_) | ExprKind::TupleLit(_) if !annotated => {
                 self.display_listed_element(value).map_or_else(
@@ -6389,7 +6389,7 @@ impl Checker {
         let trait_value = self.type_pack_trait(pack)?;
         Some(
             TyKind::Struct(
-                SymbolRef::new(TYPE_LIST),
+                SymbolRef::from(LangItem::TypeList),
                 vec![
                     TyArg::Val(trait_value),
                     TyArg::Val(CtValue::Expr(pack.clone())),
@@ -6613,7 +6613,7 @@ impl Checker {
         else {
             return None;
         };
-        if name != PARAMETER_LIST || !args.is_empty() || !kwargs.is_empty() {
+        if name != LangItem::ParameterList.linked() || !args.is_empty() || !kwargs.is_empty() {
             return None;
         }
         Some(
@@ -7206,7 +7206,7 @@ impl Checker {
         }
         let names_list = |ty: &Ty| {
             matches!(ty.kind(), TyKind::Struct(name, arguments)
-                if name == TYPE_LIST
+                if name == LangItem::TypeList.linked()
                     && matches!(arguments.as_slice(), [_, TyArg::Val(CtValue::Expr(named))]
                         if named.as_decl_ref().is_some_and(|named| named.id == list.id)))
         };
@@ -7304,8 +7304,7 @@ impl Checker {
             }
             struct_ty
                 if let Some((name, args)) = struct_ty.as_non_pointer_struct()
-                    && (name == mojito_types::types::LIST_TYPE_NAME
-                        || name == mojito_types::types::ARRAY_TYPE_NAME)
+                    && (name == LangItem::List.linked() || name == LangItem::Array.linked())
                     && let Some(TyArg::Ty(element)) = args.first() =>
             {
                 Some(default_literal(element))
@@ -7879,7 +7878,7 @@ fn materialized_collection_spelling(ty: &Ty) -> String {
         return format!("Set[{}]", scalar(element));
     }
     if let Some((name, args)) = ty.kind().as_non_pointer_struct()
-        && name == mojito_types::types::ARRAY_TYPE_NAME
+        && name == LangItem::Array.linked()
     {
         let mut arguments = args.iter();
         if let (Some(TyArg::Ty(element)), Some(TyArg::Val(length))) =
@@ -8468,7 +8467,7 @@ fn written_string(message: &Expr) -> Expr {
         message,
         0,
         ExprKind::Call {
-            name: mojito_symbol::symbol::STDLIB_STRING_STRUCT.to_string(),
+            name: LangItem::String.linked().to_string(),
             param_args: Vec::new(),
             args: vec![template],
             kwargs: Vec::new(),
@@ -8545,7 +8544,7 @@ fn denotes_origin(value: &ParamExpr) -> bool {
             || ty
                 .kind()
                 .as_non_pointer_struct()
-                .is_some_and(|(name, _)| name == mojito_types::types::ORIGIN_TYPE_NAME)
+                .is_some_and(|(name, _)| name == LangItem::Origin.linked())
     })
 }
 

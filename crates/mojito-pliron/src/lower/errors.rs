@@ -3,6 +3,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_ast::lang_items::LangItem;
 
 impl FnLowering<'_> {
     /// `mjrt_trace(kind, data, len)` — one ordered lifecycle event (test
@@ -327,7 +328,7 @@ impl FnLowering<'_> {
             .and_then(|ty| ty.kind().as_non_simd_struct())
             .is_some_and(|(name, _)| {
                 !mojito_symbol::symbol::is_stdlib_string_struct(name)
-                    && name != mojito_types::types::ERROR_TYPE_NAME
+                    && name != LangItem::Error.linked()
             });
         if self.trace_lifecycle && !struct_raise {
             self.emit_trace_error(ctx, mojito_native::native::rt_abi::TRACE_RAISE, storage);

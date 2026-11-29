@@ -7,6 +7,7 @@
 use super::*;
 use mojito_ast::ast::{ParamArg, multi_subscript_param_args, subscript_param_args};
 use mojito_ast::call::Unbound;
+use mojito_ast::lang_items::LangItem;
 use mojito_symbol::symbol::OverloadLookup;
 use mojito_types::conformance::Conformance;
 use mojito_types::ct::SimdConstructionError;
@@ -2061,7 +2062,7 @@ impl Checker {
     /// `comptime` binding shadows: the list binder (`vs.values`) the name's
     /// visible `ParameterList[T, vs.values]` binder names.
     pub(super) fn value_pack_in_scope(&self, name: &str) -> Option<ParamExpr> {
-        self.visible_pack_list(name, mojito_types::types::PARAMETER_LIST_TYPE_NAME)
+        self.visible_pack_list(name, LangItem::ParameterList.linked())
     }
 
     /// The parameter-list reference a bare name denotes when it is a
@@ -2069,10 +2070,7 @@ impl Checker {
     /// `comptime` binding shadows: the list binder (`Ts.values`) the name's
     /// visible `TypeList[Tr, Ts.values]` binder names.
     pub(super) fn type_pack_in_scope(&self, name: &str) -> Option<ParamExpr> {
-        self.visible_pack_list(
-            name.trim_start_matches('*'),
-            mojito_types::types::TYPE_LIST_TYPE_NAME,
-        )
+        self.visible_pack_list(name.trim_start_matches('*'), LangItem::TypeList.linked())
     }
 
     /// The list binder a bare name's visible pack binder names, when the
@@ -3134,7 +3132,7 @@ impl Checker {
                 param_args,
                 args,
                 kwargs,
-            } if name == mojito_types::types::BOOL_TYPE_NAME
+            } if name == LangItem::Bool.linked()
                 && param_args.is_empty()
                 && let Some((value, keyword)) = bool_i1_argument(args, kwargs) =>
             {
@@ -5090,9 +5088,7 @@ impl Checker {
         pack: ParamExpr,
         field: &str,
     ) -> Option<Result<ParamExpr, TypeError>> {
-        let info = self
-            .structs
-            .get(super::comptime_validation::PARAMETER_LIST)?;
+        let info = self.structs.get(LangItem::ParameterList.linked())?;
         let mojito_types::param_expr::MetaTy::ParamList(element) = pack.meta() else {
             return None;
         };
@@ -5894,10 +5890,7 @@ impl Checker {
                 param_args,
                 args,
                 kwargs,
-            } if name == super::comptime_validation::TYPE_LIST
-                && args.is_empty()
-                && kwargs.is_empty() =>
-            {
+            } if name == LangItem::TypeList.linked() && args.is_empty() && kwargs.is_empty() => {
                 let (ty, _) = self.applied_type(name, param_args)?;
                 self.type_list_construction(&ty).map_or(Ok(None), |values| {
                     derived(self.param_context.constant(values))
@@ -7419,7 +7412,7 @@ impl Checker {
     /// `TypeList` application: the argument at its `values` parameter.
     fn type_list_construction(&self, ty: &Ty) -> Option<CtValue> {
         let (name, arguments) = ty.kind().as_non_pointer_struct()?;
-        if name != super::comptime_validation::TYPE_LIST {
+        if name != LangItem::TypeList.linked() {
             return None;
         }
         let slot = self

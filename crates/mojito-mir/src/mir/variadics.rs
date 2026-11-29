@@ -30,6 +30,7 @@
 //! the call, as upstream's caller destroys an rvalue element.
 
 use crate::mir::{FuncRef, MirInstr, MirPlace, Reg};
+use mojito_ast::lang_items::LangMethod;
 use mojito_hir::hir::VarId;
 use mojito_types::ct::CtValue;
 use mojito_types::origin::{Mutability, Origin, RefTy};
@@ -179,7 +180,7 @@ pub fn build_variadic_list(
     ));
     before.push(MirInstr::Call {
         dest: list,
-        func: FuncRef::named(&mojito_symbol::symbol::variadic_list_constructor_symbol()),
+        func: FuncRef::named(LangMethod::VariadicListInit.symbol()),
         raises: None,
         args: vec![array_reference],
         capture_accesses: Vec::new(),

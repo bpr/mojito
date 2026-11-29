@@ -8,6 +8,18 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- The library declarations the compiler names are one lang-item table,
+  `mojito_ast::lang_items`, with a row per item giving its declaring
+  module, name, kind, and linked identity, as upstream's
+  `getBuiltinType`/`getBuiltinTrait`/`getBuiltinFunction` find theirs by
+  module path. The scattered `*_TYPE_NAME` constants, the overload-symbol
+  constants and builders, and the checker's `linked_item_name` lookups
+  are gone. The linker resolves each row against the module it loads and
+  fails naming a row the library no longer declares, and the package
+  build checks that every row's module and every lang method's symbol
+  exist. That check found the `String`-from-`StringLiteral` wrap naming a
+  symbol the library does not lower; it now names the declared one
+  (R2681).
 - Every MIR field, and each checked field MIR carries, that names a
   function is a typed `SymbolRef`, as upstream's callee and symbol
   constants hold a `SymbolRefAttr`: `FuncRef`, `Const::Function` and

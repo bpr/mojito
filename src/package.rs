@@ -21,6 +21,7 @@
 
 use crate::checked_package::PackagedModule;
 use crate::compiler::{Compiler, CompilerError};
+use crate::lang_items::{LangItem, LangMethod};
 use crate::mir::MirProgram;
 use crate::mir::text::package::{
     LibraryRoot, PackageBodies, PackageBytes, PackageDeclarations, PackageHeader, read_package,
@@ -324,7 +325,35 @@ fn build(root: &Path, header: &PackageHeader) -> Result<Vec<u8>, CompilerError> 
     let entry = root.join(".package").join("std.mojo");
     let (linked, records) = link_source_recording(&source, &entry, LinkOptions::default())
         .map_err(CompilerError::Module)?;
+    // The link resolved each lang item of every module it loaded; one whose
+    // module no link loaded, or whose method the library does not lower, is
+    // a library the compiler cannot name.
+    if let Some(item) = LangItem::ALL.iter().find(|item| {
+        !records
+            .iter()
+            .any(|(identity, _)| identity.name == item.module())
+    }) {
+        return Err(CompilerError::Verify(vec![format!(
+            "the standard library has no module '{}', which declares the lang item '{}'",
+            item.module(),
+            item.name()
+        )]));
+    }
     let (compiled, interfaces) = Compiler::default().compile_for_package(&linked)?;
+    if let Some(method) = LangMethod::ALL.iter().find(|method| {
+        compiled
+            .mir()
+            .declarations
+            .function(method.symbol())
+            .is_none()
+    }) {
+        return Err(CompilerError::Verify(vec![format!(
+            "the standard library lowers no `{}`, the lang method '{}.{}'",
+            method.symbol(),
+            method.owner().name(),
+            method.member()
+        )]));
+    }
     // A declaration of a module the link recorded no row for is refused
     // when the records encode.
     let modules = records

@@ -3,6 +3,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_ast::lang_items::{LangItem, LangMethod};
 use mojito_types::origin::Mutability;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
@@ -692,15 +693,11 @@ impl<'a> Flatten<'a> {
         let nominal = self.fresh_typed(
             e.location(),
             None,
-            TyKind::Struct(
-                SymbolRef::new(mojito_symbol::symbol::STDLIB_STRING_STRUCT),
-                Vec::new(),
-            )
-            .into(),
+            TyKind::Struct(SymbolRef::from(LangItem::String), Vec::new()).into(),
         );
         self.emit(MirInstr::Call {
             dest: nominal,
-            func: FuncRef::named(&mojito_symbol::symbol::nominal_string_literal_ctor_symbol()),
+            func: FuncRef::named(LangMethod::StringFromStringLiteral.symbol()),
             raises: None,
             args: vec![value],
             capture_accesses: Vec::new(),

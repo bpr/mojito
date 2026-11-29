@@ -14,6 +14,7 @@ use crate::package::{
 use mojito_ast::ast::{
     ComprehensionClause, Expr, ExprKind, ImportNames, ParamArg, Stmt, StmtKind, TStringPart,
 };
+use mojito_ast::lang_items::{LangItem, LangItemKind, LangItemRow, LangMethod, STUBS_MODULE};
 use mojito_ast::visit::{Visitor, walk_block};
 use mojito_common::error::ParseError;
 use mojito_common::timing;
@@ -44,6 +45,13 @@ pub enum ModuleError {
     /// An installed compiler's standard-library package is missing, or is
     /// not one this compiler can read.
     InstalledPackage { path: PathBuf, reason: String },
+    /// A bundled module does not declare a lang item its table row places
+    /// there ([`resolve_lang_items`]).
+    LangItem {
+        module: String,
+        name: String,
+        problem: String,
+    },
 }
 
 /// A link that read the modules a compiled package records from their
@@ -115,6 +123,15 @@ impl std::fmt::Display for ModuleError {
                 f,
                 "cannot import the standard library package '{}': {reason}",
                 path.display()
+            ),
+            Self::LangItem {
+                module,
+                name,
+                problem,
+            } => write!(
+                f,
+                "the bundled module '{module}' must declare '{name}', which the compiler \
+                 names: {problem}"
             ),
         }
     }
@@ -266,6 +283,55 @@ pub fn inject_prelude_with_options(
 /// can reach or shadow it.
 pub fn linked_item_name(module: &str, name: &str) -> String {
     implicit_public_identity(module, name).map_or_else(|| qualified(module, name), str::to_string)
+}
+
+/// Resolve the lang-item `rows` the module `module` declares against its
+/// top-level `declarations`, as upstream's builtin lookups find each item by
+/// module path and fail when the library lacks it.
+///
+/// Each row whose module is `module` must be declared there with its kind,
+/// must link as its `linked` identity, and, for a lang item that owns lang
+/// methods, must declare each method's member. The linker runs it on every
+/// module it loads from source; a packaged module holds exports and no
+/// declarations, and the from-source link that built its package checked it.
+pub fn resolve_lang_items<'r>(
+    module: &str,
+    declarations: &[Stmt],
+    rows: impl IntoIterator<Item = &'r LangItemRow>,
+) -> Result<(), ModuleError> {
+    let error = |row: &LangItemRow, problem: String| ModuleError::LangItem {
+        module: row.module.to_string(),
+        name: row.name.to_string(),
+        problem,
+    };
+    for row in rows.into_iter().filter(|row| row.module == module) {
+        let declared = declarations
+            .iter()
+            .filter(|stmt| declared_name(stmt) == Some(row.name))
+            .find(|stmt| declares_kind(stmt, row.kind))
+            .ok_or_else(|| error(row, format!("no top-level {:?} declares it", row.kind)))?;
+        let linked = linked_item_name(module, row.name);
+        if linked != row.linked {
+            return Err(error(
+                row,
+                format!("it links as '{linked}', not '{}'", row.linked),
+            ));
+        }
+        let StmtKind::Struct { methods, .. } = &declared.kind else {
+            continue;
+        };
+        if let Some(missing) = LangItem::find(row.module, row.name)
+            .into_iter()
+            .flat_map(LangMethod::of)
+            .find(|method| !methods.iter().any(|m| m.name == method.member()))
+        {
+            return Err(error(
+                row,
+                format!("it declares no method '{}'", missing.member()),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The linked name of the entry module's top-level item `name`, for an item
@@ -1084,12 +1150,13 @@ impl<'p> Linker<'p> {
         &mut self,
         bindings: &mut HashMap<String, String>,
     ) -> Result<(), ModuleError> {
-        let Some(runtime) = self.bundled_module("std.collections.string_dict") else {
+        let item = LangItem::StringDict;
+        let Some(runtime) = self.bundled_module(item.module()) else {
             return Ok(());
         };
         self.load_module(&runtime)?;
-        if let Some(target) = self.exports[&runtime.key].get("StringDict") {
-            bindings.insert("StringDict".to_string(), target.clone());
+        if let Some(target) = self.exports[&runtime.key].get(item.name()) {
+            bindings.insert(item.name().to_string(), target.clone());
         }
         Ok(())
     }
@@ -1116,6 +1183,11 @@ impl<'p> Linker<'p> {
             self.loads.push(Vec::new());
         }
         let program = read_and_parse_named(path, module_name)?;
+        resolve_lang_items(
+            module_name,
+            &program,
+            LangItem::ALL.iter().map(|item| item.row()),
+        )?;
         let dir = path.parent().unwrap_or_else(|| Path::new("."));
         let mut local = HashMap::new();
         for stmt in &program {
@@ -1141,7 +1213,7 @@ impl<'p> Linker<'p> {
         let mut loading = Vec::new();
         let mut explicit_exports = HashSet::new();
         let mut explicit_imports = HashSet::new();
-        if module_name != "std.collections.string_dict" && program_uses_kwargs(&program) {
+        if module_name != LangItem::StringDict.module() && program_uses_kwargs(&program) {
             self.bind_kwargs_runtime(&mut bindings)?;
         }
         for stmt in &program {
@@ -2210,12 +2282,6 @@ const STD_PACKAGE: &str = "std";
 
 const PRELUDE_MODULE: &str = "std.prelude";
 
-/// The module declaring the `debug_assert` an `assert` statement calls.
-const DEBUG_ASSERT_MODULE: &str = "std.builtin.debug_assert";
-
-/// The module whose functions step a `comptime for` iterator.
-const STUBS_MODULE: &str = "std.builtin._stubs";
-
 const PRELUDE_EXPORTS: &[&str] = &[
     "Array",
     "List",
@@ -2416,6 +2482,16 @@ fn declared_name(stmt: &Stmt) -> Option<&str> {
     }
 }
 
+/// Whether the top-level `stmt` declares an item of `kind`.
+const fn declares_kind(stmt: &Stmt, kind: LangItemKind) -> bool {
+    matches!(
+        (&stmt.kind, kind),
+        (StmtKind::Struct { .. }, LangItemKind::Struct)
+            | (StmtKind::Trait { .. }, LangItemKind::Trait)
+            | (StmtKind::Def { .. }, LangItemKind::Function)
+    )
+}
+
 fn expression_path(expr: &Expr) -> Option<String> {
     match &expr.kind {
         ExprKind::Identifier(name) => Some(name.clone()),
@@ -2480,7 +2556,7 @@ fn debug_assert_call(cond: Expr, message: Option<Expr>) -> Expr {
     let (span, source) = (cond.span, cond.source.clone());
     let mut call = Expr::new(
         ExprKind::Call {
-            name: linked_item_name(DEBUG_ASSERT_MODULE, "debug_assert"),
+            name: LangItem::DebugAssert.linked().to_string(),
             param_args: Vec::new(),
             args: std::iter::once(cond).chain(message).collect(),
             kwargs: Vec::new(),
@@ -2862,28 +2938,23 @@ fn installed_share(prefix: &Path) -> PathBuf {
 }
 
 /// Compiler-bundled declarations whose public identity is intentionally stable
-/// and unqualified. Their implementation helpers remain module-qualified.
+/// and unqualified: the lang items the table keeps bare, and the names below.
+/// Their implementation helpers remain module-qualified.
 fn implicit_public_identity(module: &str, declaration: &str) -> Option<&'static str> {
+    if let Some(item) = LangItem::find(module, declaration) {
+        return (item.linked() == item.name()).then_some(item.linked());
+    }
     match (module, declaration) {
-        ("std.collections.array", "Array") => Some("Array"),
-        ("std.collections.list", "List") => Some("List"),
-        ("std.collections.set", "Set") => Some("Set"),
-        ("std.collections.dict", "Dict") => Some("Dict"),
         ("std.builtin.len", "Sized") => Some("Sized"),
         ("std.builtin.len", "SizedRaising") => Some("SizedRaising"),
         ("std.builtin.len", "len") => Some("len"),
         ("std.builtin.comparable", "Equatable") => Some("Equatable"),
         ("std.builtin.comparable", "Comparable") => Some("Comparable"),
-        ("std.builtin.bool", "Bool") => Some("Bool"),
         ("std.builtin.bool", "Boolable") => Some("Boolable"),
         ("std.builtin.int", "Indexer") => Some("Indexer"),
         ("std.builtin.int", "Intable") => Some("Intable"),
         ("std.builtin.floatable", "Floatable") => Some("Floatable"),
         ("std.builtin.identifiable", "Identifiable") => Some("Identifiable"),
-        ("std.builtin.simd_length", "SIMDLength") => Some("SIMDLength"),
-        ("std.builtin.dtype", "DType") => Some("DType"),
-        ("std.memory.address_space", "AddressSpace") => Some("AddressSpace"),
-        ("std.memory.pointer", "Pointer") => Some("Pointer"),
         ("std.memory.pointer", "MutPointer") => Some("MutPointer"),
         ("std.memory.pointer", "ImmPointer") => Some("ImmPointer"),
         ("std.memory.pointer", "OptionalPointer") => Some("OptionalPointer"),
@@ -2892,9 +2963,6 @@ fn implicit_public_identity(module: &str, declaration: &str) -> Option<&'static 
         ("std.memory.pointer", "OpaquePointer") => Some("OpaquePointer"),
         ("std.memory.pointer", "MutOpaquePointer") => Some("MutOpaquePointer"),
         ("std.memory.pointer", "ImmOpaquePointer") => Some("ImmOpaquePointer"),
-        ("std.builtin.error", "Error") => Some("Error"),
-        ("std.builtin.none", "NoneType") => Some("NoneType"),
-        ("std.simd", "SIMD") => Some("SIMD"),
         ("std.simd", "Scalar") => Some("Scalar"),
         ("std.simd", "Int") => Some("Int"),
         ("std.simd", "Int8") => Some("Int8"),
@@ -2921,10 +2989,6 @@ fn implicit_public_identity(module: &str, declaration: &str) -> Option<&'static 
         ("std.simd", "Int256") => Some("Int256"),
         ("std.simd", "UInt128") => Some("UInt128"),
         ("std.simd", "UInt256") => Some("UInt256"),
-        ("std.builtin.string_literal", "StringLiteral") => Some("StringLiteral"),
-        ("std.builtin.int_literal", "IntLiteral") => Some("IntLiteral"),
-        ("std.builtin.float_literal", "FloatLiteral") => Some("FloatLiteral"),
-        ("std.origin", "Origin") => Some("Origin"),
         ("std.origin", "ImmOrigin") => Some("ImmOrigin"),
         ("std.origin", "MutOrigin") => Some("MutOrigin"),
         ("std.origin", "AnyOrigin") => Some("AnyOrigin"),
@@ -2944,27 +3008,16 @@ fn implicit_public_identity(module: &str, declaration: &str) -> Option<&'static 
         ("std.math.math", "Absable") => Some("Absable"),
         ("std.math.math", "Roundable") => Some("Roundable"),
         ("std.hash.hash", "Hashable") => Some("Hashable"),
-        ("std.builtin.tuple", "Tuple") => Some("Tuple"),
-        ("std.builtin.variadics", "ParameterList") => Some("ParameterList"),
-        ("std.builtin.variadics", "TypeList") => Some("TypeList"),
-        ("std.builtin.variadics", "VariadicList") => Some("VariadicList"),
-        ("std.builtin.variadics", "VariadicPack") => Some("VariadicPack"),
-        ("std.collections.optional", "Optional") => Some("Optional"),
         ("std.collections.optional", "OptionalReg") => Some("OptionalReg"),
         ("std.format", "Writable") => Some("Writable"),
         ("std.format", "Writer") => Some("Writer"),
-        ("std.format.tstring", "TString") => Some("TString"),
         ("std.format.repr", "repr") => Some("repr"),
         ("std.io.io", "print") => Some("print"),
         ("std.range", "range") => Some("range"),
-        ("std.builtin.builtin_slice", "Slice") => Some("Slice"),
         ("std.builtin.builtin_slice", "slice") => Some("slice"),
         ("std.iter", "next") => Some("next"),
         ("std.builtin.reversed", "reversed") => Some("reversed"),
-        ("std.collections.string_dict", "StringDict") => Some("StringDict"),
         ("std.memory.alloc", "alloc") => Some("alloc"),
-        ("std.span", "Span") => Some("Span"),
-        ("std.string", "StringSpan") => Some("StringSpan"),
         _ => None,
     }
 }

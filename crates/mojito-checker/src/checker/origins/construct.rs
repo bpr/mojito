@@ -9,6 +9,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_ast::lang_items::LangItem;
 use mojito_types::origin::{Mutability, Origin, OriginParamId};
 use mojito_types::types::TyKind;
 
@@ -887,7 +888,7 @@ impl Checker {
                 // it immutably.
                 let lent = match lent {
                     Some(Mutability::Param(binder))
-                        if struct_name == mojito_types::types::POINTER_TYPE_NAME
+                        if struct_name == LangItem::Pointer.linked()
                             && matches!(actual, Origin::Place(_))
                             && self.origin_mutability_binder_read(binder).is_none() =>
                     {

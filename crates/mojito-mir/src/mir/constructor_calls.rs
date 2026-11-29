@@ -23,6 +23,7 @@ use crate::mir::{
     MirBlock, MirDeclarations, MirFunction, MirInstr, MirPlace, RegisterTable, UseMode,
     instruction_regions_mut,
 };
+use mojito_ast::lang_items::LangItem;
 use mojito_hir::hir::VarId;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, TyKind, VariantIndex, struct_template};
@@ -189,12 +190,11 @@ fn struct_named_copy(
     // A pointer is the folded `Pointer` struct, whose synthesized copy is
     // the same address retyped to the instance.
     if ty.is_pointer() {
-        return (struct_template(&func.0) == mojito_types::types::POINTER_TYPE_NAME
-            && source_ty.is_pointer())
-        .then_some(MirInstr::PointerConvert {
-            dest: *dest,
-            value: *source,
-        });
+        return (struct_template(&func.0) == LangItem::Pointer.linked() && source_ty.is_pointer())
+            .then_some(MirInstr::PointerConvert {
+                dest: *dest,
+                value: *source,
+            });
     }
     let (TyKind::Struct(name, _), TyKind::Struct(source_name, _)) = (ty.kind(), source_ty.kind())
     else {

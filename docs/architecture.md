@@ -27,7 +27,8 @@ re-exports every crate at its historical module path (`mojito::checker`,
 `mojito::mir`, ...), so consumers and tests are unaffected by the split.
 
 Dependency direction is enforced by Cargo. Bottom-up: `mojito-common`
-(token/literal/errors) → `mojito-ast` (+ structural call binding) →
+(token/literal/errors) → `mojito-ast` (+ structural call binding and the
+lang-item table) →
 `mojito-types` (Ty/origins/ct) → `mojito-symbol` → `mojito-checked` →
 {`mojito-lexer` → `mojito-parser` → `mojito-module`, `mojito-hir`,
 `mojito-native-core`} → `mojito-checker` → `mojito-mir` → `mojito-analysis` →
@@ -984,11 +985,28 @@ imported module named `__main__` would share that prefix; nothing rejects
 it. A name the entry imports explicitly cannot be declared again
 (`ModuleError::Redefinition`), as the pin rejects it.
 
+The declarations the compiler itself names are its lang items: one table,
+`mojito_ast::lang_items` (`LangItem`, `LangMethod`), with a row per item
+recording its declaring module, its declared name and kind, and its linked
+identity, as upstream's `getBuiltinType`, `getBuiltinTrait`, and
+`getBuiltinFunction` find each one by module path. A compiler reference to
+one reads its row: the linked identity for a type, trait, or symbol it
+compares or builds, the declared name for a spelling it prints. The linker
+resolves the rows of every module it loads from source
+(`module::resolve_lang_items`): the module must declare each row's name with
+its kind, link it as the row's identity, and declare each lang method's
+member, or the link fails with `ModuleError::LangItem` naming the row. A row
+whose identity is bare is one `implicit_public_identity` keeps unqualified.
+The package build, which links every bundled module from source, also fails
+on a row whose module it never loads or a lang method whose symbol the
+library does not lower, so every row is checked whenever the package is
+rebuilt; a module read from the package was checked by that build.
+
 The linker also lowers each `assert cond[, message]` statement
 (`StmtKind::Assert`) to the call upstream emits for it, the standard
 library's `debug_assert(cond[, message])` at the condition's location, named
-by its linked identity (`module::linked_item_name("std.builtin.debug_assert",
-"debug_assert")`), before rewriting the operands like any expression. No
+by its linked identity (`LangItem::DebugAssert`), before rewriting the
+operands like any expression. No
 later phase sees the statement, and a `debug_assert` the program declares
 does not capture it, as at the pin. A program checked without linking keeps
 the statement, and the checker rejects it explicitly.
@@ -2956,7 +2974,7 @@ display construction shares): a `ref.make` per element, their
 `!pop.array` (`array.create`, MIR's `TyKind::PopArray`) stored in the
 caller's `__passed_varargs__` slot, as upstream's call stores its
 `pop.array.create`, and a `call` of `VariadicList`'s `@implicit`
-constructor (`variadic_list_constructor_symbol`) on the slot's `!lit.ref`,
+constructor (`LangMethod::VariadicListInit`) on the slot's `!lit.ref`,
 which `inline-always` splices as it splices any `@inline(.always)` callee.
 The list is over its element references' untracked origin
 (`mir::variadics::element_origin`, mutable for an owned list), which its

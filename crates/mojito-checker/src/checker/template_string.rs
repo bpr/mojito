@@ -5,12 +5,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-
-/// The linked name of the entry point a template string calls,
-/// `std.format.tstring`'s `__make_tstring`, which no user spelling reaches.
-pub fn template_string_entry() -> String {
-    mojito_module::module::linked_item_name(TSTRING_MODULE, "__make_tstring")
-}
+use mojito_ast::lang_items::LangItem;
 
 impl Checker {
     /// Type a template string as the construction it stands for: the call
@@ -24,10 +19,11 @@ impl Checker {
         expression: &Expr,
         parts: &[TStringPart],
     ) -> Result<Ty, TypeError> {
-        let entry = template_string_entry();
-        if self.lookup(&entry).is_none() {
+        let entry = LangItem::MakeTString.linked();
+        if self.lookup(entry).is_none() {
             return Err(TypeError::Unsupported(format!(
-                "a t-string needs the bundled '{TSTRING_MODULE}' module"
+                "a t-string needs the bundled '{}' module",
+                LangItem::MakeTString.module()
             )));
         }
         let mut ordinal = 0;
@@ -37,7 +33,7 @@ impl Checker {
         };
         // The linked `String`, so each segment is the construction a user's
         // `String(…)` is.
-        let string = mojito_symbol::symbol::STDLIB_STRING_STRUCT;
+        let string = LangItem::String.linked();
         let mut args = Vec::with_capacity(parts.len());
         for part in parts {
             match part {
@@ -69,7 +65,7 @@ impl Checker {
             expression,
             0,
             ExprKind::Call {
-                name: entry,
+                name: entry.to_string(),
                 param_args: Vec::new(),
                 args,
                 kwargs: Vec::new(),
@@ -81,9 +77,6 @@ impl Checker {
         Ok(ty)
     }
 }
-
-/// The bundled module declaring the entry point a template string calls.
-const TSTRING_MODULE: &str = "std.format.tstring";
 
 /// The conversion `String(value)`, calling `string` by its linked name.
 fn string_call(string: &str, value: Expr) -> ExprKind {

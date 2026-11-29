@@ -5,6 +5,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_ast::lang_items::LangItem;
 
 impl Checker {
     /// Check a `comptime for` over `iter` by upstream's iterator protocol:
@@ -31,23 +32,23 @@ impl Checker {
         })?;
         let key = reference.id.owner.to_string();
         let iterator_shape = self.param_context.type_shape(iterator_ty.clone());
-        let stub = |name: &str, meta| {
+        let stub = |item: LangItem, meta| {
             self.param_context.apply(
-                &builtin_stub(name),
+                item.linked(),
                 &[iterator_shape.clone(), binder.clone()],
                 meta,
             )
         };
         let has_next = stub(
-            "paramfor_has_next",
+            LangItem::ParamforHasNext,
             mojito_types::param_expr::MetaTy::value(Ty::bool()),
         );
         let next_iter = stub(
-            "paramfor_next_iter",
+            LangItem::ParamforNextIter,
             mojito_types::param_expr::MetaTy::value(iterator_ty.clone()),
         );
         let element = stub(
-            "paramfor_next_value",
+            LangItem::ParamforNextValue,
             mojito_types::param_expr::MetaTy::value(element_ty.clone()),
         );
         let initial = self
@@ -167,28 +168,29 @@ impl Checker {
         {
             return Ok((call, iterator_ty, element_ty));
         }
-        let entry = builtin_stub("paramfor_next_value");
-        if self.lookup(&entry).is_none() {
+        let entry = LangItem::ParamforNextValue;
+        if self.lookup(entry.linked()).is_none() {
             return Err(TypeError::Unsupported(format!(
-                "a 'comptime for' over '{ty}' needs the bundled '{STUBS_MODULE}' module"
+                "a 'comptime for' over '{ty}' needs the bundled '{}' module",
+                entry.module()
             )));
         }
         let element_ty = self
             .probe(|| {
                 let iterator = self.synthetic_store_value(source, &iterator_ty);
                 [
-                    "paramfor_has_next",
-                    "paramfor_next_iter",
-                    "paramfor_next_value",
+                    LangItem::ParamforHasNext,
+                    LangItem::ParamforNextIter,
+                    LangItem::ParamforNextValue,
                 ]
                 .iter()
                 .enumerate()
-                .map(|(ordinal, name)| {
+                .map(|(ordinal, item)| {
                     let stub = initializer_list::spelled_node(
                         source,
                         u32::try_from(ordinal).unwrap_or(u32::MAX).saturating_add(1),
                         ExprKind::Call {
-                            name: builtin_stub(name),
+                            name: item.linked().to_string(),
                             param_args: Vec::new(),
                             args: vec![iterator.clone()],
                             kwargs: Vec::new(),
@@ -234,7 +236,7 @@ fn iterable_spelling(ty: &Ty) -> String {
         TyKind::Tuple(elements) | TyKind::RuntimePack(elements) => elements.clone(),
         struct_ty
             if let Some((name, args)) = struct_ty.as_non_pointer_struct()
-                && name == mojito_types::types::TUPLE_TYPE_NAME =>
+                && name == LangItem::Tuple.linked() =>
         {
             args.iter()
                 .filter_map(|argument| match argument {

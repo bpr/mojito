@@ -6,9 +6,10 @@ use super::constraints::LACKING_EVIDENCE;
 use super::origins::CallValues;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_ast::lang_items::LangItem;
 use mojito_types::symbol_ref::SymbolRef;
+use mojito_types::types::TyKind;
 use mojito_types::types::{FuncTy, GenericFuncTy};
-use mojito_types::types::{POINTER_TYPE_NAME, TyKind};
 
 /// A call typed against one callable: its result, rank, error type, the
 /// erased-origin bindings, and how many arguments with a lane it binds to a
@@ -259,7 +260,7 @@ impl Checker {
             "Tuple" => {
                 let tuple = self.infer_tuple_construction(&span, param_args, args)?;
                 if let Some((target, _)) = tuple.kind().as_non_pointer_struct()
-                    && target != mojito_types::types::TUPLE_TYPE_NAME
+                    && target != LangItem::Tuple.linked()
                 {
                     self.record_at(span).overload_target = Some(target.to_string());
                 }
@@ -291,7 +292,7 @@ impl Checker {
             }
             kind if kind.as_simd().is_some() => self.infer_construction_of(
                 span,
-                mojito_types::types::SIMD_TYPE_NAME,
+                LangItem::Simd.linked(),
                 Some(instance),
                 &[],
                 args,
@@ -325,7 +326,7 @@ impl Checker {
             kind if kind.is_pointer() => {
                 let constructed = self.infer_construction_of(
                     span,
-                    POINTER_TYPE_NAME,
+                    LangItem::Pointer.linked(),
                     Some(instance),
                     &[],
                     args,
@@ -492,7 +493,7 @@ impl Checker {
     /// (`input`), as upstream's function returns one: the stdlib struct.
     /// An unlinked seam without it has no type for a run-time string.
     pub(super) fn builtin_string_result(&self, builtin: &str) -> Result<Ty, TypeError> {
-        let name = mojito_symbol::symbol::STDLIB_STRING_STRUCT;
+        let name = LangItem::String.linked();
         self.structs
             .contains_key(name)
             .then(|| Ty::new(TyKind::Struct(SymbolRef::new(name), Vec::new())))
@@ -1161,7 +1162,7 @@ impl Checker {
                                     |(target, _)| {
                                         mojito_types::types::SCALAR_RANGE_FAMILY
                                             .iter()
-                                            .any(|family| target.contains(family))
+                                            .any(|family| target.contains(family.name()))
                                     },
                                 )
                             })

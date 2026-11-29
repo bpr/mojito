@@ -3,6 +3,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_ast::lang_items::LangItem;
 use mojito_types::types::TyKind;
 
 /// Whether a source parameter is a runtime callable input rather than a value
@@ -124,10 +125,7 @@ pub(super) fn ct_value_param_type(name: &str) -> Option<Ty> {
         // A `[text: String]` value parameter is a value of the nominal
         // `String`, however the prelude rewrite spelled its bound.
         _ if mojito_symbol::symbol::is_stdlib_string_struct(name) => {
-            mojito_types::types::nominal_type(
-                mojito_symbol::symbol::STDLIB_STRING_STRUCT,
-                Vec::new(),
-            )
+            mojito_types::types::nominal_type(LangItem::String.linked(), Vec::new())
         }
         _ => return None,
     })

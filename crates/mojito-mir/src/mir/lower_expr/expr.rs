@@ -4,6 +4,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use crate::mir::call_results::OperandBinding;
+use mojito_ast::lang_items::LangMethod;
 use mojito_checked::checked::{
     CheckedExpr, CheckedNodeId, CheckedOp, CheckedParamArg, DictLiteral,
 };
@@ -1161,7 +1162,7 @@ impl<'a> Flatten<'a> {
         });
         self.constructor_call(
             node,
-            mojito_types::types::NONE_TYPE_FROM_NONE,
+            LangMethod::NoneFromNone.symbol(),
             Ty::none_type(),
             vec![none],
             Vec::new(),

@@ -3,6 +3,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_ast::lang_items::LangItem;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 
@@ -524,10 +525,7 @@ impl VmBackend {
         prog: &Prog,
         text: &str,
     ) -> Result<Value, RuntimeError> {
-        let Some(def) = prog
-            .structs
-            .get(mojito_symbol::symbol::STDLIB_STRING_STRUCT)
-        else {
+        let Some(def) = prog.structs.get(LangItem::String.linked()) else {
             return Ok(Value::Str(text.to_string()));
         };
         let fields = def
@@ -536,7 +534,7 @@ impl VmBackend {
             .map(|(field, _)| (field.clone(), Value::None))
             .collect();
         let skeleton = Value::Struct {
-            name: mojito_symbol::symbol::STDLIB_STRING_STRUCT.to_string(),
+            name: LangItem::String.linked().to_string(),
             fields,
         };
         self.materialize_string_struct(skeleton, text)
@@ -549,7 +547,7 @@ impl VmBackend {
         prog: &Prog,
         message: &str,
     ) -> Result<Value, RuntimeError> {
-        let error = mojito_types::types::ERROR_TYPE_NAME;
+        let error = LangItem::Error.linked();
         let Some(def) = prog.structs.get(error) else {
             return Err(RuntimeError::Unsupported(
                 "vm: raising an `Error` needs the linked `std.builtin.error`".to_string(),
@@ -580,7 +578,7 @@ impl VmBackend {
         let Value::Struct { name, fields } = value else {
             return None;
         };
-        if name != mojito_types::types::ERROR_TYPE_NAME {
+        if name != LangItem::Error.linked() {
             return None;
         }
         fields

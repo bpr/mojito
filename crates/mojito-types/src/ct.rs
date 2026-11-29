@@ -18,6 +18,7 @@ use crate::symbol_ref::SymbolRef;
 use crate::types::TyKind;
 use crate::types::{Ty, TyArg, dict_elements, list_element, set_element, tuple_elements};
 use mojito_ast::ast::{Expr, ExprKind, KwArg, ParamArg, named_subscript};
+use mojito_ast::lang_items::LangItem;
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_common::token::Span;
 use std::fmt;
@@ -1030,7 +1031,6 @@ impl CtValue {
     /// a `Dict`'s entry keys. `None` for any other value, and for a
     /// collection whose storage is not fully initialized.
     fn frozen_collection_elements(&self) -> Option<Vec<Self>> {
-        use crate::types::{ARRAY_TYPE_NAME, DICT_TYPE_NAME, LIST_TYPE_NAME, SET_TYPE_NAME};
         let Self::Struct { name, .. } = self else {
             return None;
         };
@@ -1053,18 +1053,18 @@ impl CtValue {
             let end = start.checked_add(usize::try_from(*size).ok()?)?;
             slots.get(start..end)?.iter().cloned().collect()
         };
-        if crate::types::is_nominal_instance(name, ARRAY_TYPE_NAME) {
+        if crate::types::is_nominal_instance(name, LangItem::Array.linked()) {
             storage(field("data"), field("_size"))
-        } else if crate::types::is_nominal_instance(name, LIST_TYPE_NAME) {
+        } else if crate::types::is_nominal_instance(name, LangItem::List.linked()) {
             // `List._storage` is an `Allocation`, whose `ThinAllocation`
             // holds the buffer pointer.
             let pointer = field("_storage")
                 .and_then(|storage| storage.struct_field("_alloc"))
                 .and_then(|thin| thin.struct_field("_ptr"));
             storage(pointer, field("_len"))
-        } else if crate::types::is_nominal_instance(name, SET_TYPE_NAME) {
+        } else if crate::types::is_nominal_instance(name, LangItem::Set.linked()) {
             field("items")?.frozen_collection_elements()
-        } else if crate::types::is_nominal_instance(name, DICT_TYPE_NAME) {
+        } else if crate::types::is_nominal_instance(name, LangItem::Dict.linked()) {
             field("entries")?
                 .frozen_collection_elements()?
                 .into_iter()
@@ -1726,7 +1726,7 @@ impl CtValue {
             Self::Struct { .. } if let Some(dtype) = crate::types::dtype_of_value(self) => {
                 ExprKind::Member {
                     object: Box::new(Expr {
-                        kind: ExprKind::Identifier(crate::types::DTYPE_TYPE_NAME.to_string()),
+                        kind: ExprKind::Identifier(LangItem::DType.linked().to_string()),
                         span,
                         source: None,
                         syntax_id: mojito_common::token::SyntaxId::fresh(),
@@ -1936,14 +1936,14 @@ pub fn source_expr(ty: &Ty, span: Span) -> Option<Expr> {
         // behind an argument-less symbol: spell the canonical `Tuple[...]`
         // application, which the checker maps back onto the specialization.
         TyKind::Struct(name, _)
-            if name != crate::types::TUPLE_TYPE_NAME
+            if name != LangItem::Tuple.linked()
                 && let Some(elements) = crate::types::tuple_elements(ty) =>
         {
             let operands = elements
                 .into_iter()
                 .map(|element| source_operand(element, span).map(ParamArg::Value))
                 .collect::<Option<Vec<_>>>()?;
-            named_subscript(crate::types::TUPLE_TYPE_NAME, &operands, span)
+            named_subscript(LangItem::Tuple.linked(), &operands, span)
         }
         TyKind::Struct(name, arguments) if arguments.is_empty() => named(name),
         TyKind::Struct(name, arguments) => {
