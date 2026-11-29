@@ -188,6 +188,28 @@ fn implicit_prelude_is_visible_but_not_reexported_by_every_module() {
 }
 
 #[test]
+fn prelude_binds_each_public_name_it_imports_and_no_compiler_stub() {
+    let d = TempDir::new();
+    let span = d.write(
+        "span.mojo",
+        "def total(s: Span[Int, _]) -> Int:\n    var t = 0\n    for x in s:\n        t += x\n    return t\n\ndef main():\n    var l: List[Int] = [1, 2, 3]\n    print(total(Span(l)))\n",
+    );
+    assert_eq!(run(&span).expect("prelude binds Span"), "6\n");
+
+    // The stubs load beside the prelude by path, as upstream finds them;
+    // the prelude does not import them, so no scope names them.
+    let stub = d.write(
+        "stub.mojo",
+        "from std.prelude import paramfor_has_next\n\ndef main():\n    pass\n",
+    );
+    assert!(matches!(
+        link(&stub),
+        Err(ModuleError::NameNotFound { module, name })
+            if module == "std.prelude" && name == "paramfor_has_next"
+    ));
+}
+
+#[test]
 fn selective_import_brings_struct_and_fn_into_scope() {
     let d = TempDir::new();
     d.write(

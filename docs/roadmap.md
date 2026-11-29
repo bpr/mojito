@@ -10705,23 +10705,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2682 The prelude's names are a hand-kept list beside the prelude
-  module that already imports them**
-
-  `PRELUDE_EXPORTS` (`mojito-module/src/module.rs`, about 140 names)
-  repeats the `from … import` lines of `stdlib/std/prelude.mojo`.
-  - The linker binds the list's names out of the module and fails on a
-    name the module does not import, so each new prelude name is added
-    twice.
-  - Upstream binds whatever its prelude module imports.
-  - The lever: bind every name `std.prelude` imports. Its
-    `import std._plugin` binds no prelude name.
-  - Done when `PRELUDE_EXPORTS` is gone and the corpus resolves the same
-    names.
-  - Found by the Redesign E census (2026-11-28).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2683 The checker recognizes the collection and pack types by
   their spelling**
 

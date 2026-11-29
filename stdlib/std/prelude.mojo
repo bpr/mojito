@@ -1,9 +1,10 @@
 # Canonical implicit CPU collection prelude.
 #
-# The source linker loads this module for every linked program and binds these
-# declarations under stable unqualified public identities. Implementations stay
-# in their ordinary stdlib modules so explicit imports and aliases select the
-# same declarations rather than creating a second collection universe.
+# The source linker loads this module for every linked program and binds each
+# public name it imports, as upstream wildcard-imports its prelude.
+# Implementations stay in their ordinary stdlib modules so explicit imports and
+# aliases select the same declarations rather than creating a second collection
+# universe.
 
 # Not upstream's: loading `std._plugin` first lets `std.string` import
 # `std.atomic`, whose `std._plugin` reads `Ordering.SEQUENTIAL` while
@@ -131,13 +132,3 @@ from std.span import Span
 from std.hash import Hashable, hash
 from std.io import RawFileDescriptor, FileHandle, open
 from std.io.io import print
-
-# Linked for its bodies, not for a name: the compiler calls these by symbol.
-from std.builtin._stubs import (
-    paramfor_has_next,
-    paramfor_next_iter,
-    paramfor_next_value,
-)
-# Every `enum` conforms to `__Enum`, by its linked name, as upstream's
-# compiler finds the module implementing enums by path.
-from std.builtin._enum import __Enum

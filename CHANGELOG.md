@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- The prelude binds every public name `std.prelude` imports, as
+  upstream wildcard-imports its prelude into every module, replacing the
+  linker's hand-kept `PRELUDE_EXPORTS` list. A new prelude name is now
+  added once, and `Span` and `print` are prelude bindings, as at the pin.
+  The compiler-called `std.builtin._stubs` and `std.builtin._enum` load
+  beside the prelude by module path instead of through prelude imports,
+  so no scope can name the stubs (R2682).
 - The library declarations the compiler names are one lang-item table,
   `mojito_ast::lang_items`, with a row per item giving its declaring
   module, name, kind, and linked identity, as upstream's

@@ -1203,8 +1203,8 @@ variable is no binder and has no slot: it is a local alias of
 each body copy runs once
 and materializes as any application alias is; a function lifted in the
 body over the variable takes the iterator binder. The stubs are linked
-ahead of the prelude, so a bundled module loaded while the prelude
-bootstraps steps its loops by them too. An aggregate loop variable is a
+beside the prelude, by module path rather than by any import, so a bundled
+module loaded while the prelude bootstraps steps its loops by them too. An aggregate loop variable is a
 compile-time parameter of the element's type, as upstream's induction
 variable is: a borrow of the variable (the `ref self` of `p[0]`, a read
 argument, a field read, a receiver) materializes it into a temporary

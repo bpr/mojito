@@ -1026,27 +1026,29 @@ impl<'p> Linker<'p> {
             self.prelude_bindings = Some(HashMap::new());
             return Ok(());
         };
-        // The compiler-called stubs (a sequence pattern's length test, a
-        // `comptime for`'s iterator steps) are known by module path, as
-        // upstream's `getBuiltinFunction` finds them: linked with the
-        // prelude, every module may reach them. The prelude links its own
-        // dependencies first, so the stubs' imports (`std.os.os`'s
-        // `_abort_base`) load in the prelude's order.
+        // Every module wildcard-imports the prelude, as upstream's
+        // `SharedState` does: each public name it imports binds, and its
+        // namespace imports bind none.
+        // The modules the compiler reaches by path load beside it, as
+        // upstream's `getBuiltinFunction` finds the stubs (a sequence
+        // pattern's length test, a `comptime for`'s iterator steps) and its
+        // enum lowering finds `std.builtin._enum`: every module may reach
+        // them, and no scope names them. The prelude links its own
+        // dependencies first, so their imports (`std.os.os`'s `_abort_base`)
+        // load in the prelude's order.
         self.load_module(&prelude)?;
-        if let Some(stubs) = self.bundled_module(STUBS_MODULE) {
-            self.load_module(&stubs)?;
-        }
-        let exports = self
+        let bindings = self
             .exports
             .get(&prelude.key)
-            .expect("a loaded prelude records its exports");
-        let mut bindings = HashMap::with_capacity(PRELUDE_EXPORTS.len());
-        for &name in PRELUDE_EXPORTS {
-            let target = exports.get(name).ok_or_else(|| ModuleError::NameNotFound {
-                module: PRELUDE_MODULE.to_string(),
-                name: name.to_string(),
-            })?;
-            bindings.insert(name.to_string(), target.clone());
+            .expect("a loaded prelude records its exports")
+            .iter()
+            .filter(|(name, _)| !name.starts_with('_'))
+            .map(|(name, target)| (name.clone(), target.clone()))
+            .collect();
+        for module in [STUBS_MODULE, LangItem::Enum.module()] {
+            if let Some(module) = self.bundled_module(module) {
+                self.load_module(&module)?;
+            }
         }
         self.prelude_bindings = Some(bindings);
         Ok(())
@@ -1130,7 +1132,12 @@ impl<'p> Linker<'p> {
                     .iter()
                     .flat_map(|(_, names)| names.iter().copied()),
             )
-            .chain(PRELUDE_EXPORTS.iter().copied())
+            .chain(
+                self.prelude_bindings
+                    .iter()
+                    .flat_map(HashMap::keys)
+                    .map(String::as_str),
+            )
             .collect();
         let own: HashMap<String, String> = body
             .iter()
@@ -2281,138 +2288,6 @@ const ENTRY_MODULE: &str = "__main__";
 const STD_PACKAGE: &str = "std";
 
 const PRELUDE_MODULE: &str = "std.prelude";
-
-const PRELUDE_EXPORTS: &[&str] = &[
-    "Array",
-    "List",
-    "Set",
-    "Dict",
-    "Optional",
-    "OptionalReg",
-    "Tuple",
-    "ParameterList",
-    "TypeList",
-    "VariadicList",
-    "VariadicPack",
-    "Sized",
-    "SizedRaising",
-    "len",
-    "Equatable",
-    "Comparable",
-    "Bool",
-    "Boolable",
-    "any",
-    "all",
-    "Floatable",
-    "FloatableRaising",
-    "Identifiable",
-    "Defaultable",
-    "RegisterPassable",
-    "TrivialRegisterPassable",
-    "Indexer",
-    "index",
-    "Intable",
-    "IntableRaising",
-    "SIMDLength",
-    "DType",
-    "Error",
-    "NoneType",
-    "SIMD",
-    "Scalar",
-    "Int",
-    "Int8",
-    "UInt8",
-    "Int16",
-    "UInt16",
-    "Int32",
-    "UInt32",
-    "Int64",
-    "UInt64",
-    "Float16",
-    "Float32",
-    "Float64",
-    "Byte",
-    "UInt",
-    "BFloat16",
-    "Float4_e2m1fn",
-    "Float8_e4m3fn",
-    "Float8_e4m3fnuz",
-    "Float8_e5m2",
-    "Float8_e5m2fnuz",
-    "Float8_e8m0fnu",
-    "Int128",
-    "Int256",
-    "UInt128",
-    "UInt256",
-    "StringLiteral",
-    "IntLiteral",
-    "FloatLiteral",
-    "Origin",
-    "ImmOrigin",
-    "MutOrigin",
-    "AnyOrigin",
-    "ImmutAnyOrigin",
-    "MutAnyOrigin",
-    "OriginSet",
-    "ImmStaticOrigin",
-    "UntrackedOrigin",
-    "ImmUntrackedOrigin",
-    "MutUntrackedOrigin",
-    "UnsafeAnyOrigin",
-    "MutUnsafeAnyOrigin",
-    "ImmUnsafeAnyOrigin",
-    "debug_assert",
-    "Absable",
-    "Roundable",
-    "abs",
-    "divmod",
-    "max",
-    "min",
-    "pow",
-    "round",
-    "Hashable",
-    "EnumLike",
-    "SumType",
-    "UnionLike",
-    "range",
-    "Slice",
-    "slice",
-    "String",
-    "StringSpan",
-    "StringSlice",
-    "StaticString",
-    "Codepoint",
-    "TString",
-    "Writable",
-    "Writer",
-    "repr",
-    "alloc",
-    "AddressSpace",
-    "Pointer",
-    "MutPointer",
-    "ImmPointer",
-    "OptionalPointer",
-    "OptionalMutPointer",
-    "OptionalImmPointer",
-    "OpaquePointer",
-    "MutOpaquePointer",
-    "ImmOpaquePointer",
-    "hash",
-    "atol",
-    "atof",
-    "iter",
-    "map",
-    "next",
-    "rebind_var",
-    "Iterable",
-    "IterableOwned",
-    "Iterator",
-    "StopIteration",
-    "reversed",
-    "open",
-    "FileHandle",
-    "RawFileDescriptor",
-];
 
 fn bundled_path(relative: &str) -> Option<PathBuf> {
     bundled_root().map(|root| root.join(relative))
