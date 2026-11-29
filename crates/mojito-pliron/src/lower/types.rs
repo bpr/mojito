@@ -3,7 +3,8 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_types::types::{AddressSpaceSlot, SimdDtype, SimdWidth, TyKind};
+use mojito_ast::lang_items::LangItem;
+use mojito_types::types::{AddressSpaceSlot, ScalarKind, SimdDtype, SimdWidth, TyKind};
 
 impl Locator {
     pub(crate) fn new(ctx: &Context, sources: &[(String, String)]) -> Self {
@@ -111,12 +112,12 @@ impl ScalarTy {
 
     pub(super) fn name(self) -> &'static str {
         match self {
-            Self::Int => "Int",
-            Self::UInt => "UInt",
-            Self::Float64 => "Float64",
-            Self::Bool => "Bool",
-            Self::Ptr(_) => "Pointer",
-            Self::Dtype => "DType",
+            Self::Int => ScalarKind::Int.name(),
+            Self::UInt => ScalarKind::UInt.name(),
+            Self::Float64 => ScalarKind::Float64.name(),
+            Self::Bool => ScalarKind::Bool.name(),
+            Self::Ptr(_) => LangItem::Pointer.name(),
+            Self::Dtype => LangItem::DType.name(),
             Self::Sized(dtype) => dtype.scalar_alias().unwrap_or_else(|| dtype.name()),
         }
     }

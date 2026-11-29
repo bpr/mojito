@@ -1263,11 +1263,14 @@ pub(super) fn mlir_op_operator(expr: &Expr) -> Option<Expr> {
     let op = MlirOp::parse(name, predicate).ok()?;
     let kind = match (op.lowering(), args.as_slice()) {
         (MlirLowering::BuiltinCast, [operand]) if boolean && op == MlirOp::PopCastToBuiltin => {
-            method_call(at_call(storage_call("Bool", operand)), "__mlir_i1__")
+            method_call(
+                at_call(storage_call(ScalarKind::Bool.name(), operand)),
+                "__mlir_i1__",
+            )
         }
         (MlirLowering::BuiltinCast, [operand]) if boolean => ExprKind::Member {
             object: Box::new(at_call(ExprKind::Call {
-                name: "Bool".to_string(),
+                name: ScalarKind::Bool.name().to_string(),
                 param_args: Vec::new(),
                 args: Vec::new(),
                 kwargs: vec![mojito_ast::ast::KwArg {
@@ -1281,7 +1284,7 @@ pub(super) fn mlir_op_operator(expr: &Expr) -> Option<Expr> {
             method_call(operand.clone(), "__mlir_index__")
         }
         (MlirLowering::BuiltinCast, [operand]) if typed => ExprKind::Member {
-            object: Box::new(at_call(storage_call("Int", operand))),
+            object: Box::new(at_call(storage_call(ScalarKind::Int.name(), operand))),
             field: mojito_types::ct::MLIR_VALUE_FIELD.to_string(),
         },
         _ if typed => return None,

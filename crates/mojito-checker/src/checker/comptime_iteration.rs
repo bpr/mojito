@@ -248,7 +248,8 @@ fn iterable_spelling(ty: &Ty) -> String {
         _ => return ty.to_string(),
     };
     format!(
-        "Tuple[{}]",
+        "{}[{}]",
+        LangItem::Tuple.name(),
         elements
             .iter()
             .map(materialized_element_spelling)
@@ -260,10 +261,11 @@ fn iterable_spelling(ty: &Ty) -> String {
 /// The element spelling of a materialized compile-time tuple: a literal
 /// element is named by the type it materializes to.
 fn materialized_element_spelling(ty: &Ty) -> String {
-    match ty.kind() {
-        kind if kind.is_int_literal() => "Int".to_string(),
-        kind if kind.is_string_literal() => "String".to_string(),
-        kind if kind.is_float_literal() => "Float64".to_string(),
+    match ScalarKind::of(ty.kind()) {
+        Some(
+            scalar
+            @ (ScalarKind::IntLiteral | ScalarKind::FloatLiteral | ScalarKind::StringLiteral),
+        ) => scalar.materialized_name().to_string(),
         _ => mojito_types::types::unqualified_type_name(ty),
     }
 }

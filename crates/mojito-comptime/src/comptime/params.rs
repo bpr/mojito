@@ -115,19 +115,11 @@ pub(super) fn elaborated_binder(
 }
 
 pub(super) fn ct_value_param_type(name: &str) -> Option<Ty> {
-    Some(match name {
-        "Int" => Ty::int(),
-        // A `DType` value, and the type of a `[dtype: DType]` value parameter.
-        "DType" => Ty::dtype(),
-        "Bool" => Ty::bool(),
-        "UInt" => Ty::uint(),
-        "Float64" => Ty::float64(),
-        // A `[text: String]` value parameter is a value of the nominal
-        // `String`, however the prelude rewrite spelled its bound.
-        _ if mojito_symbol::symbol::is_stdlib_string_struct(name) => {
-            mojito_types::types::nominal_type(LangItem::String.linked(), Vec::new())
-        }
-        _ => return None,
+    // A `[text: String]` value parameter is a value of the nominal
+    // `String`, however the prelude rewrite spelled its bound.
+    super::value_param_scalar_type(name).or_else(|| {
+        mojito_symbol::symbol::is_stdlib_string_struct(name)
+            .then(|| mojito_types::types::nominal_type(LangItem::String.linked(), Vec::new()))
     })
 }
 

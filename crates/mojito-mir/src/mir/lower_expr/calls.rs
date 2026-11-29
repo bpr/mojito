@@ -5,7 +5,7 @@
 use super::*;
 use crate::mir::call_results::OperandBinding;
 use mojito_checked::checked::{CheckedCallArgumentSource, CheckedOp};
-use mojito_types::types::TyKind;
+use mojito_types::types::{ScalarKind, TyKind};
 
 impl<'a> Flatten<'a> {
     /// The argument position of a call's pack spread (`f(*a)`), the slot the
@@ -782,16 +782,21 @@ impl<'a> Flatten<'a> {
         if !(param_args.is_empty() && args.is_empty() && kwargs.is_empty()) {
             return None;
         }
-        let zero = match (name.as_str(), node.ty.as_ref()?.kind()) {
-            ("Int", kind) if kind.is_int() => Const::Int(0),
-            ("UInt", kind) if kind.is_uint() => {
+        let scalar = ScalarKind::named(name)?;
+        if ScalarKind::of(node.ty.as_ref()?.kind()) != Some(scalar) {
+            return None;
+        }
+        let zero = match scalar {
+            ScalarKind::Int => Const::Int(0),
+            ScalarKind::UInt => {
                 let value = self.literal(node, Const::IntLiteral(0.into()));
                 return Some(self.materialize_literal(value, &Ty::uint(), node.location()));
             }
-            ("Float64", kind) if kind.is_float64() => Const::Float(0.0),
-
-            ("Bool", kind) if kind.is_bool() => Const::Bool(false),
-            _ => return None,
+            ScalarKind::Float64 => Const::Float(0.0),
+            ScalarKind::Bool => Const::Bool(false),
+            ScalarKind::IntLiteral | ScalarKind::FloatLiteral | ScalarKind::StringLiteral => {
+                return None;
+            }
         };
         Some(self.literal(node, zero))
     }

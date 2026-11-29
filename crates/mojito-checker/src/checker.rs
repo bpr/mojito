@@ -32,10 +32,10 @@ use generics::*;
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::fact_store::{FactMap, FactSet};
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::TyKind;
 use mojito_types::types::{
     FuncTy, GenericFuncTy, TransferSet, VariantIndex, same_generic_callable,
 };
+use mojito_types::types::{ScalarKind, TyKind};
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use origins::*;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
@@ -3075,7 +3075,7 @@ impl Checker {
             )))
         } else {
             Err(TypeError::TypeMismatch {
-                expected: "Bool".to_string(),
+                expected: ScalarKind::Bool.name().to_string(),
                 found: ty.to_string(),
                 context: context.to_string(),
             })

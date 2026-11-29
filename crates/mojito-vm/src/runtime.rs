@@ -14,7 +14,7 @@ use mojito_types::ct::{
     CtLane, CtValue, ScalarConversion, bool_lane_binop, convert_lane, float_lane_binop,
     int_lane_binop, lane_compare, wrap_lane,
 };
-use mojito_types::types::Ty;
+use mojito_types::types::{ScalarKind, Ty};
 
 /// A runtime value produced by evaluating an expression.
 #[derive(Debug, Clone)]
@@ -333,7 +333,7 @@ impl fmt::Display for Value {
                 }
             }
             Self::Pointer { allocation, offset } => {
-                write!(f, "Pointer({allocation:#x}+{offset})")
+                write!(f, "{}({allocation:#x}+{offset})", LangItem::Pointer.name())
             }
             Self::Ref { frame, slot, .. } => write!(f, "<ref {frame}:{slot}>"),
             Self::PlacePointer { frame, slot, .. } => write!(f, "<pointer {frame}:{slot}>"),
@@ -420,10 +420,10 @@ pub fn literal_type_error(ty: Option<&Ty>) -> RuntimeError {
 /// The Mojo type name of a runtime value, for error messages.
 pub fn type_name(value: &Value) -> String {
     match value {
-        Value::Int(_) => "Int".to_string(),
-        Value::UInt(_) => "UInt".to_string(),
-        Value::Float64(_) => "Float64".to_string(),
-        Value::Bool(_) => "Bool".to_string(),
+        Value::Int(_) => ScalarKind::Int.name().to_string(),
+        Value::UInt(_) => ScalarKind::UInt.name().to_string(),
+        Value::Float64(_) => ScalarKind::Float64.name().to_string(),
+        Value::Bool(_) => ScalarKind::Bool.name().to_string(),
         Value::Dtype(_) => mojito_types::types::KGEN_DTYPE_TYPE_SPELLING.to_string(),
         Value::Attribute(mojito_types::ct::CtValue::KgenString(_)) => {
             mojito_types::types::KGEN_STRING_TYPE_SPELLING.to_string()
@@ -438,19 +438,28 @@ pub fn type_name(value: &Value) -> String {
             generator.ty().to_string()
         }
         Value::Attribute(_) => mojito_types::types::KGEN_DEFERRED_TYPE_SPELLING.to_string(),
-        Value::Str(_) => "String".to_string(),
+        Value::Str(_) => LangItem::String.name().to_string(),
         Value::None => "None".to_string(),
         Value::Function(_) | Value::Closure { .. } => "function".to_string(),
         Value::Struct { name, .. } => name.clone(),
         Value::Simd { dtype, lanes } => {
             if lanes.width() == 1 {
-                dtype.scalar_alias().unwrap_or("SIMD").to_string()
+                dtype
+                    .scalar_alias()
+                    .unwrap_or(LangItem::Simd.name())
+                    .to_string()
             } else {
-                format!("SIMD[DType.{}, {}]", dtype.name(), lanes.width())
+                format!(
+                    "{}[{}.{}, {}]",
+                    LangItem::Simd.name(),
+                    LangItem::DType.name(),
+                    dtype.name(),
+                    lanes.width()
+                )
             }
         }
         Value::Pointer { .. } | Value::PlacePointer { .. } | Value::ByteView(_) => {
-            "Pointer".to_string()
+            LangItem::Pointer.name().to_string()
         }
         Value::Ref { .. } => "ref".to_string(),
         Value::Moved => "<moved>".to_string(),
@@ -459,11 +468,11 @@ pub fn type_name(value: &Value) -> String {
         Value::ComptimeList(_) => "<comptime-list>".to_string(),
         Value::Tuple(items) => {
             let elems: Vec<String> = items.iter().map(type_name).collect();
-            format!("Tuple[{}]", elems.join(", "))
+            format!("{}[{}]", LangItem::Tuple.name(), elems.join(", "))
         }
         Value::Variant { alternatives, .. } => {
             let names: Vec<String> = alternatives.iter().map(ToString::to_string).collect();
-            format!("Variant[{}]", names.join(", "))
+            format!("{}[{}]", LangItem::Variant.name(), names.join(", "))
         }
     }
 }
@@ -1500,19 +1509,19 @@ pub fn materialize_literal(
         ExactNum::Int(value) if kind.is_int() => value
             .wrapping_signed(64)
             .map(Value::Int)
-            .ok_or_else(|| error("Int")),
+            .ok_or_else(|| error(ScalarKind::Int.name())),
         ExactNum::Int(value) if kind.is_uint() => value
             .wrapping_unsigned(64)
             .map(Value::UInt)
-            .ok_or_else(|| error("UInt")),
+            .ok_or_else(|| error(ScalarKind::UInt.name())),
         ExactNum::Int(value) if kind.is_float64() => value
             .to_f64()
             .map(Value::Float64)
-            .ok_or_else(|| error("Float64")),
+            .ok_or_else(|| error(ScalarKind::Float64.name())),
         ExactNum::Float(value) if kind.is_float64() => value
             .to_f64()
             .map(Value::Float64)
-            .ok_or_else(|| error("Float64")),
+            .ok_or_else(|| error(ScalarKind::Float64.name())),
         _ => {
             let dtype = mojito_types::types::scalar_simd_dtype(kind).ok_or_else(|| {
                 RuntimeError::TypeError(format!("cannot materialize a literal as {target}"))

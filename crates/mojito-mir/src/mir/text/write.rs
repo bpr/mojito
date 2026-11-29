@@ -14,11 +14,11 @@ use mojito_types::origin::{
 };
 use mojito_types::param_expr::{MetaTy, PackQuery, ParamExpr, ParamKind};
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::TyKind;
 use mojito_types::types::{
     CallableDefault, ConstraintOperand, DependentType, FuncTy, GenericConstraint, GenericFuncTy,
     OriginMutability, PackPredicateRef, ParamDecl, TrivialLifecycle, Ty, TyArg,
 };
+use mojito_types::types::{ScalarKind, TyKind};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
@@ -2214,10 +2214,9 @@ fn result_adapter_value(value: CheckedResultAdapter) -> String {
 
 fn ty_value(ty: &Ty) -> String {
     match ty.kind() {
-        kind if kind.is_int() => "Int".into(),
-        kind if kind.is_uint() => "UInt".into(),
-        kind if kind.is_bool() => "Bool".into(),
-        kind if kind.is_float64() => "Float64".into(),
+        kind if let Some(scalar) = ScalarKind::of(kind).filter(|scalar| scalar.ty().is_some()) => {
+            scalar.name().into()
+        }
         TyKind::None => "None".into(),
         TyKind::Never => "Never".into(),
         TyKind::Infer => "Infer".into(),

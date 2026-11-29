@@ -5,7 +5,7 @@
 use super::*;
 use crate::mir::{LoopLabel, MirCase, MirElif, MirRefinedBound, MirResultAdapter, TryLabel};
 use mojito_hir::hir::VarId;
-use mojito_types::types::TyKind;
+use mojito_types::types::{ScalarKind, TyKind};
 
 impl Decoder {
     pub(super) fn function(&mut self, value: &Value) -> Option<(String, MirFunction)> {
@@ -209,10 +209,11 @@ impl Decoder {
                 let fields = self.record(row, "reg_type").ok()?;
                 let ty = self.field(fields, "type").ok()?;
                 let bare = match &ty.kind {
-                    ValueKind::Atom(tag) if tag == "IntLiteral" || tag == "FloatLiteral" => {
-                        minor < 172
-                    }
-                    ValueKind::Atom(tag) if tag == "StringLiteral" => minor < 174,
+                    ValueKind::Atom(tag) => match ScalarKind::named(tag) {
+                        Some(ScalarKind::IntLiteral | ScalarKind::FloatLiteral) => minor < 172,
+                        Some(ScalarKind::StringLiteral) => minor < 174,
+                        _ => false,
+                    },
                     _ => false,
                 };
                 if !bare {

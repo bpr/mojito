@@ -10715,30 +10715,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2690 Each scalar kind's name is spelled in about fifteen separate
-  maps**
-
-  `Int`, `UInt`, `Float64`, `Bool`, the three literal types, and the
-  sized aliases (`Int8` to `Float32`) are mapped to and from their names
-  in each phase separately.
-  - `ct.rs` holds three maps. MIR text's writer and reader hold four
-    (`text.rs`, `write.rs`, `parse/types.rs`, `parse/instrs.rs`).
-  - The VM's `runtime.rs`, Pliron's `capability.rs` and `lower/types.rs`,
-    `comptime.rs`, `comptime/params.rs`, `annotations.rs`,
-    `lower_expr/calls.rs`, `ast.rs`, `comptime_validation.rs`,
-    `comptime_iteration.rs`, and `pointer_ops.rs` hold the rest.
-  - About thirty diagnostics spell the expected type by hand
-    (`expected: "Bool".to_string()`).
-  - The lever: one name per kind, beside `TyKind`, read by every map and
-    every diagnostic.
-  - These are Mojito's compiler kinds, where upstream's are library
-    structs over MLIR types. Closing that gap is a larger redesign, not
-    this entry.
-  - Sites: `E-stdlib-names-census.md`, section R2690 (173 sites).
-  - Found by the Redesign E census (2026-11-28).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2691 The type printer and the symbol mangler spell builtin kinds
   by hand**
 

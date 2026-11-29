@@ -79,7 +79,7 @@ impl Checker {
                     let aty = self.infer(argument)?;
                     if !self.coerces_by_origins(&aty, &Ty::int()) {
                         return Err(TypeError::TypeMismatch {
-                            expected: "Int".to_string(),
+                            expected: ScalarKind::Int.name().to_string(),
                             found: aty.to_string(),
                             context: format!("argument to 'Pointer.{method}'"),
                         });

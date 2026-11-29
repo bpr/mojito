@@ -284,6 +284,11 @@ impl Checker {
         method: &str,
         value: &ParamArg,
     ) -> Result<ParamExpr, TypeError> {
+        let kind = if method == "__mlir_i1__" {
+            ScalarKind::Bool
+        } else {
+            ScalarKind::Int
+        };
         let object = match value {
             ParamArg::Value(Expr {
                 kind:
@@ -298,32 +303,21 @@ impl Checker {
             _ => {
                 return Err(TypeError::Unsupported(format!(
                     "'{name}' takes its '{attribute}' attribute as a compile-time '{}.{method}()'",
-                    if method == "__mlir_i1__" {
-                        "Bool"
-                    } else {
-                        "Int"
-                    }
+                    kind.name()
                 )));
             }
         };
         let built = self.compile_dependent_ct_expr(object)?;
-        let typed = built.meta().as_value().is_some_and(|ty| {
-            if method == "__mlir_i1__" {
-                ty.is_bool()
-            } else {
-                ty.is_int()
-            }
-        });
+        let typed = built
+            .meta()
+            .as_value()
+            .is_some_and(|ty| ScalarKind::of(ty.kind()) == Some(kind));
         if !typed {
             return Err(TypeError::BadCall {
                 func: name.to_string(),
                 reason: format!(
                     "attribute '{attribute}' takes a compile-time '{}'",
-                    if method == "__mlir_i1__" {
-                        "Bool"
-                    } else {
-                        "Int"
-                    }
+                    kind.name()
                 ),
             });
         }

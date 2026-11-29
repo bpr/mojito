@@ -2926,7 +2926,7 @@ impl Checker {
         }
         self.bool_application(expr)
             .ok_or_else(|| TypeError::TypeMismatch {
-                expected: "Bool".to_string(),
+                expected: ScalarKind::Bool.name().to_string(),
                 found: value.to_string(),
                 context: format!("compile-time operand of '{}'", op.symbol()),
             })
@@ -5693,7 +5693,7 @@ impl Checker {
             "contains" => {
                 let (element, attribute) = self.predicate_operand(single("contains")?)?;
                 let attributes = DeclaredAttributes::of_builtin(
-                    "TypeList.contains",
+                    &format!("{}.contains", LangItem::TypeList.name()),
                     TYPE_PARAMS,
                     param_args,
                     vec![attribute],
@@ -5872,7 +5872,7 @@ impl Checker {
                 && kwargs.is_empty()
                 && matches!(&callee.kind, ExprKind::Member { object, field }
                     if field == "_concat"
-                        && matches!(&object.kind, ExprKind::Identifier(name) if name == "TypeList")) =>
+                        && matches!(&object.kind, ExprKind::Identifier(name) if name == LangItem::TypeList.linked())) =>
             {
                 let lists = param_args
                     .iter()

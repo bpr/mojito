@@ -348,9 +348,11 @@ fn generated_members(
     let case_types = payloads
         .iter()
         .map(|payload| match (kind, payload.as_slice()) {
-            (SumKind::Enum, _) => "NoneType".to_string(),
+            (SumKind::Enum, _) => LangItem::NoneType.name().to_string(),
             (SumKind::Union, [single]) => single.clone(),
-            (SumKind::Union, elements) => format!("Tuple[{}]", elements.join(", ")),
+            (SumKind::Union, elements) => {
+                format!("{}[{}]", LangItem::Tuple.name(), elements.join(", "))
+            }
         })
         .collect::<Vec<_>>();
     let storage = if case_types.is_empty() {
@@ -401,7 +403,8 @@ fn generated_members(
         let value = match payload.len() {
             1 => "payload0^".to_string(),
             count => format!(
-                "Tuple({})",
+                "{}({})",
+                LangItem::Tuple.name(),
                 (0..count)
                     .map(|position| format!("payload{position}^"))
                     .collect::<Vec<_>>()

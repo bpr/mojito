@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- `Int`, `UInt`, `Float64`, and the sized scalar aliases (`Int8` to
+  `Float32`, and `Byte`) are `comptime` lang-item rows over `std.simd`
+  that the link checks, and each built-in scalar kind (those, `Bool`, and
+  the three literal types) has one spelling, its row's, read through a
+  `ScalarKind` beside `TyKind`. MIR text, the VM, Pliron's tables, the
+  elaborator, the checker's value-parameter tables, and the diagnostics
+  that name a scalar type read it instead of spelling the name (R2690).
 - The protocol traits builtin operations require (`Sized`,
   `SizedRaising`, `Indexer`, `Boolable`, `Intable`, `Floatable`, the
   `std.math` operation traits, `Equatable`, `Comparable`, `Hashable`,

@@ -10,6 +10,7 @@
 
 use std::borrow::Cow;
 
+use crate::lang_items::LangItem;
 use mojito_common::token::Span;
 
 /// The compiler-internal base of a leading-dot
@@ -331,8 +332,9 @@ impl TypeParam {
     /// mutability ([`Self::is_origin_mutability_binder`]). Such a parameter
     /// is inferred from places rather than occupying a binder slot.
     pub fn is_erased_origin_param(&self, siblings: &[Self]) -> bool {
-        matches!(self.spelled_head().as_deref(), Some("Origin" | "OriginSet"))
-            || self.is_origin_mutability_binder(siblings)
+        self.spelled_head().is_some_and(|head| {
+            head == LangItem::Origin.name() || head == LangItem::OriginSet.name()
+        }) || self.is_origin_mutability_binder(siblings)
     }
 
     /// This parameter's binder slot among `siblings`, its own list: its
@@ -352,7 +354,7 @@ impl TypeParam {
     /// of occupying a source-visible value-parameter slot.
     pub fn is_origin_mutability_binder(&self, siblings: &[Self]) -> bool {
         self.infer_only
-            && self.lone_bound() == Some("Bool")
+            && self.lone_bound() == Some(LangItem::Bool.name())
             && self.value_type.is_none()
             && siblings.iter().any(|peer| {
                 matches!(
@@ -563,20 +565,20 @@ impl Dtype {
             .find(|dtype| dtype.kgen_mnemonic() == mnemonic)
     }
 
-    /// The scalar-alias spelling (`Int32`, `Float16`, …) that means
+    /// The scalar alias (`Int32`, `Float16`, …) that means
     /// `SIMD[DType.<self>, 1]`, or `None` for `bool` (which has no alias).
-    pub const fn scalar_alias(self) -> Option<&'static str> {
+    pub const fn scalar_alias_item(self) -> Option<LangItem> {
         Some(match self {
-            Self::Int8 => "Int8",
-            Self::Int16 => "Int16",
-            Self::Int32 => "Int32",
-            Self::Int64 => "Int64",
-            Self::UInt8 => "UInt8",
-            Self::UInt16 => "UInt16",
-            Self::UInt32 => "UInt32",
-            Self::UInt64 => "UInt64",
-            Self::Float16 => "Float16",
-            Self::Float32 => "Float32",
+            Self::Int8 => LangItem::Int8,
+            Self::Int16 => LangItem::Int16,
+            Self::Int32 => LangItem::Int32,
+            Self::Int64 => LangItem::Int64,
+            Self::UInt8 => LangItem::UInt8,
+            Self::UInt16 => LangItem::UInt16,
+            Self::UInt32 => LangItem::UInt32,
+            Self::UInt64 => LangItem::UInt64,
+            Self::Float16 => LangItem::Float16,
+            Self::Float32 => LangItem::Float32,
             // `Int`, `UInt`, and `Float64` name their scalars too, but
             // conversion routes them as the builtin numeric names, `bool`
             // is spelled by `Bool`, and the dtypes `has_lane` refuses have
@@ -585,15 +587,23 @@ impl Dtype {
         })
     }
 
+    /// The spelling of [`Self::scalar_alias_item`].
+    pub const fn scalar_alias(self) -> Option<&'static str> {
+        match self.scalar_alias_item() {
+            Some(item) => Some(item.name()),
+            None => None,
+        }
+    }
+
     /// The type name a width-1 `SIMD` of this dtype spells its `repr` with
     /// (`Int32(4)`, `Float64(0.5)`), as upstream's `_scalar_repr_alias`
     /// answers it: every scalar alias, `Int`, `UInt`, and `Float64` included, and
     /// `None` for `bool`, whose `SIMD[DType.bool, 1]` keeps the verbose form.
     pub const fn repr_alias(self) -> Option<&'static str> {
         match self {
-            Self::Int => Some("Int"),
-            Self::UInt => Some("UInt"),
-            Self::Float64 => Some("Float64"),
+            Self::Int => Some(LangItem::Int.name()),
+            Self::UInt => Some(LangItem::UInt.name()),
+            Self::Float64 => Some(LangItem::Float64.name()),
             _ => self.scalar_alias(),
         }
     }
@@ -602,23 +612,12 @@ impl Dtype {
     pub fn from_scalar_alias(name: &str) -> Option<Self> {
         // Mojo's `Byte` is an exact public alias of `UInt8`, not a distinct
         // byte-string or character type.
-        if name == "Byte" {
+        if name == LangItem::Byte.name() {
             return Some(Self::UInt8);
         }
-        [
-            Self::Int8,
-            Self::Int16,
-            Self::Int32,
-            Self::Int64,
-            Self::UInt8,
-            Self::UInt16,
-            Self::UInt32,
-            Self::UInt64,
-            Self::Float16,
-            Self::Float32,
-        ]
-        .into_iter()
-        .find(|d| d.scalar_alias() == Some(name))
+        Self::ALL
+            .into_iter()
+            .find(|d| d.scalar_alias() == Some(name))
     }
 
     /// The logical bit width of one lane (`bool` is one bit, `_uint4` and

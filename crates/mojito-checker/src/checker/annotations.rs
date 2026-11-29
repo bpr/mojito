@@ -173,13 +173,7 @@ pub(super) fn simd_of(dtype: SimdDtype, width: SimdWidth) -> Result<Ty, TypeErro
 /// not a scalar type (so it is a trait, i.e. a type parameter). Used to classify
 /// `[name: X]` as a value vs. type parameter.
 pub(super) fn scalar_type_name(name: &str) -> Option<Ty> {
-    match name {
-        "Int" => Some(Ty::int()),
-        "UInt" => Some(Ty::uint()),
-        "Bool" => Some(Ty::bool()),
-        "Float64" => Some(Ty::float64()),
-        _ => None,
-    }
+    ScalarKind::named(name).and_then(ScalarKind::ty)
 }
 
 /// The type-parameter scope of a parameter list, for resolving a bare `T`

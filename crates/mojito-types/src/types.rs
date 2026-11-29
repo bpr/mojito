@@ -909,6 +909,97 @@ impl fmt::Display for LaneMask {
     }
 }
 
+/// A scalar kind the compiler builds in: the width-one `SIMD` applications
+/// `Int`, `UInt`, and `Float64`, `Bool`, and the three literal types.
+///
+/// Each kind's spelling is its lang-item row's, so a map to or from a
+/// kind's name, and a diagnostic that names one, reads [`ScalarKind::name`]
+/// rather than spelling it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ScalarKind {
+    Int,
+    UInt,
+    Float64,
+    Bool,
+    IntLiteral,
+    FloatLiteral,
+    StringLiteral,
+}
+
+impl ScalarKind {
+    /// Every scalar kind.
+    pub const ALL: [Self; 7] = [
+        Self::Int,
+        Self::UInt,
+        Self::Float64,
+        Self::Bool,
+        Self::IntLiteral,
+        Self::FloatLiteral,
+        Self::StringLiteral,
+    ];
+
+    /// The lang item that declares the kind's name.
+    pub const fn item(self) -> LangItem {
+        match self {
+            Self::Int => LangItem::Int,
+            Self::UInt => LangItem::UInt,
+            Self::Float64 => LangItem::Float64,
+            Self::Bool => LangItem::Bool,
+            Self::IntLiteral => LangItem::IntLiteral,
+            Self::FloatLiteral => LangItem::FloatLiteral,
+            Self::StringLiteral => LangItem::StringLiteral,
+        }
+    }
+
+    /// The kind's spelling (`Int`, `StringLiteral`).
+    pub const fn name(self) -> &'static str {
+        self.item().name()
+    }
+
+    /// The kind spelled `name`, or `None` for any other spelling.
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
+    }
+
+    /// The kind `kind` is, or `None` for any other type. A literal type is
+    /// its kind whatever value it carries.
+    pub fn of(kind: &TyKind) -> Option<Self> {
+        Self::ALL.into_iter().find(|scalar| match scalar {
+            Self::Int => kind.is_int(),
+            Self::UInt => kind.is_uint(),
+            Self::Float64 => kind.is_float64(),
+            Self::Bool => kind.is_bool(),
+            Self::IntLiteral => kind.is_int_literal(),
+            Self::FloatLiteral => kind.is_float_literal(),
+            Self::StringLiteral => kind.is_string_literal(),
+        })
+    }
+
+    /// The kind's type, or `None` for a literal type, whose type carries
+    /// its value.
+    pub fn ty(self) -> Option<Ty> {
+        match self {
+            Self::Int => Some(Ty::int()),
+            Self::UInt => Some(Ty::uint()),
+            Self::Float64 => Some(Ty::float64()),
+            Self::Bool => Some(Ty::bool()),
+            Self::IntLiteral | Self::FloatLiteral | Self::StringLiteral => None,
+        }
+    }
+
+    /// The type a value parameter's or a binding's annotation of this kind
+    /// materializes to: the kind's type, with an integer literal taking
+    /// `Int`, a float literal `Float64`, and a string literal `String`.
+    pub const fn materialized_name(self) -> &'static str {
+        match self {
+            Self::IntLiteral => LangItem::Int.name(),
+            Self::FloatLiteral => LangItem::Float64.name(),
+            Self::StringLiteral => LangItem::String.name(),
+            _ => self.name(),
+        }
+    }
+}
+
 /// The variants of a [`Ty`], the storage its handle shares.
 ///
 /// A `SIMD[dtype, length]` application is the declared struct's

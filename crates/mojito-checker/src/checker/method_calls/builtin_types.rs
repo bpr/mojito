@@ -44,7 +44,7 @@ impl Checker {
         reject_kwargs(kwargs)?;
         if !param_args.is_empty() {
             return Err(TypeError::BadCall {
-                func: format!("Pointer.{method}"),
+                func: format!("{}.{method}", LangItem::Pointer.name()),
                 reason: "compile-time parameter arguments are not supported here".to_string(),
             });
         }
@@ -285,7 +285,7 @@ impl Checker {
                 let tys = self.builtin_args("insert", 2, args)?;
                 if !self.coerces_by_origins(&tys[0], &Ty::int()) {
                     return Err(TypeError::TypeMismatch {
-                        expected: "Int".to_string(),
+                        expected: ScalarKind::Int.name().to_string(),
                         found: tys[0].to_string(),
                         context: "insert index".to_string(),
                     });
@@ -311,7 +311,7 @@ impl Checker {
                     let ity = self.infer(a)?;
                     if !self.coerces_by_origins(&ity, &Ty::int()) {
                         return Err(TypeError::TypeMismatch {
-                            expected: "Int".to_string(),
+                            expected: ScalarKind::Int.name().to_string(),
                             found: ity.to_string(),
                             context: "pop index".to_string(),
                         });

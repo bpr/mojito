@@ -193,7 +193,7 @@ impl Checker {
                     Ok(Ty::int())
                 } else {
                     Err(TypeError::TypeMismatch {
-                        expected: "Int".to_string(),
+                        expected: ScalarKind::Int.name().to_string(),
                         found: types[0].to_string(),
                         context: format!("{or_else} default"),
                     })

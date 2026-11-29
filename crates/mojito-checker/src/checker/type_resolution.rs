@@ -1802,7 +1802,7 @@ impl Checker {
             ("!kgen.simd<{},{}>", [length, dtype]) => {
                 let width = self.mlir_index_operand(length)?;
                 let dtype = mojito_types::types::mlir_value_operand(dtype)
-                    .ok_or_else(|| mlir_operand_mismatch("!kgen.dtype", "DType"))?;
+                    .ok_or_else(|| mlir_operand_mismatch("!kgen.dtype", LangItem::DType.name()))?;
                 let vector = simd_of(self.dtype_from_arg(&dtype)?, positive_width(width)?)?;
                 Ok(mojito_types::types::simd_storage(&vector).unwrap_or(vector))
             }
@@ -1879,7 +1879,10 @@ impl Checker {
         arg: &mojito_ast::ast::ParamArg,
     ) -> Result<mojito_types::types::ArraySize, TypeError> {
         let mojito_ast::ast::ParamArg::Value(size) = arg else {
-            return Err(mlir_operand_mismatch("index", "Int.__mlir_index__()"));
+            return Err(mlir_operand_mismatch(
+                "index",
+                &format!("{}.__mlir_index__()", ScalarKind::Int.name()),
+            ));
         };
         let size = self.compile_dependent_ct_expr(size)?;
         mojito_types::types::ArraySize::of(size).map_err(param_error)
@@ -1975,7 +1978,8 @@ impl Checker {
         arg: &mojito_ast::ast::ParamArg,
     ) -> Result<mojito_types::types::AddressSpaceSlot, TypeError> {
         use mojito_ast::ast::ParamArg;
-        let not_index = || mlir_operand_mismatch("index", "AddressSpace._value");
+        let holder = format!("{}._value", LangItem::AddressSpace.name());
+        let not_index = || mlir_operand_mismatch("index", &holder);
         let operand = mojito_types::types::mlir_value_operand(arg).ok_or_else(not_index)?;
         if let ParamArg::Value(Expr {
             kind: ExprKind::Member { object, field },
@@ -2068,7 +2072,7 @@ impl Checker {
     /// `_mlir_value` is a scalar `!kgen.simd`, never an index, as at the
     /// pin.
     fn mlir_index_operand(&self, arg: &mojito_ast::ast::ParamArg) -> Result<SimdWidth, TypeError> {
-        let not_index = || mlir_operand_mismatch("index", "SIMDLength");
+        let not_index = || mlir_operand_mismatch("index", LangItem::SimdLength.name());
         let operand = mojito_types::types::mlir_value_operand(arg).ok_or_else(not_index)?;
         let length = match self.slot_value(&operand)? {
             CtValue::Expr(length) => length,
@@ -2087,7 +2091,7 @@ impl Checker {
         &self,
         arg: &mojito_ast::ast::ParamArg,
     ) -> Result<mojito_types::types::LitOriginMut, TypeError> {
-        let not_bool = || mlir_operand_mismatch("i1", "Bool");
+        let not_bool = || mlir_operand_mismatch("i1", ScalarKind::Bool.name());
         let operand = mojito_types::types::mlir_value_operand(arg).ok_or_else(not_bool)?;
         let mutability = match self.slot_value(&operand)? {
             CtValue::Expr(mutability) => mutability,
@@ -4807,7 +4811,9 @@ impl Checker {
                 }
             }
             found => Err(mismatch(match (&value, found) {
-                (CtValue::IntLiteral(literal), _) => format!("IntLiteral[{literal}]"),
+                (CtValue::IntLiteral(literal), _) => {
+                    format!("{}[{literal}]", ScalarKind::IntLiteral.name())
+                }
                 // A type's value is its metatype.
                 (CtValue::Type(ty), _) => match ty.kind() {
                     TyKind::Param { bounds, .. } => self.binder_metatype(bounds),
@@ -5246,7 +5252,7 @@ impl Checker {
     ) -> Result<(SimdDtype, SimdWidth, BracketAttributes), TypeError> {
         if args.len() != 2 {
             return Err(TypeError::WrongTypeArgCount {
-                name: "SIMD".to_string(),
+                name: LangItem::Simd.name().to_string(),
                 expected: 2,
                 got: args.len(),
             });

@@ -6,41 +6,18 @@ use super::*;
 use mojito_ast::lang_items::LangMethod;
 use mojito_types::ct::FuncSymbolRef;
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::TyKind;
 use mojito_types::types::{FuncTy, GenericFuncTy, OriginMutability};
+use mojito_types::types::{ScalarKind, TyKind};
 
 impl Decoder {
     pub(super) fn ty(&mut self, value: &Value) -> Option<Ty> {
         match &value.kind {
+            ValueKind::Atom(tag) if let Some(scalar) = ScalarKind::named(tag) => {
+                self.scalar_atom(scalar, value)
+            }
             ValueKind::Atom(tag) => Some(match tag.as_str() {
-                "Int" => Ty::int(),
-                "UInt" => Ty::uint(),
-                "Bool" => Ty::bool(),
-                "Float64" => Ty::float64(),
                 "None" => Ty::none(),
                 "Never" => Ty::never(),
-                // A register row older than MIR 1.172 may spell a literal
-                // register's type bare; the `const` defining the register
-                // gives it its value once the body is read.
-                "IntLiteral" if self.bare_literal_rows => Ty::int_literal_of(&0.into()),
-                "FloatLiteral" if self.bare_literal_rows => {
-                    Ty::float_literal_of(&mojito_common::literal::FloatLiteral::from_int(&0.into()))
-                }
-                "StringLiteral" if self.bare_literal_rows => Ty::string_literal_of(""),
-                "IntLiteral" | "FloatLiteral" => {
-                    self.error(
-                        value.span,
-                        format!("a literal type `{tag}` carries its value since MIR 1.172"),
-                    );
-                    return None;
-                }
-                "StringLiteral" => {
-                    self.error(
-                        value.span,
-                        "a literal type `StringLiteral` carries its text since MIR 1.174",
-                    );
-                    return None;
-                }
                 "Infer" => Ty::infer(),
                 "TypeType" => TyKind::TypeType.into(),
                 "KgenString" => TyKind::KgenString.into(),
@@ -303,6 +280,37 @@ impl Decoder {
                 None
             }
         }
+    }
+
+    /// The type a scalar kind's bare atom spells. A register row older than
+    /// MIR 1.172 may spell a literal register's type bare (1.174 for a
+    /// string literal); the `const` defining the register gives it its value
+    /// once the body is read.
+    fn scalar_atom(&mut self, scalar: ScalarKind, value: &Value) -> Option<Ty> {
+        if let Some(ty) = scalar.ty() {
+            return Some(ty);
+        }
+        if self.bare_literal_rows {
+            return Some(match scalar {
+                ScalarKind::FloatLiteral => {
+                    Ty::float_literal_of(&mojito_common::literal::FloatLiteral::from_int(&0.into()))
+                }
+                ScalarKind::StringLiteral => Ty::string_literal_of(""),
+                _ => Ty::int_literal_of(&0.into()),
+            });
+        }
+        let (carries, since) = match scalar {
+            ScalarKind::StringLiteral => ("text", "1.174"),
+            _ => ("value", "1.172"),
+        };
+        self.error(
+            value.span,
+            format!(
+                "a literal type `{}` carries its {carries} since MIR {since}",
+                scalar.name()
+            ),
+        );
+        None
     }
 
     pub(super) fn callable_ty(

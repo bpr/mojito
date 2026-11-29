@@ -213,7 +213,7 @@ impl Checker {
                         Ok(Ty::never())
                     }
                     other => Err(TypeError::TypeMismatch {
-                        expected: "String".to_string(),
+                        expected: LangItem::String.name().to_string(),
                         found: other.to_string(),
                         context: "argument to '_mojito_abort'".to_string(),
                     }),
@@ -3090,7 +3090,7 @@ impl Checker {
         let tys = self.builtin_args("_mojito_float_text", 2, args)?;
         if !tys[0].is_float64() {
             return Err(TypeError::TypeMismatch {
-                expected: "Float64".to_string(),
+                expected: ScalarKind::Float64.name().to_string(),
                 found: tys[0].to_string(),
                 context: "argument to '_mojito_float_text'".to_string(),
             });
@@ -3101,7 +3101,7 @@ impl Checker {
             })
         }) {
             return Err(TypeError::TypeMismatch {
-                expected: "Pointer[Byte]".to_string(),
+                expected: format!("{}[{}]", LangItem::Pointer.name(), LangItem::Byte.name()),
                 found: tys[1].to_string(),
                 context: "argument to '_mojito_float_text'".to_string(),
             });

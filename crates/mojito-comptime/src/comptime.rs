@@ -26,7 +26,7 @@ use mojito_ast::ast::{
 };
 use mojito_ast::lang_items::LangItem;
 pub use mojito_symbol::symbol::mangle;
-use mojito_types::types::TyKind;
+use mojito_types::types::{ScalarKind, TyKind};
 
 use mojito_checker::checker::InstalledInterfaces;
 use mojito_common::token::Span;
@@ -345,24 +345,30 @@ fn ct_param_argument_type(argument: &ParamArg) -> Option<Ty> {
 }
 
 fn scalar_type_name(name: &str) -> Option<Ty> {
-    match name {
-        "Int" => Some(Ty::int()),
-        // A `DType` value, and the type of a `[dtype: DType]` value parameter.
-        "DType" => Some(Ty::dtype()),
-        "UInt" => Some(Ty::uint()),
-        "Bool" => Some(Ty::bool()),
-        "Float64" => Some(Ty::float64()),
-        "None" => Some(Ty::none()),
-        "NoneType" => Some(Ty::none_type()),
-        // The (qualified) `String` spelling deliberately falls through to
-        // ordinary struct resolution: in type-argument and type-value
-        // positions it denotes the nominal stdlib struct. Value-parameter
-        // classification keeps the literal type via `ct_value_param_type`.
-        // The sized scalar aliases (`Int8`, `UInt64`, `Float32`, ...) are
-        // width-1 SIMD types, so `comptime c_int = Int32` is a type value.
-        _ => mojito_ast::ast::Dtype::from_scalar_alias(name)
-            .map(|dtype| mojito_types::types::canonical_simd_ty(dtype, 1)),
+    if name == "None" {
+        return Some(Ty::none());
     }
+    // The (qualified) `String` spelling deliberately falls through to
+    // ordinary struct resolution: in type-argument and type-value positions
+    // it denotes the nominal stdlib struct. Value-parameter classification
+    // keeps the literal type via `ct_value_param_type`. The sized scalar
+    // aliases (`Int8`, `UInt64`, `Float32`, ...) are width-1 SIMD types, so
+    // `comptime c_int = Int32` is a type value.
+    value_param_scalar_type(name)
+        .or_else(|| (name == LangItem::NoneType.linked()).then(Ty::none_type))
+        .or_else(|| {
+            mojito_ast::ast::Dtype::from_scalar_alias(name)
+                .map(|dtype| mojito_types::types::canonical_simd_ty(dtype, 1))
+        })
+}
+
+/// The type a bare scalar-kind or `DType` name denotes: `Int`, `UInt`,
+/// `Float64`, `Bool`, or `DType`, the type of a `[dtype: DType]` value
+/// parameter.
+fn value_param_scalar_type(name: &str) -> Option<Ty> {
+    ScalarKind::named(name)
+        .and_then(ScalarKind::ty)
+        .or_else(|| (name == LangItem::DType.linked()).then(Ty::dtype))
 }
 
 /// The source spelling of upstream's `!kgen.string` type,

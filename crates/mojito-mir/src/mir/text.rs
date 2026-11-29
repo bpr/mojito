@@ -8,7 +8,7 @@
 use super::{Const, MirInstr, MirIntrinsicSubscript, MirProgram, MirTerm, Proj, UseMode};
 use mojito_common::token::Span;
 use mojito_types::types::Ty;
-use mojito_types::types::TyKind;
+use mojito_types::types::{ScalarKind, TyKind};
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -284,15 +284,15 @@ pub const TERMINATOR_MNEMONICS: &[&str] = &[
 /// exhaustive match forces a spelling decision for every new constructor);
 /// this inventory mirrors it for schema tests and generated capability tables.
 pub const TYPE_SPELLINGS: &[&str] = &[
-    "Int",
-    "UInt",
-    "Bool",
-    "StringLiteral",
-    "Float64",
+    ScalarKind::Int.name(),
+    ScalarKind::UInt.name(),
+    ScalarKind::Bool.name(),
+    ScalarKind::StringLiteral.name(),
+    ScalarKind::Float64.name(),
     "None",
     "Never",
-    "IntLiteral",
-    "FloatLiteral",
+    ScalarKind::IntLiteral.name(),
+    ScalarKind::FloatLiteral.name(),
     "Infer",
     "func",
     "generic_func",
@@ -502,13 +502,7 @@ pub const fn constant_spelling(constant: &Const) -> &'static str {
 
 pub fn type_spelling(ty: &Ty) -> &'static str {
     match ty.kind() {
-        kind if kind.is_int() => "Int",
-        kind if kind.is_uint() => "UInt",
-        kind if kind.is_bool() => "Bool",
-        kind if kind.is_string_literal() => "StringLiteral",
-        kind if kind.is_float64() => "Float64",
-        kind if kind.is_int_literal() => "IntLiteral",
-        kind if kind.is_float_literal() => "FloatLiteral",
+        kind if let Some(scalar) = ScalarKind::of(kind) => scalar.name(),
         TyKind::None => "None",
         TyKind::Never => "Never",
         TyKind::Infer => "Infer",

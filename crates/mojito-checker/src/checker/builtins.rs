@@ -115,7 +115,7 @@ impl Checker {
             self.builtin_string_result("input")
         } else {
             Err(TypeError::TypeMismatch {
-                expected: "String".to_string(),
+                expected: LangItem::String.name().to_string(),
                 found: tys[0].to_string(),
                 context: "argument to 'input'".to_string(),
             })
@@ -370,7 +370,7 @@ impl Checker {
             let arg_ty = self.infer(arg)?;
             if !self.coerces_by_origins(&arg_ty, &Ty::int()) {
                 return Err(TypeError::TypeMismatch {
-                    expected: "Int".to_string(),
+                    expected: ScalarKind::Int.name().to_string(),
                     found: arg_ty.to_string(),
                     context: format!("argument {} to 'range'", i + 1),
                 });
@@ -427,7 +427,12 @@ impl Checker {
                 && *current != this
             {
                 return Err(TypeError::TypeMismatch {
-                    expected: format!("Scalar[DType.{}]", current.name()),
+                    expected: format!(
+                        "{}[{}.{}]",
+                        LangItem::Scalar.name(),
+                        LangItem::DType.name(),
+                        current.name()
+                    ),
                     found: ty.to_string(),
                     context: "range arguments must share one dtype".to_string(),
                 });

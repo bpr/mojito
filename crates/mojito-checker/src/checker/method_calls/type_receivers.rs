@@ -199,7 +199,10 @@ impl Checker {
                 .is_some_and(|signatures| signatures.iter().all(MethodSig::takes_ref_receiver))
         }) {
             return Err(TypeError::ParametricRuntimeClosure {
-                unbound: Some(("self_is_mut".to_string(), "Bool".to_string())),
+                unbound: Some((
+                    "self_is_mut".to_string(),
+                    ScalarKind::Bool.name().to_string(),
+                )),
             });
         }
         // A movable struct's `__init__` overload set holds the move

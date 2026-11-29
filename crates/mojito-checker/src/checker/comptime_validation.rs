@@ -6904,7 +6904,7 @@ impl Checker {
         } = collector.kind()
         else {
             return Err(TypeError::TypeMismatch {
-                expected: format!("VariadicList[{collector}]"),
+                expected: format!("{}[{collector}]", LangItem::VariadicList.name()),
                 found: format!("a variadic pack ('{}')", forwarded.binding),
                 context: format!("argument to '{callee}'"),
             });
@@ -6928,7 +6928,7 @@ impl Checker {
         }
         if forwarded.owned && !forwarded.transferred {
             return Err(TypeError::ImplicitCopy {
-                ty: format!("VariadicPack[{}]", forwarded.pack),
+                ty: format!("{}[{}]", LangItem::VariadicPack.name(), forwarded.pack),
                 context: format!("argument to '{callee}'"),
                 transferable: true,
                 copyable: false,
@@ -7843,13 +7843,18 @@ fn template_name(name: &str) -> &str {
 /// `Array[Int, Int(2)]`, a set `Set[Int]`, a dictionary `Dict[String, Int]`.
 fn materialized_collection_spelling(ty: &Ty) -> String {
     fn scalar(element: &Ty) -> String {
-        match element.kind() {
-            kind if kind.is_int() || kind.is_int_literal() => "Int".to_string(),
-            kind if kind.is_float64() || kind.is_float_literal() => "Float64".to_string(),
-            kind if kind.is_string_literal() => "String".to_string(),
+        match ScalarKind::of(element.kind()) {
+            Some(
+                scalar @ (ScalarKind::Int
+                | ScalarKind::Float64
+                | ScalarKind::IntLiteral
+                | ScalarKind::FloatLiteral
+                | ScalarKind::StringLiteral),
+            ) => scalar.materialized_name().to_string(),
             _ => match mojito_types::types::tuple_elements(element) {
                 Some(elements) => format!(
-                    "Tuple[{}]",
+                    "{}[{}]",
+                    LangItem::Tuple.name(),
                     elements
                         .into_iter()
                         .map(scalar)
@@ -7861,13 +7866,18 @@ fn materialized_collection_spelling(ty: &Ty) -> String {
         }
     }
     if let Some((key, value)) = mojito_types::types::dict_elements(ty) {
-        return format!("Dict[{}, {}]", scalar(key), scalar(value));
+        return format!(
+            "{}[{}, {}]",
+            LangItem::Dict.name(),
+            scalar(key),
+            scalar(value)
+        );
     }
     if let Some(element) = mojito_types::types::list_element(ty) {
-        return format!("List[{}]", scalar(element));
+        return format!("{}[{}]", LangItem::List.name(), scalar(element));
     }
     if let Some(element) = mojito_types::types::set_element(ty) {
-        return format!("Set[{}]", scalar(element));
+        return format!("{}[{}]", LangItem::Set.name(), scalar(element));
     }
     if let Some((name, args)) = ty.kind().as_non_pointer_struct()
         && name == LangItem::Array.linked()
@@ -7876,7 +7886,12 @@ fn materialized_collection_spelling(ty: &Ty) -> String {
         if let (Some(TyArg::Ty(element)), Some(TyArg::Val(length))) =
             (arguments.next(), arguments.next())
         {
-            return format!("Array[{}, Int({length})]", scalar(element));
+            return format!(
+                "{}[{}, {}({length})]",
+                LangItem::Array.name(),
+                scalar(element),
+                ScalarKind::Int.name()
+            );
         }
     }
     mojito_types::types::unqualified_type_name(ty)

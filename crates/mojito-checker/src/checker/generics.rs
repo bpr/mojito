@@ -2785,7 +2785,7 @@ impl Checker {
             && !found.kind().is_bool()
         {
             return Err(TypeError::TypeMismatch {
-                expected: "Bool".to_string(),
+                expected: ScalarKind::Bool.name().to_string(),
                 found: found.to_string(),
                 context: format!("parameter '{}' of '{name}'", binder.name()),
             });
@@ -2953,16 +2953,16 @@ pub(super) fn origin_mutability_literal(
         value = inner;
     }
     let mismatch = |found: &str| TypeError::TypeMismatch {
-        expected: "Bool".to_string(),
+        expected: ScalarKind::Bool.name().to_string(),
         found: found.to_string(),
         context: format!("parameter '{binder}' of '{name}'"),
     };
     match value {
         ParamArg::Value(expression) => match &expression.kind {
             ExprKind::Bool(literal) => Ok(Some(*literal)),
-            ExprKind::Int(_) => Err(mismatch("IntLiteral")),
-            ExprKind::Float(_) => Err(mismatch("FloatLiteral")),
-            ExprKind::Str(_) => Err(mismatch("StringLiteral")),
+            ExprKind::Int(_) => Err(mismatch(ScalarKind::IntLiteral.name())),
+            ExprKind::Float(_) => Err(mismatch(ScalarKind::FloatLiteral.name())),
+            ExprKind::Str(_) => Err(mismatch(ScalarKind::StringLiteral.name())),
             _ => Ok(None),
         },
         ParamArg::Named { .. } => Ok(None),
@@ -3039,7 +3039,7 @@ fn is_initializer_sig(sig: &MethodSig) -> bool {
 /// Whether a struct symbol names the bundled `Span` view (bare or
 /// module-qualified).
 fn is_span_struct_name(name: &str) -> bool {
-    name == "Span" || name.ends_with("$Span")
+    name == LangItem::Span.linked() || name.ends_with("$Span")
 }
 
 /// The declaration-order compile-time arguments a generic method call

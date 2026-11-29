@@ -11,6 +11,7 @@
 //! contract tables, `since` versions included.
 
 use mojito_native::native::rt_abi::{MJRT_ABI_VERSION, RT_DATA_SYMBOLS, RT_SYMBOLS};
+use mojito_types::types::ScalarKind;
 
 /// Render the complete capability matrix in its canonical TSV form.
 pub fn matrix() -> String {
@@ -500,19 +501,27 @@ pub const INSTR_CAPABILITIES: &[(&str, CapabilityStatus, &str)] = &[
 /// Per-type-constructor capability, in [`mojito_mir::mir::text::TYPE_SPELLINGS`]
 /// order (pinned by the module tests).
 pub const TYPE_CAPABILITIES: &[(&str, CapabilityStatus, &str)] = &[
-    ("Int", CapabilityStatus::Supported, "signless i64"),
     (
-        "UInt",
+        ScalarKind::Int.name(),
+        CapabilityStatus::Supported,
+        "signless i64",
+    ),
+    (
+        ScalarKind::UInt.name(),
         CapabilityStatus::Supported,
         "signless i64; unsigned operator selection",
     ),
-    ("Bool", CapabilityStatus::Supported, "i1"),
+    (ScalarKind::Bool.name(), CapabilityStatus::Supported, "i1"),
     (
-        "StringLiteral",
+        ScalarKind::StringLiteral.name(),
         CapabilityStatus::Supported,
         "zero-sized; its readers intern the text its type carries",
     ),
-    ("Float64", CapabilityStatus::Supported, "f64"),
+    (
+        ScalarKind::Float64.name(),
+        CapabilityStatus::Supported,
+        "f64",
+    ),
     ("None", CapabilityStatus::Supported, "zero-sized"),
     (
         "Never",
@@ -520,12 +529,12 @@ pub const TYPE_CAPABILITIES: &[(&str, CapabilityStatus, &str)] = &[
         "uninhabited; no lowering",
     ),
     (
-        "IntLiteral",
+        ScalarKind::IntLiteral.name(),
         CapabilityStatus::Supported,
         "zero-sized; its readers convert the number its type carries",
     ),
     (
-        "FloatLiteral",
+        ScalarKind::FloatLiteral.name(),
         CapabilityStatus::Supported,
         "zero-sized; its readers convert the number its type carries",
     ),

@@ -15,7 +15,7 @@
 
 use crate::param_expr::{ParamExpr, ParamRef};
 use crate::symbol_ref::SymbolRef;
-use crate::types::TyKind;
+use crate::types::{ScalarKind, TyKind};
 use crate::types::{Ty, TyArg, dict_elements, list_element, set_element, tuple_elements};
 use mojito_ast::ast::{Expr, ExprKind, KwArg, ParamArg, named_subscript};
 use mojito_ast::lang_items::LangItem;
@@ -428,34 +428,27 @@ impl ScalarConversion {
     /// The conversion to the scalar type spelled `name`, or `None` for any
     /// other spelling.
     pub fn named(name: &str) -> Option<Self> {
-        Some(match name {
-            "Int" => Self::Int,
-            "UInt" => Self::UInt,
-            "Float64" => Self::Float64,
-            "Bool" => Self::Bool,
-            _ => return None,
-        })
+        ScalarKind::named(name).and_then(Self::of_kind)
     }
 
     /// The conversion producing `ty`, or `None` for any other type.
     pub fn to(ty: &Ty) -> Option<Self> {
-        Some(match ty.kind() {
-            kind if kind.is_int() => Self::Int,
-            kind if kind.is_uint() => Self::UInt,
-            kind if kind.is_float64() => Self::Float64,
-            kind if kind.is_bool() => Self::Bool,
-            _ => return None,
-        })
+        ScalarKind::of(ty.kind()).and_then(Self::of_kind)
+    }
+
+    /// The scalar kind this conversion produces.
+    pub const fn kind(self) -> ScalarKind {
+        match self {
+            Self::Int => ScalarKind::Int,
+            Self::UInt => ScalarKind::UInt,
+            Self::Float64 => ScalarKind::Float64,
+            Self::Bool => ScalarKind::Bool,
+        }
     }
 
     /// The spelling of the type this conversion produces.
     pub const fn name(self) -> &'static str {
-        match self {
-            Self::Int => "Int",
-            Self::UInt => "UInt",
-            Self::Float64 => "Float64",
-            Self::Bool => "Bool",
-        }
+        self.kind().name()
     }
 
     /// The type this conversion produces.
@@ -465,6 +458,18 @@ impl ScalarConversion {
             Self::UInt => Ty::uint(),
             Self::Float64 => Ty::float64(),
             Self::Bool => Ty::bool(),
+        }
+    }
+
+    /// The conversion producing a value of `kind`, or `None` for a literal
+    /// kind.
+    const fn of_kind(kind: ScalarKind) -> Option<Self> {
+        match kind {
+            ScalarKind::Int => Some(Self::Int),
+            ScalarKind::UInt => Some(Self::UInt),
+            ScalarKind::Float64 => Some(Self::Float64),
+            ScalarKind::Bool => Some(Self::Bool),
+            ScalarKind::IntLiteral | ScalarKind::FloatLiteral | ScalarKind::StringLiteral => None,
         }
     }
 
@@ -1317,13 +1322,15 @@ impl CtValue {
     /// `Array[T, Int(n)]`), or `None` for a compile-time-only value.
     pub fn runtime_type_text(&self) -> Option<String> {
         Some(match self {
-            Self::Int(_) | Self::IntLiteral(_) => "Int".to_string(),
-            Self::UInt(_) => "UInt".to_string(),
+            Self::Int(_) => ScalarKind::Int.name().to_string(),
+            Self::IntLiteral(_) => ScalarKind::IntLiteral.materialized_name().to_string(),
+            Self::UInt(_) => ScalarKind::UInt.name().to_string(),
             Self::Index(_) => crate::types::MLIR_INDEX_TYPE_SPELLING.to_string(),
-            Self::Float(_) | Self::FloatLiteral(_) => "Float64".to_string(),
-            Self::Bool(_) => "Bool".to_string(),
+            Self::Float(_) => ScalarKind::Float64.name().to_string(),
+            Self::FloatLiteral(_) => ScalarKind::FloatLiteral.materialized_name().to_string(),
+            Self::Bool(_) => ScalarKind::Bool.name().to_string(),
             Self::None => "None".to_string(),
-            Self::Str(_) => "String".to_string(),
+            Self::Str(_) => ScalarKind::StringLiteral.materialized_name().to_string(),
             Self::Dtype(_) => crate::types::KGEN_DTYPE_TYPE_SPELLING.to_string(),
             Self::Simd { dtype, lanes } => {
                 format!("SIMD[DType.{}, {}]", dtype.name(), lanes.len())
@@ -1334,7 +1341,8 @@ impl CtValue {
                 Ty::from(crate::types::TyKind::Variant(alternatives.clone())).to_string()
             }
             Self::Tuple(values) => format!(
-                "Tuple[{}]",
+                "{}[{}]",
+                LangItem::Tuple.name(),
                 values
                     .iter()
                     .map(Self::runtime_type_text)
@@ -1342,8 +1350,10 @@ impl CtValue {
                     .join(", ")
             ),
             Self::List(values) => format!(
-                "Array[{}, Int({})]",
+                "{}[{}, {}({})]",
+                LangItem::Array.name(),
                 values.first()?.runtime_type_text()?,
+                ScalarKind::Int.name(),
                 values.len()
             ),
             Self::Dict { spelling, entries } => {
@@ -1352,7 +1362,8 @@ impl CtValue {
                 } else {
                     let (key, value) = entries.first()?;
                     format!(
-                        "Dict[{}, {}]",
+                        "{}[{}, {}]",
+                        LangItem::Dict.name(),
                         key.runtime_type_text()?,
                         value.runtime_type_text()?
                     )
@@ -1360,7 +1371,11 @@ impl CtValue {
             }
             Self::Set { spelling, elements } => match spelling {
                 Some(ty) => ty.to_string(),
-                None => format!("Set[{}]", elements.first()?.runtime_type_text()?),
+                None => format!(
+                    "{}[{}]",
+                    LangItem::Set.name(),
+                    elements.first()?.runtime_type_text()?
+                ),
             },
             Self::Pointer { .. }
             | Self::StoreToMem(_)
@@ -1629,7 +1644,7 @@ impl CtValue {
             Self::Index(n) => ExprKind::MethodCall {
                 object: Box::new(literal(
                     ExprKind::Call {
-                        name: "Int".to_string(),
+                        name: ScalarKind::Int.name().to_string(),
                         param_args: Vec::new(),
                         args: vec![Self::Int(*n).materialize(span)?],
                         kwargs: Vec::new(),
@@ -1792,7 +1807,7 @@ impl CtValue {
             }
             // The explicit construction `SIMD[DType.d, w](l0, l1, ...)`.
             Self::Simd { dtype, lanes } => ExprKind::Call {
-                name: "SIMD".to_string(),
+                name: LangItem::Simd.name().to_string(),
                 param_args: vec![
                     ParamArg::Value(crate::types::dtype_value(*dtype).materialize(span)?),
                     ParamArg::Value(Self::Int(lanes.len() as i64).materialize(span)?),
@@ -1907,22 +1922,21 @@ impl CtValue {
 pub fn source_expr(ty: &Ty, span: Span) -> Option<Expr> {
     let named = |name: &str| Some(Expr::new(ExprKind::Identifier(name.to_string()), span));
     match ty.kind() {
-        // A literal whose type carries its value has no closed spelling:
-        // `IntLiteral[v]`'s attribute is no source expression.
-        kind if kind.is_int() => named("Int"),
-        kind if kind.is_uint() => named("UInt"),
-        kind if kind.is_bool() => named("Bool"),
         // A string literal's type is the closed application of the declared
         // struct, `StringLiteral["text".value]`.
         kind if let Some(value) = kind.string_literal_value() => named_subscript(
-            "StringLiteral",
+            ScalarKind::StringLiteral.name(),
             &[ParamArg::Value(value.materialize(span)?)],
             span,
         ),
-        kind if kind.is_float64() => named("Float64"),
+        // A literal whose type carries its value has no closed spelling:
+        // `IntLiteral[v]`'s attribute is no source expression.
+        kind if let Some(scalar) = ScalarKind::of(kind).filter(|scalar| scalar.ty().is_some()) => {
+            named(scalar.name())
+        }
         TyKind::None => None,
         kind if let Some((dtype, width)) = kind.known_simd() => named_subscript(
-            "SIMD",
+            LangItem::Simd.name(),
             &[
                 ParamArg::Value(crate::types::dtype_value(dtype).materialize(span)?),
                 ParamArg::Value(CtValue::Int(width).materialize(span)?),
@@ -2018,7 +2032,7 @@ fn materialize_refs(vs: &[&CtValue], span: Span) -> Option<Vec<Expr>> {
 fn list_construction(element: Expr, elements: Vec<Expr>, span: Span) -> Expr {
     literal(
         ExprKind::Call {
-            name: "List".to_string(),
+            name: LangItem::List.name().to_string(),
             param_args: vec![ParamArg::Value(element)],
             args: elements,
             kwargs: vec![KwArg {
@@ -2075,7 +2089,7 @@ impl fmt::Display for CtValue {
             }
             // A `DType` displays as the member that names it.
             Self::Struct { .. } if let Some(dtype) = crate::types::dtype_of_value(self) => {
-                write!(f, "DType.{}", dtype.name())
+                write!(f, "{}.{}", LangItem::DType.name(), dtype.name())
             }
             Self::Struct { name, fields } => {
                 write!(f, "{name}(")?;
