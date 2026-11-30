@@ -16,6 +16,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- The bundled `NoneType`'s `@implicit` initializer and `Optional`'s and
+  `OptionalReg`'s raw-`None` initializers take upstream's spellings
+  (`Self._mlir_type`, `NoneType._mlir_type`) instead of
+  `` __mlir_type.`!kgen.none` ``. Output is unchanged on both backends.
+  Making a demanded registration's failure the error and removing
+  `selection_at`'s ranking is filed as R2764, after R2761–R2763 and R2765
+  (R2748).
+
 - A struct's `comptime` members and fields now register on demand from
   the traits phase on, as upstream emits a struct's type when a use first
   needs it: a module constant, an alias, a trait, a signature's

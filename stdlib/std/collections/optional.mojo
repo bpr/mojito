@@ -137,11 +137,9 @@ struct Optional[T: AnyType](
 
     # Upstream's second `None` initializer, from the raw `!kgen.none`: a
     # `None` argument converts in one step rather than through `NoneType`.
-    # It spells `!kgen.none` where upstream writes `NoneType._mlir_type`
-    # (R2007).
     @doc_hidden
     @implicit
-    def __init__(out self, value: __mlir_type.`!kgen.none`):
+    def __init__(out self, value: NoneType._mlir_type):
         self._size = 0
         self.data = unsafe_alloc[Self.T](1)
         self._none = ()
@@ -403,7 +401,7 @@ struct OptionalReg[T: TrivialRegisterPassable](
     @doc_hidden
     @inline(.always)
     @implicit
-    def __init__(out self, value: __mlir_type.`!kgen.none`):
+    def __init__(out self, value: NoneType._mlir_type):
         self._value = Optional[Self.T]()
 
     def __is__(self, other: NoneType) -> Bool:

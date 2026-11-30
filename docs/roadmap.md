@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2761**.
+Next free ID: **R2766**.
 
 ## Ordered Work
 
@@ -192,6 +192,14 @@ slice.
     (`h[mk[inc](4).v]`, `W(5)`, `Self(x)`), including a construction the
     check spelled in its place (`StaticTuple` in `std/simd.mojo`).
   - Probe: `assets/ok/comptime_*` keep their output on both backends.
+  - Probe: `DefaultPlugin`'s `comptime name =
+    _get_kgen_string["default"]()` (`std/_plugin`) converts `"default"`
+    through `implicit_parameter_application`, which reads
+    `StringSpan.__init__`'s table entry before the aliases-phase classify
+    has classified it, so a demanded `Types(DefaultPlugin)` fails "a
+    parameter argument converted by `StringSpan.__init__$ov$StringLiteral…`
+    is not supported yet". The conversion applies the initializer its
+    check resolved through the registered signature instead.
   - A direct call typed inside a builtin fold must not record body facts
     at the fold-body span (`record_folded_builtin_call`), which the body
     check later reads as a folded constant.
@@ -271,6 +279,10 @@ slice.
     `ImmStaticOrigin`, `DEFAULT_CAP`, `_DEFAULT_COMPARISON_ORDERING`,
     `ASSERT_MODE`, `tau`, `stdin`/`stdout`/`stderr`, and `MOJO_VERSION`
     as values. Delete the loop and `AwaitsSignatures` once none waits.
+  - Probe: a demanded `Trait(UnionLike)` fails "unknown type
+    `TypeList`" in the traits phase, because `TypeList`'s shell is
+    deferred, and `Optional` and `OptionalReg` wait on it (R2748 plan's
+    measurement).
   - Measure with the R2746 plan's trace (`target/probes/R2746/trace.patch`,
     `fails.py`). Stop when no shells-phase span fails to type.
   - Plan: `R2746-module-constants-aliases-shells-traits-and-plan.md`,
@@ -324,40 +336,157 @@ slice.
     (`target/probes/R2747/c_base.strings`), apart from newly folded
     entries each explained, and the two fixtures above and
     `always_inline_builtin_arithmetic_fold.mojo` keep their output.
+  - Probe: the pre-fold classify reads a slot typed by a struct member
+    before it registers. Since `Optional`'s raw-`None` initializer takes
+    upstream's `NoneType._mlir_type`, the applicable entry
+    `CompilationTarget.unsupported_target_error@applicable0` records no
+    `Optional.__init__$ov$None` conversion for its `operation` and `note`
+    defaults (the function's own defaults still do). No program observes
+    it yet. The package should list those two references again.
   - Plan: `R2747-builtin-bodies-fold-and-applicable-signatures-plan.md`,
     the folds entry.
   - Depends on nothing.
   - Model: Opus, Planned.
 
-- [ ] **R2748 A demanded registration that fails is forgotten, and
+- [ ] **R2761 A demanded module `comptime` whose value is no type waits
+  for the functions phase instead of settling as a value**
+
+  A parameter-free module `comptime` whose value is a struct construction,
+  a display, or a lifted call stays pending until
+  `settle_pending_declarations` in the functions phase. Each read of it
+  before then records an `Alias` demand, which `serve_alias`
+  (`checker/statements.rs`) gives up as "awaits types". Upstream's
+  emission types the declaration once, and whether it is a type or a
+  value is a property of that typing.
+  - Cause: `register_module_alias_when_declared`'s
+    `unregistered_structs` ranges over `declared_structs`, which attaches
+    the package's set (`interface.rs`), so in any module importing the
+    library it is always true.
+  - Make it range over this module's own structs, and have `serve_alias`
+    settle the name when the registration decides the value is no type.
+  - An `AwaitsTypes` or `AwaitsSignatures` result caused by a struct
+    shell, member, or initializer not yet registered becomes a demand for
+    that declaration, never a park.
+  - Probe: the R2748 measurement (`target/probes/R2748/measure3.patch`,
+    `sweep.sh`) shows no `aliaserr … awaits-types` for
+    `comptime_frozen_struct` (`G`), `comptime_local_display_applications`,
+    `comptime_module_constant_parameter_values`,
+    `comptime_module_sized_scalar_constant`, `comptime_slice_application`,
+    `generic_ctfe_associated_value`, `comptime_struct_string_field`,
+    `ctfe_module_constant_requests`,
+    `ctfe_module_display_constant_requests`, `generic_ctfe_value_param`,
+    `mlir_pop_array_ops` (`FIVES`), `simd_comparison_dunders`,
+    `simd_prefix_operator_runtime_fold`, and
+    `comptime_applied_constant_in_signature` (`assets/ok`).
+  - Probe: `type_error/comptime_layout_constant_mismatch`,
+    `comptime_struct_missing_field`, and `ctfe_constant_cycle` keep their
+    verdicts.
+  - Plan: `R2748-a-demanded-registration-that-fails-is-plan.md`, slice B.
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R2762 A generic module `comptime` read before it registers is no
+  demand, so the reader degrades silently**
+
+  In `assets/ok/where_applied_field_type_clause.mojo`, `g`'s `where
+  IsN[n]` reads the generic `comptime IsN` before it registers. The
+  clause fails "unsupported generic where proposition" in the pre-shells
+  span and the traits phase, and the registration is given up softly.
+  Upstream emits the generic declaration at its first use.
+  - Cause: `DemandDriver::new` (`checker/demand.rs`) and
+    `mark_aliases_pending` (`checker/statements.rs`) keep only
+    `comptime`s with no `type_params`.
+  - Include the generic ones, and have `serve_alias` register them as
+    `register_module_alias_when_declared` already does.
+  - Probe: the R2748 measurement shows no `fnerr g` for the fixture, which
+    keeps its output.
+  - Plan: `R2748-a-demanded-registration-that-fails-is-plan.md`, slice C.
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R2763 A demanded struct's types wait for the traits it conforms to**
+
+  `serve_struct_types` (`checker/statements.rs`) gives a struct's types up
+  while any trait the struct conforms to is still registering
+  (`conforms_to_pending`). In the traits phase that trait is often the
+  item whose registration demanded the struct: `Writable` reads `Int`,
+  `Int` reads `DType.int`, and `DType` conforms to `Writable`. Upstream
+  emits a member the struct declares without its conformances. Only a
+  default the struct takes from a trait needs that trait.
+  - With R2760's per-member demands, a declared member registers without
+    the struct's conformances, and only a member inherited as a trait
+    default records `Demand::Trait`.
+  - Delete the `conforms_to_pending` give-up.
+  - Probe: the R2748 measurement shows no `typesearly` for `DType`,
+    `SIMD`, `DefaultPlugin`, `Optional`, `OptionalReg`, or
+    `assets/ok/generator_value_unapplied.mojo`'s `A` (waiting for
+    `HasGet`).
+  - Probe: the cascades `Types(CompilationTarget)` ("`DefaultPlugin` has
+    no `HookFor`") and `Function(bit_width_of)` ("`CompilationTarget[…]`
+    has no `current`") go with it.
+  - Plan: `R2748-a-demanded-registration-that-fails-is-plan.md`, slice F.
+  - Depends on R2759 and R2760.
+  - Model: Opus, Planned.
+
+- [ ] **R2765 The module-constant folds before the shells serve no shell
+  or struct-type demand**
+
+  `fold_module_constants` runs under `with_demands` in the pre-shells span
+  (`declarations.tuple_prepass`, `checker/statements.rs`), before any
+  struct shell registers. A demand it records for an alias over a struct
+  (`Int`, `Scalar`, `StaticString`) or for a `def` whose signature names
+  one fails "awaits signatures" or "unknown type" and is given up.
+  Upstream emits the struct's declaration at that first use.
+  - Cause: shell demands (R2758) record from `declared_structs`, which
+    `check_module` fills after the fold, and struct types open only at
+    the end of the shells phase (R2759).
+  - Fill `declared_structs` and mark the shells pending before the
+    pre-shells span, and open struct types there, so the folds demand
+    shells and members.
+  - Probe: the R2748 measurement shows no pre-shells give-up for the
+    library's `Int`, `Int8`–`Int64`, `UInt`, `UInt8`–`UInt64`, `Float32`,
+    `Float64`, `Scalar`, `StaticString`, `_DEFAULT_ARITHMETIC_ORDERING`,
+    and `get_defined_string`.
+  - Probe: nor for `assets/ok/ctfe_display_binding_element_load.mojo`
+    (`mk`, `mkc`), `ctfe_projection_of_temporary_in_body`,
+    `ctfe_reference_result_load`, and `mlir_pop_array_ops` (`filled`).
+  - Probe: `assets/type_error/comptime_module_struct_constant_crossing.mojo`
+    keeps the pin's verdict, not "unknown type 'Q'".
+  - Plan: `R2748-a-demanded-registration-that-fails-is-plan.md`, slice E.
+  - Depends on R2758 and R2759.
+  - Model: Opus, Planned.
+
+- [ ] **R2764 A demanded registration that fails is forgotten, and
   `selection_at` still ranks tied candidates itself**
 
-  Until every declaration item is served on demand, `serve_method_group`
-  and `serve_module_function` treat a failed registration as soft: it is
-  undone, waits for its own phase, and the demanding item keeps the
-  table's result. `table_selection` (`checker/comptime_validation.rs`)
-  still falls back to `overload_support::overload_rank` when the call
-  check types no call. At the pin, a demanded emission's error is the
-  error and overload resolution is the call check's.
-  - Delete the ranking in `table_selection` and `DemandDriver`'s
-    `unservable` and hard/soft split, so a served registration's error is
-    the error. `overload_rank` stays for call inference.
-  - Restore upstream's `Self._mlir_type` in `DType`'s keyword `__init__`
-    (`stdlib/std/builtin/dtype.mojo`) and `NoneType`'s `@implicit
-    __init__` (`stdlib/std/builtin/none.mojo`), and
-    `NoneType._mlir_type` in `Optional`'s and `OptionalReg`'s
-    initializers (`stdlib/std/collections/optional.mojo`).
-  - Probe: `FastMathFlag`'s nine `Self(n)` members (`std/simd.mojo`) are
-    rejected by the call check ("expects 0 argument(s), got 1"): the
-    bundled struct declares no one-argument initializer, and only the
-    table builds them.
-  - Probe: a trace on `selection_at` while the library packages shows no
-    ranked selection and no table selection whose call check fails.
-  - Probe: `target/probes/plans/D/*.mojo` and the R2696 probes keep their
-    output.
-  - Plan: `docs/comptime-evaluator-plan.md` §D4, slice S4 of
-    `R2741-a-callee-s-signature-registers-only-plan.md`.
-  - Depends on R2747, R2758, and R2759.
+  Every `serve_*` in `Checker::with_demands` (`checker/demand.rs`) treats
+  a failed registration as soft: `DemandDriver::give_up` undoes it, it
+  waits for its own phase, and the demanding item keeps the table's
+  result. `table_selection` (`checker/comptime_validation.rs`) still
+  ranks tied candidates with `overload_support::overload_rank` when the
+  call check types no call. At the pin, a demanded emission's error is
+  the error, and overload resolution is the call check's.
+  - First re-apply the measurement (`target/probes/R2748/measure3.patch`,
+    rebased by hand), package the library with a fresh
+    `MOJITO_CACHE_DIR`, and run `sweep.sh` over the corpus. Proceed only
+    if no `giveup`, `ranked`, or `tablefail … true` line remains outside
+    the bodies phase (R2757's operator sites there do not count).
+  - Delete `unservable`, `hard`, `replace_hard`, `harden`, `soften`,
+    `is_hard`, `give_up`, `next_phase`, and `skips`, so a served
+    registration's error is the error.
+  - Delete `MethodTable::unregister`, `StructInfo::types_snapshot`, and
+    `restore_types`, which only the undo paths call.
+  - In `table_selection`, keep no candidate when several fit and the
+    call check bound none, so `run_time_call_rejection` reports the
+    check's error. `overload_rank` stays for call inference.
+  - Probe: the 47 programs in `target/probes/R2748/base_out/`
+    (`target/probes/plans/D/*.mojo`, the R2696 probes, and the fixtures
+    the plan names) keep their output, and `src/fmf2.mojo` prints `1 2`.
+  - Probe: the library's package strings match the pre-change package's.
+  - Plan: `R2748-a-demanded-registration-that-fails-is-plan.md`, slice
+    S-final, and `docs/comptime-evaluator-plan.md` §D4.
+  - Depends on R2756, R2758, R2759, R2760, R2761, R2762, R2763, and
+    R2765.
   - Model: Opus, Planned.
 
 - [ ] **R2742 Builtin bodies fold over syntax-classified slots**
@@ -428,7 +557,7 @@ slice.
   - Closes R2075.
   - Plan: `docs/comptime-evaluator-plan.md` §D4.
   - Depends on R2742, R2756 and R2757 (every call carries a contract once
-    the table goes), and R2748 (no selection ranks its candidates).
+    the table goes), and R2764 (no selection ranks its candidates).
   - Model: Opus, Not Planned.
 
 - [ ] **R2749 The package serializes the whole compile-time call table**
@@ -5898,6 +6027,21 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     member in one pass under the header's `where` clauses.
   - Split the registration: a header step compiling the conditions and
     clauses, then one demand per member, and the fields with the struct.
+  - The fields are their own demand too (`Demand::Fields`), recorded by
+    `fieldwise_initializer_sig` (`checker/type_receivers.rs`) and any read
+    of the field list while it is pending. Today `check_struct_types`
+    installs the fields after every member, so a member constructing
+    `Self(n)` through the fieldwise initializer sees zero parameters.
+    Delete `resolve_struct_member_types`' comment that members never read
+    fields.
+  - Probe: `FastMathFlag`'s nine `Self(n)` members (`std/simd.mojo`) and
+    `Ordering`'s seven (`comptime SEQUENTIAL = Self(6)`) are rejected by
+    the call check ("expects 0 argument(s), got 1"), and only the table
+    builds them. A demanded `Types(Ordering)` fails "not a compile-time
+    Int constant", and so do `_DEFAULT_ARITHMETIC_ORDERING` and
+    `_DEFAULT_MEMORY_ORDERING`.
+  - Probe: `target/probes/R2748/src/fmf2.mojo` prints `1 2` with no table
+    fallback.
   - Probe: `assets/type_error/comptime_member_recursive_reference.mojo`
     keeps its verdict, naming `A.x` as the pin does.
   - Depends on R2759 (members demandable from the shells phase on).
@@ -5944,17 +6088,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `!kgen.dtype` where upstream writes `Self._mlir_type`
     (`stdlib/std/builtin/dtype.mojo`'s header); restore upstream's
     spelling once this lands.
-  - Probe: the bundled `NoneType`'s `@implicit __init__`
-    (`stdlib/std/builtin/none.mojo`) spells `` __mlir_type.`!kgen.none` ``
-    where upstream writes `Self._mlir_type`. Upstream's spelling leaves the
-    parameter unresolved when the library's comptime members convert
-    `None`, so every `NoneType = None` default fails "type mismatch for a
-    compile-time value declared with a type". Restore it once this lands.
-  - Probe: the bundled `Optional` and `OptionalReg` initializers from the
-    raw `None` (`stdlib/std/collections/optional.mojo`) spell
-    `` __mlir_type.`!kgen.none` `` where upstream writes
-    `NoneType._mlir_type`, which fails the same way at `_plugin/_trait.mojo`'s
-    `OptionalReg[...] = None` members. Restore it once this lands.
   - Depends on R2756 (the construction applies its call contract, not the
     table's entry).
   - Model: Opus, Not Planned.

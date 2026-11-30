@@ -2,10 +2,6 @@
 # `!kgen.none` type of the `None` expression. The prelude exports it, as
 # upstream's does. `None` converts to it through the `@implicit`
 # initializer; the raw `None` has no members and conforms to no trait.
-#
-# The `@implicit` initializer spells `` __mlir_type.`!kgen.none` `` where
-# upstream writes `Self._mlir_type`: the library's comptime members convert
-# `None` before the struct's own `comptime` members resolve (R2007).
 
 
 struct NoneType(
@@ -24,7 +20,7 @@ struct NoneType(
 
     @always_inline("builtin")
     @implicit
-    def __init__(out self, value: __mlir_type.`!kgen.none`):
+    def __init__(out self, value: Self._mlir_type):
         self._value = value
 
     @inline(.never)

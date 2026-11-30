@@ -269,7 +269,12 @@ signature registers. What remains is chained in this order:
   become items served on demand, once a member read is a demand there
   (R2759).
 - R2760: a struct's members register one by one, as upstream emits each.
-- R2748: a demanded registration's failure is the error, and
+- R2761, R2762, R2763, R2765: a demanded module `comptime` settles as a
+  value, a generic one is a demand, a struct's types do not wait for its
+  conformed traits, and the folds before the shells serve shell and
+  struct-type demands (filed from R2748, whose library spellings of
+  `NoneType` and `Optional` landed 2026-11-30).
+- R2764: a demanded registration's failure is the error, and
   `selection_at`'s own ranking goes.
 - R2742: builtin bodies fold over the registered signature, which the
   fold demands, so it waits for R2759's on-demand folds.
