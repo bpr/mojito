@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- A static method call through a type in a compile-time position
+  (`g[P[3].twice(5)]()`, `g[S.app[inc](7)]()`, the library's
+  `FPUtils[dtype].exponent_width()`) now records the contract its call
+  check bound and applies it, as a method call does, instead of binding its
+  arguments again against the syntax-built table. Output is unchanged
+  (R2745; direct calls and constructions are filed as R2756, operators as
+  R2757).
 - `mojito-types` builds and reads a type's value argument through a
   `TyArg` value API (`TyArg::{value, expr, type_list, deferred, as_value,
   as_residual, value_expr, type_list_elements}` and the value queries)

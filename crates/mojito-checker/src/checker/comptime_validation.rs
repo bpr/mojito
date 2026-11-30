@@ -3613,9 +3613,9 @@ impl Checker {
             }
             _ => return None,
         };
-        // A method call or a subscript the call check bound is the
-        // application of its contract, as upstream wraps the call it
-        // already bound in `#pop.apply`.
+        // A method call, a static call through a type, or a subscript the
+        // call check bound is the application of its contract, as upstream
+        // wraps the call it already bound in `#pop.apply`.
         if explicit_initializer.is_none()
             && !matches!(expr.kind, ExprKind::Call { .. })
             && let Some(contract) = self.checked_contract(expr)

@@ -598,8 +598,7 @@ impl Checker {
             &candidate_sigs,
             &info.params,
             &bracket.bound,
-            args,
-            kwargs,
+            (param_args, args, kwargs),
         )
         .map(|ty| (ty, receiver_binding))
     }
@@ -621,8 +620,11 @@ impl Checker {
         candidate_sigs: &[(&MethodSig, Vec<Ty>)],
         struct_params: &[ParamDecl],
         explicit_origins: &[crate::checker::BoundOrigin],
-        args: &[Expr],
-        kwargs: &[mojito_ast::ast::KwArg],
+        (param_args, args, kwargs): (
+            &[mojito_ast::ast::ParamArg],
+            &[Expr],
+            &[mojito_ast::ast::KwArg],
+        ),
     ) -> Result<Ty, TypeError> {
         let mut declared = selected.declared_params.clone();
         if let Some((sig, _)) = candidate_sigs
@@ -695,8 +697,11 @@ impl Checker {
                     &selected.parameter_names,
                 )
             })?;
-        if let Some(mut reference) = returned {
+        let reference_result = returned.map(|mut reference| {
             reference.referent = selected.return_type.clone();
+            reference
+        });
+        if let Some(reference) = reference_result.clone() {
             self.record_at(span.clone()).adjustment = Some(Box::new(
                 mojito_checked::checked::SemanticAdjustment::ReferenceResult { reference },
             ));
@@ -776,8 +781,26 @@ impl Checker {
         if let Some(target) = selected.lowered_name.clone() {
             self.record_at(span.clone()).overload_target = Some(target);
         }
-        if selected.raises {
-            let error = selected.error.clone().unwrap_or_else(Ty::error);
+        let raises = selected
+            .raises
+            .then(|| selected.error.clone().unwrap_or_else(Ty::error));
+        self.record_static_call_contract(
+            &span,
+            param_args,
+            &selected,
+            super::call_contract::SelectedMethodCall {
+                target: selected
+                    .lowered_name
+                    .clone()
+                    .unwrap_or_else(|| format!("{sname}.{method}")),
+                raises: raises.clone(),
+                receiver_convention: None,
+                conventions: effective_conventions,
+                reference_result,
+                boundary: mojito_checked::checked::CheckedCallBoundary::default(),
+            },
+        );
+        if let Some(error) = raises {
             self.require_call_error(
                 span,
                 format!("call to raising method '{sname}.{method}'"),

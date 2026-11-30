@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2756**.
+Next free ID: **R2758**.
 
 ## Ordered Work
 
@@ -158,38 +158,66 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2745 A direct call, a construction, and a static method call
-  record no call contract, so a compile-time one is bound again against the
-  syntax-built table**
+- [ ] **R2756 A direct call and a construction record no call contract,
+  so a compile-time one is bound again against the syntax-built table**
 
-  Only `record_selected_method_call` (`checker/method_calls/call_contract.rs`)
-  and the subscript accessors record a `CheckedCallContract`. A compile-time
-  call of any other shape has none to apply, so `selection_at`
-  (`checker/comptime_validation.rs`) binds its arguments again through
-  `applied_arguments`. Upstream's `CallEmitter` binds every call once and
-  `emitCallInParamContext` wraps that bound call in `#pop.apply`.
+  The call check records a `CheckedCallContract` for a method call, a
+  subscript, and (in a compile-time position) a static call through a
+  type. A call of a module `def` and a struct construction record only an
+  `overload_target`, so `selection_at` (`checker/comptime_validation.rs`)
+  binds their arguments again through `applied_arguments`. Upstream's
+  `CallEmitter` binds every call once and `emitCallInParamContext` wraps
+  that bound call in `#pop.apply`.
+  - Record the contract where the call stands in a compile-time position,
+    as `record_static_call_contract`
+    (`checker/method_calls/call_contract.rs`) does, so MIR, which reads
+    `SelectedCall` before a direct call's other facts (`callable_target`
+    in `mojito-mir/src/mir.rs`), sees none on a run-time call.
+  - Sites: `infer_callable_ty` and `infer_generic_call` (a plain and a
+    generic `def`), the overload probe in `infer_call`, a call through a
+    function-valued module constant (`folded_function_callee`), the pack-
+    element and type-parameter constructions, and the initializer
+    selection that records a construction's `overload_target`
+    (`checker/declarations.rs`).
+  - `contract_selection` rejects a constructing target. A construction's
+    contract must give it the instance and the `Self` slot that
+    `table_selection` passes to `applied_arguments`.
   - Probe: while the library packages (a fresh `MOJITO_CACHE_DIR`), a
-    trace on `selection_at`'s table path fires in `bodies` for about 1,830
-    direct calls and constructions and 280 static calls.
-  - Probe: static calls through a type, recorded by `statics.rs` with an
-    `overload_target` but no contract: `g[S.app[inc](7)]()`
-    (`target/probes/R2696/method.mojo`), `g[P[3].twice(5)]()`
-    (`target/probes/R2740/static.mojo`), and the library's
-    `FPUtils[dtype].exponent_width()`, `CompilationTarget.is_x86()`, and
-    `DType._from_str(...)`.
+    trace on `table_selection` fires at 513 distinct sites. 329 are
+    constructions (216 `SIMD`, 31 `DType`, 15 `IntLiteral`, 13
+    `SIMDLength`, 10 `Scalar`), the rest module `def` calls
+    (`_get_kgen_string`, `bit_width_of`, `is_defined`,
+    `_integral_type_of`).
   - Probe: a direct call or a construction in a parameter position
     (`h[mk[inc](4).v]`, `W(5)`, `Self(x)`), including a construction the
     check spelled in its place (`StaticTuple` in `std/simd.mojo`).
-  - Probe: an operator on a literal receiver with a parameter operand
-    (`"`" + name` over `name: StaticString`, in `std/math.mojo` and
-    `std/sys/defines.mojo`; `target/probes/R2740/strlit.mojo`).
-  - The MIR side reads `SelectedCall` before a direct call's other facts
-    (`callable_target` in `mojito-mir/src/mir.rs`), so a contract on a
-    direct call must keep `emit-mir` of the call-application fixtures
-    unchanged. R689 names the same gap for setup order.
-  - If static calls and direct calls with constructions do not both land
-    in one session, split the second into an entry that depends on this
-    one.
+  - Probe: `assets/ok/comptime_*` keep their output on both backends.
+  - Plan: `docs/comptime-evaluator-plan.md` §D4.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2757 A compile-time operator picks its dunder itself instead of
+  applying the one its check bound**
+
+  `infix_value` and `inverted_value` (`checker/constraints.rs`) spell
+  `a op b` as a fresh `a.__op__(b)` call (`dunder_call`) and try the
+  forward dunder before the reflected one. Upstream's parser spells the
+  operator as the call its check resolved, so the bound call is applied.
+  - The spelled call takes a fresh syntax id, so it never reads the
+    contract the operator's check recorded at its own occurrence.
+  - Keeping the occurrence's id is not enough. In `"`" + name` over
+    `name: StaticString`, the check bound the reflected
+    `StringSpan.__radd__`, while the forward `StringLiteral.__add__` is
+    tried first. That call then fails "binds 3 of its 2 parameters".
+  - The candidate order must follow the check's selection: forward or
+    reflected, by the contract's target.
+  - Probe: `target/probes/R2740/strlit.mojo`, and the library's `"`" +
+    name` in `std/math.mojo`, `std/sys/defines.mojo`, and
+    `std/memory/address_space.mojo`.
+  - Probe: `Bool` and `SIMD` operators over parameter operands in the
+    library (`~self & rhs` in `std/builtin/bool.mojo`, `width == 1` in
+    `std/builtin/dtype.mojo`), which reach `table_selection` with no
+    contract.
   - Plan: `docs/comptime-evaluator-plan.md` §D4.
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -330,6 +358,10 @@ slice.
   - Sites: `builtin_fold.rs`'s 6 `argument_slots` reads,
     `folded_builtin_body`, `bind_struct_slots`, `folded_construction`,
     `applicable_signature_rejection`, and `mark_asserting_builtins`.
+  - Probe: a method call in a builtin body the fold binds
+    (`self.eq(rhs)` and `self.gt(rhs).__bool__()` in `std/simd.mojo`,
+    `self.__int__()` in `std/builtin/bool.mojo`) reaches
+    `table_selection` with no contract while the library packages.
   - Probe: the library packages, and
     `assets/ok/always_inline_builtin_arithmetic_fold.mojo` and
     `simd_operator_dunder_application.mojo` keep their output.
@@ -377,8 +409,8 @@ slice.
     constructions above keep their output, and the library packages.
   - Closes R2075.
   - Plan: `docs/comptime-evaluator-plan.md` §D4.
-  - Depends on R2742, R2745 (every call carries a contract once the table
-    goes), and R2748 (no selection ranks its candidates).
+  - Depends on R2742, R2756 and R2757 (every call carries a contract once
+    the table goes), and R2748 (no selection ranks its candidates).
   - Model: Opus, Not Planned.
 
 - [ ] **R2749 The package serializes the whole compile-time call table**
@@ -5859,7 +5891,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   not an associated comptime expression", where the pin builds the member.
   - Since R2741, the member's call check registers the initializer on
     demand and types the construction. But a construction records no call
-    contract (R2745), so `selection_at` still binds it against the
+    contract (R2756), so `selection_at` still binds it against the
     syntax-built table.
   - Cause: that table's entry is classified by
     `classify_applicable_signatures` (`comptime_validation.rs`) before the
@@ -5885,7 +5917,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `` __mlir_type.`!kgen.none` `` where upstream writes
     `NoneType._mlir_type`, which fails the same way at `_plugin/_trait.mojo`'s
     `OptionalReg[...] = None` members. Restore it once this lands.
-  - Depends on R2745 (the construction applies its call contract, not the
+  - Depends on R2756 (the construction applies its call contract, not the
     table's entry).
   - Model: Opus, Not Planned.
 

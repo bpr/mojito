@@ -228,7 +228,7 @@ their deletion.
   is not a call at all.
 - Absorbs R1646, R2000, and R1847.
 
-### D4. The applicable table reads checked signatures, not syntax (R2696, then R2740–R2743 and R2745)
+### D4. The applicable table reads checked signatures, not syntax (R2696, then R2740–R2743, R2745, R2756, and R2757)
 
 Partly landed 2026-11-29 (R2696). The rejections narrowed first: a callable
 binder and a function-typed run-time parameter no longer drop a callee from
@@ -244,9 +244,13 @@ signature registers. What remains is chained in this order:
 - R2740 (landed 2026-11-29): a method call or a subscript with a contract
   applies the call check's `CheckedCallContract` (`contract_selection`)
   instead of re-binding against the table.
-- R2745: a direct call, a construction, and a static method call through
-  a type record a contract too. The check records one only for a method
-  call on a value and a subscript today, so these still re-bind.
+- R2745 (landed 2026-11-30): a static method call through a type
+  records its contract where it stands in a compile-time position
+  (`record_static_call_contract`), and its application applies it.
+- R2756: a direct call and a construction record a contract too. The
+  check records none for them today, so they still re-bind.
+- R2757: an operator applies the dunder its check bound, reflected or
+  not, instead of trying the forward dunder first.
 - R2741 (landed 2026-11-29): a struct's member types and method
   signatures are items `Checker::with_demands` retries after registering
   the method groups and module `def`s they read on demand

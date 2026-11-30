@@ -665,8 +665,7 @@ impl Checker {
                     &candidate_sigs,
                     &info.params,
                     &[],
-                    args,
-                    kwargs,
+                    (param_args, args, kwargs),
                 )
                 .map(Some);
         }

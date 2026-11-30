@@ -141,6 +141,68 @@ impl Checker {
             }));
     }
 
+    /// Record the contract a static call through its type (`P[3].twice(5)`,
+    /// `S.app[inc](7)`) bound, where the call stands in a compile-time
+    /// position: there the bound call is what its application applies, as
+    /// upstream's `emitCallInParamContext` wraps the call its `CallEmitter`
+    /// bound in `#pop.apply`. A run-time static call is lowered from its
+    /// own records, so it records none. The call has no receiver, and an
+    /// application carries no run-time argument boundary.
+    pub(super) fn record_static_call_contract(
+        &self,
+        span: &SourceSpan,
+        param_args: &[mojito_ast::ast::ParamArg],
+        resolved: &MethodCallResolution,
+        selected: SelectedMethodCall,
+    ) {
+        if self.crosses_to_runtime() {
+            return;
+        }
+        let SelectedMethodCall {
+            target,
+            raises,
+            conventions,
+            reference_result,
+            ..
+        } = selected;
+        let by_address = self.declared_by_address_slots(
+            &resolved.conventions,
+            &resolved.declared_params,
+            &resolved.param_types,
+        );
+        let parameter_arguments = checked_parameter_arguments(
+            param_args,
+            &self
+                .fact(span, |facts| facts.parameter_attributes.as_ref())
+                .unwrap_or_default(),
+        );
+        self.record_at(span.clone()).selected_call =
+            Some(Box::new(mojito_checked::checked::CheckedCallContract {
+                target,
+                raises,
+                result_ty: reference_result.clone().map_or_else(
+                    || resolved.return_type.clone(),
+                    |reference| TyKind::Ref(reference).into(),
+                ),
+                result_adapter: None,
+                receiver_requires_place: false,
+                receiver_elided: false,
+                receiver_convention: None,
+                arguments: checked_call_arguments(resolved, &conventions, &by_address),
+                captures: Vec::new(),
+                reference_result,
+                parameter_arguments,
+                param_decls: resolved.param_decls.clone(),
+                instantiated_args: resolved
+                    .declared_instantiation
+                    .clone()
+                    .or_else(|| resolved.instantiation.clone())
+                    .unwrap_or_default(),
+                boundary: mojito_checked::checked::CheckedCallBoundary::default(),
+                refined_bound: None,
+            }));
+    }
+
     /// A `@staticmethod` reached through an instance takes no receiver: the
     /// lowering evaluates the receiver for its effect and calls the static
     /// symbol with the arguments alone.
