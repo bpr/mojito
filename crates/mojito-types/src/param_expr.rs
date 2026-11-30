@@ -4005,17 +4005,6 @@ impl ParamExpr {
         }
     }
 
-    /// The value a `TyArg::Val` or a struct's associated member holds of
-    /// this expression while those hold a [`CtValue`]: a type, closed or
-    /// not, as [`CtValue::Type`], and anything else as
-    /// [`Self::into_value`].
-    pub fn into_held_value(self) -> CtValue {
-        match self.as_type() {
-            Some(ty) => CtValue::Type(ty.clone()),
-            None => self.into_value(),
-        }
-    }
-
     /// Whether this residual is over a trait-valued binder: compile-time
     /// data with no run-time form.
     pub fn is_trait_valued(&self) -> bool {

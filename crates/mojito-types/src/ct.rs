@@ -1950,7 +1950,7 @@ pub fn source_expr(ty: &Ty, span: Span) -> Option<Expr> {
                 .map(|argument| {
                     Some(ParamArg::Value(match argument {
                         TyArg::Ty(ty) => source_operand(ty, span)?,
-                        TyArg::Val(_) => argument.as_value()?.materialize(span)?,
+                        TyArg::Val(_) => argument.spelled_value()?.materialize(span)?,
                         // An origin tail entry has no source spelling of its
                         // own; upstream's `_` placeholder leaves the slot to
                         // inference at the materialized spelling's use.

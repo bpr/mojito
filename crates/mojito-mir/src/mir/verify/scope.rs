@@ -681,6 +681,10 @@ impl ScopeCx<'_> {
         expected: Option<&MetaTy>,
         nested: &mut Vec<(ParamId, MetaTy)>,
     ) {
+        // A type node's type is walked as a type argument's is.
+        if let Some(ty) = argument.as_type_value() {
+            return self.walk_in(role, ty, nested);
+        }
         match (argument.as_residual(), expected) {
             (Some(expr), Some(expected)) => {
                 self.expr(role, "value argument", expr, expected, nested);

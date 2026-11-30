@@ -333,8 +333,9 @@ its callers read a closed value through `as_constant` and a type, closed or
 open, through `ParamExpr::as_type`. `slot_value`, `declared_member_value`,
 and `check_raw_list_member` take the expression too. The wrapped form is
 made only where a `TyArg::Val` or an associated member (`info.associated`)
-stores it, through `ParamExpr::into_held_value`, which D7 deletes with
-`CtValue::Expr`. The checker's other `CtValue::Expr` constructions build
+stored it, through `ParamExpr::into_held_value`, which D7 deleted
+(2026-11-30, R2755), and only `TyArg::Val` stores the wrapped form now,
+until D7 deletes `CtValue::Expr`. The checker's other `CtValue::Expr` constructions build
 those same two stores, or a `CtValue`-typed helper's argument, and are D7's
 sites.
 
@@ -458,10 +459,31 @@ sites.
     - The value half, an open list of values whose elements are not all
       types, still holds residual elements in a tuple: R2767 plans its
       node.
-  - **G (R2755).** The payload becomes `ParamExpr`. A closed argument is
-    a constant node, a placeholder a constant node built by
+  - **G, first half (landed, 2026-11-30, R2755).** An open type in a
+    value argument is its type node, `TypeShape`, as `type_shape` builds
+    it, where it was a closed `CtValue::Type`.
+    - `TyArg::held` is the one normalizer every owner builds through, so
+      `as_value` answers only a closed value and an open type reads
+      through `as_type_value` or `spelled_value` (a key or spelling's
+      value, a type node as its type).
+    - `ParamExpr::into_held_value` is gone. `rewrite_value` and
+      `erase_value_origins` rewrite a type node's type and rebuild it, and
+      `ct_value_symbolic_in` answers it by its type.
+    - Readers that read an open type through `as_value` now ask
+      `as_type_value` or `spelled_value`: the overload and instance keys,
+      the instance name and pin printer, specialization encoding, the
+      verifier's compatibility, scope, and conflict checks, and the
+      checker's metatype-at-value-slot check, `argument_value_ty`,
+      `listed_type`, `mentioned_binder`, and type `eq` constraints.
+    - Output, instance names, and MIR text are unchanged (the writer
+      still spells a type node `ct_type`). `PACKAGE_FORMAT` 295.
+    - A value list keeps an open type element as `CtValue::Type` inside
+      its tuple until R2767.
+  - **G, second half (R2768).** The payload becomes `ParamExpr`. A closed
+    argument is a constant node, a placeholder a constant node built by
     `ParamContext::placeholder`, and `CtValue::Expr` is deleted.
-    `PACKAGE_FORMAT` is bumped.
+    `PACKAGE_FORMAT` is bumped. A closed argument's attribute type is
+    R2769's divergence.
 - Common probes for every step, each printing as before: the
   `assets/ok` fixtures `application_type_pack`, `application_value_pack`,
   `application_struct_parameter`, `dependent_struct_value_parameter`,

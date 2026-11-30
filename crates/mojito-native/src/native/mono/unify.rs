@@ -416,7 +416,7 @@ pub(super) fn bind_ty_args(
             {
                 let other = elements
                     .iter()
-                    .find(|element| !matches!(element.as_value(), Some(CtValue::Type(_))))
+                    .find(|element| element.as_type_value().is_none())
                     .unwrap_or(arg);
                 return Err(format!(
                     "element `{other}` of the pack `{}` is not a type",

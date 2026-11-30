@@ -1005,12 +1005,12 @@ fn binder_uses(tables: &CheckedTables, def: &CheckedDef, in_scope: &BinderScope)
                     _ => Vec::new(),
                 };
                 for argument in param_args.into_iter().filter_map(attribute) {
-                    if let Some(expr) = argument.as_residual() {
-                        exprs.push(expr.clone());
-                    } else if let TyArg::Ty(ty) = argument {
+                    if let TyArg::Ty(ty) = argument {
                         types.push(ty.clone());
                     } else if let Some(ty) = argument.as_type_value() {
                         types.push(ty.clone());
+                    } else if let Some(expr) = argument.as_residual() {
+                        exprs.push(expr.clone());
                     }
                 }
                 for adjustment in &expression.adjustments {

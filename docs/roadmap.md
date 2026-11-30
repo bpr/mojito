@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2768**.
+Next free ID: **R2770**.
 
 ## Ordered Work
 
@@ -620,45 +620,43 @@ slice.
   - Depends on R2751.
   - Model: Opus, Not Planned.
 
-- [ ] **R2755 A type's value argument is a `CtValue`, so a symbolic one is
+- [ ] **R2768 A type's value argument is a `CtValue`, so a symbolic one is
   a parameter expression wrapped as a value**
 
   `TyArg::Val(CtValue)` holds a symbolic argument as
   `CtValue::Expr(ParamExpr)`, where upstream's type parameter is one
-  `TypedAttr`, closed or not.
-  - `TyArg::Val` holds a `ParamExpr`, and `CtValue::Expr`,
-    `ParamExpr::into_value`, and `into_held_value` are deleted.
-  - Only the payload's owners change, as `impl TyArg`'s doc lists them:
-    `TyArg`'s API, equality, hash, and display; the `TyArg` arms of
-    `rewrite_ty`, `rewrite_value`, `erase_value_origins`, and
-    `ty_arg_symbolic_in`; `ParamContext::constant`; the MIR text
-    `value_arg` writer and reader; and the VM's `vm.rs` and
-    `crossing.rs` arms.
+  `TypedAttr`, closed or not. An open type is already its type node
+  (`TypeShape`), so the swap changes no reader's answer.
+  - `TyArg::Val` holds a `ParamExpr`, and `CtValue::Expr` and
+    `ParamExpr::into_value` are deleted.
+  - Only the payload's owners change, as `impl TyArg`'s doc lists them,
+    with `TyArg::held` (the normalizer every owner builds through) and
+    `spelled_value`.
   - A placeholder (`Deferred`, `RemovedArg`) is a constant node built by
     a new `ParamContext::placeholder`, which absorbs
-    `ParamContext::removed_argument`. A function symbol over a binder is
-    held the same way until R2152 gives it a node.
-  - `ParamContext::elaborated_constant`, which the elaborator's bindings
-    and instance keys go through, loses its `CtValue::Expr` arm.
-  - The nested `CtValue::Expr` arms of `specialization_value_is_closed`
-    and `encode_specialization_value` (`mojito-symbol`) go with the
-    variant.
-  - The elaborator's `ct_bindings` keeps leaving out a constant still
-    holding an application unevaluated until R2152 lifts it.
-  - The `Expr` arms of `MetaTy::of_value`, `ct_value_symbolic_in`,
-    `value_decorated`, and the `CtValue` display go.
-  - Bump `PACKAGE_FORMAT`: the encoding of a value argument changes.
+    `ParamContext::removed_argument` (callers: `unify.rs`, `infer.rs`). A
+    function symbol over a binder is held the same way until R2152 gives
+    it a node.
+  - `ParamContext::constant` and `elaborated_constant` lose their
+    `CtValue::Expr` arms, and so do `specialization_value_is_closed`,
+    `encode_specialization_value`, `MetaTy::of_value`,
+    `ct_value_symbolic_in`, `value_decorated`, the `CtValue` display, and
+    the VM's `vm.rs` and `crossing.rs`.
+  - `deferred`, `as_value`, `as_residual`, `as_deferred`, `as_bool`, and
+    `is_removed` stop being `const fn`, and so does `residual_values`
+    (`constraints.rs`).
+  - Bump `PACKAGE_FORMAT`: the encoding of a value argument changes. MIR
+    text keeps writing a type node as `ct_type`, so its schema stays.
   - The tests that name the payload move to the API: `mojito-types`'
     own (`types.rs` tests, `param_expr/tests.rs`), 34 `TyArg::Val` and 7
-    `CtValue::Expr` in `tests/`, and `native-core`'s layout test.
-  - File a `divergences` entry: a closed argument keeps no attribute
-    type, and neither does a struct's closed associated member, which
-    the checker remakes from the value alone (`associated_member`,
-    `constraints.rs`).
+    `CtValue::Expr` in `tests/`, `mojito-symbol`'s list test, and
+    `native-core`'s layout test.
   - Probe: the common probes print as before on both backends, and the
-    MIR text of two of them is unchanged.
+    MIR text of `application_type_pack` and `application_value_pack` is
+    unchanged.
   - Plan: `docs/comptime-evaluator-plan.md` §D7, step G.
-  - Depends on R2754 and R2767.
+  - Depends on R2767 (a value list still nests `CtValue::Expr` elements
+    in a tuple).
   - Model: Opus, Planned.
 
 - [ ] **R2766 The checker's solved value maps hold a value argument where
@@ -666,7 +664,7 @@ slice.
 
   `solve_value_args` and the maps built beside it hold a `TyArg`, because
   a placeholder solution (`Deferred`, `RemovedArg`) has no `ParamExpr`
-  form until R2755 gives it one; upstream binds each parameter to one
+  form until R2768 gives it one; upstream binds each parameter to one
   typed attribute.
   - `solve_value_args`' and `solve_applied_args`' maps,
     `AssocBindings::values`, `DependentValues::named`, and the
@@ -686,7 +684,7 @@ slice.
     `from_named_values`, and `TyArg::binding` into the payload read.
   - Probe: §D7's common probes print as before.
   - Plan: `docs/comptime-evaluator-plan.md` §D7, step B.
-  - Depends on R2755 (a placeholder is then a parameter expression).
+  - Depends on R2768 (a placeholder is then a parameter expression).
   - Model: Opus, Not Planned.
 
 - [ ] **R2724 Concrete MIR has no list of the ops a backend must implement**
@@ -5353,7 +5351,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     the pin prints `[6, 9, 14, 21]`; the non-parametric `Plain.sub`
     already runs (`assets/ok/generic_function_value_binder.mojo`).
   - Found while landing R2110 (2026-11-12).
-  - Depends on R2755 (a symbolic symbol becomes a parameter-expression
+  - Depends on R2768 (a symbolic symbol becomes a parameter-expression
     argument).
   - Model: Fable, Not Planned.
 
@@ -7165,7 +7163,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Probe: `var h = twice[m]` then `h()` runs; only the `comptime`
     binding fails.
   - Found while landing R452 (2026-11-12).
-  - Depends on R2755 (a symbolic symbol becomes a parameter-expression
+  - Depends on R2768 (a symbolic symbol becomes a parameter-expression
     argument).
   - Model: Fable, Not Planned.
 
@@ -11015,6 +11013,25 @@ retained on purpose and re-probed rather than fixed; they are listed in
   - Found while landing R2556 (2026-11-23).
   - Depends on nothing.
   - Model: Opus, Not Planned.
+
+- [ ] **R2769 A closed value argument keeps no attribute type**
+
+  A type's closed value argument, and a struct's closed associated member,
+  are remade from the value alone, typed by `MetaTy::of_value`, where
+  upstream's typed attribute keeps its declared type (`#kgen.int<4> :
+  Int` against `: IntLiteral`).
+  - Sites: `TyArg::expr`'s constant arm (`types.rs`, through
+    `ParamExpr::into_value`) and `associated_member` (`constraints.rs`,
+    through `ParamContext::constant`).
+  - Keeping the type would split argument identity by meta, so equality
+    must first be decided by the declared type, as the pin decides it.
+  - Probe: no common probe builds a constant whose meta differs from its
+    value's (R2755's instrumented run over the library check and 52
+    fixtures), so the divergence shows only through a constant typed by
+    `ParamContext::constant_typed` held as an argument.
+  - Found while landing R2755 (2026-11-30).
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
 
 ### Mojito-Specific Shortcuts To Move Toward Mojo's Shape
 

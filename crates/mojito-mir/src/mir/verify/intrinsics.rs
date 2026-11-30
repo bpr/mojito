@@ -437,10 +437,10 @@ fn caller_binders(contract: &Ty, arguments: &[TyArg]) -> HashSet<String> {
     for argument in arguments {
         if let TyArg::Ty(ty) = argument {
             mojito_types::types::referenced_parameters(ty, &mut binders);
-        } else if let Some(expr) = argument.as_residual() {
-            expr.referenced_parameters(&mut binders);
         } else if let Some(ty) = argument.as_type_value() {
             mojito_types::types::referenced_parameters(ty, &mut binders);
+        } else if let Some(expr) = argument.as_residual() {
+            expr.referenced_parameters(&mut binders);
         }
     }
     binders

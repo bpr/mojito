@@ -5113,8 +5113,8 @@ impl Checker {
 
     /// [`Self::applied_value`] of the value argument `argument`.
     fn applied_value_argument(&self, argument: &TyArg, ty: &Ty) -> Option<ParamExpr> {
-        match (argument.as_value(), argument.as_residual()) {
-            (Some(closed), _) => self.applied_closed(closed.clone(), ty),
+        match (argument.spelled_value(), argument.as_residual()) {
+            (Some(closed), _) => self.applied_closed(closed.into_owned(), ty),
             (_, Some(residual)) => self.applied_residual(residual.clone(), ty),
             _ => None,
         }

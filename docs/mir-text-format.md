@@ -1485,6 +1485,12 @@ where it was a `ct_tuple` of `ct_type`s; a closed list is still the
 list it denotes, so an open one becomes the tabulation. The package format
 moves to `mojito-package 294` (R2754).
 
+A value argument holding a type that is still a parameter is that type's
+node, `TypeShape`, where it was a closed `CtValue::Type`. The text still
+writes and reads it as `value_arg(ct_type …)`, so the schema stays 1.245;
+the package's binary encoding of the argument changes, and the package
+format moves to `mojito-package 295`.
+
 Schema 1.244 removes the `kwargs` list of `index.multi` and
 `index.multi_set` and a store's `value_keyword`, as upstream's `s[byte=i]`
 and `a[k=i] = v` are the positional calls `s.__getitem__(i)` and

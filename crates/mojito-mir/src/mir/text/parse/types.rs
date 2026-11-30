@@ -466,7 +466,10 @@ impl Decoder {
                         .collect::<Option<Vec<_>>>(),
                     _ => None,
                 };
-                types.map_or(TyArg::Val(value), TyArg::type_list)
+                match value {
+                    CtValue::Expr(expr) => TyArg::expr(expr),
+                    value => types.map_or_else(|| TyArg::value(value), TyArg::type_list),
+                }
             }),
             "origin_arg" => self.origin(inner).map(TyArg::Origin),
             other => {

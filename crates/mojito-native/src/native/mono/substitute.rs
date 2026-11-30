@@ -731,6 +731,13 @@ pub(super) fn substitute_arg(arg: &TyArg, bindings: &Bindings) -> Result<TyArg, 
         // to the application it keys the instance by unevaluated, or it is
         // the contextual unsupported boundary; nothing symbolic reaches
         // lowering.
+        // A type node closes as a type argument does.
+        value @ TyArg::Val(_)
+            if value.as_residual().is_some()
+                && let Some(ty) = value.as_type_value() =>
+        {
+            TyArg::value(CtValue::Type(substitute_ty(ty, bindings)?))
+        }
         value @ TyArg::Val(_) if let Some(expr) = value.as_residual() => {
             TyArg::expr(closed_argument(expr, bindings)?)
         }
@@ -739,15 +746,15 @@ pub(super) fn substitute_arg(arg: &TyArg, bindings: &Bindings) -> Result<TyArg, 
             if let Some(elements) = value.value_list_elements()
                 && elements
                     .iter()
-                    .any(|element| matches!(element.as_value(), Some(CtValue::Type(_)))) =>
+                    .any(|element| element.as_type_value().is_some()) =>
         {
             let elements = elements
                 .into_iter()
-                .map(|element| match element.as_value() {
-                    Some(CtValue::Type(ty)) => substitute_ty(ty, bindings).map(|ty| {
+                .map(|element| match element.as_type_value() {
+                    Some(ty) => substitute_ty(ty, bindings).map(|ty| {
                         TyArg::value(CtValue::Type(mojito_types::types::default_literal(&ty)))
                     }),
-                    _ => Ok(element),
+                    None => Ok(element),
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             TyArg::value_list(elements).ok_or_else(|| MonoError {

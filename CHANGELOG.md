@@ -16,6 +16,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- A type's value argument holding a type that is still a parameter is
+  that type's node (`TypeShape`), as upstream's attribute over a
+  parameter is, where it was a closed `CtValue::Type`. Every reader that
+  read such a type as a closed value reads it as a type, so keys,
+  instance names, and MIR text are unchanged; `ParamExpr::into_held_value`
+  is gone, and the package format moves to `mojito-package 295`. The
+  payload swap itself is R2768 (R2755).
+
 - An open type list in a type's value argument (`Tuple[T, Int]`'s pack
   over a binder `T`) has one form, the tabulation
   `ParamContext::type_list` builds, where it was a tuple of types in some

@@ -261,8 +261,8 @@ fn arguments_compatible(found: &TyArg, expected: &TyArg) -> bool {
                 .zip(&expected)
                 .all(|(found, expected)| types_compatible(found, expected));
     }
-    if let (Some(found), Some(expected)) = (found.as_value(), expected.as_value()) {
-        return values_compatible(found, expected);
+    if let (Some(found), Some(expected)) = (found.spelled_value(), expected.spelled_value()) {
+        return values_compatible(&found, &expected);
     }
     found == expected || found.as_deferred().is_some() || expected.as_deferred().is_some()
 }
@@ -723,6 +723,7 @@ pub(super) fn residual_arguments_conflict(found: &Ty, expected: &Ty) -> bool {
         && found_args.iter().zip(expected_args).any(|pair| match pair {
             (TyArg::Ty(left), TyArg::Ty(right)) => residual_arguments_conflict(left, right),
             (left, right) => match (left.as_residual(), right.as_residual()) {
+                _ if left.as_type_value().is_some() || right.as_type_value().is_some() => false,
                 (Some(left), Some(right)) => {
                     left != right
                         && left.free_parameters() == right.free_parameters()
@@ -762,7 +763,10 @@ pub(super) fn contains_type_param(ty: &Ty) -> bool {
                 // A symbolic value argument (`Counter[Self.length]` in an erased
                 // method's signature) is an ABI slot the instance binds.
                 argument @ mojito_types::types::TyArg::Val(_) => {
-                    argument.as_residual().is_some() || argument.as_deferred().is_some()
+                    argument.as_type_value().map_or_else(
+                        || argument.as_residual().is_some() || argument.as_deferred().is_some(),
+                        contains_type_param,
+                    )
                 }
                 mojito_types::types::TyArg::Origin(_) => false,
             })

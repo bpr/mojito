@@ -2511,7 +2511,13 @@ fn transfer_set(value: &mojito_checked::checked::TransferSet) -> String {
 fn ty_arg(value: &TyArg) -> String {
     match value {
         TyArg::Ty(v) => positional("type_arg", &ty_value(v)),
-        TyArg::Val(v) => positional("value_arg", &ct_value(v)),
+        // A type node is written as its type, closed or not.
+        TyArg::Val(v) => positional(
+            "value_arg",
+            &value
+                .as_type_value()
+                .map_or_else(|| ct_value(v), |ty| positional("ct_type", &ty_value(ty))),
+        ),
         TyArg::Origin(v) => positional("origin_arg", &origin(v)),
     }
 }

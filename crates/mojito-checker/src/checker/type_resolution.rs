@@ -3806,7 +3806,9 @@ impl Checker {
                         .as_residual()
                         .and_then(|application| self.string_parameter_application(application, ty))
                         .map_or(value, TyArg::expr);
-                    if let Some(expression) = value.as_residual() {
+                    if let Some(expression) = value.as_residual()
+                        && expression.as_type().is_none()
+                    {
                         self.record_compiled_expression(expr, expression);
                     }
                     // A struct over an applied module constant is its own
@@ -3825,7 +3827,7 @@ impl Checker {
                     // A type bound to a value slot is its metatype there, which
                     // converts to no value type, as at the pin: even the slot's
                     // own type (`Box[Int]` over `n: Int`) is `AnyStruct[Int]`.
-                    if let Some(CtValue::Type(bound)) = value.as_value()
+                    if let Some(bound) = value.as_type_value()
                         && let Some(error) = self.type_value_mismatch(bound.clone(), ty)
                     {
                         let (expected, found) = match error {
@@ -5432,8 +5434,8 @@ impl Checker {
     /// The type of the value argument `argument` bound at a parameter of
     /// type `ty`.
     pub(super) fn argument_value_ty(&self, argument: &TyArg, ty: &Ty) -> Option<Ty> {
-        match (argument.as_value(), argument.as_residual()) {
-            (Some(value), _) => self.ct_value_ty(value, ty),
+        match (argument.spelled_value(), argument.as_residual()) {
+            (Some(value), _) => self.ct_value_ty(&value, ty),
             (_, Some(expr)) => self.param_expr_ty(expr, ty),
             _ => None,
         }

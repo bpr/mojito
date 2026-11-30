@@ -6839,12 +6839,12 @@ fn mentioned_binder<'d>(argument: &TyArg, decls: &'d [ParamDecl]) -> Option<&'d 
             .find(|decl| decl.id() == id)
             .map(ParamDecl::name)
     };
-    let in_value = |value: &TyArg| match (value.as_residual(), value.as_value()) {
-        (Some(expression), _) => expression
+    let in_value = |value: &TyArg| match (value.as_type_value(), value.as_residual()) {
+        (Some(ty), _) => mentioned_binder(&TyArg::Ty(ty.clone()), decls),
+        (_, Some(expression)) => expression
             .free_parameters()
             .iter()
             .find_map(|reference| binder(&reference.id)),
-        (_, Some(CtValue::Type(ty))) => mentioned_binder(&TyArg::Ty(ty.clone()), decls),
         _ => None,
     };
     match argument {
@@ -6989,13 +6989,10 @@ fn bind_pack(
 
 /// The type a pack's listed argument is: a type argument, or a type
 /// value.
-const fn listed_type(argument: &TyArg) -> Option<&Ty> {
+fn listed_type(argument: &TyArg) -> Option<&Ty> {
     match argument {
         TyArg::Ty(ty) => Some(ty),
-        _ => match argument.as_value() {
-            Some(CtValue::Type(ty)) => Some(ty),
-            _ => None,
-        },
+        _ => argument.as_type_value(),
     }
 }
 

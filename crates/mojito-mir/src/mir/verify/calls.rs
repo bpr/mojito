@@ -866,7 +866,10 @@ pub(super) fn validate_dependent_bindings_in(
                 for argument in arguments {
                     match argument {
                         TyArg::Ty(ty) => walk(ty, bound, frames)?,
-                        argument @ TyArg::Val(_) if let Some(expr) = argument.as_residual() => {
+                        argument @ TyArg::Val(_)
+                            if let Some(expr) = argument.as_residual()
+                                && expr.as_type().is_none() =>
+                        {
                             check_expr(expr, frames)?;
                         }
                         TyArg::Val(_) | TyArg::Origin(_) => {}

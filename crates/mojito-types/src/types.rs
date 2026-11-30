@@ -5025,9 +5025,12 @@ impl std::hash::Hash for TyArg {
 /// The payload's owners are this `impl` and `TyArg`'s `PartialEq`, `Hash`,
 /// and `Display`; the `TyArg` arms of [`rewrite_ty`], [`rewrite_value`],
 /// [`erase_value_origins`], and `ty_arg_symbolic_in`;
-/// [`ParamContext::constant`], [`ParamExpr::into_value`], and
-/// [`ParamExpr::into_held_value`]; the MIR text `value_arg` writer and
-/// reader; and the VM's materialization and crossing of a value argument.
+/// [`ParamContext::constant`] and [`ParamExpr::into_value`]; the MIR text
+/// `value_arg` writer and reader; and the VM's materialization and crossing
+/// of a value argument. Every owner builds the payload through `held`, so
+/// a type with a free parameter is its type node, never a closed value:
+/// [`Self::as_value`] reads no open type, and a site reading a type, closed
+/// or not, asks [`Self::as_type_value`] or [`Self::spelled_value`].
 ///
 /// A site that reads an argument which may be a type pack's element list
 /// asks [`Self::type_list_elements`] before [`Self::as_value`] or
@@ -5045,13 +5048,13 @@ impl TyArg {
             !is_open_type_tuple(&value),
             "an open type list is built by TyArg::type_list"
         );
-        Self::Val(value)
+        Self::held(value)
     }
 
     /// A value argument holding the parameter expression `expr`; a closed
     /// one is its constant.
     pub fn expr(expr: ParamExpr) -> Self {
-        Self::Val(expr.into_held_value())
+        Self::held(expr.into_value())
     }
 
     /// A type pack's element list (`VariadicPack`'s `element_types`):
@@ -5064,12 +5067,16 @@ impl TyArg {
     /// A value pack's list of the arguments its elements bound, closed or
     /// not: each a type, a value, or a residual. `None` when an element is
     /// an origin. A list of types is [`Self::type_list`]; a list holding a
-    /// residual value is still a tuple of its elements (R2767).
+    /// residual value is still a tuple of its elements, an open type among
+    /// them held as its type (R2767).
     pub fn value_list(elements: impl IntoIterator<Item = Self>) -> Option<Self> {
         let elements = elements
             .into_iter()
             .map(|element| match element {
                 Self::Ty(ty) => Some(CtValue::Type(ty)),
+                Self::Val(CtValue::Expr(ref expr)) if let Some(ty) = expr.as_type() => {
+                    Some(CtValue::Type(ty.clone()))
+                }
                 Self::Val(value) => Some(value),
                 Self::Origin(_) => None,
             })
@@ -5093,7 +5100,7 @@ impl TyArg {
     pub fn value_list_elements(&self) -> Option<Vec<Self>> {
         match self {
             Self::Val(CtValue::Tuple(values)) => {
-                Some(values.iter().cloned().map(Self::Val).collect())
+                Some(values.iter().cloned().map(Self::held).collect())
             }
             Self::Val(CtValue::Expr(expr)) if matches!(expr.meta(), MetaTy::ParamList(_)) => {
                 ParamContext::detached()
@@ -5105,7 +5112,7 @@ impl TyArg {
                             .into_iter()
                             .map(|element| {
                                 if *element.meta() == MetaTy::Type {
-                                    Self::Val(CtValue::Type(DependentType::resolve(element)))
+                                    Self::held(CtValue::Type(DependentType::resolve(element)))
                                 } else {
                                     Self::expr(element)
                                 }
@@ -5151,6 +5158,16 @@ impl TyArg {
             Self::Val(CtValue::Expr(expr)) => expr.as_type(),
             _ => None,
         }
+    }
+
+    /// The value a key or a spelling of this value argument reads: the
+    /// closed value or placeholder it holds, or the type of a type node,
+    /// closed or not. `None` for any other residual.
+    pub fn spelled_value(&self) -> Option<std::borrow::Cow<'_, CtValue>> {
+        self.as_value().map(std::borrow::Cow::Borrowed).or_else(|| {
+            self.as_type_value()
+                .map(|ty| std::borrow::Cow::Owned(CtValue::Type(ty.clone())))
+        })
     }
 
     /// The binder whose deferred slot this value argument is.
@@ -5289,6 +5306,22 @@ impl TyArg {
             (Some(closed), _) => value(closed),
             (_, Some(expr)) => residual(expr),
             _ => false,
+        }
+    }
+
+    /// The value argument holding `value` in its one form: a type with a
+    /// free parameter is its type node ([`ParamContext::type_shape`]), as
+    /// upstream's attribute over a parameter is, and a closed type node is
+    /// its constant type.
+    fn held(value: CtValue) -> Self {
+        match value {
+            CtValue::Type(ty) if has_free_parameters(&ty) => {
+                Self::Val(CtValue::Expr(ParamContext::detached().type_shape(ty)))
+            }
+            CtValue::Expr(ref expr) if let ParamKind::TypeShape(ty) = expr.kind() => {
+                Self::Val(ParamContext::detached().type_shape(ty.clone()).into_value())
+            }
+            value => Self::Val(value),
         }
     }
 }
@@ -5652,7 +5685,7 @@ pub fn erase_origins(ty: &Ty) -> Ty {
                 .iter()
                 .map(|argument| match argument {
                     TyArg::Ty(inner) => TyArg::Ty(recur(inner)),
-                    TyArg::Val(value) => TyArg::Val(erase_value_origins(value)),
+                    TyArg::Val(value) => TyArg::held(erase_value_origins(value)),
                     TyArg::Origin(_) => TyArg::Origin(crate::origin::Origin::Unbound),
                 })
                 .collect(),
@@ -5705,6 +5738,9 @@ pub fn erase_origins(ty: &Ty) -> Ty {
 pub fn erase_value_origins(value: &CtValue) -> CtValue {
     match value {
         CtValue::Type(ty) => CtValue::Type(erase_origins(ty)),
+        CtValue::Expr(expr) if let Some(ty) = expr.as_type() => ParamContext::detached()
+            .type_shape(erase_origins(ty))
+            .into_value(),
         CtValue::Tuple(elements) => {
             CtValue::Tuple(elements.iter().map(erase_value_origins).collect())
         }
@@ -8271,7 +8307,7 @@ pub fn rewrite_tyargs(
         .map(|argument| {
             Ok(match argument {
                 TyArg::Ty(ty) => TyArg::Ty(rewrite_ty(ty, rewrite)?),
-                TyArg::Val(value) => TyArg::Val(rewrite_value(value, rewrite)?),
+                TyArg::Val(value) => TyArg::held(rewrite_value(value, rewrite)?),
                 TyArg::Origin(origin) => TyArg::Origin(
                     origin.try_map_cast_mutability(&mut |mutability| rewrite.expr(mutability))?,
                 ),
@@ -8321,8 +8357,12 @@ pub fn rewrite_value(value: &CtValue, rewrite: &mut dyn TyRewrite) -> Result<CtV
                         .map(|ty| rewrite_ty(ty, rewrite))
                         .collect::<Result<_, _>>()?,
                 )
-                .into_held_value()
+                .into_value()
         }
+        // A type node's type is rewritten as a type argument's is.
+        CtValue::Expr(expr) if let Some(ty) = expr.as_type() => ParamContext::detached()
+            .type_shape(rewrite_ty(ty, rewrite)?)
+            .into_value(),
         CtValue::Expr(expr) => rewrite.expr(expr)?.into_value(),
         CtValue::Type(ty) => CtValue::Type(rewrite_ty(ty, rewrite)?),
         CtValue::Tuple(values) => CtValue::Tuple(all(values, rewrite)?),
@@ -9140,6 +9180,7 @@ fn ct_value_symbolic_in(value: &CtValue, keyed: bool) -> bool {
             .flatten()
             .any(|value| ct_value_symbolic_in(value, keyed)),
         CtValue::StoreToMem(referent) => ct_value_symbolic_in(referent, keyed),
+        CtValue::Expr(expr) if let Some(ty) = expr.as_type() => symbolic_in(ty, keyed),
         CtValue::Expr(expr) => !(keyed && expr.is_closed_application()),
         CtValue::Deferred(_) => true,
         CtValue::Tuple(values)

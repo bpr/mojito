@@ -5289,7 +5289,9 @@ impl MutTypeVisitor for NamesBinder<'_> {
         match arg {
             TyArg::Ty(ty) => self.named |= names_binder(ty, self.binder),
             arg => {
-                if let Some(value) = arg.as_residual() {
+                if let Some(ty) = arg.as_type_value() {
+                    self.named |= names_binder(ty, self.binder);
+                } else if let Some(value) = arg.as_residual() {
                     self.note(value);
                 }
             }

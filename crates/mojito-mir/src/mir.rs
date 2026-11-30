@@ -4557,6 +4557,10 @@ impl<'a> Flatten<'a> {
     /// other expression is the parameter constant the elaborator
     /// evaluates. `None` for a binder not in scope.
     fn attribute_value_reg(&mut self, argument: &TyArg, site: &SourceSpan) -> Option<Reg> {
+        // A type has no value register, closed or not.
+        if argument.as_type_value().is_some() {
+            return None;
+        }
         let Some(expr) = argument.as_residual() else {
             let constant = argument.binding(&ParamContext::detached())?;
             return Some(self.param_value_register_at(site.clone(), None, constant));
@@ -6127,14 +6131,14 @@ impl EnclosingBinders {
     /// Whether resolved value argument `argument` reads one of these
     /// binders.
     fn mentioned_in_argument(&self, argument: &TyArg) -> bool {
-        if let Some(expr) = argument.as_residual() {
+        if let Some(ty) = argument.as_type_value() {
+            return self.mentioned_in(ty);
+        }
+        argument.as_residual().is_some_and(|expr| {
             let mut referenced = HashSet::new();
             expr.referenced_parameters(&mut referenced);
-            return self.names_any(&referenced);
-        }
-        argument
-            .as_type_value()
-            .is_some_and(|ty| self.mentioned_in(ty))
+            self.names_any(&referenced)
+        })
     }
 
     /// Whether any of `names` spells one of these binders.

@@ -6638,7 +6638,9 @@ impl Checker {
                 Some(list @ TyArg::Val(_)) if let Some(types) = list.type_list_elements() => {
                     context.boolean(holds(&types))
                 }
-                Some(list @ TyArg::Val(_)) if list.as_residual().is_none() => {
+                Some(list @ TyArg::Val(_))
+                    if list.as_residual().is_none() || list.as_type_value().is_some() =>
+                {
                     context.boolean(false)
                 }
                 Some(TyArg::Ty(_) | TyArg::Origin(_)) => context.boolean(false),
@@ -6737,20 +6739,26 @@ impl Checker {
                     self.constraint_value(left, environment),
                     self.constraint_value(right, environment),
                 ) {
+                    // A type over an open binder, a type argument or a type
+                    // node, is the same type as another only at the
+                    // instance, as upstream folds its type `eq` once both
+                    // sides are concrete.
+                    (Some(ref left), Some(ref right))
+                        if let (Some(left), Some(right)) =
+                            (argument_type(left), argument_type(right))
+                            && (mojito_types::types::has_free_parameters(left)
+                                || mojito_types::types::has_free_parameters(right)) =>
+                    {
+                        context.identical(
+                            &context.type_shape(left.clone()),
+                            &context.type_shape(right.clone()),
+                        )
+                    }
                     (Some(left), Some(right)) if residual_values(&left, &right) => context.infix(
                         InfixOp::Eq,
                         &argument_binding(context, &left)?,
                         &argument_binding(context, &right)?,
                     )?,
-                    // A type over an open binder is the same type as
-                    // another only at the instance, as upstream folds its
-                    // type `eq` once both sides are concrete.
-                    (Some(TyArg::Ty(left)), Some(TyArg::Ty(right)))
-                        if mojito_types::types::has_free_parameters(&left)
-                            || mojito_types::types::has_free_parameters(&right) =>
-                    {
-                        context.identical(&context.type_shape(left), &context.type_shape(right))
-                    }
                     (Some(left), Some(right)) => context.boolean(ty_args_equal(&left, &right)),
                     _ => unknown(),
                 };
@@ -7558,6 +7566,15 @@ const fn residual_values(left: &TyArg, right: &TyArg) -> bool {
     left.is_value()
         && right.is_value()
         && (left.as_residual().is_some() || right.as_residual().is_some())
+}
+
+/// The type an argument is: a type argument's, or a type node's, closed or
+/// not.
+fn argument_type(argument: &TyArg) -> Option<&Ty> {
+    match argument {
+        TyArg::Ty(ty) => Some(ty),
+        _ => argument.as_type_value(),
+    }
 }
 
 /// The expression a value binder bound to `operand` takes in `context`,

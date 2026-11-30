@@ -1566,7 +1566,11 @@ fn value_argument_raw(argument: &TyArg, mode: KeyMode) -> String {
         let list = CtValue::Tuple(types.into_iter().map(CtValue::Type).collect());
         return value_key_raw(Some(&list), None, mode);
     }
-    value_key_raw(argument.as_value(), argument.as_residual(), mode)
+    // A type node keys by its type, closed or not.
+    match argument.spelled_value() {
+        Some(value) => value_key_raw(Some(&value), None, mode),
+        None => value_key_raw(None, argument.as_residual(), mode),
+    }
 }
 
 /// The spelling of a value argument holding the closed value or
@@ -1928,8 +1932,8 @@ pub fn unqualified_instance_name(ty: &Ty) -> String {
                         .collect::<Vec<_>>()
                         .join(", "),
                     value @ TyArg::Val(_) => value
-                        .as_value()
-                        .map_or_else(|| value.to_string(), spell_value),
+                        .spelled_value()
+                        .map_or_else(|| value.to_string(), |closed| spell_value(&closed)),
                     other @ TyArg::Origin(_) => other.to_string(),
                 }
             }));
@@ -2378,7 +2382,9 @@ pub fn specialization_value_is_closed(value: &CtValue) -> bool {
         | CtValue::RemovedArg => true,
         CtValue::FuncSymbol(function) => function.arguments.iter().all(|argument| match argument {
             TyArg::Ty(ty) => specialization_value_is_closed(&CtValue::Type(ty.clone())),
-            value @ TyArg::Val(_) => value.as_value().is_some_and(specialization_value_is_closed),
+            value @ TyArg::Val(_) => value
+                .spelled_value()
+                .is_some_and(|value| specialization_value_is_closed(&value)),
             TyArg::Origin(_) => true,
         }),
     }
@@ -2477,8 +2483,8 @@ fn encode_specialization_value(value: &CtValue, out: &mut String) {
                         encode_specialization_value(&CtValue::Type(ty.clone()), &mut rendered);
                     }
                     value @ TyArg::Val(_) => {
-                        if let Some(value) = value.as_value() {
-                            encode_specialization_value(value, &mut rendered);
+                        if let Some(value) = value.spelled_value() {
+                            encode_specialization_value(&value, &mut rendered);
                         }
                     }
                     TyArg::Origin(_) => rendered.push('O'),
@@ -2597,8 +2603,8 @@ impl TypeNameSpeller<'_> {
                         _ if Some(index) == list => "<unprintable>".to_string(),
                         TyArg::Ty(ty) => self.name(ty),
                         value @ TyArg::Val(_) => value
-                            .as_value()
-                            .map_or_else(|| value.to_string(), |closed| self.value(closed)),
+                            .spelled_value()
+                            .map_or_else(|| value.to_string(), |closed| self.value(&closed)),
                         TyArg::Origin(_) => "{}".to_string(),
                     }
                 }));
