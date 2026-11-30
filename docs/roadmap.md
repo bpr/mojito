@@ -291,28 +291,6 @@ slice.
   - Depends on R2742.
   - Model: Opus, Not Planned.
 
-- [ ] **R2697 The checker freezes a compile-time construction into a struct
-  value instead of applying its initializer**
-
-  `frozen_construction` and `frozen_struct_value`
-  (`checker/constraints.rs:1346`) build a `CtValue::Struct` from a closed
-  fieldwise construction. `frozen_display` and `closed_module_constant`
-  (`constraints.rs:236`, `constraints.rs:4123`) freeze display elements the
-  same way.
-  - At the pin each is an `__init__` application the interpreter
-    evaluates.
-  - Probe: `tup[Tuple(1, Tag(8, "x"))]()` over a non-`ImplicitlyCopyable`
-    `Tag` prints `1 x`, where the pin rejects materializing the tuple
-    (`target/probes/plans/D/fieldwise2.mojo`).
-  - Delete those four functions' freezing arms and
-    `display_application`'s fallback (4, 4, 2, 6, and 10 references).
-    A construction becomes `ParamKind::Apply`, and `closed_argument` keys
-    instances by it.
-  - Closes R1727.
-  - Plan: `docs/comptime-evaluator-plan.md` §D5.
-  - Depends on R2743.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2698 The checker hands out compile-time results as `CtValue`
   transport values**
 
@@ -326,7 +304,7 @@ slice.
     (2), and one each in `annotations.rs`, `comptime_validation.rs`,
     `generics.rs`, `declarations.rs`, and `checker.rs`.
   - Plan: `docs/comptime-evaluator-plan.md` §D6.
-  - Depends on R2697.
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R2699 A type's value argument is a `CtValue`, so a symbolic one is
@@ -347,27 +325,6 @@ slice.
   - Plan: `docs/comptime-evaluator-plan.md` §D7.
   - Depends on R2698.
   - Model: Opus, Planned.
-
-- [ ] **R1727 A `@fieldwise_init` struct that declares another `__init__`
-  has no compile-time fieldwise construction**
-
-  `one[Tag(8, "x")]()` over `def one[t: Tag]()` fails with "not an
-  associated comptime expression" when `Tag` is `@fieldwise_init` and also
-  declares `__init__(out self, *, copy: Self)`, where the pin prints `x`.
-  - `applicable_declarations` (`checker/comptime_validation.rs`) lists the
-    synthesized fieldwise `__init__` only when
-    `synthesizes_fieldwise_constructor` holds, which is false once the
-    struct declares any `__init__`. The run-time construction still calls
-    the fieldwise one.
-  - Inside a display the element falls back to its frozen struct value
-    (`Checker::frozen_struct_value`), so `tup[(1, Tag(8, "x"))]()` in
-    `assets/ok/value_parameter_materialized_per_use.mojo` runs only through
-    that freeze. Delete the fallback in `display_application` here.
-  - Probe: `tup[Tuple(1, Tag(8, "x"))]()` over `p: Tuple[Int, Tag]` fails
-    the same way; the pin prints `1`, `x`.
-  - Found while landing R1529 (2026-10-30).
-  - Depends on R2697 (Redesign D's slice, which closes this entry).
-  - Model: Opus, Not Planned.
 
 - [ ] **R2724 Concrete MIR has no list of the ops a backend must implement**
 
@@ -11071,9 +11028,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     stay as lifted functions.
   - Depends on R2709, R2710, R2711, R2712, R2713, R2714, R2715, R2716,
     R2717, R2718, R2719, R2720, R2721, and R2722, which delete every
-    other variant. Also on R1422, which deletes `SliceDescriptors`, and
-    R2697, Redesign D's slice that makes a lifted construction or display
-    an application.
+    other variant. Also on R1422, which deletes `SliceDescriptors`.
   - Model: Opus, Planned.
 
 - [ ] **R2396 Pre-check auto-parameterization reads an origin binder by
@@ -11794,11 +11749,10 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   where the pin builds any `!lit.struct` instance.
   - Probe: `__mlir_attr[`#lit.struct<{x = 1}> : `, Box[Int]]` with
     `struct Box[T: AnyType]` declaring `var x: __mlir_type.index`.
-  - `Checker::frozen_construction` has the same non-generic limit.
   - Lever: type the constant with `ParamContext::constant_typed` at the
     applied struct, its field types through `substitute_at`.
   - Found while landing R2407 (2026-11-21).
-  - Depends on R2697.
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R2443 `Pointer` declares no implicit mut-to-imm `__init__`**

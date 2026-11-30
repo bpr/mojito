@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- A compile-time construction inside a display is its initializer's
+  application, and the checker no longer freezes a fieldwise one into a
+  struct value. A run-time read of a whole value parameter whose type is
+  not `ImplicitlyCopyable` (`p[0]` over `p: Tuple[Int, Tag]`, `p.get()`,
+  `show(p)`) is now rejected with the pin's "cannot materialize comptime
+  value" error, where it ran (R2697, closing R1727).
 - A compile-time call of a callee with a callable compile-time parameter
   or a function-typed run-time parameter is applied, as at the pin:
   `g[mk[inc](4)]()` over `def mk[f: def(Int) thin -> Int](x: Int) -> W`

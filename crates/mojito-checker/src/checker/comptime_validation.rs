@@ -2792,17 +2792,10 @@ impl Checker {
             return None;
         };
         let list = matches!(display.kind, ExprKind::ListLit(_));
-        // An element whose fieldwise construction no compile-time call
-        // applies (its struct declares another `__init__`) is still its
-        // frozen struct value (R1727).
         let element = |index: usize, ty: &Ty| {
             let element = &elements[index];
             self.display_application(element, Some(ty)).map_or_else(
-                || {
-                    Ok(self
-                        .applied_argument(element, ty)
-                        .or_else(|| self.applied_value(self.frozen_struct_value(element)?, ty)))
-                },
+                || Ok(self.applied_argument(element, ty)),
                 |applied| applied.map(Some),
             )
         };
@@ -6184,6 +6177,20 @@ impl Checker {
         let ExprKind::Identifier(name) = &expr.kind else {
             return Ok(());
         };
+        // A value parameter read whole (a receiver, a subscript's base, an
+        // argument) materializes its implicit copy, as the pin does.
+        if self.is_value_parameter(name)
+            && let Some(ty) = self
+                .lookup(name)
+                .map(mojito_types::types::default_literal)
+                .filter(|ty| {
+                    !mojito_types::types::is_symbolic(ty) && !self.is_implicitly_copyable(ty)
+                })
+        {
+            return Err(TypeError::ComptimeCrossing(
+                materialized_collection_spelling(&ty),
+            ));
+        }
         // A collection constant the check lifted is read whole at its
         // declared type.
         let requested = self
@@ -8017,6 +8024,9 @@ fn materialized_collection_spelling(ty: &Ty) -> String {
     }
     if let Some(element) = mojito_types::types::list_element(ty) {
         return format!("{}[{}]", LangItem::List.name(), scalar(element));
+    }
+    if mojito_types::types::tuple_elements(ty).is_some() {
+        return scalar(ty);
     }
     if let Some(element) = mojito_types::types::set_element(ty) {
         return format!("{}[{}]", LangItem::Set.name(), scalar(element));

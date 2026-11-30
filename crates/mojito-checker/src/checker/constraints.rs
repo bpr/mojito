@@ -1288,12 +1288,6 @@ impl Checker {
         self.ct_value(expr, Recording::Record)
     }
 
-    /// The frozen struct value of a closed fieldwise construction `expr`
-    /// ([`Self::frozen_construction`]). `None` for any other expression.
-    pub(super) fn frozen_struct_value(&self, expr: &Expr) -> Option<CtValue> {
-        self.frozen_construction(expr, Recording::Silent)?.ok()
-    }
-
     /// Compile a compile-time expression into its typed parameter
     /// expression, as upstream's parameter emitter does: one name lookup,
     /// with operator semantics and canonical form from [`ParamContext`].
@@ -4080,27 +4074,6 @@ impl Checker {
         }
     }
 
-    /// A list display's raw element list, or a tuple display's, each
-    /// element frozen ([`Self::element_value`]), as an element of a frozen
-    /// construction holds it. `None` for any other expression.
-    fn frozen_display(
-        &self,
-        expr: &Expr,
-        recording: Recording,
-    ) -> Option<Result<CtValue, TypeError>> {
-        let elements = |values: &[Expr]| {
-            values
-                .iter()
-                .map(|value| self.element_value(value, recording))
-                .collect::<Result<Vec<_>, _>>()
-        };
-        match &expr.kind {
-            ExprKind::TupleLit(values) => Some(elements(values).map(CtValue::Tuple)),
-            ExprKind::ListLit(values) => Some(elements(values).map(CtValue::List)),
-            _ => None,
-        }
-    }
-
     /// `conforms_to(subject, Tr)`, upstream's compile-time conformance
     /// query, as a `Bool` parameter expression: a closed type's answer, or
     /// the conjunction of `Conforms` propositions over a type the instance
@@ -4161,19 +4134,6 @@ impl Checker {
             }
             _ => None,
         }
-    }
-
-    /// The value of an element of a frozen display
-    /// ([`Self::frozen_display`]) or of a frozen construction: a closed
-    /// construction among them is its frozen struct value, as a raw list of
-    /// applications has no parameter expression.
-    fn element_value(&self, value: &Expr, recording: Recording) -> Result<CtValue, TypeError> {
-        if let Some(display) = self.frozen_display(value, recording) {
-            return display;
-        }
-        self.frozen_construction(value, recording)
-            .and_then(Result::ok)
-            .map_or_else(|| self.ct_value(value, recording), Ok)
     }
 
     /// `value` as a parameter expression: a type as its shape, closed or
@@ -4677,61 +4637,6 @@ impl Checker {
             });
         }
         Ok(list)
-    }
-
-    /// The fieldwise construction of a non-generic `@fieldwise_init`
-    /// struct from compile-time values (`Q(1, "x")`, or `Self(1, "x")`
-    /// inside `Q`) as a frozen struct value, field by field. `None` for any
-    /// other expression.
-    fn frozen_construction(
-        &self,
-        expr: &Expr,
-        recording: Recording,
-    ) -> Option<Result<CtValue, TypeError>> {
-        let ExprKind::Call {
-            name,
-            param_args,
-            args,
-            kwargs,
-        } = &expr.kind
-        else {
-            return None;
-        };
-        let name = match name.as_str() {
-            "Self" => mojito_types::types::nominal_parts(self.self_ty.as_ref()?)?.0,
-            name => name,
-        };
-        let info = self.structs.get(name).filter(|info| {
-            param_args.is_empty()
-                && kwargs.is_empty()
-                && info.fieldwise_init
-                && info.decls().is_empty()
-                && args.len() == info.declared_field_names.len()
-        })?;
-        let fields = info
-            .declared_field_names
-            .iter()
-            .zip(args)
-            .map(|(field, argument)| {
-                let value = self.element_value(argument, recording)?;
-                let value = match info.fields.iter().find(|(name, _)| name == field) {
-                    Some((_, ty)) => {
-                        let rendered = value.to_string();
-                        value.materialize_as(ty).ok_or_else(|| {
-                            TypeError::NotComptime(format!(
-                                "field '{field}' of '{name}' expects {ty}, got {rendered}"
-                            ))
-                        })?
-                    }
-                    None => value,
-                };
-                Ok((field.clone(), value))
-            })
-            .collect::<Result<Vec<_>, TypeError>>();
-        Some(fields.map(|fields| CtValue::Struct {
-            name: SymbolRef::new(name),
-            fields,
-        }))
     }
 
     /// The parameter expression of an element or the length of a local

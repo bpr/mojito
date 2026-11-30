@@ -1365,6 +1365,7 @@ assets/type_error/untaken_comptime_if_type_error.mojo	compile-reject	agree	error
 assets/type_error/untracked_pointer_field_tracked_argument.mojo	compile-reject	agree	error: no matching function in initialization
 assets/type_error/value_call_assignment_target.mojo	compile-reject	agree	error: expression must be mutable in assignment
 assets/type_error/value_parameter_display_identity.mojo	compile-reject	agree	error: cannot implicitly convert 'Tag[Tuple(Int(5), Int(2))]' value to 'Tag[Tuple(Int(5), Int(1))]'
+assets/type_error/value_parameter_receiver_crossing.mojo	compile-reject	agree	error: cannot materialize comptime value of type 'Tuple[Int, Tag]' to runtime because it is not 'ImplicitlyCopyable'
 assets/type_error/value_parameter_string_aggregate_mismatch.mojo	compile-reject	agree	error: invalid call to 'g': 'g' parameter 'p' has 'Tuple[Int, String]' type, but value has type 'Tuple[Int, Float64]'
 assets/type_error/value_param_typed_by_type_param_mismatch.mojo	compile-reject	agree	error: invalid call to 'pair': 'pair' parameter 'w' has 'Int' type, but value has type 'Bool'
 assets/type_error/value_param_typed_by_type_param_trait.mojo	compile-reject	agree	error: invalid call to 'f': value passed to 'v' cannot be converted from 'StringLiteral["a"]' to 'T', argument type 'StringLiteral["a"]' does not conform to trait 'Intable & ImplicitlyCopyable'

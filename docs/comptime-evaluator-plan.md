@@ -138,20 +138,9 @@ These facts were measured at `403f3f4a9`.
      clauses from a rebuilt scope (`in_signature_clause_scope`).
    - The table is serialized into the package (`mojito-checked/package.rs`;
      `interface.rs`, 8 uses).
-4. **The checker builds struct values a call returns.**
-   - `frozen_construction` and `frozen_struct_value`
-     (`constraints.rs:1346`) turn a closed fieldwise construction into a
-     `CtValue::Struct` at the check.
-   - `display_application` falls back to that freeze for a display element
-     (R1727).
-   - `frozen_display` (`constraints.rs`) freezes a display nested in a
-     frozen construction into a raw `CtValue::List`/`Tuple`. A module
-     display constant no longer goes through it (R1728).
-   - At the pin, each of these is an `__init__` application the
-     interpreter evaluates. Probe: `tup[Tuple(1, Tag(8, "x"))]()` prints
-     `1 x` in Mojito, but the pin rejects materializing the
-     non-`ImplicitlyCopyable` tuple, because its value is an application
-     and not a frozen literal.
+4. **The checker built struct values a call returns.** Removed by D5
+   (R2697): a construction, a display element's included, is its
+   `__init__`'s application, which the interpreter evaluates.
 5. **Two currencies wrap each other.**
    - `ParamKind::Constant(CtValue)` is a closed leaf, as an attribute is.
    - But `CtValue::Expr(ParamExpr)` wraps a symbolic expression back into
@@ -281,6 +270,17 @@ The end state, as first planned:
 - Absorbs R2007 and R2075. R396 and R1731 closed with R2696.
 
 ### D5. A construction is its initializer's application, not a frozen value (R2697)
+
+Landed 2026-11-29: `display_application`'s fallback was the only path
+into the freeze, so it and `frozen_construction`, `frozen_struct_value`,
+`frozen_display`, and `element_value` are deleted. A display element's
+construction is its initializer's application, which `closed_argument`
+already keyed instances by. The probe's divergence was not the freeze:
+a run-time read of a whole value parameter (`p[0]` over `p: Tuple[Int,
+Tag]`, `p.get()`, `show(p)`) never checked that its type is
+`ImplicitlyCopyable`. `reject_display_crossing` now rejects it with the
+pin's materialization error
+(`assets/type_error/value_parameter_receiver_crossing.mojo`).
 
 - Delete `frozen_construction`, `frozen_struct_value`, `frozen_display`,
   and the freezing arms of `closed_module_constant` and
