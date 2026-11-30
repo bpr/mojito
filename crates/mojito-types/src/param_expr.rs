@@ -3949,14 +3949,15 @@ impl ParamExpr {
             .and_then(|value| value.to_i64())
     }
 
-    /// The value under a declaration's own name → value map: replacement
-    /// through the shared engine, then the constant a required use needs.
+    /// The value under a declaration's own name → value argument map:
+    /// replacement through the shared engine, then the constant a required
+    /// use needs.
     pub fn evaluate_named<S: std::hash::BuildHasher>(
         &self,
-        parameters: &HashMap<String, CtValue, S>,
+        parameters: &HashMap<String, crate::types::TyArg, S>,
     ) -> Result<CtValue, ParamError> {
         let context = ParamContext::detached();
-        let bindings = ParamBindings::from_named_values(&context, parameters);
+        let bindings = ParamBindings::from_named_arguments(&context, parameters);
         context.evaluate(self, &bindings)?.require_constant()
     }
 

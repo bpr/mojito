@@ -507,27 +507,19 @@ impl ApplicableFunction {
         slots: &[ParamDecl],
         arguments: &[ParamExpr],
     ) -> Option<Vec<TyArg>> {
-        let mut grouped: Vec<CtValue> = arguments
-            .iter()
-            .map(|argument| argument.clone().into_value())
-            .collect();
+        let mut grouped: Vec<TyArg> = arguments.iter().cloned().map(TyArg::expr).collect();
         if let Some(start) = self.collector_slot() {
             let run = (arguments.len() + 1).checked_sub(slots.len())?;
-            let collected: Vec<CtValue> = grouped.drain(start..start.checked_add(run)?).collect();
-            grouped.insert(start, CtValue::Tuple(collected));
+            let collected: Vec<TyArg> = grouped.drain(start..start.checked_add(run)?).collect();
+            grouped.insert(start, TyArg::value_list(collected)?);
         }
         (grouped.len() == slots.len()).then(|| {
             slots
                 .iter()
                 .zip(grouped)
-                .map(|(slot, argument)| match (slot, argument) {
-                    (ParamDecl::Type { .. }, CtValue::Type(ty)) => TyArg::Ty(ty),
-                    (ParamDecl::Type { .. }, CtValue::Expr(ref shape))
-                        if let ParamKind::TypeShape(ty) = shape.kind() =>
-                    {
-                        TyArg::Ty(ty.clone())
-                    }
-                    (_, argument) => TyArg::Val(argument),
+                .map(|(slot, argument)| match (slot, argument.as_type_value()) {
+                    (ParamDecl::Type { .. }, Some(ty)) => TyArg::Ty(ty.clone()),
+                    _ => argument,
                 })
                 .collect()
         })
@@ -2841,7 +2833,12 @@ impl Checker {
         let element = |index: usize, ty: &Ty| {
             let element = &elements[index];
             self.aggregate_application(element, ty).map_or_else(
-                || Ok(self.applied_value(element.clone(), ty)),
+                || {
+                    Ok(match element {
+                        CtValue::Expr(residual) => self.applied_value(residual.clone(), ty),
+                        closed => self.applied_closed(closed.clone(), ty),
+                    })
+                },
                 |applied| applied.map(Some),
             )
         };
@@ -3998,7 +3995,7 @@ impl Checker {
                     let compiled = self.compiled_call_argument(expression)?;
                     match self.display_application(expression, Some(ty)) {
                         Some(applied) => applied.ok()?,
-                        None => self.applied_value(compiled.into_value(), ty)?,
+                        None => self.applied_value(compiled, ty)?,
                     }
                 }
                 None => self.applied_default(param.default.as_ref()?, ty)?,
@@ -4018,7 +4015,7 @@ impl Checker {
             .iter()
             .map(|argument| match argument.source {
                 CheckedCallArgumentSource::Positional(index) => self.applied_value(
-                    self.compiled_call_argument(args.get(index)?)?.into_value(),
+                    self.compiled_call_argument(args.get(index)?)?,
                     &argument.parameter_ty,
                 ),
                 _ => None,
@@ -4261,7 +4258,7 @@ impl Checker {
                 let Some(marker) = param
                     .ty
                     .resolved(Some(ty))
-                    .and_then(|marker| self.applied_value(CtValue::None, marker))
+                    .and_then(|marker| self.applied_closed(CtValue::None, marker))
                 else {
                     return Ok(None);
                 };
@@ -4880,9 +4877,8 @@ impl Checker {
                     applied.ok()?
                 }
                 Some(argument) => {
-                    let value = argument.into_value();
-                    conversions += self.applied_conversions(&value, &ty);
-                    self.applied_value(value, &ty)?
+                    conversions += self.applied_conversions(&argument, &ty);
+                    self.applied_value(argument, &ty)?
                 }
                 None => self.applied_default(param.default.as_ref()?, &ty)?,
             };
@@ -4905,7 +4901,7 @@ impl Checker {
                 {
                     let own = decls.iter().position(|decl| *decl.id() == binder.id);
                     Some(if let Some(position) = own {
-                        let TyArg::Val(CtValue::Tuple(elements)) = &bound.arguments[position]
+                        let Some(CtValue::Tuple(elements)) = bound.arguments[position].as_value()
                         else {
                             return None;
                         };
@@ -4934,9 +4930,8 @@ impl Checker {
                     Some(elements) => elements.get(index)?.clone(),
                     None => declared_ty(&collector.element)?,
                 };
-                let value = argument.into_value();
-                conversions += self.applied_conversions(&value, &ty);
-                applied_run.push(self.applied_value(value, &ty)?);
+                conversions += self.applied_conversions(&argument, &ty);
+                applied_run.push(self.applied_value(argument, &ty)?);
             }
         }
         let run_at = function
@@ -4998,8 +4993,8 @@ impl Checker {
     /// The conversion cost of applying the compile-time `value` at a slot of
     /// type `ty`, as [`Self::applied_value`] applies it: none for a value
     /// of the slot's type.
-    fn applied_conversions(&self, value: &CtValue, ty: &Ty) -> usize {
-        self.ct_value_ty(value, ty)
+    fn applied_conversions(&self, value: &ParamExpr, ty: &Ty) -> usize {
+        self.param_expr_ty(value, ty)
             .map_or(0, |source| overload_support::conversion_count(&source, ty))
     }
 
@@ -5020,18 +5015,20 @@ impl Checker {
                         self.param_context.type_shape(ty.clone())
                     }
                     // A type pack its collector bound is its element list.
-                    (
-                        ParamDecl::Type { variadic: true, .. },
-                        TyArg::Val(list @ CtValue::Tuple(_)),
-                    ) => self.param_context.constant(list.clone()).ok()?,
+                    (ParamDecl::Type { variadic: true, .. }, TyArg::Val(_))
+                        if let Some(list @ CtValue::Tuple(_)) = argument.as_value() =>
+                    {
+                        self.param_context.constant(list.clone()).ok()?
+                    }
                     // A pack's visible binder is its zero-sized
                     // `ParameterList` or `TypeList`.
                     (ParamDecl::Value { variadic: true, .. }, _) => {
                         self.param_context.constant(decl.pack_value()?).ok()?
                     }
                     // A value pack's list holds each its element's value.
-                    (ParamDecl::Value { ty, .. }, TyArg::Val(CtValue::Tuple(values)))
-                        if decl.is_pack_list() =>
+                    (ParamDecl::Value { ty, .. }, TyArg::Val(_))
+                        if decl.is_pack_list()
+                            && let Some(values) = argument.value_list_elements() =>
                     {
                         let TyKind::ParamList(element) = ty.kind() else {
                             return None;
@@ -5040,8 +5037,9 @@ impl Checker {
                         let values = values
                             .iter()
                             .map(|value| {
-                                self.applied_value(value.clone(), &element)
-                                    .map(ParamExpr::into_value)
+                                self.applied_value_argument(value, &element)?
+                                    .as_constant()
+                                    .cloned()
                             })
                             .collect::<Option<Vec<_>>>()?;
                         self.param_context.constant(CtValue::Tuple(values)).ok()?
@@ -5049,13 +5047,14 @@ impl Checker {
                     // A caller's pack forwarded whole (`[*mask]`) is that
                     // pack's list, which the binding checked against the
                     // element.
-                    (ParamDecl::Value { .. }, TyArg::Val(CtValue::Expr(pack)))
-                        if decl.is_pack_list() =>
+                    (ParamDecl::Value { .. }, TyArg::Val(_))
+                        if decl.is_pack_list()
+                            && let Some(pack) = argument.as_residual() =>
                     {
                         pack.clone()
                     }
-                    (ParamDecl::Value { ty, .. }, TyArg::Val(value)) => {
-                        self.applied_value(value.clone(), &resolve(ty)?)?
+                    (ParamDecl::Value { ty, .. }, TyArg::Val(_)) => {
+                        self.applied_value_argument(argument, &resolve(ty)?)?
                     }
                     _ => return None,
                 })
@@ -5068,7 +5067,7 @@ impl Checker {
     pub(super) fn applied_argument(&self, argument: &Expr, ty: &Ty) -> Option<ParamExpr> {
         let _lifting = self.lifting_position();
         let argument = self.compile_dependent_ct_expr(argument).ok()?;
-        self.applied_value(argument.into_value(), ty)
+        self.applied_value(argument, ty)
     }
 
     /// The parameter expression of a declared default a call omits, for a
@@ -5093,16 +5092,16 @@ impl Checker {
     /// `@implicit` constructor, as the run-time argument does, so `L(4) + 1`
     /// over `__add__(self, rhs: Self)` applies `__add__` to `L(4)` and
     /// `L(1)` ([`Self::implicit_parameter_application`]).
-    pub(super) fn applied_value(&self, value: CtValue, ty: &Ty) -> Option<ParamExpr> {
-        let value = match value {
-            CtValue::Expr(argument) => CtValue::Expr(
-                self.string_parameter_application(&argument, ty)
-                    .unwrap_or(argument),
-            ),
-            value => value,
-        };
+    pub(super) fn applied_value(&self, value: ParamExpr, ty: &Ty) -> Option<ParamExpr> {
+        match value.as_constant() {
+            Some(closed) => self.applied_closed(closed.clone(), ty),
+            None => self.applied_residual(value, ty),
+        }
+    }
+
+    /// [`Self::applied_value`] of a closed value.
+    pub(super) fn applied_closed(&self, value: CtValue, ty: &Ty) -> Option<ParamExpr> {
         let argument = match &value {
-            CtValue::Expr(argument) => Some(argument.clone()),
             // A function's symbol carries no signature: it is a value of
             // the function type it materializes at.
             closed @ CtValue::FuncSymbol(_) => {
@@ -5117,9 +5116,39 @@ impl Checker {
             return Some(argument);
         }
         let source = self.ct_value_ty(&value, ty).filter(|source| source != ty)?;
-        self.implicit_parameter_application(&source, ty, |slot| self.applied_value(value, slot))
+        self.implicit_parameter_application(&source, ty, |slot| self.applied_closed(value, slot))
             .ok()
             .flatten()
+    }
+
+    /// [`Self::applied_value`] of the value argument `argument`.
+    fn applied_value_argument(&self, argument: &TyArg, ty: &Ty) -> Option<ParamExpr> {
+        match (argument.as_value(), argument.as_residual()) {
+            (Some(closed), _) => self.applied_closed(closed.clone(), ty),
+            (_, Some(residual)) => self.applied_residual(residual.clone(), ty),
+            _ => None,
+        }
+    }
+
+    /// [`Self::applied_value`] of a residual, a string parameter's
+    /// application at a string `ty` included.
+    fn applied_residual(&self, value: ParamExpr, ty: &Ty) -> Option<ParamExpr> {
+        let argument = self
+            .string_parameter_application(&value, ty)
+            .unwrap_or(value);
+        if argument.meta().as_value() == Some(ty) {
+            return Some(argument);
+        }
+        let source = argument
+            .meta()
+            .value_ty()
+            .or_else(|| self.type_pack_list_ty(&argument))
+            .filter(|source| source != ty)?;
+        self.implicit_parameter_application(&source, ty, |slot| {
+            self.applied_residual(argument.clone(), slot)
+        })
+        .ok()
+        .flatten()
     }
 
     /// The application of the function MIR lifts for `expr`, an expression
@@ -5802,7 +5831,7 @@ impl Checker {
                         .resolve_storage_annotation(annotation, super::StorageStrictness::AllowBare)
                         .ok()?;
                     let held = self
-                        .applied_value(closed.as_constant()?.clone(), &expected)
+                        .applied_closed(closed.as_constant()?.clone(), &expected)
                         .filter(|held| held.as_constant().is_some())?;
                     self.lifted_expressions
                         .borrow_mut()
@@ -6745,9 +6774,10 @@ impl Checker {
     /// (`KGENParamList[AnyType]`), or of the trait-valued binder bounding it
     /// (`*Ts: Tr` lists `Tr`). `None` when `pack` names no type pack.
     pub(super) fn type_pack_list_ty(&self, pack: &ParamExpr) -> Option<Ty> {
-        let element = match self.type_pack_trait(pack)? {
-            CtValue::Expr(reference) => mojito_types::types::DependentType::resolve(reference),
-            CtValue::Trait(set) => TyKind::Trait(self.canonical_trait_set(&set)).into(),
+        let trait_value = self.type_pack_trait(pack)?;
+        let element = match (trait_value.as_value(), trait_value.as_residual()) {
+            (_, Some(reference)) => mojito_types::types::DependentType::resolve(reference.clone()),
+            (Some(CtValue::Trait(set)), _) => TyKind::Trait(self.canonical_trait_set(set)).into(),
             _ => return None,
         };
         Some(TyKind::ParamList(element).into())
@@ -6757,15 +6787,13 @@ impl Checker {
     /// argument of its visible binder's declared `TypeList[Tr, Ts.values]`,
     /// with a trait-valued binder of the enclosing struct read as the
     /// instance binds it. `None` when `pack` names no type pack.
-    pub(super) fn type_pack_trait(&self, pack: &ParamExpr) -> Option<CtValue> {
+    pub(super) fn type_pack_trait(&self, pack: &ParamExpr) -> Option<TyArg> {
         let declared = self.type_pack_declared(pack)?;
         let TyKind::Struct(_, arguments) = declared.kind() else {
             return None;
         };
-        let Some(TyArg::Val(trait_value)) = arguments.first() else {
-            return None;
-        };
-        let CtValue::Expr(trait_expr) = trait_value else {
+        let trait_value = arguments.first().filter(|argument| argument.is_value())?;
+        let Some(trait_expr) = trait_value.as_residual() else {
             return Some(trait_value.clone());
         };
         let Some(trait_binder) = trait_expr.as_decl_ref() else {
@@ -6779,18 +6807,21 @@ impl Checker {
                     .map(|found| found.id == trait_binder.id)
             })
             .unwrap_or(false);
-        Some(
-            match (!in_scope)
-                .then(|| self.self_param_value(&trait_binder.name))
-                .flatten()
+        // The instance's binding of the binder: a residual, or a closed
+        // value that binds; a placeholder binds no trait.
+        match (!in_scope)
+            .then(|| self.self_param_value(&trait_binder.name))
+            .flatten()
+        {
+            None => Some(trait_value.clone()),
+            Some(value)
+                if value.as_residual().is_some()
+                    || value.binding(&self.param_context).is_some() =>
             {
-                None => trait_value.clone(),
-                Some(value) => match value.as_residual() {
-                    Some(expr) => CtValue::Expr(expr.clone()),
-                    None => CtValue::Expr(value.binding(&self.param_context)?),
-                },
-            },
-        )
+                Some(value)
+            }
+            Some(_) => None,
+        }
     }
 
     /// The bundled `TypeList` a type pack is, as upstream's variadic type
@@ -6802,10 +6833,7 @@ impl Checker {
         Some(
             TyKind::Struct(
                 SymbolRef::from(LangItem::TypeList),
-                vec![
-                    TyArg::Val(trait_value),
-                    TyArg::Val(CtValue::Expr(pack.clone())),
-                ],
+                vec![trait_value, TyArg::expr(pack.clone())],
             )
             .into(),
         )
@@ -6825,8 +6853,8 @@ impl Checker {
         let index = index
             .as_constant()
             .cloned()
-            .unwrap_or_else(|| CtValue::Expr(index.clone()));
-        self.associated_type_from_base(&type_list, "__getitem_param__", &[TyArg::Val(index)])
+            .map_or_else(|| TyArg::expr(index.clone()), TyArg::value);
+        self.associated_type_from_base(&type_list, "__getitem_param__", &[index])
     }
 
     /// The type pack an expression names by itself while it is still a
@@ -7008,7 +7036,7 @@ impl Checker {
     pub(super) fn parameter_list_spread(
         &self,
         argument: &ParamArg,
-    ) -> Option<Result<(Ty, CtValue), TypeError>> {
+    ) -> Option<Result<(Ty, TyArg), TypeError>> {
         let ParamArg::Value(Expr {
             kind: ExprKind::Spread(operand),
             ..
@@ -7033,7 +7061,7 @@ impl Checker {
                 .and_then(|(ty, _)| match ty.kind() {
                     struct_ty if let Some((_, arguments)) = struct_ty.as_non_pointer_struct() => {
                         match arguments.as_slice() {
-                            [TyArg::Ty(element), TyArg::Val(raw), ..] => {
+                            [TyArg::Ty(element), raw @ TyArg::Val(_), ..] => {
                                 Ok((element.clone(), raw.clone()))
                             }
                             _ => Err(TypeError::InvariantViolation(format!(
@@ -7619,8 +7647,11 @@ impl Checker {
         let names_list = |ty: &Ty| {
             matches!(ty.kind(), TyKind::Struct(name, arguments)
                 if name == LangItem::TypeList.linked()
-                    && matches!(arguments.as_slice(), [_, TyArg::Val(CtValue::Expr(named))]
-                        if named.as_decl_ref().is_some_and(|named| named.id == list.id)))
+                    && matches!(arguments.as_slice(), [_, named]
+                        if named
+                            .as_residual()
+                            .and_then(ParamExpr::as_decl_ref)
+                            .is_some_and(|named| named.id == list.id)))
         };
         self.param_scopes
             .borrow()
@@ -7811,7 +7842,7 @@ pub(super) fn positional_pack_arguments<'a>(
     let declared = |list: TyArg| {
         let mut declared = vec![list];
         if decls.len() == 2 {
-            declared.push(TyArg::Val(ParamDecl::type_list_value()));
+            declared.push(TyArg::value(ParamDecl::type_list_value()));
         }
         std::borrow::Cow::Owned(declared)
     };
@@ -7845,16 +7876,11 @@ pub(super) fn positional_pack_binding(
     arguments
         .iter()
         .map(|argument| match argument {
-            TyArg::Ty(ty) => Some(CtValue::Type(ty.clone())),
+            TyArg::Ty(ty) => Some(ty.clone()),
             TyArg::Val(_) | TyArg::Origin(_) => None,
         })
         .collect::<Option<Vec<_>>>()
-        .map(|types| {
-            (
-                list.spelling().to_string(),
-                TyArg::Val(CtValue::Tuple(types)),
-            )
-        })
+        .map(|types| (list.spelling().to_string(), TyArg::type_list(types)))
 }
 
 /// The owner of a `comptime for`'s own binder, named by the loop's
@@ -8251,14 +8277,14 @@ fn respelled_struct_value(
 /// value of the call, which stays its application.
 fn reads_rebound_binder(folded: &ParamExpr, decls: &[ParamDecl], arguments: &[TyArg]) -> bool {
     let rebound: HashSet<&ParamId> = ParamDecl::aligned_pairs(decls, arguments)
-        .filter(|(decl, argument)| match argument {
-            TyArg::Val(CtValue::Expr(value)) => {
+        .filter(|(decl, argument)| match (argument, argument.as_residual()) {
+            (_, Some(value)) => {
                 !matches!(value.kind(), ParamKind::DeclRef(reference) if reference.id == *decl.id())
             }
-            TyArg::Ty(ty) => {
+            (TyArg::Ty(ty), _) => {
                 !matches!(ty.kind(), TyKind::Param { binder, .. } if binder.id == *decl.id())
             }
-            TyArg::Val(_) | TyArg::Origin(_) => true,
+            _ => true,
         })
         .map(|(decl, _)| decl.id())
         .collect();
@@ -8326,7 +8352,7 @@ fn materialized_collection_spelling(ty: &Ty) -> String {
         && name == LangItem::Array.linked()
     {
         let mut arguments = args.iter();
-        if let (Some(TyArg::Ty(element)), Some(TyArg::Val(length))) =
+        if let (Some(TyArg::Ty(element)), Some(length @ TyArg::Val(_))) =
             (arguments.next(), arguments.next())
         {
             return format!(

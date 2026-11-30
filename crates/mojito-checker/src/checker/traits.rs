@@ -1076,7 +1076,7 @@ impl Checker {
 
     /// Enter the member-resolution scope of a shelled struct: its parameters
     /// are in scope as `Self.T` / `Self.n` (type parameters as `TyKind::Param`,
-    /// value parameters as symbolic `CtValue::Expr`) and bare `Self` is the
+    /// value parameters as residual parameter expressions) and bare `Self` is the
     /// struct type. Returns the `Self` type and the saved outer scope for
     /// `exit_struct_scope`.
     pub(super) fn enter_struct_scope(
@@ -2629,7 +2629,7 @@ impl Checker {
 
     pub(super) fn ct_member_satisfies(
         &self,
-        value: &CtValue,
+        value: &ParamExpr,
         req: &CtMemberReq,
         self_ty: &Ty,
         conformance_assumption: Option<&GenericConstraint>,
@@ -2638,14 +2638,18 @@ impl Checker {
             // A literal witnesses the type it materializes as (`comptime
             // NAME = "a"` for `comptime NAME: String`).
             CtMemberReq::Value(expected) => {
-                self.ct_value_ty(value, self_ty).is_some_and(|actual| {
+                self.param_expr_ty(value, self_ty).is_some_and(|actual| {
                     self.coerces_by_origins(&actual, expected)
                         || mojito_types::types::generator_converts(&actual, expected)
-                }) || value.clone().materialize_as(expected).is_some()
+                }) || value
+                    .as_constant()
+                    .cloned()
+                    .and_then(|constant| constant.materialize_as(expected))
+                    .is_some()
                     || self.open_type_list_satisfies(value, expected)
             }
             CtMemberReq::Type { bounds, .. } => {
-                let CtValue::Type(ty) = value else {
+                let Some(ty) = value.as_type() else {
                     return false;
                 };
                 bounds.iter().all(|bound| {
@@ -2660,14 +2664,12 @@ impl Checker {
     /// the raw list `expected`: its element meta-type keeps no trait, so it
     /// does when every type conforms to the element's
     /// (`KGENParamList[AnyType]`).
-    fn open_type_list_satisfies(&self, value: &CtValue, expected: &Ty) -> bool {
-        let CtValue::Expr(list) = value else {
-            return false;
-        };
+    fn open_type_list_satisfies(&self, list: &ParamExpr, expected: &Ty) -> bool {
         let TyKind::ParamList(element) = expected.kind() else {
             return false;
         };
-        list.meta() == &mojito_types::param_expr::MetaTy::type_list()
+        list.as_constant().is_none()
+            && list.meta() == &mojito_types::param_expr::MetaTy::type_list()
             && mojito_types::types::trait_type_bound(element)
                 .is_some_and(|required| self.traits_satisfy(&["AnyType".to_string()], required))
     }
@@ -2761,7 +2763,7 @@ impl Checker {
             } => self
                 .constraint_value(operand, environment)
                 .is_some_and(|argument| match &argument {
-                    TyArg::Val(CtValue::Tuple(values)) => values.iter().all(|value| {
+                    TyArg::Val(_) if let Some(CtValue::Tuple(values)) = argument.as_value() => values.iter().all(|value| {
                         matches!(value, CtValue::Type(ty) if self.conforms_to_under_assumption_inner(
                             ty,
                             trait_name,
@@ -3147,10 +3149,7 @@ impl Checker {
                 let mut members: Vec<(String, Ty)> = info
                     .associated
                     .iter()
-                    .filter_map(|(member, value)| match value {
-                        CtValue::Type(ty) => Some((member.clone(), ty.clone())),
-                        _ => None,
-                    })
+                    .filter_map(|(member, value)| Some((member.clone(), value.as_type()?.clone())))
                     .collect();
                 members.sort_by(|left, right| left.0.cmp(&right.0));
                 (name.clone(), members)
@@ -3163,11 +3162,13 @@ impl Checker {
                 let mut members: Vec<(String, ParamExpr)> = info
                     .associated
                     .iter()
-                    .filter(|(_, value)| !matches!(value, CtValue::Type(_)))
-                    .filter_map(|(member, value)| {
-                        let value = self.param_context.constant(value.clone()).ok()?;
-                        Some((member.clone(), value))
+                    .filter(|(_, value)| {
+                        value.as_type().is_none()
+                            && value.as_constant().is_none_or(|constant| {
+                                !mojito_types::types::ct_value_is_symbolic(constant)
+                            })
                     })
+                    .map(|(member, value)| (member.clone(), self.param_context.intern(value)))
                     .collect();
                 members.sort_by(|left, right| left.0.cmp(&right.0));
                 (name.clone(), members)
@@ -3404,19 +3405,16 @@ impl Checker {
             .into_iter()
             .reduce(|left, right| GenericConstraint::Or(Box::new(left), Box::new(right)));
         if let Some(hook) = hook {
-            let holds = match hook {
-                CtValue::Bool(true) => capability,
-                CtValue::Bool(false) => None,
-                value => capability.map(|capability| {
+            let holds = match hook.as_bool() {
+                Some(true) => capability,
+                Some(false) => None,
+                None => capability.map(|capability| {
                     // A residual hook is an expression operand; a value
                     // operand is closed.
-                    let operand = match self.param_context.constant(value.clone()) {
-                        Ok(expr) => expr.as_constant().cloned().map_or_else(
-                            || ConstraintOperand::Expr(expr.clone()),
-                            ConstraintOperand::Value,
-                        ),
-                        Err(_) => ConstraintOperand::Value(value.clone()),
-                    };
+                    let operand = hook.as_constant().cloned().map_or_else(
+                        || ConstraintOperand::Expr(self.param_context.intern(hook)),
+                        ConstraintOperand::Value,
+                    );
                     let holds = GenericConstraint::Eq(
                         operand,
                         ConstraintOperand::Value(CtValue::Bool(true)),
@@ -3961,7 +3959,7 @@ impl Checker {
                     {
                         return self
                             .struct_member_at(info, args, hook)
-                            .is_ok_and(|value| value.into_value() == CtValue::Bool(true));
+                            .is_ok_and(|value| value.as_bool() == Some(true));
                     }
                     // Fields are stored at the declaration's parameters;
                     // recurse at this instantiation's arguments so a generic
@@ -5052,7 +5050,7 @@ fn method_groups<'a>(declaration: &StructDeclaration<'a>) -> Vec<&'a str> {
 type StructMemberTypes = (
     Vec<(String, Ty)>,
     HashMap<String, Vec<(u32, u32)>>,
-    HashMap<String, CtValue>,
+    HashMap<String, ParamExpr>,
     HashMap<String, Vec<GenericConstraint>>,
     HashMap<String, ParameterizedMember>,
     Option<Ty>,

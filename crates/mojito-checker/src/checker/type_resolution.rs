@@ -582,7 +582,7 @@ pub(super) struct StructBracket {
     /// arguments are checked against.
     pub(super) bound: Vec<BoundOrigin>,
     /// The value each `mut=` argument gives its binder, by identity.
-    pub(super) mutabilities: Vec<(mojito_types::param_expr::ParamId, CtValue)>,
+    pub(super) mutabilities: Vec<(mojito_types::param_expr::ParamId, TyArg)>,
 }
 
 impl StructBracket {
@@ -1306,13 +1306,14 @@ impl Checker {
                 constraints: Vec::new(),
             };
             let value = self.origin_mutability_slot(&decl, &origin, None);
-            let undecided = matches!(&value, CtValue::Deferred(binder)
-                if mojito_types::origin::Mutability::of_mut_argument(binder).is_none());
+            let undecided = value.as_deferred().is_some_and(|binder| {
+                mojito_types::origin::Mutability::of_mut_argument(binder).is_none()
+            });
             let slot = &mut slots[index];
             if slot.is_none()
                 || (!undecided && slot.as_ref().is_some_and(|s| s.as_deferred().is_some()))
             {
-                *slot = Some(TyArg::held(value));
+                *slot = Some(value);
             }
         }
         Ok(slots.into_iter().flatten().collect())
@@ -2391,13 +2392,16 @@ impl Checker {
                 let mutability = bound.mutability?;
                 let decl = ParamDecl::governing_mutability_binder(params, bound.id)?;
                 let value = self.origin_mutability_slot(decl, &bound.origin, Some(mutability));
-                (!matches!(&value, CtValue::Deferred(binder) if binder.id == *decl.id()))
-                    .then(|| (decl.id().clone(), value))
+                (value
+                    .as_deferred()
+                    .is_none_or(|binder| binder.id != *decl.id()))
+                .then(|| (decl.id().clone(), value))
             });
         let mutabilities = explicit
             .mutabilities()
             .iter()
-            .filter_map(|bound| Some((bound.id.clone(), bound.value.ct_value()?)))
+            .filter(|bound| bound.value.is_value())
+            .map(|bound| (bound.id.clone(), bound.value.clone()))
             .chain(argument_mutabilities)
             .collect();
         Ok(StructBracket {
@@ -2687,7 +2691,7 @@ impl Checker {
                 object_type: base_ty.to_string(),
                 member: name.clone(),
             })?;
-        let (CtValue::Tuple(values) | CtValue::List(values)) = value else {
+        let Some(CtValue::Tuple(values) | CtValue::List(values)) = value.as_constant() else {
             return Err(TypeError::NoSuchAssociatedType {
                 object_type: base_ty.to_string(),
                 member: name.clone(),
@@ -3107,7 +3111,7 @@ impl Checker {
                 }
             }
         }
-        let CtValue::Type(ty) = value else {
+        let Some(ty) = value.as_type() else {
             return Err(TypeError::NoSuchAssociatedType {
                 object_type: base.to_string(),
                 member: name.to_string(),
@@ -3403,16 +3407,16 @@ impl Checker {
             });
             let read = governed
                 .map(|origin| self.origin_mutability_slot(decl, origin, None))
-                .and_then(|value| match value {
+                .and_then(|value| match value.as_deferred() {
                     // An argument's implicit binder read holds as itself.
-                    CtValue::Deferred(binder)
-                        if mojito_types::origin::Mutability::of_mut_argument(&binder).is_some() =>
+                    Some(binder)
+                        if mojito_types::origin::Mutability::of_mut_argument(binder).is_some() =>
                     {
-                        argument_reads.push((decl.id().clone(), CtValue::Deferred(binder)));
+                        argument_reads.push((decl.id().clone(), CtValue::Deferred(binder.clone())));
                         None
                     }
-                    CtValue::Deferred(_) => None,
-                    value => self.param_context.constant(value).ok(),
+                    Some(_) => None,
+                    None => value.binding(&self.param_context),
                 });
             match read {
                 Some(read) => ids.bind(decl.id().clone(), read),
@@ -5430,7 +5434,7 @@ impl Checker {
 
     /// The type of the value argument `argument` bound at a parameter of
     /// type `ty`.
-    fn argument_value_ty(&self, argument: &TyArg, ty: &Ty) -> Option<Ty> {
+    pub(super) fn argument_value_ty(&self, argument: &TyArg, ty: &Ty) -> Option<Ty> {
         match (argument.as_value(), argument.as_residual()) {
             (Some(value), _) => self.ct_value_ty(value, ty),
             (_, Some(expr)) => self.param_expr_ty(expr, ty),
@@ -5709,9 +5713,10 @@ fn bind_alias_origin_placeholders(
             pointers
                 .origins
                 .insert(*origin, Origin::UnsafeAny { mutable });
-            pointers
-                .mutabilities
-                .insert(*origin, Mutability::of(mutable).mut_argument());
+            pointers.mutabilities.insert(
+                *origin,
+                TyArg::value(Mutability::of(mutable).mut_argument()),
+            );
         }
     }
     substitute_struct_origins(&substitute_struct_origins(ty, &tails), &pointers)

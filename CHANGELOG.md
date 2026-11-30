@@ -16,6 +16,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- The rest of the checker builds and reads a type's value argument
+  through the `TyArg` value API: an origin's `mut=` slot, a declaration's
+  environment of earlier arguments, reflection's answers, and the
+  argument a call applies are value arguments, and a struct's associated
+  members are parameter expressions, so `TyArg::held` and
+  `TyArg::ct_value` are gone. The package format is
+  `mojito-package 293`. Output is unchanged (R2751).
+
 - The checker's type resolution, inference, and constraints build and
   read a type's value argument through the `TyArg` value API, and the
   values a call or construction solves for its value binders are held

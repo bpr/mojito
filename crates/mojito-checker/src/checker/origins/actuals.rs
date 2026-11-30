@@ -1201,10 +1201,9 @@ impl Checker {
                     .position(|candidate| candidate.id() == decl.id())
             })
             .filter(|_| whole)
-            && matches!(arguments[index], TyArg::Val(CtValue::Deferred(_)))
+            && arguments[index].as_deferred().is_some()
         {
-            arguments[index] =
-                TyArg::Val(self.origin_mutability_slot(&info.params[index], origin, mutability));
+            arguments[index] = self.origin_mutability_slot(&info.params[index], origin, mutability);
         }
         TyKind::Struct(name.clone(), arguments).into()
     }

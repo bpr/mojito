@@ -64,7 +64,7 @@ impl CalleeBinders {
 #[derive(Clone, Copy)]
 pub(in crate::checker) struct StructApplication<'a> {
     pub(in crate::checker) origins: &'a [super::super::BoundOrigin],
-    pub(in crate::checker) mutabilities: &'a [(mojito_types::param_expr::ParamId, CtValue)],
+    pub(in crate::checker) mutabilities: &'a [(mojito_types::param_expr::ParamId, TyArg)],
     pub(in crate::checker) own: &'a [(OriginParamId, Origin)],
 }
 
@@ -122,7 +122,7 @@ pub(in crate::checker) fn declared_origin_binders(
 /// Origin[mut=m]`).
 pub(in crate::checker) fn bracket_mutable_binders<'a>(
     decls: &[ParamDecl],
-    mutabilities: impl IntoIterator<Item = (&'a mojito_types::param_expr::ParamId, &'a CtValue)>,
+    mutabilities: impl IntoIterator<Item = (&'a mojito_types::param_expr::ParamId, &'a TyArg)>,
     origins: &[super::super::BoundOrigin],
 ) -> Vec<OriginParamId> {
     let governor = |decl: &ParamDecl| match decl {
@@ -134,7 +134,7 @@ pub(in crate::checker) fn bracket_mutable_binders<'a>(
     };
     let fixed: Vec<_> = mutabilities
         .into_iter()
-        .filter(|(_, value)| **value == CtValue::Bool(true))
+        .filter(|(_, value)| value.as_bool() == Some(true))
         .map(|(id, _)| id.clone())
         .chain(
             origins
@@ -258,7 +258,7 @@ impl ConstructorOriginBindings {
             {
                 self.bound
                     .mutabilities
-                    .insert(*origin, CtValue::Bool(false));
+                    .insert(*origin, TyArg::value(CtValue::Bool(false)));
             }
         }
     }
@@ -344,8 +344,8 @@ impl ConstructorOriginBindings {
         id: OriginParamId,
         owner_mutability: &dyn Fn(mojito_types::origin::OwnerId) -> Mutability,
     ) -> Option<Mutability> {
-        if let Some(CtValue::Bool(mutable)) = self.bound.mutabilities.get(&id) {
-            return Some(Mutability::of(*mutable));
+        if let Some(mutable) = self.bound.mutabilities.get(&id).and_then(TyArg::as_bool) {
+            return Some(Mutability::of(mutable));
         }
         if let Some((origin, mutability)) = self.pointer_binding(id) {
             return mutability.known().map(Mutability::of).or_else(|| {
@@ -411,7 +411,7 @@ impl ConstructorOriginBindings {
                 self.bound.origins.insert(id, origin);
                 self.bound
                     .mutabilities
-                    .insert(id, mutability.mut_argument());
+                    .insert(id, TyArg::value(mutability.mut_argument()));
                 Ok(())
             }
             Some(existing) if existing == (origin, mutability) => Ok(()),
@@ -507,8 +507,8 @@ impl Checker {
                         } if binder.id == *decl.id() => Some(*origin),
                         _ => None,
                     });
-                    TyArg::Val(governed.map_or_else(
-                        || CtValue::Deferred(decl.binder()),
+                    governed.map_or_else(
+                        || TyArg::deferred(decl.binder()),
                         |id| match bracket.get(&source(id)) {
                             Some(origin) => self.call_mutability_slot(decl, origin, None),
                             None => self.call_mutability_slot(
@@ -517,7 +517,7 @@ impl Checker {
                                 bound(id),
                             ),
                         },
-                    ))
+                    )
                 }
                 _ => solved
                     .next()
@@ -543,14 +543,14 @@ impl Checker {
         decl: &ParamDecl,
         origin: &Origin,
         bound: Option<Mutability>,
-    ) -> CtValue {
+    ) -> TyArg {
         match self.decided_slot_mutability(origin, bound) {
-            Some(Mutability::Mutable) => CtValue::Bool(true),
-            Some(Mutability::Immutable) => CtValue::Bool(false),
+            Some(Mutability::Mutable) => TyArg::value(CtValue::Bool(true)),
+            Some(Mutability::Immutable) => TyArg::value(CtValue::Bool(false)),
             Some(Mutability::Param(id))
                 if let Some(read) = self.origin_mutability_binder_read(id) =>
             {
-                CtValue::Expr(read)
+                TyArg::expr(read)
             }
             // A bare `ref` argument's implicit binder, which no `mut=`
             // binder in scope names, holds as its own read, as upstream's
@@ -560,11 +560,11 @@ impl Checker {
             Some(Mutability::Param(id))
                 if id.is_reference_binder() || self.is_bare_origin_binder(id) =>
             {
-                Mutability::Param(id).mut_argument()
+                TyArg::value(Mutability::Param(id).mut_argument())
             }
             Some(Mutability::Param(_)) | None => origin.symbolic_cast_mutability().map_or_else(
-                || CtValue::Deferred(decl.binder()),
-                |read| CtValue::Expr(read.clone()),
+                || TyArg::deferred(decl.binder()),
+                |read| TyArg::expr(read.clone()),
             ),
         }
     }
@@ -595,7 +595,7 @@ impl Checker {
             .enumerate()
             .filter(|(index, decl)| {
                 decl.is_origin_mutability_binder(binders)
-                    && (!whole || matches!(declared[*index], TyArg::Val(CtValue::Deferred(_))))
+                    && (!whole || declared[*index].as_deferred().is_some())
             })
             .map(|(_, decl)| decl.id().clone())
             .collect();
@@ -638,7 +638,7 @@ impl Checker {
         decls: &[ParamDecl],
         arguments: &[TyArg],
         decl: &ParamDecl,
-    ) -> Option<CtValue> {
+    ) -> Option<TyArg> {
         let (_, TyArg::Origin(origin)) =
             ParamDecl::aligned_pairs(decls, arguments).find(|(candidate, _)| {
                 matches!(candidate, ParamDecl::Origin {
@@ -650,7 +650,7 @@ impl Checker {
             return None;
         };
         Some(self.origin_mutability_slot(decl, origin, None))
-            .filter(|value| !matches!(value, CtValue::Deferred(_)))
+            .filter(|value| value.as_deferred().is_none())
     }
 
     /// The value each origin `mut=` binder among `decls`, a callee's whole
@@ -659,7 +659,7 @@ impl Checker {
         &self,
         decls: &[ParamDecl],
         bindings: &ConstructorOriginBindings,
-    ) -> Vec<(mojito_types::param_expr::ParamId, CtValue)> {
+    ) -> Vec<(mojito_types::param_expr::ParamId, TyArg)> {
         ParamDecl::mutability_binders(decls)
             .filter_map(|decl| {
                 let governed = decls.iter().find_map(|candidate| match candidate {
@@ -701,12 +701,12 @@ impl Checker {
     ) -> Vec<(String, TyArg)> {
         self.own_origin_mutabilities(decls, bindings)
             .into_iter()
-            .filter(|(_, value)| !matches!(value, CtValue::Deferred(_)))
+            .filter(|(_, value)| value.as_deferred().is_none())
             .filter_map(|(id, value)| {
                 decls
                     .iter()
                     .find(|decl| *decl.id() == id)
-                    .map(|decl| (decl.binder().name.to_string(), TyArg::held(value)))
+                    .map(|decl| (decl.binder().name.to_string(), value))
             })
             .collect()
     }
@@ -720,13 +720,13 @@ impl Checker {
         decls: &[ParamDecl],
         view: impl IntoIterator<Item = TyArg>,
         origins: impl IntoIterator<Item = Origin>,
-        explicit: &[(mojito_types::param_expr::ParamId, CtValue)],
+        explicit: &[(mojito_types::param_expr::ParamId, TyArg)],
     ) -> Vec<TyArg> {
         ParamDecl::place_origins_with(decls, view, origins, |decl, origin| {
-            TyArg::Val(explicit.iter().find(|(id, _)| id == decl.id()).map_or_else(
+            explicit.iter().find(|(id, _)| id == decl.id()).map_or_else(
                 || self.origin_mutability_slot(decl, origin, None),
                 |(_, value)| value.clone(),
-            ))
+            )
         })
     }
 
@@ -790,7 +790,7 @@ impl Checker {
                         if let Some((_, value)) =
                             bracket.mutabilities.iter().find(|(id, _)| id == decl.id())
                         {
-                            return TyArg::Val(value.clone());
+                            return value.clone();
                         }
                         let bound = info
                             .origin_decls()
@@ -807,7 +807,7 @@ impl Checker {
                                     self.owner_reference_mutability(owner)
                                 })
                             });
-                        TyArg::Val(self.origin_mutability_slot(decl, origin, bound))
+                        self.origin_mutability_slot(decl, origin, bound)
                     },
                 )
             }
@@ -991,17 +991,18 @@ impl Checker {
                 continue;
             }
             if let mojito_types::types::OriginMutability::Binder(binder) = mutability
-                && let Some(TyArg::Val(CtValue::Bool(mutable))) = info
+                && let Some(mutable) = info
                     .params
                     .iter()
                     .position(|candidate| *candidate.id() == binder.id)
                     .and_then(|slot| refined.get(slot))
+                    .and_then(TyArg::as_bool)
             {
                 if let Some((_, spelled)) = application
                     .mutabilities
                     .iter()
                     .find(|(candidate, _)| *candidate == binder.id)
-                    .filter(|(_, spelled)| *spelled != CtValue::Bool(*mutable))
+                    .filter(|(_, spelled)| spelled.as_bool() != Some(mutable))
                 {
                     return Err(TypeError::TypeMismatch {
                         expected: spelled.to_string(),
@@ -1017,7 +1018,7 @@ impl Checker {
                 }
                 origin = self.fold_origin_mut_cast(&Origin::mut_cast(
                     origin,
-                    mojito_types::types::LitOriginMut::Known(*mutable),
+                    mojito_types::types::LitOriginMut::Known(mutable),
                 ));
             }
             let conflict = || conflicting_binding(struct_name, decl.name());
@@ -1090,7 +1091,7 @@ impl Checker {
             bindings
                 .bound
                 .mutabilities
-                .insert(id, mutability.mut_argument());
+                .insert(id, TyArg::value(mutability.mut_argument()));
         }
         for (index, actual) in bound {
             let Some(pattern) = params.get(*index) else {
@@ -1254,10 +1255,7 @@ impl Checker {
         self.self_struct_params()?
             .iter()
             .find(|decl| decl.binder().id == binder.id)
-            .and_then(|decl| match decl.own_argument() {
-                TyArg::Val(CtValue::Expr(read)) => Some(read),
-                _ => None,
-            })
+            .and_then(|decl| decl.own_argument().as_residual().cloned())
     }
 
     /// The origin an argument lends to a `ref [o]` parameter: a
@@ -1315,13 +1313,14 @@ impl Checker {
         decl: &ParamDecl,
         origin: &Origin,
         bound: Option<Mutability>,
-    ) -> CtValue {
+    ) -> TyArg {
         match self.origin_mutability_slot(decl, origin, bound) {
-            CtValue::Deferred(_)
-                if let Some(Mutability::Param(id)) =
-                    self.decided_slot_mutability(origin, bound) =>
+            value
+                if value.as_deferred().is_some()
+                    && let Some(Mutability::Param(id)) =
+                        self.decided_slot_mutability(origin, bound) =>
             {
-                Mutability::Param(id).mut_argument()
+                TyArg::value(Mutability::Param(id).mut_argument())
             }
             value => value,
         }
@@ -1569,13 +1568,16 @@ fn bind_callable_tail_pattern(
                     // The actual's closed `mut` binds the `mut=` binder the
                     // pattern's slot reads, as upstream unifies the two
                     // applications ([`OriginBindings::govern`]).
-                    (TyArg::Val(CtValue::Expr(read)), TyArg::Val(CtValue::Bool(mutable))) => {
+                    (TyArg::Val(_), TyArg::Val(_))
+                        if let (Some(read), Some(mutable)) =
+                            (pattern.as_residual(), actual.as_bool()) =>
+                    {
                         if let Some(reference) = read.as_decl_ref() {
                             bindings
                                 .bound
                                 .read_mutabilities
                                 .entry(reference.id.clone())
-                                .or_insert(CtValue::Bool(*mutable));
+                                .or_insert_with(|| TyArg::value(CtValue::Bool(mutable)));
                         }
                     }
                     _ => {}

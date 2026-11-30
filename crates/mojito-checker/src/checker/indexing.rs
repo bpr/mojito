@@ -2285,11 +2285,12 @@ impl Checker {
             .flatten()
         })?;
         let (name, _) = base_ty.kind().as_non_pointer_struct()?;
-        matches!(
-            self.structs.get(name)?.associated.get(field),
-            Some(CtValue::Type(_))
-        )
-        .then(|| self.associated_type_from_base(&base_ty, field, &[]))
+        self.structs
+            .get(name)?
+            .associated
+            .get(field)
+            .is_some_and(|member| member.as_type().is_some())
+            .then(|| self.associated_type_from_base(&base_ty, field, &[]))
     }
 
     /// Record that the view-typed (`result`) subscript at `span` stays

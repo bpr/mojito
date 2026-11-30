@@ -1134,13 +1134,10 @@ fn instantiate_iterator_reference(
 }
 
 fn iterator_bool_argument(arguments: &[TyArg], index: usize) -> Option<bool> {
-    if let Some(TyArg::Val(mojito_types::ct::CtValue::Bool(value))) = arguments.get(index) {
-        return Some(*value);
+    if let Some(value) = arguments.get(index).and_then(TyArg::as_bool) {
+        return Some(value);
     }
-    let mut values = arguments.iter().filter_map(|argument| match argument {
-        TyArg::Val(mojito_types::ct::CtValue::Bool(value)) => Some(*value),
-        TyArg::Ty(_) | TyArg::Origin(_) | TyArg::Val(_) => None,
-    });
+    let mut values = arguments.iter().filter_map(TyArg::as_bool);
     let only = values.next()?;
     values.next().is_none().then_some(only)
 }

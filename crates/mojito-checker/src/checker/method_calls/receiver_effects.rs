@@ -615,10 +615,7 @@ impl Checker {
             .filter(|(_, decl)| !decl.is_pack_list())
             .nth(slot)?
             .0;
-        match arguments.get(position) {
-            Some(TyArg::Val(mojito_types::ct::CtValue::Bool(value))) => Some(*value),
-            _ => None,
-        }
+        arguments.get(position)?.as_bool()
     }
 }
 

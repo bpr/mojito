@@ -116,8 +116,8 @@ pub(super) fn rebind_generator_result(result: &Ty, from: &[ParamDecl], to: &[Par
 /// compares them, and a value it does not compare (a tuple, a frozen struct)
 /// structurally.
 pub(super) fn ty_args_equal(left: &TyArg, right: &TyArg) -> bool {
-    match (left, right) {
-        (TyArg::Val(left), TyArg::Val(right)) => {
+    match (left.as_value(), right.as_value()) {
+        (Some(left), Some(right)) => {
             comparison_holds(InfixOp::Eq, left, right).unwrap_or(left == right)
         }
         _ => left == right,

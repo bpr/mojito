@@ -1737,17 +1737,17 @@ impl Checker {
                     from_out.push(TyArg::Ty(a));
                     to_out.push(TyArg::Ty(b));
                 }
-                (TyArg::Val(a_value), TyArg::Val(b_value))
-                    if matches!(from_deferred[index], TyArg::Val(CtValue::Deferred(_)))
+                (TyArg::Val(_), TyArg::Val(_))
+                    if from_deferred[index].as_deferred().is_some()
                         && from_deferred[index] != *a
                         && to_deferred[index] != *b
                         && !matches!(
-                            (a_value, b_value),
-                            (CtValue::Bool(a), CtValue::Bool(b)) if a != b
+                            (a.as_bool(), b.as_bool()),
+                            (Some(a), Some(b)) if a != b
                         )
                         && !(converts_to_immutable
-                            && matches!(b_value, CtValue::Bool(false))
-                            && matches!(a_value, CtValue::Expr(_))) =>
+                            && b.as_bool() == Some(false)
+                            && a.as_residual().is_some()) =>
                 {
                     from_out.push(from_deferred[index].clone());
                     to_out.push(to_deferred[index].clone());
@@ -1966,31 +1966,31 @@ impl Checker {
             else {
                 continue;
             };
-            let Some(TyArg::Val(bound)) = decls
+            let Some(bound) = decls
                 .iter()
                 .position(|sibling| sibling.id() == &binder.id)
                 .and_then(|index| arguments.get(index))
             else {
                 continue;
             };
-            let traits = match bound {
-                CtValue::Trait(traits) => traits.clone(),
-                CtValue::Expr(expr) => match expr.meta().as_value().map(Ty::kind) {
+            let traits = match (bound.as_value(), bound.as_residual()) {
+                (Some(CtValue::Trait(traits)), _) => traits.clone(),
+                (_, Some(expr)) => match expr.meta().as_value().map(Ty::kind) {
                     Some(TyKind::AnyTrait(traits)) => traits.clone(),
                     _ => continue,
                 },
                 _ => continue,
             };
-            let types: Vec<&Ty> = match argument {
-                TyArg::Ty(ty) => vec![ty],
-                TyArg::Val(CtValue::Tuple(elements)) => elements
+            let types: Vec<&Ty> = match (argument, argument.as_value()) {
+                (TyArg::Ty(ty), _) => vec![ty],
+                (_, Some(CtValue::Tuple(elements))) => elements
                     .iter()
                     .filter_map(|element| match element {
                         CtValue::Type(ty) => Some(ty),
                         _ => None,
                     })
                     .collect(),
-                TyArg::Val(_) | TyArg::Origin(_) => Vec::new(),
+                _ => Vec::new(),
             };
             if let Some(ty) = types
                 .into_iter()
@@ -2167,13 +2167,13 @@ impl Checker {
             .chain(&selected.own_decls)
             .zip(&mut instantiated)
         {
-            if let TyArg::Val(CtValue::Deferred(_)) = argument
+            if argument.as_deferred().is_some()
                 && let Some((_, value)) = selected
                     .own_mutabilities
                     .iter()
                     .find(|(id, _)| id == decl.id())
             {
-                *argument = TyArg::Val(value.clone());
+                *argument = value.clone();
             }
         }
         instantiated
@@ -2218,7 +2218,7 @@ impl Checker {
                         origins.tail(id)
                     }))
                 }
-                TyArg::Val(CtValue::Bool(_)) => defined.clone(),
+                TyArg::Val(_) if defined.as_bool().is_some() => defined.clone(),
                 _ => argument.clone(),
             })
             .collect();
@@ -2261,10 +2261,7 @@ impl Checker {
             }) => decls
                 .iter()
                 .position(|decl| decl.id() == &binder.id)
-                .and_then(|slot| match target.get(slot) {
-                    Some(TyArg::Val(CtValue::Bool(mutable))) => Some(*mutable),
-                    _ => None,
-                }),
+                .and_then(|slot| target.get(slot)?.as_bool()),
             _ => None,
         };
         refinement
@@ -3371,7 +3368,7 @@ struct StructInfo {
     field_origin_arguments: HashMap<String, Vec<(u32, u32)>>,
     /// Associated compile-time facts declared by `comptime NAME = ...` in the
     /// struct body. These live on the type, not on runtime instances.
-    associated: struct_types::MemberMap<CtValue>,
+    associated: struct_types::MemberMap<ParamExpr>,
     /// The declared type of each `associated` value whose annotation names
     /// one (`comptime _types: KGENParamListType[AnyType] = ...`), or the
     /// raw-list type of an unannotated list body (`comptime _cases =
@@ -3511,9 +3508,9 @@ impl StructInfo {
     fn instance_substitution(&self, arguments: &[TyArg]) -> origins::OriginBindings {
         use mojito_types::types::OriginMutability;
         let values: Vec<_> = ParamDecl::aligned_pairs(&self.params, arguments)
-            .filter_map(|(decl, argument)| match (decl, argument) {
-                (ParamDecl::Value { .. }, TyArg::Val(value @ CtValue::Bool(_))) => {
-                    Some((decl.binder().id, value.clone()))
+            .filter_map(|(decl, argument)| match decl {
+                ParamDecl::Value { .. } if argument.as_bool().is_some() => {
+                    Some((decl.binder().id, argument.clone()))
                 }
                 _ => None,
             })
@@ -3757,7 +3754,7 @@ fn instance_with_origin(
     instance: &Ty,
     id: mojito_types::origin::OriginParamId,
     origin: &mojito_types::origin::Origin,
-    mutability: impl Fn(&ParamDecl) -> CtValue,
+    mutability: impl Fn(&ParamDecl) -> TyArg,
 ) -> Ty {
     let Some((name, arguments)) = mojito_types::types::nominal_parts(instance) else {
         return instance.clone();
@@ -3780,8 +3777,8 @@ fn instance_with_origin(
                 ParamDecl::Origin { origin: slot, .. },
                 TyArg::Origin(mojito_types::origin::Origin::Unbound),
             ) if *slot == id => TyArg::Origin(origin.clone()),
-            (_, TyArg::Val(CtValue::Deferred(_))) if governing == Some(decl.id()) => {
-                TyArg::Val(mutability(decl))
+            (_, argument) if argument.as_deferred().is_some() && governing == Some(decl.id()) => {
+                mutability(decl)
             }
             _ => argument.clone(),
         })
@@ -3807,7 +3804,7 @@ enum BodyResult {
 /// clauses attach to the last one — so each type-bodied application validates
 /// arity, bounds, defaults, and declaration constraints through the same
 /// `resolve_use_params` contract as a struct application. A type body is
-/// lowered once to a symbolic template (`TyKind::Param` / `CtValue::Expr`) and
+/// lowered once to a symbolic template (`TyKind::Param` / a residual) and
 /// substituted per application; a Bool body is lowered once to a symbolic
 /// [`GenericConstraint`] and inlined into the consuming proposition per
 /// application. Aliases lower sequentially at declaration, so a body may
@@ -3875,7 +3872,7 @@ struct SelectedConversion {
     own_decls: Vec<ParamDecl>,
     /// The value each of the constructor's own origin `mut=` binders takes
     /// from the origin the source binds it to.
-    own_mutabilities: Vec<(ParamId, CtValue)>,
+    own_mutabilities: Vec<(ParamId, TyArg)>,
     /// The origin each of the constructor's own origin binders takes from
     /// the source (`other: StringSpan[other_origin]`).
     own_origins: HashMap<mojito_types::origin::OriginParamId, mojito_types::origin::Origin>,
@@ -3940,7 +3937,7 @@ enum MemberTemplate {
 /// (`comptime Buf[n: Int] = Fixed[n]`) or a value (`comptime plus[k: Int] =
 /// Self.n + k`). The body is lowered once with the member's own parameters
 /// in scope, so the resulting `template` carries them symbolically
-/// (`TyKind::Param`, `CtValue::Expr`, `Origin::Param`); concrete resolution
+/// (`TyKind::Param`, a residual, `Origin::Param`); concrete resolution
 /// substitutes an application's arguments into it. The raw
 /// `TypeParam`s are retained (rather than classified `ParamDecl`s) so the
 /// argument-to-parameter binding can distinguish type, value, and origin kinds.
@@ -4044,7 +4041,7 @@ impl ParameterizedMember {
 /// monomorphic values with their declared types, and the parameterized members
 /// lowered to their symbolic templates for later concrete substitution.
 type StructAssociatedMembers = (
-    HashMap<String, CtValue>,
+    HashMap<String, ParamExpr>,
     HashMap<String, Ty>,
     HashMap<String, Vec<GenericConstraint>>,
     HashMap<String, ParameterizedMember>,

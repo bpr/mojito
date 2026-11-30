@@ -587,50 +587,6 @@ slice.
     syntax-built reader is deleted).
   - Model: Opus, Not Planned.
 
-- [ ] **R2751 The checker's declarations, validation, reflection, and
-  associated members hold a residual as `CtValue::Expr`**
-
-  The rest of the checker builds and reads `TyArg::Val` by its payload,
-  and stores a residual as `CtValue::Expr` in its own maps.
-  - Sites: `declarations.rs` 42, `comptime_validation.rs` 35,
-    `checker.rs` 16, `reflection.rs` 12, `origins/construct.rs` 10,
-    `origins/subst.rs` 7, `traits.rs` 6, and 15 more in 12 files
-    (`rg -c 'TyArg::Val\(|CtValue::Expr|into_value\(\)|into_held_value'`).
-  - `StructInfo::associated` (`checker.rs`) holds a `ParamExpr`, as
-    upstream's associated member is an attribute.
-  - The solution maps in `declarations.rs`, `traits.rs`, `checker.rs`,
-    and `comptime_validation.rs`, `record_param_value`, and the
-    `CtValue`-returning helpers that hand a residual out
-    (`reflection.rs`, `declarations.rs`) take or return a `ParamExpr`.
-  - The transitional `TyArg::Val(…)` wraps around a possibly residual
-    value: the `place_origins_with` closures (`origins/construct.rs`),
-    `push_param`'s `push_type_pack` call (`declarations.rs`), and
-    `reflected_names_array_ty` (`reflection.rs`).
-  - `TyArg::ct_value` and `TyArg::held`, the bridge between a value
-    argument and a `CtValue` helper, are deleted with their callers'
-    helpers moved to the argument:
-    - `ct_value`: `declarations.rs`'s `value_environment` and the other
-      environment maps (`default_argument`, `omitted_callable_value`),
-      which hold a `TyArg` as the solved maps already do, its
-      `ct_value_ty` read of a solution, and a value pack's argument
-      list; `call_inference.rs`'s `existing_def_clone` (the mangling
-      key's values); and `type_resolution.rs`'s `StructBracket`
-      mutabilities;
-    - `held`: `origin_mutability_slot`, `own_mutability_values`,
-      `deferred_mutability_value`, and `self_param_ct_value`, which
-      return a `TyArg`.
-  - Constraints' associated-member stores (`constraints.rs`, the five
-    `into_held_value`/`into_value` calls building `StructInfo::associated`)
-    go with `StructInfo::associated`.
-  - Stop when `rg 'CtValue::Expr|into_value\(\)|into_held_value|TyArg::held|\.ct_value\(\)'
-    crates/mojito-checker/src` is empty, except `tyarg_is_symbolic`'s
-    element match (R2755's).
-  - Probe: the common probes, `comptime_parameter_sibling_mut_binder.mojo`,
-    and two `reflect[` fixtures print as before.
-  - Plan: `docs/comptime-evaluator-plan.md` §D7, step C.
-  - Depends on R2750 (this touches the call sites of its maps).
-  - Model: Opus, Planned.
-
 - [ ] **R2752 MIR matches a type's value argument by its `CtValue`**
 
   MIR lowering, the verifier, and the text reader build and read
@@ -695,6 +651,12 @@ slice.
     `map_tyargs` maps a residual list's types.
   - Bump the MIR text `VERSION_MINOR`: an open list is written
     `ct_expr(param_list.tabulate…)`.
+  - `TyArg::value_list` and `value_list_elements` build and read the
+    tabulation, so no closed aggregate holds a residual element. The four
+    matches on such an element then go: `tyarg_is_symbolic`
+    (`type_resolution.rs`), `value_is_closed` and
+    `aggregate_application`'s element (`comptime_validation.rs`), and
+    `ct_value_ty`'s `Expr` arm (`traits.rs`).
   - Probe: the common probes, the four `comptime_if_overload_pack_*.mojo`
     fixtures, and `callable_pack_cases.mojo` print as before on both
     backends, and R2753's key check is unchanged.
@@ -727,7 +689,9 @@ slice.
     own (`types.rs` tests, `param_expr/tests.rs`), 34 `TyArg::Val` and 7
     `CtValue::Expr` in `tests/`, and `native-core`'s layout test.
   - File a `divergences` entry: a closed argument keeps no attribute
-    type.
+    type, and neither does a struct's closed associated member, which
+    the checker remakes from the value alone (`associated_member`,
+    `constraints.rs`).
   - Probe: the common probes print as before on both backends, and the
     MIR text of two of them is unchanged.
   - Plan: `docs/comptime-evaluator-plan.md` §D7, step G.
@@ -744,6 +708,14 @@ slice.
   - `solve_value_args`' and `solve_applied_args`' maps,
     `AssocBindings::values`, `DependentValues::named`, and the
     `declarations.rs` solution maps hold a `ParamExpr`.
+  - So do the maps that hold a `TyArg` for the same reason:
+    `declarations.rs`' environment of earlier arguments
+    (`value_environment`, `default_argument`, `omitted_callable_value`,
+    `callable_default_value`) and `trait_solutions`; reflection's
+    answers (`eval_reflection`, `reflection_list`, `record_param_value`);
+    and an origin's `mut=` slot (`origin_mutability_slot`,
+    `OriginBindings::{mutabilities, read_mutabilities}`,
+    `StructBracket::mutabilities`).
   - `ParamBindings::from_named_arguments` folds back into
     `from_named_values`, and `TyArg::binding` into the payload read.
   - Probe: §D7's common probes print as before.

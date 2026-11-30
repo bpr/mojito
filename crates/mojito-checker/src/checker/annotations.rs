@@ -222,11 +222,6 @@ pub(super) fn params_as_args(decls: &[ParamDecl]) -> Vec<TyArg> {
     decls.iter().map(ParamDecl::own_argument).collect()
 }
 
-/// The reference to the value binder `decl`, typed `ty`.
-pub(super) fn value_parameter(decl: &ParamDecl, ty: &Ty) -> CtValue {
-    CtValue::Expr(value_parameter_expr(decl, ty))
-}
-
 /// The reference to the value binder `decl` typed `ty`, at the meta-type its
 /// binder declares: a pack (`*values: Int`) or a raw list is a parameter list.
 pub(super) fn value_parameter_expr(decl: &ParamDecl, ty: &Ty) -> ParamExpr {

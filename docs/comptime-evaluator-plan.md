@@ -384,11 +384,31 @@ sites.
     - Left for later steps: `constraints.rs`'s associated-member stores
       (C), and `tyarg_is_symbolic`'s match on a closed aggregate's
       `CtValue::Expr` elements (G).
-  - **C–E (R2751–R2753).** Each crate moves its sites onto the API, and
-    its own `CtValue` stores of a residual (solution maps, associated
-    members, `InstanceArg::Value`, constraint operands) to `ParamExpr`.
-    A site that may read a type pack's element list asks
-    `type_list_elements` before `as_value` or `as_residual`.
+  - **C (landed, 2026-11-30, R2751).** The rest of the checker builds
+    and reads a value argument through the API, and `TyArg::held` and
+    `TyArg::ct_value` are deleted:
+    - An origin's `mut=` slot value (a `Bool`, a `Deferred` placeholder,
+      or a binder read) is a value argument: `origin_mutability_slot`,
+      `OriginBindings::{mutabilities, read_mutabilities}`, and the
+      brackets' and conversions' mutability lists hold the `TyArg`.
+    - `StructInfo::associated` holds a `ParamExpr`, a closed member as
+      the constant its value alone types (`PACKAGE_FORMAT` 293). R2755's
+      divergence covers the declared attribute type it keeps none of.
+    - Declarations' environment maps, `trait_solutions`, and reflection's
+      answers hold a `TyArg`, as the solved maps do, until R2766.
+    - `TyArg::value_list` builds a value pack's list of its elements'
+      arguments, which R2754 retargets to the tabulation.
+    - Four matches read a residual element of a closed aggregate and are
+      R2754's: `tyarg_is_symbolic`, `value_is_closed`, `ct_value_ty`'s
+      `Expr` arm, and `aggregate_application`'s element.
+    - A type pack's `TypeList` over a trait binder its instance binds
+      closed holds the trait value, no longer the constant wrapped as a
+      residual.
+  - **D–E (R2752–R2753).** Each crate moves its sites onto the API, and
+    its own `CtValue` stores of a residual (`InstanceArg::Value`,
+    constraint operands) to `ParamExpr`. A site that may read a type
+    pack's element list asks `type_list_elements` before `as_value` or
+    `as_residual`.
   - **F (R2754).** An open type list has one form, the tabulation
     `ParamContext::type_list` builds, displayed and keyed by its elements.
     This is the one step that changes a representation.

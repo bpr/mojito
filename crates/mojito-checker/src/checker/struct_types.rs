@@ -282,7 +282,7 @@ pub(super) struct StructTypesSnapshot {
     params: Vec<mojito_types::types::ParamDecl>,
     fields: Vec<(String, Ty)>,
     field_origin_arguments: HashMap<String, Vec<(u32, u32)>>,
-    associated: HashMap<String, mojito_types::ct::CtValue>,
+    associated: HashMap<String, mojito_types::param_expr::ParamExpr>,
     associated_value_types: HashMap<String, Ty>,
     associated_spellings: HashMap<String, mojito_ast::ast::Expr>,
     associated_constraints: HashMap<String, Vec<mojito_types::types::GenericConstraint>>,

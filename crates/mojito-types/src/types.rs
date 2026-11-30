@@ -5051,8 +5051,6 @@ impl std::hash::Hash for TyArg {
 /// [`ParamContext::constant`], [`ParamExpr::into_value`], and
 /// [`ParamExpr::into_held_value`]; the MIR text `value_arg` writer and
 /// reader; and the VM's materialization and crossing of a value argument.
-/// [`Self::held`] and [`Self::ct_value`] bridge to code that still speaks
-/// `CtValue`.
 ///
 /// A site that reads an argument which may be a type pack's element list
 /// asks [`Self::type_list_elements`] before [`Self::as_value`] or
@@ -5082,11 +5080,31 @@ impl TyArg {
         ))
     }
 
-    /// The value argument of a [`CtValue`] a helper that still speaks
-    /// `CtValue` returns, a residual wrapped as [`CtValue::Expr`]. The
-    /// inverse of [`Self::ct_value`], deleted with it (R2751).
-    pub const fn held(value: CtValue) -> Self {
-        Self::Val(value)
+    /// A value pack's list of the arguments its elements bound, closed or
+    /// not: each a type, a value, or a residual. `None` when an element is
+    /// an origin. An open list becomes `ParamContext::type_list`'s
+    /// tabulation with R2754.
+    pub fn value_list(elements: impl IntoIterator<Item = Self>) -> Option<Self> {
+        elements
+            .into_iter()
+            .map(|element| match element {
+                Self::Ty(ty) => Some(CtValue::Type(ty)),
+                Self::Val(value) => Some(value),
+                Self::Origin(_) => None,
+            })
+            .collect::<Option<Vec<_>>>()
+            .map(|elements| Self::Val(CtValue::Tuple(elements)))
+    }
+
+    /// The elements of a list of values ([`Self::value_list`]), each a
+    /// value argument; `None` for any other argument.
+    pub fn value_list_elements(&self) -> Option<Vec<Self>> {
+        match self {
+            Self::Val(CtValue::Tuple(values)) => {
+                Some(values.iter().cloned().map(Self::Val).collect())
+            }
+            _ => None,
+        }
     }
 
     /// The value argument a binder no argument decides yet holds.
@@ -5129,6 +5147,14 @@ impl TyArg {
     pub const fn as_deferred(&self) -> Option<&ParamRef> {
         match self {
             Self::Val(CtValue::Deferred(binder)) => Some(binder),
+            _ => None,
+        }
+    }
+
+    /// The closed `Bool` this value argument holds.
+    pub const fn as_bool(&self) -> Option<bool> {
+        match self {
+            Self::Val(CtValue::Bool(value)) => Some(*value),
             _ => None,
         }
     }
@@ -5203,6 +5229,15 @@ impl TyArg {
         }
     }
 
+    /// Whether this value argument names the binder `binder` anywhere
+    /// below it ([`value_names_binder`]).
+    pub fn names_binder(&self, binder: &ParamRef) -> bool {
+        match self {
+            Self::Val(value) => value_names_binder(value, binder),
+            Self::Ty(_) | Self::Origin(_) => false,
+        }
+    }
+
     /// Whether this value argument is a trait, or a residual over a
     /// trait-valued binder.
     pub fn is_trait_valued(&self) -> bool {
@@ -5241,16 +5276,6 @@ impl TyArg {
     /// parameter, or a deferred slot anywhere below it.
     pub fn is_symbolic(&self) -> bool {
         self.is_value() && ty_arg_symbolic_in(self, false)
-    }
-
-    /// The compile-time value this argument binds in a CTFE/elaboration
-    /// scope. Origins erase from runtime state and bind no value.
-    pub fn ct_value(&self) -> Option<CtValue> {
-        match self {
-            Self::Ty(ty) => Some(CtValue::Type(ty.clone())),
-            Self::Val(value) => Some(value.clone()),
-            Self::Origin(_) => None,
-        }
     }
 
     fn value_query(&self, value: fn(&CtValue) -> bool, residual: fn(&ParamExpr) -> bool) -> bool {

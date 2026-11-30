@@ -495,8 +495,7 @@ impl Checker {
                 let read_through = |binder: &mojito_types::param_expr::ParamId| {
                     ParamDecl::aligned_pairs(&info.params, arguments).any(
                         |(candidate, argument)| {
-                            candidate.id() == binder
-                                && matches!(argument, TyArg::Val(CtValue::Bool(false)))
+                            candidate.id() == binder && argument.as_bool() == Some(false)
                         },
                     )
                 };

@@ -206,16 +206,18 @@ impl Checker {
         let mutability = match callee_ref.mutability {
             SigMutability::Immutable => SigMutability::Immutable,
             SigMutability::Mutable => SigMutability::Mutable,
-            SigMutability::BoolParam(index) => match receiver_args.get(index) {
-                Some(TyArg::Val(mojito_types::ct::CtValue::Bool(value))) => {
-                    if *value {
-                        SigMutability::Mutable
-                    } else {
-                        SigMutability::Immutable
+            SigMutability::BoolParam(index) => {
+                match receiver_args.get(index).and_then(TyArg::as_bool) {
+                    Some(value) => {
+                        if value {
+                            SigMutability::Mutable
+                        } else {
+                            SigMutability::Immutable
+                        }
                     }
+                    _ => SigMutability::Infer,
                 }
-                _ => SigMutability::Infer,
-            },
+            }
             SigMutability::Infer => SigMutability::Infer,
         };
         Ok(Some(RefSig {
@@ -326,10 +328,8 @@ impl Checker {
             return None;
         };
         let refinement = mojito_types::types::nominal_parts(sig.refined_self.as_ref()?)?.1;
-        let declared_mut = match ParamDecl::source_argument(&info.params, &refinement, mut_slot)? {
-            TyArg::Val(CtValue::Bool(mutable)) => *mutable,
-            _ => return None,
-        };
+        let declared_mut =
+            ParamDecl::source_argument(&info.params, &refinement, mut_slot)?.as_bool()?;
         let Some(TyArg::Origin(template)) =
             ParamDecl::source_argument(&info.params, &refinement, origin_slot)
         else {
@@ -337,10 +337,8 @@ impl Checker {
         };
         let own: Vec<mojito_types::origin::OriginParamId> =
             super::declared_origin_binders(&sig.declared).collect();
-        let callee_mut = match ParamDecl::source_argument(&info.params, arguments, mut_slot) {
-            Some(TyArg::Val(CtValue::Bool(mutable))) => Some(*mutable),
-            _ => None,
-        };
+        let callee_mut =
+            ParamDecl::source_argument(&info.params, arguments, mut_slot).and_then(TyArg::as_bool);
         Some((|| {
             if callee_mut.is_some_and(|mutable| mutable != declared_mut) {
                 return Err(crate::checker::declarations::no_constructor_match(head));

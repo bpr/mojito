@@ -2432,7 +2432,10 @@ impl Checker {
                 (ParamDecl::Type { .. }, TyArg::Ty(ty)) => {
                     values.push(CtValue::Type(ty.clone()));
                 }
-                (ParamDecl::Value { .. }, TyArg::Val(_)) => values.extend(argument.ct_value()),
+                (ParamDecl::Value { .. }, TyArg::Val(_)) => match argument.as_value() {
+                    Some(value) => values.push(value.clone()),
+                    None => return None,
+                },
                 _ => return None,
             }
         }
@@ -2894,7 +2897,7 @@ impl Checker {
             explicit
                 .mutabilities()
                 .iter()
-                .filter_map(|bound| Some((&bound.id, bound.value.as_value()?))),
+                .map(|bound| (&bound.id, &bound.value)),
             explicit.origins(),
         );
         let immutable: Vec<_> = fixed

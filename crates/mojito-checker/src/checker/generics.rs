@@ -1295,7 +1295,7 @@ impl Checker {
                     _ => None,
                 })?;
                 let (_, origin) = origins.iter().find(|(id, _)| *id == governed)?;
-                Some(TyArg::held(self.origin_mutability_slot(decl, origin, None)))
+                Some(self.origin_mutability_slot(decl, origin, None))
                     .filter(|value| value.as_deferred().is_none())
             });
             let read = value.and_then(|value| value.binding(&self.param_context));

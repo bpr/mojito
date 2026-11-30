@@ -1677,7 +1677,7 @@ impl Checker {
                 })?;
                 element.instantiated_args = self.declared_call_arguments(
                     &accessor.declared,
-                    &[TyArg::Val(CtValue::Int(index))],
+                    &[TyArg::value(CtValue::Int(index))],
                     &HashMap::new(),
                     None,
                 );

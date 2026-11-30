@@ -754,7 +754,10 @@ impl Checker {
             .structs
             .get(mojito_symbol::symbol::specialization_template(instance).unwrap_or(instance))?;
         if info.methods.contains_key(field)
-            || !matches!(info.associated.get(field), Some(CtValue::Type(_)))
+            || info
+                .associated
+                .get(field)
+                .is_none_or(|member| member.as_type().is_none())
         {
             return None;
         }

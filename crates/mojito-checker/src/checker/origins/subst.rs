@@ -23,7 +23,7 @@ pub(in crate::checker) type BinderMutability<'a> =
 pub(in crate::checker) struct OriginBindings {
     pub(in crate::checker) origins:
         HashMap<mojito_types::origin::OriginParamId, mojito_types::origin::Origin>,
-    pub(in crate::checker) mutabilities: HashMap<mojito_types::origin::OriginParamId, CtValue>,
+    pub(in crate::checker) mutabilities: HashMap<mojito_types::origin::OriginParamId, TyArg>,
     /// The `mut=` binder of the bound list that governs each origin binder
     /// (`m` in `o: Origin[mut=m]`), whose read in a type binds with its
     /// origin ([`Self::govern`]).
@@ -32,7 +32,7 @@ pub(in crate::checker) struct OriginBindings {
     /// binder its parameter's slot reads (`Span[m, T, o]` against
     /// `Span[True, Int, origin_of(xs)]` binds `m` to `True`), by binder,
     /// until [`Self::govern`] learns which origin each governs.
-    pub(in crate::checker) read_mutabilities: HashMap<mojito_types::param_expr::ParamId, CtValue>,
+    pub(in crate::checker) read_mutabilities: HashMap<mojito_types::param_expr::ParamId, TyArg>,
 }
 
 impl OriginBindings {
@@ -108,11 +108,11 @@ impl OriginBindings {
         id: mojito_types::origin::OriginParamId,
     ) -> Option<mojito_types::origin::Mutability> {
         use mojito_types::origin::Mutability;
-        match self.mutabilities.get(&id)? {
-            CtValue::Bool(mutable) => Some(Mutability::of(*mutable)),
-            CtValue::Deferred(binder) => Mutability::of_mut_argument(binder),
-            _ => None,
-        }
+        let argument = self.mutabilities.get(&id)?;
+        argument
+            .as_bool()
+            .map(Mutability::of)
+            .or_else(|| argument.as_deferred().and_then(Mutability::of_mut_argument))
     }
 
     /// `origin` with each bound binder but those `held` substituted.
@@ -140,10 +140,13 @@ impl OriginBindings {
     ) -> mojito_types::origin::Origin {
         use mojito_types::origin::Origin;
         match origin {
-            Origin::Param(id) if self.mutabilities.get(id) == Some(&CtValue::Bool(false)) => self
-                .origins
-                .get(id)
-                .map_or_else(|| origin.clone(), |bound| Origin::immutable(bound.clone())),
+            Origin::Param(id)
+                if self.mutabilities.get(id).and_then(TyArg::as_bool) == Some(false) =>
+            {
+                self.origins
+                    .get(id)
+                    .map_or_else(|| origin.clone(), |bound| Origin::immutable(bound.clone()))
+            }
             _ => self.bind_origin(origin, &[]),
         }
     }
@@ -151,29 +154,28 @@ impl OriginBindings {
     /// A `mut` argument reading a binder's `mut` this binds, substituted:
     /// the `$origin_mut` read of a bound binder, or the read of the `mut=`
     /// binder governing one ([`Self::govern`]).
-    fn bind_mut_argument(&self, value: &CtValue) -> CtValue {
-        match value {
-            CtValue::Deferred(binder)
-                if let Some(mojito_types::origin::Mutability::Param(id)) =
-                    mojito_types::origin::Mutability::of_mut_argument(binder) =>
-            {
+    fn bind_mut_argument(&self, value: &TyArg) -> TyArg {
+        let deferred = value.as_deferred().and_then(|binder| {
+            match mojito_types::origin::Mutability::of_mut_argument(binder)? {
+                mojito_types::origin::Mutability::Param(id) => Some(id),
+                _ => None,
+            }
+        });
+        let governed = || {
+            value
+                .as_residual()
+                .and_then(ParamExpr::as_decl_ref)
+                .and_then(|reference| self.governing.get(&reference.id).copied())
+        };
+        deferred.or_else(governed).map_or_else(
+            || value.clone(),
+            |id| {
                 self.mutabilities
                     .get(&id)
                     .cloned()
                     .unwrap_or_else(|| value.clone())
-            }
-            CtValue::Expr(read)
-                if let Some(id) = read
-                    .as_decl_ref()
-                    .and_then(|reference| self.governing.get(&reference.id)) =>
-            {
-                self.mutabilities
-                    .get(id)
-                    .cloned()
-                    .unwrap_or_else(|| value.clone())
-            }
-            other => other.clone(),
-        }
+            },
+        )
     }
 
     /// The binders whose `mut` the arguments read and this leaves
@@ -185,18 +187,15 @@ impl OriginBindings {
     ) -> Vec<mojito_types::origin::OriginParamId> {
         arguments
             .iter()
-            .filter_map(|argument| match argument {
-                TyArg::Val(CtValue::Deferred(binder)) => {
-                    match mojito_types::origin::Mutability::of_mut_argument(binder)? {
-                        mojito_types::origin::Mutability::Param(id)
-                            if !self.mutabilities.contains_key(&id) =>
-                        {
-                            Some(id)
-                        }
-                        _ => None,
+            .filter_map(|argument| {
+                match mojito_types::origin::Mutability::of_mut_argument(argument.as_deferred()?)? {
+                    mojito_types::origin::Mutability::Param(id)
+                        if !self.mutabilities.contains_key(&id) =>
+                    {
+                        Some(id)
                     }
+                    _ => None,
                 }
-                _ => None,
             })
             .collect()
     }
@@ -750,9 +749,7 @@ pub(in crate::checker) fn substitute_struct_origins(ty: &Ty, bindings: &OriginBi
                             TyArg::Origin(origin) if bind => {
                                 TyArg::Origin(bindings.bind_origin(origin, &held))
                             }
-                            TyArg::Val(value) if bind => {
-                                TyArg::Val(bindings.bind_mut_argument(value))
-                            }
+                            TyArg::Val(_) if bind => bindings.bind_mut_argument(argument),
                             other => other.clone(),
                         })
                         .collect(),
@@ -799,7 +796,7 @@ pub(in crate::checker) fn substitute_struct_origins(ty: &Ty, bindings: &OriginBi
                 .map(|argument| match argument {
                     TyArg::Ty(ty) => TyArg::Ty(recur(ty)),
                     TyArg::Origin(origin) => TyArg::Origin(bindings.bind_member_origin(origin)),
-                    TyArg::Val(value) => TyArg::Val(bindings.bind_mut_argument(value)),
+                    TyArg::Val(_) => bindings.bind_mut_argument(argument),
                 })
                 .collect(),
         }),
@@ -1232,13 +1229,13 @@ fn inferred_mut_argument(
     id: mojito_types::origin::OriginParamId,
     origin: &mojito_types::origin::Origin,
     binder_mutability: BinderMutability<'_>,
-) -> Option<CtValue> {
+) -> Option<TyArg> {
     use mojito_types::origin::{Mutability, Origin};
     if matches!(origin, Origin::Unbound) {
         return None;
     }
     if let Some(expression) = origin.symbolic_cast_mutability() {
-        return Some(CtValue::Expr(expression.clone()));
+        return Some(TyArg::expr(expression.clone()));
     }
     let symbolic = origin.uncast().binder_mutability().or_else(|| {
         matches!(origin.uncast().projection_base(), Origin::SelfParam)
@@ -1252,7 +1249,7 @@ fn inferred_mut_argument(
         Some(mutability) => mutability,
         None => symbolic.or_else(|| origin.static_mutability().map(Mutability::of))?,
     };
-    Some(mutability.mut_argument())
+    Some(TyArg::value(mutability.mut_argument()))
 }
 
 /// Whether `ty` is an application with a symbolic-cast origin argument

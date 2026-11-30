@@ -56,7 +56,7 @@ impl Checker {
         // The callee's name and the fixed-argument count are closed values,
         // which the call carries as parameter attributes.
         let mut attributes = vec![None; param_args.len()];
-        attributes[0] = Some(TyArg::Val(CtValue::Str(callee_name.clone())));
+        attributes[0] = Some(TyArg::value(CtValue::Str(callee_name.clone())));
         attributes[1] = bracket_attribute(return_arg, &TyArg::Ty(ret.clone()));
         if !ffi::accepts_ret(row.ret, &ret) {
             return Err(TypeError::TypeMismatch {
@@ -66,7 +66,7 @@ impl Checker {
             });
         }
         let mut arguments = vec![
-            TyArg::Val(CtValue::Str(callee_name.clone())),
+            TyArg::value(CtValue::Str(callee_name.clone())),
             TyArg::Ty(ret.clone()),
         ];
         for (position, extra) in param_args.iter().enumerate().skip(2) {
@@ -76,8 +76,8 @@ impl Checker {
                         kind: ExprKind::Int(literal),
                         ..
                     }) => literal.wrapping_signed(64).inspect(|fixed| {
-                        arguments.push(TyArg::Val(CtValue::Int(*fixed)));
-                        attributes[position] = Some(TyArg::Val(CtValue::Int(*fixed)));
+                        arguments.push(TyArg::value(CtValue::Int(*fixed)));
+                        attributes[position] = Some(TyArg::value(CtValue::Int(*fixed)));
                     }),
                     _ => None,
                 },

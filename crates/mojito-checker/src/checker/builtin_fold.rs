@@ -144,13 +144,15 @@ impl Checker {
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
+            let resolved: Vec<_> = resolved
+                .into_iter()
+                .map(|(member, ty, spelling)| (member, self.param_context.type_shape(ty), spelling))
+                .collect();
             let Some(info) = self.structs.get_mut(name) else {
                 continue;
             };
-            for (member, ty, spelling) in resolved {
-                info.associated
-                    .entry(member.clone())
-                    .or_insert(CtValue::Type(ty));
+            for (member, shape, spelling) in resolved {
+                info.associated.entry(member.clone()).or_insert(shape);
                 info.associated_spellings.entry(member).or_insert(spelling);
             }
         }
