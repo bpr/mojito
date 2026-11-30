@@ -332,7 +332,7 @@ impl Checker {
         // `SIMDLength(16)`), and a method signature would read struct
         // members no demand registers before the traits phase, where
         // upstream folds a builtin at its call.
-        self.register_builtin_result_members(stmts);
+        self.register_signature_type_members(stmts);
         self.classify_applicable_signatures(stmts, None)?;
         self.fold_builtin_bodies(stmts)?;
         self.reclassify_signatures_over_folded_builtins(stmts)?;

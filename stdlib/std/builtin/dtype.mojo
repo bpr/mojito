@@ -8,10 +8,7 @@
 #
 # `struct DType` omits `KeyElement` from its conformances, which the bundled
 # library does not declare (R237); `Equatable`, `Hashable`, and
-# `ImplicitlyCopyable` answer its parts. Its keyword `__init__` spells its
-# parameter `!kgen.dtype` directly where upstream writes
-# `Self._mlir_type`, which a compile-time construction of the struct's own
-# `comptime` members cannot resolve yet (R2007).
+# `ImplicitlyCopyable` answer its parts.
 """Implements the DType class.
 
 These are Mojo built-ins, so you don't need to import them.
@@ -332,7 +329,7 @@ struct DType(
     # ===-------------------------------------------------------------------===#
 
     @always_inline("builtin")
-    def __init__(out self, *, mlir_value: __mlir_type.`!kgen.dtype`):
+    def __init__(out self, *, mlir_value: Self._mlir_type):
         """Construct a DType from MLIR dtype.
 
         Args:

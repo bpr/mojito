@@ -3080,8 +3080,11 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   converts a literal beside a `SIMD` operand (`literal_at`). A builtin method returning a `comptime`
   member type of `Self` (`Self._Mask`) is applicable, the member
   registered before signatures classify
-  (`register_builtin_result_members`, run in `check_program` before
-  `classify_applicable_signatures`); a construction through it is
+  (`register_signature_type_members`, run in `check_program` before
+  `classify_applicable_signatures`), as is a member a field or a method
+  parameter is typed by (`Self._mlir_type`), so `DType`'s keyword
+  initializer classifies and folds and a struct's own `comptime`
+  constructions apply it; a construction through it is
   `type_member_construction`'s, whose spelled instance `called_application`
   passes to `selected_application_at`; a `!kgen.simd` storage is a
   `parameter_value_type`, so `SIMD(mlir_value=s)` applies; and

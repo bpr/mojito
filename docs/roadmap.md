@@ -324,7 +324,7 @@ slice.
     body is still pending, and served by folding that body.
   - Then call `DemandDriver::open_struct_types` at the end of the shells
     phase, pass the driver to the four items, and delete
-    `register_builtin_result_members` and `resolved_builtin_struct_fields`
+    `register_signature_type_members` and `resolved_builtin_struct_fields`
     (`checker/builtin_fold.rs`).
   - Typing a fold-body call at run time writes the span's
     `folded_builtin_calls` entry, which the body check later reads: keep
@@ -6007,33 +6007,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     address_space=_]' is not concrete", where the pin accepts it.
   - Found while landing R2410 (2026-11-21).
   - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R2007 A struct's `comptime` member that constructs the struct
-  through an initializer typed by a struct alias does not evaluate**
-
-  `comptime int64 = DT(mlir_value=…)` over `def __init__(out self, *,
-  mlir_value: Self._mlir_type)` fails "not a compile-time Int constant:
-  not an associated comptime expression", where the pin builds the member.
-  - Since R2741, the member's call check registers the initializer on
-    demand and types the construction. But a construction records no call
-    contract (R2756), so `selection_at` still binds it against the
-    syntax-built table.
-  - Cause: that table's entry is classified by
-    `classify_applicable_signatures` (`comptime_validation.rs`) before the
-    struct's own `comptime` members register, so `Self._mlir_type` does
-    not resolve and `applied_arguments` finds no signature.
-  - The same initializer with its parameter spelled `!kgen.dtype`
-    directly (a scalar slot), or typed `index`, evaluates.
-  - Probe: `target/probes/R2741/r2007.mojo`, upstream's `struct DType`
-    cut down to a user `struct DT`, fails so at its member `comptime
-    bool`.
-  - Probe: the bundled `struct DType`'s keyword `__init__` spells
-    `!kgen.dtype` where upstream writes `Self._mlir_type`
-    (`stdlib/std/builtin/dtype.mojo`'s header); restore upstream's
-    spelling once this lands.
-  - Depends on R2756 (the construction applies its call contract, not the
-    table's entry).
   - Model: Opus, Not Planned.
 
 - [ ] **R1942 A lifted compile-time expression calling a local
@@ -13228,26 +13201,20 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on R65, R2221.
   - Model: Opus, Planned.
 
-- [ ] **R2008 No builtin body of the bundled `struct DType` folds in the
-  checker**
+- [ ] **R2008 No builtin body of the bundled `struct DType` but its
+  keyword `__init__` folds in the checker**
 
-  Every `@always_inline("builtin")` body of `stdlib/std/builtin/dtype.mojo`
+  Every other `@always_inline("builtin")` body of `stdlib/std/builtin/dtype.mojo`
   stays unfolded in `fold_builtin_bodies` (`checker/builtin_fold.rs`), so a
   compile-time `DType` predicate leans on the hand-written
   `ParamContext::dtype_predicate` where upstream's
   `foldInlineBuiltinFunction` folds the declared body.
-  - The unfolded bodies: `__init__`, `_from_ui8`, `_as_ui8`, `__eq__`,
+  - The unfolded bodies: `_from_ui8`, `_as_ui8`, `__eq__`,
     `__ne__`, both `_match` overloads, every `is_*`, and
     `_is_non_index_integral`.
-  - Cause: `declared_fields` reads `var _mlir_value: Self._mlir_type`
-    before the struct's own `comptime _mlir_type` registers, so
-    `bind_struct_slots` and `constructed_fields` return `None` for every
-    member. Register the parameterless type-valued `comptime` members a
-    struct's field types read before bodies fold, as
-    `register_builtin_result_members` does for `Self.X` results.
-  - Check whether that registration also closes R2007 (the same
-    `Self._mlir_type` read, at the initializer's parameter). If it does,
-    restore upstream's spelling of the keyword `__init__` and delete R2007.
+  - `__init__` folds: `register_signature_type_members` registers the
+    `Self._mlir_type` its field and parameter read before bodies fold
+    (R2007).
   - Cause: `ApplicableShape::applicable` (`comptime_validation.rs`) admits
     no `` __mlir_type.`!kgen.scalar<dt>` `` slot or result, so `_as_ui8`
     and `_match(self, mask: !kgen.scalar<ui8>)` are not applicable.

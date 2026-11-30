@@ -8199,7 +8199,7 @@ impl ApplicableShape<'_> {
                 // (`SIMD.reduce_max`'s `Self._T[size_out]`), resolved in its
                 // struct's member scope as the signature classifies. A
                 // builtin's bare member is registered before its body folds
-                // ([`Checker::register_builtin_result_members`]); no other
+                // ([`Checker::register_signature_type_members`]); no other
                 // callable's member is needed sooner.
                 ExprKind::None => ret.clone(),
                 _ if names_result_type(ret) => ret.clone(),

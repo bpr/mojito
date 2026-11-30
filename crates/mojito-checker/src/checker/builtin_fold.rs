@@ -100,16 +100,19 @@ impl Checker {
         }
     }
 
-    /// Register each `comptime` type member (`comptime _Mask = SIMD[.bool,
-    /// Self.length]`) that a builtin method of its struct returns as
-    /// `Self.name`, before the method's signature classifies and its body
-    /// folds, as the pin resolves a member on demand; the struct's other
-    /// members register with its member types. A member whose body does
-    /// not resolve yet waits for them.
-    pub(super) fn register_builtin_result_members(&mut self, stmts: &[Stmt]) {
+    /// Register each `comptime` type member its struct's signature reads
+    /// as `Self.name` — a field's type (`var _mlir_value: Self._mlir_type`),
+    /// a method parameter's type (`mlir_value: Self._mlir_type`), or a
+    /// builtin method's result (`comptime _Mask = SIMD[.bool,
+    /// Self.length]`) — before the methods' signatures classify and their
+    /// bodies fold, as the pin resolves a member on demand; the struct's
+    /// other members register with its member types. A member whose body
+    /// does not resolve yet waits for them.
+    pub(super) fn register_signature_type_members(&mut self, stmts: &[Stmt]) {
         for statement in stmts {
             let StmtKind::Struct {
                 name,
+                fields,
                 associated,
                 methods,
                 ..
@@ -117,26 +120,27 @@ impl Checker {
             else {
                 continue;
             };
-            let returned: Vec<&mojito_ast::ast::StructComptime> = associated
+            let read: Vec<&mojito_ast::ast::StructComptime> = associated
                 .iter()
                 .filter(|member| member.params.is_empty() && member.ty.is_none())
                 .filter(|member| {
-                    methods.iter().any(|method| {
-                        value_result(method.ret.as_ref(), method.ret_reference.as_ref())
-                            .and_then(Expr::self_member)
-                            == Some(member.name.as_str())
-                            && InlineLevel::of(&method.decorators)
-                                .is_ok_and(|level| level == InlineLevel::Builtin)
-                    })
+                    let named = |ty: &Expr| ty.self_member() == Some(member.name.as_str());
+                    fields.iter().any(|field| named(&field.ty))
+                        || methods.iter().any(|method| {
+                            method.params.iter().any(|param| named(&param.ty))
+                                || value_result(method.ret.as_ref(), method.ret_reference.as_ref())
+                                    .is_some_and(named)
+                                    && InlineLevel::of(&method.decorators)
+                                        .is_ok_and(|level| level == InlineLevel::Builtin)
+                        })
                 })
                 .collect();
-            if returned.is_empty() {
+            if read.is_empty() {
                 continue;
             }
             let resolved = self
                 .in_struct_scope(statement, |checker| {
-                    returned
-                        .iter()
+                    read.iter()
                         .filter_map(|member| {
                             let ty = checker.emit_expr_type(&member.value).ok()?;
                             Some((member.name.clone(), ty, member.value.clone()))

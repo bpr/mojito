@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A struct's own `comptime` member constructs the struct through an
+  initializer whose parameter is typed by one of its `comptime` type
+  members (`comptime bool = DT(mlir_value=…)` over `__init__(out self, *,
+  mlir_value: Self._mlir_type)`), where it failed "not an associated
+  comptime expression": a type member a field or a method parameter
+  reads as `Self.name` registers before signatures classify. The bundled
+  `DType`'s keyword `__init__` takes upstream's `Self._mlir_type`
+  spelling, and its builtin body now folds (R2007).
+
 - A trait may refine one declared below it (`trait Later(Base)` above
   `trait Base`): the refined trait registers on demand, where the check
   reported a compiler invariant violation. Two traits refining each other
