@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2740**.
+Next free ID: **R2745**.
 
 ## Ordered Work
 
@@ -158,48 +158,138 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2696 The compile-time call table re-reads each callable's
-  signature from syntax**
+- [ ] **R2740 A compile-time call binds its arguments again against the
+  syntax-built table instead of applying the call check's contract**
+
+  `selection_at` (`checker/comptime_validation.rs`) re-binds a call's
+  arguments against its `ApplicableFunction` entry (`applied_arguments`),
+  even where the call check already resolved and bound the call. Upstream's
+  `CallEmitter::emitCallInParamContext` wraps the call that was already
+  bound in `#pop.apply`, with no second binder.
+  - `RunTimeTyping` carries the call's `selected_call`
+    (`CheckedCallContract`), read before `evaluating` erases it, as
+    `callee` is read today.
+  - With a contract, the application's callee is `target`, its own
+    arguments come from `instantiated_args` over `param_decls`, each
+    run-time argument from `arguments[i].source` at `parameter_ty` (a
+    display through `display_application`, a `ref` one through
+    `store_to_mem`), and its result is `result_ty`.
+  - A contract means the check accepted the call, `where` clauses
+    included, so `application_constraint_failure` does not run on that
+    path. `raises` comes from the contract.
+  - The table path stays only for a call with no contract, which R2741
+    removes.
+  - Probe: `target/probes/plans/D/*.mojo` and the R2696 probes
+    (`target/probes/R2696/`: `sig`, `slotfn`, `typearg`, `twofn`, `dflt`,
+    `intres`, `method`, `closed4`, `closed8`, `closed9`, and `r396_*`) keep
+    their output, which is the pin's.
+  - Probe: a temporary trace on the table path fires only in the
+    declaration phases before `declarations.functions`.
+  - Plan: `docs/comptime-evaluator-plan.md` §D4.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2741 A callee's signature registers only in its own declaration
+  phase, so a compile-time call made earlier has no contract**
+
+  A method's signature registers in `declarations.signatures` and a module
+  `def`'s in `declarations.functions`, but about 2,900 of the bundled
+  library's 8,182 compile-time selections run earlier: in the builtin
+  folds, aliases, traits, and struct types. They fall back to the
+  syntax-built table, and tied candidates fall back to `selection_at`'s own
+  ranking (`overload_support::overload_rank`). Upstream's `Signatures.cpp`
+  emits a signature when a use first needs it.
+  - Lever: the restart model `MethodTable` already uses inside the
+    signatures phase (`take_method_demands`, `resolve_demanded_group`).
+    Every struct's method groups are pending from the shells phase on. A
+    run-time typing that reads a pending group records the demand, and
+    the phase item that typed the call is retried after the phase driver
+    registers the group. A module `def` gets the same per-`def` demand,
+    generalizing `declare_functions_comptime_reads`.
+  - A retried item rolls back what its failed attempt recorded, as
+    `register_method_signature` does (`checker/traits.rs`).
+  - Probe: while the library packages, a trace on `selection_at` shows no
+    ranked selection and no selection without a contract. Then delete the
+    ranking (`overload_rank` itself stays for call inference).
+  - Probe: the library's `SIMD.MAX = Self(_max_or_inf[Self.dtype]())`,
+    `SIMD.__bool__`'s `Self(0)`, `SIMD.__init__`'s `comptime res`, and
+    `std.hash`'s `default_hasher` over `SIMD[DType.uint64, 4](0)` package
+    without the ranking. So do the 60 ranked `SIMDLength` constructions
+    in `std/simd.mojo` during the builtin folds.
+  - Probe: R2007's.
+  - If method groups and module `def`s do not both land in one session,
+    split the module `def`s into an entry that depends on this one.
+  - Closes R2007, and makes the registered signature's emitter reachable
+    from type resolution, the lever R2075 names.
+  - Plan: `docs/comptime-evaluator-plan.md` §D4.
+  - Depends on R2740.
+  - Model: Opus, Planned.
+
+- [ ] **R2742 Builtin bodies fold over syntax-classified slots, and the
+  package serializes the whole compile-time call table**
+
+  `fold_builtin_bodies` (`checker/builtin_fold.rs`) binds a builtin's body
+  over `ApplicableFunction::argument_slots`, which the syntax table
+  classifies, and the package stores every table entry
+  (`Table::ApplicableFunctions`, `mojito-checked/src/package.rs`).
+  Upstream's `foldInlineBuiltinFunction` folds over the resolved callee's
+  own signature.
+  - The fold's binders come from the registered signature: `MethodSig`'s
+    `declared`, `params`, and `variadic` for a method, the `def`'s
+    `generic_parameters` and `Ty::Func` for a module `def`.
+  - The table shrinks to a per-symbol record of the folded body, its
+    assertions, and its inline level. `Table::ApplicableFunctions`
+    becomes that record's table, `checker/interface.rs`'s 8 uses move to
+    it, and `PACKAGE_FORMAT` is bumped.
+  - Sites: `builtin_fold.rs`'s 6 `argument_slots` reads,
+    `folded_builtin_body`, `bind_struct_slots`, `folded_construction`,
+    `applicable_signature_rejection`, and `mark_asserting_builtins`.
+  - Probe: the library packages, and
+    `assets/ok/always_inline_builtin_arithmetic_fold.mojo` and
+    `simd_operator_dunder_application.mojo` keep their output.
+  - Plan: `docs/comptime-evaluator-plan.md` §D4.
+  - Depends on R2741.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2743 The checker keeps a second, syntax-built signature reader for
+  compile-time calls**
 
   `applicable_declarations` and `ApplicableShape::applicable`
-  (`checker/comptime_validation.rs`, lines 1170–1450 and 7617–7800) build
-  `ApplicableFunction` slots from AST parameters. That is a second
-  signature reader beside the registered one, with its own exclusions.
-  - It drops a callee with a callable binder, so `g[mk[inc](4)]()`
-    fails "not an associated comptime expression", where the pin prints
-    `5` (`target/probes/plans/D/callable.mojo`).
-  - It resolves slots before a struct's `comptime` members register
-    (`classify_applicable_signatures`, `reclassify_signatures_over_folded_builtins`),
-    and it emits `where` clauses from a rebuilt scope
-    (`compile_application_constraints`, `in_signature_clause_scope`).
-  - Delete those, plus `SlotType` (22 uses) and `declares_slot_type` (5).
-    An application reads the selected overload's registered signature at
-    first demand.
-  - Rejections narrow to the pin's (`emitCallInParamContext`): raising,
-    async, a dynamic argument, and an unmaterializable origin. Anything else
-    the elaborator cannot run is rejected explicitly and listed in
-    `docs/non-goals.md`.
-  - The package (`mojito-checked/package.rs`, `interface.rs`'s 8 uses)
-    keeps only what `fold_builtin_bodies` needs, so `PACKAGE_FORMAT` is
-    bumped.
-  - A call evaluated before its callee's struct registers its
-    initializers has no run-time overload (its typing reports
-    `NoConstructor("SIMD")`), so `selection_at` still ranks tied
-    candidates itself (`overload_support::overload_rank`). Delete that
-    ranking once the overload resolves at first demand.
-  - Probe: the bundled library's `SIMD.MAX = Self(_max_or_inf[Self.dtype]())`,
-    `SIMD.__bool__`'s `Self(0)`, `SIMD.__init__`'s `comptime res =
-    SIMD[Self.dtype, Self.length](0)`, and `std.hash`'s `default_hasher`
-    over `SIMD[DType.uint64, 4](0)` package without the ranking.
-  - Probe: a vector-alias construction (`U256(0)`, `Int32(n)`, `V(5, 6)`)
-    still goes through `Checker::staged_simd_construction` and
-    `literal_initializer_body` (`checker/constraints.rs`). Deleting both
-    stops the bundled library from packaging, for the same reason.
-  - Closes R396 (`conv.mojo` prints `2` at the pin), R2007, R2075, and
-    R1731.
+  (`checker/comptime_validation.rs`) build `ApplicableFunction` slots from
+  AST parameters, beside the registered signature, with their own
+  classification (`classify_applicable_signatures`,
+  `reclassify_signatures_over_folded_builtins`) and a `where`-clause
+  emission from a rebuilt scope (`compile_application_constraints`,
+  `in_signature_clause_scope`). Once R2740–R2742 land, no call reads it.
+  - Delete `ApplicableShape`, `SlotType`, `declares_slot_type`,
+    `names_result_type`, `ApplicableParameter`, `ApplicableCollector`,
+    `AppliedSignature`, `classify_entry`, `classified_symbol`,
+    `applied_signature`, `applied_arguments`, and `grouped_arguments`.
+  - Delete `classify_applicable_signatures` (and its calls in
+    `checker/statements.rs`, `settle_constructing_aliases`, and
+    `settle_struct_type_dependents`),
+    `reclassify_signatures_over_folded_builtins`,
+    `compile_application_constraints`, `in_signature_clause_scope`, and
+    the `emitted_*_constraints` / `publish_*_constraints` pairs: a
+    registered signature compiles its clauses once, at its emission.
+  - `list_nested_application`'s entries become the nested `def`'s
+    registered signature (`declare_nested_signature`), and
+    `list_default_wrapper`'s record changes type only.
+  - Delete `Checker::staged_simd_construction` and
+    `literal_initializer_body` (`checker/constraints.rs`): a vector-alias
+    construction (`U256(0)`, `Int32(n)`, `V(5, 6)`) is then the contract's
+    application of the resolved `SIMD` initializer.
+  - Rejections narrow to the pin's: raising, async, a dynamic argument,
+    and an origin that cannot be materialized. Anything else the
+    elaborator cannot run is rejected explicitly and listed in
+    `docs/non-goals.md` with a spelling that runs.
+  - Probe: `target/probes/plans/D/*.mojo`, the R2696 probes R2740 lists,
+    and the vector-alias constructions above keep their output, and the
+    library packages.
+  - Closes R2075.
   - Plan: `docs/comptime-evaluator-plan.md` §D4.
-  - Depends on R2695.
-  - Model: Opus, Planned.
+  - Depends on R2742.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2697 The checker freezes a compile-time construction into a struct
   value instead of applying its initializer**
@@ -220,7 +310,7 @@ slice.
     instances by it.
   - Closes R1727.
   - Plan: `docs/comptime-evaluator-plan.md` §D5.
-  - Depends on R2696.
+  - Depends on R2743.
   - Model: Opus, Not Planned.
 
 - [ ] **R2698 The checker hands out compile-time results as `CtValue`
@@ -257,32 +347,6 @@ slice.
   - Plan: `docs/comptime-evaluator-plan.md` §D7.
   - Depends on R2698.
   - Model: Opus, Planned.
-
-- [ ] **R1731 A callee with a callable compile-time parameter, or a
-  parameter holding a function, is no compile-time application**
-
-  `ApplicableShape::applicable` (`checker/comptime_validation.rs`) drops a
-  callee whose own compile-time parameters include a callable
-  (`callable_bound`), because a function has no compile-time value: a thin
-  or capturing callable binder is filled with `CtValue::Deferred`
-  (`retained_specialization_param`, `comptime/params.rs`), which only the
-  VM reifies.
-  - Upstream holds a function in the parameter domain as its symbol
-    attribute (`store_to_mem(@functions_in_module::@"foo()")`,
-    `Mojo/test/mojo-parser/exprs/functions_in_module.mojo`).
-  - Probe: `g[mk[inc](4)]()` over `def mk[f: def(Int) thin -> Int](x:
-    Int) -> W` and `def g[w: W]()` is "not an associated comptime
-    expression", where the pin prints `5`. The same call in a signature
-    fails the same way; an `Int` result in a body already runs through a
-    lifted thunk (`g[ap[inc](4)]()`).
-  - Lever: the symbol-valued `CtValue::FuncSymbol`, which the elaborator
-    already binds and the VM thaws into its function value, and which a
-    `def`'s callable argument now is at the check (`mk[inc]` carries
-    `ct_func_symbol("inc")`); admit `callable_bound` binders and
-    function-typed slots.
-  - Found while landing R1644 (2026-10-30).
-  - Depends on R2696 (Redesign D's slice, which closes this entry).
-  - Model: Fable, Not Planned.
 
 - [ ] **R1727 A `@fieldwise_init` struct that declares another `__init__`
   has no compile-time fieldwise construction**
@@ -651,7 +715,7 @@ slice.
   - Probe: a trace where `publish_constraints` fills an empty slot fires
     for no callable while the bundled library packages.
   - Found while landing R1948 (2026-11-09).
-  - Depends on R2696 (Redesign D's slice, which closes this entry).
+  - Depends on R2741 (a signature registers at first demand, which closes this entry).
   - Model: Fable, Not Planned.
 
 - [ ] **R2074 `stack-reuse` counts a `ref.make` of a slot as an escape**
@@ -5616,7 +5680,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `` __mlir_type.`!kgen.none` `` where upstream writes
     `NoneType._mlir_type`, which fails the same way at `_plugin/_trait.mojo`'s
     `OptionalReg[...] = None` members. Restore it once this lands.
-  - Depends on R2696 (Redesign D's slice, which closes this entry).
+  - Depends on R2743 (the syntax-built reader's deletion, which closes this entry).
   - Model: Opus, Not Planned.
 
 - [ ] **R1942 A lifted compile-time expression calling a local
@@ -5747,6 +5811,30 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Probe: `def g() -> A` over the alias above, which the pin rejects as
     "'A' is not concrete, use '[]' to bind missing parameters".
   - Found while landing R1857 (2026-11-10).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2744 A capture-free nested `def` passed as a function value to a
+  compile-time call is no application**
+
+  `g[mk[dbl](4)]()` and `g[ap(dbl, 4)]()`, over a nested `def dbl` in
+  `main`, `def mk[f: def(Int) thin -> Int](x: Int) -> W`, and `def ap(f:
+  def(Int) thin -> Int, x: Int) -> Int`, fail where the pin prints `8` for
+  both. The same calls over a module `def` run.
+  - The binder form applies `mk` to the check-time symbol
+    (`mojito_symbol::symbol::nested_check_name`), which
+    `collect_closure_uses` renames to the lifted function only in a
+    body's MIR, not inside a type argument's parameter expression. The
+    elaborator then stops with "vm backend does not support the built-in
+    or callee '$nested$…'".
+  - The run-time form compiles the argument `dbl` as a local binding
+    (`applied_arguments`' `compiled`), not as its symbol
+    (`Checker::nested_callable_symbol`), and fails "cannot use a dynamic
+    value in type parameter".
+  - Upstream's nested function is a symbol attribute in the parameter
+    domain, as a module function is.
+  - Probe: `target/probes/R2696/nestedbinder.mojo` and `nested.mojo`.
+  - Found while landing R2696 (2026-11-29).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -6842,41 +6930,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Found while landing R1487 (2026-11-13).
   - Depends on nothing.
   - Model: Opus, Not Planned.
-
-- [ ] **R396 A signature that converts a computed value or calls a method
-  on a struct value is rejected**
-
-  Problem: `def gen[n: Int]() -> SIMD[DType.int32, Int(half(n))]:` for `def
-  half(x: Int) -> Float64` is rejected with "not a compile-time Int
-  constant: 'Int' conversion of a symbolic 'Float64' value", and `->
-  SIMD[DType.int32, P(n).get()]` for a method `get` of `struct P` with "not
-  an associated comptime expression", where the pin runs both.
-  - The builder's scalar-conversion arm (`build_ct`,
-    `checker/constraints.rs`) re-reads an operand already of the target
-    type, where upstream applies the target's `__init__` to it.
-  - A method call's receiver is a struct value, which no applicable
-    function takes (`applicable_functions`,
-    `checker/comptime_validation.rs`).
-  - In a body each of these is lifted whole, so it runs there, as a
-    different value from the same call spelled in another declaration.
-  - A struct value in the parameter domain can take the frozen form a
-    struct-typed parameter argument already has.
-  - Probe: `S[u.__mlir_index__()]` over a binder `u: UInt` (`S[n:
-    __mlir_type.index]`) fails with "not an associated comptime
-    expression", and `Int(u)` in the builder with "'Int' conversion of a
-    symbolic 'UInt' value", where the pin runs both: upstream's
-    `SIMD.__mlir_index__` is `pop.cast_to_builtin` of `pop.cast` to `int`.
-    A closed `UInt(3).__mlir_index__()` folds, but `Int(UInt(3))` in a
-    type argument is still "not a compile-time Int".
-  - Probe: `def h[F: Float64, G: Bool = Bool(F)]()` is rejected with
-    "'Bool' conversion of a symbolic 'Float64' value", where the pin prints
-    `False True` for `h[0.0]()` and `h[2.0]()`; `F.__bool__()`, which
-    `Bool.__init__` calls, already builds as an application.
-  - Found while landing the callee shapes a signature applies (2026-10-06).
-  - Depends on R386, which gives the parameter domain a value meta for a
-    `Float64` and a `String`, and R2696 (Redesign D's slice, which closes
-    this entry).
-  - Model: Fable, Not Planned.
 
 - [ ] **R2043 An `Array` display's constant subscript in a signature is no
   application, as the bundled `Array` has no `__getitem_param__`**
@@ -13110,7 +13163,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `assets/ok/always_inline_builtin_arithmetic_fold.mojo` and
     `simd_operator_dunder_application.mojo` keep their output.
   - Found while landing R1994 (2026-11-08).
-  - Depends on R2695 (the callee is the resolved overload).
+  - Depends on R2695 (the callee is the resolved overload) and R2741 (a
+    signature registers at first demand, which folding on demand needs).
   - Model: Opus, Not Planned.
 
 - [ ] **R1790 A `_` in a binding's annotation is not solved by its

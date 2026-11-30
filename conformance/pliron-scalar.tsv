@@ -185,6 +185,7 @@ assets/ok/comptime_assert_proves_proposition.mojo	-	ineligible	no-scalar-entry-s
 assets/ok/comptime_assert_static_string_message.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_body_type_by_value.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_call_callee_shapes.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/comptime_call_function_argument.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_call_signature.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_collections.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_condition_bool_conversion.mojo	-	ineligible	no-scalar-entry-shape
@@ -290,6 +291,7 @@ assets/ok/comptime_module_sized_scalar_constant.mojo	-	ineligible	no-scalar-entr
 assets/ok/comptime_parameter_sibling_mut_binder.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_pow_applies_dunder.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_scalar_constant_method_call.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/comptime_scalar_conversion_application.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_self_construction_argument.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_self_member_applied.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_shadowed_locals.mojo	-	ineligible	no-scalar-entry-shape

@@ -186,6 +186,7 @@ assets/ok/comptime_assert_proves_proposition.mojo	main	exe-differential	sanitize
 assets/ok/comptime_assert_static_string_message.mojo	main	exe-differential	sanitized
 assets/ok/comptime_body_type_by_value.mojo	main	exe-differential	sanitized
 assets/ok/comptime_call_callee_shapes.mojo	main	exe-differential	sanitized
+assets/ok/comptime_call_function_argument.mojo	main	exe-differential	sanitized
 assets/ok/comptime_call_signature.mojo	main	exe-differential	sanitized
 assets/ok/comptime_collections.mojo	main	exe-differential	sanitized
 assets/ok/comptime_condition_bool_conversion.mojo	main	exe-differential	sanitized
@@ -291,6 +292,7 @@ assets/ok/comptime_module_sized_scalar_constant.mojo	main	exe-differential	sanit
 assets/ok/comptime_parameter_sibling_mut_binder.mojo	main	exe-differential	sanitized
 assets/ok/comptime_pow_applies_dunder.mojo	main	exe-differential	sanitized
 assets/ok/comptime_scalar_constant_method_call.mojo	main	exe-differential	sanitized
+assets/ok/comptime_scalar_conversion_application.mojo	main	exe-differential	sanitized
 assets/ok/comptime_self_construction_argument.mojo	main	exe-differential	sanitized
 assets/ok/comptime_self_member_applied.mojo	main	exe-differential	sanitized
 assets/ok/comptime_shadowed_locals.mojo	main	exe-differential	sanitized

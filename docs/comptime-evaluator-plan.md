@@ -225,7 +225,7 @@ overload's slot type, so `Span([4, 5, 6])` applies `Span`'s `List`
 initializer, as at the pin. A rejected call reports its run-time check's
 error (`run_time_call_rejection`). The compile-time ranking stays for a
 call evaluated before its callee's struct registers its initializers, as
-do `staged_simd_construction` and `literal_initializer_body`; R2696 owns
+do `staged_simd_construction` and `literal_initializer_body`; R2743 owns
 their deletion.
 
 - `selection_at` takes the callee from the node's resolved overload
@@ -239,7 +239,30 @@ their deletion.
   is not a call at all.
 - Absorbs R1646, R2000, and R1847.
 
-### D4. The applicable table reads checked signatures, not syntax (R2696)
+### D4. The applicable table reads checked signatures, not syntax (R2696, then R2740–R2743)
+
+Partly landed 2026-11-29 (R2696). The rejections narrowed first: a callable
+binder and a function-typed run-time parameter no longer drop a callee from
+the table, and the elaborator runs a function an argument names in the
+callee's fragment, so `g[mk[inc](4)]()` and `g[ap(inc, 4)]()` print `5`
+(closing R1731). A scalar conversion of an operand of another type is the
+application of the initializer it resolves, and a vector alias (`Int`)
+constructs its `SIMD` instance (closing R396). The table itself stays. It
+cannot be deleted in one session, because about 2,900 of the bundled
+library's 8,182 compile-time selections run before their callee's
+signature registers. What remains is four entries, chained in this order:
+
+- R2740: a call with a contract applies the call check's
+  `CheckedCallContract` instead of re-binding against the table.
+- R2741: a signature registers at first demand from every declaration
+  phase, which removes the table fallback and the ranking (closing R2007).
+- R2742: builtin bodies fold over the registered signature, and the
+  package keeps only the folded bodies.
+- R2743: the syntax-built reader and the staged vector-alias constructions
+  are deleted (closing R2075).
+
+The end state, as first planned:
+
 
 - Delete `applicable_declarations`, `ApplicableShape`, `SlotType`,
   `declares_slot_type`, `classify_applicable_signatures`,
@@ -253,11 +276,9 @@ their deletion.
   unmaterializable origin in the result). Anything else the elaborator
   cannot yet run is rejected explicitly and listed in `docs/non-goals.md`,
   under the scope rule.
-- A callable binder is no longer excluded: its argument is the
-  `FuncSymbol` the check already records (`mk[inc]`).
 - The package keeps only what `fold_builtin_bodies` needs, keyed by
   overload identity, so `PACKAGE_FORMAT` is bumped.
-- Absorbs R396, R2007, R2075, and R1731.
+- Absorbs R2007 and R2075. R396 and R1731 closed with R2696.
 
 ### D5. A construction is its initializer's application, not a frozen value (R2697)
 

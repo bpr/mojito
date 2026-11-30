@@ -1565,6 +1565,48 @@ impl Checker {
         }
     }
 
+    /// The scalar conversion `expr`, `name(operand)` to the scalar
+    /// `target`: an operand already of `target`, a closed value's
+    /// materialization at it, a `SIMDLength`'s lane count for `Int`, or else
+    /// the application of the initializer the conversion resolves, as the
+    /// pin applies `Int.__init__` to `half(n)` or `UInt(3)`.
+    fn scalar_conversion(
+        &self,
+        expr: &Expr,
+        name: &str,
+        target: &Ty,
+        operand: ParamExpr,
+    ) -> Result<ParamExpr, TypeError> {
+        // `Int(m)` of a `SIMDLength` is its lane count: upstream's builtin
+        // `SIMD.__init__(SIMDLength)` folded.
+        if is_simd_length_value(&operand) && target.is_int() {
+            return mojito_types::types::simd_length_image(&self.param_context, &operand)
+                .map_err(param_error);
+        }
+        match ct_transport(operand) {
+            CtValue::Expr(operand) => (*operand.meta() == MetaTy::value(target.clone()))
+                .then(|| operand.clone())
+                .or_else(|| self.called_application(expr))
+                .ok_or_else(|| {
+                    TypeError::NotComptime(format!(
+                        "'{name}' conversion of a symbolic '{}' value",
+                        operand.meta()
+                    ))
+                }),
+            value => {
+                let rendered = value.to_string();
+                match value.materialize_as(target) {
+                    Some(converted) => self.ct_param(converted),
+                    None => self.called_application(expr).ok_or_else(|| {
+                        TypeError::NotComptime(format!(
+                            "'{name}({rendered})' is not a compile-time {name}"
+                        ))
+                    }),
+                }
+            }
+        }
+    }
+
     /// A construction of the closed vector `SIMD[dtype, width]` spelled
     /// `name(args…)` that the checker builds itself, staged until Mojito
     /// applies its upstream initializer. `None` for any other construction.
@@ -2307,32 +2349,7 @@ impl Checker {
                 }) =>
             {
                 let target = scalar_type_name(name).expect("guard established a scalar type");
-                let operand = build(&args[0])?;
-                // `Int(m)` of a `SIMDLength` is its lane count: upstream's
-                // builtin `SIMD.__init__(SIMDLength)` folded.
-                if is_simd_length_value(&operand) && target.is_int() {
-                    return mojito_types::types::simd_length_image(context, &operand)
-                        .map_err(param_error);
-                }
-                match ct_transport(operand) {
-                    CtValue::Expr(operand) => (*operand.meta() == MetaTy::value(target))
-                        .then_some(operand.clone())
-                        .ok_or_else(|| {
-                            TypeError::NotComptime(format!(
-                                "'{name}' conversion of a symbolic '{}' value",
-                                operand.meta()
-                            ))
-                        }),
-                    value => {
-                        let rendered = value.to_string();
-                        let converted = value.materialize_as(&target).ok_or_else(|| {
-                            TypeError::NotComptime(format!(
-                                "'{name}({rendered})' is not a compile-time {name}"
-                            ))
-                        })?;
-                        self.ct_param(converted)
-                    }
-                }
+                self.scalar_conversion(expr, name, &target, build(&args[0])?)
             }
             // The constructions of a closed `SIMD[DType.d, w]`, or of a vector
             // alias (`U256(0)`), whose initializer Mojito does not apply yet

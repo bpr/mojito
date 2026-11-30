@@ -3646,19 +3646,23 @@ impl Checker {
                 .map(Vec::as_slice),
         };
         let mut resolved = self.resolved_overload(expr);
-        // A call through a type alias (`Scalar[dt](1)`, `V(5, 6)`) is the
-        // construction of the type the alias names, as upstream's name
-        // lookup reads an alias as its value.
+        // A call through a type alias (`Scalar[dt](1)`, `V(5, 6)`, `Int(x)`)
+        // is the construction of the type the alias names, as upstream's
+        // name lookup reads an alias as its value: a struct, or a vector,
+        // which `SIMD` constructs.
         let alias_instance = match &expr.kind {
-            ExprKind::Call { .. } if named.is_none() && resolved.is_none() => self
+            ExprKind::Call { .. } if named.is_none() => self
                 .evaluating(|| self.applied_type(&spelled_name, param_args))
                 .ok()
                 .map(|(ty, _)| ty)
-                .filter(|ty| ty.kind().is_non_pointer_struct()),
+                .filter(|ty| ty.is_simd() || ty.kind().is_non_pointer_struct()),
             _ => None,
         };
         let aliased = alias_instance.as_ref().and_then(|instance| {
-            let (owner, _) = instance.kind().as_non_pointer_struct()?;
+            let owner = match instance.kind().as_non_pointer_struct() {
+                Some((owner, _)) => owner.as_str(),
+                None => LangItem::Simd.linked(),
+            };
             let listed = template_name(owner).to_string();
             let overloads = self.applicable_functions.get(&listed)?;
             Some((listed, overloads.as_slice()))
@@ -7784,8 +7788,8 @@ impl ApplicableShape<'_> {
         let binders: Vec<String> = self
             .type_params
             .iter()
-            .map(|binder| binder.callable_bound.is_none().then(|| binder.name.clone()))
-            .collect::<Option<_>>()?;
+            .map(|binder| binder.name.clone())
+            .collect();
         let slot = |annotation: &Expr| match annotation {
             _ if annotation.is_self_annotation() => Some(SlotType::Owner),
             _ if is_mlir_index_source(annotation) => Some(SlotType::Scalar(Ty::index())),
@@ -8285,8 +8289,9 @@ fn mlir_type_name(ty: &Expr) -> Option<&str> {
 /// Whether a compile-time callable's parameter annotation declares the
 /// type its argument takes ([`SlotType::Declared`]): a name or its
 /// application (`Int`, `List[Int]`), a pack spread (`*Ts`, `*Self.Ts`), a
-/// member of `Self` or of another type (`Self.T`, `C.E`), or a member's
-/// application (`M.A[1, 2]`). An index into a sequence (`Self[0]`,
+/// member of `Self` or of another type (`Self.T`, `C.E`), a member's
+/// application (`M.A[1, 2]`), or a function type (`def(Int) thin -> Int`),
+/// whose argument is the function's symbol. An index into a sequence (`Self[0]`,
 /// `M.A[1]`), `type_of(x)`, and any value are no declared type.
 fn declares_slot_type(annotation: &Expr) -> bool {
     match &annotation.kind {
@@ -8296,6 +8301,7 @@ fn declares_slot_type(annotation: &Expr) -> bool {
         ExprKind::Index { .. } | ExprKind::MultiIndex { .. } => annotation
             .bracket_operands()
             .is_some_and(|(object, args)| applies_name_or_member(object, &args)),
+        ExprKind::FunctionType(_) => true,
         _ => false,
     }
 }

@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- A compile-time call of a callee with a callable compile-time parameter
+  or a function-typed run-time parameter is applied, as at the pin:
+  `g[mk[inc](4)]()` over `def mk[f: def(Int) thin -> Int](x: Int) -> W`
+  and `g[ap(inc, 4)]()` over `def ap(f: def(Int) thin -> Int, x: Int)`
+  print `5`, and the elaborator runs the function an argument names in
+  the callee's fragment. A scalar conversion of an operand of another type
+  (`SIMD[DType.int32, Int(half(n))]` over a `Float64` result, `Bool(F)`
+  over a `Float64` binder, `Int(u)` over a `UInt` binder, a closed
+  `Int(UInt(3))`) is the application of the initializer it resolves,
+  where it was rejected (R2696, closing R1731 and R396). The rest of
+  R2696 is filed as R2740–R2743.
 - A compile-time call applies the overload its call check resolved,
   found by that overload's symbol, instead of re-selecting by the spelled
   name. A construction through a type alias now applies the aliased

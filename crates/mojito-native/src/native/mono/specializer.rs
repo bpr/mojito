@@ -736,18 +736,18 @@ impl<'a> Specializer<'a> {
         }
     }
 
-    /// Materialize the reference closure of the instance at `root` — the
-    /// instances its body demanded, the destructors its drops run among
+    /// Materialize the reference closure of the instances at `roots` — the
+    /// instances their bodies demanded, the destructors its drops run among
     /// them, the other lifecycle members of every struct its types name,
     /// theirs, and so on — and return the positions of its
     /// completed members. A pending instance off the closure stays queued
     /// for the outer drain, so a failure there is not this demand's. A path
     /// into an instance being materialized is a cycle in the parameter
     /// domain.
-    fn materialize_closure(&mut self, root: usize) -> Result<Vec<usize>, MonoError> {
+    fn materialize_closure(&mut self, roots: &[usize]) -> Result<Vec<usize>, MonoError> {
         // Each member beside whether a call reaches it, rather than only a
         // value of its struct.
-        let mut pending = vec![(root, true)];
+        let mut pending: Vec<_> = roots.iter().rev().map(|&root| (root, true)).collect();
         let mut seen = HashSet::new();
         let mut structs = HashSet::new();
         let mut closure = Vec::new();
@@ -1566,7 +1566,25 @@ impl<'a> Specializer<'a> {
             let collected: Vec<CtValue> = called.drain(start..start + run).collect();
             called.insert(start, CtValue::Tuple(collected));
         }
-        let called = called;
+        // A function a run-time argument holds is its instance, which the
+        // fragment carries beside the callee's own closure, as the pin's
+        // interpreter reaches `@inc` through the argument's symbol.
+        let mut function_values = Vec::new();
+        let called = called
+            .into_iter()
+            .map(|value| match value {
+                CtValue::FuncSymbol(target) if target.is_bare() => Ok(CtValue::FuncSymbol(
+                    match self.enqueue_function_value(target.symbol.as_str())? {
+                        Some(instance) => {
+                            function_values.push(instance.clone());
+                            FuncSymbolRef::bare(instance)
+                        }
+                        None => target,
+                    },
+                )),
+                value => Ok(value),
+            })
+            .collect::<Result<Vec<_>, MonoError>>()?;
         let removed = self.removed_params(function, false);
         // A removed binder's argument may not resolve: its error is dropped.
         let parameter_values = own_decls
@@ -1691,13 +1709,19 @@ impl<'a> Specializer<'a> {
         }
         // The fragment an instance's applications run is built and verified
         // once: its closure is complete when it is first demanded.
-        let fragment = if let Some(fragment) = self.fragments.get(&name) {
+        let fragment_key = std::iter::once(name.as_str())
+            .chain(function_values.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let fragment = if let Some(fragment) = self.fragments.get(&fragment_key) {
             Rc::clone(fragment)
         } else {
-            let fragment = Rc::new(ConcreteProgram::new(
-                &self.verified_fragment(template, &name)?,
-            ));
-            self.fragments.insert(name.clone(), Rc::clone(&fragment));
+            let fragment = Rc::new(ConcreteProgram::new(&self.verified_fragment(
+                template,
+                &name,
+                &function_values,
+            )?));
+            self.fragments.insert(fragment_key, Rc::clone(&fragment));
             fragment
         };
         self.fuel = self.fuel.checked_sub(1).ok_or_else(|| {
@@ -1870,7 +1894,15 @@ impl<'a> Specializer<'a> {
         Ok(bound)
     }
 
-    fn verified_fragment(&mut self, template: &str, name: &str) -> Result<ConcreteMir, MonoError> {
+    /// The verified fragment the application of instance `name` runs:
+    /// its closure, and those of the function instances `function_values`
+    /// its run-time arguments hold.
+    fn verified_fragment(
+        &mut self,
+        template: &str,
+        name: &str,
+        function_values: &[String],
+    ) -> Result<ConcreteMir, MonoError> {
         let index = self.instance_names[name];
         let closure = match self.states[index] {
             InstanceState::Active => {
@@ -1900,7 +1932,14 @@ impl<'a> Specializer<'a> {
             InstanceState::Pending | InstanceState::Completed => {
                 let frame = self.take_frame();
                 self.demand_stack.push(name.to_string());
-                let closure = self.materialize_closure(index);
+                let roots: Vec<usize> = std::iter::once(index)
+                    .chain(
+                        function_values
+                            .iter()
+                            .filter_map(|value| self.instance_names.get(value).copied()),
+                    )
+                    .collect();
+                let closure = self.materialize_closure(&roots);
                 self.demand_stack.pop();
                 self.restore_frame(frame);
                 closure.map_err(|mut error| {
