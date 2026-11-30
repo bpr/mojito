@@ -512,6 +512,12 @@ slice.
   - Probe: the library packages, and
     `assets/ok/always_inline_builtin_arithmetic_fold.mojo` and
     `simd_operator_dunder_application.mojo` keep their output.
+  - Blocked at `23b108b4d`: demanding the callee's own method group in
+    the fold (`target/probes/R2742/fold-demand-prototype.patch`) packages
+    the library, but `always_inline_builtin_runtime_fold.mojo` and
+    `comptime_simd_initializer_applications.mojo` then keep the parameter
+    constant `from_int`. That is R2759's early `SIMD.__init__` serve,
+    which its `Demand::Fold` fixes.
   - Plan: `docs/comptime-evaluator-plan.md` §D4.
   - Depends on R2747 and R2759 (builtin bodies fold with the signatures
     they read registered on demand).
