@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2739**.
+Next free ID: **R2740**.
 
 ## Ordered Work
 
@@ -314,41 +314,6 @@ slice.
     the same way; the pin prints `1`, `x`.
   - Found while landing R1529 (2026-10-30).
   - Depends on R2697 (Redesign D's slice, which closes this entry).
-  - Model: Opus, Not Planned.
-
-- [ ] **R1728 A module display constant is a raw element list, not its
-  literal constructor's application**
-
-  `show[L]()` over `comptime L = [1, 2, 3]` and `def show[xs: Array[Int,
-  3]]()` fails with "expected Array[Int, 3], found KGENParamList[Int]",
-  where the pin prints the elements.
-  - A module display constant holds a raw `CtValue::List` or
-    `CtValue::Tuple` (`Checker::closed_module_constant`,
-    `Checker::frozen_display`) or a lifted application typed as a raw
-    parameter list (`Checker::module_lifted_application`). At the pin it is
-    the `Array[__literal_size__=…](…)` or `Tuple(…)` application, read by
-    `__getitem_param__` and `__len__`.
-  - Its reads (`XS[1]`, `len(XS)`, `comptime for x in XS`) match the pin
-    today through the raw list. A tuple constant's whole-value use bridges
-    through `Checker::aggregate_application`.
-  - Probe: `LT[L]` over `comptime L = [5, 1]` and `struct LT[l: List[Int]]`
-    is rejected naming `KGENParamList[Int]`; the pin's rejection names
-    `Array[Int, Int(2)]`.
-  - Probe: `f[Span(L)]()` over `comptime L = [1, 2, 3]` and `def f[c:
-    Span[Int, _]]()` is "not an associated comptime expression", where the
-    pin prints `3`; `Span(L)` selects no `Array` constructor over the raw
-    list (found while landing R1725, 2026-10-30).
-  - Probe: `f[M]()` over a module `comptime M = [4, 5, 6]` and the same
-    `f` is "expected Span[Int], found KGENParamList[Int]", where the pin
-    converts the `Array` and prints the elements (found while landing
-    R1712, 2026-10-30).
-  - The lever: hold the application at the annotation or the natural type,
-    and read it through a display sequence, as a local display binding is
-    read (`BoundDisplay`). `module_values` is serialized, so this bumps
-    `PACKAGE_FORMAT`.
-  - Found while landing R1529 (2026-10-30), from R901's probe.
-  - Depends on R1530, R1643, and R1730 (the `__literal_size__`
-    constructor).
   - Model: Opus, Not Planned.
 
 - [ ] **R2724 Concrete MIR has no list of the ops a backend must implement**
@@ -7061,6 +7026,10 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     __list_literal__=NoneType(None))]`
     (`assets/type_error/comptime_explicit_getitem_in_signature.mojo`;
     found while landing R1730, 2026-11-29).
+  - A typed `Int` value argument prints bare: `LT[L]` over `comptime L =
+    [5, 1]` and `struct LT[l: List[Int]]` is "expected List[Int], found
+    Array[Int, 2]", where the pin names `Array[Int, Int(2)]` (found while
+    landing R1728, 2026-11-29).
   - The application holds the MIR declaration's name and every argument in
     one list (`ParamKind::Apply`, `param_expr.rs`), so the printer knows
     neither the source name nor which arguments are compile-time ones, nor
@@ -7857,8 +7826,8 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Probe: `comptime s = Span(L)` over `comptime L = [1, 2, 3]`, then a
     run-time `len(s)`, is rejected at the pin ("cannot materialize
     compile-time value of type 'Span[Int, ComptimeOrigin]' to a runtime
-    value"), and `comptime n = len(s)` prints `3`. Both wait on R1728
-    first, since `L` is a raw element list rather than an `Array`.
+    value"), and `comptime n = len(s)` prints `3`. Mojito prints `3` for
+    both: the run-time read is this entry's crossing.
   - A `ref` parameter's compile-time argument (`ParamOp::StoreToMem`,
     `ParamContext::store_to_mem`) is typed `Origin::Static` too, and so is
     the origin binder it binds (`f[Span(l)]()` over a `List[Int]` binder):
@@ -8664,6 +8633,32 @@ retained on purpose and re-probed rather than fixed; they are listed in
   - Probe: `from std.simd import Int as I` beside an own `struct Int`
     (reachable since R1792).
   - Found while planning R1792 (2026-10-31).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2739 A run-time read of a value parameter does not materialize
+  it, so a non-`ImplicitlyCopyable` one crosses where the pin rejects it**
+
+  `print(xs[0])` in `def show[xs: Array[Int, 3]]()` prints `1`, where the
+  pin reports "cannot materialize comptime value of type 'Array[Int,
+  Int(3)]' to runtime because it is not 'ImplicitlyCopyable'".
+  - At the pin a value parameter is a compile-time value, and a run-time
+    method call on it (`__getitem__`, `__len__`, `__iter__`) first
+    materializes it by an implicit copy.
+  - Mojito rejects that crossing only for a field read
+    (`Checker::reject_field_crossing`) and a `comptime(...)` operand
+    (`Checker::infer_template_comptime`); a receiver or a call argument of
+    the binder itself takes the parameter's value with no check.
+  - Probe: `print(len(xs))` over the same `xs` prints `3`; the pin rejects
+    it alike.
+  - Probe: `for x in xs: print(x)` prints `1`, `2`, `3`; the pin rejects
+    it alike.
+  - Probe: `var a = xs` is rejected as an implicit copy of a variable,
+    where the pin names the materialization.
+  - The compile-time reads (`comptime n = len(xs)`, `comptime for x in
+    xs`) run, as at the pin
+    (`assets/ok/comptime_module_display_parameter_argument.mojo`).
+  - Found while landing R1728 (2026-11-29).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

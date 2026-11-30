@@ -2826,8 +2826,9 @@ impl Checker {
         Some(self.converted_display(applied, &natural, target))
     }
 
-    /// A closed raw tuple or list value (a module display constant's) as
-    /// the application of its literal constructor at its natural type, as
+    /// A closed raw tuple or list value (a closed tuple constant's folded
+    /// attribute) as the application of its literal constructor at its
+    /// natural type, as
     /// the display it was given denotes it ([`Self::display_application`]),
     /// converted to `target`. `None` for any other value.
     pub(super) fn aggregate_application(
@@ -5739,7 +5740,10 @@ impl Checker {
     /// initializer `value`, renamed by the constant: a body's facts carried
     /// from an earlier pass name it, and MIR lifts it from the toplevel
     /// under that name. A function-local binding keeps its declaration's
-    /// name.
+    /// name. The application keeps its initializer's type: a display
+    /// constant is its literal constructor's `Array`, or the collection its
+    /// annotation names, as the pin's alias is that value, and a subscript,
+    /// `len`, or a loop header reads it through that type's methods.
     fn module_lifted_application(
         &self,
         name: &str,
@@ -5752,32 +5756,10 @@ impl Checker {
         let mojito_types::param_expr::ParamKind::Apply { args, .. } = application.kind() else {
             return application;
         };
-        // A display constant is a parameter list, which a subscript or a
-        // loop header reads element by element; one its annotation types as
-        // another collection (`comptime L: List[Int] = [1, 2]`) is that
-        // collection's value.
-        let annotated = application
-            .meta()
-            .as_value()
-            .and_then(|ty| ty.kind().as_non_pointer_struct())
-            .is_some_and(|(collection, _)| collection != LangItem::Array.linked());
-        let meta = match &value.kind {
-            ExprKind::ListLit(_) | ExprKind::TupleLit(_) if !annotated => {
-                self.display_listed_element(value).map_or_else(
-                    || application.meta().clone(),
-                    |element| {
-                        mojito_types::param_expr::MetaTy::ParamList(Box::new(
-                            mojito_types::param_expr::MetaTy::value(element),
-                        ))
-                    },
-                )
-            }
-            _ => application.meta().clone(),
-        };
         let renamed = self.param_context.apply(
             &mojito_symbol::symbol::lifted_constant_name(name),
             args,
-            meta,
+            application.meta().clone(),
         );
         self.lifted_expressions
             .borrow_mut()
@@ -6088,8 +6070,8 @@ impl Checker {
         let ExprKind::Identifier(name) = &expr.kind else {
             return Ok(());
         };
-        // A display constant the check lifted is a parameter list, read
-        // whole at its declared type.
+        // A collection constant the check lifted is read whole at its
+        // declared type.
         let requested = self
             .local_comptime_parameters
             .iter()

@@ -1528,7 +1528,10 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   where its `out self` meets the display's type
   (`Checker::refined_self_binding`, `checker/inference.rs`, which
   `record_display_application` shares for the run-time call). A module display
-  constant keeps a raw element list (`frozen_display`, R1728), each element frozen by `element_value`, a closed
+  constant is its lifted application at the initializer's own type
+  (`module_lifted_application`), the `Array` its literal constructor
+  builds; a display nested in a frozen construction keeps a raw element
+  list (`frozen_display`), each element frozen by `element_value`, a closed
   fieldwise construction to `CtValue::Struct` (`frozen_construction`). A type operand has
   that one reader too: `type_operand_expression` is the builder filtered
   to a type (`None` for a value), `denoted_type` the same filter with

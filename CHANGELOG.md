@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- A module display constant (`comptime L = [1, 2, 3]`) is its literal
+  constructor's `Array` application at every compile-time read rather than
+  a raw parameter list, so `show[L]()` over `xs: Array[Int, 3]`, `f[L]()`
+  over `c: Span[Int, _]`, and `f[Span(L)]()` run as at the pin, and a slot
+  of another collection type rejects it naming the `Array` (R1728). The
+  package format moves to `mojito-package 292`.
 - The bundled `Array`'s list-literal initializer is upstream's
   `__init__[*, __literal_size__: Int](out self: Array[Self.T,
   __literal_size__], var *elems: Self.T, __list_literal__: NoneType)`. A

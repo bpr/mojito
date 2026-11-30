@@ -144,9 +144,9 @@ These facts were measured at `403f3f4a9`.
      `CtValue::Struct` at the check.
    - `display_application` falls back to that freeze for a display element
      (R1727).
-   - `frozen_display` and `closed_module_constant` (`constraints.rs:236`,
-     `constraints.rs:4123`) freeze a module display constant into a raw
-     `CtValue::List`/`Tuple` (R1728).
+   - `frozen_display` (`constraints.rs`) freezes a display nested in a
+     frozen construction into a raw `CtValue::List`/`Tuple`. A module
+     display constant no longer goes through it (R1728).
    - At the pin, each of these is an `__init__` application the
      interpreter evaluates. Probe: `tup[Tuple(1, Tag(8, "x"))]()` prints
      `1 x` in Mojito, but the pin rejects materializing the
@@ -199,6 +199,14 @@ Landed 2026-11-29: the four callers read the builder's folded constant
   the tuple-index fixtures under `assets/ok` print as before.
 
 ### D2. A module display constant is its literal constructor's application (R1728)
+
+Landed 2026-11-29: `closed_module_constant` no longer freezes a display,
+and `module_lifted_application` keeps the lifted application at its
+initializer's type, the `Array` its literal constructor builds or the
+collection its annotation names, so a parameter slot converts it as it
+converts a display. A closed tuple constant still folds to a raw
+`CtValue::Tuple` through the builder, which `aggregate_application`
+bridges; D5 removes that.
 
 - This is the existing entry, kept as it is. It goes before D3 because
   D3's fallback deletion needs it: `Span([4, 5, 6])` resolves to `Span`'s

@@ -3772,8 +3772,8 @@ impl Checker {
                     let _lifting = self.lifting_position();
                     // A tuple or list display at a struct slot is the
                     // application of the literal constructor its slot
-                    // selects, and so is a module display constant's raw
-                    // element list, at its natural type.
+                    // selects, and so is a closed tuple constant's folded
+                    // value, at its natural type.
                     let applied = |applied: Result<ParamExpr, TypeError>| {
                         applied.map_err(|error| match error {
                             TypeError::TypeMismatch {

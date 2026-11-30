@@ -182,9 +182,8 @@ impl Checker {
     /// for an initializer that applies any other callable, reads a
     /// declaration not yet registered, or names a type.
     pub(super) fn closed_module_constant(&self, value: &Expr) -> Option<CtValue> {
-        self.frozen_display(value, Recording::Silent)
-            .and_then(Result::ok)
-            .or_else(|| self.ct_value(value, Recording::Silent).ok())
+        self.ct_value(value, Recording::Silent)
+            .ok()
             .or_else(|| {
                 let _lifting = self.lifting_position();
                 self.compile_dependent_ct_expr(value)
@@ -2400,9 +2399,9 @@ impl Checker {
                     .map_err(param_error)?;
                 self.static_string_of(name)
             }
-            // An element of a list a constant or a member denotes (`XS[0]`
-            // of a module display constant, `l[i]` of a requested local,
-            // `Self.values[0]`): `param_list.get` over the list's expression.
+            // An element of a raw list a constant or a member denotes
+            // (`l[i]` of a requested local, `Self.values[0]`):
+            // `param_list.get` over the list's expression.
             ExprKind::Index { object, index }
                 if let Ok(list) = build(object)
                     && matches!(list.meta(), MetaTy::ParamList(_)) =>
@@ -4065,9 +4064,8 @@ impl Checker {
     }
 
     /// A list display's raw element list, or a tuple display's, each
-    /// element frozen ([`Self::element_value`]), which a module display
-    /// constant's reads (`XS[1]`, `len(XS)`, `comptime for x in XS`) take
-    /// element by element (R1728). `None` for any other expression.
+    /// element frozen ([`Self::element_value`]), as an element of a frozen
+    /// construction holds it. `None` for any other expression.
     fn frozen_display(
         &self,
         expr: &Expr,
