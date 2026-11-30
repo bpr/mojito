@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2749**.
+Next free ID: **R2750**.
 
 ## Ordered Work
 
@@ -314,22 +314,19 @@ slice.
   - Depends on R2747.
   - Model: Opus, Planned.
 
-- [ ] **R2742 Builtin bodies fold over syntax-classified slots, and the
-  package serializes the whole compile-time call table**
+- [ ] **R2742 Builtin bodies fold over syntax-classified slots**
 
   `fold_builtin_bodies` (`checker/builtin_fold.rs`) binds a builtin's body
   over `ApplicableFunction::argument_slots`, which the syntax table
-  classifies, and the package stores every table entry
-  (`Table::ApplicableFunctions`, `mojito-checked/src/package.rs`).
-  Upstream's `foldInlineBuiltinFunction` folds over the resolved callee's
-  own signature.
+  classifies. Upstream's `foldInlineBuiltinFunction` folds over the
+  resolved callee's own signature.
   - The fold's binders come from the registered signature: `MethodSig`'s
     `declared`, `params`, and `variadic` for a method, the `def`'s
     `generic_parameters` and `Ty::Func` for a module `def`.
-  - The table shrinks to a per-symbol record of the folded body, its
-    assertions, and its inline level. `Table::ApplicableFunctions`
-    becomes that record's table, `checker/interface.rs`'s 8 uses move to
-    it, and `PACKAGE_FORMAT` is bumped.
+  - The callee's own signature must be demanded inside the fold's
+    `with_demands` loop: the folds run before any method signature
+    registers, and a signature reading a builtin waits for its fold
+    (`reclassify_signatures_over_folded_builtins`).
   - Sites: `builtin_fold.rs`'s 6 `argument_slots` reads,
     `folded_builtin_body`, `bind_struct_slots`, `folded_construction`,
     `applicable_signature_rejection`, and `mark_asserting_builtins`.
@@ -382,6 +379,27 @@ slice.
   - Plan: `docs/comptime-evaluator-plan.md` §D4.
   - Depends on R2742, R2745 (every call carries a contract once the table
     goes), and R2748 (no selection ranks its candidates).
+  - Model: Opus, Not Planned.
+
+- [ ] **R2749 The package serializes the whole compile-time call table**
+
+  The package stores every `ApplicableFunction` entry
+  (`Table::ApplicableFunctions`, `mojito-checked/src/package.rs`), because
+  a dependent module's compile-time call still binds an imported callee
+  against its syntax-built slots (`implicit_parameter_application`,
+  `table_selection`). Upstream's package keeps a builtin's folded body and
+  nothing of a second signature reader.
+  - The table shrinks to a per-symbol record of the folded body, its
+    assertions, and its inline level, keyed by overload identity.
+  - `Table::ApplicableFunctions` becomes that record's table,
+    `checker/interface.rs`'s 8 uses move to it, and `PACKAGE_FORMAT` is
+    bumped.
+  - Probe: the library packages, and
+    `assets/ok/always_inline_builtin_arithmetic_fold.mojo` and
+    `simd_operator_dunder_application.mojo` keep their output.
+  - Plan: `docs/comptime-evaluator-plan.md` §D4.
+  - Depends on R2743 (no call reads an imported entry's slots once the
+    syntax-built reader is deleted).
   - Model: Opus, Not Planned.
 
 - [ ] **R2698 The checker hands out compile-time results as `CtValue`

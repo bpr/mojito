@@ -258,10 +258,13 @@ signature registers. What remains is chained in this order:
   serve their reads on demand, struct members and fields included.
 - R2748: a demanded registration's failure is the error, and
   `selection_at`'s own ranking goes.
-- R2742: builtin bodies fold over the registered signature, and the
-  package keeps only the folded bodies.
+- R2742: builtin bodies fold over the registered signature, which the
+  fold demands, so it waits for R2747's on-demand folds.
 - R2743: the syntax-built reader and the staged vector-alias constructions
   are deleted (closing R2075).
+- R2749: the package keeps only the folded bodies. A dependent module's
+  compile-time call binds an imported callee against the serialized
+  syntax-built slots until R2743 deletes that reader.
 
 The end state, as first planned:
 
