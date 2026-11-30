@@ -763,6 +763,21 @@ impl Decoder {
         }
     }
 
+    /// An `operand_value` operand: a closed value or placeholder, or the
+    /// residual an older artifact spelled `ct_expr(...)` there, which is
+    /// the `Expr` operand the writer now spells `operand_expr`.
+    fn value_operand(&mut self, value: &Value) -> Option<ConstraintOperand> {
+        match &value.kind {
+            ValueKind::Positional(tag, inner) if tag == "ct_expr" => {
+                self.param_expr(inner).map(|expr| match expr.as_constant() {
+                    Some(constant) => ConstraintOperand::Value(constant.clone()),
+                    None => ConstraintOperand::Expr(expr),
+                })
+            }
+            _ => self.ct_value(value).map(ConstraintOperand::Value),
+        }
+    }
+
     /// The binder a `where` operand or a callable default names: a `binder`
     /// record, or the bare spelling of an artifact older than schema 1.4.
     fn constraint_binder(&mut self, value: &Value) -> Option<ParamRef> {
@@ -776,7 +791,7 @@ impl Decoder {
         let (tag, inner) = self.positional_value(value)?;
         match tag {
             "operand_param" => self.constraint_binder(inner).map(ConstraintOperand::Param),
-            "operand_value" => self.ct_value(inner).map(ConstraintOperand::Value),
+            "operand_value" => self.value_operand(inner),
             "operand_type" => self.ty(inner).map(ConstraintOperand::Type),
             // Schema 1.111 records the list a length measures; an older
             // artifact records the pack binder.

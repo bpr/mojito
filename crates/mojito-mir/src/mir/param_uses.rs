@@ -934,9 +934,7 @@ fn drop_receiver_arguments(
             .get(index)
             .is_some_and(|decl| !decl.is_origin() && ids.contains(decl.id()))
     };
-    if !(0..decls.len())
-        .any(|index| erased(index) && !matches!(arguments[index], TyArg::Val(CtValue::RemovedArg)))
-    {
+    if !(0..decls.len()).any(|index| erased(index) && !arguments[index].is_removed()) {
         return false;
     }
     let arguments = arguments
@@ -944,7 +942,7 @@ fn drop_receiver_arguments(
         .enumerate()
         .map(|(index, argument)| {
             if erased(index) {
-                TyArg::Val(CtValue::RemovedArg)
+                TyArg::value(CtValue::RemovedArg)
             } else {
                 argument.clone()
             }

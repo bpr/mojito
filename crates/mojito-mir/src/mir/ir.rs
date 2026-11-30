@@ -4558,15 +4558,13 @@ mod tests {
         generic_lanes.param_decls = vec![width];
         declarations.structs.push(generic_lanes);
         let lanes_at = |arguments| Ty::new(TyKind::Struct(SymbolRef::new("Lanes"), arguments));
-        assert!(declarations.copy_is_identity(&lanes_at(vec![TyArg::Val(CtValue::Int(4))])));
+        assert!(declarations.copy_is_identity(&lanes_at(vec![TyArg::value(CtValue::Int(4))])));
         let forwarded = mojito_types::param_expr::ParamContext::detached().decl_ref(
             mojito_types::param_expr::ParamId::new("f", 0),
             "n",
             mojito_types::param_expr::MetaTy::value(Ty::int()),
         );
-        assert!(
-            declarations.copy_is_identity(&lanes_at(vec![TyArg::Val(CtValue::Expr(forwarded))]))
-        );
+        assert!(declarations.copy_is_identity(&lanes_at(vec![TyArg::expr(forwarded)])));
         assert!(!declarations.copy_is_identity(&lanes_at(Vec::new())));
         if let Some(copied) = declarations
             .structs

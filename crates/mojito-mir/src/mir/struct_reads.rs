@@ -466,7 +466,6 @@ fn names(part: &TyArg, decl: &ParamDecl) -> bool {
 mod tests {
     use super::*;
     use crate::mir::{MirFunctionDeclaration, MirStructDeclaration};
-    use mojito_types::ct::CtValue;
     use mojito_types::origin::{Mutability, Origin};
     use mojito_types::param_expr::{MetaTy, ParamContext, ParamId, ParamRef};
     use mojito_types::symbol_ref::SymbolRef;
@@ -561,11 +560,7 @@ mod tests {
     /// A value argument naming the binder `name` of `owner`.
     fn value(owner: &str, name: &str) -> TyArg {
         let context = ParamContext::detached();
-        TyArg::Val(CtValue::Expr(context.decl_ref(
-            ParamId::new(owner, 0),
-            name,
-            MetaTy::int(),
-        )))
+        TyArg::expr(context.decl_ref(ParamId::new(owner, 0), name, MetaTy::int()))
     }
 
     fn param(owner: &str, name: &str) -> Ty {

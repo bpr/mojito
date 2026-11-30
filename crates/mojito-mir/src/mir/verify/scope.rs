@@ -643,7 +643,7 @@ impl ScopeCx<'_> {
         for (slot, argument) in args.iter().enumerate() {
             match argument {
                 TyArg::Ty(ty) => self.walk_in(role, ty, nested),
-                TyArg::Val(value) => {
+                TyArg::Val(_) => {
                     let expected = declared
                         .and_then(|decls| decls.get(slot))
                         .and_then(|decl| match decl {
@@ -665,25 +665,40 @@ impl ScopeCx<'_> {
                             ParamDecl::Type { .. } | ParamDecl::Origin { .. } => None,
                         })
                         .map(|expected| expected.substitute(&types));
-                    self.value(role, value, expected.as_ref(), nested);
+                    self.argument(role, argument, expected.as_ref(), nested);
                 }
                 TyArg::Origin(_) => {}
             }
         }
     }
 
-    fn value(
+    /// A value argument: a residual checked at the `expected` kind its
+    /// binder declares, a closed value or placeholder by its parts.
+    fn argument(
         &mut self,
         role: &str,
-        value: &CtValue,
+        argument: &TyArg,
         expected: Option<&MetaTy>,
         nested: &mut Vec<(ParamId, MetaTy)>,
     ) {
+        match (argument.as_residual(), expected) {
+            (Some(expr), Some(expected)) => {
+                self.expr(role, "value argument", expr, expected, nested);
+            }
+            (Some(expr), None) => self.expr_nodes(role, "value argument", expr, nested),
+            (None, _) => {
+                if let Some(value) = argument.as_value() {
+                    self.value(role, value, nested);
+                }
+            }
+        }
+    }
+
+    /// A closed value's parts. Its `Expr` arm reads a residual element of
+    /// a closed aggregate, which R2754's one open-list form removes.
+    fn value(&mut self, role: &str, value: &CtValue, nested: &mut Vec<(ParamId, MetaTy)>) {
         match value {
-            CtValue::Expr(expr) => match expected {
-                Some(expected) => self.expr(role, "value argument", expr, expected, nested),
-                None => self.expr_nodes(role, "value argument", expr, nested),
-            },
+            CtValue::Expr(expr) => self.expr_nodes(role, "value argument", expr, nested),
             CtValue::Type(ty) => self.walk_in(role, ty, nested),
             CtValue::Tuple(values)
             | CtValue::List(values)
@@ -691,7 +706,7 @@ impl ScopeCx<'_> {
                 elements: values, ..
             } => {
                 for value in values {
-                    self.value(role, value, None, nested);
+                    self.value(role, value, nested);
                 }
             }
             _ => {}
@@ -884,7 +899,7 @@ impl TypeVisitor for ScopeCx<'_> {
         let role = self.family.argument_role();
         match arg {
             TyArg::Ty(ty) => self.walk(role, ty),
-            TyArg::Val(value) => self.value(role, value, None, &mut Vec::new()),
+            argument @ TyArg::Val(_) => self.argument(role, argument, None, &mut Vec::new()),
             TyArg::Origin(_) => {}
         }
         Ok(())
@@ -1160,7 +1175,7 @@ pub(super) mod tests {
     #[test]
     fn an_instance_holds_its_origin_at_its_binders_position() {
         let origin = TyArg::Origin(mojito_types::origin::Origin::Static);
-        let n = TyArg::Val(mojito_types::ct::CtValue::Int(1));
+        let n = TyArg::value(mojito_types::ct::CtValue::Int(1));
         assert_eq!(
             misplaced_instance_argument(&origin_first(), &[origin.clone(), n.clone()]),
             None
@@ -1377,10 +1392,7 @@ pub(super) mod tests {
             witness_tables: Vec::new(),
             members: Vec::new(),
         });
-        let boxed = TyKind::Struct(
-            SymbolRef::new("Box"),
-            vec![TyArg::Val(CtValue::Expr(n.clone()))],
-        );
+        let boxed = TyKind::Struct(SymbolRef::new("Box"), vec![TyArg::expr(n.clone())]);
         let mut erased = function_with(vec![boxed.into()]);
         erased.removed_params = vec![ParamId::new("f", 0)];
         assert_eq!(findings(&erased, &declarations), Vec::<String>::new());

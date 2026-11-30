@@ -333,7 +333,7 @@ fn restated_arguments(decls: &[ParamDecl], ty: &Ty) -> Option<Vec<TyArg>> {
                 // A pack bound to a list computed from packs still open
                 // (`Tuple[*Ts.reverse()]`) is that list's value.
                 TyArg::Ty(ty) if let Some(list) = mojito_types::types::list_spread(ty) => {
-                    TyArg::Val(mojito_types::ct::CtValue::Expr(list.clone()))
+                    TyArg::expr(list.clone())
                 }
                 argument => argument.clone(),
             })

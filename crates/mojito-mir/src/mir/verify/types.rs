@@ -3,7 +3,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_types::param_expr::{ParamBindings, ParamContext};
+use mojito_types::param_expr::{ParamBindings, ParamContext, ParamExpr};
 use mojito_types::types::TyKind;
 use mojito_types::types::{FuncTy, TySubst};
 
@@ -211,7 +211,7 @@ pub(super) fn types_compatible(found: &Ty, expected: &Ty) -> bool {
                 .zip(&expected_args)
                 .all(|(found, expected)| match (found, expected) {
                     (TyArg::Ty(found), TyArg::Ty(expected)) => types_compatible(found, expected),
-                    (TyArg::Val(found), TyArg::Val(expected)) => values_compatible(found, expected),
+                    (TyArg::Val(_), TyArg::Val(_)) => arguments_compatible(found, expected),
                     _ => false,
                 })
         {
@@ -237,20 +237,6 @@ pub(super) fn types_compatible(found: &Ty, expected: &Ty) -> bool {
         || mojito_types::types::value_coerces(expected, found)
 }
 
-/// Whether two instances of one struct template agree once either side's
-/// erased arguments are set aside, at any depth: an instance whose
-/// generator removed a parameter takes the struct with each argument naming
-/// it erased ([`CtValue::RemovedArg`], upstream's `_REMOVED_ARG`), which the
-/// elaborator declares only where no field reads an erased argument, so it
-/// lays out as every instance agreeing on the kept ones. Origin arguments
-/// erase from the layout, and an instance that removed every parameter
-/// keeps none. A kept type argument agrees either way round: the reduced generator is keyed by the
-/// elaborator's instance identity, which spells a callable without its
-/// environment, so its `self` holds the struct a `thin` instance names.
-/// Whether two compile-time arguments are one value at run time: equal, or
-/// a type or a list of them (a `VariadicPack`'s element types) that agrees
-/// by [`types_compatible`], so the origins it erases inside a struct's
-/// argument erase inside a type-valued one too.
 /// Whether a reference held at `found` mutability may stand where one at
 /// `expected` is declared: a mutable one weakens to an immutable one, and a
 /// symbolic binder on either side is an instance's to bind.
@@ -259,6 +245,26 @@ const fn mutability_weakens(found: Mutability, expected: Mutability) -> bool {
         (found, expected),
         (Mutability::Immutable, Mutability::Mutable)
     )
+}
+
+/// Whether two compile-time arguments are one value at run time: equal, or
+/// a type or a list of them (a `VariadicPack`'s element types) that agrees
+/// by [`types_compatible`], so the origins it erases inside a struct's
+/// argument erase inside a type-valued one too.
+fn arguments_compatible(found: &TyArg, expected: &TyArg) -> bool {
+    if let (Some(found), Some(expected)) =
+        (found.type_list_elements(), expected.type_list_elements())
+    {
+        return found.len() == expected.len()
+            && found
+                .iter()
+                .zip(&expected)
+                .all(|(found, expected)| types_compatible(found, expected));
+    }
+    if let (Some(found), Some(expected)) = (found.as_value(), expected.as_value()) {
+        return values_compatible(found, expected);
+    }
+    found == expected || found.as_deferred().is_some() || expected.as_deferred().is_some()
 }
 
 fn values_compatible(found: &CtValue, expected: &CtValue) -> bool {
@@ -282,6 +288,16 @@ fn values_compatible(found: &CtValue, expected: &CtValue) -> bool {
     }
 }
 
+/// Whether two instances of one struct template agree once either side's
+/// erased arguments are set aside, at any depth: an instance whose
+/// generator removed a parameter takes the struct with each argument naming
+/// it erased ([`CtValue::RemovedArg`], upstream's `_REMOVED_ARG`), which the
+/// elaborator declares only where no field reads an erased argument, so it
+/// lays out as every instance agreeing on the kept ones. Origin arguments
+/// erase from the layout, and an instance that removed every parameter
+/// keeps none. A kept type argument agrees either way round: the reduced generator is keyed by the
+/// elaborator's instance identity, which spells a callable without its
+/// environment, so its `self` holds the struct a `thin` instance names.
 fn erased_struct_agrees(found: &Ty, expected: &Ty) -> bool {
     // A symbolic `SIMD` pattern is judged slot-wise
     // (`symbolic_simd_compatible`).
@@ -291,7 +307,7 @@ fn erased_struct_agrees(found: &Ty, expected: &Ty) -> bool {
     ) else {
         return false;
     };
-    let erased = |arg: &TyArg| matches!(arg, TyArg::Val(CtValue::RemovedArg));
+    let erased = TyArg::is_removed;
     let kept = |args: &'_ [TyArg]| -> Vec<TyArg> {
         args.iter()
             .filter(|arg| !matches!(arg, TyArg::Origin(_)))
@@ -312,7 +328,7 @@ fn erased_struct_agrees(found: &Ty, expected: &Ty) -> bool {
                 (TyArg::Ty(found), TyArg::Ty(expected)) => {
                     types_compatible(found, expected) || types_compatible(expected, found)
                 }
-                (TyArg::Val(found), TyArg::Val(expected)) => found == expected,
+                (TyArg::Val(_), TyArg::Val(_)) => found == expected,
                 _ => false,
             })
 }
@@ -397,7 +413,7 @@ pub(super) fn contains_runtime_pack(ty: &Ty) -> bool {
 pub(super) fn instantiate_checked_type(
     ty: &Ty,
     type_arguments: &TySubst,
-    value_arguments: &HashMap<String, CtValue>,
+    value_arguments: &HashMap<String, ParamExpr>,
     bound_values: &HashSet<String>,
 ) -> Result<Ty, String> {
     Ok(match ty.kind() {
@@ -687,8 +703,7 @@ pub(super) fn instantiate_checked_type(
 /// and neither is one over a type that is still a pattern (`G[k].f()`
 /// against `G[2].f()`), whose binders sit inside the type.
 pub(super) fn residual_arguments_conflict(found: &Ty, expected: &Ty) -> bool {
-    use mojito_types::ct::CtValue;
-    use mojito_types::param_expr::{ParamExpr, ParamKind};
+    use mojito_types::param_expr::ParamKind;
     use mojito_types::types::TyArg;
     fn over_type_pattern(expr: &ParamExpr) -> bool {
         let mut pattern = false;
@@ -706,14 +721,16 @@ pub(super) fn residual_arguments_conflict(found: &Ty, expected: &Ty) -> bool {
     found_name == expected_name
         && found_args.len() == expected_args.len()
         && found_args.iter().zip(expected_args).any(|pair| match pair {
-            (TyArg::Val(CtValue::Expr(left)), TyArg::Val(CtValue::Expr(right))) => {
-                left != right
-                    && left.free_parameters() == right.free_parameters()
-                    && !over_type_pattern(left)
-                    && !over_type_pattern(right)
-            }
             (TyArg::Ty(left), TyArg::Ty(right)) => residual_arguments_conflict(left, right),
-            _ => false,
+            (left, right) => match (left.as_residual(), right.as_residual()) {
+                (Some(left), Some(right)) => {
+                    left != right
+                        && left.free_parameters() == right.free_parameters()
+                        && !over_type_pattern(left)
+                        && !over_type_pattern(right)
+                }
+                _ => false,
+            },
         })
 }
 
@@ -744,11 +761,8 @@ pub(super) fn contains_type_param(ty: &Ty) -> bool {
                 mojito_types::types::TyArg::Ty(inner) => contains_type_param(inner),
                 // A symbolic value argument (`Counter[Self.length]` in an erased
                 // method's signature) is an ABI slot the instance binds.
-                mojito_types::types::TyArg::Val(value) => {
-                    matches!(
-                        value,
-                        mojito_types::ct::CtValue::Expr(_) | mojito_types::ct::CtValue::Deferred(_)
-                    )
+                argument @ mojito_types::types::TyArg::Val(_) => {
+                    argument.as_residual().is_some() || argument.as_deferred().is_some()
                 }
                 mojito_types::types::TyArg::Origin(_) => false,
             })
@@ -801,7 +815,7 @@ fn signature_origins_erased(ty: &Ty) -> Ty {
 fn instantiate_checked_argument(
     argument: &TyArg,
     type_arguments: &TySubst,
-    value_arguments: &HashMap<String, CtValue>,
+    value_arguments: &HashMap<String, ParamExpr>,
     bound_values: &HashSet<String>,
 ) -> Result<TyArg, String> {
     match argument {
@@ -809,11 +823,10 @@ fn instantiate_checked_argument(
             instantiate_checked_type(ty, type_arguments, value_arguments, bound_values)
                 .map(TyArg::Ty)
         }
-        TyArg::Val(value) => {
+        TyArg::Val(_) => {
             let context = ParamContext::detached();
             let bindings = ParamBindings::from_named_values(&context, value_arguments);
-            mojito_types::types::replace_value_parameters(&context, value, &bindings)
-                .map(TyArg::Val)
+            mojito_types::types::replace_argument_parameters(&context, argument, &bindings)
                 .map_err(|error| error.to_string())
         }
         TyArg::Origin(origin) => Ok(TyArg::Origin(origin.clone())),
@@ -824,7 +837,7 @@ fn instantiate_checked_argument(
 /// arguments, as a `!pop.array`'s size closes.
 fn instantiate_address_space(
     address_space: &mojito_types::types::AddressSpaceSlot,
-    value_arguments: &HashMap<String, CtValue>,
+    value_arguments: &HashMap<String, ParamExpr>,
 ) -> Result<mojito_types::types::AddressSpaceSlot, String> {
     address_space
         .try_map(|space| {
@@ -851,7 +864,7 @@ mod tests {
     }
 
     fn sized(size: ParamExpr) -> Ty {
-        TyKind::Struct(SymbolRef::new("Buf"), vec![TyArg::Val(size.into_value())]).into()
+        TyKind::Struct(SymbolRef::new("Buf"), vec![TyArg::expr(size)]).into()
     }
 
     fn plus(context: &ParamContext, parameter: &ParamExpr, offset: i64) -> ParamExpr {
@@ -891,13 +904,16 @@ mod tests {
         let bound = instantiate_checked_type(
             &sized(plus(&context, &n, 1)),
             &HashMap::new(),
-            &HashMap::from([("n".to_string(), CtValue::Int(3))]),
+            &HashMap::from([(
+                "n".to_string(),
+                context.constant(CtValue::Int(3)).expect("closed"),
+            )]),
             &HashSet::new(),
         )
         .expect("instantiation");
         assert_eq!(
             bound,
-            TyKind::Struct(SymbolRef::new("Buf"), vec![TyArg::Val(CtValue::Int(4))])
+            TyKind::Struct(SymbolRef::new("Buf"), vec![TyArg::value(CtValue::Int(4))])
         );
     }
 
@@ -951,7 +967,7 @@ mod tests {
     #[test]
     fn an_erased_struct_argument_agrees_with_every_instance() {
         let pair = |name: &str, a: CtValue, b: CtValue| -> Ty {
-            TyKind::Struct(SymbolRef::new(name), vec![TyArg::Val(a), TyArg::Val(b)]).into()
+            TyKind::Struct(SymbolRef::new(name), vec![TyArg::value(a), TyArg::value(b)]).into()
         };
         let erased = pair(
             "Pair$mono$V$REMOVED$ARG$V2",

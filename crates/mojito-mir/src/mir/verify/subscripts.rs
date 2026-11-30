@@ -639,10 +639,9 @@ pub(super) fn verify_param_arguments(
                 ));
             }
             (mojito_types::types::ParamDecl::Value { name, .. }, None) => {
-                if !matches!(
-                    instantiated_at(index),
-                    Some(mojito_types::types::TyArg::Val(value)) if value.is_parameter_attribute()
-                ) {
+                if !instantiated_at(index)
+                    .is_some_and(mojito_types::types::TyArg::is_parameter_attribute)
+                {
                     errors.push(format!(
                         "{prefix}: value parameter '{name}' has no runtime register"
                     ));
@@ -700,11 +699,8 @@ pub(super) fn verify_param_arguments(
             && !infer_only
             && !variadic
             && declaration.is_argument_binder(declarations)
-            && !matches!(
-                instantiated_at(index),
-                Some(mojito_types::types::TyArg::Val(value))
-                    if !matches!(value, mojito_types::ct::CtValue::Deferred(_))
-            )
+            && !instantiated_at(index)
+                .is_some_and(|argument| argument.is_value() && argument.as_deferred().is_none())
         {
             errors.push(format!(
                 "{prefix}: required compile-time value parameter '{name}' is missing"

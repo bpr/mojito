@@ -116,7 +116,7 @@ impl Decoder {
                     name,
                     ty: TyKind::Struct(
                         SymbolRef::from(LangItem::ParameterList),
-                        vec![TyArg::Ty(element), TyArg::Val(CtValue::Expr(reference))],
+                        vec![TyArg::Ty(element), TyArg::expr(reference)],
                     )
                     .into(),
                     default,
@@ -143,14 +143,16 @@ impl Decoder {
                     .as_ref()
                     .and_then(|binder| {
                         let meta = self.binder_metas.get(&binder.id)?.clone();
-                        Some(CtValue::Expr(self.context.decl_ref(
+                        Some(TyArg::expr(self.context.decl_ref(
                             binder.id.clone(),
                             &binder.name,
                             meta,
                         )))
                     })
                     .unwrap_or_else(|| {
-                        CtValue::Trait(mojito_types::types::trait_set(bounds.iter().cloned()))
+                        TyArg::value(CtValue::Trait(mojito_types::types::trait_set(
+                            bounds.iter().cloned(),
+                        )))
                     });
                 let list = ParamDecl::Type {
                     id,
@@ -166,10 +168,7 @@ impl Decoder {
                 let reference = list.list_reference(list.id());
                 let visible_ty = TyKind::Struct(
                     SymbolRef::from(LangItem::TypeList),
-                    vec![
-                        TyArg::Val(trait_value),
-                        TyArg::Val(CtValue::Expr(reference)),
-                    ],
+                    vec![trait_value, TyArg::expr(reference)],
                 );
                 (
                     list,
@@ -223,7 +222,7 @@ impl Decoder {
         let Some(split) = self.pack_upgrades.splits.get(owner) else {
             return arguments;
         };
-        split.regroup(arguments, |type_pack| TyArg::Val(pack_value(type_pack)))
+        split.regroup(arguments, |type_pack| TyArg::value(pack_value(type_pack)))
     }
 
     /// A call of a generic callable value or method whose solved

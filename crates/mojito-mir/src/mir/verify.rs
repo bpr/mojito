@@ -335,5 +335,5 @@ struct ReferenceCapability<'a> {
 
 struct GenericArgumentMaps {
     types: mojito_types::types::TySubst,
-    values: HashMap<String, CtValue>,
+    values: HashMap<String, mojito_types::param_expr::ParamExpr>,
 }

@@ -587,27 +587,6 @@ slice.
     syntax-built reader is deleted).
   - Model: Opus, Not Planned.
 
-- [ ] **R2752 MIR matches a type's value argument by its `CtValue`**
-
-  MIR lowering, the verifier, and the text reader build and read
-  `TyArg::Val` by its payload (95 `TyArg::Val`, 35 `CtValue::Expr`).
-  - Sites: `mir.rs`, `verify/{types, calls, intrinsics, scope, concrete,
-    subscripts}.rs`, `call_defaults.rs`, `facts.rs`, `nested.rs`,
-    `copy_calls.rs`, `struct_reads.rs`, `variadics.rs`, `param_uses.rs`,
-    `ir.rs`, `text/parse/packs.rs`, and `text/parse/tests.rs`.
-  - `verify.rs`'s `values: HashMap<String, CtValue>` holds a
-    `ParamExpr`.
-  - The `ConstraintOperand::Value(CtValue::Expr)` arms in `mir.rs` are
-    deleted, and the text reader builds `ConstraintOperand::Expr` for a
-    `ct_expr` operand.
-  - `write.rs`'s `ct_expr` arm and `parse/types.rs`'s reader are the
-    payload's owners and stay for R2755.
-  - Probe: the common probes print as before, and the MIR text of
-    `assets/ok/application_value_pack.mojo` is unchanged.
-  - Plan: `docs/comptime-evaluator-plan.md` §D7, step D.
-  - Depends on R2750 (the operand rule).
-  - Model: Opus, Planned.
-
 - [ ] **R2753 Mono, symbol keys, checked metadata, and analysis hold a
   residual as `CtValue::Expr`**
 
@@ -652,11 +631,17 @@ slice.
   - Bump the MIR text `VERSION_MINOR`: an open list is written
     `ct_expr(param_list.tabulate…)`.
   - `TyArg::value_list` and `value_list_elements` build and read the
-    tabulation, so no closed aggregate holds a residual element. The four
+    tabulation, so no closed aggregate holds a residual element. The five
     matches on such an element then go: `tyarg_is_symbolic`
     (`type_resolution.rs`), `value_is_closed` and
-    `aggregate_application`'s element (`comptime_validation.rs`), and
-    `ct_value_ty`'s `Expr` arm (`traits.rs`).
+    `aggregate_application`'s element (`comptime_validation.rs`),
+    `ct_value_ty`'s `Expr` arm (`traits.rs`), and `ScopeWalk::value`'s
+    `Expr` arm (`mojito-mir` `verify/scope.rs`). The MIR text reader test
+    value holding one (`text/parse/tests.rs`, a `CtValue::List` with a
+    `CtValue::Expr` element) moves with them.
+  - The verifier's `solved_packs` (`verify/intrinsics.rs`) and
+    `arguments_compatible` (`verify/types.rs`) already read a pack's list
+    through `type_list_elements`; re-check them against the tabulation.
   - Probe: the common probes, the four `comptime_if_overload_pack_*.mojo`
     fixtures, and `callable_pack_cases.mojo` print as before on both
     backends, and R2753's key check is unchanged.
@@ -13494,8 +13479,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - `canonical_generic_signature` (`checker/traits_support.rs`) rebuilds the
     slot form for every comparison instead of reading it.
   - `instantiate_generic_callable_value` (`checker/generics.rs`) binds a
-    contract's arguments by spelling (`value_argument_environment`, then
-    `ParamBindings::from_named_values`), not by slot.
+    contract's arguments by spelling, not by slot.
   - The consumers that move with the representation: that function, call
     inference over `GenericFunc` (`call_inference.rs`), MIR lowering of
     callable-binder calls, and `native::mono` substitution; split the entry

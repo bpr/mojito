@@ -51,7 +51,9 @@ use mojito_hir::hir::VarId;
 use mojito_symbol::symbol::{LiftedOwner, lifted_owner};
 use mojito_types::ct::CtValue;
 use mojito_types::origin::Mutability;
-use mojito_types::param_expr::{MetaTy, ParamBindings, ParamContext, ParamExpr, ParamKind};
+use mojito_types::param_expr::{
+    MetaTy, ParamBindings, ParamContext, ParamError, ParamExpr, ParamKind,
+};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
     ParamDecl, Ty, TyArg, TyKind, default_literal, mentions, names_binder,
@@ -2145,15 +2147,14 @@ fn passed_bindings(
                 argument
                     .expr
                     .clone()
-                    .map(CtValue::Expr)
-                    .or_else(|| constants.get(&argument.value?.0).cloned())
+                    .map(TyArg::expr)
+                    .or_else(|| constants.get(&argument.value?.0).cloned().map(TyArg::value))
             })
-            .map(TyArg::Val)
             .or_else(|| match decl {
                 ParamDecl::Value {
                     default: Some(default),
                     ..
-                } => substitute_argument(&TyArg::Val(CtValue::Expr(default.clone())), &bound).ok(),
+                } => substitute_argument(&TyArg::expr(default.clone()), &bound).ok(),
                 _ => None,
             });
         if let Some(argument) = argument {
@@ -2501,8 +2502,8 @@ fn param_bindings(bound: &[(ParamDecl, TyArg)]) -> (ParamContext, ParamBindings)
     for (decl, argument) in bound {
         match argument {
             TyArg::Ty(argument) => bindings.bind_type(decl.id().clone(), argument.clone()),
-            TyArg::Val(value) => {
-                if let Ok(value) = context.constant(value.clone()) {
+            TyArg::Val(_) => {
+                if let Some(value) = argument.value_expr() {
                     bindings.bind(decl.id().clone(), value);
                 }
             }
@@ -2628,7 +2629,9 @@ fn default_application(thunk: &str, arguments: &[TyArg], ty: &Ty) -> Result<Para
         .iter()
         .map(|argument| match argument {
             TyArg::Ty(ty) => Ok(context.type_shape(ty.clone())),
-            TyArg::Val(value) => context.constant(value.clone()).map_err(|e| e.to_string()),
+            TyArg::Val(_) => argument
+                .value_expr()
+                .ok_or_else(|| ParamError::NotConstant(argument.to_string()).to_string()),
             TyArg::Origin(_) => Err("an origin binder, which no application binds".to_string()),
         })
         .collect::<Result<Vec<_>, _>>()?;

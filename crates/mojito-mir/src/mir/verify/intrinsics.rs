@@ -206,6 +206,7 @@ pub(super) fn generic_argument_maps(
     declarations: &[ParamDecl],
     arguments: &[TyArg],
 ) -> Result<GenericArgumentMaps, String> {
+    let context = mojito_types::param_expr::ParamContext::detached();
     let mut types = HashMap::new();
     let mut values = HashMap::new();
     for (declaration, argument) in declarations.iter().zip(arguments) {
@@ -217,12 +218,16 @@ pub(super) fn generic_argument_maps(
             // A value the call leaves to the elaborated instance (an
             // origin's `mut=` the caller's binders decide) binds nothing
             // here.
-            (_, TyArg::Val(CtValue::Deferred(_))) => {}
+            (_, argument) if argument.as_deferred().is_some() => {}
+            // An argument with no binding (an aggregate holding a deferred
+            // slot) binds nothing, so its references stay.
             (
                 ParamDecl::Value { .. } | ParamDecl::Type { variadic: true, .. },
-                TyArg::Val(value),
+                argument @ TyArg::Val(_),
             ) => {
-                values.insert(name, value.clone());
+                if let Some(value) = argument.binding(&context) {
+                    values.insert(name, value);
+                }
             }
             (ParamDecl::Type { .. }, TyArg::Val(_)) => {
                 return Err(format!(
@@ -416,13 +421,8 @@ fn solved_packs<'a>(declarations: &'a [ParamDecl], arguments: &[TyArg]) -> Vec<(
         .iter()
         .zip(arguments)
         .filter_map(|(declaration, argument)| match (declaration, argument) {
-            (ParamDecl::Type { variadic: true, .. }, TyArg::Val(CtValue::Tuple(values))) => values
-                .iter()
-                .map(|value| match value {
-                    CtValue::Type(ty) => Some(ty.clone()),
-                    _ => None,
-                })
-                .collect::<Option<Vec<_>>>()
+            (ParamDecl::Type { variadic: true, .. }, argument) => argument
+                .type_list_elements()
                 .map(|elements| (declaration.name().trim_start_matches('*'), elements)),
             _ => None,
         })
@@ -435,12 +435,12 @@ fn caller_binders(contract: &Ty, arguments: &[TyArg]) -> HashSet<String> {
     let mut binders = HashSet::new();
     mojito_types::types::referenced_parameters(contract, &mut binders);
     for argument in arguments {
-        match argument {
-            TyArg::Ty(ty) | TyArg::Val(CtValue::Type(ty)) => {
-                mojito_types::types::referenced_parameters(ty, &mut binders);
-            }
-            TyArg::Val(CtValue::Expr(expr)) => expr.referenced_parameters(&mut binders),
-            _ => {}
+        if let TyArg::Ty(ty) = argument {
+            mojito_types::types::referenced_parameters(ty, &mut binders);
+        } else if let Some(expr) = argument.as_residual() {
+            expr.referenced_parameters(&mut binders);
+        } else if let Some(ty) = argument.as_type_value() {
+            mojito_types::types::referenced_parameters(ty, &mut binders);
         }
     }
     binders

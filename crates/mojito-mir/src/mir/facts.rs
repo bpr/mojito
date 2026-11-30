@@ -1368,15 +1368,15 @@ impl<'a> Flatten<'a> {
             return;
         }
         argument.expr = match node.instantiated_args().as_slice() {
-            [TyArg::Val(mojito_types::ct::CtValue::Expr(solved))] => Some(solved.clone()),
-            [TyArg::Val(solved)]
-                if solved.is_parameter_attribute()
+            [argument] if let Some(solved) = argument.as_residual() => Some(solved.clone()),
+            [argument]
+                if argument.is_parameter_attribute()
                     && self
                         .checked
                         .expression(index.id())
                         .is_some_and(|index| !matches!(index.op, CheckedOp::Int(_))) =>
             {
-                ParamContext::detached().constant(solved.clone()).ok()
+                argument.binding(&ParamContext::detached())
             }
             _ => self
                 .value_binder_node(index.id())

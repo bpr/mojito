@@ -5278,6 +5278,12 @@ impl TyArg {
         self.is_value() && ty_arg_symbolic_in(self, false)
     }
 
+    /// [`Self::is_symbolic`] of an elaborated argument, a closed
+    /// application concrete ([`is_elaborated_symbolic`]).
+    pub fn is_elaborated_symbolic(&self) -> bool {
+        self.is_value() && ty_arg_symbolic_in(self, true)
+    }
+
     fn value_query(&self, value: fn(&CtValue) -> bool, residual: fn(&ParamExpr) -> bool) -> bool {
         match (self.as_value(), self.as_residual()) {
             (Some(closed), _) => value(closed),
@@ -10805,8 +10811,16 @@ mod simd_slot_tests {
         referenced_parameters(&scalar, &mut referenced);
         assert!(referenced.contains("dt") && referenced.contains("width"));
         let values = HashMap::from([
-            ("dt".to_string(), dtype_value(Dtype::Float64)),
-            ("width".to_string(), CtValue::Int(1)),
+            (
+                "dt".to_string(),
+                context
+                    .constant(dtype_value(Dtype::Float64))
+                    .expect("closed"),
+            ),
+            (
+                "width".to_string(),
+                context.constant(CtValue::Int(1)).expect("closed"),
+            ),
         ]);
         let bindings = ParamBindings::from_named_values(&context, &values);
         assert_eq!(

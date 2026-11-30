@@ -477,7 +477,7 @@ fn generic_func_ty() -> TyKind {
                         // Schema 1.188's record form, a specialization.
                         else_value: Box::new(CallableDefault::Symbol(FuncSymbolRef {
                             symbol: SymbolRef::new("default_fn"),
-                            arguments: vec![TyArg::Val(CtValue::Int(2))],
+                            arguments: vec![TyArg::value(CtValue::Int(2))],
                         })),
                     }),
                     else_value: Box::new(CallableDefault::Parameter(test_binder("F"))),
@@ -512,7 +512,7 @@ fn fancy_struct_ty() -> TyKind {
         SymbolRef::new("Fancy"),
         vec![
             TyArg::Ty(TyKind::Tuple(vec![Ty::int(), Ty::bool()]).into()),
-            TyArg::Val(CtValue::Struct {
+            TyArg::value(CtValue::Struct {
                 name: SymbolRef::new("Layout"),
                 fields: vec![
                     (
@@ -522,7 +522,7 @@ fn fancy_struct_ty() -> TyKind {
                     ("tag".into(), CtValue::Str("row".into())),
                 ],
             }),
-            TyArg::Val(CtValue::List(vec![
+            TyArg::value(CtValue::List(vec![
                 CtValue::Float(0x3ff0_0000_0000_0000),
                 CtValue::IntLiteral(parse_int_literal("-12345678901234567890").unwrap()),
                 CtValue::FloatLiteral(FloatLiteral::parse_exact("157/50").unwrap()),
@@ -576,7 +576,7 @@ fn constant_families_reprint_byte_identically() {
         Const::Function(SymbolRef::new("needs quoting!")),
         Const::FunctionInstance {
             function: SymbolRef::new("twice"),
-            arguments: vec![TyArg::Val(CtValue::Int(4)), TyArg::Ty(Ty::int())],
+            arguments: vec![TyArg::value(CtValue::Int(4)), TyArg::Ty(Ty::int())],
             receiver: None,
         },
         Const::FunctionInstance {
@@ -655,7 +655,7 @@ fn param_origin_round_trips() {
     let ty: Ty = TyKind::Struct(
         SymbolRef::new("Origin"),
         vec![
-            TyArg::Val(CtValue::Bool(false)),
+            TyArg::value(CtValue::Bool(false)),
             TyArg::Origin(Origin::Static),
         ],
     )
@@ -1157,7 +1157,7 @@ fn instruction_families_reprint_byte_identically() {
                 MirClosureCapture { place: place(1) },
                 MirClosureCapture { place: place(2) },
             ],
-            arguments: vec![TyArg::Val(CtValue::Int(1))],
+            arguments: vec![TyArg::value(CtValue::Int(1))],
         },
         MirInstr::KeepAlive { var: 1 },
         MirInstr::MovePlace {
@@ -2116,7 +2116,7 @@ fn declaration_metadata_reprints_byte_identically() {
                 function: SymbolRef::new("$default$T.g$x"),
                 arguments: vec![
                     TyArg::Ty(TyKind::Struct(SymbolRef::new("A"), Vec::new()).into()),
-                    TyArg::Val(CtValue::Int(4)),
+                    TyArg::value(CtValue::Int(4)),
                 ],
             }),
         ],
@@ -2512,7 +2512,7 @@ fn typed_struct_constant_round_trips() {
         SymbolRef::new("ParameterList"),
         vec![
             TyArg::Ty(Ty::int()),
-            TyArg::Val(CtValue::Tuple(vec![CtValue::Int(1), CtValue::Int(2)])),
+            TyArg::value(CtValue::Tuple(vec![CtValue::Int(1), CtValue::Int(2)])),
         ],
     ));
     let constant = context
@@ -2527,7 +2527,7 @@ fn typed_struct_constant_round_trips() {
     let applied = context.apply("len", &[constant], MetaTy::value(Ty::int()));
     let ty = Ty::new(TyKind::Struct(
         SymbolRef::new("Width"),
-        vec![TyArg::Val(CtValue::Expr(applied))],
+        vec![TyArg::expr(applied)],
     ));
     let program = program_with(vec![(
         "main".into(),
@@ -2615,28 +2615,22 @@ fn param_expr_mir_round_trip() {
         .map(|value| {
             Ty::new(TyKind::Struct(
                 SymbolRef::new("Holder"),
-                vec![TyArg::Val(value)],
+                vec![TyArg::value(value)],
             ))
         })
         .collect();
     // Residual value arguments, a nested signature slot, and a finite
     // dependent type over a residual index.
-    register_types.push(
-        TyKind::Struct(
-            SymbolRef::new("Buf"),
-            vec![TyArg::Val(CtValue::Expr(sum.clone()))],
-        )
-        .into(),
-    );
+    register_types
+        .push(TyKind::Struct(SymbolRef::new("Buf"), vec![TyArg::expr(sum.clone())]).into());
     let cast = context
         .cast_to_builtin(&sum)
         .expect("an Int casts to index");
-    register_types
-        .push(TyKind::Struct(SymbolRef::new("Idx"), vec![TyArg::Val(CtValue::Expr(cast))]).into());
+    register_types.push(TyKind::Struct(SymbolRef::new("Idx"), vec![TyArg::expr(cast)]).into());
     register_types.push(
         TyKind::Struct(
             SymbolRef::new("Buf"),
-            vec![TyArg::Val(CtValue::Expr(
+            vec![TyArg::expr(
                 context
                     .infix(
                         InfixOp::Mul,
@@ -2644,7 +2638,7 @@ fn param_expr_mir_round_trip() {
                         &context.index_ref(0, 2, MetaTy::int()),
                     )
                     .expect("Int * Int builds"),
-            ))],
+            )],
         )
         .into(),
     );
@@ -2675,7 +2669,7 @@ fn param_expr_mir_round_trip() {
     };
     assert_eq!(
         params[0],
-        TyKind::Struct(SymbolRef::new("Buf"), vec![TyArg::Val(CtValue::Expr(sum))])
+        TyKind::Struct(SymbolRef::new("Buf"), vec![TyArg::expr(sum)])
     );
 
     // Schema 1.0: the name resolves through the artifact's declared binder,
@@ -2692,7 +2686,7 @@ fn param_expr_mir_round_trip() {
     let TyKind::Struct(_, arguments) = (params[0]).kind() else {
         panic!("a struct parameter")
     };
-    let TyArg::Val(CtValue::Expr(reference)) = &arguments[0] else {
+    let Some(reference) = arguments[0].as_residual() else {
         panic!("a 1.0 reference to a declared Int binder is a typed reference")
     };
     assert_eq!(reference.meta(), &MetaTy::int());
@@ -2710,9 +2704,9 @@ fn param_expr_mir_round_trip() {
         params[0],
         TyKind::Struct(
             SymbolRef::new("Buf"),
-            vec![TyArg::Val(CtValue::Deferred(
+            vec![TyArg::deferred(
                 mojito_types::param_expr::ParamRef::unbound("callback")
-            ))]
+            )]
         )
     );
 
@@ -3356,14 +3350,14 @@ fn older_struct_instances_gain_their_mutability_arguments() {
     assert_eq!(
         reg_types.get(&0),
         Some(&instance(vec![
-            TyArg::Val(CtValue::Bool(false)),
+            TyArg::value(CtValue::Bool(false)),
             TyArg::Origin(Origin::Static),
         ]))
     );
     assert_eq!(
         reg_types.get(&1),
         Some(&instance(vec![
-            TyArg::Val(CtValue::Deferred(mutability.binder())),
+            TyArg::deferred(mutability.binder()),
             TyArg::Origin(Origin::Unbound),
         ]))
     );
@@ -3694,7 +3688,7 @@ fn converted_default_application_round_trips_and_reads_from_older_artifacts() {
         }
     };
     let application = vec![
-        TyArg::Val(CtValue::Bool(false)),
+        TyArg::value(CtValue::Bool(false)),
         TyArg::Origin(mojito_types::origin::Origin::Static),
     ];
     let program = program_of(application.clone());
@@ -3926,11 +3920,7 @@ fn generic_over(decls: Vec<ParamDecl>, refs: Vec<Ty>) -> MirProgram {
 /// `owner`'s value binder at `slot` referenced by a struct type's argument.
 fn referencing(owner: &str, slot: usize, name: &str, meta: MetaTy) -> Ty {
     let reference = ParamContext::new().decl_ref(ParamId::new(owner, slot), name, meta);
-    TyKind::Struct(
-        SymbolRef::new("Ref"),
-        vec![TyArg::Val(CtValue::Expr(reference))],
-    )
-    .into()
+    TyKind::Struct(SymbolRef::new("Ref"), vec![TyArg::expr(reference)]).into()
 }
 
 /// The declarations and register types `text` reads.
@@ -4173,7 +4163,7 @@ fn deferred_slots_round_trip_and_read_from_older_artifacts() {
     let holder = |values: Vec<CtValue>| {
         Ty::new(TyKind::Struct(
             SymbolRef::new("Buf"),
-            values.into_iter().map(TyArg::Val).collect::<Vec<_>>(),
+            values.into_iter().map(TyArg::value).collect::<Vec<_>>(),
         ))
     };
     let program = program_with(vec![(
@@ -4195,7 +4185,7 @@ fn deferred_slots_round_trip_and_read_from_older_artifacts() {
     };
     assert!(matches!(
         &arguments[0],
-        TyArg::Val(CtValue::Deferred(binder)) if binder.id == test_id("callback")
+        argument if argument.as_deferred().is_some_and(|binder| binder.id == test_id("callback"))
     ));
 
     let older = text
@@ -4211,7 +4201,9 @@ fn deferred_slots_round_trip_and_read_from_older_artifacts() {
     };
     assert!(matches!(
         &arguments[0],
-        TyArg::Val(CtValue::Deferred(binder)) if binder.is_unbound() && &*binder.name == "callback"
+        argument if argument
+            .as_deferred()
+            .is_some_and(|binder| binder.is_unbound() && &*binder.name == "callback")
     ));
 }
 
@@ -4224,7 +4216,7 @@ fn withdrawn_elaborator_markers_do_not_load() {
         function_with(
             vec![Ty::new(TyKind::Struct(
                 SymbolRef::new("Buf"),
-                vec![TyArg::Val(CtValue::Deferred(test_binder("callback")))],
+                vec![TyArg::deferred(test_binder("callback"))],
             ))],
             Vec::new(),
         ),
@@ -4261,7 +4253,7 @@ fn withdrawn_elaborator_markers_do_not_load() {
 fn function_symbol_struct_arguments_round_trip() {
     let applied: Ty = TyKind::Struct(
         SymbolRef::new("S"),
-        vec![TyArg::Val(CtValue::FuncSymbol(FuncSymbolRef::bare(
+        vec![TyArg::value(CtValue::FuncSymbol(FuncSymbolRef::bare(
             "seven",
         )))],
     )
@@ -4283,11 +4275,11 @@ fn function_symbol_struct_arguments_round_trip() {
 fn specialized_function_symbols_round_trip() {
     let twice = FuncSymbolRef {
         symbol: SymbolRef::new("twice"),
-        arguments: vec![TyArg::Val(CtValue::Int(4))],
+        arguments: vec![TyArg::value(CtValue::Int(4))],
     };
     let applied: Ty = TyKind::Struct(
         SymbolRef::new("S"),
-        vec![TyArg::Val(CtValue::FuncSymbol(twice))],
+        vec![TyArg::value(CtValue::FuncSymbol(twice))],
     )
     .into();
     let program = program_with(vec![(
@@ -4307,7 +4299,7 @@ fn specialized_function_symbols_round_trip() {
 fn erased_struct_arguments_round_trip() {
     let erased: Ty = TyKind::Struct(
         SymbolRef::new("Box$mono$V$REMOVED$ARG"),
-        vec![TyArg::Val(CtValue::RemovedArg)],
+        vec![TyArg::value(CtValue::RemovedArg)],
     )
     .into();
     let program = program_with(vec![(
@@ -4334,13 +4326,7 @@ fn pack_queries_round_trip_and_read_from_older_artifacts() {
         program_with(vec![(
             "main".into(),
             function_with(
-                vec![
-                    TyKind::Struct(
-                        SymbolRef::new("Buf"),
-                        vec![TyArg::Val(CtValue::Expr(query))],
-                    )
-                    .into(),
-                ],
+                vec![TyKind::Struct(SymbolRef::new("Buf"), vec![TyArg::expr(query)]).into()],
                 Vec::new(),
             ),
         )])
@@ -4351,7 +4337,10 @@ fn pack_queries_round_trip_and_read_from_older_artifacts() {
         let TyKind::Struct(_, arguments) = ty.kind() else {
             panic!("expected a struct type");
         };
-        let [TyArg::Val(CtValue::Expr(expression))] = arguments.as_slice() else {
+        let [argument] = arguments.as_slice() else {
+            panic!("expected one expression argument");
+        };
+        let Some(expression) = argument.as_residual() else {
             panic!("expected one expression argument");
         };
         let mojito_types::param_expr::ParamKind::PackQuery { pack, .. } = expression.kind() else {
@@ -5086,11 +5075,7 @@ fn int_of_index_round_trips_and_upgrades_an_int_typed_cast() {
     let context = ParamContext::detached();
     let i = context.decl_ref(ParamId::new("f", 0), "i", MetaTy::value(Ty::index()));
     let created = context.int_of_index(&i).expect("an index is an Int");
-    let ty: Ty = TyKind::Struct(
-        SymbolRef::new("Buf"),
-        vec![TyArg::Val(CtValue::Expr(created))],
-    )
-    .into();
+    let ty: Ty = TyKind::Struct(SymbolRef::new("Buf"), vec![TyArg::expr(created)]).into();
     let program = program_with(vec![(
         "main".into(),
         function_with(vec![ty.clone()], Vec::new()),

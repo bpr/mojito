@@ -866,7 +866,7 @@ pub(super) fn validate_dependent_bindings_in(
                 for argument in arguments {
                     match argument {
                         TyArg::Ty(ty) => walk(ty, bound, frames)?,
-                        TyArg::Val(mojito_types::ct::CtValue::Expr(expr)) => {
+                        argument @ TyArg::Val(_) if let Some(expr) = argument.as_residual() => {
                             check_expr(expr, frames)?;
                         }
                         TyArg::Val(_) | TyArg::Origin(_) => {}
@@ -1589,10 +1589,10 @@ fn owner_instance_param_types(
 fn placeholder_kind(argument: &TyArg) -> Option<&'static str> {
     match argument {
         TyArg::Origin(mojito_types::origin::Origin::Unbound) => Some("origin_unbound"),
-        TyArg::Val(CtValue::Deferred(binder)) if Mutability::of_mut_argument(binder).is_none() => {
-            Some("ct_deferred")
-        }
-        _ => None,
+        _ => argument
+            .as_deferred()
+            .filter(|binder| Mutability::of_mut_argument(binder).is_none())
+            .map(|_| "ct_deferred"),
     }
 }
 
@@ -1683,7 +1683,7 @@ mod tests {
             findings(
                 &origin_binder(),
                 &[
-                    TyArg::Val(CtValue::Bool(false)),
+                    TyArg::value(CtValue::Bool(false)),
                     TyArg::Origin(mojito_types::origin::Origin::Unbound)
                 ]
             ),
@@ -1702,7 +1702,7 @@ mod tests {
             findings(
                 &origin_binder(),
                 &[
-                    TyArg::Val(CtValue::Deferred(own)),
+                    TyArg::deferred(own),
                     TyArg::Origin(mojito_types::origin::Origin::Static)
                 ]
             ),
@@ -1719,7 +1719,7 @@ mod tests {
             findings(
                 &origin_binder(),
                 &[
-                    TyArg::Val(Mutability::Param(origin).mut_argument()),
+                    TyArg::value(Mutability::Param(origin).mut_argument()),
                     TyArg::Origin(mojito_types::origin::Origin::Param(origin))
                 ]
             )
@@ -1739,7 +1739,7 @@ mod tests {
             findings(
                 &origin_binder(),
                 &[
-                    TyArg::Val(CtValue::Expr(read)),
+                    TyArg::expr(read),
                     TyArg::Origin(mojito_types::origin::Origin::Static)
                 ]
             )
@@ -1748,14 +1748,10 @@ mod tests {
     }
 
     /// `Span[mutability, Int, origin]`.
-    fn span(mutability: CtValue, origin: mojito_types::origin::Origin) -> Ty {
+    fn span(mutability: TyArg, origin: mojito_types::origin::Origin) -> Ty {
         TyKind::Struct(
             SymbolRef::new("Span"),
-            vec![
-                TyArg::Val(mutability),
-                TyArg::Ty(Ty::int()),
-                TyArg::Origin(origin),
-            ],
+            vec![mutability, TyArg::Ty(Ty::int()), TyArg::Origin(origin)],
         )
         .into()
     }
@@ -1764,7 +1760,10 @@ mod tests {
     /// nests is one the substitution leaves unbound.
     #[test]
     fn application_rejects_a_nested_unbound_origin() {
-        let element = span(CtValue::Bool(false), mojito_types::origin::Origin::Unbound);
+        let element = span(
+            TyArg::value(CtValue::Bool(false)),
+            mojito_types::origin::Origin::Unbound,
+        );
         let list = TyKind::Struct(SymbolRef::new("List"), vec![TyArg::Ty(element)]).into();
         assert_eq!(
             findings(&generic(), &[TyArg::Ty(list)]),
@@ -1781,7 +1780,7 @@ mod tests {
             id: ParamId::new("Span", 0),
             name: "mut".into(),
         };
-        let ty = span(CtValue::Deferred(own), mojito_types::origin::Origin::Static);
+        let ty = span(TyArg::deferred(own), mojito_types::origin::Origin::Static);
         assert_eq!(
             findings(&generic(), &[TyArg::Ty(ty)]),
             [
@@ -1795,7 +1794,7 @@ mod tests {
     fn application_accepts_a_nested_origin_mut_read() {
         let origin = mojito_types::origin::OriginParamId(0);
         let ty = span(
-            Mutability::Param(origin).mut_argument(),
+            TyArg::value(Mutability::Param(origin).mut_argument()),
             mojito_types::origin::Origin::Param(origin),
         );
         assert!(findings(&generic(), &[TyArg::Ty(ty)]).is_empty());
@@ -1811,7 +1810,7 @@ mod tests {
             "S.__moveinit__",
             &origin_binder(),
             &[
-                TyArg::Val(CtValue::Bool(false)),
+                TyArg::value(CtValue::Bool(false)),
                 TyArg::Origin(mojito_types::origin::Origin::Unbound),
             ],
             &mut errors,
@@ -1830,7 +1829,7 @@ mod tests {
             findings(
                 &origin_binder(),
                 &[
-                    TyArg::Val(CtValue::Bool(false)),
+                    TyArg::value(CtValue::Bool(false)),
                     TyArg::Origin(mojito_types::origin::Origin::Static)
                 ]
             )

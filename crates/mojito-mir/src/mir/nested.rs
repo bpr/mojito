@@ -420,10 +420,10 @@ fn own_storage_binders(
         })
         .collect();
     for decl in retyped {
-        match decl.own_argument() {
-            TyArg::Ty(ty) => binders.bindings.bind_type(decl.id().clone(), ty),
-            TyArg::Val(CtValue::Expr(reference)) => {
-                binders.bindings.bind(decl.id().clone(), reference);
+        match &decl.own_argument() {
+            TyArg::Ty(ty) => binders.bindings.bind_type(decl.id().clone(), ty.clone()),
+            argument @ TyArg::Val(_) if let Some(reference) = argument.as_residual() => {
+                binders.bindings.bind(decl.id().clone(), reference.clone());
             }
             TyArg::Val(_) | TyArg::Origin(_) => {}
         }

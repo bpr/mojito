@@ -816,9 +816,9 @@ impl TypeVisitor for ConcreteCx<'_> {
         let role = self.family.argument_role();
         match arg {
             TyArg::Ty(ty) => require_concrete(self.head, role, ty, self.errors),
-            TyArg::Val(value) if mojito_types::types::ct_value_is_elaborated_symbolic(value) => {
+            arg if arg.is_elaborated_symbolic() => {
                 self.errors.push(format!(
-                    "{} {role} keeps the symbolic parameter value `{value:?}` in elaborated MIR",
+                    "{} {role} keeps the symbolic parameter value `{arg}` in elaborated MIR",
                     self.head
                 ));
             }
@@ -1214,7 +1214,7 @@ mod tests {
             instantiated_args, ..
         } = &mut call
         {
-            instantiated_args.push(TyArg::Val(CtValue::Expr(n)));
+            instantiated_args.push(TyArg::expr(n));
         }
         let found = concrete_findings_of(call);
         assert!(

@@ -404,11 +404,22 @@ sites.
     - A type pack's `TypeList` over a trait binder its instance binds
       closed holds the trait value, no longer the constant wrapped as a
       residual.
-  - **D–E (R2752–R2753).** Each crate moves its sites onto the API, and
-    its own `CtValue` stores of a residual (`InstanceArg::Value`,
-    constraint operands) to `ParamExpr`. A site that may read a type
-    pack's element list asks `type_list_elements` before `as_value` or
-    `as_residual`.
+  - **D (landed, 2026-11-30, R2752).** MIR lowering, the verifier, and
+    the MIR text reader build and read a value argument through the API:
+    - The verifier's generic argument map (`GenericArgumentMaps::values`)
+      holds a `ParamExpr`, each argument's `TyArg::binding`.
+    - `ParamBindings::from_named_values` takes a name → `ParamExpr` map,
+      and `TyArg::is_elaborated_symbolic` answers the concrete-MIR check.
+    - MIR builds no residual `ConstraintOperand::Value`, and the text
+      reader reads an older artifact's `operand_value(ct_expr …)` as the
+      `Expr` operand (a folded one as its constant).
+    - `ScopeWalk::value`'s `Expr` arm reads a residual element of a
+      closed aggregate and is R2754's, with the four above.
+  - **E (R2753).** Mono and the crates around it move their sites onto
+    the API, and their own `CtValue` stores of a residual
+    (`InstanceArg::Value`, constraint operands) to `ParamExpr`. A site
+    that may read a type pack's element list asks `type_list_elements`
+    before `as_value` or `as_residual`.
   - **F (R2754).** An open type list has one form, the tabulation
     `ParamContext::type_list` builds, displayed and keyed by its elements.
     This is the one step that changes a representation.

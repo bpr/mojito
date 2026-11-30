@@ -16,6 +16,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- MIR lowering, the MIR verifier, and the MIR text reader build and read
+  a type's value argument through the `TyArg` value API. The verifier's
+  generic argument map holds parameter expressions, and
+  `ParamBindings::from_named_values` takes such a map. The text reader
+  reads an older artifact's `operand_value(ct_expr …)` as the expression
+  operand the writer spells. Output and MIR text are unchanged (R2752).
+
 - The rest of the checker builds and reads a type's value argument
   through the `TyArg` value API: an origin's `mut=` slot, a declaration's
   environment of earlier arguments, reflection's answers, and the

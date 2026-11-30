@@ -4518,15 +4518,15 @@ impl<'a> Flatten<'a> {
             CheckedParamArg::Named { value, .. } => match &**value {
                 CheckedParamArg::Value(_) => call.param_value(value),
                 CheckedParamArg::Attribute {
-                    value: Some(TyArg::Val(value)),
+                    value: Some(argument @ TyArg::Val(_)),
                     ..
-                } => return self.attribute_value_reg(value, site),
+                } => return self.attribute_value_reg(argument, site),
                 CheckedParamArg::Attribute { .. } | CheckedParamArg::Named { .. } => return None,
             },
             CheckedParamArg::Attribute {
-                value: Some(TyArg::Val(value)),
+                value: Some(argument @ TyArg::Val(_)),
                 ..
-            } => return self.attribute_value_reg(value, site),
+            } => return self.attribute_value_reg(argument, site),
             // A type or an origin argument is compile-time data on the call.
             CheckedParamArg::Attribute { .. } => return None,
         }?;
@@ -4556,9 +4556,9 @@ impl<'a> Flatten<'a> {
     /// lives: the receiver's reified parameter for the struct's own. Any
     /// other expression is the parameter constant the elaborator
     /// evaluates. `None` for a binder not in scope.
-    fn attribute_value_reg(&mut self, value: &CtValue, site: &SourceSpan) -> Option<Reg> {
-        let CtValue::Expr(expr) = value else {
-            let constant = ParamContext::detached().constant(value.clone()).ok()?;
+    fn attribute_value_reg(&mut self, argument: &TyArg, site: &SourceSpan) -> Option<Reg> {
+        let Some(expr) = argument.as_residual() else {
+            let constant = argument.binding(&ParamContext::detached())?;
             return Some(self.param_value_register_at(site.clone(), None, constant));
         };
         if !matches!(expr.kind(), mojito_types::param_expr::ParamKind::DeclRef(_)) {
@@ -4595,8 +4595,7 @@ impl<'a> Flatten<'a> {
             }
             CheckedParamArg::Attribute { value, .. } => {
                 attribute_has_no_runtime_form(value.as_ref())
-                    || (folds
-                        && matches!(value, Some(TyArg::Val(value)) if value.is_parameter_attribute()))
+                    || (folds && value.as_ref().is_some_and(TyArg::is_parameter_attribute))
             }
         }
     }
@@ -4609,9 +4608,9 @@ impl<'a> Flatten<'a> {
         let expr = match argument {
             CheckedParamArg::Named { value, .. } => return self.forwarded_value(value),
             CheckedParamArg::Attribute {
-                value: Some(TyArg::Val(CtValue::Expr(expr))),
+                value: Some(argument),
                 ..
-            } => match expr.kind() {
+            } if let Some(expr) = argument.as_residual() => match expr.kind() {
                 // An enclosing value binder the argument names (`Self.n`).
                 mojito_types::param_expr::ParamKind::DeclRef(_) => {
                     self.enclosing_binders.binder_value(expr)
@@ -6062,7 +6061,7 @@ impl EnclosingBinders {
                 .filter_map(attribute)
                 .any(|argument| match argument {
                     TyArg::Ty(ty) => self.mentioned_in(ty),
-                    TyArg::Val(value) => self.mentioned_in_value(value),
+                    TyArg::Val(_) => self.mentioned_in_argument(argument),
                     TyArg::Origin(_) => false,
                 })
         };
@@ -6125,18 +6124,17 @@ impl EnclosingBinders {
         ) || self.names_any(&referenced)
     }
 
-    /// Whether resolved compile-time value `value` reads one of these
+    /// Whether resolved value argument `argument` reads one of these
     /// binders.
-    fn mentioned_in_value(&self, value: &CtValue) -> bool {
-        match value {
-            CtValue::Expr(expr) => {
-                let mut referenced = HashSet::new();
-                expr.referenced_parameters(&mut referenced);
-                self.names_any(&referenced)
-            }
-            CtValue::Type(ty) => self.mentioned_in(ty),
-            _ => false,
+    fn mentioned_in_argument(&self, argument: &TyArg) -> bool {
+        if let Some(expr) = argument.as_residual() {
+            let mut referenced = HashSet::new();
+            expr.referenced_parameters(&mut referenced);
+            return self.names_any(&referenced);
         }
+        argument
+            .as_type_value()
+            .is_some_and(|ty| self.mentioned_in(ty))
     }
 
     /// Whether any of `names` spells one of these binders.
@@ -6345,18 +6343,17 @@ impl Judge<'_> {
             GenericConstraint::Eq(left, right) | GenericConstraint::Ne(left, right) => {
                 let value = |operand: &ConstraintOperand| {
                     let expression = match operand {
-                        ConstraintOperand::Value(CtValue::Expr(expression))
-                        | ConstraintOperand::Expr(expression) => expression.clone(),
+                        ConstraintOperand::Expr(expression) => expression.clone(),
                         ConstraintOperand::Value(value) => return Some(value.clone()),
                         ConstraintOperand::Param(param) => bindings.lookup(param)?.clone(),
                         _ => return None,
                     };
-                    let value = context
+                    context
                         .replace(&expression, bindings)
                         .and_then(|replaced| context.fold(&replaced))
                         .ok()?
-                        .into_value();
-                    (!matches!(value, CtValue::Expr(_))).then_some(value)
+                        .as_constant()
+                        .cloned()
                 };
                 let (left, right) = (value(left)?, value(right)?);
                 let equal = match (integer_value(&left), integer_value(&right)) {
@@ -6377,8 +6374,8 @@ impl Judge<'_> {
 fn attribute_has_no_runtime_form(value: Option<&TyArg>) -> bool {
     match value {
         Some(TyArg::Origin(_)) => true,
-        Some(TyArg::Val(value)) => {
-            value.is_compile_time_only() || matches!(value, CtValue::Tuple(_))
+        Some(argument) if argument.is_value() => {
+            argument.is_compile_time_only() || argument.value_list_elements().is_some()
         }
         _ => false,
     }

@@ -5504,29 +5504,26 @@ impl ParamBindings {
         Self::default()
     }
 
-    /// Bindings from a declaration's own name → value map. A value that is
-    /// neither a constant nor a residual expression (a deferred slot, or an
-    /// aggregate holding one) binds nothing, so its references stay.
+    /// Bindings from a declaration's own name → parameter expression map,
+    /// the form upstream's binder takes, each entry interned in `context`.
     pub fn from_named_values<'a>(
         context: &ParamContext,
-        values: impl IntoIterator<Item = (&'a String, &'a CtValue)>,
+        values: impl IntoIterator<Item = (&'a String, &'a ParamExpr)>,
     ) -> Self {
         let mut bindings = Self::new();
         bindings.bind_named_values(context, values);
         bindings
     }
 
-    /// Add a declaration's own name → value map beneath the identity
-    /// entries, as [`Self::from_named_values`] builds it.
+    /// Add a declaration's own name → parameter expression map beneath the
+    /// identity entries, as [`Self::from_named_values`] builds it.
     pub fn bind_named_values<'a>(
         &mut self,
         context: &ParamContext,
-        values: impl IntoIterator<Item = (&'a String, &'a CtValue)>,
+        values: impl IntoIterator<Item = (&'a String, &'a ParamExpr)>,
     ) {
         for (name, value) in values {
-            if let Ok(value) = context.constant(value.clone()) {
-                self.bind_name(name, value);
-            }
+            self.bind_name(name, context.intern(value));
         }
     }
 
