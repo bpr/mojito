@@ -5,9 +5,8 @@
 # `Pointer` itself, where upstream's wraps the `!kgen.pointer` it gives
 # with `unsafe_bitcast[Byte]()` (R2202). The iterator members name the
 # bundled private iterator structs (R1866), and `split` returns the
-# `List[String]` `StringSpan.split` does (R189). `format` binds its
-# template to a local `comptime` (R1646), and the bundled
-# `format_to_comptime` parses it at run time (R425).
+# `List[String]` `StringSpan.split` does (R189), and the bundled
+# `format_to_comptime` parses its template at run time (R425).
 #
 # Omitted: `as_c_string_span` and `as_c_string_slice` (R222), and the
 # `ConvertibleToPython` conformance with `to_python_object` (R1455).
@@ -609,8 +608,7 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
             The template with the given values substituted.
         """
         var buffer = String()
-        comptime template = StaticString(Self())
-        _FormatUtils.format_to_comptime[template](buffer, *args)
+        _FormatUtils.format_to_comptime[StaticString(Self())](buffer, *args)
         return buffer^
 
     def join[T: Copyable & Writable, //](self, elems: Span[T, _]) -> String:

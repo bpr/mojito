@@ -158,30 +158,6 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2695 A compile-time call picks its callee by the name it spells,
-  not by the overload the call check resolved**
-
-  `selection_at` (`checker/comptime_validation.rs`, about lines
-  3467–3780) looks the spelled name up in `applicable_functions` and reads
-  the run-time check's overload (`run_time_overload`) only as a hint. When
-  that overload does not fit, it ranks every overload itself.
-  - So an alias-named callee applies nothing. `comptime u = WW(5)` over
-    `comptime WW = W` fails "cannot use a dynamic value in a parameter
-    list", where the pin prints `5` (`target/probes/plans/D/alias.mojo`).
-  - A call with no viable overload reports "not an associated comptime
-    expression" (`constraints.rs:3723`) and not the check's overload
-    failure.
-  - Take the callee from the node's `overload_target`, look the table up
-    by that overload's identity, and delete the every-overload fallback
-    (`candidates(None)`) and the compile-time `overload_rank` call.
-  - A call whose check fails reports the check's error.
-  - Closes R1646, R2000, and R1847, whose probes are this slice's
-    acceptance.
-  - Plan: `docs/comptime-evaluator-plan.md` §D3.
-  - Depends on R1728 (the fallback serves `Span([4, 5, 6])` only while a
-    display constant is a raw list).
-  - Model: Opus, Not Planned.
-
 - [ ] **R2696 The compile-time call table re-reads each callable's
   signature from syntax**
 
@@ -206,6 +182,19 @@ slice.
   - The package (`mojito-checked/package.rs`, `interface.rs`'s 8 uses)
     keeps only what `fold_builtin_bodies` needs, so `PACKAGE_FORMAT` is
     bumped.
+  - A call evaluated before its callee's struct registers its
+    initializers has no run-time overload (its typing reports
+    `NoConstructor("SIMD")`), so `selection_at` still ranks tied
+    candidates itself (`overload_support::overload_rank`). Delete that
+    ranking once the overload resolves at first demand.
+  - Probe: the bundled library's `SIMD.MAX = Self(_max_or_inf[Self.dtype]())`,
+    `SIMD.__bool__`'s `Self(0)`, `SIMD.__init__`'s `comptime res =
+    SIMD[Self.dtype, Self.length](0)`, and `std.hash`'s `default_hasher`
+    over `SIMD[DType.uint64, 4](0)` package without the ranking.
+  - Probe: a vector-alias construction (`U256(0)`, `Int32(n)`, `V(5, 6)`)
+    still goes through `Checker::staged_simd_construction` and
+    `literal_initializer_body` (`checker/constraints.rs`). Deleting both
+    stops the bundled library from packaging, for the same reason.
   - Closes R396 (`conv.mojo` prints `2` at the pin), R2007, R2075, and
     R1731.
   - Plan: `docs/comptime-evaluator-plan.md` §D4.
@@ -5761,61 +5750,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R1646 A construction spelled through a closed type alias is no
-  compile-time application**
-
-  `comptime u = WW(5)` then `f[u]()`, over `comptime WW = W` and `def
-  f[w: W]()`, fails with "not a compile-time Int constant: u", where the
-  pin prints `5`; `comptime u = W(5)` runs.
-  - `Checker::selected_application` (`checker/comptime_validation.rs`)
-    looks the callee's name up as a function, so an alias name finds
-    nothing. A run-time call through the alias already constructs
-    (`infer_type_alias_read`).
-  - Lever: resolve a callee naming a type alias to its struct template
-    and spelled instance (`applied_type`), as the `on_instance` arm does
-    for `G[2](n)`.
-  - Probe: `comptime t = StaticString("lit")` then `name[t]()`, and
-    `name[StaticString("lit")]()`, over `def name[s: StaticString]() ->
-    String`, which print `lit` at the pin. The second fails with "not an
-    associated comptime expression".
-  - Probe: upstream's `StringLiteral.format` body passes
-    `_FormatUtils.format_to_comptime[StaticString(Self())]`; the bundled
-    one binds `StaticString(Self())` to a local `comptime template` first
-    (found while landing R1655).
-  - Probe: `show[StaticString(StringLiteral["st".value]())]()` over `def
-    show[s: StaticString]()` fails with "not an associated comptime
-    expression", where the pin prints `st` (found while landing R1973).
-  - Probe: `f[Int32(n)]()` and `f[Int32(from_int=n)]()` in `def g[n:
-    Int]()`, over `def f[v: Int32]()`, print `7` for `g[7]()` at the pin.
-    Mojito fails with "a SIMD[DType.int32, 1] lane needs a compile-time
-    scalar" and "not an associated comptime expression". The first is
-    `Checker::staged_simd_construction`'s vector-alias arm
-    (`checker/constraints.rs`), which goes once an alias call applies its
-    `SIMD` initializer.
-  - Probe: `g[Float32(from_bits=UInt32(1065353216))]()` over `def g[v:
-    Float32]()` prints `1.0` at the pin and fails with "not an associated
-    comptime expression", while `g[SIMD[DType.float32, 1](from_bits=…)]()`
-    runs; `g[Float32(UInt32(7))]()` fails with "a SIMD[DType.float32, 1]
-    lane needs a compile-time scalar" (found while landing R1593).
-  - Probe: `comptime u = Int32(5)` and `U256(0)` fold through
-    `Checker::literal_initializer_body` (`checker/constraints.rs`), the
-    attribute `SIMD.__init__(IntLiteral)`'s body folds to, rather than
-    applying the declared initializer through the alias (found while
-    landing R1781).
-  - Probe: `comptime zero[d: DType] = Scalar[d](3)`, read as
-    `zero[DType.uint16]`, and the same body as a struct's `comptime
-    zero[d: DType]: Scalar[d]` member, print `3` at the pin and fail
-    with "not an associated comptime expression"; `SIMD[d, 2](3)` lowers
-    (found while landing R1208).
-  - `comptime_requests.rs`'s `CalleeOracle::callee` answers `Other` for a
-    call through any struct alias (`P(2)` over `comptime P = Pt`,
-    `Int32(5)`), so `applies_callable` never lifts it; it must resolve a
-    type alias to its struct too, as `SIMD[...](x)`, `Pt(1)`, and a
-    struct's `Self(...)` already lift (found while landing R1791).
-  - Found while landing R1641 (2026-10-29).
-  - Depends on R2695 (Redesign D's slice, which closes this entry).
-  - Model: Opus, Not Planned.
-
 - [ ] **R2171 A compile-time call of a nested `def` the check cannot
   name ahead of `collect_closure_uses` still applies a lifted thunk**
 
@@ -7408,52 +7342,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     argument-and-result shape failing before it.
   - Depends on nothing.
   - Model: Fable, Not Planned.
-
-- [ ] **R1847 A compile-time construction whose initializer overload
-  fails reports a generic error, not the pin's overload failure**
-
-  `Holder[Key("x")]()` over `@fieldwise_init struct Key` (`var v: Int`)
-  and `struct Holder[k: Key]` fails with "not a compile-time Int
-  constant: not an associated comptime expression", where the pin reports
-  "no matching function in initialization" at `Key("x")`.
-  - Cause: `Checker::selected_application`
-    (`checker/comptime_validation.rs`) answers `Option`, so a call in a
-    parameter position whose overload set has no viable candidate is
-    `None`, and `eval_associated_ct`'s fallback (`checker/constraints.rs`)
-    reports the generic error instead of the overload resolution's.
-  - Lever: report the run-time overload resolution's rejection when no
-    candidate applies, as a body's call of the same initializer does.
-  - Probe: `assets/type_error/shell_default_alias_bad_construction.mojo`
-    (the same construction in a module alias a struct parameter's default
-    names) can then pin the wording with `# expect:`.
-  - Probe: `assets/type_error/bool_mlir_value_of_bool.mojo`
-    (`Tag[Bool(mlir_value=b)]` over `b: Bool`) can then pin "no matching
-    function in initialization" with `# expect:`.
-  - Found while landing R1788 (2026-11-02).
-  - Depends on R2695 (Redesign D's slice, which closes this entry).
-  - Model: Opus, Not Planned.
-
-- [ ] **R2000 A construction through a module type alias in a module
-  `comptime`'s parameter argument is rejected**
-
-  `comptime Zero = Keyed[V(5, 6)]` over `comptime V = SIMD[DType.int32,
-  2]` and `struct Keyed[key: V]` fails with "not a compile-time Int
-  constant: not an associated comptime expression", where the pin binds
-  the vector.
-  - The same `Keyed[V(5, 6)]()` written in `main` runs, as do
-    `comptime z = V(5, 6)` and `Keyed[SIMD[DType.int32, 2](5, 6)]` in the
-    module alias, so only the alias-named callee in a module alias's
-    application argument misses.
-  - A user struct's alias fails the same way: `comptime Zero = Keyed[P(5)]`
-    over `comptime P = Pt`.
-  - Look first at `Checker::selected_application_at`
-    (`checker/comptime_validation.rs`), whose `None` leads
-    `eval_associated_ct` to report the generic error (R1847).
-  - Probe: `assets/ok/module_type_alias_reads.mojo` runs (it fails in
-    `run`, `vm_ok`, `verify`, and `roundtrip` today).
-  - Found while landing R1996 (2026-11-07).
-  - Depends on R2695 (Redesign D's slice, which closes this entry).
-  - Model: Opus, Not Planned.
 
 - [ ] **R1846 A `SIMD[…]` type application before `SIMD`'s shell
   registers reads its brackets positionally**

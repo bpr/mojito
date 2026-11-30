@@ -1571,11 +1571,11 @@ impl Checker {
     ///
     /// - One literal is the application of its declared `IntLiteral` or
     ///   `FloatLiteral` initializer. Through a vector alias (`U256(0)`),
-    ///   which no compile-time call resolves yet (R1646), it is the
-    ///   attribute that body folds to
-    ///   ([`Self::literal_initializer_body`]).
-    /// - A vector alias's one argument (`Int32(n)`), which no compile-time
-    ///   call resolves through the alias yet: its lane cast and splat.
+    ///   which a construction the bundled library evaluates before `SIMD`
+    ///   registers its initializers cannot apply, it is the attribute that
+    ///   body folds to ([`Self::literal_initializer_body`]).
+    /// - A vector alias's one argument (`Int32(n)`): its lane cast and
+    ///   splat.
     /// - A vector alias's element list (`V(5, 6)` over `comptime V =
     ///   SIMD[DType.int32, 2]`): the `SIMD[DType.int32, 2](5, 6)` it spells,
     ///   the application of `SIMD`'s `*elems` initializer.
@@ -3666,9 +3666,9 @@ impl Checker {
             {
                 self.unresolved_head(name)
             }
-            (None, _) => {
+            (None, _) => self.run_time_call_rejection(expr).unwrap_or_else(|| {
                 TypeError::NotComptime("not an associated comptime expression".to_string())
-            }
+            }),
         }
     }
 

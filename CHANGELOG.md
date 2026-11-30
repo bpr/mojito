@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- A compile-time call applies the overload its call check resolved,
+  found by that overload's symbol, instead of re-selecting by the spelled
+  name. A construction through a type alias now applies the aliased
+  struct's initializer (`comptime u = WW(5)` over `comptime WW = W`,
+  `Keyed[P(5)]`, `StaticString("lit")`, `Int32(n)`, `Scalar[d](3)`), a
+  display argument is built at the overload's slot type (`Width([1, 2,
+  3])` applies the `List` initializer, as at the pin), and a rejected
+  call reports the check's own error instead of "not an associated
+  comptime expression" (R2695, closing R1646, R1847, and R2000). The
+  bundled `StringLiteral.format` spells upstream's
+  `format_to_comptime[StaticString(Self())]`.
 - A module display constant (`comptime L = [1, 2, 3]`) is its literal
   constructor's `Array` application at every compile-time read rather than
   a raw parameter list, so `show[L]()` over `xs: Array[Int, 3]`, `f[L]()`

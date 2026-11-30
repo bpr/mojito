@@ -3627,29 +3627,62 @@ impl Checker {
                 .get_or_init(|| self.run_time_type(expr))
                 .clone()
         };
-        let overloads = match &expr.kind {
-            ExprKind::Call { .. } if let Some(nested) = self.nested_application(&name) => nested,
-            _ => self.applicable_functions.get(&name)?,
+        // The call applies the overload its check resolved, as upstream
+        // folds a call from its resolved callee: its arguments compile
+        // against that one candidate, so nested overloaded calls stay linear
+        // in their depth. The overload is found by its identity, so a callee
+        // spelled through an alias (`WW(5)` over `comptime WW = W`) applies
+        // the struct's initializer. Where the check has not typed the call,
+        // the spelled name's one candidate is the callee, and the run-time
+        // typing resolves a choice among several.
+        let spelled_name = name;
+        let named = match &expr.kind {
+            ExprKind::Call { .. } if let Some(nested) = self.nested_application(&spelled_name) => {
+                Some(nested)
+            }
+            _ => self
+                .applicable_functions
+                .get(&spelled_name)
+                .map(Vec::as_slice),
         };
-        // A call the check has already resolved applies the overload its
-        // run-time call selected, as upstream folds a call from its resolved
-        // callee: its arguments compile against that one candidate, so
-        // nested overloaded calls stay linear in their depth.
-        let resolved = self
-            .emitter
-            .borrow()
-            .get(&expr.source_span())
-            .and_then(|facts| facts.overload_target.clone())
-            .filter(|target| {
-                overloads
+        let mut resolved = self.resolved_overload(expr);
+        // A call through a type alias (`Scalar[dt](1)`, `V(5, 6)`) is the
+        // construction of the type the alias names, as upstream's name
+        // lookup reads an alias as its value.
+        let alias_instance = match &expr.kind {
+            ExprKind::Call { .. } if named.is_none() && resolved.is_none() => self
+                .evaluating(|| self.applied_type(&spelled_name, param_args))
+                .ok()
+                .map(|(ty, _)| ty)
+                .filter(|ty| ty.kind().is_non_pointer_struct()),
+            _ => None,
+        };
+        let aliased = alias_instance.as_ref().and_then(|instance| {
+            let (owner, _) = instance.kind().as_non_pointer_struct()?;
+            let listed = template_name(owner).to_string();
+            let overloads = self.applicable_functions.get(&listed)?;
+            Some((listed, overloads.as_slice()))
+        });
+        if named.is_none() && resolved.is_none() && aliased.is_none() {
+            resolved = self.run_time_overload(expr);
+        }
+        let (name, overloads) = match (named, resolved.as_deref()) {
+            (Some(named), Some(target))
+                if !named
                     .iter()
-                    .any(|function| function.symbol() == Some(target.as_str()))
-            });
+                    .any(|function| function.symbol() == Some(target)) =>
+            {
+                self.overloads_of(target)?
+            }
+            (Some(named), _) => (spelled_name.clone(), named),
+            (None, Some(target)) => self.overloads_of(target)?,
+            (None, None) => aliased?,
+        };
         // The instance a construction's bracket list applies is evaluated
         // to its type alone, as upstream's parameter evaluator folds a type
         // application into an attribute.
         let instance_type = |param_args: &[ParamArg]| {
-            self.evaluating(|| self.applied_type(&name, param_args))
+            self.evaluating(|| self.applied_type(&spelled_name, param_args))
                 .ok()
                 .map(|(ty, _)| ty)
         };
@@ -3680,7 +3713,14 @@ impl Checker {
                         (true, true) => (
                             spelled
                                 .or(instance.as_ref())
+                                .or(alias_instance.as_ref())
                                 .cloned()
+                                .or_else(|| {
+                                    self.spelled_instances
+                                        .borrow()
+                                        .get(&expr.source_span())
+                                        .cloned()
+                                })
                                 .or_else(run_time_type),
                             param_args,
                         ),
@@ -3724,53 +3764,85 @@ impl Checker {
                 })
                 .collect()
         };
-        // The run-time call's overload need not apply in a compile-time
-        // position: `Span([4, 5, 6])` resolves to `Span`'s `List`
-        // initializer at run time, where a compile-time display is an
-        // `Array`. Then every overload is a candidate again.
-        let mut selected = match candidates(resolved.as_deref()) {
-            found if found.is_empty() && resolved.is_some() => candidates(None),
-            found => found,
+        if resolved.is_some() {
+            let mut selected = candidates(resolved.as_deref());
+            return (selected.len() == 1).then(|| selected.remove(0));
         }
-        .into_iter();
-        let application = selected.next()?;
-        let mut tied: Vec<_> = selected.collect();
-        if tied.is_empty() {
-            return Some(application);
+        let mut selected = candidates(None);
+        if selected.len() > 1 {
+            // Several overloads take the arguments' values (`W(3)` over
+            // `__init__(IntLiteral)` and `__init__(Int)`): the call applies
+            // the one its run-time typing resolves. A call evaluated before
+            // its callee's struct registers its initializers (a struct's own
+            // `comptime MAX = Self(x)`) has no run-time typing yet, and the
+            // pin's ranking applies to the candidates directly: fewest
+            // conversions, then no variadic arguments, then fewest own
+            // parameters, so `SIMD`'s `Scalar[Self.dtype]` splat ranks above
+            // its element list and above its dtype cast.
+            if let Some(target) = self.run_time_overload(expr) {
+                selected.retain(|selected| selected.function.symbol() == Some(target.as_str()));
+            } else {
+                let rank = |selected: &Selected<'_>| {
+                    let own = selected
+                        .function
+                        .signature
+                        .as_ref()
+                        .map_or(0, |signature| signature.decls.len());
+                    overload_support::overload_rank(
+                        selected.conversions,
+                        selected.function.collector.is_some(),
+                        own,
+                        own > 0,
+                    )
+                };
+                let best = selected.iter().map(rank).min()?;
+                selected.retain(|selected| rank(selected) == best);
+            }
         }
-        // Several overloads take the arguments' values (`W(3)` over
-        // `__init__(IntLiteral)` and `__init__(Int)`): the call applies the
-        // one its run-time call selects, as the pin ranks them. Where that
-        // call is not typed (a struct's own `comptime MAX = Self(x)`), the
-        // pin's ranking applies to the candidates directly: fewest
-        // conversions, then no variadic arguments, then fewest own
-        // parameters, so `SIMD`'s `Scalar[Self.dtype]` splat ranks above its
-        // element list and above its dtype cast, whose argument converts.
-        tied.push(application);
-        let mut ranked: Vec<_> = if let Some(target) = self.run_time_overload(expr) {
-            tied.into_iter()
-                .filter(|selected| selected.function.symbol() == Some(target.as_str()))
-                .collect()
-        } else {
-            let rank = |selected: &Selected<'_>| {
-                let own = selected
-                    .function
-                    .signature
-                    .as_ref()
-                    .map_or(0, |signature| signature.decls.len());
-                overload_support::overload_rank(
-                    selected.conversions,
-                    selected.function.collector.is_some(),
-                    own,
-                    own > 0,
-                )
-            };
-            let best = tied.iter().map(rank).min()?;
-            tied.into_iter()
-                .filter(|selected| rank(selected) == best)
-                .collect()
-        };
-        (ranked.len() == 1).then(|| ranked.remove(0))
+        (selected.len() == 1).then(|| selected.remove(0))
+    }
+
+    /// The overload the check resolved for the call `expr`: its node's
+    /// `overload_target` fact, or that of the construction the check spelled
+    /// in its place (`W(5)` for `WW(5)` over `comptime WW = W`).
+    fn resolved_overload(&self, expr: &Expr) -> Option<String> {
+        let mut spelled = Some(expr.clone());
+        while let Some(expression) = spelled {
+            if let Some(target) = self.fact(&expression.source_span(), |facts| {
+                facts.overload_target.as_ref()
+            }) {
+                return Some(target);
+            }
+            spelled = self.spelled_construction(&expression);
+        }
+        None
+    }
+
+    /// The name [`applicable_functions`] lists the overload whose symbol is
+    /// `target` under, and that name's overloads: a struct's initializer
+    /// under the struct, a method under `Struct.method`, and a function
+    /// under its own name.
+    fn overloads_of(&self, target: &str) -> Option<(String, &[ApplicableFunction])> {
+        let base = mojito_symbol::symbol::overload_qualifier(target).map_or(target, |qualifier| {
+            &target[..target.len() - qualifier.len()]
+        });
+        let member =
+            mojito_symbol::symbol::split_method_symbol(base).map(|(owner, method)| {
+                match (template_name(owner), method) {
+                    (owner, "__init__") => owner.to_string(),
+                    (owner, method) => format!("{owner}.{method}"),
+                }
+            });
+        member
+            .into_iter()
+            .chain(std::iter::once(base.to_string()))
+            .find_map(|listed| {
+                let overloads = self.applicable_functions.get(&listed)?;
+                overloads
+                    .iter()
+                    .any(|function| function.symbol() == Some(target))
+                    .then_some((listed, overloads.as_slice()))
+            })
     }
 
     /// The callable `expr`'s run-time call resolves to: its node's
@@ -3779,15 +3851,36 @@ impl Checker {
     /// [`Self::run_time_type`]'s.
     fn run_time_overload(&self, expr: &Expr) -> Option<String> {
         let span = expr.source_span();
-        self.fact(&span, |facts| facts.overload_target.as_ref())
-            .or_else(|| {
-                if !self.instance_inferences.borrow_mut().insert(span.clone()) {
-                    return None;
-                }
-                let typed = self.run_time_typing(expr);
-                self.instance_inferences.borrow_mut().remove(&span);
-                typed.ok()?.callee
-            })
+        self.resolved_overload(expr).or_else(|| {
+            if !self.instance_inferences.borrow_mut().insert(span.clone()) {
+                return None;
+            }
+            let typed = self.run_time_typing(expr);
+            self.instance_inferences.borrow_mut().remove(&span);
+            typed.ok()?.callee
+        })
+    }
+
+    /// Why the run-time check of the call `expr` rejects it, as a body's
+    /// call of the same callee reports it: a compile-time call is the
+    /// application of the overload that check resolves, so a call it
+    /// resolves to no overload reports the check's failure. `None` for an
+    /// expression that is no call, one the check accepts, or one whose
+    /// typing is under way.
+    pub(super) fn run_time_call_rejection(&self, expr: &Expr) -> Option<TypeError> {
+        if !matches!(
+            expr.kind,
+            ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Invoke { .. }
+        ) {
+            return None;
+        }
+        let span = expr.source_span();
+        if !self.instance_inferences.borrow_mut().insert(span.clone()) {
+            return None;
+        }
+        let typed = self.run_time_typing(expr);
+        self.instance_inferences.borrow_mut().remove(&span);
+        typed.err()
     }
 
     /// The struct `expr`'s run-time construction builds, as its run-time
@@ -3821,7 +3914,7 @@ impl Checker {
             self.lifting_positions.set(lifting);
             Ok(RunTimeTyping {
                 ty: typed?,
-                callee: self.fact(&expr.source_span(), |facts| facts.overload_target.as_ref()),
+                callee: self.resolved_overload(expr),
             })
         })
     }
@@ -4433,14 +4526,18 @@ impl Checker {
             self.compile_dependent_ct_expr(spelled.as_ref().unwrap_or(argument))
                 .ok()
         };
-        let supplied = matched
+        let supplied_expressions: Vec<Option<&Expr>> = matched
             .slots
             .iter()
             .map(|slot| match slot {
-                ArgSlot::Positional(index) => compiled(&args[*index]).map(Some),
-                ArgSlot::Keyword(index) => compiled(&kwargs[*index].value).map(Some),
-                ArgSlot::Default => Some(None),
+                ArgSlot::Positional(index) => Some(&args[*index]),
+                ArgSlot::Keyword(index) => Some(&kwargs[*index].value),
+                ArgSlot::Default => None,
             })
+            .collect();
+        let supplied = supplied_expressions
+            .iter()
+            .map(|argument| argument.map_or(Some(None), |argument| compiled(argument).map(Some)))
             .collect::<Option<Vec<_>>>()?;
         // The collector's run, each argument at its element.
         let collected = matched
@@ -4528,9 +4625,22 @@ impl Checker {
         };
         let mut conversions = 0;
         let mut applied_params = Vec::with_capacity(function.params.len());
-        for (argument, param) in supplied.into_iter().zip(&function.params) {
+        for ((argument, expression), param) in supplied
+            .into_iter()
+            .zip(supplied_expressions)
+            .zip(&function.params)
+        {
             let ty = declared_ty(&param.ty)?;
             let value = match argument {
+                // A display is its literal constructor's application at the
+                // slot's type, as the run-time call constructs it (`[1, 2]`
+                // at a `List[Int]` slot is a `List`).
+                Some(_)
+                    if let Some(applied) = expression
+                        .and_then(|expression| self.display_application(expression, Some(&ty))) =>
+                {
+                    applied.ok()?
+                }
                 Some(argument) => {
                     let value = argument.into_value();
                     conversions += self.applied_conversions(&value, &ty);

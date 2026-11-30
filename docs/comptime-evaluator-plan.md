@@ -217,6 +217,17 @@ bridges; D5 removes that.
 
 ### D3. A compile-time call takes its overload from the call check (R2695)
 
+Landed 2026-11-29: `selection_at` applies the overload the call check
+resolved, found by its symbol (`overloads_of`), and a call through a type
+alias selects among the aliased struct's initializers. The every-overload
+fallback is deleted: a display argument is built at the resolved
+overload's slot type, so `Span([4, 5, 6])` applies `Span`'s `List`
+initializer, as at the pin. A rejected call reports its run-time check's
+error (`run_time_call_rejection`). The compile-time ranking stays for a
+call evaluated before its callee's struct registers its initializers, as
+do `staged_simd_construction` and `literal_initializer_body`; R2696 owns
+their deletion.
+
 - `selection_at` takes the callee from the node's resolved overload
   (`overload_target`, `run_time_overload`) and looks the table up by that
   overload's identity, not by the spelled name. This is what lets an alias

@@ -1,4 +1,4 @@
-# expect: not an associated comptime expression
+# expect: invalid call to 'Bool': no constructor overload matches
 # `Bool(mlir_value=s)` creates a `Bool` from its `!kgen.scalar<bool>`
 # storage; a `Bool` is not one, so a compile-time `Bool(mlir_value=b)`
 # over `b: Bool` applies no initializer, as at run time.
