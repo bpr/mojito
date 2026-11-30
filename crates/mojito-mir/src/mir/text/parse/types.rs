@@ -452,7 +452,22 @@ impl Decoder {
         let (tag, inner) = self.positional_value(value)?;
         match tag {
             "type_arg" => self.ty(inner).map(TyArg::Ty),
-            "value_arg" => self.ct_value(inner).map(TyArg::Val),
+            // A list of types is `TyArg::type_list`'s, so an artifact older
+            // than schema 1.245, which wrote an open one as a tuple, reads
+            // as the tabulation.
+            "value_arg" => self.ct_value(inner).map(|value| {
+                let types = match &value {
+                    CtValue::Tuple(values) => values
+                        .iter()
+                        .map(|value| match value {
+                            CtValue::Type(ty) => Some(ty.clone()),
+                            _ => None,
+                        })
+                        .collect::<Option<Vec<_>>>(),
+                    _ => None,
+                };
+                types.map_or(TyArg::Val(value), TyArg::type_list)
+            }),
             "origin_arg" => self.origin(inner).map(TyArg::Origin),
             other => {
                 self.error(value.span, format!("unknown type argument `{other}`"));

@@ -437,9 +437,27 @@ sites.
       unevaluated, as `ParamContext::constant` rejects it, until R2152.
     - `AssociatedMember::values` and `bind_mutability_reads`' bound list
       hold a `TyArg`, as the checker's maps do, until R2766.
-  - **F (R2754).** An open type list has one form, the tabulation
-    `ParamContext::type_list` builds, displayed and keyed by its elements.
-    This is the one step that changes a representation.
+  - **F (landed, 2026-11-30, R2754).** An open type list has one form,
+    the tabulation `ParamContext::type_list` builds
+    (`param_list.tabulate(n, [idx] type_sequence[…][idx])`), displayed
+    and keyed by its elements. This is the one step that changes a
+    representation.
+    - `ParamContext::type_list` is total: a list no element of which has
+      a free parameter is the constant tuple, any other the tabulation.
+      `TyArg::type_list`, and `TyArg::value_list` over types, build it.
+    - `rewrite_value` rewrites an open list's types through `rewrite_ty`
+      and rebuilds the list, so every `TyRewrite` (21) sees them as it saw
+      a tuple's, whatever its `expr` hook does.
+    - The checker's open-tuple readers read `type_list_elements`; an open
+      list now binds (`TyArg::binding`), so `bound_parameter_value`'s
+      fallback is gone and `DependentValues`' side table holds only a
+      list no binding covers. `tyarg_is_symbolic` answers an open list
+      symbolic.
+    - MIR text 1.245 writes the list as `ct_expr(param_list_tabulate …)`,
+      and reads an older `ct_tuple` of types as it. `PACKAGE_FORMAT` 294.
+    - The value half, an open list of values whose elements are not all
+      types, still holds residual elements in a tuple: R2767 plans its
+      node.
   - **G (R2755).** The payload becomes `ParamExpr`. A closed argument is
     a constant node, a placeholder a constant node built by
     `ParamContext::placeholder`, and `CtValue::Expr` is deleted.

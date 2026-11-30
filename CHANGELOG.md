@@ -16,6 +16,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- An open type list in a type's value argument (`Tuple[T, Int]`'s pack
+  over a binder `T`) has one form, the tabulation
+  `ParamContext::type_list` builds, where it was a tuple of types in some
+  phases and the tabulation in others. A closed list is still the
+  constant tuple, and the open list is displayed and keyed by its
+  elements, so output and instance names are unchanged. MIR text moves to
+  1.245, whose reader reads an older open `ct_tuple` of types as the
+  tabulation, and the package format to `mojito-package 294`. The value
+  half, a list of values with a residual element, is R2767 (R2754).
+
 - The elaborator, `mojito-symbol`, checked metadata, analysis, the VM, and
   the Pliron backend build and read a type's value argument through the
   `TyArg` value API. The elaborator's value bindings and instance keys

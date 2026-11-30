@@ -657,14 +657,7 @@ impl ParamContext {
                     ))
                 });
         }
-        // Every element the index may select is one type, as upstream
-        // folds a selection over a homogeneous list.
-        if let Some((first, rest)) = elements.split_first()
-            && rest.iter().all(|element| element == first)
-        {
-            return Ok(self.type_shape(first.clone()));
-        }
-        Ok(self.make(MetaTy::Type, ParamKind::Select { elements, index }))
+        Ok(self.open_select(elements, index))
     }
 
     /// `param_list.get`: element `index` of a parameter list. A constant list
@@ -961,7 +954,7 @@ impl ParamContext {
             .iter()
             .map(|element| pointee(element).map(crate::types::DependentType::resolve))
             .collect::<Result<Vec<_>, _>>()?;
-        self.type_list(pointees)
+        Ok(self.type_list(pointees))
     }
 
     /// The type-valued expression `ty` is, the inverse of
@@ -1063,18 +1056,24 @@ impl ParamContext {
         }
     }
 
-    /// The parameter list of `elements`: the constant list when every type
-    /// is closed, and otherwise a tabulation selecting among them.
-    pub fn type_list(&self, elements: Vec<Ty>) -> Result<ParamExpr, ParamError> {
-        let values = elements.iter().cloned().map(CtValue::Type).collect();
-        if let Ok(constant) = self.constant(CtValue::Tuple(values)) {
-            return Ok(constant);
+    /// The parameter list of `elements`: the constant list when no type has
+    /// a free parameter ([`Self::type_shape`]'s closedness), and otherwise
+    /// the tabulation `param_list.tabulate(n, [idx] type_sequence[…][idx])`
+    /// selecting among them, an open list's one form.
+    pub fn type_list(&self, elements: Vec<Ty>) -> ParamExpr {
+        if !elements.iter().any(crate::types::has_free_parameters) {
+            let tuple = CtValue::Tuple(elements.into_iter().map(CtValue::Type).collect());
+            return self.make(MetaTy::of_value(&tuple), ParamKind::Constant(tuple));
         }
-        let count = i64::try_from(elements.len()).map_err(|_| {
-            ParamError::Arithmetic("parameter list is too long to count".to_string())
-        })?;
-        let element = self.select(elements, &self.tabulate_index())?;
-        self.list_tabulate(&self.constant(CtValue::Int(count))?, &element)
+        let count = CtValue::Int(elements.len() as i64);
+        let count = self.make(MetaTy::of_value(&count), ParamKind::Constant(count));
+        // An element is open, so the tabulation never folds to a constant,
+        // and a selection is never `tabulate(length(L), L[i])`.
+        let element = self.open_select(elements, self.tabulate_index());
+        self.make(
+            MetaTy::ParamList(Box::new(element.meta().clone())),
+            ParamKind::ListTabulate { count, element },
+        )
     }
 
     /// A field of a struct-typed parameter value (`Self.e.rows`): upstream's
@@ -2124,6 +2123,18 @@ impl ParamContext {
 
     fn make(&self, meta: MetaTy, kind: ParamKind) -> ParamExpr {
         self.intern(&ParamExpr(Arc::new(Node::new(meta, kind))))
+    }
+
+    /// The selection among `elements` by an index that is not a constant:
+    /// their one type when every element is it, as upstream folds a
+    /// selection over a homogeneous list, and otherwise the `Select` node.
+    fn open_select(&self, elements: Vec<Ty>, index: ParamExpr) -> ParamExpr {
+        if let Some((first, rest)) = elements.split_first()
+            && rest.iter().all(|element| element == first)
+        {
+            return self.type_shape(first.clone());
+        }
+        self.make(MetaTy::Type, ParamKind::Select { elements, index })
     }
 
     fn integer(&self, domain: IntDomain, value: i64) -> ParamExpr {

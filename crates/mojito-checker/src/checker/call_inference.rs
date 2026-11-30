@@ -2957,25 +2957,19 @@ impl Checker {
         arg_tys: &[Ty],
         arg_exprs: &[&Expr],
     ) -> Result<(), TypeError> {
-        let solved = ParamDecl::aligned_pairs(decls, tyargs).find_map(|(decl, argument)| {
-            match (decl, argument) {
-                (ParamDecl::Type { variadic: true, .. }, argument) => match argument.as_value() {
-                    Some(CtValue::Tuple(elements)) => Some(elements),
-                    _ => None,
-                },
+        let solved =
+            ParamDecl::aligned_pairs(decls, tyargs).find_map(|(decl, argument)| match decl {
+                ParamDecl::Type { variadic: true, .. } => argument.type_list_elements(),
                 _ => None,
-            }
-        });
+            });
         let Some(elements) = solved else {
             return Ok(());
         };
         let pack_arguments = use_params.iter().zip(arg_tys).zip(arg_exprs).filter(
             |((pty, _), _)| matches!(pty.kind(), TyKind::Param { binder, .. } if binder.name.starts_with('*')),
         );
-        for (((_, found), expression), element) in pack_arguments.zip(elements) {
-            if let CtValue::Type(element) = element {
-                self.record_implicit_conversion(expression, found, element)?;
-            }
+        for (((_, found), expression), element) in pack_arguments.zip(&elements) {
+            self.record_implicit_conversion(expression, found, element)?;
         }
         Ok(())
     }

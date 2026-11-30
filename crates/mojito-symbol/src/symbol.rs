@@ -1559,6 +1559,13 @@ fn ty_raw_in(ty: &Ty, self_ty: Option<&Ty>, mode: KeyMode) -> String {
 /// instance key escapes that display's bytes, as [`instance_symbol`] spells a
 /// value argument, so two values of one type argument never name one instance.
 fn value_argument_raw(argument: &TyArg, mode: KeyMode) -> String {
+    // An open type list keys by its elements, as its closed tuple does.
+    if argument.as_residual().is_some()
+        && let Some(types) = argument.type_list_elements()
+    {
+        let list = CtValue::Tuple(types.into_iter().map(CtValue::Type).collect());
+        return value_key_raw(Some(&list), None, mode);
+    }
     value_key_raw(argument.as_value(), argument.as_residual(), mode)
 }
 
@@ -2926,6 +2933,31 @@ mod tests {
             vec![TyArg::Ty(Ty::int()), TyArg::expr(reference)],
         ));
         assert_eq!(TypeKey::from_ty(&checked).as_str(), "Array$Int$k$Int");
+    }
+
+    #[test]
+    fn an_open_type_list_keys_by_its_elements() {
+        use mojito_types::param_expr::{ParamId, ParamRef};
+        let t = Ty::new(TyKind::Param {
+            binder: ParamRef {
+                id: ParamId::new("f", 0),
+                name: "T".into(),
+            },
+            bounds: Vec::new(),
+            callable_bound: None,
+            trait_param: None,
+        });
+        let holder = |argument| Ty::new(TyKind::Struct(SymbolRef::new("Pack"), vec![argument]));
+        let open = TyArg::type_list(vec![t.clone(), Ty::int()]);
+        assert!(open.as_residual().is_some());
+        let tuple = TyArg::Val(CtValue::Tuple(vec![
+            CtValue::Type(t),
+            CtValue::Type(Ty::int()),
+        ]));
+        assert_eq!(
+            TypeKey::from_ty(&holder(open)).as_str(),
+            TypeKey::from_ty(&holder(tuple)).as_str()
+        );
     }
 
     #[test]

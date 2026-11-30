@@ -456,7 +456,10 @@ checked type sequence), which folds to the element at a constant index; a
 list that is still a parameter keeps the residual node, a constant index
 included, because the pin types `self.storage[0]` over an unbound pack as
 `Ts.values[0]`, never as a concrete type. A `comptime for` variable is the
-index's binder, owned by its loop. The node is a register type a generator may
+index's binder, owned by its loop. A pack bound to types one of which is
+still open is one value argument, the tabulation of its count over a
+`Select` among them (`ParamContext::type_list`, `TyArg::type_list`), never a
+tuple of types. The node is a register type a generator may
 carry (*Register types*); no body carries one into MIR before the type-pack
 stage of `docs/roadmap.md` (R2).
 

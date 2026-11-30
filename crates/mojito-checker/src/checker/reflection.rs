@@ -698,15 +698,7 @@ impl Checker {
     ) -> Result<Ty, TypeError> {
         // A generic struct's own fields at its parameters are types no
         // constant holds: the element is their selection.
-        if let Some(CtValue::Tuple(values)) = list.as_value()
-            && let Some(types) = values
-                .iter()
-                .map(|value| match value {
-                    CtValue::Type(ty) => Some(ty.clone()),
-                    _ => None,
-                })
-                .collect::<Option<Vec<Ty>>>()
-        {
+        if let Some(types) = list.type_list_elements() {
             return self
                 .param_context
                 .select(types, index)
@@ -759,19 +751,17 @@ impl Checker {
         )))
     }
 
-    /// The element count of a reflected list value: a closed list's length,
-    /// a symbolic one's field count query.
+    /// The element count of a reflected list value: a list's length when
+    /// it is known, a symbolic one's field count query.
     fn reflection_list_count(&self, list: &TyArg) -> Option<TyArg> {
-        match (list.as_value(), list.as_residual().map(ParamExpr::kind)) {
-            (_, Some(ParamKind::Reflect { subject, .. })) => Some(TyArg::expr(
+        if let Some(ParamKind::Reflect { subject, .. }) = list.as_residual().map(ParamExpr::kind) {
+            return Some(TyArg::expr(
                 self.param_context
                     .reflect_query(subject, ReflectQuery::FieldCount),
-            )),
-            (Some(CtValue::Tuple(elements)), _) => {
-                Some(TyArg::value(CtValue::Int(elements.len() as i64)))
-            }
-            _ => None,
+            ));
         }
+        list.value_list_elements()
+            .map(|elements| TyArg::value(CtValue::Int(elements.len() as i64)))
     }
 
     /// Record the answer to a query read as a runtime value at `expr`, as the

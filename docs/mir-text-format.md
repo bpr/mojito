@@ -1,4 +1,4 @@
-# Mojito Textual MIR Format, Version 1.244
+# Mojito Textual MIR Format, Version 1.245
 
 This document is the normative specification of Mojito's textual verified-MIR
 artifact. The Rust data model in `crates/mojito-mir/src/mir.rs` and
@@ -7,7 +7,7 @@ is its stable inspection and interchange boundary. `docs/vm-instruction-set.md`
 explains execution semantics, while this document defines syntax and
 serialized data.
 
-Version 1.244 is implemented end to end for inspection and loading: canonical
+Version 1.245 is implemented end to end for inspection and loading: canonical
 in-memory disassembly, full-grammar assembly parsing, and artifact-loading
 verification (`mir::text::load_artifact`, which reports canonical-verifier
 findings at artifact source spans). Lossless print → parse → print round trips
@@ -25,10 +25,10 @@ which may be generic; it is always elaborated before it runs.
 Every artifact begins with exactly:
 
 ```text
-mojito-mir 1.244
+mojito-mir 1.245
 ```
 
-The writer emits 1.244. The reader accepts 1.0 through 1.244; *Schema 1.0*
+The writer emits 1.245. The reader accepts 1.0 through 1.245; *Schema 1.0*
 below says how a 1.0 artifact is read, and *Binder identity* under *Types*
 how a binder without an identity is.
 
@@ -1475,6 +1475,15 @@ closure-origin upgrade and the 1.232, 1.233, and 1.235 `ref`-field
 upgrades are gone with it. The checked field and interface records drop
 their `ref`-field facts, so the package format moves to
 `mojito-package 288` (R2668).
+
+Schema 1.245 writes an open type list in a value argument, a pack bound
+to types one of which is still a parameter, as the tabulation selecting
+among them,
+`ct_expr(param_list_tabulate { count, element: param_select { … } })`,
+where it was a `ct_tuple` of `ct_type`s; a closed list is still the
+`ct_tuple`. A reader reads an older artifact's `ct_tuple` of types as the
+list it denotes, so an open one becomes the tabulation. The package format
+moves to `mojito-package 294` (R2754).
 
 Schema 1.244 removes the `kwargs` list of `index.multi` and
 `index.multi_set` and a store's `value_keyword`, as upstream's `s[byte=i]`

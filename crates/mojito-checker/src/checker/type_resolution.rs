@@ -195,16 +195,17 @@ impl From<TyArg> for BoundArgument {
 }
 
 /// The value parameters a use binds, for [`Checker::resolve_dependent_ty`]:
-/// replacement bindings, plus each bound list as it was bound, which a pack
-/// element selects from whether or not its types are closed. A callee's own
+/// replacement bindings, plus the elements of each bound list no binding
+/// holds (a tuple with a residual element, until R2767), which a pack
+/// element selects from. A callee's own
 /// arguments ([`Self::own`]) bind its declarations by identity, as upstream
 /// substitutes a signature's own parameter declarations, so a caller binder
 /// of the same spelling an argument mentions is never rebound.
 #[derive(Debug, Default)]
 pub(super) struct DependentValues {
     bindings: mojito_types::param_expr::ParamBindings,
-    lists_by_id: HashMap<mojito_types::param_expr::ParamId, Vec<CtValue>>,
-    lists_by_name: HashMap<String, Vec<CtValue>>,
+    lists_by_id: HashMap<mojito_types::param_expr::ParamId, Vec<TyArg>>,
+    lists_by_name: HashMap<String, Vec<TyArg>>,
 }
 
 impl DependentValues {
@@ -219,13 +220,10 @@ impl DependentValues {
             if !argument.is_value() || decl.is_type_pack() {
                 continue;
             }
-            if let Some(CtValue::Tuple(elements)) = argument.as_value() {
-                values
-                    .lists_by_id
-                    .insert(decl.id().clone(), elements.clone());
-            }
             if let Some(bound) = argument.binding(context) {
                 values.bindings.bind(decl.id().clone(), bound);
+            } else if let Some(elements) = argument.value_list_elements() {
+                values.lists_by_id.insert(decl.id().clone(), elements);
             }
         }
         values
@@ -244,11 +242,12 @@ impl DependentValues {
             lists_by_id: HashMap::new(),
             lists_by_name: values
                 .iter()
-                .filter_map(|(name, value)| match value.as_value() {
-                    Some(CtValue::Tuple(elements)) => {
-                        Some((name.trim_start_matches('*').to_string(), elements.clone()))
-                    }
-                    _ => None,
+                .filter(|(_, value)| value.binding(context).is_none())
+                .filter_map(|(name, value)| {
+                    Some((
+                        name.trim_start_matches('*').to_string(),
+                        value.value_list_elements()?,
+                    ))
                 })
                 .collect(),
         }
@@ -258,7 +257,7 @@ impl DependentValues {
         self.bindings.is_empty() && self.lists_by_id.is_empty() && self.lists_by_name.is_empty()
     }
 
-    fn list(&self, reference: &mojito_types::param_expr::ParamRef) -> Option<&[CtValue]> {
+    fn list(&self, reference: &mojito_types::param_expr::ParamRef) -> Option<&[TyArg]> {
         self.lists_by_id
             .get(&reference.id)
             .or_else(|| {
@@ -2754,9 +2753,8 @@ impl Checker {
                 None if !values.is_empty() => {
                     let context = &self.param_context;
                     let bindings = &values.bindings;
-                    // A pack bound to a list of types selects the indexed
-                    // one, whether or not each is closed (`Tuple[T, Int]`
-                    // over a binder `T`).
+                    // A pack bound to a list no binding holds selects the
+                    // indexed type.
                     if let Some((list, index)) = dependent.pack_element()
                         && let Some(elements) =
                             list.as_decl_ref().and_then(|pack| values.list(pack))
@@ -2768,9 +2766,9 @@ impl Checker {
                             .and_then(mojito_types::param_expr::fold::integer_value)
                             .and_then(|position| position.to_i64())
                             .and_then(|position| usize::try_from(position).ok())
-                        && let Some(CtValue::Type(element)) = elements.get(position)
+                        && let Some(element) = elements.get(position).and_then(TyArg::as_type_value)
                     {
-                        return Ok((*element).clone());
+                        return Ok(element.clone());
                     }
                     context
                         .replace(dependent.expr(), bindings)
@@ -3179,7 +3177,7 @@ impl Checker {
                 }
                 // A type pack binds its element list: `Ts.values` reads it.
                 (ParamDecl::Type { id, .. } | ParamDecl::Value { id, .. }, TyArg::Val(_)) => {
-                    if let Some(bound) = self.bound_parameter_value(argument) {
+                    if let Some(bound) = argument.binding(&self.param_context) {
                         ids.bind(id.clone(), bound);
                     }
                     if let ParamDecl::Value { name, .. } = decl {
@@ -3318,9 +3316,8 @@ impl Checker {
             && let Some(decl) = struct_decls
                 .iter()
                 .find(|decl| !decl.is_type_pack() && decl.spelling() == pack)
-            && let Ok(list) = self.param_context.type_list(elements)
         {
-            ids.bind(decl.id().clone(), list);
+            ids.bind(decl.id().clone(), self.param_context.type_list(elements));
         }
         // The member's own explicit parameters concretize from the application:
         // a value binder by its identity, converted at its declared type as a
@@ -3348,7 +3345,7 @@ impl Checker {
                         _ => argument.clone(),
                     };
                     if let Some(decl) = decl
-                        && let Some(bound) = self.bound_parameter_value(&value)
+                        && let Some(bound) = value.binding(&self.param_context)
                     {
                         // A pack's arguments are its list binder's.
                         let id = ParamDecl::pack_list(declared, decl).unwrap_or(decl).id();
@@ -5440,25 +5437,6 @@ impl Checker {
             (_, Some(expr)) => self.param_expr_ty(expr, ty),
             _ => None,
         }
-    }
-
-    /// The parameter value `value` binds a declaration to: a constant, or a
-    /// type pack's list of element types still symbolic (`Of[T, U]` in a
-    /// template's body).
-    fn bound_parameter_value(&self, value: &TyArg) -> Option<ParamExpr> {
-        value.binding(&self.param_context).or_else(|| {
-            let Some(CtValue::Tuple(elements)) = value.as_value() else {
-                return None;
-            };
-            let types = elements
-                .iter()
-                .map(|element| match element {
-                    CtValue::Type(ty) => Some(ty.clone()),
-                    _ => None,
-                })
-                .collect::<Option<Vec<_>>>()?;
-            self.param_context.type_list(types).ok()
-        })
     }
 
     /// The type an argument `expr`, valued `value` of type `actual`,

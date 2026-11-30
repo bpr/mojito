@@ -254,18 +254,9 @@ pub(super) fn expand_bound_pack(ty: &Ty, decls: &[ParamDecl], targs: &[TyArg]) -
 pub(super) fn expand_solved_packs(ty: &Ty, decls: &[ParamDecl], tyargs: &[TyArg]) -> Ty {
     ParamDecl::aligned_pairs(decls, tyargs)
         .filter_map(|(decl, argument)| match (decl, argument) {
-            (ParamDecl::Type { variadic: true, .. }, argument)
-                if let Some(CtValue::Tuple(values)) = argument.as_value() =>
-            {
-                values
-                    .iter()
-                    .map(|value| match value {
-                        CtValue::Type(ty) => Some(ty.clone()),
-                        _ => None,
-                    })
-                    .collect::<Option<Vec<_>>>()
-                    .map(|elements| (decl.spelling(), elements))
-            }
+            (ParamDecl::Type { variadic: true, .. }, argument) => argument
+                .type_list_elements()
+                .map(|elements| (decl.spelling(), elements)),
             _ => None,
         })
         .fold(ty.clone(), |ty, (pack, elements)| {
@@ -282,34 +273,23 @@ pub(super) fn bound_pack_elements(
     decls: &[ParamDecl],
     targs: &[TyArg],
 ) -> Option<(String, Vec<Ty>)> {
-    let solved = (decls.len() == targs.len())
+    (decls.len() == targs.len())
         .then(|| {
-            ParamDecl::aligned_pairs(decls, targs).find_map(|(decl, argument)| {
-                match (decl, argument.as_value()) {
-                    (ParamDecl::Type { variadic: true, .. }, Some(binding @ CtValue::Tuple(_))) => {
-                        Some((decl.spelling().to_string(), binding.clone()))
-                    }
-                    _ => None,
-                }
+            ParamDecl::aligned_pairs(decls, targs).find_map(|(decl, argument)| match decl {
+                ParamDecl::Type { variadic: true, .. } => argument
+                    .type_list_elements()
+                    .map(|elements| (decl.spelling().to_string(), elements)),
+                _ => None,
             })
         })
-        .flatten();
-    let (pack, binding) = match solved {
-        Some(solved) => solved,
-        None => positional_pack_binding(decls, targs)
-            .and_then(|(pack, binding)| Some((pack, binding.as_value()?.clone())))?,
-    };
-    let CtValue::Tuple(types) = binding else {
-        return None;
-    };
-    types
-        .iter()
-        .map(|value| match value {
-            CtValue::Type(ty) => Some(ty.clone()),
-            _ => None,
+        .flatten()
+        .or_else(|| {
+            positional_pack_binding(decls, targs).and_then(|(pack, binding)| {
+                binding
+                    .type_list_elements()
+                    .map(|elements| (pack, elements))
+            })
         })
-        .collect::<Option<Vec<_>>>()
-        .map(|elements| (pack, elements))
 }
 
 /// The value-parameter bindings a resolved application implies: each
@@ -480,9 +460,7 @@ pub(super) fn solve_value_args(pattern: &Ty, actual: &Ty, out: &mut HashMap<Stri
             // specialization symbol (a later discovery round); its retained
             // element types are the list either way.
             let elements = match aargs.as_slice() {
-                [argument] if matches!(argument.as_value(), Some(CtValue::Tuple(_))) => {
-                    Some(argument.clone())
-                }
+                [argument] if argument.type_list_elements().is_some() => Some(argument.clone()),
                 _ if pn == LangItem::Tuple.linked() => mojito_types::types::tuple_elements(actual)
                     .map(|types| TyArg::type_list(types.into_iter().cloned().collect())),
                 _ => aargs
@@ -2199,24 +2177,9 @@ impl Checker {
                     .iter()
                     .position(|decl| decl.id() == &binder.id)
                     .and_then(|index| tyargs.get(index));
-                match pack.and_then(TyArg::as_value) {
-                    Some(CtValue::Tuple(values))
-                        if values.iter().all(|value| matches!(value, CtValue::Type(_))) =>
-                    {
-                        Some(
-                            TyKind::RuntimePack(
-                                values
-                                    .iter()
-                                    .map(|value| match value {
-                                        CtValue::Type(ty) => ty.clone(),
-                                        _ => unreachable!("checked above"),
-                                    })
-                                    .collect(),
-                            )
-                            .into(),
-                        )
-                    }
-                    _ => variadic.map(resolve).transpose()?,
+                match pack.and_then(TyArg::type_list_elements) {
+                    Some(types) => Some(TyKind::RuntimePack(types).into()),
+                    None => variadic.map(resolve).transpose()?,
                 }
             }
             _ => variadic.map(resolve).transpose()?,

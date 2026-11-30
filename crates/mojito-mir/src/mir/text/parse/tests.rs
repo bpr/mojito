@@ -698,13 +698,43 @@ fn param_list_concat_round_trips() {
         "Ts",
         mojito_types::param_expr::MetaTy::type_list(),
     );
-    let closed = context
-        .type_list(vec![Ty::int(), Ty::bool()])
-        .expect("closed types are a list");
+    let closed = context.type_list(vec![Ty::int(), Ty::bool()]);
     let joined = context
         .list_concat(&[closed, pack])
         .expect("lists concatenate");
     assert_reprints(&program_with_spread(joined, "param_list_concat"));
+}
+
+/// An open type list in a value argument is the tabulation, which writes as
+/// `ct_expr(param_list_tabulate …)` and reprints; an artifact older than
+/// schema 1.245, which wrote it as a `ct_tuple` of types, reads as the
+/// tabulation too.
+#[test]
+fn an_older_open_type_list_reads_as_the_tabulation() {
+    let t: Ty = TyKind::Param {
+        binder: test_binder("T"),
+        bounds: Vec::new(),
+        callable_bound: None,
+        trait_param: None,
+    }
+    .into();
+    let holder = |argument: TyArg| -> Ty {
+        TyKind::Struct(SymbolRef::new("VariadicPack"), vec![argument]).into()
+    };
+    let current = holder(TyArg::type_list(vec![t.clone(), Ty::int()]));
+    let program = |ty: Ty| program_with(vec![("main".into(), function_with(vec![ty], vec![]))]);
+    let text = write::program(&program(current.clone()));
+    assert!(text.contains("param_list_tabulate"), "{text}");
+    assert_reprints(&program(current.clone()));
+    let older = holder(TyArg::Val(CtValue::Tuple(vec![
+        CtValue::Type(t),
+        CtValue::Type(Ty::int()),
+    ])));
+    let older_text = write::program(&program(older));
+    assert!(older_text.contains("ct_tuple"), "{older_text}");
+    let parsed = artifact(older_text.as_bytes(), "unit.mir".to_string()).expect("the text reads");
+    let (_, function) = parsed.program.functions.into_iter().next().expect("main");
+    assert_eq!(function.reg_types.get(&0), Some(&current));
 }
 
 /// A program whose one register has the type `Tuple[*list]`, asserting the
@@ -4348,9 +4378,7 @@ fn pack_queries_round_trip_and_read_from_older_artifacts() {
         };
         pack.clone()
     };
-    let closed = context
-        .type_list(vec![Ty::int(), Ty::bool()])
-        .expect("a type list");
+    let closed = context.type_list(vec![Ty::int(), Ty::bool()]);
     assert_reprints(&program_over(&closed));
     let program = program_over(&binder);
     assert_reprints(&program);

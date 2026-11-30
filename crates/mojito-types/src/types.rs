@@ -3084,13 +3084,10 @@ pub fn expand_pack_spread(ty: &Ty, pack: &str, elements: &[Ty]) -> Ty {
         // pack, to its elements once every length in it is known.
         TyKind::Struct(name, arguments) if let Some(list) = list_spread_argument(arguments) => {
             let context = ParamContext::detached();
+            let mut bindings = ParamBindings::new();
+            bindings.bind_name(pack, context.type_list(elements.to_vec()));
             context
-                .type_list(elements.to_vec())
-                .and_then(|bound| {
-                    let mut bindings = ParamBindings::new();
-                    bindings.bind_name(pack, bound);
-                    context.replace(list, &bindings)
-                })
+                .replace(list, &bindings)
                 .and_then(|list| spread_arguments(name, &list))
                 .map_or_else(
                     |_| ty.clone(),
@@ -5034,8 +5031,8 @@ impl std::hash::Hash for TyArg {
 ///
 /// A site that reads an argument which may be a type pack's element list
 /// asks [`Self::type_list_elements`] before [`Self::as_value`] or
-/// [`Self::as_residual`], since the open list moves from a value to a
-/// residual.
+/// [`Self::as_residual`]: a closed list is a value and an open one a
+/// residual ([`Self::type_list`]).
 impl TyArg {
     /// A value argument holding the closed value or placeholder
     /// ([`CtValue::Deferred`], [`CtValue::RemovedArg`]) `value`.
@@ -5043,6 +5040,10 @@ impl TyArg {
         debug_assert!(
             !matches!(value, CtValue::Expr(_)),
             "a residual value argument is built by TyArg::expr"
+        );
+        debug_assert!(
+            !is_open_type_tuple(&value),
+            "an open type list is built by TyArg::type_list"
         );
         Self::Val(value)
     }
@@ -5053,35 +5054,64 @@ impl TyArg {
         Self::Val(expr.into_held_value())
     }
 
-    /// A type pack's element list (`VariadicPack`'s `element_types`).
+    /// A type pack's element list (`VariadicPack`'s `element_types`):
+    /// [`ParamContext::type_list`], the constant tuple when every type is
+    /// closed and the tabulation selecting among them otherwise.
     pub fn type_list(elements: Vec<Ty>) -> Self {
-        Self::Val(CtValue::Tuple(
-            elements.into_iter().map(CtValue::Type).collect(),
-        ))
+        Self::expr(ParamContext::detached().type_list(elements))
     }
 
     /// A value pack's list of the arguments its elements bound, closed or
     /// not: each a type, a value, or a residual. `None` when an element is
-    /// an origin. An open list becomes `ParamContext::type_list`'s
-    /// tabulation with R2754.
+    /// an origin. A list of types is [`Self::type_list`]; a list holding a
+    /// residual value is still a tuple of its elements (R2767).
     pub fn value_list(elements: impl IntoIterator<Item = Self>) -> Option<Self> {
-        elements
+        let elements = elements
             .into_iter()
             .map(|element| match element {
                 Self::Ty(ty) => Some(CtValue::Type(ty)),
                 Self::Val(value) => Some(value),
                 Self::Origin(_) => None,
             })
-            .collect::<Option<Vec<_>>>()
-            .map(|elements| Self::Val(CtValue::Tuple(elements)))
+            .collect::<Option<Vec<_>>>()?;
+        let types = elements
+            .iter()
+            .map(|element| match element {
+                CtValue::Type(ty) => Some(ty.clone()),
+                CtValue::Expr(expr) if *expr.meta() == MetaTy::Type => {
+                    Some(DependentType::resolve(expr.clone()))
+                }
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>();
+        Some(types.map_or_else(|| Self::Val(CtValue::Tuple(elements)), Self::type_list))
     }
 
-    /// The elements of a list of values ([`Self::value_list`]), each a
-    /// value argument; `None` for any other argument.
+    /// The elements of a list of values ([`Self::value_list`]) whose length
+    /// is known, each a value argument (a type element as its type);
+    /// `None` for any other argument.
     pub fn value_list_elements(&self) -> Option<Vec<Self>> {
         match self {
             Self::Val(CtValue::Tuple(values)) => {
                 Some(values.iter().cloned().map(Self::Val).collect())
+            }
+            Self::Val(CtValue::Expr(expr)) if matches!(expr.meta(), MetaTy::ParamList(_)) => {
+                ParamContext::detached()
+                    .list_elements(expr)
+                    .ok()
+                    .flatten()
+                    .map(|elements| {
+                        elements
+                            .into_iter()
+                            .map(|element| {
+                                if *element.meta() == MetaTy::Type {
+                                    Self::Val(CtValue::Type(DependentType::resolve(element)))
+                                } else {
+                                    Self::expr(element)
+                                }
+                            })
+                            .collect()
+                    })
             }
             _ => None,
         }
@@ -5178,17 +5208,7 @@ impl TyArg {
                     _ => None,
                 })
                 .collect(),
-            Self::Val(CtValue::Expr(expr)) if *expr.meta() == MetaTy::type_list() => {
-                ParamContext::detached()
-                    .list_elements(expr)
-                    .ok()
-                    .flatten()?
-                    .into_iter()
-                    .map(|element| {
-                        (*element.meta() == MetaTy::Type).then(|| DependentType::resolve(element))
-                    })
-                    .collect()
-            }
+            Self::Val(CtValue::Expr(expr)) => residual_type_list(expr),
             _ => None,
         }
     }
@@ -5274,9 +5294,17 @@ impl TyArg {
 }
 
 impl fmt::Display for TyArg {
+    /// An open type list is spelled by its elements, as its closed tuple.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Ty(t) => write!(f, "{t}"),
+            Self::Val(CtValue::Expr(expr)) if let Some(types) = residual_type_list(expr) => {
+                write!(
+                    f,
+                    "{}",
+                    CtValue::Tuple(types.into_iter().map(CtValue::Type).collect())
+                )
+            }
             Self::Val(v) => write!(f, "{v}"),
             Self::Origin(o) => write!(f, "{o}"),
         }
@@ -8283,6 +8311,18 @@ pub fn rewrite_value(value: &CtValue, rewrite: &mut dyn TyRewrite) -> Result<CtV
         CtValue::StoreToMem(referent) => {
             CtValue::StoreToMem(Box::new(rewrite_value(referent, rewrite)?))
         }
+        // An open type list's types are rewritten as a closed tuple's are,
+        // whatever `rewrite.expr` does.
+        CtValue::Expr(expr) if let Some(types) = residual_type_list(expr) => {
+            ParamContext::detached()
+                .type_list(
+                    types
+                        .iter()
+                        .map(|ty| rewrite_ty(ty, rewrite))
+                        .collect::<Result<_, _>>()?,
+                )
+                .into_held_value()
+        }
         CtValue::Expr(expr) => rewrite.expr(expr)?.into_value(),
         CtValue::Type(ty) => CtValue::Type(rewrite_ty(ty, rewrite)?),
         CtValue::Tuple(values) => CtValue::Tuple(all(values, rewrite)?),
@@ -8726,10 +8766,7 @@ pub fn map_tyargs(args: &[TyArg], mut f: impl FnMut(&Ty) -> Ty) -> Vec<TyArg> {
             TyArg::Ty(t) => TyArg::Ty(f(t)),
             // A pack bound whole (`Pair[T, Int]` as one list) holds type
             // positions too: its element types map like `TyArg::Ty`.
-            TyArg::Val(_)
-                if a.as_value().is_some()
-                    && let Some(elements) = a.type_list_elements() =>
-            {
+            TyArg::Val(_) if let Some(elements) = a.type_list_elements() => {
                 TyArg::type_list(elements.iter().map(&mut f).collect())
             }
             TyArg::Val(v) => TyArg::Val(v.clone()),
@@ -9064,6 +9101,34 @@ fn symbolic_in(ty: &Ty, keyed: bool) -> bool {
         | TyKind::None
         | TyKind::Never => false,
     }
+}
+
+/// The element types of the open type list `expr` is
+/// ([`ParamContext::type_list`]'s tabulation), when its length is known.
+fn residual_type_list(expr: &ParamExpr) -> Option<Vec<Ty>> {
+    if *expr.meta() != MetaTy::type_list() {
+        return None;
+    }
+    ParamContext::detached()
+        .list_elements(expr)
+        .ok()
+        .flatten()?
+        .into_iter()
+        .map(|element| (*element.meta() == MetaTy::Type).then(|| DependentType::resolve(element)))
+        .collect()
+}
+
+/// Whether `value` is a non-empty tuple of types one of which has a free
+/// parameter: an open type list in the form [`TyArg::type_list`] replaces.
+fn is_open_type_tuple(value: &CtValue) -> bool {
+    let CtValue::Tuple(values) = value else {
+        return false;
+    };
+    let mut types = values.iter().map(|value| match value {
+        CtValue::Type(ty) => Some(ty),
+        _ => None,
+    });
+    types.clone().all(|ty| ty.is_some()) && types.any(|ty| ty.is_some_and(has_free_parameters))
 }
 
 /// [`ct_value_is_symbolic`], a closed application concrete when `keyed`.
@@ -12118,5 +12183,88 @@ mod instance_layout_tests {
             vec![("m".to_string(), mutable()), ("T".to_string(), int())]
         );
         assert_eq!(names(&[int()]), vec![("T".to_string(), int())]);
+    }
+}
+
+#[cfg(test)]
+mod type_list_tests {
+    use super::*;
+    use crate::param_expr::ParamId;
+
+    fn binder(owner: &str, name: &str) -> (ParamRef, Ty) {
+        let reference = ParamRef {
+            id: ParamId::new(owner, 0),
+            name: Arc::from(name),
+        };
+        let ty = TyKind::Param {
+            binder: reference.clone(),
+            bounds: Vec::new(),
+            callable_bound: None,
+            trait_param: None,
+        }
+        .into();
+        (reference, ty)
+    }
+
+    #[test]
+    fn an_open_type_list_is_the_tabulation() {
+        let (_, t) = binder("f", "T");
+        let elements = vec![t, Ty::int()];
+        let list = TyArg::type_list(elements.clone());
+        assert_eq!(
+            list,
+            TyArg::expr(ParamContext::detached().type_list(elements.clone()))
+        );
+        let residual = list.as_residual().expect("an open list is a residual");
+        assert!(matches!(residual.kind(), ParamKind::ListTabulate { .. }));
+        assert_eq!(list.type_list_elements(), Some(elements));
+        assert_eq!(list.to_string(), "(T, Int)");
+    }
+
+    #[test]
+    fn a_closed_type_list_is_the_constant_tuple() {
+        let list = TyArg::type_list(vec![Ty::int(), Ty::bool()]);
+        assert_eq!(
+            list.as_value(),
+            Some(&CtValue::Tuple(vec![
+                CtValue::Type(Ty::int()),
+                CtValue::Type(Ty::bool())
+            ]))
+        );
+    }
+
+    #[test]
+    fn a_value_list_of_types_is_the_type_list() {
+        let (_, t) = binder("f", "T");
+        let list =
+            TyArg::value_list([TyArg::Ty(t.clone()), TyArg::value(CtValue::Type(Ty::int()))])
+                .expect("no origin");
+        assert_eq!(list, TyArg::type_list(vec![t, Ty::int()]));
+        assert_eq!(
+            list.value_list_elements().map(|elements| elements.len()),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn replacing_an_open_type_list_closes_it_to_the_constant_tuple() {
+        let (reference, t) = binder("f", "T");
+        let open: Ty = TyKind::Struct(
+            crate::symbol_ref::SymbolRef::new("S"),
+            vec![TyArg::type_list(vec![t])],
+        )
+        .into();
+        let mut bindings = ParamBindings::new();
+        bindings.bind_type(reference.id, Ty::bool());
+        let closed =
+            replace_parameters(&ParamContext::detached(), &open, &bindings, 0).expect("replaced");
+        let expected: Ty = TyKind::Struct(
+            crate::symbol_ref::SymbolRef::new("S"),
+            vec![TyArg::value(CtValue::Tuple(vec![
+                CtValue::Type(Ty::bool()),
+            ]))],
+        )
+        .into();
+        assert_eq!(closed, expected);
     }
 }

@@ -717,6 +717,16 @@ fn sub_spread_types(types: &[Ty], bindings: &Bindings) -> Result<Vec<Ty>, MonoEr
 pub(super) fn substitute_arg(arg: &TyArg, bindings: &Bindings) -> Result<TyArg, MonoError> {
     Ok(match arg {
         TyArg::Ty(ty) => TyArg::Ty(substitute_ty(ty, bindings)?),
+        // A pack bound as one list of types, open or not, closes type by
+        // type, each materialized as an elementwise argument is.
+        value @ TyArg::Val(_) if let Some(types) = value.type_list_elements() => TyArg::type_list(
+            types
+                .iter()
+                .map(|ty| {
+                    substitute_ty(ty, bindings).map(|ty| mojito_types::types::default_literal(&ty))
+                })
+                .collect::<Result<_, _>>()?,
+        ),
         // A residual closes under the mono environment, to its constant or
         // to the application it keys the instance by unevaluated, or it is
         // the contextual unsupported boundary; nothing symbolic reaches
@@ -724,8 +734,7 @@ pub(super) fn substitute_arg(arg: &TyArg, bindings: &Bindings) -> Result<TyArg, 
         value @ TyArg::Val(_) if let Some(expr) = value.as_residual() => {
             TyArg::expr(closed_argument(expr, bindings)?)
         }
-        // A pack bound as one list of types closes type by type, each
-        // materialized as an elementwise argument is.
+        // A list mixing types and values closes its types the same way.
         value @ TyArg::Val(_)
             if let Some(elements) = value.value_list_elements()
                 && elements

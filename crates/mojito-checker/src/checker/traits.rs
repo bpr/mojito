@@ -2737,40 +2737,33 @@ impl Checker {
     ) -> bool {
         use GenericConstraint::{And, Conforms, ConformsPack, Not, Or, WithMessage};
         match constraint {
-            WithMessage(condition, _) => self.eval_constraint_under_assumption(
-                condition,
-                environment,
-                assumption,
-                visiting,
-            ),
+            WithMessage(condition, _) => {
+                self.eval_constraint_under_assumption(condition, environment, assumption, visiting)
+            }
             Conforms {
                 operand,
                 trait_name,
-            } => self
-                .constraint_value(operand, environment)
-                .is_some_and(|argument| match argument {
-                    TyArg::Ty(ty) => self.conforms_to_under_assumption_inner(
-                        &ty,
-                        trait_name,
-                        assumption,
-                        visiting,
-                    ),
-                    TyArg::Val(_) | TyArg::Origin(_) => false,
-                }),
+            } => {
+                self.constraint_value(operand, environment)
+                    .is_some_and(|argument| match argument {
+                        TyArg::Ty(ty) => self.conforms_to_under_assumption_inner(
+                            &ty, trait_name, assumption, visiting,
+                        ),
+                        TyArg::Val(_) | TyArg::Origin(_) => false,
+                    })
+            }
             ConformsPack {
                 operand,
                 trait_name,
-            } => self
-                .constraint_value(operand, environment)
-                .is_some_and(|argument| match &argument {
-                    TyArg::Val(_) if let Some(CtValue::Tuple(values)) = argument.as_value() => values.iter().all(|value| {
-                        matches!(value, CtValue::Type(ty) if self.conforms_to_under_assumption_inner(
-                            ty,
-                            trait_name,
-                            assumption,
-                            visiting,
-                        ))
-                    }),
+            } => self.constraint_value(operand, environment).is_some_and(
+                |argument| match &argument {
+                    TyArg::Val(_) if let Some(types) = argument.type_list_elements() => {
+                        types.iter().all(|ty| {
+                            self.conforms_to_under_assumption_inner(
+                                ty, trait_name, assumption, visiting,
+                            )
+                        })
+                    }
                     // A pack bound to another declaration's pack that is
                     // still a parameter (`Tuple[*Self.Ts]`): its elements
                     // are that pack's, whose bound or the premise decides.
@@ -2789,7 +2782,8 @@ impl Checker {
                             })
                     }
                     _ => false,
-                }),
+                },
+            ),
             And(left, right) => {
                 self.eval_constraint_under_assumption(left, environment, assumption, visiting)
                     && self.eval_constraint_under_assumption(

@@ -4901,17 +4901,7 @@ impl Checker {
                 {
                     let own = decls.iter().position(|decl| *decl.id() == binder.id);
                     Some(if let Some(position) = own {
-                        let Some(CtValue::Tuple(elements)) = bound.arguments[position].as_value()
-                        else {
-                            return None;
-                        };
-                        elements
-                            .iter()
-                            .map(|element| match element {
-                                CtValue::Type(ty) => Some(ty.clone()),
-                                _ => None,
-                            })
-                            .collect::<Option<Vec<_>>>()?
+                        bound.arguments[position].type_list_elements()?
                     } else {
                         let (name, instance_args) =
                             owner.and_then(mojito_types::types::nominal_parts)?;
@@ -5016,9 +5006,9 @@ impl Checker {
                     }
                     // A type pack its collector bound is its element list.
                     (ParamDecl::Type { variadic: true, .. }, TyArg::Val(_))
-                        if let Some(list @ CtValue::Tuple(_)) = argument.as_value() =>
+                        if argument.is_parameter_list() =>
                     {
-                        self.param_context.constant(list.clone()).ok()?
+                        argument.binding(&self.param_context)?
                     }
                     // A pack's visible binder is its zero-sized
                     // `ParameterList` or `TypeList`.

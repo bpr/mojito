@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2767**.
+Next free ID: **R2768**.
 
 ## Ordered Work
 
@@ -79,6 +79,11 @@ slice.
     `assets/ok/comptime_pow_applies_dunder.mojo` runs since R2640.
   - Probe: `assets/ok/string_span_literal.mojo` (`StringSpan.__ne__`'s
     `$mut_rhs`).
+  - Probe: `assets/ok/comptime_application_string_float_argument.mojo`
+    (`String.__add__`'s `$mut_other`) and
+    `assets/ok/comptime_match_patterns.mojo` (`StringLiteral.__eq__`'s
+    `$mut_rhs`), both failing so in `scripts/focused`'s
+    `pre_elaboration` group at `ef9c511b5` too.
   - Present at R2376's landing commit (028c53067), before R2639.
   - A user `comptime` expression reading an origin's `mut=` binder fails
     the same way at check time, and stays rejected (`docs/non-goals.md`,
@@ -587,44 +592,33 @@ slice.
     syntax-built reader is deleted).
   - Model: Opus, Not Planned.
 
-- [ ] **R2754 An open type list has two spellings in a type's value
-  argument**
+- [ ] **R2767 An open list of values holds its residual elements inside a
+  closed tuple**
 
-  `TyArg::type_list` builds a tuple of types, where the checker and
-  analysis build the same list as `ParamContext::type_list`'s
-  tabulation, so one open list is two different arguments.
-  - `TyArg::type_list` builds the tabulation, and a closed list still
-    folds to the constant tuple.
-  - `TyArg`'s `Display` and `value_argument_raw` spell a type-list
-    residual by its elements, so keys and diagnostics do not change.
-  - Each `TyRewrite::expr` implementation (18) substitutes the types a
-    `Select` embeds and refolds, as `rewrite_ty` did for the tuple's.
-    `map_tyargs` maps a residual list's types.
-  - Bump the MIR text `VERSION_MINOR`: an open list is written
-    `ct_expr(param_list.tabulate…)`.
-  - `TyArg::value_list` and `value_list_elements` build and read the
-    tabulation, so no closed aggregate holds a residual element. The five
-    matches on such an element then go: `tyarg_is_symbolic`
-    (`type_resolution.rs`), `value_is_closed` and
+  `TyArg::value_list` builds a value pack's list whose elements are not
+  all types (`Scalar[dtype](…)` coefficients, `String("gfx…")` targets,
+  heterogeneous `StringSpan` message packs) as a `CtValue::Tuple` holding
+  a `CtValue::Expr` element, where upstream holds one list attribute.
+  - No parameter-list node lists values: `Select` chooses among types
+    only. Plan the Mojo-shaped node and the meta the verifier's
+    `ScopeWalk::argument` reads for a heterogeneous collector's list.
+  - Then the matches on a residual element of a closed aggregate go:
+    `tyarg_is_symbolic` (`type_resolution.rs`), `value_is_closed` and
     `aggregate_application`'s element (`comptime_validation.rs`),
     `ct_value_ty`'s `Expr` arm (`traits.rs`), and `ScopeWalk::value`'s
-    `Expr` arm (`mojito-mir` `verify/scope.rs`). The MIR text reader test
-    value holding one (`text/parse/tests.rs`, a `CtValue::List` with a
-    `CtValue::Expr` element) moves with them.
-  - The verifier's `solved_packs` (`verify/intrinsics.rs`) and
-    `arguments_compatible` (`verify/types.rs`) already read a pack's list
-    through `type_list_elements`; re-check them against the tabulation.
-  - So do the elaborator's two readers of a residual element inside a
-    value list: `infer.rs`' value-pack list walk and `substitute_arg`'s
-    mixed-list arm (`substitute.rs`), both through
-    `value_list_elements`.
-  - Probe: the common probes, the four `comptime_if_overload_pack_*.mojo`
-    fixtures, and `callable_pack_cases.mojo` print as before on both
-    backends, and R2753's key check is unchanged.
+    `Expr` arm (`mojito-mir` `verify/scope.rs`).
+  - So do `DependentValues`' list side table (`type_resolution.rs`),
+    which holds only a list no binding covers, `substitute_arg`'s
+    mixed-list arm (`substitute.rs`), and `infer.rs`' value-pack walk's
+    residual element.
+  - The MIR text reader test value holding one (`text/parse/tests.rs`, a
+    `CtValue::List` with a `CtValue::Expr` element) moves with them.
+  - Probe: `application_value_pack`, `comptime_application_argument`, and
+    the bundled library's package print and build as before on both
+    backends.
   - Plan: `docs/comptime-evaluator-plan.md` §D7, step F.
-  - Depends on R2751 and R2753 (no site reads an open list except
-    through the API).
-  - Model: Opus, Planned.
+  - Depends on R2751.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2755 A type's value argument is a `CtValue`, so a symbolic one is
   a parameter expression wrapped as a value**
@@ -664,7 +658,7 @@ slice.
   - Probe: the common probes print as before on both backends, and the
     MIR text of two of them is unchanged.
   - Plan: `docs/comptime-evaluator-plan.md` §D7, step G.
-  - Depends on R2754.
+  - Depends on R2754 and R2767.
   - Model: Opus, Planned.
 
 - [ ] **R2766 The checker's solved value maps hold a value argument where

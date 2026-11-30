@@ -4937,7 +4937,7 @@ impl<'d> Instantiation<'d> {
             ) => {
                 let (value, ty) = match argument {
                     argument if let Some(elements) = argument.type_list_elements() => (
-                        self.context.type_list(elements.clone()).ok()?,
+                        self.context.type_list(elements.clone()),
                         TyKind::RuntimePack(elements).into(),
                     ),
                     TyArg::Ty(pack) => {

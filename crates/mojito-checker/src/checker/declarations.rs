@@ -5413,19 +5413,14 @@ impl Checker {
                             // (`storage: Tuple[*Self.Ts]`) solved it whole
                             // against the argument's element list; its
                             // elements materialize like collected ones.
-                            _ => match value_solutions.get(pack_name).and_then(TyArg::as_value) {
-                                Some(CtValue::Tuple(elements)) => TyArg::value(CtValue::Tuple(
-                                    elements
-                                        .iter()
-                                        .map(|element| match element {
-                                            CtValue::Type(ty) => {
-                                                CtValue::Type(materialize_pack_element(ty))
-                                            }
-                                            other => other.clone(),
-                                        })
-                                        .collect(),
-                                )),
-                                _ => TyArg::type_list(
+                            _ => match value_solutions
+                                .get(pack_name)
+                                .and_then(TyArg::type_list_elements)
+                            {
+                                Some(elements) => TyArg::type_list(
+                                    elements.iter().map(materialize_pack_element).collect(),
+                                ),
+                                None => TyArg::type_list(
                                     inferred_packs.get(pack_name).cloned().unwrap_or_default(),
                                 ),
                             },

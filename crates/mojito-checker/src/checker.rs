@@ -1981,16 +1981,15 @@ impl Checker {
                 },
                 _ => continue,
             };
-            let types: Vec<&Ty> = match (argument, argument.as_value()) {
-                (TyArg::Ty(ty), _) => vec![ty],
-                (_, Some(CtValue::Tuple(elements))) => elements
+            let types: Vec<Ty> = match argument {
+                TyArg::Ty(ty) => vec![ty.clone()],
+                _ => argument
+                    .value_list_elements()
+                    .unwrap_or_default()
                     .iter()
-                    .filter_map(|element| match element {
-                        CtValue::Type(ty) => Some(ty),
-                        _ => None,
-                    })
+                    .filter_map(TyArg::as_type_value)
+                    .cloned()
                     .collect(),
-                _ => Vec::new(),
             };
             if let Some(ty) = types
                 .into_iter()

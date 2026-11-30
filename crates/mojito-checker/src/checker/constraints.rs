@@ -2122,7 +2122,7 @@ impl Checker {
                 .iter()
                 .position(|d| d.name() == name && matches!(d, ParamDecl::Value { .. }))
             && let Some(bound) = ParamDecl::source_argument(&self.self_decls, &arguments, index)
-            && bound.as_value().is_some()
+            && (bound.as_value().is_some() || bound.type_list_elements().is_some())
         {
             return Some(bound.clone());
         }
@@ -5638,9 +5638,7 @@ impl Checker {
             TypeListReceiver::Pack(pack) => self.pack_reference(&pack.name).ok_or_else(|| {
                 TypeError::SymbolicBoundary(format!("pack '{}' is not in scope", pack.name))
             }),
-            TypeListReceiver::Concrete(types) => {
-                self.param_context.type_list(types).map_err(param_error)
-            }
+            TypeListReceiver::Concrete(types) => Ok(self.param_context.type_list(types)),
             TypeListReceiver::Derived(list) => Ok(list),
         }
     }
@@ -6637,11 +6635,12 @@ impl Checker {
                 (None, false) => unknown(),
             },
             operand => match self.constraint_value(operand, environment) {
-                Some(list @ TyArg::Val(_)) if list.as_residual().is_none() => context.boolean(
-                    list.as_value()
-                        .and_then(type_list)
-                        .is_some_and(|types| holds(&types)),
-                ),
+                Some(list @ TyArg::Val(_)) if let Some(types) = list.type_list_elements() => {
+                    context.boolean(holds(&types))
+                }
+                Some(list @ TyArg::Val(_)) if list.as_residual().is_none() => {
+                    context.boolean(false)
+                }
                 Some(TyArg::Ty(_) | TyArg::Origin(_)) => context.boolean(false),
                 Some(TyArg::Val(_)) | None => unknown(),
             },
@@ -6810,8 +6809,7 @@ impl Checker {
             )),
             ConstraintOperand::PackLength(list) => self
                 .constraint_value(list, environment)?
-                .as_value()
-                .and_then(type_list)
+                .type_list_elements()
                 .map(|types| TyArg::value(CtValue::Int(types.len() as i64))),
             // Replacement binds the application's values and re-folds; what
             // stays symbolic is returned residual.
@@ -7551,7 +7549,7 @@ fn conjuncts(proposition: &ParamExpr) -> Vec<ParamExpr> {
 
 /// The element types of a pack parameter bound in a constraint environment.
 fn bound_pack_types(environment: &ConstraintEnvironment<'_>, param: &ParamRef) -> Option<Vec<Ty>> {
-    environment.get(param)?.as_value().and_then(type_list)
+    environment.get(param)?.type_list_elements()
 }
 
 /// Whether two compared operands are value arguments, one of them a
@@ -7573,20 +7571,6 @@ fn argument_binding(
     operand
         .binding(context)
         .ok_or_else(|| ParamError::NotConstant(operand.to_string()))
-}
-
-/// The element types of a type list value.
-fn type_list(list: &CtValue) -> Option<Vec<Ty>> {
-    let CtValue::Tuple(values) = list else {
-        return None;
-    };
-    values
-        .iter()
-        .map(|value| match value {
-            CtValue::Type(ty) => Some(ty.clone()),
-            _ => None,
-        })
-        .collect()
 }
 
 /// The arguments a constraint is judged under, each under the identity of
