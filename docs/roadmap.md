@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2745**.
+Next free ID: **R2746**.
 
 ## Ordered Work
 
@@ -158,33 +158,38 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2740 A compile-time call binds its arguments again against the
-  syntax-built table instead of applying the call check's contract**
+- [ ] **R2745 A direct call, a construction, and a static method call
+  record no call contract, so a compile-time one is bound again against the
+  syntax-built table**
 
-  `selection_at` (`checker/comptime_validation.rs`) re-binds a call's
-  arguments against its `ApplicableFunction` entry (`applied_arguments`),
-  even where the call check already resolved and bound the call. Upstream's
-  `CallEmitter::emitCallInParamContext` wraps the call that was already
-  bound in `#pop.apply`, with no second binder.
-  - `RunTimeTyping` carries the call's `selected_call`
-    (`CheckedCallContract`), read before `evaluating` erases it, as
-    `callee` is read today.
-  - With a contract, the application's callee is `target`, its own
-    arguments come from `instantiated_args` over `param_decls`, each
-    run-time argument from `arguments[i].source` at `parameter_ty` (a
-    display through `display_application`, a `ref` one through
-    `store_to_mem`), and its result is `result_ty`.
-  - A contract means the check accepted the call, `where` clauses
-    included, so `application_constraint_failure` does not run on that
-    path. `raises` comes from the contract.
-  - The table path stays only for a call with no contract, which R2741
-    removes.
-  - Probe: `target/probes/plans/D/*.mojo` and the R2696 probes
-    (`target/probes/R2696/`: `sig`, `slotfn`, `typearg`, `twofn`, `dflt`,
-    `intres`, `method`, `closed4`, `closed8`, `closed9`, and `r396_*`) keep
-    their output, which is the pin's.
-  - Probe: a temporary trace on the table path fires only in the
-    declaration phases before `declarations.functions`.
+  Only `record_selected_method_call` (`checker/method_calls/call_contract.rs`)
+  and the subscript accessors record a `CheckedCallContract`. A compile-time
+  call of any other shape has none to apply, so `selection_at`
+  (`checker/comptime_validation.rs`) binds its arguments again through
+  `applied_arguments`. Upstream's `CallEmitter` binds every call once and
+  `emitCallInParamContext` wraps that bound call in `#pop.apply`.
+  - Probe: while the library packages (a fresh `MOJITO_CACHE_DIR`), a
+    trace on `selection_at`'s table path fires in `bodies` for about 1,830
+    direct calls and constructions and 280 static calls.
+  - Probe: static calls through a type, recorded by `statics.rs` with an
+    `overload_target` but no contract: `g[S.app[inc](7)]()`
+    (`target/probes/R2696/method.mojo`), `g[P[3].twice(5)]()`
+    (`target/probes/R2740/static.mojo`), and the library's
+    `FPUtils[dtype].exponent_width()`, `CompilationTarget.is_x86()`, and
+    `DType._from_str(...)`.
+  - Probe: a direct call or a construction in a parameter position
+    (`h[mk[inc](4).v]`, `W(5)`, `Self(x)`), including a construction the
+    check spelled in its place (`StaticTuple` in `std/simd.mojo`).
+  - Probe: an operator on a literal receiver with a parameter operand
+    (`"`" + name` over `name: StaticString`, in `std/math.mojo` and
+    `std/sys/defines.mojo`; `target/probes/R2740/strlit.mojo`).
+  - The MIR side reads `SelectedCall` before a direct call's other facts
+    (`callable_target` in `mojito-mir/src/mir.rs`), so a contract on a
+    direct call must keep `emit-mir` of the call-application fixtures
+    unchanged. R689 names the same gap for setup order.
+  - If static calls and direct calls with constructions do not both land
+    in one session, split the second into an entry that depends on this
+    one.
   - Plan: `docs/comptime-evaluator-plan.md` §D4.
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -222,7 +227,8 @@ slice.
   - Closes R2007, and makes the registered signature's emitter reachable
     from type resolution, the lever R2075 names.
   - Plan: `docs/comptime-evaluator-plan.md` §D4.
-  - Depends on R2740.
+  - Depends on R2740 and R2745 (every call carries a contract once the
+    table fallback goes).
   - Model: Opus, Planned.
 
 - [ ] **R2742 Builtin bodies fold over syntax-classified slots, and the
@@ -283,9 +289,11 @@ slice.
     and an origin that cannot be materialized. Anything else the
     elaborator cannot run is rejected explicitly and listed in
     `docs/non-goals.md` with a spelling that runs.
-  - Probe: `target/probes/plans/D/*.mojo`, the R2696 probes R2740 lists,
-    and the vector-alias constructions above keep their output, and the
-    library packages.
+  - Probe: `target/probes/plans/D/*.mojo`, the R2696 probes
+    (`target/probes/R2696/`: `sig`, `slotfn`, `typearg`, `twofn`, `dflt`,
+    `intres`, `method`, `closed4`, `closed8`, `closed9`, and `r396_*`),
+    `assets/ok/comptime_method_call_contract.mojo`, and the vector-alias
+    constructions above keep their output, and the library packages.
   - Closes R2075.
   - Plan: `docs/comptime-evaluator-plan.md` §D4.
   - Depends on R2742.

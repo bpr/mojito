@@ -228,7 +228,7 @@ their deletion.
   is not a call at all.
 - Absorbs R1646, R2000, and R1847.
 
-### D4. The applicable table reads checked signatures, not syntax (R2696, then R2740–R2743)
+### D4. The applicable table reads checked signatures, not syntax (R2696, then R2740–R2743 and R2745)
 
 Partly landed 2026-11-29 (R2696). The rejections narrowed first: a callable
 binder and a function-typed run-time parameter no longer drop a callee from
@@ -239,10 +239,14 @@ application of the initializer it resolves, and a vector alias (`Int`)
 constructs its `SIMD` instance (closing R396). The table itself stays. It
 cannot be deleted in one session, because about 2,900 of the bundled
 library's 8,182 compile-time selections run before their callee's
-signature registers. What remains is four entries, chained in this order:
+signature registers. What remains is chained in this order:
 
-- R2740: a call with a contract applies the call check's
-  `CheckedCallContract` instead of re-binding against the table.
+- R2740 (landed 2026-11-29): a method call or a subscript with a contract
+  applies the call check's `CheckedCallContract` (`contract_selection`)
+  instead of re-binding against the table.
+- R2745: a direct call, a construction, and a static method call through
+  a type record a contract too. The check records one only for a method
+  call on a value and a subscript today, so these still re-bind.
 - R2741: a signature registers at first demand from every declaration
   phase, which removes the table fallback and the ranking (closing R2007).
 - R2742: builtin bodies fold over the registered signature, and the

@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- A method call or a subscript in a compile-time position applies the
+  contract its call check bound: its target, its solved compile-time
+  arguments, each run-time argument at the bound parameter's type, and its
+  result, instead of binding the arguments a second time against the
+  syntax-built table. The callee's `where` clauses are not checked again.
+  Output is unchanged. Direct calls, constructions, and static method
+  calls through a type record no contract yet (R2740, residue R2745).
 - A compile-time construction inside a display is its initializer's
   application, and the checker no longer freezes a fieldwise one into a
   struct value. A run-time read of a whole value parameter whose type is

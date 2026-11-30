@@ -2912,7 +2912,12 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   parameters as its check does, under the same binder owner, into its
   `AppliedSignature` (with its result and its `SlotType::Declared`
   runtime parameter types) before the builtin folds and again after the
-  traits, `selected_application` picks the one overload the arguments bind and
+  traits, `selected_application` applies a method call's or a subscript's
+  `CheckedCallContract` when the call check recorded one
+  (`contract_selection`, its target, solved compile-time arguments,
+  argument sources, and result, read off the call's run-time typing by
+  `checked_contract`; no `where` clause is checked again), else picks the
+  one overload the arguments bind and
   type (several tied by value, such as `__init__(IntLiteral)` beside
   `__init__(Int)`, by the overload the run-time call selects,
   `run_time_overload`), `applied_owner` resolves a static call's struct and instance

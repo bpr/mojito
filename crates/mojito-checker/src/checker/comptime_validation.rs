@@ -2757,6 +2757,8 @@ impl Checker {
             arguments,
             result: None,
             conversions: 0,
+            raises: function.raises,
+            checked: false,
         };
         if let Some(error) = self.application_constraint_failure(&selected) {
             return Err(error);
@@ -2902,8 +2904,8 @@ impl Checker {
     /// otherwise apply, which the pin rejects in a type or a parameter
     /// argument.
     pub(super) fn calls_raising_application(&self, expr: &Expr) -> Option<&str> {
-        let function = self.selected_application(expr)?.function;
-        function.symbol().filter(|_| function.raises)
+        let selected = self.selected_application(expr)?;
+        selected.function.symbol().filter(|_| selected.raises)
     }
 
     /// [`Self::called_application`], and whether `expr` calls a `raises`
@@ -2921,7 +2923,7 @@ impl Checker {
         let Some(selected) = self.selected_application(expr) else {
             return (None, false);
         };
-        let raising = selected.function.raises && selected.function.symbol().is_some();
+        let raising = selected.raises && selected.function.symbol().is_some();
         let called = if self.application_constraint_failure(&selected).is_some() {
             None
         } else {
@@ -3611,6 +3613,55 @@ impl Checker {
             }
             _ => return None,
         };
+        // A method call or a subscript the call check bound is the
+        // application of its contract, as upstream wraps the call it
+        // already bound in `#pop.apply`.
+        if explicit_initializer.is_none()
+            && !matches!(expr.kind, ExprKind::Call { .. })
+            && let Some(contract) = self.checked_contract(expr)
+            && let Some(selected) = self.contract_selection(
+                &contract,
+                instance.as_ref(),
+                receiver.as_ref(),
+                args,
+                kwargs,
+            )
+        {
+            return Some(selected);
+        }
+        self.table_selection(
+            expr,
+            spelled,
+            SpelledCall {
+                name,
+                instance,
+                receiver,
+                param_args,
+                args,
+                kwargs,
+                explicit_initializer,
+            },
+        )
+    }
+
+    /// [`Self::selection_at`]'s selection of a call the check bound no
+    /// contract for: the one overload of the applicable table the call's
+    /// spelled arguments bind ([`Self::applied_arguments`]).
+    fn table_selection(
+        &self,
+        expr: &Expr,
+        spelled: Option<&Ty>,
+        call: SpelledCall<'_>,
+    ) -> Option<Selected<'_>> {
+        let SpelledCall {
+            name,
+            instance,
+            receiver,
+            param_args,
+            args,
+            kwargs,
+            explicit_initializer,
+        } = call;
         // The construction's run-time type is the same for every candidate:
         // typing it once keeps a nested construction's check linear in its
         // depth.
@@ -3757,6 +3808,8 @@ impl Checker {
                         arguments,
                         result,
                         conversions,
+                        raises: function.raises,
+                        checked: false,
                     })
                 })
                 .collect()
@@ -3797,6 +3850,161 @@ impl Checker {
             }
         }
         (selected.len() == 1).then(|| selected.remove(0))
+    }
+
+    /// The contract the call check bound the call `expr` by: its node's
+    /// `selected_call` fact, else the one its run-time typing records.
+    /// `None` while that typing is under way, or for a call the check
+    /// binds no contract for.
+    fn checked_contract(
+        &self,
+        expr: &Expr,
+    ) -> Option<mojito_checked::checked::CheckedCallContract> {
+        self.recorded_contract(expr).or_else(|| {
+            let span = expr.source_span();
+            if !self.instance_inferences.borrow_mut().insert(span.clone()) {
+                return None;
+            }
+            let typed = self.run_time_typing(expr);
+            self.instance_inferences.borrow_mut().remove(&span);
+            typed.ok()?.contract
+        })
+    }
+
+    /// The `selected_call` fact of the call `expr`'s node.
+    fn recorded_contract(
+        &self,
+        expr: &Expr,
+    ) -> Option<mojito_checked::checked::CheckedCallContract> {
+        self.fact(&expr.source_span(), |facts| facts.selected_call.as_deref())
+    }
+
+    /// The application of the call the check bound by `contract`, on
+    /// `instance` and `receiver` for a method: its callee is the
+    /// contract's target, its own compile-time arguments the contract's
+    /// solved ones, each run-time argument the call supplies built at its
+    /// parameter's type (a display through [`Self::display_application`],
+    /// one its callee takes by reference stored in compile-time memory),
+    /// and its result the contract's. `None` for a target the table lists
+    /// no entry of.
+    fn contract_selection(
+        &self,
+        contract: &mojito_checked::checked::CheckedCallContract,
+        instance: Option<&Ty>,
+        receiver: Option<&ParamExpr>,
+        args: &[Expr],
+        kwargs: &[mojito_ast::ast::KwArg],
+    ) -> Option<Selected<'_>> {
+        use mojito_checked::checked::CheckedCallArgumentSource;
+        if contract.receiver_elided {
+            return None;
+        }
+        let (name, overloads) = self.overloads_of(&contract.target)?;
+        let function = overloads
+            .iter()
+            .find(|function| function.symbol() == Some(contract.target.as_str()))?;
+        if function.constructs()
+            || function.takes_self() != receiver.is_some()
+            || (function.on_instance && instance.is_none())
+        {
+            return None;
+        }
+        let declared = &contract.param_decls;
+        let (decls, own): (Vec<ParamDecl>, Vec<TyArg>) =
+            ParamDecl::aligned_pairs(declared, &contract.instantiated_args)
+                .filter(|(decl, _)| decl.is_argument_binder(declared))
+                .map(|(decl, argument)| (decl.clone(), argument.clone()))
+                .unzip();
+        if decls.len() != ParamDecl::argument_binders(declared).count() {
+            return None;
+        }
+        // A parameter typed by its struct's parameters (`v: Self.T`) is
+        // typed at the instance, and by its own at the call's arguments.
+        let at_owner = |ty: &Ty| match instance.and_then(mojito_types::types::nominal_parts) {
+            Some((name, instance_args)) => self.structs.get(template_name(name)).map_or_else(
+                || ty.clone(),
+                |info| self.substitute_at(ty, info, &instance_args),
+            ),
+            None => ty.clone(),
+        };
+        let subst = mojito_types::types::struct_argument_substitution(&decls, &own);
+        let values = DependentValues::own(&self.param_context, &decls, &own);
+        let resolve = |ty: &Ty| {
+            self.resolve_dependent_ty(&substitute(&at_owner(ty), &subst), &values)
+                .ok()
+        };
+        let mut arguments = self.own_parameter_arguments(&decls, &own, resolve)?;
+        if let Some(receiver) = receiver {
+            arguments.push(if contract.receiver_requires_place {
+                self.param_context.store_to_mem(receiver).ok()?
+            } else {
+                receiver.clone()
+            });
+        }
+        let supplied = |source: CheckedCallArgumentSource| match source {
+            CheckedCallArgumentSource::Positional(index) => args.get(index),
+            CheckedCallArgumentSource::Keyword(index) => {
+                kwargs.get(index).map(|kwarg| &kwarg.value)
+            }
+            CheckedCallArgumentSource::Default => None,
+        };
+        let (slotted, run) = contract.arguments.split_at_checked(function.params.len())?;
+        let mut applied_params = Vec::with_capacity(slotted.len());
+        for (argument, param) in slotted.iter().zip(&function.params) {
+            let ty = &argument.parameter_ty;
+            let value = match supplied(argument.source) {
+                Some(expression) => {
+                    let compiled = self.compiled_call_argument(expression)?;
+                    match self.display_application(expression, Some(ty)) {
+                        Some(applied) => applied.ok()?,
+                        None => self.applied_value(compiled.into_value(), ty)?,
+                    }
+                }
+                None => self.applied_default(param.default.as_ref()?, ty)?,
+            };
+            applied_params.push(if argument.requires_place {
+                self.param_context.store_to_mem(&value).ok()?
+            } else {
+                value
+            });
+        }
+        // The collector's run sits at its position, flat, each argument at
+        // its own element's type.
+        if !run.is_empty() && function.collector.is_none() {
+            return None;
+        }
+        let applied_run = run
+            .iter()
+            .map(|argument| match argument.source {
+                CheckedCallArgumentSource::Positional(index) => self.applied_value(
+                    self.compiled_call_argument(args.get(index)?)?.into_value(),
+                    &argument.parameter_ty,
+                ),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let run_at = function
+            .collector
+            .as_ref()
+            .map_or(applied_params.len(), |collector| collector.index);
+        let after = applied_params.split_off(run_at.min(applied_params.len()));
+        arguments.extend(applied_params);
+        arguments.extend(applied_run);
+        arguments.extend(after);
+        let result = contract.reference_result.as_ref().map_or_else(
+            || contract.result_ty.clone(),
+            |reference| reference.referent.clone(),
+        );
+        Some(Selected {
+            name,
+            function,
+            instance: instance.cloned(),
+            arguments,
+            result: Some(result),
+            conversions: 0,
+            raises: contract.raises.is_some(),
+            checked: true,
+        })
     }
 
     /// The overload the check resolved for the call `expr`: its node's
@@ -3912,6 +4120,7 @@ impl Checker {
             Ok(RunTimeTyping {
                 ty: typed?,
                 callee: self.resolved_overload(expr),
+                contract: self.recorded_contract(expr),
             })
         })
     }
@@ -4027,6 +4236,8 @@ impl Checker {
                 arguments,
                 result: None,
                 conversions: 0,
+                raises: function.raises,
+                checked: false,
             };
             if let Some(error) = self.application_constraint_failure(&selected) {
                 return Err(error);
@@ -4174,6 +4385,7 @@ impl Checker {
             instance,
             arguments,
             result,
+            raises,
             ..
         } = selected;
         let result = match &instance {
@@ -4198,7 +4410,7 @@ impl Checker {
                             | TyKind::KgenString
                     )
         })?;
-        if function.raises {
+        if raises {
             return None;
         }
         let mut applied = function.enclosing.clone();
@@ -4385,6 +4597,9 @@ impl Checker {
     /// callee, its own compile-time and runtime parameters bound to the
     /// call's arguments and its struct's to the instance it is called on.
     fn application_constraint_failure(&self, selected: &Selected<'_>) -> Option<TypeError> {
+        if selected.checked {
+            return None;
+        }
         let constraints = selected.function.constraints.as_deref()?;
         if constraints.is_empty() {
             return None;
@@ -4507,22 +4722,7 @@ impl Checker {
         .ok()?;
         // Each argument the call supplies is a compile-time value, built
         // once; one typed by a declared parameter binds that parameter.
-        let compiled = |argument: &Expr| {
-            // An initializer list is the construction its run-time typing
-            // spelled for the slot (`{1, 2}` at a `Box`).
-            let spelled = self.spelled_construction(argument);
-            if spelled.is_none()
-                && let Some(built) = self.built_operand(argument)
-            {
-                return Some(built);
-            }
-            let _lifting = self.lifting_position();
-            if let Some(pack) = self.pack_visible_binder(argument) {
-                return Some(pack);
-            }
-            self.compile_dependent_ct_expr(spelled.as_ref().unwrap_or(argument))
-                .ok()
-        };
+        let compiled = |argument: &Expr| self.compiled_call_argument(argument);
         let supplied_expressions: Vec<Option<&Expr>> = matched
             .slots
             .iter()
@@ -4733,6 +4933,25 @@ impl Checker {
             None => None,
         };
         Some((arguments, result, conversions))
+    }
+
+    /// The compile-time value of a call's run-time argument `argument`: an
+    /// initializer list is the construction its run-time typing spelled
+    /// for the slot (`{1, 2}` at a `Box`), and an operand already built
+    /// ([`Self::with_built_operands`]) is not built again.
+    fn compiled_call_argument(&self, argument: &Expr) -> Option<ParamExpr> {
+        let spelled = self.spelled_construction(argument);
+        if spelled.is_none()
+            && let Some(built) = self.built_operand(argument)
+        {
+            return Some(built);
+        }
+        let _lifting = self.lifting_position();
+        if let Some(pack) = self.pack_visible_binder(argument) {
+            return Some(pack);
+        }
+        self.compile_dependent_ct_expr(spelled.as_ref().unwrap_or(argument))
+            .ok()
     }
 
     /// The conversion cost of applying the compile-time `value` at a slot of
@@ -7616,6 +7835,26 @@ struct Selected<'a> {
     /// The conversion cost of its arguments at their slots
     /// ([`overload_support::conversion_count`]).
     conversions: usize,
+    /// Whether the call raises.
+    raises: bool,
+    /// Whether the call check bound it ([`Checker::contract_selection`]),
+    /// which accepted its `where` clauses.
+    checked: bool,
+}
+
+/// A compile-time call as [`Checker::selection_at`] reads its spelling:
+/// the name it applies, the instance a method is called on and its
+/// receiver, and its arguments.
+struct SpelledCall<'e> {
+    name: String,
+    instance: Option<Ty>,
+    receiver: Option<ParamExpr>,
+    param_args: &'e [ParamArg],
+    args: &'e [Expr],
+    kwargs: &'e [mojito_ast::ast::KwArg],
+    /// The construction bracket of an initializer called by name
+    /// (`S[2].__init__[3, 0]()`).
+    explicit_initializer: Option<Vec<ParamArg>>,
 }
 
 /// An [`ApplicableFunction`]'s own compile-time parameters as its check
@@ -8646,11 +8885,12 @@ struct CompiledCondition {
 }
 
 /// What a run-time typing done only to evaluate an expression decided:
-/// its type, and the callee its call resolves to
-/// ([`Checker::run_time_typing`]).
+/// its type, the callee its call resolves to, and the contract the call
+/// check bound it by ([`Checker::run_time_typing`]).
 struct RunTimeTyping {
     ty: Ty,
     callee: Option<String>,
+    contract: Option<mojito_checked::checked::CheckedCallContract>,
 }
 
 /// The traits a type generator's application that is still a parameter
