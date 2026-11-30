@@ -82,12 +82,18 @@ impl Checker {
             )
         {
             let _lifting = self.lifting_position();
-            let evaluated = self.eval_associated_ct(expr);
-            match evaluated {
-                Ok(value) if let Some(dtype) = mojito_types::types::dtype_of_value(&value) => {
+            match self.fold_ct_expr(expr) {
+                Ok(value)
+                    if let Some(dtype) = value
+                        .as_constant()
+                        .and_then(mojito_types::types::dtype_of_value) =>
+                {
                     return Ok(SimdDtype::Known(dtype));
                 }
-                Ok(CtValue::Expr(expr)) if expr.meta().as_value() == Some(&Ty::dtype()) => {
+                Ok(expr)
+                    if expr.as_constant().is_none()
+                        && expr.meta().as_value() == Some(&Ty::dtype()) =>
+                {
                     return Ok(SimdDtype::Expr(expr));
                 }
                 _ => {

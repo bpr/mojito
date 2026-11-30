@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- The checker hands a compile-time result out as its folded parameter
+  expression, as upstream's sema hands out the attribute, instead of
+  wrapping a symbolic one back into a `CtValue`: its callers read a closed
+  value as the expression's constant and a type through `as_type`, and only
+  a type's value argument and a struct's associated member still store the
+  wrapped form. Output is unchanged (R2698).
 - A struct's member types and method signatures now register the
   initializers, methods, and module `def`s they call on demand, as
   upstream emits a signature at its first use: a struct's own `comptime

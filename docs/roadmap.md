@@ -402,22 +402,6 @@ slice.
     syntax-built reader is deleted).
   - Model: Opus, Not Planned.
 
-- [ ] **R2698 The checker hands out compile-time results as `CtValue`
-  transport values**
-
-  `ct_value` and `ct_transport` (`checker/constraints.rs:2260`) fold the
-  builder's `ParamExpr` and wrap a symbolic one as `CtValue::Expr`.
-  `eval_associated_ct` hands that out to 19 callers in 8 checker files.
-  - Upstream's sema hands out the attribute itself.
-  - Delete the three functions. Callers take the folded `ParamExpr` and
-    read a constant through `as_constant`.
-  - Sites: `constraints.rs` (6), `type_resolution.rs` (6), `statements.rs`
-    (2), and one each in `annotations.rs`, `comptime_validation.rs`,
-    `generics.rs`, `declarations.rs`, and `checker.rs`.
-  - Plan: `docs/comptime-evaluator-plan.md` §D6.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2699 A type's value argument is a `CtValue`, so a symbolic one is
   a parameter expression wrapped as a value**
 
@@ -8146,8 +8130,9 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   fails with "type mismatch for value parameter 'v': expected
   `!kgen.scalar<bool>`, found SIMD[DType.bool, 1]", where the pin runs it.
   - Cause: the value-argument path of `Checker::resolve_param_arg`
-    (`checker/type_resolution.rs`) evaluates a closed argument to a
-    `CtValue` through `eval_associated_ct`, and `Checker::ct_value_ty`
+    (`checker/type_resolution.rs`) folds a closed argument through
+    `fold_ct_expr` to a constant typed as its vector (the rejection
+    renders it `[True] : SIMD[DType.bool, 1]`), and `Checker::ct_value_ty`
     types a `CtValue::Simd` as its vector. The storage type the parameter
     expression carried (`ParamContext::typed_constant`) is lost.
   - Typing every `CtValue::Simd` at a storage slot as the storage is

@@ -1203,7 +1203,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `pack_reference`/`type_pack_named` resolve it (scopes in
   `Checker::pack_params`, `annotations::pack_scope`; a struct's `comptime`
   member reads its own `Self.Ts.length`, `len(Self.Ts)`, and `Self.Ts[i]`
-  in `constraints::eval_associated_ct`, and an application binds the pack's
+  in `constraints::fold_ct_expr`, and an application binds the pack's
   element list by binder in `bind_declared` and by name in
   `generics::solved_value_bindings`). A type pack is the bundled `TypeList`
   (`stdlib/std/builtin/variadics.mojo`): `type_pack_type_list` is its
@@ -1215,7 +1215,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `type_member_value`, so `Ts.length` in any position), and
   `type_pack_element` applies its `__getitem_param__` through
   `associated_type_from_base`, which `pack_element_type` and
-  `eval_associated_ct`'s `Self.Ts[i]` arm call. The member is a type
+  `fold_ct_expr`'s `Self.Ts[i]` arm call. The member is a type
   template (`MemberTemplate::Type`), upstream's bracketed
   `#kgen.param_list.get` over a `SIMDLength` index
   (`mlir_bracket_attribute`), which `lower_parameterized_member` evaluates
@@ -1315,7 +1315,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   answers `_unqualified_type_name[T]()` (`call_inference.rs`) the same way,
   over `TypeNameForm::Unqualified`, and a `field_names()` element read is the
   same application over the element's `!kgen.string`; `eval_reflection_expr` serves
-  `constraints.rs:eval_associated_ct` and `compile_dependent_ct_expr`, and
+  `constraints.rs:fold_ct_expr` and `compile_dependent_ct_expr`, and
   `reflected_type_operand` (and `reflected_type_element`, the builder's
   `type_application_value` arm) resolve `types[i]`,
   `r.field_at[i].T`, and `r.field["x"].T` behind `comptime_type_operand`,
@@ -1515,10 +1515,13 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   verdict reads. Its evaluators resolve names and delegate operator
   semantics to `param_expr::fold`; `compile_dependent_ct_expr` is the one
   builder of a compile-time expression (`build_ct`, its names through
-  `build_ct_name` and `module_constant_entry`), and `eval_associated_ct`
-  its `CtValue` adapter: build, `ParamContext::fold`, then `ct_transport`,
-  recording member reads and type applications at their spans
-  (`Recording`). A tuple or list display is its literal constructor's
+  `build_ct_name` and `module_constant_entry`), and `fold_ct_expr` hands
+  out its folded `ParamExpr`, as upstream's sema hands out the attribute:
+  build, then `ParamContext::fold`, recording member reads and type
+  applications at their spans (`Recording`). A caller reads a closed value
+  through `ParamExpr::as_constant` and a type through `ParamExpr::as_type`;
+  only a `TyArg::Val` or an associated member stores the
+  `ParamExpr::into_held_value` form. A tuple or list display is its literal constructor's
   application (`display_application`, `checker/comptime_validation.rs`,
   at its contextual type or its natural one, then the slot's `@implicit`
   conversion; `aggregate_application` rebuilds a module display
@@ -1676,7 +1679,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   generator_type_alias`) takes its argument through
   `resolve_generator_param_arg`, which checks `types::generator_converts`
   and converts a literal body (`converted_generator`); `compile_dependent_ct_expr`,
-  `eval_associated_ct`, and `indexing.rs`'s `read_parametric_value` (a runtime
+  `fold_ct_expr`, and `indexing.rs`'s `read_parametric_value` (a runtime
   read, recorded as `SemanticAdjustment::ParamValue`) all consult it. Predicate aliases live here too: `compile_predicate_alias_body`
   lowers a Bool body, and `predicate_alias_application`/`apply_predicate_alias`
   recognize and inline an application (shared by constraint compilation and
@@ -2797,7 +2800,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `local_comptime_displays` (source validation notes one too,
   `note_validated_display`); an element or the length in a type or a
   parameter argument is a parameter expression over that sequence
-  (`Checker::display_read`, `checker/constraints.rs`, from `eval_associated_ct` and
+  (`Checker::display_read`, `checker/constraints.rs`, from `fold_ct_expr` and
   `compile_dependent_ct_expr`; `BoundDisplay::element` and `length` over
   `ParamContext::list_get` and `list_length`, whose
   `LIST_LENGTH_FUNCTION` application `builtin_application_value` answers);
@@ -2869,7 +2872,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   argument, or a local `comptime` value, computes some way the parameter
   domain does not express (`h(L[0])`, `n > 2`) is lifted by
   `Checker::lifted_application` (`checker/comptime_validation.rs`), reached
-  from `eval_associated_ct` and `compile_dependent_ct_expr`
+  from `fold_ct_expr` and `compile_dependent_ct_expr`
   (`positioned_application`) inside a `Checker::lifting_position`
   (`checker/scopes.rs`), which a value parameter argument, a SIMD width
   (`simd_width`), and a local `comptime` value
@@ -2939,7 +2942,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   parameters, with `applied_default` for an omitted one (an initializer-list argument
   compiled as the construction its run-time typing spelled), a SIMD
   instance's constructor that does not fold applying nothing, `calls_raising_application`
-  backs the raising-callee rejection in `eval_associated_ct`,
+  backs the raising-callee rejection in `fold_ct_expr`,
   `solve_applied_args` (`checker/generics.rs`, from `solve_value_args`)
   solves a value parameter through one, and
   `ComptimeThunks::request_applications` lifts nothing for it. A value
@@ -3121,7 +3124,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `application_constraint_failure`,
   judged by `validate_constraint_in_environment`, and
   `violated_application_constraint` reports the failure in
-  `eval_associated_ct`. No call selects an application before then, so a
+  `fold_ct_expr`. No call selects an application before then, so a
   struct shell whose parameter default calls a function (`_mlir_value:
   _TargetType = _current_target()`) registers without that default
   (`Checker::deferred_defaults` in `checker/traits.rs`,
@@ -3488,7 +3491,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   at the application's arguments on a struct; a member no bound requires is
   `TypeError::NoTraitAttribute`. `infer_member` (`indexing.rs`) records a
   runtime read through `read_type_member` as `SemanticAdjustment::ParamValue`,
-  and `eval_associated_ct` reads one in a compile-time position. Each
+  and `fold_ct_expr` reads one in a compile-time position. Each
   struct's value members cross the waist as
   `ConformanceFacts::associated_values` → `MirStructDeclaration::associated_values`
   (`Checker::conformance_facts`, `traits.rs`), and `native::mono` answers
@@ -3565,7 +3568,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   (`mojito-types/src/param_expr.rs`, `ParamContext::field`, text
   `param_field`), built by `Checker::struct_value_field`
   (`checker/constraints.rs`) for `compile_dependent_ct_expr`,
-  `eval_associated_ct`, and a `SIMD` width spelled `Self.e.rows`
+  `fold_ct_expr`, and a `SIMD` width spelled `Self.e.rows`
   (`simd_width`, `type_resolution.rs`); `infer_member` (`indexing.rs`)
   types every `Self.x` value-parameter read at its declared type and records
   it as the binder's parameter constant, never a projection of `self`.
@@ -4066,7 +4069,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   trait-valued binder forward to one of a weaker bound.
 - Upstream's KGEN metatype `` __mlir_type.`!kgen.type` `` is
   `TyKind::TypeType` (displayed `__TypeOfAllTypes`), the value of a
-  `comptime` alias of it (`Checker::eval_associated_ct`, `constraints.rs`)
+  `comptime` alias of it (`Checker::fold_ct_expr`, `constraints.rs`)
   and of the annotation (`build_ct`'s `mlir_member`), each through
   `types::mlir_type_named`. A parameter it types is a type binder:
   `fold_kgen_type_parameters` (`comptime/synth.rs`, run by
@@ -4108,7 +4111,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `StringLiteral`'s `value` parameter, and its values are
   `CtValue::KgenString`. `CtValue::literal_value` reads a compile-time
   string's `value` (`ct::LITERAL_VALUE_MEMBER`) for every evaluator:
-  `Checker::eval_associated_ct` and
+  `Checker::fold_ct_expr` and
   `compile_dependent_ct_expr` (`constraints.rs`), and the member typing in
   `indexing.rs`, which types it in a compile-time position and rejects it
   at run time (`comptime_validation::kgen_string_runtime_read`, also for a

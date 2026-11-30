@@ -781,7 +781,7 @@ impl Checker {
         // An enclosing callable binder, or a bracket applying one (`f[4]`,
         // upstream's `#kgen.bind_params`), is a compile-time reference, in
         // a signature as in a body, where no run-time binding names it.
-        if let Ok(CtValue::Expr(binder)) = self.eval_associated_ct(expr)
+        if let Ok(binder) = self.fold_ct_expr(expr)
             && (binder.as_decl_ref().is_some()
                 || matches!(binder.kind(), ParamKind::BindParams { .. }))
             && let Some(actual) = binder.meta().as_value()
@@ -793,7 +793,7 @@ impl Checker {
                     context: format!("callable-value parameter '{name}'"),
                 });
             }
-            return Ok(TyArg::Val(CtValue::Expr(binder)));
+            return Ok(TyArg::Val(binder.into_value()));
         }
         let actual = self.infer(expr)?;
         // A capture-free generic lambda is its generator's symbol with its
@@ -1431,7 +1431,8 @@ impl Checker {
                         decl.name() == param.name && matches!(decl, ParamDecl::Value { .. })
                     }) =>
                 {
-                    self.eval_associated_ct(value).map(TyArg::Val)
+                    self.fold_ct_expr(value)
+                        .map(|value| TyArg::Val(value.into_held_value()))
                 }
                 _ => self.lower_assoc_application_arg(param, origin, arg),
             })
@@ -1658,7 +1659,7 @@ impl Checker {
             }
         };
         if is_value_parameter(param) {
-            return Ok(TyArg::Val(self.eval_associated_ct(arg)?));
+            return Ok(TyArg::Val(self.fold_ct_expr(arg)?.into_held_value()));
         }
         // A `!kgen.type` binder takes a trait as a type
         // (`_MLIR.KGENParamListType[Tr]`).
@@ -1673,9 +1674,9 @@ impl Checker {
         let ty = match &arg.kind {
             ExprKind::Identifier(_) => self.emit_expr_type(arg)?,
             ExprKind::Member { .. } if self.may_denote_type(arg) => self.emit_expr_type(arg)?,
-            _ => match self.eval_associated_ct(arg)? {
-                CtValue::Type(ty) => ty,
-                _ => {
+            _ => match self.fold_ct_expr(arg)?.as_type() {
+                Some(ty) => ty.clone(),
+                None => {
                     return Err(TypeError::TypeMismatch {
                         expected: "a type".to_string(),
                         found: "a value".to_string(),
@@ -1989,13 +1990,12 @@ impl Checker {
         {
             return self.address_space_arg(&ParamArg::Value((**object).clone()));
         }
-        match self.slot_value(&operand)? {
-            CtValue::Expr(_) => Err(not_index()),
-            closed => mojito_types::types::known_simd_length(&closed)
-                .and_then(|space| u32::try_from(space).ok())
-                .map(mojito_types::types::AddressSpaceSlot::Known)
-                .ok_or_else(not_index),
-        }
+        self.slot_value(&operand)?
+            .as_constant()
+            .and_then(mojito_types::types::known_simd_length)
+            .and_then(|space| u32::try_from(space).ok())
+            .map(mojito_types::types::AddressSpaceSlot::Known)
+            .ok_or_else(not_index)
     }
 
     /// The raw origin operand `X._mlir_origin` of an MLIR type spelling,
@@ -2074,10 +2074,7 @@ impl Checker {
     fn mlir_index_operand(&self, arg: &mojito_ast::ast::ParamArg) -> Result<SimdWidth, TypeError> {
         let not_index = || mlir_operand_mismatch("index", LangItem::SimdLength.name());
         let operand = mojito_types::types::mlir_value_operand(arg).ok_or_else(not_index)?;
-        let length = match self.slot_value(&operand)? {
-            CtValue::Expr(length) => length,
-            closed => self.param_context.constant(closed).map_err(param_error)?,
-        };
+        let length = self.slot_value(&operand)?;
         if !length.meta().as_value().is_some_and(is_simd_length) {
             return Err(not_index());
         }
@@ -2093,10 +2090,7 @@ impl Checker {
     ) -> Result<mojito_types::types::LitOriginMut, TypeError> {
         let not_bool = || mlir_operand_mismatch("i1", ScalarKind::Bool.name());
         let operand = mojito_types::types::mlir_value_operand(arg).ok_or_else(not_bool)?;
-        let mutability = match self.slot_value(&operand)? {
-            CtValue::Expr(mutability) => mutability,
-            closed => self.param_context.constant(closed).map_err(param_error)?,
-        };
+        let mutability = self.slot_value(&operand)?;
         mojito_types::types::LitOriginMut::of(mutability).map_err(|_| not_bool())
     }
 
@@ -3795,7 +3789,7 @@ impl Checker {
                         Some(display) => {
                             return Ok(applied_display_argument(applied(display)?));
                         }
-                        None => match self.eval_associated_ct(expr) {
+                        None => match self.fold_ct_expr(expr).map(ParamExpr::into_held_value) {
                             Ok(value) if ty.kind().is_non_pointer_struct() => {
                                 match self.aggregate_application(&value, ty) {
                                     Some(aggregate) => {
@@ -3809,7 +3803,7 @@ impl Checker {
                                 .lifted_application(expr)
                                 .filter(|expression| expression.as_constant().is_none())
                             {
-                                Some(expression) => CtValue::Expr(expression),
+                                Some(expression) => expression.into_value(),
                                 None => return Err(self.unevaluated_argument(error, expr)),
                             },
                         },
@@ -4445,7 +4439,7 @@ impl Checker {
             other => other,
         };
         let found = self.slot_value(value)?;
-        mojito_types::types::AddressSpaceSlot::of_value(&found).ok_or_else(|| {
+        mojito_types::types::AddressSpaceSlot::of(found.clone()).map_err(|_| {
             TypeError::TypeMismatch {
                 expected: LangItem::AddressSpace.linked().to_string(),
                 found: found.to_string(),
@@ -5315,16 +5309,16 @@ impl Checker {
         arg: &mojito_ast::ast::ParamArg,
     ) -> Result<(SimdWidth, Option<TyArg>), TypeError> {
         let value = self.slot_value(arg)?;
-        let attribute = bracket_attribute(arg, &TyArg::Val(value.clone()));
-        let length = match value {
-            CtValue::Expr(expr) if expr.meta().as_value().is_some_and(is_simd_length) => expr,
-            CtValue::Expr(lanes) if lanes.meta().is_integer() => self
-                .simd_length_of_lanes(&lanes)
-                .ok_or_else(|| TypeError::BadSimdWidth(lanes.to_string()))?,
-            CtValue::Expr(expr) => return Err(TypeError::BadSimdWidth(expr.to_string())),
-            CtValue::Struct { .. } => self.param_context.constant(value).map_err(param_error)?,
-            count => {
-                let width = mojito_types::param_expr::fold::integer_value(&count)
+        let attribute = bracket_attribute(arg, &TyArg::Val(value.clone().into_held_value()));
+        let length = match value.as_constant() {
+            None if value.meta().as_value().is_some_and(is_simd_length) => value,
+            None if value.meta().is_integer() => self
+                .simd_length_of_lanes(&value)
+                .ok_or_else(|| TypeError::BadSimdWidth(value.to_string()))?,
+            None => return Err(TypeError::BadSimdWidth(value.to_string())),
+            Some(CtValue::Struct { .. }) => value,
+            Some(count) => {
+                let width = mojito_types::param_expr::fold::integer_value(count)
                     .and_then(|width| width.to_i64())
                     .ok_or_else(|| TypeError::BadSimdWidth(count.to_string()))?;
                 return Ok((positive_width(SimdWidth::Known(width))?, attribute));
@@ -5401,19 +5395,17 @@ impl Checker {
     /// The value an index-valued bracket argument evaluates to: a
     /// compile-time value, or — while its declaration is a template — an
     /// expression over value parameters in scope.
-    fn slot_value(&self, arg: &mojito_ast::ast::ParamArg) -> Result<CtValue, TypeError> {
-        Ok(match arg {
+    fn slot_value(&self, arg: &mojito_ast::ast::ParamArg) -> Result<ParamExpr, TypeError> {
+        match arg {
             mojito_ast::ast::ParamArg::Value(expr) => {
                 let _lifting = self.lifting_position();
-                match self.eval_associated_ct(expr) {
-                    Ok(value) => value,
-                    Err(error) => CtValue::Expr(self.lifted_application(expr).ok_or(error)?),
-                }
+                self.fold_ct_expr(expr)
+                    .or_else(|error| self.lifted_application(expr).ok_or(error))
             }
             mojito_ast::ast::ParamArg::Named { .. } => {
-                return Err(TypeError::BadSimdWidth("a named argument".to_string()));
+                Err(TypeError::BadSimdWidth("a named argument".to_string()))
             }
-        })
+        }
     }
 
     /// If `name` is a generic type parameter currently in scope, return its

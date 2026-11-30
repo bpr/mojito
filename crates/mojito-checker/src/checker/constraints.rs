@@ -182,16 +182,17 @@ impl Checker {
     /// for an initializer that applies any other callable, reads a
     /// declaration not yet registered, or names a type.
     pub(super) fn closed_module_constant(&self, value: &Expr) -> Option<CtValue> {
-        self.ct_value(value, Recording::Silent)
-            .ok()
-            .or_else(|| {
-                let _lifting = self.lifting_position();
-                self.compile_dependent_ct_expr(value)
-                    .ok()?
-                    .as_constant()
-                    .cloned()
-            })
-            .filter(is_module_constant_attribute)
+        self.fold_ct(value, Recording::Silent)
+            .map_or_else(
+                |_| {
+                    let _lifting = self.lifting_position();
+                    self.compile_dependent_ct_expr(value).ok()
+                },
+                Some,
+            )?
+            .as_constant()
+            .filter(|value| is_module_constant_attribute(value))
+            .cloned()
     }
 
     /// Classify a comptime-member annotation. In Mojo terms, `comptime
@@ -343,15 +344,16 @@ impl Checker {
                         return Err(mismatch);
                     }
                     let _lifting = self.lifting_position();
-                    let mut value = self.eval_associated_ct(&member.value)?;
-                    if let Some(CtMemberReq::Value(declared)) = &requirement {
-                        value = self.declared_member_value(
+                    let value = self.fold_ct_expr(&member.value)?;
+                    let value = match &requirement {
+                        Some(CtMemberReq::Value(declared)) => self.declared_member_value(
                             &member.name,
                             &member.value,
                             value,
                             declared,
-                        )?;
-                    }
+                        )?,
+                        _ => value.into_held_value(),
+                    };
                     return Ok::<_, TypeError>((Some(value), None));
                 }
                 // A value annotation declares a value body; without one, or
@@ -653,23 +655,28 @@ impl Checker {
         &self,
         member: &str,
         body: &Expr,
-        value: CtValue,
+        value: ParamExpr,
         declared: &Ty,
     ) -> Result<CtValue, TypeError> {
-        if let CtValue::Type(ty) = &value
+        if let Some(ty) = value.as_type()
             && let Some(mismatch) = self.type_value_mismatch(ty.clone(), declared)
         {
             return Err(mismatch);
         }
         self.check_raw_list_member(member, &value, declared)?;
-        let Ok(compiled) = self.param_context.constant(value.clone()) else {
-            return Ok(value);
+        // A symbolic value converts where its instance closes it.
+        let symbolic = match value.as_constant() {
+            Some(constant) => mojito_types::types::ct_value_is_symbolic(constant),
+            None => value.as_type().is_some(),
         };
-        if let Some(converted) = self.converted_parameter_value(body, &compiled, declared) {
+        if symbolic {
+            return Ok(value.into_held_value());
+        }
+        if let Some(converted) = self.converted_parameter_value(body, &value, declared) {
             return Ok(converted.into_value());
         }
-        let Some(found) = compiled.meta().as_value() else {
-            return Ok(value);
+        let Some(found) = value.meta().as_value() else {
+            return Ok(value.into_held_value());
         };
         // A raw list is `check_raw_list_member`'s; a compile-time string
         // is the `String` it materializes to; a generator converts as a
@@ -680,7 +687,7 @@ impl Checker {
             || self.coerces_by_origins(found, declared)
             || mojito_types::types::generator_converts(found, declared)
             || mojito_types::types::is_nominal_string(declared)
-                && matches!(compiled.as_constant(), Some(CtValue::Str(_)));
+                && matches!(value.as_constant(), Some(CtValue::Str(_)));
         if !accepted {
             return Err(TypeError::TypeMismatch {
                 expected: declared.to_string(),
@@ -692,17 +699,19 @@ impl Checker {
         // (`comptime F: Float64 = 2` is `2.0`); `Int` and `UInt` keep
         // their host form.
         let sized_scalar = !declared.kind().is_int() && !declared.kind().is_uint();
+        let literal = value.as_constant().filter(|constant| {
+            matches!(constant, CtValue::IntLiteral(_) | CtValue::FloatLiteral(_))
+        });
         Ok(mojito_types::types::scalar_simd_dtype(declared.kind())
-            .filter(|_| {
-                sized_scalar && matches!(value, CtValue::IntLiteral(_) | CtValue::FloatLiteral(_))
-            })
-            .and_then(|dtype| {
+            .filter(|_| sized_scalar)
+            .zip(literal)
+            .and_then(|(dtype, literal)| {
                 Some(CtValue::Simd {
                     dtype,
-                    lanes: vec![mojito_types::ct::CtLane::from_value(&value, dtype)?],
+                    lanes: vec![mojito_types::ct::CtLane::from_value(literal, dtype)?],
                 })
             })
-            .unwrap_or(value))
+            .unwrap_or_else(|| value.into_held_value()))
     }
 
     /// A raw-list member's body converts to its declared list
@@ -711,11 +720,11 @@ impl Checker {
     fn check_raw_list_member(
         &self,
         member: &str,
-        value: &CtValue,
+        value: &ParamExpr,
         declared: &Ty,
     ) -> Result<(), TypeError> {
         let Some(actual) = self
-            .ct_value_ty(value, declared)
+            .param_expr_ty(value, declared)
             .filter(|actual| matches!(actual.kind(), TyKind::ParamList(_)))
         else {
             return Ok(());
@@ -744,7 +753,7 @@ impl Checker {
         declared: &Ty,
     ) -> Result<(), TypeError> {
         let _lifting = self.lifting_position();
-        let Ok(value) = self.eval_associated_ct(default) else {
+        let Ok(value) = self.fold_ct_expr(default) else {
             return Ok(());
         };
         self.declared_member_value(member, default, value, declared)
@@ -1278,14 +1287,15 @@ impl Checker {
         })
     }
 
-    /// Evaluate a compile-time expression to the value a struct member, a
-    /// bracket argument, or a constant holds: its parameter expression
-    /// ([`Self::compile_dependent_ct_expr`]), folded, in the `CtValue`
-    /// transport form, a symbolic type included. Member reads, parametric
-    /// applications, and type applications record what they denote at their
-    /// spans, for MIR to carry where a bracket argument is read as a value.
-    pub(super) fn eval_associated_ct(&self, expr: &Expr) -> Result<CtValue, TypeError> {
-        self.ct_value(expr, Recording::Record)
+    /// Evaluate a compile-time expression to the attribute a struct member,
+    /// a bracket argument, or a constant holds: its parameter expression
+    /// ([`Self::compile_dependent_ct_expr`]), folded, as upstream's sema
+    /// hands out the attribute itself. A closed value is its constant
+    /// ([`ParamExpr::as_constant`]). Member reads, parametric applications,
+    /// and type applications record what they denote at their spans, for
+    /// MIR to carry where a bracket argument is read as a value.
+    pub(super) fn fold_ct_expr(&self, expr: &Expr) -> Result<ParamExpr, TypeError> {
+        self.fold_ct(expr, Recording::Record)
     }
 
     /// Compile a compile-time expression into its typed parameter
@@ -1569,16 +1579,16 @@ impl Checker {
         expr: &Expr,
         name: &str,
         target: &Ty,
-        operand: ParamExpr,
+        operand: &ParamExpr,
     ) -> Result<ParamExpr, TypeError> {
         // `Int(m)` of a `SIMDLength` is its lane count: upstream's builtin
         // `SIMD.__init__(SIMDLength)` folded.
-        if is_simd_length_value(&operand) && target.is_int() {
-            return mojito_types::types::simd_length_image(&self.param_context, &operand)
+        if is_simd_length_value(operand) && target.is_int() {
+            return mojito_types::types::simd_length_image(&self.param_context, operand)
                 .map_err(param_error);
         }
-        match ct_transport(operand) {
-            CtValue::Expr(operand) => (*operand.meta() == MetaTy::value(target.clone()))
+        match operand.as_constant() {
+            None => (*operand.meta() == MetaTy::value(target.clone()))
                 .then(|| operand.clone())
                 .or_else(|| self.called_application(expr))
                 .ok_or_else(|| {
@@ -1587,9 +1597,9 @@ impl Checker {
                         operand.meta()
                     ))
                 }),
-            value => {
+            Some(value) => {
                 let rendered = value.to_string();
-                match value.materialize_as(target) {
+                match value.clone().materialize_as(target) {
                     Some(converted) => self.ct_param(converted),
                     None => self.called_application(expr).ok_or_else(|| {
                         TypeError::NotComptime(format!(
@@ -1656,19 +1666,22 @@ impl Checker {
         let [argument] = args else {
             return None;
         };
-        match self.ct_value(argument, recording) {
+        let lane = self.fold_ct(argument, recording).and_then(|lane| {
+            lane.as_constant()
+                .cloned()
+                .ok_or_else(|| simd_lane_error(dtype, width))
+        });
+        if name == LangItem::Simd.linked() {
+            return None;
+        }
+        match lane {
             Ok(literal @ (CtValue::IntLiteral(_) | CtValue::FloatLiteral(_))) => {
-                (name != LangItem::Simd.linked()).then(|| {
-                    self.literal_initializer_body(
-                        &mojito_types::types::canonical_simd_ty(dtype, width),
-                        literal,
-                    )
-                })
+                Some(self.literal_initializer_body(
+                    &mojito_types::types::canonical_simd_ty(dtype, width),
+                    literal,
+                ))
             }
-            value if name != LangItem::Simd.linked() => {
-                Some(vector(value.map(|value| vec![value])))
-            }
-            _ => None,
+            lane => Some(vector(lane.map(|lane| vec![lane]))),
         }
     }
 
@@ -2239,11 +2252,10 @@ impl Checker {
             })
     }
 
-    /// The value [`Self::eval_associated_ct`] transports.
-    fn ct_value(&self, expr: &Expr, recording: Recording) -> Result<CtValue, TypeError> {
+    /// The folded parameter expression [`Self::fold_ct_expr`] hands out.
+    fn fold_ct(&self, expr: &Expr, recording: Recording) -> Result<ParamExpr, TypeError> {
         let built = self.build_ct(expr, recording)?;
-        let folded = self.param_context.fold(&built).map_err(param_error)?;
-        Ok(ct_transport(folded))
+        self.param_context.fold(&built).map_err(param_error)
     }
 
     /// The parameter expression of `expr`; see
@@ -2343,7 +2355,7 @@ impl Checker {
                 }) =>
             {
                 let target = scalar_type_name(name).expect("guard established a scalar type");
-                self.scalar_conversion(expr, name, &target, build(&args[0])?)
+                self.scalar_conversion(expr, name, &target, &build(&args[0])?)
             }
             // The constructions of a closed `SIMD[DType.d, w]`, or of a vector
             // alias (`U256(0)`), whose initializer Mojito does not apply yet
@@ -5654,8 +5666,8 @@ impl Checker {
         self.member_value_type(expr)
             .is_some_and(|ty| matches!(ty.kind(), TyKind::ParamList(_)))
             && self
-                .eval_associated_ct(expr)
-                .is_ok_and(|value| matches!(value, CtValue::Tuple(_)))
+                .fold_ct_expr(expr)
+                .is_ok_and(|value| matches!(value.as_constant(), Some(CtValue::Tuple(_))))
     }
 
     /// The list a spread's operand denotes (`Ts.reverse()` in
@@ -7366,21 +7378,12 @@ fn not_a_type(context: &str) -> TypeError {
 
 /// The conjuncts of a proposition: the operands of a canonical `and`, or the
 /// proposition itself.
-/// Whether [`Checker::eval_associated_ct`]'s builder records what a read
+/// Whether [`Checker::fold_ct_expr`]'s builder records what a read
 /// denotes at its span.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Recording {
     Record,
     Silent,
-}
-
-/// A parameter expression in the `CtValue` transport form: a type shape is
-/// its type, closed or not.
-fn ct_transport(expr: ParamExpr) -> CtValue {
-    match expr.kind() {
-        mojito_types::param_expr::ParamKind::TypeShape(ty) => CtValue::Type(ty.clone()),
-        _ => expr.into_value(),
-    }
 }
 
 /// Where a module constant's compile-time value is recorded; see
@@ -7867,12 +7870,19 @@ fn simd_construction(
                 SimdConstructionError::Arity => TypeError::NotComptime(format!(
                     "SIMD[DType.{name}, {width}] construction expects one lane or {width} lanes"
                 )),
-                SimdConstructionError::Lane => TypeError::NotComptime(format!(
-                    "a SIMD[DType.{name}, {width}] lane needs a compile-time scalar"
-                )),
+                SimdConstructionError::Lane => simd_lane_error(dtype, width),
             }
         })?;
     Ok(CtValue::Simd { dtype, lanes })
+}
+
+/// The rejection of a `SIMD[dtype, width]` lane that is no compile-time
+/// scalar.
+fn simd_lane_error(dtype: mojito_ast::ast::Dtype, width: impl std::fmt::Display) -> TypeError {
+    TypeError::NotComptime(format!(
+        "a SIMD[DType.{}, {width}] lane needs a compile-time scalar",
+        dtype.name()
+    ))
 }
 
 /// Whether a generator's body names no parameter but its own.

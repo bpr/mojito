@@ -5981,9 +5981,9 @@ impl Checker {
             mojito_ast::ast::ParamArg::Value(expr) => self
                 .member_value_type(expr)
                 .or_else(|| {
-                    self.eval_associated_ct(expr)
+                    self.fold_ct_expr(expr)
                         .ok()
-                        .and_then(|value| self.ct_value_ty(&value, declared))
+                        .and_then(|value| self.param_expr_ty(&value, declared))
                 })
                 .or_else(|| self.infer(expr).ok()),
             mojito_ast::ast::ParamArg::Named { value, .. } => {

@@ -1297,7 +1297,7 @@ they cross to runtime (`Flatten::crossing_display`, `build_display`). An `Int` o
 `comptime` value, computes some way the parameter domain does not express
 (`g[h(L[0])]()`, `flag[n > 2]()`, `SIMD[DType.int32, h(n)]`, `comptime e =
 h(n)`) is an application too, of a function the check names for the
-expression (`Checker::lifted_application`, from `eval_associated_ct` and
+expression (`Checker::lifted_application`, from `fold_ct_expr` and
 `compile_dependent_ct_expr` inside a `lifting_position`, recorded as
 `SemanticAdjustment::ComptimeApplication`): the function is applied to the
 binders the expression reads (`binders_read`), or to every binder in scope
@@ -1454,7 +1454,7 @@ position (`total(n, 1)`); the elaborator regroups the run into the one
 list a run-time call passes, a `VariadicList` built in compile-time
 memory or the specialized pack's tuple.
 `not` and a conditional expression are the parameter domain's own
-operators (`eval_associated_ct`), never a function. A raising callee is
+operators (`fold_ct_expr`), never a function. A raising callee is
 rejected where it is called. `native::mono` runs the
 function on the argument values (`Specializer::demand_application`, whose
 leading argument is the owner instance of a generic struct's static method

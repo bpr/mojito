@@ -598,16 +598,20 @@ impl Checker {
             self.comptime_literals.insert(name.clone(), value.clone());
             self.infer(value).ok()
         } else if let Some(folded) = self
-            .eval_associated_ct(value)
+            .fold_ct_expr(value)
             .ok()
-            .filter(super::constraints::is_module_constant_attribute)
+            .and_then(|folded| folded.as_constant().cloned())
         {
-            self.module_values.insert(name.clone(), folded);
-            self.infer(value).ok()
-        } else if let Ok(generator @ CtValue::Generator(_)) = self.eval_associated_ct(value) {
-            // A generator (`comptime g = Twice`) has no runtime form.
-            self.module_values.insert(name.clone(), generator);
-            None
+            if super::constraints::is_module_constant_attribute(&folded) {
+                self.module_values.insert(name.clone(), folded);
+                self.infer(value).ok()
+            } else if matches!(folded, CtValue::Generator(_)) {
+                // A generator (`comptime g = Twice`) has no runtime form.
+                self.module_values.insert(name.clone(), folded);
+                None
+            } else {
+                None
+            }
         } else {
             None
         };

@@ -1,9 +1,9 @@
 # One Compile-Time Evaluator, One Compile-Time Value: Staged Plan
 
 **Status:** plan recorded 2026-11-29 at `403f3f4a9`, as Redesign D
-(`redesign.md` §6). D1 has landed (2026-11-29). The slices are entries on
-[`docs/roadmap.md`](roadmap.md)'s `pmir` track, one per slice below,
-chained by their Depends bullets. This document is their design record.
+(`redesign.md` §6). D1, D2, D3, D5, and D6 have landed (2026-11-29). The
+slices are entries on [`docs/roadmap.md`](roadmap.md)'s `pmir` track, one
+per slice below, chained by their Depends bullets. This document is their design record.
 Update it as slices land.
 
 **Scope rule.** A slice covers the shapes the corpus and the bundled
@@ -309,6 +309,16 @@ pin's materialization error
 - Absorbs R1727. R2453 then reduces to `lit_struct_attribute`.
 
 ### D6. The checker answers compile-time queries with `ParamExpr` (R2698)
+
+Landed 2026-11-29: `fold_ct_expr` hands out the folded `ParamExpr`, and
+its callers read a closed value through `as_constant` and a type, closed or
+open, through `ParamExpr::as_type`. `slot_value`, `declared_member_value`,
+and `check_raw_list_member` take the expression too. The wrapped form is
+made only where a `TyArg::Val` or an associated member (`info.associated`)
+stores it, through `ParamExpr::into_held_value`, which D7 deletes with
+`CtValue::Expr`. The checker's other `CtValue::Expr` constructions build
+those same two stores, or a `CtValue`-typed helper's argument, and are D7's
+sites.
 
 - Delete `ct_value`, `ct_transport`, and `eval_associated_ct`. Their 19
   callers in 8 checker files take the folded `ParamExpr` and read a

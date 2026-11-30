@@ -3969,6 +3969,26 @@ impl ParamExpr {
         }
     }
 
+    /// The value a `TyArg::Val` or a struct's associated member holds of
+    /// this expression while those hold a [`CtValue`]: a type, closed or
+    /// not, as [`CtValue::Type`], and anything else as
+    /// [`Self::into_value`].
+    pub fn into_held_value(self) -> CtValue {
+        match self.as_type() {
+            Some(ty) => CtValue::Type(ty.clone()),
+            None => self.into_value(),
+        }
+    }
+
+    /// The type this node denotes, closed (a type constant) or not (a
+    /// type shape).
+    pub fn as_type(&self) -> Option<&Ty> {
+        match self.kind() {
+            ParamKind::TypeShape(ty) | ParamKind::Constant(CtValue::Type(ty)) => Some(ty),
+            _ => None,
+        }
+    }
+
     /// Whether no declared parameter, signature index, or hole occurs below.
     pub fn is_closed(&self) -> bool {
         let mut closed = true;

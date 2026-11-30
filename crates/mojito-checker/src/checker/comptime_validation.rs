@@ -5555,8 +5555,11 @@ impl Checker {
             if matches!(self.module_values.get(name), Some(CtValue::Generator(_))) {
                 return Ok(true);
             }
-            if let Ok(generator @ CtValue::Generator(_)) = self.eval_associated_ct(value) {
-                self.module_values.insert(name.to_string(), generator);
+            if let Ok(folded) = self.fold_ct_expr(value)
+                && let Some(generator @ CtValue::Generator(_)) = folded.as_constant()
+            {
+                self.module_values
+                    .insert(name.to_string(), generator.clone());
                 return Ok(true);
             }
         }

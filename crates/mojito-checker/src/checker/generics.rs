@@ -2435,10 +2435,12 @@ impl Checker {
                     mojito_ast::ast::ParamArg::Named { .. } => continue,
                 },
             };
-            if self
-                .eval_associated_ct(expression)
-                .is_ok_and(|value| mojito_types::types::dtype_of_value(&value).is_some())
-            {
+            if self.fold_ct_expr(expression).is_ok_and(|value| {
+                value
+                    .as_constant()
+                    .and_then(mojito_types::types::dtype_of_value)
+                    .is_some()
+            }) {
                 // Its value was solved already; inference only records how
                 // it lowers.
                 let _ = self.infer(expression);

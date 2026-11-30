@@ -2763,12 +2763,13 @@ impl Checker {
 
     fn exact_literal_value(&self, expression: &Expr) -> Option<CtValue> {
         let probing = self.probing_literal.replace(true);
-        let value = self.eval_associated_ct(expression);
+        let value = self.fold_ct_expr(expression);
         self.probing_literal.set(probing);
-        match value.ok()? {
-            value @ (CtValue::IntLiteral(_) | CtValue::FloatLiteral(_)) => Some(value),
-            _ => None,
-        }
+        value
+            .ok()?
+            .as_constant()
+            .filter(|value| matches!(value, CtValue::IntLiteral(_) | CtValue::FloatLiteral(_)))
+            .cloned()
     }
 
     #[allow(

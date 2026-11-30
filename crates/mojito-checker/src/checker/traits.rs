@@ -2795,6 +2795,19 @@ impl Checker {
         }
     }
 
+    /// The value type of a folded compile-time expression: a constant's
+    /// ([`Self::ct_value_ty`]), or a symbolic value's own, a type pack's
+    /// raw list included.
+    pub(super) fn param_expr_ty(&self, value: &ParamExpr, self_ty: &Ty) -> Option<Ty> {
+        match value.as_constant() {
+            Some(constant) => self.ct_value_ty(constant, self_ty),
+            None => value
+                .meta()
+                .value_ty()
+                .or_else(|| self.type_pack_list_ty(value)),
+        }
+    }
+
     pub(super) fn ct_value_ty(&self, value: &CtValue, self_ty: &Ty) -> Option<Ty> {
         match value {
             CtValue::Int(_) | CtValue::Deferred(_) => Some(Ty::int()),
