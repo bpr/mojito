@@ -3408,8 +3408,17 @@ impl Checker {
                 CtValue::Bool(true) => capability,
                 CtValue::Bool(false) => None,
                 value => capability.map(|capability| {
+                    // A residual hook is an expression operand; a value
+                    // operand is closed.
+                    let operand = match self.param_context.constant(value.clone()) {
+                        Ok(expr) => expr.as_constant().cloned().map_or_else(
+                            || ConstraintOperand::Expr(expr.clone()),
+                            ConstraintOperand::Value,
+                        ),
+                        Err(_) => ConstraintOperand::Value(value.clone()),
+                    };
                     let holds = GenericConstraint::Eq(
-                        ConstraintOperand::Value(value.clone()),
+                        operand,
                         ConstraintOperand::Value(CtValue::Bool(true)),
                     );
                     match capability {

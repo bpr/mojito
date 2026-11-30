@@ -2082,8 +2082,10 @@ impl Checker {
             return None;
         };
         match arguments.as_slice() {
-            [_, TyArg::Val(CtValue::Expr(list))]
-                if struct_name == list_struct && list.as_decl_ref().is_some() =>
+            [_, argument]
+                if let Some(list) = argument.as_residual()
+                    && struct_name == list_struct
+                    && list.as_decl_ref().is_some() =>
             {
                 Some(self.param_context.intern(list))
             }
@@ -2094,20 +2096,19 @@ impl Checker {
     /// The value `Self.<name>` denotes: the instance's bound value inside a
     /// per-instantiation clone, else the template's own symbolic binder
     /// ([`Self::self_param_ct_value`]).
-    pub(super) fn self_param_value(&self, name: &str) -> Option<CtValue> {
+    pub(super) fn self_param_value(&self, name: &str) -> Option<TyArg> {
         if let Some(arguments) = self.self_view_arguments()
             && arguments.len() >= self.self_decls.len()
             && let Some(index) = self
                 .self_decls
                 .iter()
                 .position(|d| d.name() == name && matches!(d, ParamDecl::Value { .. }))
-            && let Some(TyArg::Val(bound)) =
-                ParamDecl::source_argument(&self.self_decls, &arguments, index)
-            && !matches!(bound, CtValue::Expr(_))
+            && let Some(bound) = ParamDecl::source_argument(&self.self_decls, &arguments, index)
+            && bound.as_value().is_some()
         {
             return Some(bound.clone());
         }
-        self.self_param_ct_value(name)
+        self.self_param_ct_value(name).map(TyArg::held)
     }
 
     pub(super) fn self_param_ct_value(&self, name: &str) -> Option<CtValue> {
@@ -2403,10 +2404,7 @@ impl Checker {
                 if query == mojito_types::param_expr::ReflectQuery::FieldTypes {
                     return Ok(context.type_shape(self.reflection_list_get(&list, &build(index)?)?));
                 }
-                let list = match list {
-                    CtValue::Expr(symbolic) => symbolic,
-                    closed => context.constant(closed).map_err(param_error)?,
-                };
+                let list = context.constant(list).map_err(param_error)?;
                 let element = context
                     .list_get(&list, &build(index)?)
                     .map_err(param_error)?;
@@ -3379,7 +3377,7 @@ impl Checker {
         }
         let inflated: Ty = TyKind::Struct(
             SymbolRef::new(mojito_symbol::symbol::inflated_function_name(&signature)),
-            vec![TyArg::Val(CtValue::FuncSymbol(callee))],
+            vec![TyArg::value(CtValue::FuncSymbol(callee))],
         )
         .into();
         if !nested && mojito_types::types::is_symbolic(&inflated) {
@@ -4785,8 +4783,7 @@ impl Checker {
         let (_, argument) = ParamDecl::aligned_pairs(&info.params, &arguments)
             .find(|(decl, _)| decl.name() == field)?;
         match argument {
-            TyArg::Val(CtValue::Expr(argument)) => Some(argument.clone()),
-            TyArg::Val(value) => self.param_context.constant(value.clone()).ok(),
+            TyArg::Val(_) => argument.binding(&self.param_context),
             TyArg::Ty(ty) => Some(self.param_context.type_shape(ty.clone())),
             TyArg::Origin(_) => None,
         }
@@ -4872,7 +4869,8 @@ impl Checker {
                 if let ExprKind::Identifier(base) = &object.kind
                     && let Some(member @ CtValue::Type(_)) = info.associated.get(field)
                     && self.unbound_generator(base).is_some()
-                    && let Err(error) = self.reject_unbound_dependence(base, field, member)
+                    && let Err(error) =
+                        self.reject_unbound_dependence(base, field, &TyArg::value(member.clone()))
                 {
                     return Some(Err(error));
                 }
@@ -4977,11 +4975,7 @@ impl Checker {
             return None;
         };
         let element = element.as_value()?.clone();
-        self.struct_value_member(
-            info,
-            &[TyArg::Ty(element), TyArg::Val(CtValue::Expr(pack))],
-            field,
-        )
+        self.struct_value_member(info, &[TyArg::Ty(element), TyArg::expr(pack)], field)
     }
 
     /// The value member or value parameter `field` of the `TypeList` a type
@@ -5777,7 +5771,7 @@ impl Checker {
             } if name == LangItem::TypeList.linked() && args.is_empty() && kwargs.is_empty() => {
                 let (ty, _) = self.applied_type(name, param_args)?;
                 self.type_list_construction(&ty).map_or(Ok(None), |values| {
-                    derived(self.param_context.constant(values))
+                    derived(argument_binding(&self.param_context, &values))
                 })
             }
             // A construction through a member alias (`TypeList.of[Trait=
@@ -5807,7 +5801,7 @@ impl Checker {
                 }
                 let ty = self.member_type(object, member, param_args)?;
                 self.type_list_construction(&ty).map_or(Ok(None), |values| {
-                    derived(self.param_context.constant(values))
+                    derived(argument_binding(&self.param_context, &values))
                 })
             }
             _ => Ok(None),
@@ -5930,7 +5924,7 @@ impl Checker {
             .flat_map(HashMap::values)
             .filter_map(|reference| {
                 let id = reference.as_decl_ref()?.id.clone();
-                Some((id, TyArg::Val(CtValue::Expr(reference.clone()))))
+                Some((id, TyArg::expr(reference.clone())))
             })
             .chain(types.iter().cloned())
             .collect();
@@ -6437,9 +6431,7 @@ impl Checker {
             .values
             .iter()
             .flat_map(HashMap::values)
-            .filter_map(|value| {
-                declared(value).map(|id| (id, TyArg::Val(CtValue::Expr(value.clone()))))
-            });
+            .filter_map(|value| declared(value).map(|id| (id, TyArg::expr(value.clone()))));
         let arguments: Vec<(ParamId, TyArg)> = self
             .self_decls
             .iter()
@@ -6611,11 +6603,13 @@ impl Checker {
                 (None, false) => unknown(),
             },
             operand => match self.constraint_value(operand, environment) {
-                Some(TyArg::Val(CtValue::Expr(_))) | None => unknown(),
-                Some(TyArg::Val(list)) => {
-                    context.boolean(type_list(&list).is_some_and(|types| holds(&types)))
-                }
+                Some(list @ TyArg::Val(_)) if list.as_residual().is_none() => context.boolean(
+                    list.as_value()
+                        .and_then(type_list)
+                        .is_some_and(|types| holds(&types)),
+                ),
                 Some(TyArg::Ty(_) | TyArg::Origin(_)) => context.boolean(false),
+                Some(TyArg::Val(_)) | None => unknown(),
             },
         };
         Ok(match constraint {
@@ -6710,16 +6704,11 @@ impl Checker {
                     self.constraint_value(left, environment),
                     self.constraint_value(right, environment),
                 ) {
-                    (Some(TyArg::Val(left)), Some(TyArg::Val(right)))
-                        if matches!(left, CtValue::Expr(_))
-                            || matches!(right, CtValue::Expr(_)) =>
-                    {
-                        context.infix(
-                            InfixOp::Eq,
-                            &context.constant(left)?,
-                            &context.constant(right)?,
-                        )?
-                    }
+                    (Some(left), Some(right)) if residual_values(&left, &right) => context.infix(
+                        InfixOp::Eq,
+                        &argument_binding(context, &left)?,
+                        &argument_binding(context, &right)?,
+                    )?,
                     // A type over an open binder is the same type as
                     // another only at the instance, as upstream folds its
                     // type `eq` once both sides are concrete.
@@ -6749,14 +6738,15 @@ impl Checker {
                     self.constraint_value(left, environment),
                     self.constraint_value(right, environment),
                 ) {
-                    (Some(TyArg::Val(left)), Some(TyArg::Val(right)))
-                        if matches!(left, CtValue::Expr(_))
-                            || matches!(right, CtValue::Expr(_)) =>
+                    (Some(left), Some(right)) if residual_values(&left, &right) => context.infix(
+                        op,
+                        &argument_binding(context, &left)?,
+                        &argument_binding(context, &right)?,
+                    )?,
+                    (Some(ref left), Some(ref right))
+                        if let (Some(left), Some(right)) = (left.as_value(), right.as_value()) =>
                     {
-                        context.infix(op, &context.constant(left)?, &context.constant(right)?)?
-                    }
-                    (Some(TyArg::Val(left)), Some(TyArg::Val(right))) => {
-                        context.boolean(comparison_holds(op, &left, &right).unwrap_or(false))
+                        context.boolean(comparison_holds(op, left, right).unwrap_or(false))
                     }
                     (Some(_), Some(_)) => context.boolean(false),
                     _ => unknown(),
@@ -6772,7 +6762,7 @@ impl Checker {
     ) -> Option<TyArg> {
         match operand {
             ConstraintOperand::Param(param) => environment.get(param).cloned(),
-            ConstraintOperand::Value(value) => Some(TyArg::Val(value.clone())),
+            ConstraintOperand::Value(value) => Some(TyArg::value(value.clone())),
             // A type over the clause's binders is the type at their
             // arguments (`Scalar[dtype]` at `dtype = DType.int` is `Int`).
             ConstraintOperand::Type(ty) => Some(TyArg::Ty(
@@ -6784,13 +6774,11 @@ impl Checker {
                 )
                 .unwrap_or_else(|_| ty.clone()),
             )),
-            ConstraintOperand::PackLength(list) => {
-                match self.constraint_value(list, environment)? {
-                    TyArg::Val(list) => type_list(&list),
-                    TyArg::Ty(_) | TyArg::Origin(_) => None,
-                }
-                .map(|types| TyArg::Val(CtValue::Int(types.len() as i64)))
-            }
+            ConstraintOperand::PackLength(list) => self
+                .constraint_value(list, environment)?
+                .as_value()
+                .and_then(type_list)
+                .map(|types| TyArg::value(CtValue::Int(types.len() as i64))),
             // Replacement binds the application's values and re-folds; what
             // stays symbolic is returned residual.
             ConstraintOperand::Expr(expression) => {
@@ -6809,7 +6797,12 @@ impl Checker {
                         }
                         _ => None,
                     };
-                    TyArg::Val(answered.unwrap_or_else(|| replaced.into_value()))
+                    // A type operand is a type argument, as upstream's type
+                    // `eq` compares two types.
+                    match replaced.as_type() {
+                        Some(ty) => TyArg::Ty(ty.clone()),
+                        None => answered.map_or_else(|| TyArg::expr(replaced), TyArg::value),
+                    }
                 })
             }
         }
@@ -6825,8 +6818,8 @@ impl Checker {
         let mut bindings = mojito_types::param_expr::ParamBindings::new();
         for (id, argument) in &environment.bound {
             match argument {
-                TyArg::Val(value) => {
-                    if let Ok(value) = self.param_context.constant(value.clone()) {
+                TyArg::Val(_) => {
+                    if let Some(value) = argument.binding(&self.param_context) {
                         match id.owner.strip_prefix(UNBOUND_BINDER_PREFIX) {
                             Some(erased) => bindings.bind_name(erased, value),
                             None => bindings.bind(id.clone(), value),
@@ -7021,7 +7014,7 @@ impl Checker {
     ) -> Result<(), TypeError> {
         match &object.kind {
             ExprKind::Identifier(name) if self.unbound_generator(name).is_some() => {
-                self.reject_unbound_dependence(name, field, &CtValue::Expr(value.clone()))
+                self.reject_unbound_dependence(name, field, &TyArg::expr(value.clone()))
             }
             _ => Ok(()),
         }
@@ -7210,26 +7203,26 @@ impl Checker {
             let ty = self.substitute_at_instance(&ty, info, arguments);
             return Some(Ok(self.param_context.origin(origin.clone(), ty)));
         }
-        let TyArg::Val(value) = argument else {
+        if !argument.is_value() {
             return None;
-        };
-        let value = match value {
-            CtValue::Deferred(_) if decl.is_origin_mutability_binder(&info.params) => self
+        }
+        let value = match argument.as_deferred() {
+            Some(_) if decl.is_origin_mutability_binder(&info.params) => self
                 .deferred_mutability_value(&info.params, arguments, decl)
-                .unwrap_or_else(|| value.clone()),
-            _ => value.clone(),
+                .map_or_else(|| argument.clone(), TyArg::held),
+            _ => argument.clone(),
         };
         let context = &self.param_context;
         // A function symbol holds no signature: it is a value of the
         // parameter's declared callable type.
-        if let (CtValue::FuncSymbol(_), ParamDecl::Value { ty, .. }) = (&value, decl)
+        if let (Some(symbol @ CtValue::FuncSymbol(_)), ParamDecl::Value { ty, .. }) =
+            (value.as_value(), decl)
             && !mojito_types::types::is_symbolic(ty)
         {
-            return Some(context.constant_as(value.clone(), ty).map_err(param_error));
+            return Some(context.constant_as(symbol.clone(), ty).map_err(param_error));
         }
         Some(
-            context
-                .constant(value)
+            argument_binding(context, &value)
                 .and_then(|value| context.fold(&value))
                 .map_err(param_error),
         )
@@ -7270,12 +7263,10 @@ impl Checker {
                 (ParamDecl::Type { id, .. }, TyArg::Ty(ty)) => {
                     bindings.bind_type(id.clone(), ty.clone());
                 }
-                (ParamDecl::Value { id, .. } | ParamDecl::Type { id, .. }, TyArg::Val(value)) => {
+                (ParamDecl::Value { id, .. } | ParamDecl::Type { id, .. }, TyArg::Val(_)) => {
                     bindings.bind(
                         id.clone(),
-                        self.param_context
-                            .constant(value.clone())
-                            .map_err(param_error)?,
+                        argument_binding(&self.param_context, argument).map_err(param_error)?,
                     );
                 }
                 (ParamDecl::Origin { id, .. }, TyArg::Origin(_)) => {
@@ -7294,7 +7285,7 @@ impl Checker {
 
     /// The raw list a construction of `ty` binds when `ty` is a
     /// `TypeList` application: the argument at its `values` parameter.
-    fn type_list_construction(&self, ty: &Ty) -> Option<CtValue> {
+    fn type_list_construction(&self, ty: &Ty) -> Option<TyArg> {
         let (name, arguments) = ty.kind().as_non_pointer_struct()?;
         if name != LangItem::TypeList.linked() {
             return None;
@@ -7305,10 +7296,10 @@ impl Checker {
             .decls()
             .iter()
             .position(|decl| decl.name() == "values")?;
-        match arguments.get(slot)? {
-            TyArg::Val(values) => Some(values.clone()),
-            _ => None,
-        }
+        arguments
+            .get(slot)
+            .filter(|values| values.is_value())
+            .cloned()
     }
 
     /// Reject a comparison the pin's types do not define: a type compared
@@ -7529,10 +7520,28 @@ fn conjuncts(proposition: &ParamExpr) -> Vec<ParamExpr> {
 
 /// The element types of a pack parameter bound in a constraint environment.
 fn bound_pack_types(environment: &ConstraintEnvironment<'_>, param: &ParamRef) -> Option<Vec<Ty>> {
-    let TyArg::Val(list) = environment.get(param)? else {
-        return None;
-    };
-    type_list(list)
+    environment.get(param)?.as_value().and_then(type_list)
+}
+
+/// Whether two compared operands are value arguments, one of them a
+/// residual, which the comparison folds into a proposition.
+const fn residual_values(left: &TyArg, right: &TyArg) -> bool {
+    left.is_value()
+        && right.is_value()
+        && (left.as_residual().is_some() || right.as_residual().is_some())
+}
+
+/// The expression a value binder bound to `operand` takes in `context`,
+/// the error [`ParamContext::constant`] gives where it has none.
+///
+/// [`ParamContext::constant`]: mojito_types::param_expr::ParamContext::constant
+fn argument_binding(
+    context: &mojito_types::param_expr::ParamContext,
+    operand: &TyArg,
+) -> Result<ParamExpr, ParamError> {
+    operand
+        .binding(context)
+        .ok_or_else(|| ParamError::NotConstant(operand.to_string()))
 }
 
 /// The element types of a type list value.
@@ -7844,8 +7853,7 @@ fn self_reads(member: &StructComptime) -> HashSet<String> {
 /// comparison is its operator method's.
 fn struct_valued_operand(operand: &ConstraintOperand) -> bool {
     match operand {
-        ConstraintOperand::Expr(expression)
-        | ConstraintOperand::Value(CtValue::Expr(expression)) => {
+        ConstraintOperand::Expr(expression) => {
             expression.meta().as_value().is_some_and(folds_as_struct)
         }
         _ => false,

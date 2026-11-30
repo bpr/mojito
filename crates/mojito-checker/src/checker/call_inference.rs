@@ -2428,11 +2428,11 @@ impl Checker {
                 (ParamDecl::Type { variadic: true, .. }, _) => return None,
                 // A deferred callable-value slot is not part of the key; a
                 // residual value names no clone at all (`mangle` refuses it).
-                (_, TyArg::Val(CtValue::Deferred(_))) => continue,
+                (_, argument) if argument.as_deferred().is_some() => continue,
                 (ParamDecl::Type { .. }, TyArg::Ty(ty)) => {
                     values.push(CtValue::Type(ty.clone()));
                 }
-                (ParamDecl::Value { .. }, TyArg::Val(value)) => values.push(value.clone()),
+                (ParamDecl::Value { .. }, TyArg::Val(_)) => values.extend(argument.ct_value()),
                 _ => return None,
             }
         }
@@ -2894,7 +2894,7 @@ impl Checker {
             explicit
                 .mutabilities()
                 .iter()
-                .map(|bound| (&bound.id, &bound.value)),
+                .filter_map(|bound| Some((&bound.id, bound.value.as_value()?))),
             explicit.origins(),
         );
         let immutable: Vec<_> = fixed
@@ -2956,9 +2956,10 @@ impl Checker {
     ) -> Result<(), TypeError> {
         let solved = ParamDecl::aligned_pairs(decls, tyargs).find_map(|(decl, argument)| {
             match (decl, argument) {
-                (ParamDecl::Type { variadic: true, .. }, TyArg::Val(CtValue::Tuple(elements))) => {
-                    Some(elements)
-                }
+                (ParamDecl::Type { variadic: true, .. }, argument) => match argument.as_value() {
+                    Some(CtValue::Tuple(elements)) => Some(elements),
+                    _ => None,
+                },
                 _ => None,
             }
         });
@@ -3066,10 +3067,7 @@ impl Checker {
             PARAM_LIST_ADDRESS,
             VALUE_PACK_PARAMS,
             param_args,
-            vec![bracket_attribute(
-                argument,
-                &TyArg::Val(CtValue::Expr(values.clone())),
-            )],
+            vec![bracket_attribute(argument, &TyArg::expr(values.clone()))],
         )?;
         self.record_declared_attributes(span.clone(), &attributes);
         let element = match values.meta() {
@@ -3370,10 +3368,11 @@ impl Checker {
                         TyArg::Origin(Origin::Param(id)) if own(*id) => {
                             TyArg::Origin(Origin::Unbound)
                         }
-                        TyArg::Val(value)
-                            if open.contains(decl.id()) && !matches!(value, CtValue::Bool(_)) =>
+                        TyArg::Val(_)
+                            if open.contains(decl.id())
+                                && !matches!(argument.as_value(), Some(CtValue::Bool(_))) =>
                         {
-                            TyArg::Val(CtValue::Deferred(decl.binder()))
+                            TyArg::deferred(decl.binder())
                         }
                         argument => argument.clone(),
                     })
@@ -3509,8 +3508,9 @@ pub(super) fn folded_parameter_attributes(
         else {
             continue;
         };
-        let Some(value @ TyArg::Val(closed)) =
-            ParamDecl::argument_position(decls, index).and_then(|index| arguments.get(index))
+        let Some(value) = ParamDecl::argument_position(decls, index)
+            .and_then(|index| arguments.get(index))
+            .filter(|value| value.is_value())
         else {
             continue;
         };
@@ -3520,7 +3520,7 @@ pub(super) fn folded_parameter_attributes(
                 matches!(&**value, mojito_ast::ast::ParamArg::Value(_))
             }
         };
-        if is_value && closed.is_parameter_attribute() {
+        if is_value && value.is_parameter_attribute() {
             folded.bind(index, position, Some(value.clone()));
         }
     }
@@ -3875,10 +3875,8 @@ fn converted_compile_time_places(
             let value = view
                 .iter()
                 .position(|decl| decl.name() == name)
-                .and_then(|index| match bound.arguments.get(index)? {
-                    TyArg::Val(CtValue::Expr(value)) => value.meta().as_value().cloned(),
-                    _ => None,
-                })
+                .and_then(|index| bound.arguments.get(index)?.as_residual())
+                .and_then(|value| value.meta().as_value().cloned())
                 .filter(|value| {
                     template(actual) != template(declared) && template(value) == template(declared)
                 });

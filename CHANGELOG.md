@@ -16,6 +16,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- The checker's type resolution, inference, and constraints build and
+  read a type's value argument through the `TyArg` value API, and the
+  values a call or construction solves for its value binders are held
+  as those value arguments. A constraint's value operand is now always
+  closed: the trivial-lifecycle hook's residual is an expression
+  operand. Output is unchanged (R2750; the bridge it leaves goes with
+  R2751, and narrowing the solved values to parameter expressions is
+  R2766).
+
 - The bundled `NoneType`'s `@implicit` initializer and `Optional`'s and
   `OptionalReg`'s raw-`None` initializers take upstream's spellings
   (`Self._mlir_type`, `NoneType._mlir_type`) instead of

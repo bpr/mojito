@@ -5094,7 +5094,13 @@ impl Checker {
     /// over `__add__(self, rhs: Self)` applies `__add__` to `L(4)` and
     /// `L(1)` ([`Self::implicit_parameter_application`]).
     pub(super) fn applied_value(&self, value: CtValue, ty: &Ty) -> Option<ParamExpr> {
-        let value = self.string_parameter_value(value, ty);
+        let value = match value {
+            CtValue::Expr(argument) => CtValue::Expr(
+                self.string_parameter_application(&argument, ty)
+                    .unwrap_or(argument),
+            ),
+            value => value,
+        };
         let argument = match &value {
             CtValue::Expr(argument) => Some(argument.clone()),
             // A function's symbol carries no signature: it is a value of
@@ -6779,8 +6785,10 @@ impl Checker {
                 .flatten()
             {
                 None => trait_value.clone(),
-                Some(CtValue::Expr(expr)) => CtValue::Expr(expr),
-                Some(value) => CtValue::Expr(self.param_context.constant(value).ok()?),
+                Some(value) => match value.as_residual() {
+                    Some(expr) => CtValue::Expr(expr.clone()),
+                    None => CtValue::Expr(value.binding(&self.param_context)?),
+                },
             },
         )
     }
@@ -7456,24 +7464,24 @@ impl Checker {
         if !mojito_types::types::mentions(&ty, &names_element) {
             return ty;
         }
-        let values: HashMap<String, CtValue> = scopes
+        let values: HashMap<String, TyArg> = scopes
             .iter()
             .flat_map(|(decls, arguments)| decls.iter().zip(arguments.iter()))
             .filter(|(decl, _)| !decl.is_type_pack())
             .filter_map(|(decl, argument)| {
                 let name = decl.spelling().to_string();
                 match argument {
-                    TyArg::Val(value) => Some((name, value.clone())),
+                    TyArg::Val(_) => Some((name, argument.clone())),
                     TyArg::Ty(ty)
                         if let TyKind::Param { binder, .. } = ty.kind()
                             && binder.name.starts_with('*') =>
                     {
                         self.pack_reference(&binder.name)
-                            .map(|reference| (name, CtValue::Expr(reference)))
+                            .map(|reference| (name, TyArg::expr(reference)))
                     }
                     // A pack bound to a list computed from other packs.
                     TyArg::Ty(ty) if let Some(list) = mojito_types::types::list_spread(ty) => {
-                        Some((name, CtValue::Expr(list.clone())))
+                        Some((name, TyArg::expr(list.clone())))
                     }
                     TyArg::Ty(_) | TyArg::Origin(_) => None,
                 }

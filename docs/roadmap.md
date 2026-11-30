@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2766**.
+Next free ID: **R2767**.
 
 ## Ordered Work
 
@@ -587,35 +587,6 @@ slice.
     syntax-built reader is deleted).
   - Model: Opus, Not Planned.
 
-- [ ] **R2750 The checker's type resolution, inference, and constraints
-  match a type's value argument by its `CtValue`**
-
-  These files build and read `TyArg::Val` by its `CtValue` payload, where
-  every site outside the payload's owners goes through the `TyArg` value
-  API (`impl TyArg`, `mojito-types/src/types.rs`), so the swap to a
-  parameter expression (R2755) touches only the owners.
-  - Sites: `checker/type_resolution.rs` (34 `TyArg::Val`, 17
-    `CtValue::Expr`, 10 `into_value`/`into_held_value`),
-    `constraints.rs` (23, 16, 6), `generics.rs` (17, 10, 2), and
-    `call_inference.rs` (8, 2).
-  - The solved-value maps of `generics.rs` (`solve_value_args`,
-    `solve_applied_args`, and their `out` maps) and `type_resolution.rs`'s
-    `values` argument hold a `ParamExpr`. The two `into_value` calls the
-    literal-slot arm of `solve_value_args` gained go with them.
-  - A `ConstraintOperand::Value` built from a residual
-    (`constraints.rs`) becomes `ConstraintOperand::Expr`, so a `Value`
-    operand is always closed.
-  - Every `into_held_value` caller builds `TyArg::expr`.
-  - `generics.rs`'s `AddressSpaceSlot::{of_value, value}` reads move to
-    `of_argument`/`argument`.
-  - Stop when `rg 'CtValue::Expr|into_held_value|TyArg::Val\((CtValue|[a-z_]+ @)'`
-    over the four files is empty.
-  - Probe: §D7's common probes, and the `assets/type_error`
-    fixtures that print a value argument, print as before.
-  - Plan: `docs/comptime-evaluator-plan.md` §D7, step B.
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R2751 The checker's declarations, validation, reflection, and
   associated members hold a residual as `CtValue::Expr`**
 
@@ -635,11 +606,25 @@ slice.
     value: the `place_origins_with` closures (`origins/construct.rs`),
     `push_param`'s `push_type_pack` call (`declarations.rs`), and
     `reflected_names_array_ty` (`reflection.rs`).
-  - `TyArg::ct_value` is deleted, and its one caller (`declarations.rs`,
-    a value pack's argument list) builds its list as a parameter
-    expression.
-  - Stop when `rg 'CtValue::Expr|into_value\(\)|into_held_value'
-    crates/mojito-checker/src` is empty.
+  - `TyArg::ct_value` and `TyArg::held`, the bridge between a value
+    argument and a `CtValue` helper, are deleted with their callers'
+    helpers moved to the argument:
+    - `ct_value`: `declarations.rs`'s `value_environment` and the other
+      environment maps (`default_argument`, `omitted_callable_value`),
+      which hold a `TyArg` as the solved maps already do, its
+      `ct_value_ty` read of a solution, and a value pack's argument
+      list; `call_inference.rs`'s `existing_def_clone` (the mangling
+      key's values); and `type_resolution.rs`'s `StructBracket`
+      mutabilities;
+    - `held`: `origin_mutability_slot`, `own_mutability_values`,
+      `deferred_mutability_value`, and `self_param_ct_value`, which
+      return a `TyArg`.
+  - Constraints' associated-member stores (`constraints.rs`, the five
+    `into_held_value`/`into_value` calls building `StructInfo::associated`)
+    go with `StructInfo::associated`.
+  - Stop when `rg 'CtValue::Expr|into_value\(\)|into_held_value|TyArg::held|\.ct_value\(\)'
+    crates/mojito-checker/src` is empty, except `tyarg_is_symbolic`'s
+    element match (R2755's).
   - Probe: the common probes, `comptime_parameter_sibling_mut_binder.mojo`,
     and two `reflect[` fixtures print as before.
   - Plan: `docs/comptime-evaluator-plan.md` §D7, step C.
@@ -748,6 +733,23 @@ slice.
   - Plan: `docs/comptime-evaluator-plan.md` §D7, step G.
   - Depends on R2754.
   - Model: Opus, Planned.
+
+- [ ] **R2766 The checker's solved value maps hold a value argument where
+  upstream's unifier binds a parameter expression**
+
+  `solve_value_args` and the maps built beside it hold a `TyArg`, because
+  a placeholder solution (`Deferred`, `RemovedArg`) has no `ParamExpr`
+  form until R2755 gives it one; upstream binds each parameter to one
+  typed attribute.
+  - `solve_value_args`' and `solve_applied_args`' maps,
+    `AssocBindings::values`, `DependentValues::named`, and the
+    `declarations.rs` solution maps hold a `ParamExpr`.
+  - `ParamBindings::from_named_arguments` folds back into
+    `from_named_values`, and `TyArg::binding` into the payload read.
+  - Probe: §D7's common probes print as before.
+  - Plan: `docs/comptime-evaluator-plan.md` §D7, step B.
+  - Depends on R2755 (a placeholder is then a parameter expression).
+  - Model: Opus, Not Planned.
 
 - [ ] **R2724 Concrete MIR has no list of the ops a backend must implement**
 

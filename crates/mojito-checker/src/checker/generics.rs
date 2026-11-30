@@ -254,14 +254,18 @@ pub(super) fn expand_bound_pack(ty: &Ty, decls: &[ParamDecl], targs: &[TyArg]) -
 pub(super) fn expand_solved_packs(ty: &Ty, decls: &[ParamDecl], tyargs: &[TyArg]) -> Ty {
     ParamDecl::aligned_pairs(decls, tyargs)
         .filter_map(|(decl, argument)| match (decl, argument) {
-            (ParamDecl::Type { variadic: true, .. }, TyArg::Val(CtValue::Tuple(values))) => values
-                .iter()
-                .map(|value| match value {
-                    CtValue::Type(ty) => Some(ty.clone()),
-                    _ => None,
-                })
-                .collect::<Option<Vec<_>>>()
-                .map(|elements| (decl.spelling(), elements)),
+            (ParamDecl::Type { variadic: true, .. }, argument)
+                if let Some(CtValue::Tuple(values)) = argument.as_value() =>
+            {
+                values
+                    .iter()
+                    .map(|value| match value {
+                        CtValue::Type(ty) => Some(ty.clone()),
+                        _ => None,
+                    })
+                    .collect::<Option<Vec<_>>>()
+                    .map(|elements| (decl.spelling(), elements))
+            }
             _ => None,
         })
         .fold(ty.clone(), |ty, (pack, elements)| {
@@ -281,11 +285,10 @@ pub(super) fn bound_pack_elements(
     let solved = (decls.len() == targs.len())
         .then(|| {
             ParamDecl::aligned_pairs(decls, targs).find_map(|(decl, argument)| {
-                match (decl, argument) {
-                    (
-                        ParamDecl::Type { variadic: true, .. },
-                        TyArg::Val(binding @ CtValue::Tuple(_)),
-                    ) => Some((decl.spelling().to_string(), binding.clone())),
+                match (decl, argument.as_value()) {
+                    (ParamDecl::Type { variadic: true, .. }, Some(binding @ CtValue::Tuple(_))) => {
+                        Some((decl.spelling().to_string(), binding.clone()))
+                    }
                     _ => None,
                 }
             })
@@ -293,12 +296,8 @@ pub(super) fn bound_pack_elements(
         .flatten();
     let (pack, binding) = match solved {
         Some(solved) => solved,
-        None => {
-            positional_pack_binding(decls, targs).and_then(|(pack, binding)| match binding {
-                TyArg::Val(value) => Some((pack, value)),
-                _ => None,
-            })?
-        }
+        None => positional_pack_binding(decls, targs)
+            .and_then(|(pack, binding)| Some((pack, binding.as_value()?.clone())))?,
     };
     let CtValue::Tuple(types) = binding else {
         return None;
@@ -319,27 +318,27 @@ pub(super) fn bound_pack_elements(
 pub(super) fn solved_value_bindings(
     decls: &[ParamDecl],
     tyargs: &[TyArg],
-) -> HashMap<String, CtValue> {
+) -> HashMap<String, TyArg> {
     // A type pack's list binder is keyed as the pack, `*Ts`, whose
     // visible binder's `TypeList` binds nothing a type reads.
     ParamDecl::aligned_pairs(decls, tyargs)
         .filter(|(decl, _)| !decl.is_type_pack())
-        .filter_map(|(decl, argument)| match (decl, argument) {
-            (
-                ParamDecl::Value { .. } | ParamDecl::Type { variadic: true, .. },
-                TyArg::Val(value),
-            ) => Some((decl.binder().name.to_string(), value.clone())),
+        .filter_map(|(decl, argument)| match decl {
+            ParamDecl::Value { .. } | ParamDecl::Type { variadic: true, .. }
+                if argument.is_value() =>
+            {
+                Some((decl.binder().name.to_string(), argument.clone()))
+            }
             _ => None,
         })
         .collect()
 }
 
 /// Solve value parameters from a pattern/actual type pair, the value-argument
-/// counterpart of [`unify`]: a pattern's symbolic `TyArg::Val(CtValue::Expr)`
-/// binds to the actual's value argument in the same slot (`Array[T, length]`
+/// counterpart of [`unify`]: a pattern's residual value argument binds to the actual's value argument in the same slot (`Array[T, length]`
 /// against `Array[Int, 3]` solves `length = 3`). First solution wins; a
 /// structural mismatch contributes nothing, exactly like `unify`.
-pub(super) fn solve_value_args(pattern: &Ty, actual: &Ty, out: &mut HashMap<String, CtValue>) {
+pub(super) fn solve_value_args(pattern: &Ty, actual: &Ty, out: &mut HashMap<String, TyArg>) {
     match (pattern.kind(), actual.kind()) {
         // A symbolic lane binds to the actual's own dtype (`Scalar[dt]`
         // against `Scalar[DType.int32]` solves `dt`), and a numeric literal
@@ -419,7 +418,7 @@ pub(super) fn solve_value_args(pattern: &Ty, actual: &Ty, out: &mut HashMap<Stri
                 if let Some(reference) = expr.as_decl_ref() {
                     if let Some(actual) = actual.value_expr() {
                         out.entry(reference.name.to_string())
-                            .or_insert_with(|| actual.into_value());
+                            .or_insert_with(|| TyArg::expr(actual));
                     }
                 } else if let Some(actual) = actual.as_residual() {
                     solve_applied_args(expr, actual, out);
@@ -435,7 +434,7 @@ pub(super) fn solve_value_args(pattern: &Ty, actual: &Ty, out: &mut HashMap<Stri
                 && let Some(value) = mojito_types::types::int_literal_as_float(actual)
             {
                 out.entry(reference.name.to_string())
-                    .or_insert_with(|| value.into_value());
+                    .or_insert_with(|| TyArg::expr(value));
             }
         }
         (kind, _) if let Some((dtype, width)) = kind.as_simd() => {
@@ -460,7 +459,7 @@ pub(super) fn solve_value_args(pattern: &Ty, actual: &Ty, out: &mut HashMap<Stri
         {
             if let Some(reference) = pattern_space.expr().and_then(ParamExpr::as_decl_ref) {
                 out.entry(reference.name.to_string())
-                    .or_insert_with(|| address_space.value());
+                    .or_insert_with(|| address_space.argument());
             }
             solve_value_args(pattern_element, element, out);
         }
@@ -477,15 +476,15 @@ pub(super) fn solve_value_args(pattern: &Ty, actual: &Ty, out: &mut HashMap<Stri
                     || (pn == LangItem::Tuple.linked()
                         && mojito_types::types::tuple_elements(actual).is_some())) =>
         {
-            let element_types =
-                |types: Vec<Ty>| CtValue::Tuple(types.into_iter().map(CtValue::Type).collect());
             // A public Tuple actual may already be spelled by its concrete
             // specialization symbol (a later discovery round); its retained
             // element types are the list either way.
             let elements = match aargs.as_slice() {
-                [TyArg::Val(value @ CtValue::Tuple(_))] => Some(value.clone()),
+                [argument] if matches!(argument.as_value(), Some(CtValue::Tuple(_))) => {
+                    Some(argument.clone())
+                }
                 _ if pn == LangItem::Tuple.linked() => mojito_types::types::tuple_elements(actual)
-                    .map(|types| element_types(types.into_iter().cloned().collect())),
+                    .map(|types| TyArg::type_list(types.into_iter().cloned().collect())),
                 _ => aargs
                     .iter()
                     .map(|argument| match argument {
@@ -493,7 +492,7 @@ pub(super) fn solve_value_args(pattern: &Ty, actual: &Ty, out: &mut HashMap<Stri
                         TyArg::Val(_) | TyArg::Origin(_) => None,
                     })
                     .collect::<Option<Vec<_>>>()
-                    .map(element_types),
+                    .map(TyArg::type_list),
             };
             if let Some(elements) = elements {
                 out.entry(binder.name.trim_start_matches('*').to_string())
@@ -508,11 +507,14 @@ pub(super) fn solve_value_args(pattern: &Ty, actual: &Ty, out: &mut HashMap<Stri
                     // A direct reference binds. Any other residual (`n + 1`
                     // against `4`) is an equation this solver leaves alone:
                     // the substituted signature compares canonically later.
-                    (TyArg::Val(CtValue::Expr(expr)), TyArg::Val(value)) => {
+                    (p, a)
+                        if let Some(expr) = p.as_residual()
+                            && a.is_value() =>
+                    {
                         if let Some(reference) = expr.as_decl_ref() {
                             out.entry(reference.name.to_string())
-                                .or_insert_with(|| value.clone());
-                        } else if let CtValue::Expr(actual) = value {
+                                .or_insert_with(|| a.clone());
+                        } else if let Some(actual) = a.as_residual() {
                             solve_applied_args(expr, actual, out);
                         }
                     }
@@ -528,7 +530,7 @@ pub(super) fn solve_value_args(pattern: &Ty, actual: &Ty, out: &mut HashMap<Stri
                 .and_then(ParamExpr::as_decl_ref)
             {
                 out.entry(reference.name.to_string())
-                    .or_insert_with(|| actual_reference.address_space.value());
+                    .or_insert_with(|| actual_reference.address_space.argument());
             }
             solve_value_args(&pattern_reference.referent, &actual_reference.referent, out);
         }
@@ -702,7 +704,7 @@ pub(super) enum CallableValueSource<'n> {
 /// (`ids`) or else by name, and origin parameters by `OriginParamId`.
 pub(super) struct AssocBindings {
     pub types: TySubst,
-    pub values: HashMap<String, CtValue>,
+    pub values: HashMap<String, TyArg>,
     pub ids: mojito_types::param_expr::ParamBindings,
     pub origins: HashMap<u32, mojito_types::origin::Origin>,
 }
@@ -711,8 +713,7 @@ pub(super) struct AssocBindings {
 /// arguments, every binder at once. Origin parameters (`Origin::Param`) are
 /// replaced first, while the template names only its own: an origin id is a
 /// slot number, so a type argument's binder of the same number (an enclosing
-/// clone's) must not be reached. Symbolic value parameters
-/// (`CtValue::Expr`) go next, for the same reason: they bind by name, and a
+/// clone's) must not be reached. Residual value arguments go next, for the same reason: they bind by name, and a
 /// type argument may hold another application of the same struct
 /// (`Pointer[Pointer[T, o, address_space=a], …]`), whose binders share
 /// those names. Types are substituted last, with the ordinary type
@@ -720,7 +721,7 @@ pub(super) struct AssocBindings {
 pub(super) fn substitute_assoc(ty: &Ty, bindings: &AssocBindings) -> Ty {
     let bound = mojito_types::types::bind_origin_params(ty, &bindings.origins);
     let mut values = bindings.ids.clone();
-    values.bind_named_values(&ParamContext::detached(), &bindings.values);
+    values.bind_named_arguments(&ParamContext::detached(), &bindings.values);
     substitute(&substitute_values(&bound, &values), &bindings.types)
 }
 
@@ -750,10 +751,10 @@ fn substitute_values(ty: &Ty, bindings: &mojito_types::param_expr::ParamBindings
         args.iter()
             .map(|argument| match argument {
                 TyArg::Ty(inner) => TyArg::Ty(recur(inner)),
-                TyArg::Val(value) => TyArg::Val(
-                    mojito_types::types::replace_value_parameters(&context, value, bindings)
-                        .unwrap_or_else(|_| value.clone()),
-                ),
+                argument @ TyArg::Val(_) => {
+                    mojito_types::types::replace_argument_parameters(&context, argument, bindings)
+                        .unwrap_or_else(|_| argument.clone())
+                }
                 TyArg::Origin(origin) => TyArg::Origin(origin.clone()),
             })
             .collect()
@@ -888,7 +889,7 @@ fn forwarded_pack_lists(
 /// `w = n`); the solver never inverts an operation, so `w * 2` against `4`
 /// solves nothing. First solution wins; any other pair of expressions
 /// contributes nothing.
-fn solve_applied_args(pattern: &ParamExpr, actual: &ParamExpr, out: &mut HashMap<String, CtValue>) {
+fn solve_applied_args(pattern: &ParamExpr, actual: &ParamExpr, out: &mut HashMap<String, TyArg>) {
     let construction = |expr: &ParamExpr| match expr.kind() {
         ParamKind::StructValue { spelling, .. } => spelling.0.clone(),
         _ => expr.clone(),
@@ -923,12 +924,8 @@ fn solve_applied_args(pattern: &ParamExpr, actual: &ParamExpr, out: &mut HashMap
     for (arg, actual) in args.iter().zip(actuals) {
         match (arg.kind(), actual.kind()) {
             (ParamKind::DeclRef(reference), _) => {
-                out.entry(reference.name.to_string()).or_insert_with(|| {
-                    actual
-                        .as_constant()
-                        .cloned()
-                        .unwrap_or_else(|| CtValue::Expr(actual.clone()))
-                });
+                out.entry(reference.name.to_string())
+                    .or_insert_with(|| TyArg::expr(actual.clone()));
             }
             (
                 ParamKind::TypeShape(pattern),
@@ -947,13 +944,10 @@ fn solve_applied_args(pattern: &ParamExpr, actual: &ParamExpr, out: &mut HashMap
 fn unify_operator_pattern(
     pattern: &ParamExpr,
     actual: &ParamExpr,
-    solved: &mut HashMap<String, CtValue>,
+    solved: &mut HashMap<String, TyArg>,
 ) -> bool {
     if let Some(reference) = pattern.as_decl_ref() {
-        let value = actual
-            .as_constant()
-            .cloned()
-            .unwrap_or_else(|| CtValue::Expr(actual.clone()));
+        let value = TyArg::expr(actual.clone());
         return match solved.entry(reference.name.to_string()) {
             std::collections::hash_map::Entry::Vacant(slot) => {
                 slot.insert(value);
@@ -988,15 +982,17 @@ fn solve_simd_slot_values(
     width: &SimdWidth,
     actual_dtype: Option<SimdDtype>,
     actual_width: Option<SimdWidth>,
-    out: &mut HashMap<String, CtValue>,
+    out: &mut HashMap<String, TyArg>,
 ) {
     if let SimdDtype::Expr(lane) = dtype
         && let Some(reference) = lane.as_decl_ref()
         && let Some(actual_dtype) = actual_dtype
     {
         let value = match actual_dtype {
-            SimdDtype::Known(dtype) => mojito_types::types::dtype_value(dtype),
-            SimdDtype::Expr(expr) => expr.require_constant().unwrap_or(CtValue::Expr(expr)),
+            SimdDtype::Known(dtype) => TyArg::value(mojito_types::types::dtype_value(dtype)),
+            SimdDtype::Expr(expr) => expr
+                .require_constant()
+                .map_or_else(|_| TyArg::expr(expr), TyArg::value),
         };
         out.entry(reference.name.to_string()).or_insert(value);
     }
@@ -1005,11 +1001,8 @@ fn solve_simd_slot_values(
     };
     if let Some(reference) = length.as_decl_ref() {
         let value = match actual_width {
-            SimdWidth::Known(count) => mojito_types::types::simd_length_value(count),
-            SimdWidth::Expr(actual) => actual
-                .as_constant()
-                .cloned()
-                .unwrap_or(CtValue::Expr(actual)),
+            SimdWidth::Known(count) => TyArg::value(mojito_types::types::simd_length_value(count)),
+            SimdWidth::Expr(actual) => TyArg::expr(actual),
         };
         out.entry(reference.name.to_string()).or_insert(value);
     } else if let SimdWidth::Expr(actual) = &actual_width {
@@ -1289,10 +1282,9 @@ impl Checker {
                 .iter()
                 .position(|candidate| candidate.id() == decl.id())
                 .filter(|_| whole)
-                .and_then(|index| match &targs[index] {
-                    TyArg::Val(CtValue::Deferred(_)) | TyArg::Ty(_) | TyArg::Origin(_) => None,
-                    TyArg::Val(value) => Some(value.clone()),
-                });
+                .map(|index| &targs[index])
+                .filter(|argument| argument.is_value() && argument.as_deferred().is_none())
+                .cloned();
             let value = own.or_else(|| {
                 let governed = params.iter().find_map(|candidate| match candidate {
                     ParamDecl::Origin {
@@ -1303,13 +1295,10 @@ impl Checker {
                     _ => None,
                 })?;
                 let (_, origin) = origins.iter().find(|(id, _)| *id == governed)?;
-                Some(self.origin_mutability_slot(decl, origin, None))
-                    .filter(|value| !matches!(value, CtValue::Deferred(_)))
+                Some(TyArg::held(self.origin_mutability_slot(decl, origin, None)))
+                    .filter(|value| value.as_deferred().is_none())
             });
-            let read = value.and_then(|value| match value {
-                CtValue::Expr(read) => Some(read),
-                value => self.param_context.constant(value).ok(),
-            });
+            let read = value.and_then(|value| value.binding(&self.param_context));
             match read {
                 Some(read) => bindings.bind(decl.id().clone(), read),
                 None => open.push(decl.id().clone()),
@@ -1380,7 +1369,7 @@ impl Checker {
             TyArg::Val(_),
             TyArg::Ty(element),
             TyArg::Origin(origin),
-            TyArg::Val(space),
+            space @ TyArg::Val(_),
         ] = args.as_slice()
         else {
             return ty;
@@ -1391,7 +1380,7 @@ impl Checker {
         let base = origin.uncast();
         self.bound_origin_mutability(base)
             .and_then(|mutability| base.canonical_pointer_parts(mutability))
-            .zip(mojito_types::types::AddressSpaceSlot::of_value(space))
+            .zip(mojito_types::types::AddressSpaceSlot::of_argument(space))
             .map_or_else(
                 || ty.clone(),
                 |((origin, mutability), address_space)| {
@@ -2210,8 +2199,8 @@ impl Checker {
                     .iter()
                     .position(|decl| decl.id() == &binder.id)
                     .and_then(|index| tyargs.get(index));
-                match pack {
-                    Some(TyArg::Val(CtValue::Tuple(values)))
+                match pack.and_then(TyArg::as_value) {
+                    Some(CtValue::Tuple(values))
                         if values.iter().all(|value| matches!(value, CtValue::Type(_))) =>
                     {
                         Some(
@@ -2357,11 +2346,12 @@ impl Checker {
                     // (`Some[Self.Tr]`) is bounded by the trait the
                     // receiver binds it to.
                     if let Some(binder) = trait_param
-                        && let Some(TyArg::Val(CtValue::Trait(traits))) = info
+                        && let Some(CtValue::Trait(traits)) = info
                             .params
                             .iter()
                             .position(|decl| decl.id() == &binder.id)
                             .and_then(|slot| targs.get(slot))
+                            .and_then(TyArg::as_value)
                     {
                         bounds.clone_from(traits);
                         *trait_param = None;
@@ -2387,11 +2377,12 @@ impl Checker {
                 // argument for it.
                 ParamDecl::Origin { mutability, .. } => {
                     if let OriginMutability::Binder(binder) = mutability
-                        && let Some(TyArg::Val(CtValue::Bool(fixed))) = info
+                        && let Some(CtValue::Bool(fixed)) = info
                             .params
                             .iter()
                             .position(|decl| decl.id() == &binder.id)
                             .and_then(|slot| targs.get(slot))
+                            .and_then(TyArg::as_value)
                     {
                         *mutability = OriginMutability::Fixed(*fixed);
                         retyped = true;
@@ -2426,7 +2417,8 @@ impl Checker {
     ) {
         if !arguments
             .iter()
-            .any(|argument| matches!(argument, TyArg::Val(value) if mojito_types::types::dtype_of_value(value).is_some()))
+            .filter_map(TyArg::as_value)
+            .any(|value| mojito_types::types::dtype_of_value(value).is_some())
         {
             return;
         }
@@ -2784,8 +2776,9 @@ impl Checker {
     ) -> Result<BoundMutability, TypeError> {
         use mojito_types::origin::{Mutability, Origin};
         check_origin_mutability_argument(name, decls, binder, argument, origins)?;
-        let value = self.origin_mutability_argument_value(binder, argument);
-        if let CtValue::Expr(read) = &value
+        let value = self.origin_mutability_argument_value(argument);
+        if let Some(read) = &value
+            && read.as_constant().is_none()
             && let Some(found) = read.meta().as_value()
             && !found.kind().is_bool()
         {
@@ -2795,7 +2788,7 @@ impl Checker {
                 context: format!("parameter '{}' of '{name}'", binder.name()),
             });
         }
-        if use_ == BracketUse::Call && matches!(value, CtValue::Bool(false)) {
+        if use_ == BracketUse::Call && value.as_ref().and_then(ParamExpr::as_bool) == Some(false) {
             for bound in origins
                 .iter_mut()
                 .filter(|bound| governs_origin(decls, binder, bound.slot))
@@ -2814,34 +2807,30 @@ impl Checker {
             slot: index,
             id: binder.id().clone(),
             position,
-            value,
+            value: value.map_or_else(|| TyArg::deferred(binder.binder()), TyArg::expr),
         })
     }
 
     /// The value an explicit `mut=` keyword `argument` gives the origin's
-    /// mutability binder `binder`, built as any `Bool` parameter argument
-    /// is, as upstream binds it: a literal folds to its `Bool`, a binder
-    /// read (`m`, `Self.mut`) stays symbolic, and `_` or a spelling the
-    /// builder cannot build is [`CtValue::Deferred`], which the slot then
-    /// infers.
+    /// mutability binder, built as any `Bool` parameter argument is, as
+    /// upstream binds it: a literal folds to its `Bool`, and a binder read
+    /// (`m`, `Self.mut`) stays symbolic. `None` for `_` or a spelling the
+    /// builder cannot build, which leaves the slot to infer.
     fn origin_mutability_argument_value(
         &self,
-        binder: &ParamDecl,
         argument: &mojito_ast::ast::ParamArg,
-    ) -> CtValue {
+    ) -> Option<ParamExpr> {
         use mojito_ast::ast::ParamArg;
         let mut value = argument;
         while let ParamArg::Named { value: inner, .. } = value {
             value = inner;
         }
         match value {
-            ParamArg::Value(expression) if expression.identifier() != Some("_") => self
-                .compile_dependent_ct_expr(expression)
-                .ok()
-                .map(ParamExpr::into_value),
+            ParamArg::Value(expression) if expression.identifier() != Some("_") => {
+                self.compile_dependent_ct_expr(expression).ok()
+            }
             _ => None,
         }
-        .unwrap_or_else(|| CtValue::Deferred(binder.binder()))
     }
 
     /// Convert bracket origin `argument` to the `Origin[mut=…]` type its

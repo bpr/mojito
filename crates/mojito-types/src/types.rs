@@ -3672,6 +3672,8 @@ impl CallableDefault {
 pub enum ConstraintOperand {
     /// A parameter, named by its declaration's identity.
     Param(ParamRef),
+    /// A closed value, or a placeholder no argument decides yet. A residual
+    /// operand is [`Self::Expr`].
     Value(CtValue),
     Type(Ty),
     /// `TypeList[Ts.values]().length`, upstream's size of a type list: the
@@ -5049,6 +5051,8 @@ impl std::hash::Hash for TyArg {
 /// [`ParamContext::constant`], [`ParamExpr::into_value`], and
 /// [`ParamExpr::into_held_value`]; the MIR text `value_arg` writer and
 /// reader; and the VM's materialization and crossing of a value argument.
+/// [`Self::held`] and [`Self::ct_value`] bridge to code that still speaks
+/// `CtValue`.
 ///
 /// A site that reads an argument which may be a type pack's element list
 /// asks [`Self::type_list_elements`] before [`Self::as_value`] or
@@ -5076,6 +5080,13 @@ impl TyArg {
         Self::Val(CtValue::Tuple(
             elements.into_iter().map(CtValue::Type).collect(),
         ))
+    }
+
+    /// The value argument of a [`CtValue`] a helper that still speaks
+    /// `CtValue` returns, a residual wrapped as [`CtValue::Expr`]. The
+    /// inverse of [`Self::ct_value`], deleted with it (R2751).
+    pub const fn held(value: CtValue) -> Self {
+        Self::Val(value)
     }
 
     /// The value argument a binder no argument decides yet holds.
@@ -5135,6 +5146,17 @@ impl TyArg {
         match self {
             Self::Val(CtValue::Expr(expr)) => Some(expr.clone()),
             Self::Val(CtValue::Type(ty)) => Some(context.type_shape(ty.clone())),
+            Self::Val(value) => context.constant(value.clone()).ok(),
+            Self::Ty(_) | Self::Origin(_) => None,
+        }
+    }
+
+    /// The expression a value binder bound to this argument takes, interned
+    /// in `context`: a residual itself, a closed value its constant. `None`
+    /// for a placeholder, an open type or aggregate, or a type or origin
+    /// argument.
+    pub fn binding(&self, context: &ParamContext) -> Option<ParamExpr> {
+        match self {
             Self::Val(value) => context.constant(value.clone()).ok(),
             Self::Ty(_) | Self::Origin(_) => None,
         }

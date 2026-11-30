@@ -5282,7 +5282,7 @@ impl Checker {
         self.solve_binders_from_values(decls, &mut subst, |index, declared| {
             value_solutions
                 .get(decls[index].name())
-                .and_then(|value| self.ct_value_ty(value, declared))
+                .and_then(|value| self.ct_value_ty(&value.ct_value()?, declared))
         })?;
         unify_through_callable_bounds(self, decls, &mut subst)?;
         let materialize_pack_element = |ty: &Ty| self.materialize_pack_element(ty);
@@ -5347,9 +5347,11 @@ impl Checker {
                             pack.and_then(|pack| value_solutions.get(pack.trim_start_matches('*')))
                         })
                     {
-                        value_environment
-                            .insert(pname.trim_start_matches('*').to_string(), value.clone());
-                        tyargs.push(TyArg::Val(value.clone()));
+                        if let Some(held) = value.ct_value() {
+                            value_environment
+                                .insert(pname.trim_start_matches('*').to_string(), held);
+                        }
+                        tyargs.push(value.clone());
                     } else if let Some(value) = default {
                         let value = default_argument(
                             &self.param_context,
@@ -5406,8 +5408,8 @@ impl Checker {
                             // (`storage: Tuple[*Self.Ts]`) solved it whole
                             // against the argument's element list; its
                             // elements materialize like collected ones.
-                            _ => match value_solutions.get(pack_name) {
-                                Some(CtValue::Tuple(elements)) => TyArg::Val(CtValue::Tuple(
+                            _ => match value_solutions.get(pack_name).and_then(TyArg::as_value) {
+                                Some(CtValue::Tuple(elements)) => TyArg::value(CtValue::Tuple(
                                     elements
                                         .iter()
                                         .map(|element| match element {
@@ -5959,7 +5961,7 @@ impl Checker {
         &self,
         decls: &[ParamDecl],
         bound: &[Vec<(usize, &mojito_ast::ast::ParamArg)>],
-        solutions: &mut HashMap<String, CtValue>,
+        solutions: &mut HashMap<String, TyArg>,
     ) {
         for (decl, arguments) in decls.iter().zip(bound) {
             if let (ParamDecl::Value { .. }, Some(declared)) = (decl, decl.value_element_ty())
@@ -6318,7 +6320,7 @@ impl Checker {
         &self,
         pty: &Ty,
         subst: &TySubst,
-        values: &HashMap<String, CtValue>,
+        values: &HashMap<String, TyArg>,
     ) -> Result<Ty, TypeError> {
         let expected = self.resolve_assoc_ty(&substitute(pty, subst));
         if values.is_empty() {
@@ -6474,11 +6476,11 @@ impl Checker {
             self.declared_call_arguments(&declared, &arguments, &bracket, origins.as_ref());
         if declared_arguments.len() == declared.len() {
             for (argument, decl) in declared_arguments.iter_mut().zip(&declared) {
-                if matches!(argument, TyArg::Val(CtValue::Deferred(_)))
+                if argument.as_deferred().is_some()
                     && decl.is_origin_mutability_binder(&declared)
                     && let Some(value) = solved.get(decl.name())
                 {
-                    *argument = TyArg::Val(value.clone());
+                    *argument = value.clone();
                 }
             }
         }
@@ -6543,8 +6545,8 @@ impl Checker {
             values: ParamDecl::aligned_pairs(decls, arguments)
                 .zip(&defined)
                 .filter_map(|((decl, argument), defined)| match (decl, argument) {
-                    (ParamDecl::Value { name, .. }, TyArg::Val(value)) if *defined => {
-                        Some((name.clone(), value.clone()))
+                    (ParamDecl::Value { name, .. }, TyArg::Val(_)) if *defined => {
+                        Some((name.clone(), argument.clone()))
                     }
                     _ => None,
                 })
@@ -6991,7 +6993,7 @@ fn bind_pack(
 /// T[n=4]()]` over an infer-only `n`) into `solutions`.
 fn solve_value_binders_from_defaults<'a>(
     decls: impl IntoIterator<Item = &'a ParamDecl>,
-    solutions: &mut HashMap<String, CtValue>,
+    solutions: &mut HashMap<String, TyArg>,
 ) {
     for decl in decls {
         if let ParamDecl::Value {
@@ -7294,11 +7296,7 @@ impl Checker {
             attributes.bind(origin.slot, origin.position, origin.attribute.clone());
         }
         for mutability in mutabilities {
-            attributes.bind(
-                mutability.slot,
-                mutability.position,
-                Some(TyArg::Val(mutability.value)),
-            );
+            attributes.bind(mutability.slot, mutability.position, Some(mutability.value));
         }
         // The argument view's binders solve; `slots` maps each to its
         // declared slot.
@@ -7523,7 +7521,7 @@ impl Checker {
             } else if let ParamDecl::Value { name: pname, .. } = decl
                 && let Some(solved) = value_solutions.get(pname)
             {
-                TyArg::Val(solved.clone())
+                solved.clone()
             } else if open(index)
                 && let ParamDecl::Value { .. } = decl
             {

@@ -698,7 +698,7 @@ impl Checker {
         &self,
         decls: &[ParamDecl],
         bindings: &ConstructorOriginBindings,
-    ) -> Vec<(String, CtValue)> {
+    ) -> Vec<(String, TyArg)> {
         self.own_origin_mutabilities(decls, bindings)
             .into_iter()
             .filter(|(_, value)| !matches!(value, CtValue::Deferred(_)))
@@ -706,7 +706,7 @@ impl Checker {
                 decls
                     .iter()
                     .find(|decl| *decl.id() == id)
-                    .map(|decl| (decl.binder().name.to_string(), value))
+                    .map(|decl| (decl.binder().name.to_string(), TyArg::held(value)))
             })
             .collect()
     }

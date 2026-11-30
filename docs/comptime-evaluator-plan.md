@@ -362,7 +362,29 @@ sites.
     `place_origins_with`, and `push_type_pack` take or return the
     `TyArg`. `impl TyArg`'s doc lists the payload's owners, the only
     code R2755 edits.
-  - **B–E (R2750–R2753).** Each crate moves its sites onto the API, and
+  - **B (landed, 2026-11-30).** The checker's type resolution,
+    inference, and constraints (`type_resolution.rs`, `constraints.rs`,
+    `generics.rs`, `call_inference.rs`) build and read a value argument
+    through the API:
+    - The solved-value maps (`solve_value_args`, `solve_applied_args`,
+      `AssocBindings::values`, `DependentValues::named`, and their
+      `declarations.rs` callers) hold the value argument itself, a
+      `TyArg`, not a `ParamExpr`: a placeholder (`Deferred`,
+      `RemovedArg`) is a solution and has no `ParamExpr` form before G.
+    - `TyArg::binding` is the expression a value binder bound to an
+      argument takes (what `ParamContext::constant` of the payload gave),
+      and `ParamBindings::from_named_arguments` binds a solved map
+      through it. `TyArg::held` wraps a `CtValue` that a not-yet-moved
+      helper returns; it and `ct_value` are the bridge C deletes.
+    - The checker builds no residual `ConstraintOperand::Value`: the
+      trivial-lifecycle hook's residual is an `Expr` operand.
+    - A constraint's `Expr` operand that replaces to a type is a type
+      argument, so a type `eq` compares two types. No corpus program
+      reaches that arm.
+    - Left for later steps: `constraints.rs`'s associated-member stores
+      (C), and `tyarg_is_symbolic`'s match on a closed aggregate's
+      `CtValue::Expr` elements (G).
+  - **C–E (R2751–R2753).** Each crate moves its sites onto the API, and
     its own `CtValue` stores of a residual (solution maps, associated
     members, `InstanceArg::Value`, constraint operands) to `ParamExpr`.
     A site that may read a type pack's element list asks

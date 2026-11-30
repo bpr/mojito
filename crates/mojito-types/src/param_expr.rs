@@ -5529,6 +5529,32 @@ impl ParamBindings {
         }
     }
 
+    /// Bindings from a site's solved name → value argument map, each
+    /// through [`crate::types::TyArg::binding`]; an argument with no binding
+    /// binds nothing, so its references stay.
+    pub fn from_named_arguments<'a>(
+        context: &ParamContext,
+        arguments: impl IntoIterator<Item = (&'a String, &'a crate::types::TyArg)>,
+    ) -> Self {
+        let mut bindings = Self::new();
+        bindings.bind_named_arguments(context, arguments);
+        bindings
+    }
+
+    /// Add a site's solved name → value argument map beneath the identity
+    /// entries, as [`Self::from_named_arguments`] builds it.
+    pub fn bind_named_arguments<'a>(
+        &mut self,
+        context: &ParamContext,
+        arguments: impl IntoIterator<Item = (&'a String, &'a crate::types::TyArg)>,
+    ) {
+        for (name, argument) in arguments {
+            if let Some(value) = argument.binding(context) {
+                self.bind_name(name, value);
+            }
+        }
+    }
+
     pub fn bind(&mut self, id: ParamId, value: ParamExpr) {
         self.by_id.insert(id, value);
     }

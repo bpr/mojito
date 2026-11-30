@@ -4585,7 +4585,9 @@ under an environment to a `Bool` parameter expression and classifies it as
 `Proven`, `Disproven`, or `Residual`: a leaf the bindings decide is a constant,
 an arithmetic operand (`ConstraintOperand::Expr`, the `n + 1` of `where n + 1
 == m`) stays its canonical expression, and a leaf whose parameter has no
-binding is unknown. The connectives are the parameter-expression context's, so
+binding is unknown. A `ConstraintOperand::Value` is closed (or a placeholder);
+the checker builds a residual operand as `Expr`, and one that replaces to a
+type is compared as a type argument. The connectives are the parameter-expression context's, so
 `not` over a residual is a residual and a missing binding never becomes an
 acceptance under negation. As at the pin, an application needs evidence even
 with its arguments symbolic: a residual passes only when the enclosing
