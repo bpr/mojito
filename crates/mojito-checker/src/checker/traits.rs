@@ -4,6 +4,7 @@
 //! see `docs/symbol-map.md`.
 
 use super::decorators::DecoratorSite;
+use super::demand::{Demand, DemandDriver};
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use crate::explicit_destroy::Linear;
@@ -1130,6 +1131,20 @@ impl Checker {
         (self_ty, saved)
     }
 
+    /// Leave every enclosing struct or trait scope for the module's, as a
+    /// module declaration registered on demand is typed; returns the saved
+    /// scope for `exit_struct_scope`.
+    pub(super) fn leave_struct_scope(&mut self) -> SavedStructScope {
+        SavedStructScope {
+            type_params: std::mem::take(&mut self.enclosing_type_params),
+            param_decls: std::mem::take(&mut self.enclosing_param_decls),
+            self_decls: std::mem::take(&mut self.self_decls),
+            self_ty: self.self_ty.take(),
+            bundled_stdlib: std::mem::replace(&mut self.bundled_stdlib_declaration, false),
+            enum_declaration: std::mem::replace(&mut self.enum_declaration, false),
+        }
+    }
+
     pub(super) fn exit_struct_scope(&mut self, saved: SavedStructScope) {
         self.self_decls = saved.self_decls;
         self.enclosing_type_params = saved.type_params;
@@ -1442,47 +1457,39 @@ impl Checker {
         &mut self,
         declaration: &StructDeclaration<'_>,
     ) -> Result<(), TypeError> {
-        self.check_struct_method_signatures_among(declaration, &[])
+        self.check_struct_method_signatures_among(declaration, &mut DemandDriver::new(&[]))
     }
 
-    /// Marks every method of each struct in `peers` pending: until its
-    /// struct registers it, a signature that reads it registers it first
-    /// ([`Self::check_struct_method_signatures_among`]).
-    pub(super) fn begin_method_registration(
-        &mut self,
-        peers: &[StructDeclaration<'_>],
-    ) -> Result<(), TypeError> {
-        peers.iter().try_for_each(|peer| {
-            let groups = method_groups(peer);
-            self.declared_methods_mut(peer.name)?
+    /// Marks every method of `declaration`, whose shell has registered,
+    /// pending: until its struct registers it, a declaration item reading
+    /// it registers it first ([`DemandDriver`]).
+    pub(super) fn mark_methods_pending(&mut self, declaration: &StructDeclaration<'_>) {
+        let groups = method_groups(declaration);
+        if let Some(info) = self.structs.get_mut(declaration.name) {
+            info.methods
                 .begin_pending(groups.into_iter().map(str::to_string));
-            Ok(())
-        })
-    }
-
-    /// Ends [`Self::begin_method_registration`]'s registration: no method
-    /// of `peers` is pending any more.
-    pub(super) fn end_method_registration(&mut self, peers: &[StructDeclaration<'_>]) {
-        for peer in peers {
-            if let Some(info) = self.structs.get_mut(peer.name) {
-                info.methods.settle_all();
-            }
         }
     }
 
-    /// [`Self::check_struct_method_signatures`] while the methods of
-    /// `peers` are pending ([`Self::begin_method_registration`]): a
-    /// signature reading one registers that method's signatures first, in
-    /// its own struct's scope, as upstream emits a declaration on demand.
+    /// [`Self::check_struct_method_signatures`] serving `driver`'s
+    /// demands: a signature reading a pending method or module `def`
+    /// registers it first, in its own scope, as upstream emits a
+    /// declaration on demand.
     pub(super) fn check_struct_method_signatures_among(
         &mut self,
         declaration: &StructDeclaration<'_>,
-        peers: &[StructDeclaration<'_>],
+        driver: &mut DemandDriver<'_>,
     ) -> Result<(), TypeError> {
         let name = declaration.name;
-        let (_, saved) = self.enter_struct_scope(declaration)?;
-        let result = self.register_struct_method_signatures(declaration, peers);
-        self.exit_struct_scope(saved);
+        let hardened = driver.harden(name);
+        let result = self.enter_struct_scope(declaration).and_then(|(_, saved)| {
+            let result = self.register_struct_method_signatures(declaration, driver);
+            self.exit_struct_scope(saved);
+            result
+        });
+        if hardened {
+            driver.soften(name);
+        }
         result?;
         // `@fieldwise_init` and a hand-written `__init__` both define a
         // constructor; having both is a conflict (the decorator *generates*
@@ -1498,29 +1505,82 @@ impl Checker {
         Ok(())
     }
 
+    /// Registers method `group` of struct `owner`, which a declaration
+    /// item demanded, in `owner`'s own struct scope when it is not
+    /// `current`. A registration that fails is forgotten and waits for its
+    /// own struct's turn, unless `owner` is hard ([`DemandDriver`]).
+    pub(super) fn serve_method_group(
+        &mut self,
+        driver: &mut DemandDriver<'_>,
+        current: Option<&StructDeclaration<'_>>,
+        owner: &str,
+        group: &str,
+    ) -> Result<(), TypeError> {
+        let demand = Demand::Methods {
+            owner: owner.to_string(),
+            group: group.to_string(),
+        };
+        let found;
+        let declaration = if let Some(current) = current.filter(|current| current.name == owner) {
+            current
+        } else {
+            // A struct the driver does not serve registers its own methods.
+            let Some(declaration) = driver.struct_declaration(owner) else {
+                if let Some(info) = self.structs.get_mut(owner) {
+                    info.methods.settle(group);
+                }
+                driver.give_up(demand);
+                return Ok(());
+            };
+            found = declaration;
+            &found
+        };
+        let snapshot = self.lift_snapshot();
+        let resolved = if current.is_some_and(|current| current.name == owner) {
+            self.resolve_method_group(declaration, group, driver)
+        } else {
+            self.enter_struct_scope(declaration).and_then(|(_, saved)| {
+                let generated = self.generated_declaration.replace(owner.contains('$'));
+                let resolved = self.resolve_method_group(declaration, group, driver);
+                self.generated_declaration.set(generated);
+                self.exit_struct_scope(saved);
+                resolved
+            })
+        };
+        match resolved {
+            Err(_) if !driver.is_hard(owner) => {
+                self.restore_lifts(snapshot);
+                self.declared_methods_mut(owner)?.unregister(group);
+                driver.give_up(demand);
+                Ok(())
+            }
+            resolved => resolved,
+        }
+    }
+
     /// Registers every method signature of struct `declaration` in upstream's
     /// demand order: each name's overloads in source order, but a name a
     /// signature reads before its struct has registered it first, whatever
-    /// its position ([`MethodTable`]).
+    /// its position ([`MethodTable`]). A name an earlier demand registered
+    /// stays registered.
     fn register_struct_method_signatures(
         &mut self,
         declaration: &StructDeclaration<'_>,
-        peers: &[StructDeclaration<'_>],
+        driver: &mut DemandDriver<'_>,
     ) -> Result<(), TypeError> {
         let name = declaration.name;
         self.generated_declaration.set(name.contains('$'));
         let groups = method_groups(declaration);
-        if !peers.iter().any(|peer| peer.name == name) {
-            self.declared_methods_mut(name)?
-                .begin_pending(groups.iter().map(|group| (*group).to_string()));
-        }
-        let mut registration = MethodRegistration {
-            peers,
-            in_progress: Vec::new(),
-        };
+        let table = self.declared_methods_mut(name)?;
+        let unregistered: Vec<String> = groups
+            .iter()
+            .filter(|group| !table.registered(group))
+            .map(|group| (*group).to_string())
+            .collect();
+        table.begin_pending(unregistered);
         let registered = groups
             .iter()
-            .try_for_each(|group| self.resolve_method_group(declaration, group, &mut registration));
+            .try_for_each(|group| self.resolve_method_group(declaration, group, driver));
         self.declared_methods_mut(name)?.settle_all();
         registered?;
         self.register_default_wrappers(declaration)
@@ -1543,115 +1603,47 @@ impl Checker {
         &mut self,
         declaration: &StructDeclaration<'_>,
         group: &str,
-        registration: &mut MethodRegistration<'_, '_>,
+        driver: &mut DemandDriver<'_>,
     ) -> Result<(), TypeError> {
-        let key = (declaration.name.to_string(), group.to_string());
         if !self
             .declared_methods_mut(declaration.name)?
             .is_pending(group)
-            || registration.in_progress.contains(&key)
+            || !driver.begin(Demand::Methods {
+                owner: declaration.name.to_string(),
+                group: group.to_string(),
+            })
         {
             return Ok(());
         }
-        registration.in_progress.push(key);
-        for (method_index, m) in declaration.methods.iter().enumerate() {
-            if lifecycle_method_name(m) == group {
-                self.register_method_signature(declaration, method_index, m, registration)?;
-            }
-        }
-        registration.in_progress.pop();
+        let registered = declaration
+            .methods
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| lifecycle_method_name(m) == group)
+            .try_for_each(|(method_index, m)| {
+                self.register_method_signature(declaration, method_index, m, driver)
+            });
+        driver.end();
+        registered?;
         self.declared_methods_mut(declaration.name)?.settle(group);
         Ok(())
     }
 
-    /// Registers method `group` of `owner`, which `declaration`'s
-    /// registration demanded: in `owner`'s own struct scope when it is
-    /// another struct.
-    fn resolve_demanded_group(
-        &mut self,
-        declaration: &StructDeclaration<'_>,
-        (owner, group): &(String, String),
-        registration: &mut MethodRegistration<'_, '_>,
-    ) -> Result<(), TypeError> {
-        if owner == declaration.name {
-            return self.resolve_method_group(declaration, group, registration);
-        }
-        let Some(peer) = registration.peers.iter().find(|peer| peer.name == owner) else {
-            return Ok(());
-        };
-        let (_, saved) = self.enter_struct_scope(peer)?;
-        let generated = self.generated_declaration.replace(peer.name.contains('$'));
-        let resolved = self.resolve_method_group(peer, group, registration);
-        self.generated_declaration.set(generated);
-        self.exit_struct_scope(saved);
-        resolved
-    }
-
-    /// The pending methods read since the last call, of `declaration` and
-    /// of every struct `peers` lists, each beside its struct's name.
-    fn take_method_demands(
-        &self,
-        declaration: &StructDeclaration<'_>,
-        peers: &[StructDeclaration<'_>],
-    ) -> Vec<(String, String)> {
-        std::iter::once(declaration.name)
-            .chain(
-                peers
-                    .iter()
-                    .map(|peer| peer.name)
-                    .filter(|peer| *peer != declaration.name),
-            )
-            .filter_map(|owner| Some((owner, self.structs.get(owner)?)))
-            .flat_map(|(owner, info)| {
-                info.methods
-                    .take_demands()
-                    .into_iter()
-                    .map(move |group| (owner.to_string(), group))
-            })
-            .collect()
-    }
-
     /// Types and registers method `m`, the `method_index`-th of struct
-    /// `declaration`. When typing it reads a pending method
-    /// ([`MethodTable`]), the attempt is forgotten, that method's
-    /// signatures are registered first, and `m` is typed again; reading one
-    /// whose registration is under way is the pin's recursive reference
-    /// when the signature then fails to type.
+    /// `declaration`, serving the demands its typing records
+    /// ([`Self::with_demands`]).
     fn register_method_signature(
         &mut self,
         declaration: &StructDeclaration<'_>,
         method_index: usize,
         m: &Method,
-        registration: &mut MethodRegistration<'_, '_>,
+        driver: &mut DemandDriver<'_>,
     ) -> Result<(), TypeError> {
         let name = declaration.name;
         let method_name = lifecycle_method_name(m);
-        let (all_types, sig) = loop {
-            self.take_method_demands(declaration, registration.peers);
-            let lifted = self.lifted_applications.borrow().len();
-            let counts = self.lifted_counts.borrow().clone();
-            let attempt = self.declared_method_signature(declaration, method_index, m);
-            let (recursive, demanded): (Vec<_>, Vec<_>) = self
-                .take_method_demands(declaration, registration.peers)
-                .into_iter()
-                .partition(|demand| registration.in_progress.contains(demand));
-            if demanded.is_empty() {
-                break attempt.map_err(|error| {
-                    registration
-                        .in_progress
-                        .iter()
-                        .find(|member| recursive.contains(member))
-                        .map_or(error, |(owner, group)| {
-                            TypeError::RecursiveReference(format!("{owner}.{group}"))
-                        })
-                })?;
-            }
-            self.lifted_applications.borrow_mut().truncate(lifted);
-            *self.lifted_counts.borrow_mut() = counts;
-            for demand in &demanded {
-                self.resolve_demanded_group(declaration, demand, registration)?;
-            }
-        };
+        let (all_types, sig) = self.with_demands(driver, Some(declaration), |this| {
+            this.declared_method_signature(declaration, method_index, m)
+        })?;
         self.publish_method_constraints(
             declaration,
             method_index,
@@ -4960,14 +4952,6 @@ pub(super) struct SavedStructScope {
     self_ty: Option<Ty>,
     bundled_stdlib: bool,
     enum_declaration: bool,
-}
-
-/// One struct's method registration in demand order: the structs whose
-/// pending methods a signature may demand, and the methods whose
-/// registration is under way, the outermost first, each beside its struct.
-struct MethodRegistration<'d, 'a> {
-    peers: &'d [StructDeclaration<'a>],
-    in_progress: Vec<(String, String)>,
 }
 
 /// The method names `declaration` declares, in first-occurrence order.

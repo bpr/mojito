@@ -506,7 +506,9 @@ impl Checker {
     }
 
     /// Look up `name`, walking outward through the scope chain (lexical lookup).
-    /// A package module binding resolves below the module scope.
+    /// A package module binding resolves below the module scope. Missing a
+    /// module `def` whose signature has not bound yet demands it
+    /// ([`Self::demand_function`]).
     pub(super) fn lookup(&self, name: &str) -> Option<&Ty> {
         if let Some(local) = self
             .scopes
@@ -520,10 +522,15 @@ impl Checker {
         if self.shadows_module_binding(name) {
             return None;
         }
-        self.scopes
+        let found = self
+            .scopes
             .first()
             .and_then(|module| module.get(name))
-            .or_else(|| self.installed_binding(name).map(|(_, binding)| &binding.ty))
+            .or_else(|| self.installed_binding(name).map(|(_, binding)| &binding.ty));
+        if found.is_none() {
+            self.demand_function(name);
+        }
+        found
     }
 
     /// Whether a declaration's own compile-time parameter, or a local type

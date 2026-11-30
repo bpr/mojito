@@ -5,6 +5,7 @@
 use super::comptime_validation::ComptimeTest;
 use super::constraints::MemberBodyError;
 use super::decorators::DecoratorSite;
+use super::demand::{Demand, DemandDriver};
 use super::indexing::SubscriptLValue;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
@@ -17,11 +18,51 @@ use mojito_types::types::{FuncTy, GenericFuncTy, TransferSet};
 
 impl Checker {
     pub fn check_program(&mut self, stmts: &[Stmt]) -> Result<(), TypeError> {
-        self.check_module(stmts)
-            .map_err(|error| self.unevaluated_alias_read(stmts, error))
+        let checked = self.check_module(stmts);
+        self.settle_pending_declarations(stmts);
+        checked.map_err(|error| self.unevaluated_alias_read(stmts, error))
+    }
+
+    /// Registers every overload of module `def` `name`, which a
+    /// declaration item demanded, in source order, at module scope. A
+    /// signature that does not resolve yet waits, with every later overload
+    /// of its name, for the function pass, keeping the candidates in source
+    /// order ([`DemandDriver`]).
+    pub(super) fn serve_module_function(&mut self, driver: &mut DemandDriver<'_>, name: &str) {
+        if !self.pending_functions.contains(name) {
+            return;
+        }
+        let demand = Demand::Function(name.to_string());
+        let overloads = driver.function_overloads(name);
+        if overloads.is_empty() || !driver.begin(demand.clone()) {
+            driver.give_up(demand);
+            return;
+        }
+        let stmts = driver.stmts();
+        let saved = self.leave_struct_scope();
+        let generated = self.generated_declaration.replace(false);
+        let complete = overloads.into_iter().all(|index| {
+            let stmt = &stmts[index];
+            self.predeclared_functions.contains(&stmt.source_span())
+                || self
+                    .with_demands(driver, None, |this| {
+                        this.in_def_context(stmt, |this| this.def_signature(stmt, false))
+                    })
+                    .and_then(|signature| self.bind_declared_def(stmt, signature))
+                    .is_ok()
+        });
+        self.generated_declaration.set(generated);
+        self.exit_struct_scope(saved);
+        driver.end();
+        if complete {
+            self.pending_functions.remove(name);
+        } else {
+            driver.give_up(demand);
+        }
     }
 
     fn check_module(&mut self, stmts: &[Stmt]) -> Result<(), TypeError> {
+        let mut driver = DemandDriver::new(stmts);
         let phase = timing::span("declarations.tuple_prepass");
         // Trait names predeclare before anything reads a spelling: a struct
         // parameter's bound may name a user trait declared anywhere in the
@@ -45,6 +86,7 @@ impl Checker {
         for statement in stmts {
             if let StmtKind::Def { name, .. } = &statement.kind {
                 self.module_def_owner(name, statement.source_span());
+                self.pending_functions.insert(name.clone());
             }
         }
         // A named origin is read from its declaration wherever an origin
@@ -159,10 +201,7 @@ impl Checker {
                 continue;
             };
             match self.check_struct_shell(&declaration) {
-                Ok(()) => {
-                    self.predeclared_structs
-                        .insert(declaration.name.to_string());
-                }
+                Ok(()) => self.shell_registered(&declaration),
                 Err(_) if self.shell_awaits_declarations(declaration.type_params) => {
                     deferred_shells.push(index);
                 }
@@ -293,14 +332,13 @@ impl Checker {
             if deferred_shells.contains(&index) {
                 deferred_shells.retain(|deferred| *deferred != index);
                 self.check_struct_shell(&declaration)?;
-                self.predeclared_structs
-                    .insert(declaration.name.to_string());
+                self.shell_registered(&declaration);
             }
             if conforms_to_deferred(stmts, &deferred_traits, &declaration) {
                 waiting_conformers.push(index);
                 continue;
             }
-            match self.check_struct_types(&declaration) {
+            match self.check_struct_types_demanded(&mut driver, &declaration) {
                 Ok(()) => {
                     typed_structs.insert(declaration.name);
                 }
@@ -318,9 +356,11 @@ impl Checker {
         self.resolve_materialization_targets(stmts, true)?;
         drop(phase);
         let phase = timing::span("declarations.signatures");
+        driver.next_phase();
         let parked_conformers = waiting_conformers.clone();
         self.retry_deferred_traits(
             stmts,
+            &mut driver,
             &mut deferred_traits,
             &mut waiting_conformers,
             &mut constructing_structs,
@@ -341,17 +381,21 @@ impl Checker {
             if after_aliases {
                 self.settle_constructing_aliases(stmts, &mut constructing_aliases, false)?;
             }
-            self.begin_method_registration(peers)?;
+            // A demanded method of a struct of this round that fails to
+            // register is the error.
+            let outer =
+                driver.replace_hard(peers.iter().map(|peer| peer.name.to_string()).collect());
             let registered = peers.iter().try_for_each(|declaration| {
-                self.check_struct_method_signatures_among(declaration, peers)?;
+                self.check_struct_method_signatures_among(declaration, &mut driver)?;
                 self.retry_deferred_traits(
                     stmts,
+                    &mut driver,
                     &mut deferred_traits,
                     &mut waiting_conformers,
                     &mut constructing_structs,
                 )
             });
-            self.end_method_registration(peers);
+            driver.replace_hard(outer);
             registered?;
         }
         // An alias constructing a struct of this program
@@ -365,10 +409,11 @@ impl Checker {
             let Some(declaration) = struct_declaration(&stmts[index]) else {
                 continue;
             };
-            self.check_struct_types(&declaration)?;
-            self.check_struct_method_signatures(&declaration)?;
+            self.check_struct_types_demanded(&mut driver, &declaration)?;
+            self.check_struct_method_signatures_among(&declaration, &mut driver)?;
             self.retry_deferred_traits(
                 stmts,
+                &mut driver,
                 &mut deferred_traits,
                 &mut waiting_conformers,
                 &mut constructing_structs,
@@ -395,6 +440,7 @@ impl Checker {
         }
         drop(phase);
         let phase = timing::span("declarations.functions");
+        self.settle_pending_declarations(stmts);
         self.declare_module_functions(stmts);
         drop(phase);
         let phase = timing::span("bodies");
@@ -721,8 +767,7 @@ impl Checker {
             if self.check_struct_shell(&declaration).is_err() {
                 return true;
             }
-            self.predeclared_structs
-                .insert(declaration.name.to_string());
+            self.shell_registered(&declaration);
             false
         });
     }
@@ -791,6 +836,7 @@ impl Checker {
     fn retry_deferred_traits(
         &mut self,
         stmts: &[Stmt],
+        driver: &mut DemandDriver<'_>,
         deferred: &mut Vec<usize>,
         waiting: &mut Vec<usize>,
         constructing: &mut Vec<usize>,
@@ -846,8 +892,8 @@ impl Checker {
                 let Some(declaration) = struct_declaration(&stmts[conformer]) else {
                     continue;
                 };
-                match self.check_struct_types(&declaration) {
-                    Ok(()) => self.check_struct_method_signatures(&declaration)?,
+                match self.check_struct_types_demanded(driver, &declaration) {
+                    Ok(()) => self.check_struct_method_signatures_among(&declaration, driver)?,
                     Err(error) if self.awaits_construction(&error) => constructing.push(conformer),
                     Err(error) => return Err(error),
                 }
@@ -3281,15 +3327,10 @@ impl Checker {
                 }
                 let declared = self
                     .in_def_context(stmt, |this| this.def_signature(stmt, false))
-                    .and_then(|signature| {
-                        self.bind_def(stmt, false, &signature)?;
-                        self.publish_def_constraints(stmt, &signature.decls, signature.clauses);
-                        Ok(())
-                    });
+                    .and_then(|signature| self.bind_declared_def(stmt, signature));
                 if declared.is_err() {
                     break;
                 }
-                self.predeclared_functions.insert(stmt.source_span());
             }
         }
     }
@@ -3311,17 +3352,63 @@ impl Checker {
             }
             let declared = self
                 .in_def_context(stmt, |this| this.def_signature(stmt, false))
-                .and_then(|signature| {
-                    self.bind_def(stmt, false, &signature)?;
-                    self.publish_def_constraints(stmt, &signature.decls, signature.clauses);
-                    Ok(())
-                });
-            if declared.is_ok() {
-                self.predeclared_functions.insert(stmt.source_span());
-            } else {
+                .and_then(|signature| self.bind_declared_def(stmt, signature));
+            if declared.is_err() {
                 deferred.insert(name.clone());
             }
         }
+    }
+
+    /// Binds module `def` `stmt` ahead of its statement by its declared
+    /// `signature`, which its statement does not bind again.
+    fn bind_declared_def(&mut self, stmt: &Stmt, signature: DefSignature) -> Result<(), TypeError> {
+        self.bind_def(stmt, false, &signature)?;
+        self.publish_def_constraints(stmt, &signature.decls, signature.clauses);
+        self.predeclared_functions.insert(stmt.source_span());
+        Ok(())
+    }
+
+    /// Ends the module's demand order: no module `def` or method of a
+    /// struct `stmts` declares is pending any more.
+    fn settle_pending_declarations(&mut self, stmts: &[Stmt]) {
+        self.pending_functions.clear();
+        self.demanded_functions.borrow_mut().clear();
+        for statement in stmts {
+            if let StmtKind::Struct { name, .. } = &statement.kind
+                && let Some(info) = self.structs.get_mut(name)
+            {
+                info.methods.settle_all();
+            }
+        }
+    }
+
+    /// A struct shell registered: its methods are pending from here on
+    /// ([`DemandDriver`]).
+    fn shell_registered(&mut self, declaration: &StructDeclaration<'_>) {
+        self.predeclared_structs
+            .insert(declaration.name.to_string());
+        self.mark_methods_pending(declaration);
+    }
+
+    /// [`Self::check_struct_types`] serving the demands its members' typing
+    /// records ([`Self::with_demands`]); every attempt starts from the
+    /// shell's own parameters, to which the attempt adds the struct's
+    /// `where` clauses.
+    fn check_struct_types_demanded(
+        &mut self,
+        driver: &mut DemandDriver<'_>,
+        declaration: &StructDeclaration<'_>,
+    ) -> Result<(), TypeError> {
+        let params = self
+            .structs
+            .get(declaration.name)
+            .map(|info| info.params.clone());
+        self.with_demands(driver, None, |this| {
+            if let (Some(params), Some(info)) = (&params, this.structs.get_mut(declaration.name)) {
+                info.params.clone_from(params);
+            }
+            this.check_struct_types(declaration)
+        })
     }
 
     #[allow(

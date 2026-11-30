@@ -1,0 +1,259 @@
+//! Declarations registered on demand, as upstream emits a declaration's
+//! signature when a use first needs it (`Signatures.cpp`), whatever the
+//! phase the use is typed in.
+//!
+//! Every method a struct of the module declares is pending from the moment
+//! its struct's shell registers until its signatures do
+//! ([`super::MethodTable`]), and so is every module `def` until its
+//! signature binds. A lookup that misses a pending declaration records a
+//! [`Demand`]. A declaration item typed through [`Checker::with_demands`]
+//! that recorded one forgets its attempt, has the demanded declarations
+//! registered first, and is typed again. A demand reaching a declaration
+//! whose registration is under way is the pin's recursive reference.
+
+use super::{Checker, StructDeclaration};
+use mojito_ast::ast::{Stmt, StmtKind};
+use mojito_common::error::TypeError;
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+/// A declaration a declaration item read before it registered.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(super) enum Demand {
+    /// Every overload of method `group` of struct `owner`.
+    Methods { owner: String, group: String },
+    /// Every overload of the module `def` linked as this name.
+    Function(String),
+}
+
+impl Demand {
+    /// The pin's error for a demand reaching this declaration while its
+    /// registration is under way.
+    fn recursive_reference(&self) -> TypeError {
+        TypeError::RecursiveReference(match self {
+            Self::Methods { owner, group } => format!("{owner}.{group}"),
+            Self::Function(name) => name.clone(),
+        })
+    }
+}
+
+/// The module's declarations a demand may register, and the registrations
+/// under way.
+///
+/// A demanded registration that fails is *unservable*: it is forgotten,
+/// stays pending for its own phase, and the demanding item keeps its
+/// attempt, unless its owner is *hard*, a struct whose own method
+/// registration is under way, whose failure is the error.
+pub(super) struct DemandDriver<'s> {
+    stmts: &'s [Stmt],
+    structs: HashMap<&'s str, usize>,
+    functions: HashMap<&'s str, Vec<usize>>,
+    in_progress: Vec<Demand>,
+    unservable: HashSet<Demand>,
+    hard: HashSet<String>,
+}
+
+impl<'s> DemandDriver<'s> {
+    /// The driver over module `stmts`: their structs and module `def`s,
+    /// each `def` name's overloads in source order.
+    pub(super) fn new(stmts: &'s [Stmt]) -> Self {
+        let mut structs = HashMap::new();
+        let mut functions: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (index, statement) in stmts.iter().enumerate() {
+            match &statement.kind {
+                StmtKind::Struct { name, .. } => {
+                    structs.insert(name.as_str(), index);
+                }
+                StmtKind::Def { name, .. } => functions.entry(name).or_default().push(index),
+                _ => {}
+            }
+        }
+        Self {
+            stmts,
+            structs,
+            functions,
+            in_progress: Vec::new(),
+            unservable: HashSet::new(),
+            hard: HashSet::new(),
+        }
+    }
+
+    /// Makes `owners` the structs whose demanded registration's failure is
+    /// the error, returning the previous ones.
+    pub(super) const fn replace_hard(&mut self, owners: HashSet<String>) -> HashSet<String> {
+        std::mem::replace(&mut self.hard, owners)
+    }
+
+    /// Makes `owner` hard, returning whether it was not already.
+    pub(super) fn harden(&mut self, owner: &str) -> bool {
+        self.hard.insert(owner.to_string())
+    }
+
+    /// Makes `owner` soft again.
+    pub(super) fn soften(&mut self, owner: &str) {
+        self.hard.remove(owner);
+    }
+
+    /// Whether a demanded registration of `owner` that fails is the error.
+    pub(super) fn is_hard(&self, owner: &str) -> bool {
+        self.hard.contains(owner)
+    }
+
+    /// Starts registering `demand`, returning `false` when its registration
+    /// is already under way.
+    pub(super) fn begin(&mut self, demand: Demand) -> bool {
+        if self.in_progress.contains(&demand) {
+            return false;
+        }
+        self.in_progress.push(demand);
+        true
+    }
+
+    /// Ends the innermost registration [`Self::begin`] started.
+    pub(super) fn end(&mut self) {
+        self.in_progress.pop();
+    }
+
+    /// Records that `demand`'s registration failed: it waits for its own
+    /// phase, and no item of this phase demands it again.
+    pub(super) fn give_up(&mut self, demand: Demand) {
+        self.unservable.insert(demand);
+    }
+
+    /// Starts a declaration phase, in which a registration an earlier one
+    /// gave up on may succeed.
+    pub(super) fn next_phase(&mut self) {
+        self.unservable.clear();
+    }
+
+    /// The module statements the driver serves.
+    pub(super) const fn stmts(&self) -> &'s [Stmt] {
+        self.stmts
+    }
+
+    /// The declaration of module struct `name`.
+    pub(super) fn struct_declaration(&self, name: &str) -> Option<StructDeclaration<'s>> {
+        let stmts = self.stmts;
+        self.structs
+            .get(name)
+            .and_then(|&index| super::overload_support::struct_declaration(&stmts[index]))
+    }
+
+    /// The statements of module `def` `name`'s overloads, in source order.
+    pub(super) fn function_overloads(&self, name: &str) -> Vec<usize> {
+        self.functions.get(name).cloned().unwrap_or_default()
+    }
+
+    /// Whether an item's `demand` is left unserved: its registration failed
+    /// this phase, and its owner is not hard.
+    fn skips(&self, demand: &Demand) -> bool {
+        self.unservable.contains(demand)
+            && !matches!(demand, Demand::Methods { owner, .. } if self.hard.contains(owner))
+    }
+}
+
+/// The lifted applications an attempt may add, restored before it is typed
+/// again.
+pub(super) struct LiftSnapshot {
+    lifted: usize,
+    counts: HashMap<String, usize>,
+}
+
+impl Checker {
+    /// Runs declaration item `item`, typed while `current`'s methods
+    /// register when it is given, serving every demand it records before
+    /// typing it again ([`DemandDriver`]). An item that fails after a
+    /// demand reached a registration under way is the pin's recursive
+    /// reference.
+    pub(super) fn with_demands<R>(
+        &mut self,
+        driver: &mut DemandDriver<'_>,
+        current: Option<&StructDeclaration<'_>>,
+        mut item: impl FnMut(&mut Self) -> Result<R, TypeError>,
+    ) -> Result<R, TypeError> {
+        self.take_demands(driver, current);
+        loop {
+            let snapshot = self.lift_snapshot();
+            let attempt = item(self);
+            let (recursive, demanded): (Vec<_>, Vec<_>) = self
+                .take_demands(driver, current)
+                .into_iter()
+                .filter(|demand| !driver.skips(demand))
+                .partition(|demand| driver.in_progress.contains(demand));
+            if demanded.is_empty() {
+                return attempt.map_err(|error| {
+                    driver
+                        .in_progress
+                        .iter()
+                        .find(|member| recursive.contains(member))
+                        .map_or(error, Demand::recursive_reference)
+                });
+            }
+            self.restore_lifts(snapshot);
+            for demand in &demanded {
+                match demand {
+                    Demand::Methods { owner, group } => {
+                        self.serve_method_group(driver, current, owner, group)?;
+                    }
+                    Demand::Function(name) => self.serve_module_function(driver, name),
+                }
+            }
+        }
+    }
+
+    /// Records a demand for module `def` `name` when it is pending: a
+    /// lookup missed it.
+    pub(super) fn demand_function(&self, name: &str) {
+        if self.pending_functions.contains(name) {
+            self.demanded_functions
+                .borrow_mut()
+                .insert(name.to_string());
+        }
+    }
+
+    /// The lifted applications so far.
+    pub(super) fn lift_snapshot(&self) -> LiftSnapshot {
+        LiftSnapshot {
+            lifted: self.lifted_applications.borrow().len(),
+            counts: self.lifted_counts.borrow().clone(),
+        }
+    }
+
+    /// Forgets the applications lifted since `snapshot`.
+    pub(super) fn restore_lifts(&self, snapshot: LiftSnapshot) {
+        self.lifted_applications
+            .borrow_mut()
+            .truncate(snapshot.lifted);
+        *self.lifted_counts.borrow_mut() = snapshot.counts;
+    }
+
+    /// The pending declarations looked up since the last call: the methods
+    /// of `current` and of every struct `driver` serves, and the module
+    /// `def`s.
+    fn take_demands(
+        &self,
+        driver: &DemandDriver<'_>,
+        current: Option<&StructDeclaration<'_>>,
+    ) -> BTreeSet<Demand> {
+        let mut demands: BTreeSet<Demand> = current
+            .map(|declaration| declaration.name)
+            .into_iter()
+            .chain(driver.structs.keys().copied())
+            .filter_map(|owner| Some((owner, self.structs.get(owner)?)))
+            .flat_map(|(owner, info)| {
+                info.methods
+                    .take_demands()
+                    .into_iter()
+                    .map(move |group| Demand::Methods {
+                        owner: owner.to_string(),
+                        group,
+                    })
+            })
+            .collect();
+        demands.extend(
+            std::mem::take(&mut *self.demanded_functions.borrow_mut())
+                .into_iter()
+                .map(Demand::Function),
+        );
+        demands
+    }
+}

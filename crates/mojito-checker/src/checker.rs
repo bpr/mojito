@@ -303,6 +303,7 @@ fn check_program_carrying(
 mod argument_memo;
 mod body_carry;
 mod declaration_table;
+mod demand;
 mod emit;
 mod member_object_memo;
 pub(crate) use declaration_table::DeclarationTable;
@@ -508,6 +509,13 @@ pub struct Checker {
     /// statement: an overloaded one's binder owner is its position here
     /// ([`mojito_symbol::symbol::declaration_owner`]).
     module_defs: HashMap<String, Vec<SourceSpan>>,
+    /// The module `def` names whose signatures have not bound yet, which a
+    /// declaration item reading one registers on demand
+    /// ([`demand::DemandDriver`]).
+    pending_functions: HashSet<String>,
+    /// The pending module `def` names a lookup missed since the demands
+    /// were last taken.
+    demanded_functions: RefCell<std::collections::BTreeSet<String>>,
     /// The module constants whose initializer applies a callable, or reads
     /// such a constant: a parameter expression, never a type, so
     /// `comptime E = A` over one is a value binding and not an alias.
@@ -1136,6 +1144,8 @@ impl Checker {
             predeclared_constants: HashSet::new(),
             predeclared_functions: HashSet::new(),
             module_defs: HashMap::new(),
+            pending_functions: HashSet::new(),
+            demanded_functions: RefCell::new(std::collections::BTreeSet::new()),
             applied_module_constants: declaration_table::DeclarationSet::default(),
             constrained_module_constants: HashMap::new(),
             constrained_local_constants: HashMap::new(),

@@ -2,11 +2,12 @@
 //! method its struct declares but has not registered yet.
 //!
 //! Upstream emits a declaration's signature when a use first needs it,
-//! whatever the source order. The checker registers a struct's method
-//! signatures one name at a time: while it does, every declared name not yet
-//! registered is *pending*, and a lookup that misses a pending name records
-//! that name as demanded, so the registration can resolve that name's
-//! signatures first and type the demanding signature again.
+//! whatever the source order. Every method a struct of the module declares
+//! is *pending* from the moment its struct's shell registers until its
+//! signatures do, and a lookup that misses a pending name records that name
+//! as demanded, so the declaration item that read it can have that name's
+//! signatures registered first and be typed again
+//! ([`super::demand::DemandDriver`]).
 
 use super::MethodSig;
 use std::collections::hash_map::{Entry, Iter, Keys};
@@ -57,9 +58,22 @@ impl MethodTable {
         self.methods.is_empty()
     }
 
+    /// Whether `name` has a registered signature, recording no demand.
+    pub(super) fn registered(&self, name: &str) -> bool {
+        self.methods.contains_key(name)
+    }
+
     /// Marks `names` declared but not yet registered.
     pub(super) fn begin_pending(&mut self, names: impl IntoIterator<Item = String>) {
         self.pending.extend(names);
+    }
+
+    /// Forgets `name`'s registered signatures, which stays pending: a
+    /// registration on demand that failed, which registers again in its
+    /// own struct's turn.
+    pub(super) fn unregister(&mut self, name: &str) {
+        self.methods.remove(name);
+        self.pending.insert(name.to_string());
     }
 
     /// Whether `name` is declared but not yet registered.

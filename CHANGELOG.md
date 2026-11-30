@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- A struct's member types and method signatures now register the
+  initializers, methods, and module `def`s they call on demand, as
+  upstream emits a signature at its first use: a struct's own `comptime
+  MAX = Self(7)` over two `__init__`s is typed by its call check and
+  applies the overload it resolves, where the compile-time table ranked
+  the candidates itself. Output is unchanged. Module constants, aliases,
+  traits, inherited defaults, and the builtin folds are not served yet
+  (R2741, residue R2746–R2748).
 - A method call or a subscript in a compile-time position applies the
   contract its call check bound: its target, its solved compile-time
   arguments, each run-time argument at the bound parameter's type, and its

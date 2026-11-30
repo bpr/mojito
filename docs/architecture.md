@@ -3380,15 +3380,24 @@ It is responsible for:
 - function and method signatures, every module function's declared ahead of
   any body (after struct method signatures), so file-scope functions
   resolve in any order; a nested function binds at its statement. Method
-  signatures register in upstream's demand order: while the structs of the
-  signatures pass register, each declared method name not yet registered
-  is pending in its struct's `MethodTable`, and a lookup that misses a
-  pending name records a demand, so `register_method_signature` forgets
-  the attempt, registers the demanded name's overloads first (in their
-  own struct's scope when it is another struct), and types the signature
-  again; a demand for a name whose registration is under way that leaves
-  the signature untyped is the pin's "attempt to resolve a recursive
-  reference to declaration 'W.a'"
+  signatures and module functions register in upstream's demand order
+  (`checker/demand.rs`): from the moment a struct's shell registers, each
+  method name it declares is pending in its `MethodTable` until its
+  signatures register, and each module `def` name is pending until its
+  signature binds. A lookup that misses a pending name records a
+  `Demand`. A struct's member types (`check_struct_types`) and each method
+  signature are items typed through `Checker::with_demands`, which forgets
+  an attempt that recorded a demand, registers the demanded overloads
+  first (a method group in its own struct's scope, a `def` at module
+  scope), and types the item again, so a struct's `comptime MAX =
+  Self(7)` is typed against its registered initializers in the types
+  pass. A demand for a declaration whose registration is under way that
+  leaves the item untyped is the pin's "attempt to resolve a recursive
+  reference to declaration 'W.a'". A demanded registration that fails is
+  forgotten and waits for its own pass, except a method of a struct whose
+  own signatures are registering, whose failure is the error. Module
+  constants, aliases, shells, traits, inherited defaults, and the builtin
+  folds are not yet items served this way (R2746, R2747)
 - overload sets and selected overload targets
 - trait declarations and a limited trait-conformance model
 - trait receiver conventions and associated compile-time facts
@@ -6028,8 +6037,10 @@ value is read (`comptime h = sq`, `comptime f: OptionalReg[F] = sq`) is the
 same constant, typed by the function's signature
 (`Checker::function_symbol_value`, `checker/constraints.rs`): the check types
 the signature of a module `def` a constant names before the constants fold
-(`declare_functions_comptime_reads`, `checker/statements.rs`), the counterpart
-of upstream's on-demand declaration resolution, and a call through such a
+(`declare_functions_comptime_reads`, `checker/statements.rs`), and a struct
+member or method signature reading a module `def` whose signature has not
+bound declares it on demand (`Checker::serve_module_function`), the
+counterparts of upstream's on-demand declaration resolution, and a call through such a
 constant is the call of the function it folds to (`folded_function_callee`,
 `infer_call`); a bracket over a function (`comptime g = twice[4]`) folds to
 its specialization's symbol, and a call through a module one is the call of

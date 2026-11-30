@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2746**.
+Next free ID: **R2749**.
 
 ## Ordered Work
 
@@ -194,41 +194,124 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2741 A callee's signature registers only in its own declaration
-  phase, so a compile-time call made earlier has no contract**
+- [ ] **R2746 Module constants, aliases, shells, traits, and inherited
+  defaults are typed only in their own phase, so a demand they record is
+  never served**
 
-  A method's signature registers in `declarations.signatures` and a module
-  `def`'s in `declarations.functions`, but about 2,900 of the bundled
-  library's 8,182 compile-time selections run earlier: in the builtin
-  folds, aliases, traits, and struct types. They fall back to the
-  syntax-built table, and tied candidates fall back to `selection_at`'s own
-  ranking (`overload_support::overload_rank`). Upstream's `Signatures.cpp`
-  emits a signature when a use first needs it.
-  - Lever: the restart model `MethodTable` already uses inside the
-    signatures phase (`take_method_demands`, `resolve_demanded_group`).
-    Every struct's method groups are pending from the shells phase on. A
-    run-time typing that reads a pending group records the demand, and
-    the phase item that typed the call is retried after the phase driver
-    registers the group. A module `def` gets the same per-`def` demand,
-    generalizing `declare_functions_comptime_reads`.
-  - A retried item rolls back what its failed attempt recorded, as
-    `register_method_signature` does (`checker/traits.rs`).
-  - Probe: while the library packages, a trace on `selection_at` shows no
-    ranked selection and no selection without a contract. Then delete the
-    ranking (`overload_rank` itself stays for call inference).
-  - Probe: the library's `SIMD.MAX = Self(_max_or_inf[Self.dtype]())`,
-    `SIMD.__bool__`'s `Self(0)`, `SIMD.__init__`'s `comptime res`, and
-    `std.hash`'s `default_hasher` over `SIMD[DType.uint64, 4](0)` package
-    without the ranking. So do the 60 ranked `SIMDLength` constructions
-    in `std/simd.mojo` during the builtin folds.
-  - Probe: R2007's.
-  - If method groups and module `def`s do not both land in one session,
-    split the module `def`s into an entry that depends on this one.
-  - Closes R2007, and makes the registered signature's emitter reachable
-    from type resolution, the lever R2075 names.
-  - Plan: `docs/comptime-evaluator-plan.md` §D4.
-  - Depends on R2740 and R2745 (every call carries a contract once the
-    table fallback goes).
+  Upstream's `Signatures.cpp` emits a declaration's signature when a use
+  first needs it. Since R2741, a struct's member types and method
+  signatures are items that `Checker::with_demands`
+  (`checker/demand.rs`) retries after registering the pending method
+  groups and module `def`s they read. Every other declaration item still
+  runs once, so a compile-time call in one keeps the syntax-built table's
+  result.
+  - Wire `with_demands` around `register_module_alias_when_declared`,
+    `register_module_alias` in `settle_struct_type_dependents` and
+    `settle_constructing_aliases`, `predeclare_module_constant`, each
+    constant of `fold_module_constants`, `bind_module_trait_constants`,
+    `check_struct_shell`, `complete_shell_defaults`, and `check_trait`.
+  - An alias registration that settled must be undone before a retry, or
+    the retry returns `Settled` at once (`register_module_alias`'s
+    `comptime_aliases` check).
+  - `register_default_wrappers` (`checker/trait_defaults.rs`) installs a
+    conformer's inherited defaults outside `with_demands`. A retry must
+    remove the wrappers its attempt installed.
+  - Add `Demand::{Alias, Shell, Trait}`, recorded where
+    `DeclarationTable::get` misses a declared key that has not
+    registered (`declared_structs`, `declared_aliases`,
+    `predeclared_traits`).
+  - Then delete `declare_functions_comptime_reads`, and each park
+    (`settle_deferred_shells`, `retry_waiting_aliases`,
+    `settle_constructing_aliases`, `settle_deferred_traits`) whose loop no
+    longer does work.
+  - Probe: the module constants `DEFAULT_CAP = next_pow2(5)`
+    (`std/algorithms.mojo`), `ASSERT_MODE = get_defined_string[...]()`
+    (`std/builtin/debug_assert.mojo`), `stdin`/`stdout`/`stderr =
+    RawFileDescriptor(n)` (`std/sys/_io.mojo`), and `MOJO_VERSION =
+    MojoVersion()` (`std/sys/defines.mojo`), whose call check fails in
+    the types and signatures phases.
+  - Probe: `default_hasher = AHasher[SIMD[DType.uint64, 4](0)]`
+    (`std/hash/hasher.mojo`), which still ranks its candidates in the
+    traits and aliases phases.
+  - Probe: `UnionLike._unsafe_get_union_payload`'s result
+    `TypeList[...]()[id]` (`std/builtin/enum_like.mojo`), typed by
+    `check_trait`, and the same result in `Optional`'s inherited
+    default (`std/collections/optional.mojo`).
+  - Probe: the shells and pre-shells spans' `Origin`, `SIMD`,
+    `MojoVersion`, and `RawFileDescriptor` constructions.
+  - Measure with the plan's trace, keeping each span's last attempt
+    (`target/probes/R2741/final.py`). Stop when no span before the
+    builtin folds fails to type, except R2747's.
+  - Plan: `docs/comptime-evaluator-plan.md` §D4, slice S2 of
+    `R2741-a-callee-s-signature-registers-only-plan.md`.
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R2747 Builtin bodies fold, and applicable signatures classify,
+  before any member or method they read registers**
+
+  `fold_builtin_bodies` (`checker/builtin_fold.rs`) and
+  `classify_applicable_signatures` (`checker/comptime_validation.rs`) run
+  as eager passes in the builtin-folds, aliases, and types phases. A
+  compile-time call they type reads method groups, module `def`s, struct
+  members, and fields that register later, so its call check fails and
+  the table answers.
+  - Wire `with_demands` around each pass of `fold_builtin_bodies`'
+    pending loop. `folded_builtin_body` is `&self` inside a `retain`, so
+    collect the demands, serve them after the pass, and loop.
+  - Add `Demand::{Members, Fields}`, recorded where a `Self.X` or `T.X`
+    member read or a field read misses on a struct whose member types are
+    pending. Then delete `register_builtin_result_members` and
+    `resolved_builtin_struct_fields`.
+  - A retry must not read a stale `folded_builtin_calls` or
+    `asserting_builtin_spellings` entry.
+  - Probe: the builtin folds' method groups of `SIMD`, `SIMDLength`,
+    `Bool`, `IntLiteral`, `FloatLiteral`, `DType`, `Int`, `Origin`, and
+    `StringLiteral`, the module `def`s `_constrain_fp_type`,
+    `_current_target`, `_select_register_value`, `_uint_type_of_width`,
+    and `bit_width_of`, the alias `Int`, and `AddressSpace._value`.
+  - Probe: `SIMD.to_bits`' default `_uint_type_of_width[bit_width_of[
+    Self.dtype]()]()` (`std/simd.mojo`), whose classification fails in
+    the builtin-folds, aliases, and types phases.
+  - Probe: the ranked selections `SIMDLength(1)` in a `comptime assert`
+    (`std/simd.mojo`, one span the folds evaluate 60 times),
+    `SIMD.__bool__`'s `Self(0)`, and `SIMD.__init__`'s `comptime res`.
+  - Probe: `assets/ok/always_inline_builtin_arithmetic_fold.mojo` and
+    `simd_operator_dunder_application.mojo` keep their output.
+  - Plan: `docs/comptime-evaluator-plan.md` §D4, slice S3 of
+    `R2741-a-callee-s-signature-registers-only-plan.md`.
+  - Depends on R2746 (the alias and shell demands the folds also read).
+  - Model: Opus, Planned.
+
+- [ ] **R2748 A demanded registration that fails is forgotten, and
+  `selection_at` still ranks tied candidates itself**
+
+  Until every declaration item is served on demand, `serve_method_group`
+  and `serve_module_function` treat a failed registration as soft: it is
+  undone, waits for its own phase, and the demanding item keeps the
+  table's result. `table_selection` (`checker/comptime_validation.rs`)
+  still falls back to `overload_support::overload_rank` when the call
+  check types no call. At the pin, a demanded emission's error is the
+  error and overload resolution is the call check's.
+  - Delete the ranking in `table_selection` and `DemandDriver`'s
+    `unservable` and hard/soft split, so a served registration's error is
+    the error. `overload_rank` stays for call inference.
+  - Restore upstream's `Self._mlir_type` in `DType`'s keyword `__init__`
+    (`stdlib/std/builtin/dtype.mojo`) and `NoneType`'s `@implicit
+    __init__` (`stdlib/std/builtin/none.mojo`), and
+    `NoneType._mlir_type` in `Optional`'s and `OptionalReg`'s
+    initializers (`stdlib/std/collections/optional.mojo`).
+  - Probe: `FastMathFlag`'s nine `Self(n)` members (`std/simd.mojo`) are
+    rejected by the call check ("expects 0 argument(s), got 1"): the
+    bundled struct declares no one-argument initializer, and only the
+    table builds them.
+  - Probe: a trace on `selection_at` while the library packages shows no
+    ranked selection and no table selection whose call check fails.
+  - Probe: `target/probes/plans/D/*.mojo` and the R2696 probes keep their
+    output.
+  - Plan: `docs/comptime-evaluator-plan.md` §D4, slice S4 of
+    `R2741-a-callee-s-signature-registers-only-plan.md`.
+  - Depends on R2747.
   - Model: Opus, Planned.
 
 - [ ] **R2742 Builtin bodies fold over syntax-classified slots, and the
@@ -254,7 +337,8 @@ slice.
     `assets/ok/always_inline_builtin_arithmetic_fold.mojo` and
     `simd_operator_dunder_application.mojo` keep their output.
   - Plan: `docs/comptime-evaluator-plan.md` §D4.
-  - Depends on R2741.
+  - Depends on R2747 (builtin bodies fold with the signatures they read
+    registered on demand).
   - Model: Opus, Not Planned.
 
 - [ ] **R2743 The checker keeps a second, syntax-built signature reader for
@@ -296,7 +380,8 @@ slice.
     constructions above keep their output, and the library packages.
   - Closes R2075.
   - Plan: `docs/comptime-evaluator-plan.md` §D4.
-  - Depends on R2742.
+  - Depends on R2742, R2745 (every call carries a contract once the table
+    goes), and R2748 (no selection ranks its candidates).
   - Model: Opus, Not Planned.
 
 - [ ] **R2698 The checker hands out compile-time results as `CtValue`
@@ -680,7 +765,8 @@ slice.
   - Probe: a trace where `publish_constraints` fills an empty slot fires
     for no callable while the bundled library packages.
   - Found while landing R1948 (2026-11-09).
-  - Depends on R2741 (a signature registers at first demand, which closes this entry).
+  - Depends on R2743 (the syntax-built reader's deletion, which closes
+    this entry).
   - Model: Fable, Not Planned.
 
 - [ ] **R2074 `stack-reuse` counts a `ref.make` of a slot as an escape**
@@ -5134,6 +5220,12 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     explicit compile-time parameter names only for an overload with no
     run-time parameter (`SignatureKey::with_parameter_names`, R1550), and
     never their kinds.
+  - Probe: a struct's `comptime ONE = P(Int(1))` over `__init__(out self,
+    x: Int)` beside `__init__(out self, *xs: Int)`
+    (`target/probes/R2741/p4.mojo`) fails "not an associated comptime
+    expression". The member's call check resolves `P.__init__$ov$Int`,
+    which names both overloads of the compile-time table, so neither is
+    selected.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -5620,16 +5712,19 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   `comptime int64 = DT(mlir_value=…)` over `def __init__(out self, *,
   mlir_value: Self._mlir_type)` fails "not a compile-time Int constant:
   not an associated comptime expression", where the pin builds the member.
-  - Cause: `classify_applicable_signatures` (`comptime_validation.rs`)
-    resolves an applicable callable's parameter types before the struct's
-    own `comptime` members register, so `Self._mlir_type` does not
-    resolve, and `check_struct_associated` evaluates those members before
-    any later run retries the classification. `applied_arguments` then
-    finds no signature and the construction is no application.
+  - Since R2741, the member's call check registers the initializer on
+    demand and types the construction. But a construction records no call
+    contract (R2745), so `selection_at` still binds it against the
+    syntax-built table.
+  - Cause: that table's entry is classified by
+    `classify_applicable_signatures` (`comptime_validation.rs`) before the
+    struct's own `comptime` members register, so `Self._mlir_type` does
+    not resolve and `applied_arguments` finds no signature.
   - The same initializer with its parameter spelled `!kgen.dtype`
     directly (a scalar slot), or typed `index`, evaluates.
-  - Probe: upstream's `struct DType` copied verbatim as a user `struct DT`
-    fails so at its first member, `comptime bool`.
+  - Probe: `target/probes/R2741/r2007.mojo`, upstream's `struct DType`
+    cut down to a user `struct DT`, fails so at its member `comptime
+    bool`.
   - Probe: the bundled `struct DType`'s keyword `__init__` spells
     `!kgen.dtype` where upstream writes `Self._mlir_type`
     (`stdlib/std/builtin/dtype.mojo`'s header); restore upstream's
@@ -5645,7 +5740,8 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `` __mlir_type.`!kgen.none` `` where upstream writes
     `NoneType._mlir_type`, which fails the same way at `_plugin/_trait.mojo`'s
     `OptionalReg[...] = None` members. Restore it once this lands.
-  - Depends on R2743 (the syntax-built reader's deletion, which closes this entry).
+  - Depends on R2745 (the construction applies its call contract, not the
+    table's entry).
   - Model: Opus, Not Planned.
 
 - [ ] **R1942 A lifted compile-time expression calling a local
@@ -13125,8 +13221,9 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `assets/ok/always_inline_builtin_arithmetic_fold.mojo` and
     `simd_operator_dunder_application.mojo` keep their output.
   - Found while landing R1994 (2026-11-08).
-  - Depends on R2695 (the callee is the resolved overload) and R2741 (a
-    signature registers at first demand, which folding on demand needs).
+  - Depends on R2695 (the callee is the resolved overload) and R2747 (a
+    builtin fold's reads register at first demand, which folding on demand
+    needs).
   - Model: Opus, Not Planned.
 
 - [ ] **R1790 A `_` in a binding's annotation is not solved by its

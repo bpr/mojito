@@ -247,8 +247,17 @@ signature registers. What remains is chained in this order:
 - R2745: a direct call, a construction, and a static method call through
   a type record a contract too. The check records one only for a method
   call on a value and a subscript today, so these still re-bind.
-- R2741: a signature registers at first demand from every declaration
-  phase, which removes the table fallback and the ranking (closing R2007).
+- R2741 (landed 2026-11-29): a struct's member types and method
+  signatures are items `Checker::with_demands` retries after registering
+  the method groups and module `def`s they read on demand
+  (`checker/demand.rs`), so a struct's own `comptime MAX = Self(x)` is
+  typed by its call check in the types pass.
+- R2746: module constants, aliases, shells, traits, and inherited
+  defaults become items served on demand too.
+- R2747: the builtin folds and the applicable-signature classification
+  serve their reads on demand, struct members and fields included.
+- R2748: a demanded registration's failure is the error, and
+  `selection_at`'s own ranking goes.
 - R2742: builtin bodies fold over the registered signature, and the
   package keeps only the folded bodies.
 - R2743: the syntax-built reader and the staged vector-alias constructions
