@@ -340,12 +340,26 @@ fn a_binder_keeps_its_first_binding() {
     // A value binder keeps its first value too, unless that was an erased
     // argument, which names no value.
     let mut bindings = Bindings::default();
-    bind_value(&test_binder("n"), &CtValue::RemovedArg, &mut bindings).unwrap();
-    bind_value(&test_binder("n"), &CtValue::Int(2), &mut bindings).unwrap();
-    bind_value(&test_binder("n"), &CtValue::Int(3), &mut bindings).unwrap();
-    bind_value(&test_binder("n"), &CtValue::RemovedArg, &mut bindings).unwrap();
+    let removed = TyArg::value(CtValue::RemovedArg);
+    bind_value(&test_binder("n"), &removed, &mut bindings).unwrap();
+    bind_value(
+        &test_binder("n"),
+        &TyArg::value(CtValue::Int(2)),
+        &mut bindings,
+    )
+    .unwrap();
+    bind_value(
+        &test_binder("n"),
+        &TyArg::value(CtValue::Int(3)),
+        &mut bindings,
+    )
+    .unwrap();
+    bind_value(&test_binder("n"), &removed, &mut bindings).unwrap();
     assert_eq!(
-        bindings.values.get(&test_binder("n")),
+        bindings
+            .values
+            .get(&test_binder("n"))
+            .and_then(ParamExpr::as_constant),
         Some(&CtValue::Int(2))
     );
 }
@@ -510,7 +524,7 @@ fn substitution_resolves_nested_type_and_value_arguments() {
         ..Bindings::default()
     };
     bindings.types.insert(test_binder("T"), Ty::uint());
-    bindings.values.insert(
+    bindings.bind_constant(
         mojito_types::param_expr::ParamRef {
             id: mojito_types::param_expr::ParamId::new("Holder", 1),
             name: "n".into(),
@@ -532,11 +546,11 @@ fn substitution_resolves_nested_type_and_value_arguments() {
                 }
                 .into(),
             ),
-            TyArg::Val(CtValue::Expr(ParamContext::detached().decl_ref(
+            TyArg::expr(ParamContext::detached().decl_ref(
                 mojito_types::param_expr::ParamId::new("Holder", 1),
                 "n",
                 mojito_types::param_expr::MetaTy::int(),
-            ))),
+            )),
         ],
     ));
     let substituted = substitute_ty(&ty, &bindings).unwrap();
@@ -546,7 +560,7 @@ fn substitution_resolves_nested_type_and_value_arguments() {
     assert!(name.contains("$mono$"));
     assert_eq!(
         **args,
-        vec![TyArg::Ty(Ty::uint()), TyArg::Val(CtValue::Int(4))]
+        vec![TyArg::Ty(Ty::uint()), TyArg::value(CtValue::Int(4))]
     );
 }
 
@@ -560,16 +574,14 @@ fn value_binders_sharing_a_spelling_keep_their_own_solutions() {
         id: mojito_types::param_expr::ParamId::new(owner, 0),
         name: "n".into(),
     };
-    bindings.values.insert(binder("Grid"), CtValue::Int(4));
-    bindings
-        .values
-        .insert(binder("Grid.resize"), CtValue::Int(9));
+    bindings.bind_constant(binder("Grid"), CtValue::Int(4));
+    bindings.bind_constant(binder("Grid.resize"), CtValue::Int(9));
     let reference = |owner: &str| {
-        TyArg::Val(CtValue::Expr(ParamContext::detached().decl_ref(
+        TyArg::expr(ParamContext::detached().decl_ref(
             mojito_types::param_expr::ParamId::new(owner, 0),
             "n",
             mojito_types::param_expr::MetaTy::int(),
-        )))
+        ))
     };
     let ty = Ty::new(TyKind::Struct(
         SymbolRef::new("Grid"),
@@ -581,7 +593,7 @@ fn value_binders_sharing_a_spelling_keep_their_own_solutions() {
     };
     assert_eq!(
         **args,
-        vec![TyArg::Val(CtValue::Int(9)), TyArg::Val(CtValue::Int(4))]
+        vec![TyArg::value(CtValue::Int(9)), TyArg::value(CtValue::Int(4))]
     );
 }
 
@@ -1043,7 +1055,7 @@ fn trivial_value_and_pack_clauses_are_decided() {
         let mut bindings = specializer.base_bindings();
         let arguments = [
             TyArg::Ty(TyKind::Struct(SymbolRef::new(argument), Vec::new()).into()),
-            TyArg::Val(CtValue::Int(n)),
+            TyArg::value(CtValue::Int(n)),
         ];
         bind_ty_args(&template.param_decls, &arguments, &mut bindings).unwrap();
         bindings
@@ -1070,7 +1082,7 @@ fn trivial_value_and_pack_clauses_are_decided() {
 
     let pack = test_binder("Ts");
     let mut bindings = specializer.base_bindings();
-    bindings.values.insert(
+    bindings.bind_constant(
         pack.clone(),
         CtValue::Tuple(
             [
@@ -1943,12 +1955,18 @@ fn a_struct_pack_binds_element_by_element_or_whole() {
             .collect(),
     );
     let elementwise: Vec<TyArg> = elements.iter().cloned().map(TyArg::Ty).collect();
-    let whole = vec![TyArg::Val(expected.clone())];
+    let whole = vec![TyArg::value(expected.clone())];
     let forwarded = vec![TyArg::Ty(TyKind::RuntimePack(elements.clone()).into())];
     for arguments in [elementwise, whole, forwarded] {
         let mut bindings = Bindings::default();
         bind_ty_args(std::slice::from_ref(&pack), &arguments, &mut bindings).unwrap();
-        assert_eq!(bindings.values.get(&pack.binder()), Some(&expected));
+        assert_eq!(
+            bindings
+                .values
+                .get(&pack.binder())
+                .and_then(ParamExpr::as_constant),
+            Some(&expected)
+        );
         assert_eq!(
             bindings.types.get(&pack.binder()),
             Some(&Ty::new(TyKind::RuntimePack(elements.clone())))
@@ -2257,7 +2275,7 @@ fn an_instance_erases_the_struct_argument_of_a_removed_parameter() {
     assert_eq!(callees, ["fb$mono", "fb$mono"], "one `fb` for both boxes");
     let erased: Ty = TyKind::Struct(
         SymbolRef::new("Box$mono$V$5fREMOVED$5fARG"),
-        vec![TyArg::Val(CtValue::RemovedArg)],
+        vec![TyArg::value(CtValue::RemovedArg)],
     )
     .into();
     assert_eq!(function(&specialized, "fb$mono").param_types, [erased]);

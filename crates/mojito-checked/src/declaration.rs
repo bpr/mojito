@@ -12,7 +12,6 @@ use mojito_symbol::symbol::{
     OverloadFamily, OverloadSets, SignatureKey, TRAIT_DISPATCH, method_symbol, overload_family,
     split_method_symbol,
 };
-use mojito_types::ct::CtValue;
 use mojito_types::origin::{Origin, OriginParamId};
 use mojito_types::param_expr::{ParamBindings, ParamContext, ParamExpr, ParamRef};
 use mojito_types::types::{
@@ -143,7 +142,7 @@ pub struct ParameterizedAssociatedType {
 pub struct AssociatedMember {
     pub template: Ty,
     pub types: Vec<(ParamRef, Ty)>,
-    pub values: Vec<(ParamRef, CtValue)>,
+    pub values: Vec<(ParamRef, TyArg)>,
 }
 
 /// Why [`StructDeclaration::associated_member`] cannot apply a member.
@@ -352,8 +351,8 @@ impl StructDeclaration {
                     (AssociatedParameter::Type(binder), TyArg::Ty(ty)) => {
                         types.push((binder.clone(), ty.clone()));
                     }
-                    (AssociatedParameter::Value(binder), TyArg::Val(value)) => {
-                        values.push((binder.clone(), value.clone()));
+                    (AssociatedParameter::Value(binder), argument) if argument.is_value() => {
+                        values.push((binder.clone(), argument.clone()));
                     }
                     _ => return Some(Err(AssociatedLookupError::Mismatch)),
                 }
@@ -412,7 +411,7 @@ impl StructDeclaration {
         }
         for (decl, argument) in pairs {
             if decl.is_origin_mutability_binder(&self.param_decls)
-                && matches!(argument, TyArg::Val(CtValue::Deferred(_)))
+                && argument.as_deferred().is_some()
             {
                 continue;
             }
@@ -435,9 +434,12 @@ impl StructDeclaration {
                         callable_default: None,
                         ..
                     },
-                    TyArg::Val(value),
-                ) if !decl.binds_callables() && !matches!(value, CtValue::Deferred(_)) => {
-                    bindings.bind(id.clone(), context.constant(value.clone()).ok()?);
+                    argument,
+                ) if argument.is_value()
+                    && !decl.binds_callables()
+                    && argument.as_deferred().is_none() =>
+                {
+                    bindings.bind(id.clone(), argument.binding(&context)?);
                 }
                 _ => return None,
             }
@@ -448,11 +450,11 @@ impl StructDeclaration {
             bindings.bind_type(binder.id, ty);
         }
         let mut deferred = Vec::new();
-        for (binder, value) in member.values {
-            match value {
-                CtValue::Deferred(_) => deferred.push((binder.id, value)),
-                CtValue::Expr(read) => bindings.bind(binder.id, read),
-                value => bindings.bind(binder.id, context.constant(value).ok()?),
+        for (binder, argument) in member.values {
+            if argument.as_deferred().is_some() {
+                deferred.push((binder.id, argument));
+            } else {
+                bindings.bind(binder.id, argument.binding(&context)?);
             }
         }
         let template =
@@ -1102,6 +1104,7 @@ fn sorted_map<K: Ord + serde::Serialize, V: serde::Serialize, S: serde::Serializ
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mojito_types::ct::CtValue;
     use mojito_types::symbol_ref::SymbolRef;
     use mojito_types::types::TyKind;
 
@@ -1173,7 +1176,7 @@ mod tests {
     /// The whole application `IteratorType[mutable, origin]` of [`bag`]'s
     /// member.
     fn applied(mutable: bool, origin: Origin) -> [TyArg; 2] {
-        [TyArg::Val(CtValue::Bool(mutable)), TyArg::Origin(origin)]
+        [TyArg::value(CtValue::Bool(mutable)), TyArg::Origin(origin)]
     }
 
     /// The decls of `BagIter[mut: Bool, //, o: Origin[mut=mut]]`.
@@ -1212,7 +1215,7 @@ mod tests {
         );
         TyKind::Struct(
             SymbolRef::new("BagIter"),
-            vec![TyArg::Val(CtValue::Expr(read)), TyArg::Origin(origin)],
+            vec![TyArg::expr(read), TyArg::Origin(origin)],
         )
         .into()
     }
@@ -1286,10 +1289,7 @@ mod tests {
                 "n",
                 mojito_types::param_expr::MetaTy::Value(Ty::int()),
             );
-            (
-                AssociatedParameter::Value(u),
-                TyArg::Val(CtValue::Expr(read)),
-            )
+            (AssociatedParameter::Value(u), TyArg::expr(read))
         } else {
             (AssociatedParameter::Type(u.clone()), TyArg::Ty(param_ty(u)))
         };
@@ -1347,13 +1347,13 @@ mod tests {
             boxed.associated_type(
                 &[TyArg::Ty(Ty::bool())],
                 "Wrap",
-                &[TyArg::Val(CtValue::Int(3))],
+                &[TyArg::value(CtValue::Int(3))],
                 &no_decls
             ),
             Some(
                 TyKind::Struct(
                     SymbolRef::new("Pair"),
-                    vec![TyArg::Ty(Ty::bool()), TyArg::Val(CtValue::Int(3))]
+                    vec![TyArg::Ty(Ty::bool()), TyArg::value(CtValue::Int(3))]
                 )
                 .into()
             ),
@@ -1378,7 +1378,7 @@ mod tests {
             TyKind::Struct(
                 SymbolRef::new("BagIter"),
                 vec![
-                    TyArg::Val(CtValue::Bool(mutable)),
+                    TyArg::value(CtValue::Bool(mutable)),
                     TyArg::Origin(Origin::Static),
                 ],
             )
@@ -1395,18 +1395,18 @@ mod tests {
                 Some(closed(mutable)),
             );
         }
-        let deferred = CtValue::Deferred(member_mut());
+        let deferred = TyArg::deferred(member_mut());
         assert_eq!(
             bag.associated_type(
                 &instance,
                 "IteratorType",
-                &[TyArg::Val(deferred.clone()), TyArg::Origin(Origin::Unbound)],
+                &[deferred.clone(), TyArg::Origin(Origin::Unbound)],
                 &decls_of
             ),
             Some(
                 TyKind::Struct(
                     SymbolRef::new("BagIter"),
-                    vec![TyArg::Val(deferred), TyArg::Origin(Origin::Unbound)],
+                    vec![deferred, TyArg::Origin(Origin::Unbound)],
                 )
                 .into()
             ),
@@ -1434,7 +1434,7 @@ mod tests {
             Some(Ok(AssociatedMember {
                 template: over("BagIter", Origin::Param(OriginParamId(1))),
                 types: Vec::new(),
-                values: vec![(member_mut(), CtValue::Bool(false))],
+                values: vec![(member_mut(), TyArg::value(CtValue::Bool(false)))],
             })),
         );
     }

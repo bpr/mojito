@@ -25,7 +25,7 @@ use crate::checked::{
     ComptimeIteration, GenericSite, SemanticAdjustment, WalkResult, Walked,
 };
 use crate::unit::LoweringUnit;
-use mojito_types::ct::{CtValue, FuncSymbolRef};
+use mojito_types::ct::FuncSymbolRef;
 use mojito_types::origin::OwnerId;
 use mojito_types::param_expr::{ParamExpr, ParamId, ParamRef};
 use mojito_types::symbol_ref::SymbolRef;
@@ -1005,12 +1005,12 @@ fn binder_uses(tables: &CheckedTables, def: &CheckedDef, in_scope: &BinderScope)
                     _ => Vec::new(),
                 };
                 for argument in param_args.into_iter().filter_map(attribute) {
-                    match argument {
-                        TyArg::Ty(ty) | TyArg::Val(CtValue::Type(ty)) => {
-                            types.push(ty.clone());
-                        }
-                        TyArg::Val(CtValue::Expr(expr)) => exprs.push(expr.clone()),
-                        TyArg::Val(_) | TyArg::Origin(_) => {}
+                    if let Some(expr) = argument.as_residual() {
+                        exprs.push(expr.clone());
+                    } else if let TyArg::Ty(ty) = argument {
+                        types.push(ty.clone());
+                    } else if let Some(ty) = argument.as_type_value() {
+                        types.push(ty.clone());
                     }
                 }
                 for adjustment in &expression.adjustments {

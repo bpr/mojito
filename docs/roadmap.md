@@ -587,34 +587,6 @@ slice.
     syntax-built reader is deleted).
   - Model: Opus, Not Planned.
 
-- [ ] **R2753 Mono, symbol keys, checked metadata, and analysis hold a
-  residual as `CtValue::Expr`**
-
-  The elaborator and the crates around it build and read `TyArg::Val` by
-  its payload, and keep residuals in `CtValue` maps.
-  - Sites: `native/mono/{substitute, availability, unify, symbolic,
-    specializer, infer, catalog, instances}.rs` and `mono/tests.rs` (57
-    `TyArg::Val`, 22 `CtValue::Expr`); `mojito-symbol/src/symbol.rs`
-    (10, 6); `mojito-checked` `declaration.rs` and `closure_uses.rs`
-    (14, 4); `mojito-analysis` `inline_parametric.rs` and
-    `unused_params.rs` (13, 3); `mojito-vm` `dispatch.rs`; and
-    `mojito-pliron` `lower/externs.rs`.
-  - `mono.rs`'s `values: HashMap<ParamRef, CtValue>`, `symbolic.rs`'s
-    result, and `substitute.rs`'s `closed_argument` hold a `ParamExpr`.
-  - `InstanceArg::Value` (`symbol.rs`) holds a `ParamExpr`, and
-    `value_argument_raw` keeps every key spelling.
-  - The `ConstraintOperand::Value(CtValue::Expr)` arms in
-    `availability.rs` and `specializer.rs` are deleted.
-  - `AddressSpaceSlot::{of_value, value, into_value}`
-    (`mojito-types/src/types.rs`) are deleted once `substitute.rs` reads
-    `of_argument`.
-  - Probe: the common probes print as before on both backends, and the
-    function names of `comptime_application_argument.mojo` and
-    `application_type_pack.mojo` are unchanged.
-  - Plan: `docs/comptime-evaluator-plan.md` §D7, step E.
-  - Depends on R2752.
-  - Model: Opus, Planned.
-
 - [ ] **R2754 An open type list has two spellings in a type's value
   argument**
 
@@ -642,6 +614,10 @@ slice.
   - The verifier's `solved_packs` (`verify/intrinsics.rs`) and
     `arguments_compatible` (`verify/types.rs`) already read a pack's list
     through `type_list_elements`; re-check them against the tabulation.
+  - So do the elaborator's two readers of a residual element inside a
+    value list: `infer.rs`' value-pack list walk and `substitute_arg`'s
+    mixed-list arm (`substitute.rs`), both through
+    `value_list_elements`.
   - Probe: the common probes, the four `comptime_if_overload_pack_*.mojo`
     fixtures, and `callable_pack_cases.mojo` print as before on both
     backends, and R2753's key check is unchanged.
@@ -665,8 +641,16 @@ slice.
     `value_arg` writer and reader; and the VM's `vm.rs` and
     `crossing.rs` arms.
   - A placeholder (`Deferred`, `RemovedArg`) is a constant node built by
-    a new `ParamContext::placeholder`. A function symbol over a binder is
+    a new `ParamContext::placeholder`, which absorbs
+    `ParamContext::removed_argument`. A function symbol over a binder is
     held the same way until R2152 gives it a node.
+  - `ParamContext::elaborated_constant`, which the elaborator's bindings
+    and instance keys go through, loses its `CtValue::Expr` arm.
+  - The nested `CtValue::Expr` arms of `specialization_value_is_closed`
+    and `encode_specialization_value` (`mojito-symbol`) go with the
+    variant.
+  - The elaborator's `ct_bindings` keeps leaving out a constant still
+    holding an application unevaluated until R2152 lifts it.
   - The `Expr` arms of `MetaTy::of_value`, `ct_value_symbolic_in`,
     `value_decorated`, and the `CtValue` display go.
   - Bump `PACKAGE_FORMAT`: the encoding of a value argument changes.
@@ -701,6 +685,9 @@ slice.
     and an origin's `mut=` slot (`origin_mutability_slot`,
     `OriginBindings::{mutabilities, read_mutabilities}`,
     `StructBracket::mutabilities`).
+  - So do `AssociatedMember::values` (`mojito-checked`
+    `declaration.rs`) and `bind_mutability_reads`' bound list
+    (`mojito-types`), which hold a deferred `mut=` slot.
   - `ParamBindings::from_named_arguments` folds back into
     `from_named_values`, and `TyArg::binding` into the payload read.
   - Probe: §D7's common probes print as before.

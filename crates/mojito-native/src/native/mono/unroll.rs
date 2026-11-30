@@ -192,7 +192,7 @@ impl Specializer<'_> {
         let mut iterations = Vec::new();
         for iterator in iterators {
             let mut iteration = bindings.clone();
-            iteration.values.insert(op.binder.clone(), iterator);
+            iteration.bind_constant(op.binder.clone(), iterator);
             let looped = LoopBody {
                 body: &body,
                 has_next: &op.source.has_next,
@@ -570,7 +570,7 @@ impl Specializer<'_> {
         // step's iterator.
         let mut stepping = bindings.clone();
         loop {
-            stepping.values.insert(binder.clone(), iterator.clone());
+            stepping.bind_constant(binder.clone(), iterator.clone());
             match self.evaluated(template, &source.has_next, &stepping)? {
                 CtValue::Bool(false) => {
                     iterators.push(iterator);

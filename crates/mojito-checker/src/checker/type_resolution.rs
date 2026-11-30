@@ -3412,7 +3412,7 @@ impl Checker {
                     Some(binder)
                         if mojito_types::origin::Mutability::of_mut_argument(binder).is_some() =>
                     {
-                        argument_reads.push((decl.id().clone(), CtValue::Deferred(binder.clone())));
+                        argument_reads.push((decl.id().clone(), TyArg::deferred(binder.clone())));
                         None
                     }
                     Some(_) => None,

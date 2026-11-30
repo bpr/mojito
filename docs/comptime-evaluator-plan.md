@@ -415,11 +415,28 @@ sites.
       `Expr` operand (a folded one as its constant).
     - `ScopeWalk::value`'s `Expr` arm reads a residual element of a
       closed aggregate and is R2754's, with the four above.
-  - **E (R2753).** Mono and the crates around it move their sites onto
-    the API, and their own `CtValue` stores of a residual
-    (`InstanceArg::Value`, constraint operands) to `ParamExpr`. A site
-    that may read a type pack's element list asks `type_list_elements`
-    before `as_value` or `as_residual`.
+  - **E (landed, 2026-11-30, R2753).** The elaborator, `mojito-symbol`,
+    checked metadata, analysis, the VM, and the Pliron backend build and
+    read a value argument through the API. A site that may read a type
+    pack's element list asks `type_list_elements` before `as_value` or
+    `as_residual`.
+    - The elaborator's value bindings (`Bindings::values`) and instance
+      keys (`InstanceArg::Value`) hold a `ParamExpr`, as upstream binds
+      and keys by one attribute. A closed value goes through
+      `ParamContext::elaborated_constant`, which admits a function
+      symbol whose arguments keep a closed application unevaluated; a
+      closed application keyed unevaluated is the application itself
+      (`closed_argument` returns it). Every key spelling reads a
+      constant's value display, so instance names do not change.
+    - The residual `ConstraintOperand::Value(CtValue::Expr)` arms in
+      `availability.rs` and `specializer.rs` are gone: no producer
+      remains after B and D.
+    - `AddressSpaceSlot` reads and writes only a `TyArg`
+      (`of_argument`, `argument`).
+    - `ct_bindings` still leaves out a constant holding an application
+      unevaluated, as `ParamContext::constant` rejects it, until R2152.
+    - `AssociatedMember::values` and `bind_mutability_reads`' bound list
+      hold a `TyArg`, as the checker's maps do, until R2766.
   - **F (R2754).** An open type list has one form, the tabulation
     `ParamContext::type_list` builds, displayed and keyed by its elements.
     This is the one step that changes a representation.

@@ -648,7 +648,13 @@ impl<'a> Specializer<'a> {
             .structs
             .get(owner)?
             .argument_binders()
-            .map(|decl| bindings.values.get(&decl.binder()).cloned().map(TyArg::Val))
+            .map(|decl| {
+                bindings
+                    .values
+                    .get(&decl.binder())
+                    .cloned()
+                    .map(TyArg::expr)
+            })
             .collect::<Option<Vec<_>>>()?;
         let ty = Ty::new(TyKind::Struct(SymbolRef::new(owner), arguments));
         let closed = if simd {
@@ -1160,19 +1166,19 @@ impl<'a> Specializer<'a> {
             // An origin's `mut=` argument reading a parameter this instance
             // erased erases too, as the slot of a struct type it holds does
             // ([`super::substitute::substitute_ty`]): no origin decided it.
-            let reads_erased = |argument: &TyArg| match argument {
-                TyArg::Val(CtValue::Expr(read)) => read
-                    .free_parameters()
-                    .iter()
-                    .any(|parameter| bindings.removed.contains(parameter)),
-                _ => false,
+            let reads_erased = |argument: &TyArg| {
+                argument.as_residual().is_some_and(|read| {
+                    read.free_parameters()
+                        .iter()
+                        .any(|parameter| bindings.removed.contains(parameter))
+                })
             };
             let erase = |decls: &[ParamDecl], arguments: &mut [TyArg]| {
                 for (decl, argument) in decls.iter().zip(arguments) {
                     let erasable = removed.contains(decl.id())
                         || (decl.is_origin_mutability_binder(decls) && reads_erased(argument));
                     if erasable && substitute_arg(argument, &probe).is_err() {
-                        *argument = TyArg::Val(CtValue::RemovedArg);
+                        *argument = TyArg::value(CtValue::RemovedArg);
                     }
                 }
             };
@@ -1266,15 +1272,13 @@ impl<'a> Specializer<'a> {
             return Ok(cond.clone());
         }
         Ok(cond.map(&Clone::clone, &|operand| match operand {
-            ConstraintOperand::Expr(expr) | ConstraintOperand::Value(CtValue::Expr(expr)) => {
-                resolved
-                    .iter()
-                    .find(|(application, _)| application == expr)
-                    .map_or_else(
-                        || operand.clone(),
-                        |(_, value)| ConstraintOperand::Value(value.clone()),
-                    )
-            }
+            ConstraintOperand::Expr(expr) => resolved
+                .iter()
+                .find(|(application, _)| application == expr)
+                .map_or_else(
+                    || operand.clone(),
+                    |(_, value)| ConstraintOperand::Value(value.clone()),
+                ),
             other => other.clone(),
         }))
     }
@@ -1539,14 +1543,18 @@ impl<'a> Specializer<'a> {
         let mut called_values = Vec::with_capacity(called.len());
         for arg in called {
             let value = self.argument_value(template, arg, bindings)?;
-            called_values.push(value.ok_or_else(|| {
-                self.error(
+            called_values.push(
+                value
+                    .and_then(|value| value.as_constant().cloned())
+                    .ok_or_else(|| {
+                        self.error(
                     Some(template),
                     format!(
                         "compile-time application `{function}` reads an unresolved value `{arg}`"
                     ),
                 )
-            })?);
+                    })?,
+            );
         }
         let mut called = called_values;
         // The collector's run is the one list a call passes it, at its
@@ -1778,7 +1786,7 @@ impl<'a> Specializer<'a> {
         template: &str,
         arg: &ParamExpr,
         bindings: &Bindings,
-    ) -> Result<Option<CtValue>, MonoError> {
+    ) -> Result<Option<ParamExpr>, MonoError> {
         // A binder the instance is keyed by an application of passes that
         // application's value.
         if let ParamKind::DeclRef(reference) = arg.kind()
@@ -1790,12 +1798,13 @@ impl<'a> Specializer<'a> {
             return Ok(bindings.values.get(reference).cloned());
         }
         if let Some(value) = eval_ct(arg, bindings).ok().or_else(|| arg.frozen_struct()) {
-            return Ok(Some(value));
+            return Ok(value_binding(value));
         }
         let applied = self.applied(template, arg, bindings)?;
         Ok(eval_ct(&applied, bindings)
             .ok()
-            .or_else(|| applied.frozen_struct()))
+            .or_else(|| applied.frozen_struct())
+            .and_then(value_binding))
     }
 
     /// The binders a compile-time application of the nested body
@@ -2252,7 +2261,7 @@ impl<'a> Specializer<'a> {
             for argument in mojito_mir::mir::instruction_param_args_mut(&mut instruction) {
                 if let Some(expr) = &argument.expr {
                     argument.expr = Some(match symbolic::closed_argument(expr, bindings) {
-                        Ok(CtValue::Expr(closed)) if closed.is_closed_application() => closed,
+                        Ok(closed) if symbolic::is_closed_residual(&closed) => closed,
                         _ => self.applied(template, expr, bindings)?,
                     });
                 }
@@ -2565,7 +2574,10 @@ impl<'a> Specializer<'a> {
         // nested body's generator applied to the instance it is declared
         // in), which no folded constant holds.
         if let Some(reference) = value.as_decl_ref()
-            && let Some(function @ CtValue::FuncSymbol(_)) = bindings.values.get(reference)
+            && let Some(function @ CtValue::FuncSymbol(_)) = bindings
+                .values
+                .get(reference)
+                .and_then(ParamExpr::as_constant)
         {
             return Ok(Const::of_parameter_value(function, ty));
         }
@@ -3022,8 +3034,13 @@ impl<'a> Specializer<'a> {
                 (ParamDecl::Type { .. }, TyArg::Ty(ty)) => {
                     bind_enclosing_type(decl, &binder, ty.clone(), &mut bound);
                 }
-                (ParamDecl::Value { .. }, TyArg::Val(value)) => {
-                    bound.values.insert(binder, value.clone());
+                // A deferred slot binds nothing, so a read of the binder
+                // fails as unresolved.
+                (ParamDecl::Value { .. }, argument) if argument.as_deferred().is_some() => {}
+                (ParamDecl::Value { .. }, argument)
+                    if let Some(value) = argument_binding(argument) =>
+                {
+                    bound.values.insert(binder, value);
                 }
                 (ParamDecl::Origin { .. }, _) => {}
                 _ => {
@@ -5125,9 +5142,7 @@ fn type_operand(value: &ParamExpr) -> Option<ConstraintOperand> {
 fn constraint_expressions(constraint: &GenericConstraint) -> Vec<ParamExpr> {
     let expressions = std::cell::RefCell::new(Vec::new());
     let Ok(_) = constraint.try_map::<std::convert::Infallible>(&|operand| {
-        if let ConstraintOperand::Expr(expr) | ConstraintOperand::Value(CtValue::Expr(expr)) =
-            operand
-        {
+        if let ConstraintOperand::Expr(expr) = operand {
             expressions.borrow_mut().push(expr.clone());
         }
         Ok(operand.clone())

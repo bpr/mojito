@@ -32,7 +32,10 @@ pub(super) fn eval_reached_ct(expr: &ParamExpr, bindings: &Bindings) -> Result<C
 /// keys `S[h(3)]` by `#kgen.apply` and evaluates it only where a read of
 /// the binder materializes it. Nothing is run or recorded to run. Any other
 /// expression is [`eval_ct`]'s.
-pub(super) fn closed_argument(expr: &ParamExpr, bindings: &Bindings) -> Result<CtValue, MonoError> {
+pub(super) fn closed_argument(
+    expr: &ParamExpr,
+    bindings: &Bindings,
+) -> Result<ParamExpr, MonoError> {
     if let Some(applications) = &bindings.applications
         && let Ok(folded) = fold_ct(expr, bindings, false, None)
         && folded.as_constant().is_none()
@@ -40,9 +43,15 @@ pub(super) fn closed_argument(expr: &ParamExpr, bindings: &Bindings) -> Result<C
         && folded.is_closed()
         && applies_lowered(&folded, applications)
     {
-        return Ok(CtValue::Expr(folded));
+        return Ok(folded);
     }
-    eval_ct(expr, bindings)
+    ParamContext::detached()
+        .elaborated_constant(eval_ct(expr, bindings)?)
+        .map_err(|error| MonoError {
+            kind: MonoErrorKind::Unsupported,
+            function: None,
+            construct: error.to_string(),
+        })
 }
 
 /// `origin` with each cast mutability it carries
@@ -72,9 +81,9 @@ pub(super) fn closed_cast_origin(
     }
 }
 
-/// Whether `value` is a residual [`closed_argument`] keys an instance by.
-pub(super) fn is_closed_residual(value: &CtValue) -> bool {
-    matches!(value, CtValue::Expr(expr) if expr.is_closed_application())
+/// Whether `binding` is a residual [`closed_argument`] keys an instance by.
+pub(super) fn is_closed_residual(binding: &ParamExpr) -> bool {
+    binding.as_constant().is_none() && binding.is_closed_application()
 }
 
 /// The applications a value argument of a struct type embedded in `expr`
@@ -86,7 +95,7 @@ pub(super) fn keyed_applications(expr: &ParamExpr) -> Vec<(SymbolRef, Vec<ParamE
     let collect = |ty: &Ty| {
         if let Some((_, args)) = ty.kind().as_non_simd_struct() {
             for arg in args {
-                if let TyArg::Val(CtValue::Expr(value)) = arg {
+                if let Some(value) = arg.as_residual() {
                     value.visit(&mut |node| {
                         if let ParamKind::Apply { function, args } = node.kind() {
                             found.borrow_mut().push((function.clone(), args.clone()));
@@ -108,13 +117,17 @@ pub(super) fn keyed_applications(expr: &ParamExpr) -> Vec<(SymbolRef, Vec<ParamE
 /// The instance's solutions as parameter-expression bindings, each binder
 /// by its identity: a value binder's constant, and a type binder's closed
 /// type, which a type position inside an expression (a struct member's
-/// `TypeList.of[Trait=AnyType, NoneType, Self.T].values`) reads.
+/// `TypeList.of[Trait=AnyType, NoneType, Self.T].values`) reads. A value
+/// binder binds as `ParamContext::constant` admits its attribute: a
+/// constant still holding an application unevaluated is left out (R2152).
 pub(super) fn ct_bindings(bindings: &Bindings) -> ParamBindings {
-    let context = ParamContext::detached();
     let mut bound = ParamBindings::new();
     for (binder, value) in &bindings.values {
-        if let Ok(value) = context.constant(value.clone()) {
-            bound.bind(binder.id.clone(), value);
+        if !value
+            .as_constant()
+            .is_some_and(mojito_types::types::ct_value_is_symbolic)
+        {
+            bound.bind(binder.id.clone(), value.clone());
         }
     }
     for (binder, ty) in &bindings.types {
@@ -313,7 +326,7 @@ fn member_body(
             }
             // An origin binder's attribute erases from the instance.
             ParamKind::Origin(origin) => TyArg::Origin(origin.clone()),
-            _ => TyArg::Val(eval_ct(arg, bindings).map_err(unsupported)?),
+            _ => TyArg::value(eval_ct(arg, bindings).map_err(unsupported)?),
         };
         arguments.push(argument);
     }
@@ -388,9 +401,13 @@ pub(super) fn is_symbolic(ty: &Ty) -> bool {
 pub(super) fn arg_has_symbolic(arg: &TyArg) -> bool {
     match arg {
         TyArg::Ty(ty) => is_symbolic(ty),
-        TyArg::Val(value) if is_closed_residual(value) => false,
-        TyArg::Val(CtValue::Expr(_) | CtValue::Deferred(_)) => true,
-        TyArg::Val(_) | TyArg::Origin(_) => false,
+        TyArg::Origin(_) => false,
+        value @ TyArg::Val(_) => {
+            value
+                .as_residual()
+                .is_some_and(|expr| !expr.is_closed_application())
+                || value.as_deferred().is_some()
+        }
     }
 }
 pub(super) fn function_types(function: &MirFunction) -> impl Iterator<Item = &Ty> {

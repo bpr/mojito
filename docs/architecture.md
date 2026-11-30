@@ -8898,7 +8898,10 @@ point where a slot declared in a loop is uninitialized again.
   `#kgen.apply` (`symbolic::closed_argument`, R1736): a struct type
   argument, a default, a call's bracket argument, and a checker-recorded
   solution all bind it so (a value pack's element list still holds values),
-  and `instance_symbol` spells it `$A…`, apart from any value. `bind_value`
+  and `instance_symbol` spells it `$A…`, apart from any value. The binding
+  (`Bindings::values`) and the key (`InstanceArg::Value`) hold that
+  application as a `ParamExpr`, and any other value as its constant
+  (`ParamContext::elaborated_constant`). `bind_value`
   compares two residuals structurally; where one site keeps a checked
   expression's application and another has evaluated it, the residual
   binds, unless the application's known answer differs, so the key does

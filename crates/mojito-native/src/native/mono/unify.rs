@@ -32,7 +32,9 @@ pub(super) fn owner_argument(
     target: &str,
 ) -> Result<InstanceArg, MonoError> {
     if decl.is_origin_mutability_binder(decls) && !bindings.values.contains_key(&decl.binder()) {
-        return Ok(InstanceArg::Value(CtValue::RemovedArg));
+        return Ok(InstanceArg::Value(
+            ParamContext::detached().removed_argument(),
+        ));
     }
     bound_argument(decl, bindings, target)
 }
@@ -54,7 +56,7 @@ pub(super) fn bound_argument(
             .values
             .get(&decl.binder())
             .cloned()
-            .or_else(|| decl.pack_value())
+            .or_else(|| decl.pack_value().and_then(value_binding))
             .map(InstanceArg::Value),
         ParamDecl::Origin { .. } => None,
     }
@@ -92,13 +94,21 @@ pub(super) fn owner_instance_ty(
                 if elementwise {
                     arguments.extend(elements.into_iter().map(InstanceArg::Ty));
                 } else {
-                    arguments.push(InstanceArg::Value(CtValue::Tuple(
-                        elements.into_iter().map(CtValue::Type).collect(),
-                    )));
+                    let list =
+                        argument_binding(&TyArg::type_list(elements)).ok_or_else(|| MonoError {
+                            kind: MonoErrorKind::Unsupported,
+                            function: Some(template.to_string()),
+                            construct: format!(
+                                "monomorphization cannot resolve parameter `{}`",
+                                decl.name()
+                            ),
+                        })?;
+                    arguments.push(InstanceArg::Value(list));
                 }
             }
             // An elementwise struct spells its pack's elements alone.
-            (_, InstanceArg::Value(value)) if elementwise && ParamDecl::is_pack_value(&value) => {}
+            (_, InstanceArg::Value(value))
+                if elementwise && value.as_constant().is_some_and(ParamDecl::is_pack_value) => {}
             (_, argument) => arguments.push(argument),
         }
     }
@@ -107,7 +117,7 @@ pub(super) fn owner_instance_ty(
         .into_iter()
         .map(|argument| match argument {
             InstanceArg::Ty(ty) => TyArg::Ty(ty),
-            InstanceArg::Value(value) => TyArg::Val(value),
+            InstanceArg::Value(value) => TyArg::expr(value),
         })
         .collect();
     Ok(TyKind::Struct(SymbolRef::new(name), ty_arguments).into())
@@ -140,6 +150,7 @@ pub(super) fn bind_explicit_value_arguments(
                     && bindings
                         .values
                         .get(&declaration.binder())
+                        .and_then(ParamExpr::as_constant)
                         .is_some_and(|bound| !mojito_types::types::ct_value_is_symbolic(bound)) => {
             }
             ParamDecl::Value { name, .. } => {
@@ -154,14 +165,22 @@ pub(super) fn bind_explicit_value_arguments(
                     .filter(|_| !variadic)
                     .and_then(|expr| closed_argument(expr, enclosing).ok())
                     .filter(is_closed_residual);
+                let not_constant = || MonoError {
+                    kind: MonoErrorKind::Unsupported,
+                    function: Some(target.to_string()),
+                    construct: format!("value parameter `{name}` is not compile-time constant"),
+                };
                 let value = match (residual, constant_values.get(&value_reg.0), &argument.expr) {
                     (Some(residual), _, _) => residual,
-                    (None, Some(value), _) => value.clone(),
+                    (None, Some(value), _) => {
+                        value_binding(value.clone()).ok_or_else(not_constant)?
+                    }
                     (None, None, Some(expr)) if variadic => {
-                        eval_ct(expr, enclosing).map_err(|mut error| {
+                        value_binding(eval_ct(expr, enclosing).map_err(|mut error| {
                             error.function.get_or_insert_with(|| target.to_string());
                             error
-                        })?
+                        })?)
+                        .ok_or_else(not_constant)?
                     }
                     (None, None, Some(expr)) => {
                         closed_argument(expr, enclosing).map_err(|mut error| {
@@ -180,40 +199,27 @@ pub(super) fn bind_explicit_value_arguments(
                     // callable the caller took as a runtime parameter)
                     // binds nothing.
                     (None, None, None) if removed.contains(declaration.id()) => continue,
-                    (None, None, None) => {
-                        return Err(MonoError {
-                            kind: MonoErrorKind::Unsupported,
-                            function: Some(target.to_string()),
-                            construct: format!(
-                                "value parameter `{name}` is not compile-time constant"
-                            ),
-                        });
-                    }
+                    (None, None, None) => return Err(not_constant()),
                 };
                 let binder = declaration.binder();
+                if !variadic {
+                    bindings.values.insert(binder, value);
+                    continue;
+                }
                 // A caller's pack forwarded whole (`total[*vs]()`) is its
                 // list, every element of it an argument.
-                let values = match value {
-                    CtValue::Tuple(elements)
-                        if variadic
-                            && argument.expr.as_ref().is_some_and(|expr| {
-                                matches!(
-                                    expr.meta(),
-                                    mojito_types::param_expr::MetaTy::ParamList(_)
-                                )
-                            }) =>
+                let values = match value.as_constant() {
+                    Some(CtValue::Tuple(elements))
+                        if argument.expr.as_ref().is_some_and(|expr| {
+                            matches!(expr.meta(), mojito_types::param_expr::MetaTy::ParamList(_))
+                        }) =>
                     {
-                        elements
+                        elements.clone()
                     }
-                    value => vec![value],
+                    Some(value) => vec![value.clone()],
+                    None => return Err(not_constant()),
                 };
-                if !variadic {
-                    if let Some(value) = values.into_iter().next() {
-                        bindings.values.insert(binder, value);
-                    }
-                } else if let Some((_, elements)) =
-                    packs.iter_mut().find(|(pack, _)| *pack == binder)
-                {
+                if let Some((_, elements)) = packs.iter_mut().find(|(pack, _)| *pack == binder) {
                     elements.extend(values);
                 } else {
                     packs.push((binder, values));
@@ -235,16 +241,10 @@ pub(super) fn bind_explicit_value_arguments(
             .and_then(|decl| ParamDecl::pack_list(decls, decl));
         match list {
             Some(list) => {
-                bindings
-                    .values
-                    .insert(list.binder(), CtValue::Tuple(elements));
-                bindings
-                    .values
-                    .insert(binder, ParamDecl::parameter_list_value());
+                bindings.bind_constant(list.binder(), CtValue::Tuple(elements));
+                bindings.bind_constant(binder, ParamDecl::parameter_list_value());
             }
-            None => {
-                bindings.values.insert(binder, CtValue::Tuple(elements));
-            }
+            None => bindings.bind_constant(binder, CtValue::Tuple(elements)),
         }
     }
     Ok(())
@@ -279,13 +279,18 @@ pub(super) fn apply_defaults(
             } if !bindings.values.contains_key(&decl.binder()) => {
                 // A literal default binds at its declared type, as a supplied
                 // argument's constant register reads.
-                let value = match closed_argument(default, bindings)? {
-                    CtValue::IntLiteral(literal) if !ty.is_int_literal() => literal
-                        .to_i64()
-                        .map_or(CtValue::IntLiteral(literal), CtValue::Int),
-                    value => value,
-                };
-                bindings.values.insert(decl.binder(), value);
+                let closed = closed_argument(default, bindings)?;
+                match closed.as_constant() {
+                    Some(CtValue::IntLiteral(literal)) if !ty.is_int_literal() => {
+                        let narrowed = literal
+                            .to_i64()
+                            .map_or_else(|| CtValue::IntLiteral(literal.clone()), CtValue::Int);
+                        bindings.bind_constant(decl.binder(), narrowed);
+                    }
+                    _ => {
+                        bindings.values.insert(decl.binder(), closed);
+                    }
+                }
             }
             ParamDecl::Value {
                 callable_default: Some(default),
@@ -312,7 +317,7 @@ pub(super) fn bind_pack_values(decls: &[ParamDecl], bindings: &mut Bindings) {
             && !bindings.values.contains_key(&decl.binder())
             && let Some(value) = decl.pack_value()
         {
-            bindings.values.insert(decl.binder(), value);
+            bindings.bind_constant(decl.binder(), value);
         }
     }
 }
@@ -330,27 +335,23 @@ pub(super) fn bind_mutability_args(
         return;
     }
     for (decl, argument) in decls.iter().zip(arguments) {
-        let TyArg::Val(value) = argument else {
-            continue;
-        };
-        if !decl.is_origin_mutability_binder(decls) {
+        if !argument.is_value()
+            || !decl.is_origin_mutability_binder(decls)
+            || argument.as_residual().is_some()
+        {
             continue;
         }
-        match value {
-            CtValue::Expr(_) => {}
-            // An erased slot leaves the binder unbound, as an erased
-            // instance's `_REMOVED_ARG` leaves any parameter; so does a
-            // deferred one, which [`owner_argument`] erases from the
-            // instance.
-            CtValue::RemovedArg | CtValue::Deferred(_) => {
-                let binder = decl.binder();
-                if !bindings.values.contains_key(&binder) && !bindings.removed.contains(&binder) {
-                    bindings.removed.push(binder);
-                }
+        // An erased slot leaves the binder unbound, as an erased
+        // instance's `_REMOVED_ARG` leaves any parameter; so does a
+        // deferred one, which [`owner_argument`] erases from the
+        // instance.
+        if argument.is_removed() || argument.as_deferred().is_some() {
+            let binder = decl.binder();
+            if !bindings.values.contains_key(&binder) && !bindings.removed.contains(&binder) {
+                bindings.removed.push(binder);
             }
-            _ => {
-                bindings.values.insert(decl.binder(), value.clone());
-            }
+        } else if let Some(binding) = argument_binding(argument) {
+            bindings.values.insert(decl.binder(), binding);
         }
     }
 }
@@ -362,9 +363,7 @@ pub(super) fn bind_ty_args(
 ) -> Result<(), String> {
     // A struct keyed on its lone pack applied element by element
     // (`Row[Int, Bool]`) binds the pack to every element.
-    let declared = args
-        .iter()
-        .any(|argument| matches!(argument, TyArg::Val(value) if ParamDecl::is_pack_value(value)));
+    let declared = args.iter().any(TyArg::is_pack_value);
     if let Some(decl) = ParamDecl::sole_type_pack(decls)
         && !declared
         && !matches!(args, [TyArg::Val(_)])
@@ -385,7 +384,7 @@ pub(super) fn bind_ty_args(
         if let Some(visible) = decls.iter().find(|visible| visible.is_type_pack())
             && let Some(value) = visible.pack_value()
         {
-            bindings.values.insert(visible.binder(), value);
+            bindings.bind_constant(visible.binder(), value);
         }
         return Ok(());
     }
@@ -396,7 +395,7 @@ pub(super) fn bind_ty_args(
     {
         return bind_ty_args(
             decls,
-            &[argument.clone(), TyArg::Val(ParamDecl::type_list_value())],
+            &[argument.clone(), TyArg::value(ParamDecl::type_list_value())],
             bindings,
         );
     }
@@ -404,21 +403,25 @@ pub(super) fn bind_ty_args(
         match (decl, arg) {
             // An erased argument binds nothing: its parameter is one the
             // instance's identity does not hold.
-            (_, TyArg::Val(CtValue::RemovedArg)) => bindings.removed.push(decl.binder()),
+            (_, arg) if arg.is_removed() => bindings.removed.push(decl.binder()),
             // A pack bound whole: its element tuple, or the runtime pack a
             // forwarding application spells.
-            (ParamDecl::Type { variadic: true, .. }, TyArg::Val(CtValue::Tuple(elements))) => {
-                let elements = elements
-                    .iter()
-                    .map(|element| match element {
-                        CtValue::Type(ty) => Ok(ty.clone()),
-                        other => Err(format!(
-                            "element `{other}` of the pack `{}` is not a type",
-                            decl.name()
-                        )),
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
+            (ParamDecl::Type { variadic: true, .. }, arg)
+                if let Some(elements) = arg.type_list_elements() =>
+            {
                 bind_pack(&decl.binder(), elements, bindings);
+            }
+            (ParamDecl::Type { variadic: true, .. }, arg)
+                if let Some(elements) = arg.value_list_elements() =>
+            {
+                let other = elements
+                    .iter()
+                    .find(|element| !matches!(element.as_value(), Some(CtValue::Type(_))))
+                    .unwrap_or(arg);
+                return Err(format!(
+                    "element `{other}` of the pack `{}` is not a type",
+                    decl.name()
+                ));
             }
             (ParamDecl::Type { variadic: true, .. }, TyArg::Ty(pack))
                 if let TyKind::RuntimePack(elements) = pack.kind() =>
@@ -426,8 +429,8 @@ pub(super) fn bind_ty_args(
                 bind_pack(&decl.binder(), elements.clone(), bindings);
             }
             (ParamDecl::Type { .. }, TyArg::Ty(ty)) => bind_type(&decl.binder(), ty, bindings)?,
-            (ParamDecl::Value { .. }, TyArg::Val(value)) => {
-                bind_value(&decl.binder(), value, bindings)?;
+            (ParamDecl::Value { .. }, arg) if arg.is_value() => {
+                bind_value(&decl.binder(), arg, bindings)?;
             }
             (_, TyArg::Origin(_)) => {}
             _ => {
@@ -451,7 +454,7 @@ pub(super) fn bind_pack(binder: &ParamRef, elements: Vec<Ty>, bindings: &mut Bin
         .into_iter()
         .map(|element| mojito_types::types::default_literal(&element))
         .collect();
-    bindings.values.insert(
+    bindings.bind_constant(
         binder.clone(),
         CtValue::Tuple(
             elements
@@ -486,26 +489,29 @@ pub(super) fn bind_type(binder: &ParamRef, ty: &Ty, bindings: &mut Bindings) -> 
     Ok(())
 }
 
-/// Bind the value binder `binder` to `value`, unless `bindings` already
-/// bind it; an erased earlier binding ([`CtValue::RemovedArg`]) names no
-/// value, as upstream's `_REMOVED_ARG` keys nothing, so a value replaces it
-/// and never yields to it.
+/// Bind the value binder `binder` to the value argument `value`, unless
+/// `bindings` already bind it; an erased earlier binding
+/// ([`CtValue::RemovedArg`]) names no value, as upstream's `_REMOVED_ARG`
+/// keys nothing, so a value replaces it and never yields to it.
 pub(super) fn bind_value(
     binder: &ParamRef,
-    value: &CtValue,
+    value: &TyArg,
     bindings: &mut Bindings,
 ) -> Result<(), String> {
     // A closed application keys the instance unevaluated
     // ([`closed_argument`]).
-    if matches!(value, CtValue::Expr(_) | CtValue::Deferred(_)) && !is_closed_residual(value) {
-        return Err(format!("solution for `{}` is not constant", binder.name));
-    }
+    let binding = value
+        .as_residual()
+        .is_none_or(ParamExpr::is_closed_application)
+        .then(|| argument_binding(value))
+        .flatten()
+        .ok_or_else(|| format!("solution for `{}` is not constant", binder.name))?;
     match bindings.values.get(binder) {
-        Some(_) if matches!(value, CtValue::RemovedArg) => {}
-        Some(CtValue::RemovedArg) | None => {
-            bindings.values.insert(binder.clone(), value.clone());
+        Some(_) if is_removed_binding(&binding) => {}
+        Some(bound) if !is_removed_binding(bound) => {}
+        _ => {
+            bindings.values.insert(binder.clone(), binding);
         }
-        Some(_) => {}
     }
     Ok(())
 }
@@ -516,13 +522,13 @@ pub(super) fn bind_value(
 fn resolve_callable_default(
     default: &CallableDefault,
     bindings: &Bindings,
-) -> Result<Option<CtValue>, MonoError> {
+) -> Result<Option<ParamExpr>, MonoError> {
     match default {
         // A specialization's arguments may read an earlier binder
         // (`twice[k]`), which closes under the instance's bindings.
-        CallableDefault::Symbol(symbol) => Ok(Some(CtValue::FuncSymbol(substitute_func_ref(
-            symbol, bindings,
-        )?))),
+        CallableDefault::Symbol(symbol) => Ok(value_binding(CtValue::FuncSymbol(
+            substitute_func_ref(symbol, bindings)?,
+        ))),
         CallableDefault::Parameter(parameter) => Ok(bindings.values.get(parameter).cloned()),
         CallableDefault::If {
             condition,

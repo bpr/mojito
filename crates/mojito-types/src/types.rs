@@ -479,16 +479,9 @@ impl AddressSpaceSlot {
         Ok(address_space_index(&space).map_or(Self::Expr(space), Self::Known))
     }
 
-    /// The slot a parameter value denotes: a closed `AddressSpace` value's
-    /// space, or a symbolic one's expression. `None` for any other value.
-    pub fn of_value(value: &CtValue) -> Option<Self> {
-        match value {
-            CtValue::Expr(expr) => Self::of(expr.clone()).ok(),
-            closed => address_space_of_value(closed).map(Self::Known),
-        }
-    }
-
-    /// The slot a value argument denotes ([`Self::of_value`]).
+    /// The slot a value argument denotes: a closed `AddressSpace` value's
+    /// space, or a symbolic one's expression. `None` for any other
+    /// argument.
     pub fn of_argument(argument: &TyArg) -> Option<Self> {
         match (argument.as_value(), argument.as_residual()) {
             (Some(closed), _) => address_space_of_value(closed).map(Self::Known),
@@ -526,19 +519,6 @@ impl AddressSpaceSlot {
     /// Whether only an instantiation can say which space it is.
     pub fn is_symbolic(&self) -> bool {
         self.known().is_none()
-    }
-
-    /// The `AddressSpace` value the slot holds, as a parameter value.
-    pub fn value(&self) -> CtValue {
-        self.clone().into_value()
-    }
-
-    /// [`AddressSpaceSlot::value`], consuming the slot.
-    pub fn into_value(self) -> CtValue {
-        match self {
-            Self::Known(space) => address_space_value(space),
-            Self::Expr(space) => CtValue::Expr(space),
-        }
     }
 
     /// The expression a symbolic slot holds.
@@ -6028,7 +6008,7 @@ pub fn defer_mutability_reads<'a>(
 /// binder read ([`crate::origin::Mutability::mut_argument`]) is.
 pub fn bind_mutability_reads<'a>(
     ty: &Ty,
-    bound: &[(crate::param_expr::ParamId, CtValue)],
+    bound: &[(crate::param_expr::ParamId, TyArg)],
     decls_of: &impl Fn(&str) -> Option<&'a [ParamDecl]>,
 ) -> Ty {
     if bound.is_empty() {
@@ -6038,7 +6018,7 @@ pub fn bind_mutability_reads<'a>(
         let Some(params) = decls_of(name) else {
             return arguments;
         };
-        let values: Vec<Option<CtValue>> = ParamDecl::aligned_pairs(params, &arguments)
+        let values: Vec<Option<TyArg>> = ParamDecl::aligned_pairs(params, &arguments)
             .map(|(decl, argument)| match argument.as_residual() {
                 Some(read) if decl.is_origin_mutability_binder(params) => {
                     let read = read.as_decl_ref()?;
@@ -6056,7 +6036,7 @@ pub fn bind_mutability_reads<'a>(
         arguments
             .into_iter()
             .zip(values)
-            .map(|(argument, value)| value.map_or(argument, TyArg::value))
+            .map(|(argument, value)| value.unwrap_or(argument))
             .collect()
     })
 }
@@ -11473,17 +11453,17 @@ mod pointer_application_tests {
         Ty::new(TyKind::Struct(SymbolRef::from(LangItem::Pointer), args))
     }
 
-    fn pointer_args(mutable: CtValue, origin: Origin, space: CtValue) -> Vec<TyArg> {
+    fn pointer_args(mutable: CtValue, origin: Origin, space: TyArg) -> Vec<TyArg> {
         vec![
             TyArg::Val(mutable),
             TyArg::Ty(Ty::int()),
             TyArg::Origin(origin),
-            TyArg::Val(space),
+            space,
         ]
     }
 
-    fn generic() -> CtValue {
-        AddressSpaceSlot::GENERIC.value()
+    fn generic() -> TyArg {
+        AddressSpaceSlot::GENERIC.argument()
     }
 
     /// The declaration's own `mut` binder, which its `Self` spells.
@@ -11529,7 +11509,7 @@ mod pointer_application_tests {
             application(pointer_args(
                 CtValue::Bool(false),
                 Origin::Static,
-                address_space_value(3),
+                TyArg::value(address_space_value(3)),
             )),
             Ty::pointer(
                 Ty::int(),
@@ -11561,7 +11541,7 @@ mod pointer_application_tests {
             application(pointer_args(
                 CtValue::Deferred(declared_mut()),
                 Origin::Param(id),
-                space.value(),
+                space.argument(),
             )),
             Ty::pointer(Ty::int(), Origin::Param(id), Mutability::Param(id), space)
         );

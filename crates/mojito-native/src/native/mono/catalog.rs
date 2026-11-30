@@ -196,7 +196,7 @@ impl StructCatalog {
         &self,
         name: &str,
         arguments: &'a [TyArg],
-        close: impl Fn(&CtValue, Option<&mojito_types::origin::Origin>) -> Option<CtValue>,
+        close: impl Fn(&TyArg, Option<&mojito_types::origin::Origin>) -> Option<TyArg>,
     ) -> std::borrow::Cow<'a, [TyArg]> {
         let Some(declaration) = self.declaration(name).filter(|declaration| {
             declaration.param_decls.len() == arguments.len()
@@ -228,11 +228,13 @@ impl StructCatalog {
                 .iter()
                 .zip(arguments)
                 .map(|(decl, argument)| match argument {
-                    TyArg::Val(value) if decl.is_origin_mutability_binder(decls) => {
-                        TyArg::Val(match value {
-                            CtValue::Bool(_) | CtValue::RemovedArg => value.clone(),
-                            _ => close(value, governed(decl)).unwrap_or(CtValue::RemovedArg),
-                        })
+                    TyArg::Val(_) if decl.is_origin_mutability_binder(decls) => {
+                        if argument.as_bool().is_some() || argument.is_removed() {
+                            argument.clone()
+                        } else {
+                            close(argument, governed(decl))
+                                .unwrap_or_else(|| TyArg::value(CtValue::RemovedArg))
+                        }
                     }
                     _ => argument.clone(),
                 })

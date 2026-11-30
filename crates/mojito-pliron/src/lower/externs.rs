@@ -20,8 +20,8 @@ impl FnLowering<'_> {
         args: &[Reg],
         instantiated: &[TyArg],
     ) -> Result<(), PlironError> {
-        let name = match instantiated.first() {
-            Some(TyArg::Val(mojito_types::ct::CtValue::Str(name))) => Some(name.as_str()),
+        let name = match instantiated.first().and_then(TyArg::as_value) {
+            Some(mojito_types::ct::CtValue::Str(name)) => Some(name.as_str()),
             _ => None,
         };
         let Some(row) = name.and_then(ffi::callee) else {

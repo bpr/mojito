@@ -4552,13 +4552,14 @@ fn subscript_parameter_arguments(
                     .and_then(|reg| defined_constant(reg_types, preceding, reg)),
                 &argument.expr,
             ) {
-                (Some(Const::Int(value)), _) => Some(CtValue::Int(*value)),
-                (Some(Const::IntLiteral(literal)), _) => literal.to_i64().map(CtValue::Int),
-                (Some(Const::Bool(value)), _) => Some(CtValue::Bool(*value)),
-                (_, Some(expr)) => Some(CtValue::Expr(expr.clone())),
+                (Some(Const::Int(value)), _) => Some(TyArg::value(CtValue::Int(*value))),
+                (Some(Const::IntLiteral(literal)), _) => literal
+                    .to_i64()
+                    .map(|value| TyArg::value(CtValue::Int(value))),
+                (Some(Const::Bool(value)), _) => Some(TyArg::value(CtValue::Bool(*value))),
+                (_, Some(expr)) => Some(TyArg::expr(expr.clone())),
                 _ => None,
             }
-            .map(TyArg::Val)
         })
         .collect()
 }
@@ -4670,12 +4671,10 @@ fn owner_binder_arguments<'a>(
     arguments: &'a [TyArg],
 ) -> Option<Cow<'a, [TyArg]>> {
     if let Some(mut declared) = mojito_types::types::lone_pack_arguments(decls, arguments) {
-        if let Some(TyArg::Val(CtValue::Tuple(elements))) = declared.first_mut() {
-            for element in elements {
-                if let CtValue::Type(ty) = element {
-                    *ty = default_literal(ty);
-                }
-            }
+        if let Some(first) = declared.first_mut()
+            && let Some(elements) = first.type_list_elements()
+        {
+            *first = TyArg::type_list(elements.iter().map(default_literal).collect());
         }
         return Some(Cow::Owned(declared));
     }
@@ -4750,8 +4749,7 @@ impl Arguments<'_> {
                     .iter()
                     .zip(self.compile_time.iter())
                     .filter(move |(decl, argument)| {
-                        decl.is_origin_mutability_binder(decls)
-                            && !matches!(argument, TyArg::Val(CtValue::Deferred(_)))
+                        decl.is_origin_mutability_binder(decls) && argument.as_deferred().is_none()
                     })
             })
             .into_iter()
@@ -4856,10 +4854,10 @@ impl<'d> Instantiation<'d> {
                     continue;
                 }
                 let decided = match argument {
-                    TyArg::Val(CtValue::Deferred(_)) => {
+                    argument if argument.as_deferred().is_some() => {
                         governed_origin(owner.declared, decl, &instance)
                             .and_then(Origin::static_mutability)
-                            .map(|mutable| TyArg::Val(CtValue::Bool(mutable)))
+                            .map(|mutable| TyArg::value(CtValue::Bool(mutable)))
                     }
                     argument => Some(argument.clone()),
                 };
@@ -4938,19 +4936,10 @@ impl<'d> Instantiation<'d> {
                 argument,
             ) => {
                 let (value, ty) = match argument {
-                    TyArg::Val(CtValue::Tuple(elements)) => {
-                        let elements = elements
-                            .iter()
-                            .map(|element| match element {
-                                CtValue::Type(ty) => Some(ty.clone()),
-                                _ => None,
-                            })
-                            .collect::<Option<Vec<_>>>()?;
-                        (
-                            self.context.type_list(elements.clone()).ok()?,
-                            TyKind::RuntimePack(elements).into(),
-                        )
-                    }
+                    argument if let Some(elements) = argument.type_list_elements() => (
+                        self.context.type_list(elements.clone()).ok()?,
+                        TyKind::RuntimePack(elements).into(),
+                    ),
                     TyArg::Ty(pack) => {
                         let TyKind::Param { binder, .. } =
                             pack_spread(std::slice::from_ref(pack))?.kind()
@@ -4982,8 +4971,8 @@ impl<'d> Instantiation<'d> {
                     callable_default: None,
                     ..
                 },
-                TyArg::Val(CtValue::Deferred(_)),
-            ) if decl.binds_callables() => match callable? {
+                argument,
+            ) if decl.binds_callables() && argument.as_deferred().is_some() => match callable? {
                 CallableArgument::Function(function) => {
                     let value = self
                         .context
@@ -5011,8 +5000,10 @@ impl<'d> Instantiation<'d> {
                     callable_default: None,
                     ..
                 },
-                TyArg::Val(symbol @ CtValue::FuncSymbol(_)),
-            ) if decl.binds_callables() => {
+                argument,
+            ) if decl.binds_callables()
+                && let Some(symbol @ CtValue::FuncSymbol(_)) = argument.as_value() =>
+            {
                 if let Some(CallableArgument::Closure(closure)) = callable {
                     return Some(Bound::Closure(*closure));
                 }
@@ -5026,9 +5017,12 @@ impl<'d> Instantiation<'d> {
                     callable_default: None,
                     ..
                 },
-                TyArg::Val(value),
-            ) if !decl.binds_callables() && !matches!(value, CtValue::Deferred(_)) => {
-                let value = self.context.constant(value.clone()).ok()?;
+                argument,
+            ) if argument.is_value()
+                && !decl.binds_callables()
+                && argument.as_deferred().is_none() =>
+            {
+                let value = argument.binding(&self.context)?;
                 self.bindings.bind(id.clone(), value.clone());
                 Some(Bound::Value(value))
             }
@@ -5294,8 +5288,11 @@ impl MutTypeVisitor for NamesBinder<'_> {
     fn visit_ty_arg(&mut self, arg: &mut TyArg) -> Result<(), Self::Error> {
         match arg {
             TyArg::Ty(ty) => self.named |= names_binder(ty, self.binder),
-            TyArg::Val(CtValue::Expr(value)) => self.note(value),
-            _ => {}
+            arg => {
+                if let Some(value) = arg.as_residual() {
+                    self.note(value);
+                }
+            }
         }
         Ok(())
     }

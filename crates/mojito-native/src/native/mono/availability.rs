@@ -155,8 +155,13 @@ impl Specializer<'_> {
                 ) {
                     // A value the folder does not compare (a tuple, a frozen
                     // struct) compares structurally.
-                    (TyArg::Val(left), TyArg::Val(right)) => {
-                        comparison_holds(InfixOp::Eq, &left, &right).unwrap_or(left == right)
+                    (left @ TyArg::Val(_), right @ TyArg::Val(_)) => {
+                        match (left.as_value(), right.as_value()) {
+                            (Some(l), Some(r)) => {
+                                comparison_holds(InfixOp::Eq, l, r).unwrap_or(l == r)
+                            }
+                            _ => left == right,
+                        }
                     }
                     (TyArg::Ty(left), TyArg::Ty(right)) => same_type_modulo_origins(&left, &right),
                     _ => false,
@@ -164,7 +169,7 @@ impl Specializer<'_> {
                 Some(equal == matches!(constraint, Eq(..)))
             }
             Lt(left, right) | Le(left, right) | Gt(left, right) | Ge(left, right) => {
-                let (TyArg::Val(left), TyArg::Val(right)) = (
+                let (left @ TyArg::Val(_), right @ TyArg::Val(_)) = (
                     operand_value(left, bindings)?,
                     operand_value(right, bindings)?,
                 ) else {
@@ -176,7 +181,10 @@ impl Specializer<'_> {
                     Gt(..) => InfixOp::Gt,
                     _ => InfixOp::Ge,
                 };
-                comparison_holds(op, &left, &right)
+                match (left.as_value(), right.as_value()) {
+                    (Some(l), Some(r)) => comparison_holds(op, l, r),
+                    _ => None,
+                }
             }
         }
     }
@@ -387,10 +395,9 @@ fn operand_value(operand: &ConstraintOperand, bindings: &Bindings) -> Option<TyA
             .get(param)
             .cloned()
             .map(TyArg::Ty)
-            .or_else(|| bindings.values.get(param).cloned().map(TyArg::Val)),
-        ConstraintOperand::Value(CtValue::Expr(expression))
-        | ConstraintOperand::Expr(expression) => eval_ct(expression, bindings).ok().map(TyArg::Val),
-        ConstraintOperand::Value(value) => Some(TyArg::Val(value.clone())),
+            .or_else(|| bindings.values.get(param).cloned().map(TyArg::expr)),
+        ConstraintOperand::Expr(expression) => eval_ct(expression, bindings).ok().map(TyArg::value),
+        ConstraintOperand::Value(value) => Some(TyArg::value(value.clone())),
         ConstraintOperand::Type(ty) if !is_symbolic(ty) => Some(TyArg::Ty(ty.clone())),
         ConstraintOperand::Type(ty) => {
             let spelled = Bindings {
@@ -407,14 +414,14 @@ fn operand_value(operand: &ConstraintOperand, bindings: &Bindings) -> Option<TyA
         }
         ConstraintOperand::PackLength(list) => {
             let length = i64::try_from(pack_operand_types(list, bindings)?.len()).ok()?;
-            Some(TyArg::Val(CtValue::Int(length)))
+            Some(TyArg::value(CtValue::Int(length)))
         }
     }
 }
 
 /// The element types a pack binder is bound to.
 fn pack_types(param: &ParamRef, bindings: &Bindings) -> Option<Vec<Ty>> {
-    type_list(bindings.values.get(param)?)
+    TyArg::expr(bindings.values.get(param)?.clone()).type_list_elements()
 }
 
 /// The element types of a pack operand: a pack binder's bound list (its
@@ -423,24 +430,8 @@ fn pack_types(param: &ParamRef, bindings: &Bindings) -> Option<Vec<Ty>> {
 fn pack_operand_types(operand: &ConstraintOperand, bindings: &Bindings) -> Option<Vec<Ty>> {
     match operand {
         ConstraintOperand::Param(param) => pack_types(param, bindings),
-        operand => match operand_value(operand, bindings)? {
-            TyArg::Val(list) => type_list(&list),
-            TyArg::Ty(_) | TyArg::Origin(_) => None,
-        },
+        operand => operand_value(operand, bindings)?.type_list_elements(),
     }
-}
-
-fn type_list(value: &CtValue) -> Option<Vec<Ty>> {
-    let CtValue::Tuple(elements) = value else {
-        return None;
-    };
-    elements
-        .iter()
-        .map(|element| match element {
-            CtValue::Type(ty) => Some(ty.clone()),
-            _ => None,
-        })
-        .collect()
 }
 
 /// Some verdict holds: one proof decides, and otherwise one undecided
@@ -469,8 +460,7 @@ fn bool_proposition(
     right: &ConstraintOperand,
 ) -> Option<(GenericConstraint, bool)> {
     let proposition = |operand: &ConstraintOperand| match operand {
-        ConstraintOperand::Value(CtValue::Expr(expression))
-        | ConstraintOperand::Expr(expression) => {
+        ConstraintOperand::Expr(expression) => {
             super::specializer::proposition_constraint(expression)
         }
         _ => None,
@@ -506,13 +496,7 @@ fn bind_struct_arguments(
             let (prefix, rest) = arguments.split_at(leading.len());
             bind_ty_args(leading, prefix, bindings).ok()?;
             let elements = match rest {
-                [TyArg::Val(CtValue::Tuple(packed))] => packed
-                    .iter()
-                    .map(|element| match element {
-                        CtValue::Type(ty) => Some(ty.clone()),
-                        _ => None,
-                    })
-                    .collect::<Option<Vec<_>>>()?,
+                [packed] if let Some(elements) = packed.type_list_elements() => elements,
                 rest => rest
                     .iter()
                     .map(|argument| match argument {

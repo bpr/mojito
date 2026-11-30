@@ -25,11 +25,9 @@ impl Specializer<'_> {
             return None;
         }
         // An origin's `mut=` binder reads its slot as any value binder does.
-        let (_, TyArg::Val(value)) = ParamDecl::aligned_pairs(&struct_decl.param_decls, type_args)
-            .find(|(decl, _)| matches!(decl, ParamDecl::Value { name, .. } if name == field))?
-        else {
-            return None;
-        };
+        let (_, argument) = ParamDecl::aligned_pairs(&struct_decl.param_decls, type_args)
+            .find(|(decl, _)| matches!(decl, ParamDecl::Value { name, .. } if name == field))?;
+        let value = argument.as_value()?;
         match value {
             CtValue::Int(v) => Some(Const::Int(*v)),
             CtValue::UInt(v) => Some(Const::Value(CtValue::UInt(*v))),

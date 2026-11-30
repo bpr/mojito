@@ -451,8 +451,10 @@ struct Bindings {
     /// Each type binder's solution, keyed by the binder's identity: two
     /// binders sharing a spelling are two entries.
     types: HashMap<ParamRef, Ty>,
-    /// Each value binder's solution, keyed by identity as `types` is.
-    values: HashMap<ParamRef, CtValue>,
+    /// Each value binder's attribute, keyed by identity as `types` is: a
+    /// constant (an elaborated one, [`ParamContext::elaborated_constant`])
+    /// or a closed application keyed unevaluated.
+    values: HashMap<ParamRef, ParamExpr>,
     /// When materializing a generic struct's method: the owner's template name
     /// and its concrete instance type, the receiver's `Self` at the call's
     /// bindings, which keys the instance on its owner.
@@ -502,10 +504,53 @@ impl Bindings {
             .values_mut()
             .chain(self.self_instance.iter_mut().map(|(_, ty)| ty))
             .for_each(|ty| *ty = erase_origins(ty));
-        self.values
-            .values_mut()
-            .for_each(|value| *value = mojito_types::types::erase_value_origins(value));
+        self.values.values_mut().for_each(|binding| {
+            if let Some(erased) = binding
+                .as_constant()
+                .map(mojito_types::types::erase_value_origins)
+                .and_then(value_binding)
+            {
+                *binding = erased;
+            }
+        });
     }
+
+    /// Bind the value binder `binder` to the elaborated value `value`
+    /// ([`value_binding`]). An elaborated-symbolic value binds nothing, so
+    /// a read of the binder fails as unresolved.
+    fn bind_constant(&mut self, binder: ParamRef, value: CtValue) {
+        if let Some(binding) = value_binding(value) {
+            self.values.insert(binder, binding);
+        }
+    }
+}
+
+/// The attribute a value binder takes of the elaborated value `value`: its
+/// constant, a function symbol over a closed application unevaluated
+/// included ([`ParamContext::elaborated_constant`]). `None` for a value
+/// still symbolic after elaboration.
+fn value_binding(value: CtValue) -> Option<ParamExpr> {
+    ParamContext::detached().elaborated_constant(value).ok()
+}
+
+/// The attribute a value binder takes of the value argument `argument`: a
+/// residual itself, a closed value or placeholder its
+/// [`value_binding`]. `None` for a deferred slot or a type or origin
+/// argument.
+fn argument_binding(argument: &TyArg) -> Option<ParamExpr> {
+    argument.as_residual().cloned().or_else(|| {
+        argument
+            .as_value()
+            .filter(|_| argument.as_deferred().is_none())
+            .cloned()
+            .and_then(value_binding)
+    })
+}
+
+/// Whether `binding` is a removed argument's placeholder
+/// ([`CtValue::RemovedArg`]).
+fn is_removed_binding(binding: &ParamExpr) -> bool {
+    binding.as_constant() == Some(&CtValue::RemovedArg)
 }
 
 /// The compile-time applications of lowered functions the elaboration's

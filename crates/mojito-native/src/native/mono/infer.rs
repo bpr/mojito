@@ -19,7 +19,7 @@ pub(super) struct DroppedOperands {
 #[derive(Clone, Copy, Default)]
 pub(super) struct ReceiverCall<'a> {
     /// Explicit compile-time value arguments, by binder.
-    pub(super) explicit: &'a [(ParamRef, CtValue)],
+    pub(super) explicit: &'a [(ParamRef, ParamExpr)],
     /// Whether the demand is a call, which names the generator without the
     /// callee's unused arguments ([`Bindings::reduced`]); a protocol or a
     /// member table reaches the full one.
@@ -123,6 +123,7 @@ impl Specializer<'_> {
                             .get(&reg.0)
                             .cloned()
                             .or_else(|| const_reg_value(function, reg))
+                            .and_then(value_binding)
                     })
                 })
                 .or_else(|| {
@@ -130,6 +131,7 @@ impl Specializer<'_> {
                         .expr
                         .as_ref()
                         .and_then(|expr| eval_ct(expr, &self.enclosing).ok())
+                        .and_then(value_binding)
                 });
             let Some(value) = value else {
                 return Ok(None);
@@ -394,13 +396,15 @@ impl Specializer<'_> {
             // erased instance.
             let decls = &struct_decl.param_decls;
             let erased: Vec<&ParamDecl> = ParamDecl::aligned_pairs(decls, &arguments)
-                .filter(|(_, argument)| matches!(argument, TyArg::Val(CtValue::RemovedArg)))
+                .filter(|(_, argument)| argument.is_removed())
                 .map(|(decl, _)| decl)
                 .collect();
             let owner_arguments = ParamDecl::instance_binders(decls)
                 .map(|decl| {
                     if erased.iter().any(|erased| erased.id() == decl.id()) {
-                        Ok(InstanceArg::Value(CtValue::RemovedArg))
+                        Ok(InstanceArg::Value(
+                            ParamContext::detached().removed_argument(),
+                        ))
                     } else {
                         owner_argument(decl, decls, bindings, template)
                     }
@@ -410,7 +414,7 @@ impl Specializer<'_> {
                 .iter()
                 .map(|argument| match argument {
                     InstanceArg::Ty(ty) => TyArg::Ty(ty.clone()),
-                    InstanceArg::Value(value) => TyArg::Val(value.clone()),
+                    InstanceArg::Value(value) => TyArg::expr(value.clone()),
                 })
                 .collect();
             let instance = mojito_symbol::symbol::instance_symbol(template, &owner_arguments);
@@ -537,25 +541,26 @@ impl Specializer<'_> {
                 (ParamDecl::Value { variadic: true, .. }, _)
                     if let Some(value) = decl.pack_value() =>
                 {
-                    bindings.values.insert(decl.binder(), value);
+                    bindings.bind_constant(decl.binder(), value);
                 }
                 // A value pack's list is the list of values the checker
                 // recorded, each closed under the caller's bindings.
-                (ParamDecl::Value { .. }, TyArg::Val(CtValue::Tuple(elements)))
-                    if decl.is_pack_list() =>
+                (ParamDecl::Value { .. }, argument)
+                    if decl.is_pack_list()
+                        && let Some(elements) = argument.value_list_elements() =>
                 {
                     let elements = elements
                         .iter()
-                        .map(|element| match element {
-                            CtValue::Expr(expr) => eval_ct(expr, &self.enclosing).ok(),
-                            CtValue::Deferred(_) => None,
-                            value => Some(value.clone()),
-                        })
+                        .map(
+                            |element| match (element.as_residual(), element.as_deferred()) {
+                                (Some(expr), _) => eval_ct(expr, &self.enclosing).ok(),
+                                (_, Some(_)) => None,
+                                _ => element.as_value().cloned(),
+                            },
+                        )
                         .collect::<Option<Vec<CtValue>>>();
                     if let Some(elements) = elements {
-                        bindings
-                            .values
-                            .insert(decl.binder(), CtValue::Tuple(elements));
+                        bindings.bind_constant(decl.binder(), CtValue::Tuple(elements));
                     }
                 }
                 // A value the checker solved from an argument's type (`dt`
@@ -566,14 +571,17 @@ impl Specializer<'_> {
                     ParamDecl::Value {
                         variadic: false, ..
                     },
-                    TyArg::Val(value),
-                ) if !matches!(value, CtValue::Deferred(_) | CtValue::RemovedArg) => {
-                    let closed = match value {
-                        CtValue::Expr(expr) => match closed_argument(expr, &self.enclosing) {
-                            Ok(value) => value,
+                    argument,
+                ) if argument.is_value()
+                    && argument.as_deferred().is_none()
+                    && !argument.is_removed() =>
+                {
+                    let closed = match argument.as_residual() {
+                        Some(expr) => match closed_argument(expr, &self.enclosing) {
+                            Ok(value) => TyArg::expr(value),
                             Err(_) => continue,
                         },
-                        value => value.clone(),
+                        None => argument.clone(),
                     };
                     bind_value(&decl.binder(), &closed, bindings).map_err(|e| {
                         self.error(Some(owner), format!("monomorphizing `{target}`: {e}"))
@@ -581,16 +589,17 @@ impl Specializer<'_> {
                 }
                 // A type pack's solution is the element list the checker
                 // recorded, bound whole.
-                (ParamDecl::Type { variadic: true, .. }, TyArg::Val(CtValue::Tuple(elements))) => {
+                (ParamDecl::Type { variadic: true, .. }, argument)
+                    if let Some(elements) = argument.type_list_elements() =>
+                {
                     // The checker spells each element as the template
                     // application; the instance names its own symbol.
                     let elements = elements
                         .iter()
-                        .map(|element| match element {
-                            CtValue::Type(ty) if !is_symbolic(ty) => {
-                                substitute_ty(ty, bindings).ok()
-                            }
-                            _ => None,
+                        .map(|ty| {
+                            (!is_symbolic(ty))
+                                .then(|| substitute_ty(ty, bindings).ok())
+                                .flatten()
                         })
                         .collect::<Option<Vec<Ty>>>();
                     if let Some(elements) = elements {

@@ -90,7 +90,6 @@ use mojito_mir::mir::{
     unread_parameters_of, unused_arguments, without_removed_argument_forwards,
     without_removed_arguments, without_removed_forwards,
 };
-use mojito_types::ct::CtValue;
 use mojito_types::param_expr::{ParamId, ParamKind};
 use mojito_types::types::{ParamDecl, Ty, TyArg, TyKind};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -592,16 +591,20 @@ fn receiver_forwarded_owner_params(
 fn names_parameter(argument: &TyArg, decl: &ParamDecl) -> bool {
     let id = decl.id();
     match argument {
-        TyArg::Val(CtValue::Expr(expr)) => {
-            matches!(expr.kind(), ParamKind::DeclRef(reference) if reference.id == *id)
-        }
-        TyArg::Val(CtValue::Deferred(binder)) => binder.id == *id,
-        TyArg::Val(value) if decl.pack_value().as_ref() == Some(value) => true,
         TyArg::Ty(ty) => matches!(ty.kind(), TyKind::Param { binder, .. } if binder.id == *id),
         TyArg::Origin(mojito_types::origin::Origin::Param(origin)) => {
             matches!(decl, ParamDecl::Origin { origin: declared, .. } if declared == origin)
         }
-        TyArg::Val(_) | TyArg::Origin(_) => false,
+        TyArg::Origin(_) => false,
+        value @ TyArg::Val(_) => match (value.as_residual(), value.as_deferred()) {
+            (Some(expr), _) => {
+                matches!(expr.kind(), ParamKind::DeclRef(reference) if reference.id == *id)
+            }
+            (_, Some(binder)) => binder.id == *id,
+            _ => decl
+                .pack_value()
+                .is_some_and(|pack| value.as_value() == Some(&pack)),
+        },
     }
 }
 

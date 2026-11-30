@@ -26,7 +26,7 @@ use mojito_ast::ast::{
 };
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_types::ct::{CtLane, CtValue};
-use mojito_types::param_expr::MetaTy;
+use mojito_types::param_expr::{MetaTy, ParamContext, ParamExpr};
 use mojito_types::types::{FuncTy, SimdDtype, Ty, TyArg, canonical_simd_ty, default_literal};
 use sha2::{Digest, Sha256};
 
@@ -50,7 +50,9 @@ pub struct CallableCandidate<'a> {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum InstanceArg {
     Ty(Ty),
-    Value(CtValue),
+    /// A value argument's attribute: a constant, or a closed application
+    /// keyed unevaluated.
+    Value(ParamExpr),
 }
 
 /// What callable resolution asks of a symbol table, name by name, as
@@ -220,7 +222,12 @@ pub fn instance_symbol(template: &str, arguments: &[InstanceArg]) -> String {
             // instance, and an application keyed unevaluated spells apart
             // from any value.
             InstanceArg::Value(value) => {
-                spelling.push_str(&value_argument_raw(value, KeyMode::Instance));
+                let constant = value.as_constant();
+                spelling.push_str(&value_key_raw(
+                    constant,
+                    constant.is_none().then_some(value),
+                    KeyMode::Instance,
+                ));
             }
         }
     }
@@ -248,11 +255,12 @@ pub fn member_table_name(ty: &Ty) -> Option<Cow<'_, str>> {
     match ty.kind() {
         kind if let Some(value @ mojito_types::ct::CtValue::KgenString(_)) = kind
             .string_literal_value()
-            .and_then(mojito_types::types::TyArg::as_value) =>
+            .and_then(mojito_types::types::TyArg::as_value)
+            && let Ok(key) = ParamContext::detached().constant(value.clone()) =>
         {
             Some(Cow::Owned(instance_symbol(
                 LangItem::StringLiteral.linked(),
-                &[InstanceArg::Value(value.clone())],
+                &[InstanceArg::Value(key)],
             )))
         }
         struct_ty if let Some((name, _)) = struct_ty.as_non_pointer_struct() => {
@@ -263,9 +271,10 @@ pub fn member_table_name(ty: &Ty) -> Option<Cow<'_, str>> {
             let (_, arguments) = mojito_types::types::nominal_parts(&canonical)?;
             let arguments = arguments
                 .iter()
-                .map(|argument| match argument {
-                    TyArg::Val(value) => Some(InstanceArg::Value(value.clone())),
-                    _ => None,
+                .map(|argument| {
+                    argument
+                        .binding(&ParamContext::detached())
+                        .map(InstanceArg::Value)
                 })
                 .collect::<Option<Vec<_>>>()?;
             Some(Cow::Owned(instance_symbol(
@@ -1137,8 +1146,8 @@ pub fn inflated_callee(ty: &Ty) -> Option<&mojito_types::ct::FuncSymbolRef> {
     if !is_inflated_function_name(name) {
         return None;
     }
-    match arguments.first()? {
-        TyArg::Val(CtValue::FuncSymbol(callee)) => Some(callee),
+    match arguments.first()?.as_value()? {
+        CtValue::FuncSymbol(callee) => Some(callee),
         _ => None,
     }
 }
@@ -1431,9 +1440,9 @@ fn ty_raw_in(ty: &Ty, self_ty: Option<&Ty>, mode: KeyMode) -> String {
                         s.push('$');
                         s.push_str(&ty_raw_in(t, self_ty, mode));
                     }
-                    TyArg::Val(v) => {
+                    value @ TyArg::Val(_) => {
                         s.push('$');
-                        s.push_str(&value_argument_raw(v, mode));
+                        s.push_str(&value_argument_raw(value, mode));
                     }
                     // The origin tail erases from the runtime ABI:
                     // origin-differing types share a specialization and a
@@ -1476,10 +1485,13 @@ fn ty_raw_in(ty: &Ty, self_ty: Option<&Ty>, mode: KeyMode) -> String {
         kind if let Some(reference) = kind.pointer_lit_ref() => {
             let mutability = match (mode, reference.mutability) {
                 (KeyMode::Instance, mojito_types::origin::Mutability::Mutable) => {
-                    format!("{}$", value_argument_raw(&CtValue::Bool(true), mode))
+                    format!("{}$", value_key_raw(Some(&CtValue::Bool(true)), None, mode))
                 }
                 (KeyMode::Instance, mojito_types::origin::Mutability::Immutable) => {
-                    format!("{}$", value_argument_raw(&CtValue::Bool(false), mode))
+                    format!(
+                        "{}$",
+                        value_key_raw(Some(&CtValue::Bool(false)), None, mode)
+                    )
                 }
                 _ => String::new(),
             };
@@ -1526,7 +1538,7 @@ fn ty_raw_in(ty: &Ty, self_ty: Option<&Ty>, mode: KeyMode) -> String {
                 s.push('$');
                 match arg {
                     TyArg::Ty(t) => s.push_str(&ty_raw_in(t, self_ty, mode)),
-                    TyArg::Val(v) => s.push_str(&value_argument_raw(v, mode)),
+                    value @ TyArg::Val(_) => s.push_str(&value_argument_raw(value, mode)),
                     // Origins erase from the runtime ABI: every origin argument
                     // mangles to one marker so origin-differing types share a
                     // specialization and a lowering, like a `Pointer`'s origin.
@@ -1546,11 +1558,19 @@ fn ty_raw_in(ty: &Ty, self_ty: Option<&Ty>, mode: KeyMode) -> String {
 /// its value type (`n$Int`), and any other value as `V` and its display. An
 /// instance key escapes that display's bytes, as [`instance_symbol`] spells a
 /// value argument, so two values of one type argument never name one instance.
-fn value_argument_raw(value: &CtValue, mode: KeyMode) -> String {
-    match mode {
-        KeyMode::Overload
-            if let CtValue::Expr(expression) = value
-                && let Some(binder) = expression.as_decl_ref()
+fn value_argument_raw(argument: &TyArg, mode: KeyMode) -> String {
+    value_key_raw(argument.as_value(), argument.as_residual(), mode)
+}
+
+/// The spelling of a value argument holding the closed value or
+/// placeholder `value`, or the residual expression `residual`, which both
+/// [`value_argument_raw`] and [`instance_symbol`] spell, so a type's key
+/// and an instance's spell one value alike. A constant spells through its
+/// value's display, never the expression's.
+fn value_key_raw(value: Option<&CtValue>, residual: Option<&ParamExpr>, mode: KeyMode) -> String {
+    match (mode, value, residual) {
+        (KeyMode::Overload, _, Some(expression))
+            if let Some(binder) = expression.as_decl_ref()
                 && let MetaTy::Value(ty) = expression.meta() =>
         {
             format!(
@@ -1559,20 +1579,28 @@ fn value_argument_raw(value: &CtValue, mode: KeyMode) -> String {
                 ty_raw_in(ty, None, mode)
             )
         }
-        KeyMode::Overload => format!("V{value}"),
+        (KeyMode::Overload, Some(value), _) => format!("V{value}"),
+        (KeyMode::Overload, None, residual) => format!("V{}", spell_residual(residual)),
         // An application the instance is keyed by unevaluated spells apart
         // from any value whose display it shares.
-        KeyMode::Instance if matches!(value, CtValue::Expr(expression) if expression.is_closed_application()) =>
-        {
-            format!("A{}", escape_bytes(&value.to_string()))
+        (KeyMode::Instance, _, Some(expression)) if expression.is_closed_application() => {
+            format!("A{}", escape_bytes(&expression.to_string()))
         }
         // Origins erase from the instance symbol, inside a value's types
         // (a `VariadicPack`'s bound element list) as in a type argument.
-        KeyMode::Instance => format!(
+        (KeyMode::Instance, Some(value), _) => format!(
             "V{}",
             escape_bytes(&mojito_types::types::erase_value_origins(value).to_string())
         ),
+        (KeyMode::Instance, None, residual) => {
+            format!("V{}", escape_bytes(&spell_residual(residual)))
+        }
     }
+}
+
+/// The display of a residual argument, empty for none.
+fn spell_residual(residual: Option<&ParamExpr>) -> String {
+    residual.map(ToString::to_string).unwrap_or_default()
 }
 
 /// The longest argument spelling [`instance_symbol`] keeps verbatim.
@@ -1887,16 +1915,14 @@ pub fn unqualified_instance_name(ty: &Ty) -> String {
                     TyArg::Ty(ty) => unqualified_instance_name(ty),
                     // A bound type pack (`TypeNames[Int, String]`) spells its
                     // element types.
-                    TyArg::Val(CtValue::Tuple(values))
-                        if values.iter().all(|value| matches!(value, CtValue::Type(_))) =>
-                    {
-                        values
-                            .iter()
-                            .map(spell_value)
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    }
-                    TyArg::Val(value) => spell_value(value),
+                    value if let Some(elements) = value.type_list_elements() => elements
+                        .iter()
+                        .map(unqualified_instance_name)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    value @ TyArg::Val(_) => value
+                        .as_value()
+                        .map_or_else(|| value.to_string(), spell_value),
                     other @ TyArg::Origin(_) => other.to_string(),
                 }
             }));
@@ -2345,7 +2371,7 @@ pub fn specialization_value_is_closed(value: &CtValue) -> bool {
         | CtValue::RemovedArg => true,
         CtValue::FuncSymbol(function) => function.arguments.iter().all(|argument| match argument {
             TyArg::Ty(ty) => specialization_value_is_closed(&CtValue::Type(ty.clone())),
-            TyArg::Val(value) => specialization_value_is_closed(value),
+            value @ TyArg::Val(_) => value.as_value().is_some_and(specialization_value_is_closed),
             TyArg::Origin(_) => true,
         }),
     }
@@ -2443,7 +2469,11 @@ fn encode_specialization_value(value: &CtValue, out: &mut String) {
                     TyArg::Ty(ty) => {
                         encode_specialization_value(&CtValue::Type(ty.clone()), &mut rendered);
                     }
-                    TyArg::Val(value) => encode_specialization_value(value, &mut rendered),
+                    value @ TyArg::Val(_) => {
+                        if let Some(value) = value.as_value() {
+                            encode_specialization_value(value, &mut rendered);
+                        }
+                    }
                     TyArg::Origin(_) => rendered.push('O'),
                 }
             }
@@ -2555,14 +2585,16 @@ impl TypeNameSpeller<'_> {
                 // prints as the pin's printer shows a parameter list.
                 let list =
                     mojito_types::types::pack_list_arguments(arguments).map(|(list, _)| list);
-                spelled.extend(arguments.iter().enumerate().map(
-                    |(index, argument)| match argument {
+                spelled.extend(arguments.iter().enumerate().map(|(index, argument)| {
+                    match argument {
                         _ if Some(index) == list => "<unprintable>".to_string(),
                         TyArg::Ty(ty) => self.name(ty),
-                        TyArg::Val(value) => self.value(value),
+                        value @ TyArg::Val(_) => value
+                            .as_value()
+                            .map_or_else(|| value.to_string(), |closed| self.value(closed)),
                         TyArg::Origin(_) => "{}".to_string(),
-                    },
-                ));
+                    }
+                }));
                 self.applied(
                     &(self.module_of)(template).unwrap_or_default(),
                     declared_struct_name(template),
@@ -2756,6 +2788,12 @@ mod tests {
     use super::*;
     use mojito_types::symbol_ref::SymbolRef;
 
+    fn constant(value: CtValue) -> ParamExpr {
+        ParamContext::detached()
+            .constant(value)
+            .expect("a closed value is a constant")
+    }
+
     #[test]
     fn nested_check_name_is_keyed_by_syntax_and_no_lifted_name() {
         let first = nested_check_name(mojito_common::token::SyntaxId(7));
@@ -2790,12 +2828,12 @@ mod tests {
             (CtValue::Int(-1), CtValue::Int(1)),
         ] {
             assert_ne!(
-                instance_symbol("f", &[InstanceArg::Value(left)]),
-                instance_symbol("f", &[InstanceArg::Value(right)])
+                instance_symbol("f", &[InstanceArg::Value(constant(left))]),
+                instance_symbol("f", &[InstanceArg::Value(constant(right))])
             );
         }
         assert_eq!(
-            instance_symbol("f", &[InstanceArg::Value(CtValue::Int(3))]),
+            instance_symbol("f", &[InstanceArg::Value(constant(CtValue::Int(3)))]),
             "f$mono$V3"
         );
     }
@@ -2807,11 +2845,11 @@ mod tests {
             .constant(CtValue::Int(3))
             .expect("an integer is a constant");
         let application = context.apply("h", &[three], MetaTy::value(Ty::int()));
-        let residual = CtValue::Expr(application);
-        let alike = CtValue::MlirAttr(residual.to_string());
-        assert_eq!(residual.to_string(), alike.to_string());
+        let alike = CtValue::MlirAttr(application.to_string());
+        assert_eq!(application.to_string(), alike.to_string());
+        let alike = context.constant(alike).expect("an attribute is a constant");
         assert_ne!(
-            instance_symbol("S", &[InstanceArg::Value(residual)]),
+            instance_symbol("S", &[InstanceArg::Value(application)]),
             instance_symbol("S", &[InstanceArg::Value(alike)])
         );
     }
@@ -2885,7 +2923,7 @@ mod tests {
             ParamContext::detached().decl_ref(ParamId::new("f", 0), "k", MetaTy::value(Ty::int()));
         let checked = Ty::new(TyKind::Struct(
             SymbolRef::new("Array"),
-            vec![TyArg::Ty(Ty::int()), TyArg::Val(CtValue::Expr(reference))],
+            vec![TyArg::Ty(Ty::int()), TyArg::expr(reference)],
         ));
         assert_eq!(TypeKey::from_ty(&checked).as_str(), "Array$Int$k$Int");
     }

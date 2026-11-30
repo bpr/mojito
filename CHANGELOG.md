@@ -16,6 +16,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- The elaborator, `mojito-symbol`, checked metadata, analysis, the VM, and
+  the Pliron backend build and read a type's value argument through the
+  `TyArg` value API. The elaborator's value bindings and instance keys
+  (`InstanceArg::Value`) hold parameter expressions, through the new
+  `ParamContext::elaborated_constant`; the residual constraint `Value`
+  arms and `AddressSpaceSlot::{of_value, value, into_value}` are gone.
+  Output and instance names are unchanged (R2753).
+
 - MIR lowering, the MIR verifier, and the MIR text reader build and read
   a type's value argument through the `TyArg` value API. The verifier's
   generic argument map holds parameter expressions, and

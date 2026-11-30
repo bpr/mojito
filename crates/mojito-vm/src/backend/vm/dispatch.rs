@@ -353,8 +353,9 @@ impl VmBackend {
             // name is the call's first compile-time argument; the result
             // is coerced to the destination's checked type by the caller.
             "external_call" => {
-                let Some(mojito_types::types::TyArg::Val(mojito_types::ct::CtValue::Str(callee))) =
-                    instantiated.first()
+                let Some(mojito_types::ct::CtValue::Str(callee)) = instantiated
+                    .first()
+                    .and_then(mojito_types::types::TyArg::as_value)
                 else {
                     return Err(RuntimeError::TypeError(
                         "vm: external_call without a callee parameter argument".to_string(),

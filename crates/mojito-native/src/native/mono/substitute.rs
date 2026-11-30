@@ -337,7 +337,7 @@ pub(super) fn substitute_ty(ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoErro
                     .iter()
                     .map(|arg| {
                         if erases_whole(arg, bindings) {
-                            TyArg::Val(CtValue::RemovedArg)
+                            TyArg::value(CtValue::RemovedArg)
                         } else {
                             arg.clone()
                         }
@@ -370,25 +370,25 @@ pub(super) fn substitute_ty(ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoErro
             // applications stay for a later substitution or a contextual
             // rejection. A `Pointer` application keeps its name, so it
             // folds to the compiler's pointer type.
-            let concrete_name = if args.iter().any(arg_has_symbolic)
-                || name == LangItem::Simd.linked()
-                || name == LangItem::Pointer.linked()
-                || nominal_template(name) != name
-                || !bindings.structs.is_generic(name)
-            {
-                name.clone()
-            } else {
-                SymbolRef::new(mojito_symbol::symbol::instance_symbol(
-                    name,
-                    &args
-                        .iter()
-                        .filter_map(|arg| match arg {
-                            TyArg::Ty(ty) => Some(InstanceArg::Ty(ty.clone())),
-                            TyArg::Val(value) => Some(InstanceArg::Value(value.clone())),
-                            TyArg::Origin(_) => None,
-                        })
-                        .collect::<Vec<_>>(),
-                ))
+            let keys = args
+                .iter()
+                .filter_map(|arg| match arg {
+                    TyArg::Ty(ty) => Some(Some(InstanceArg::Ty(ty.clone()))),
+                    TyArg::Origin(_) => None,
+                    value @ TyArg::Val(_) => Some(argument_binding(value).map(InstanceArg::Value)),
+                })
+                .collect::<Option<Vec<_>>>();
+            let concrete_name = match keys {
+                Some(keys)
+                    if !args.iter().any(arg_has_symbolic)
+                        && name != LangItem::Simd.linked()
+                        && name != LangItem::Pointer.linked()
+                        && nominal_template(name) == name
+                        && bindings.structs.is_generic(name) =>
+                {
+                    SymbolRef::new(mojito_symbol::symbol::instance_symbol(name, &keys))
+                }
+                _ => name.clone(),
             };
             ty.reusing(TyKind::Struct(concrete_name, args))
         }
@@ -618,7 +618,6 @@ fn closed_literal(ty: &Ty, value: &TyArg, bindings: &Bindings) -> Ty {
     };
     eval_ct(expr, bindings)
         .ok()
-        .filter(|closed| !matches!(closed, CtValue::Expr(_)))
         .and_then(|closed| {
             let (name, _) = mojito_types::types::nominal_parts(ty)?;
             let closed = Ty::new(TyKind::Struct(
@@ -655,9 +654,7 @@ fn substituted_struct_arguments(
                     Some(if elementwise {
                         elements.into_iter().map(TyArg::Ty).collect()
                     } else {
-                        vec![TyArg::Val(CtValue::Tuple(
-                            elements.into_iter().map(CtValue::Type).collect(),
-                        ))]
+                        vec![TyArg::type_list(elements)]
                     })
                 }
                 _ => None,
@@ -685,9 +682,7 @@ fn substituted_struct_arguments(
     for argument in original {
         match spread_arguments(argument)? {
             Some(spread) => args.extend(spread),
-            None if elementwise
-                && matches!(argument, TyArg::Val(value)
-                    if ParamDecl::is_pack_value(value)) => {}
+            None if elementwise && argument.is_pack_value() => {}
             None => args.push(substitute_arg(argument, bindings)?),
         }
     }
@@ -726,29 +721,40 @@ pub(super) fn substitute_arg(arg: &TyArg, bindings: &Bindings) -> Result<TyArg, 
         // to the application it keys the instance by unevaluated, or it is
         // the contextual unsupported boundary; nothing symbolic reaches
         // lowering.
-        TyArg::Val(CtValue::Expr(expr)) => TyArg::Val(closed_argument(expr, bindings)?),
+        value @ TyArg::Val(_) if let Some(expr) = value.as_residual() => {
+            TyArg::expr(closed_argument(expr, bindings)?)
+        }
         // A pack bound as one list of types closes type by type, each
         // materialized as an elementwise argument is.
-        TyArg::Val(CtValue::Tuple(values))
-            if values.iter().any(|value| matches!(value, CtValue::Type(_))) =>
-        {
-            TyArg::Val(CtValue::Tuple(
-                values
+        value @ TyArg::Val(_)
+            if let Some(elements) = value.value_list_elements()
+                && elements
                     .iter()
-                    .map(|value| match value {
-                        CtValue::Type(ty) => substitute_ty(ty, bindings)
-                            .map(|ty| CtValue::Type(mojito_types::types::default_literal(&ty))),
-                        other => Ok(other.clone()),
-                    })
-                    .collect::<Result<Vec<_>, _>>()?,
-            ))
+                    .any(|element| matches!(element.as_value(), Some(CtValue::Type(_)))) =>
+        {
+            let elements = elements
+                .into_iter()
+                .map(|element| match element.as_value() {
+                    Some(CtValue::Type(ty)) => substitute_ty(ty, bindings).map(|ty| {
+                        TyArg::value(CtValue::Type(mojito_types::types::default_literal(&ty)))
+                    }),
+                    _ => Ok(element),
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            TyArg::value_list(elements).ok_or_else(|| MonoError {
+                kind: MonoErrorKind::Unsupported,
+                function: None,
+                construct: format!("parameter list `{value}` holds an origin"),
+            })?
         }
         // A specialization's arguments close under the instance too
         // (`twice[k]`).
-        TyArg::Val(CtValue::FuncSymbol(function)) => TyArg::Val(CtValue::FuncSymbol(
-            substitute_func_ref(function, bindings)?,
-        )),
-        TyArg::Val(value) => TyArg::Val(value.clone()),
+        value @ TyArg::Val(_) if let Some(CtValue::FuncSymbol(function)) = value.as_value() => {
+            TyArg::value(CtValue::FuncSymbol(substitute_func_ref(
+                function, bindings,
+            )?))
+        }
+        value @ TyArg::Val(_) => value.clone(),
         // A template's origin is its own binder or a place its body owns:
         // upstream keeps an instance's origin parameters unspecialized, and
         // the bindings carry none ([`Bindings::erase_origins`]). Only a
@@ -836,7 +842,7 @@ fn substitute_ref_sig(
 fn substitute_address_space(slot: &AddressSpaceSlot, bindings: &Bindings) -> AddressSpaceSlot {
     slot.expr()
         .and_then(|expr| eval_ct(expr, bindings).ok())
-        .and_then(|value| AddressSpaceSlot::of_value(&value))
+        .and_then(|value| AddressSpaceSlot::of_argument(&TyArg::value(value)))
         .unwrap_or_else(|| slot.clone())
 }
 
@@ -850,23 +856,23 @@ fn substitute_address_space(slot: &AddressSpaceSlot, bindings: &Bindings) -> Add
 fn closed_mutability_arguments(name: &str, original: &[TyArg], bindings: &Bindings) -> Vec<TyArg> {
     bindings
         .structs
-        .closed_mutability(name, original, |value, origin| match value {
-            CtValue::Deferred(binder) if bindings.removed.contains(binder) => {
-                Some(CtValue::RemovedArg)
+        .closed_mutability(name, original, |argument, origin| {
+            let removed = argument
+                .as_deferred()
+                .is_some_and(|binder| bindings.removed.contains(binder))
+                || (argument.as_residual().is_some() && erases_whole(argument, bindings));
+            if removed {
+                return Some(TyArg::value(CtValue::RemovedArg));
             }
-            CtValue::Expr(_) if erases_whole(&TyArg::Val(value.clone()), bindings) => {
-                Some(CtValue::RemovedArg)
-            }
-            _ if let Some(mutable) =
-                origin.and_then(mojito_types::origin::Origin::static_mutability) =>
+            if let Some(mutable) = origin.and_then(mojito_types::origin::Origin::static_mutability)
             {
-                Some(CtValue::Bool(mutable))
+                return Some(TyArg::value(CtValue::Bool(mutable)));
             }
-            CtValue::Deferred(binder) if let Some(bound) = bindings.values.get(binder) => {
-                Some(bound.clone())
+            match (argument.as_deferred(), argument.as_residual()) {
+                (Some(binder), _) => bindings.values.get(binder).cloned().map(TyArg::expr),
+                (_, Some(expr)) => closed_argument(expr, bindings).ok().map(TyArg::expr),
+                _ => None,
             }
-            CtValue::Expr(expr) if let Ok(bound) = closed_argument(expr, bindings) => Some(bound),
-            _ => None,
         })
         .into_owned()
 }
@@ -904,9 +910,10 @@ fn erases_whole(arg: &TyArg, bindings: &Bindings) -> bool {
         TyArg::Ty(ty) => names_outside_structs(ty, &bindings.removed),
         // A pack bound as one list of types (`VariadicPack`'s) is never
         // erased whole: each type substitutes as a tuple's element does.
-        TyArg::Val(CtValue::Tuple(values))
-            if !values.is_empty()
-                && values.iter().all(|value| matches!(value, CtValue::Type(_))) =>
+        value
+            if value
+                .type_list_elements()
+                .is_some_and(|types| !types.is_empty()) =>
         {
             false
         }
@@ -1018,13 +1025,13 @@ impl MutTypeVisitor for Substitution<'_> {
     }
 
     fn visit_ty_arg(&mut self, arg: &mut TyArg) -> Result<(), MonoError> {
-        if let (TyArg::Val(CtValue::Expr(expr)), Some(conforms)) = (&*arg, self.conforms) {
+        if let (Some(expr), Some(conforms)) = (arg.as_residual(), self.conforms) {
             let answered = ParamContext::detached()
                 .answer_conformances(expr, &mut |subject, trait_name| {
                     conforms(subject, trait_name)
                 })
                 .map_err(|error| unsupported_param(&error))?;
-            *arg = TyArg::Val(CtValue::Expr(answered));
+            *arg = TyArg::expr(answered);
         }
         *arg = substitute_arg(arg, self.bindings)?;
         Ok(())
@@ -1335,11 +1342,11 @@ fn declared_associated_type(
     let mut member_bindings = instance.bindings;
     member_bindings.types.extend(member.types);
     let mut deferred = Vec::new();
-    for (binder, value) in member.values {
-        if matches!(value, CtValue::Deferred(_)) {
-            deferred.push((binder.id, value));
-        } else {
-            member_bindings.values.insert(binder, value);
+    for (binder, argument) in member.values {
+        if argument.as_deferred().is_some() {
+            deferred.push((binder.id, argument));
+        } else if let Some(binding) = argument_binding(&argument) {
+            member_bindings.values.insert(binder, binding);
         }
     }
     let template =
@@ -1380,7 +1387,9 @@ fn array_instance_parts(ty: &Ty) -> Option<(&Ty, i64)> {
         return None;
     }
     match arguments.as_slice() {
-        [TyArg::Ty(element), TyArg::Val(CtValue::Int(length))] => Some((element, *length)),
+        [TyArg::Ty(element), length] if let Some(CtValue::Int(length)) = length.as_value() => {
+            Some((element, *length))
+        }
         _ => None,
     }
 }
