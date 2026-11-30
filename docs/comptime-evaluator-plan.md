@@ -204,8 +204,8 @@ Landed 2026-11-29: the four callers read the builder's folded constant
   D3's fallback deletion needs it: `Span([4, 5, 6])` resolves to `Span`'s
   `List` overload at run time, and to its `Array` overload only because the
   display is a raw list today.
-- It now waits for R1730: the bundled `Array` gets upstream's
-  `__literal_size__` constructor, so the application has the pin's shape.
+- R1730 gave the bundled `Array` upstream's `__literal_size__`
+  constructor, so the application has the pin's shape.
 
 ### D3. A compile-time call takes its overload from the call check (R2695)
 

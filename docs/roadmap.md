@@ -351,25 +351,6 @@ slice.
     constructor).
   - Model: Opus, Not Planned.
 
-- [ ] **R1730 The bundled `Array`'s list-literal constructor lacks
-  upstream's `__literal_size__` parameter**
-
-  The pin applies a list display at its natural type as
-  `Array[__literal_size__=Int(2)](Int(5), Int(1),
-  __list_literal__=NoneType(None))`, with `out self: Array[Self.T,
-  __literal_size__]`, where Mojito applies `Array[Int, 2].__init__(*values,
-  __list_literal__)` over `Self.length`.
-  - The bundled constructor (`stdlib/std/collections/array.mojo`) has no
-    compile-time parameter of its own, so a display's application names
-    the instance instead (`Array[Int, 2](5, 1, None)` in a mismatch).
-  - The lever: port upstream's signature, then bind `__literal_size__` from
-    the display's count in `record_array_literal_construction` and in
-    `Checker::literal_application`, which today requires a literal
-    constructor with no own parameters.
-  - Found while landing R1529 (2026-10-30).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2724 Concrete MIR has no list of the ops a backend must implement**
 
   Concrete verification rejects ten parametric ops and admits the other
@@ -7073,6 +7054,13 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     SIMD[DType.int8, L(n).ord()]` finds `SIMD[DType.int8, L.ord(L(2))]`,
     where the pin names `L(Int(2)).ord()` (found while landing R1643,
     2026-10-30).
+  - A list display's application prints its instance and puts the literal
+    initializer's own `__literal_size__` among its values: `W[[n, 3]]` is
+    `W[Array[Int, 2](2, n, 3, NoneType(None))]`, where the pin prints
+    `W[Array[__literal_size__=Int(2)](n, Int(3),
+    __list_literal__=NoneType(None))]`
+    (`assets/type_error/comptime_explicit_getitem_in_signature.mojo`;
+    found while landing R1730, 2026-11-29).
   - The application holds the MIR declaration's name and every argument in
     one list (`ParamKind::Apply`, `param_expr.rs`), so the printer knows
     neither the source name nor which arguments are compile-time ones, nor

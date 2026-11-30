@@ -2291,6 +2291,9 @@ impl GeneratorTy {
 /// array literal's construction names its compile-time arguments by.
 pub const ARRAY_ELEMENT_PARAM: &str = "T";
 pub const ARRAY_LENGTH_PARAM: &str = "length";
+/// The own parameter of `Array`'s list-literal initializer, which a
+/// display binds to its element count.
+pub const ARRAY_LITERAL_SIZE_PARAM: &str = "__literal_size__";
 
 /// The owner of every generator type's own binders ([`Ty::generator`]):
 /// slot `i` is the generator's `i`th input parameter.

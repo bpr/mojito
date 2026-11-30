@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- The bundled `Array`'s list-literal initializer is upstream's
+  `__init__[*, __literal_size__: Int](out self: Array[Self.T,
+  __literal_size__], var *elems: Self.T, __list_literal__: NoneType)`. A
+  display binds `__literal_size__` from its element count, so its run-time
+  call and its compile-time application both carry the initializer's own
+  parameter, as the pin's `Array[__literal_size__=Int(2)](…)` does (R1730).
 - A tuple index and a body's own `comptime` integer constant fold through
   the one compile-time builder instead of a checker-private walk over
   `Int` arithmetic syntax, so they accept what every other compile-time

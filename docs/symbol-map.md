@@ -1523,7 +1523,11 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   conversion; `aggregate_application` rebuilds a module display
   constant's raw list the same way), both through `literal_application`,
   which selects the constructor `record_display_construction` records
-  (`literal_constructor`, `collector_constructor`). A module display
+  (`literal_constructor`, `collector_constructor`) and binds a refined
+  literal initializer's own parameters (`Array`'s `__literal_size__`)
+  where its `out self` meets the display's type
+  (`Checker::refined_self_binding`, `checker/inference.rs`, which
+  `record_display_application` shares for the run-time call). A module display
   constant keeps a raw element list (`frozen_display`, R1728), each element frozen by `element_value`, a closed
   fieldwise construction to `CtValue::Struct` (`frozen_construction`). A type operand has
   that one reader too: `type_operand_expression` is the builder filtered

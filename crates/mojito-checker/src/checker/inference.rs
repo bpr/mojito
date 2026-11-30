@@ -2644,13 +2644,59 @@ impl Checker {
         let view = info.view_arguments(arguments);
         let struct_arguments =
             super::comptime_validation::positional_pack_arguments(&info.decls(), &view);
+        let own = sig
+            .refined_self
+            .as_ref()
+            .filter(|_| !sig.declared.is_empty())
+            .and_then(|refined| {
+                let own: Vec<ParamDecl> = ParamDecl::argument_binders(&sig.declared)
+                    .cloned()
+                    .collect();
+                self.refined_self_binding(name, &own, refined, target)
+            })
+            .map(|bound| bound.arguments)
+            .unwrap_or_default();
         self.record_construction_instantiation(
             span,
             name,
             (&info.params, &[]),
             &sig.declared,
-            (&struct_arguments, &[]),
+            (&struct_arguments, &own),
         );
+    }
+
+    /// A refined initializer's own parameters `own` (`Array`'s
+    /// `__literal_size__`) bound where its `out self` type `refined`
+    /// (`Array[Self.T, __literal_size__]`) meets the instance `target` it
+    /// constructs, as a call binds them at its result. `None` when the
+    /// refinement does not construct `target`.
+    pub(super) fn refined_self_binding(
+        &self,
+        name: &str,
+        own: &[ParamDecl],
+        refined: &Ty,
+        target: &Ty,
+    ) -> Option<BoundParameters> {
+        let (_, arguments) = target.kind().as_non_pointer_struct()?;
+        let refined = self.substitute_at(refined, self.structs.get(name)?, arguments);
+        let bound = self
+            .resolve_use_params(
+                name,
+                own,
+                &[],
+                std::slice::from_ref(&refined),
+                std::slice::from_ref(target),
+            )
+            .ok()?;
+        let values = super::type_resolution::DependentValues::own(
+            &self.param_context,
+            own,
+            &bound.arguments,
+        );
+        let constructed = self
+            .resolve_dependent_ty(&substitute(&refined, &bound.subst), &values)
+            .ok()?;
+        (constructed == *target).then_some(bound)
     }
 
     /// Set span's `ConstructCollection` to build `target` by `constructor`

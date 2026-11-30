@@ -3865,16 +3865,27 @@ impl Checker {
                 "a display whose literal constructor '{symbol}' takes no positional collector"
             ))));
         };
-        if !signature.decls.is_empty()
-            || function
-                .params
-                .iter()
-                .any(|param| param.name != "__list_literal__")
+        if function
+            .params
+            .iter()
+            .any(|param| param.name != "__list_literal__")
         {
             return Some(Err(TypeError::Unsupported(format!(
                 "a display whose literal constructor '{symbol}' is not the literal shape"
             ))));
         }
+        // Its own parameters (`Array`'s `__literal_size__`) bind where its
+        // refined `out self` meets `ty`, as a call's do at its instance.
+        let own = match self.literal_own_arguments(name.as_str(), signature, ty) {
+            Some(Ok(own)) => own,
+            Some(Err(())) => return Some(Ok(None)),
+            None => {
+                return Some(Err(TypeError::Unsupported(format!(
+                    "a display whose literal constructor '{symbol}' binds own parameters no \
+                     refined `out self` names"
+                ))));
+            }
+        };
         // Each element at the collector's element, or at its own element
         // of the struct's type pack (`*args: *Self.Ts`).
         let declared = match &collector.element {
@@ -3904,7 +3915,7 @@ impl Checker {
                     None => return Ok(None),
                 }
             }
-            let mut arguments = Vec::with_capacity(count + function.params.len());
+            let mut arguments = Vec::with_capacity(own.len() + count + function.params.len());
             for param in &function.params {
                 let Some(marker) = param
                     .ty
@@ -3917,6 +3928,7 @@ impl Checker {
             }
             let run_at = collector.index.min(arguments.len());
             arguments.splice(run_at..run_at, run);
+            arguments.splice(0..0, own);
             let selected = Selected {
                 name: name.clone(),
                 function,
@@ -3931,6 +3943,41 @@ impl Checker {
             Ok(self.selected_call(selected))
         })();
         Some(applied)
+    }
+
+    /// The parameter expressions of a literal constructor's own
+    /// compile-time arguments at the display's type `ty`: none for one
+    /// declaring none, else each bound where its refined `out self`
+    /// (`Array[Self.T, __literal_size__]`) meets `ty`
+    /// ([`Self::refined_self_binding`]). `None` for own parameters no
+    /// refined `out self` binds, `Some(Err(()))` for a `ty` the refinement
+    /// does not construct.
+    fn literal_own_arguments(
+        &self,
+        name: &str,
+        signature: &AppliedSignature,
+        ty: &Ty,
+    ) -> Option<Result<Vec<ParamExpr>, ()>> {
+        if signature.decls.is_empty() {
+            return Some(Ok(Vec::new()));
+        }
+        let decls: Vec<ParamDecl> = ParamDecl::argument_binders(&signature.decls)
+            .cloned()
+            .collect();
+        let Some(bound) =
+            self.refined_self_binding(name, &decls, signature.refined_self.as_ref()?, ty)
+        else {
+            return Some(Err(()));
+        };
+        let values = DependentValues::own(&self.param_context, &decls, &bound.arguments);
+        let resolve = |ty: &Ty| {
+            self.resolve_dependent_ty(&substitute(ty, &bound.subst), &values)
+                .ok()
+        };
+        Some(
+            self.own_parameter_arguments(&decls, &bound.arguments, resolve)
+                .ok_or(()),
+        )
     }
 
     /// A display's application at its `natural` type, converted to the

@@ -125,13 +125,17 @@ struct Array[T: AnyType, length: Int](
     var data: Pointer[Self.T, MutUntrackedOrigin]
     var _size: Int
 
-    def __init__(
-        out self, var *values: Self.T, __list_literal__: NoneType
+    def __init__[
+        *, __literal_size__: Int
+    ](
+        out self: Array[Self.T, __literal_size__],
+        var *elems: Self.T,
+        __list_literal__: NoneType,
     ) where conforms_to(Self.T, Movable):
-        self._size = Self.length
-        self.data = unsafe_alloc[Self.T](Self.length)
+        self._size = __literal_size__
+        self.data = unsafe_alloc[Self.T](__literal_size__)
         var i = 0
-        for var value in values^:
+        for var value in elems^:
             self.data.unsafe_offset(i).unsafe_write(value^)
             i += 1
 

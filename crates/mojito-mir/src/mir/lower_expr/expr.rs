@@ -484,8 +484,9 @@ impl<'a> Flatten<'a> {
         if let Some((target, constructor)) = array_literal_plan(node.checked) {
             // One nominal constructor call: the element registers are
             // the variadic arguments, `__list_literal__` selects the
-            // literal overload, and the `length` parameter argument
-            // reifies the constructed value's `value_params`.
+            // literal overload, and the display's length binds both the
+            // instance's `length` and the constructor's own
+            // `__literal_size__`.
             let mut regs = self.display_elements(node, &elements);
             let none = self.literal_marker(node);
             let length = mojito_types::types::array_parts(&target)
@@ -513,6 +514,11 @@ impl<'a> Flatten<'a> {
                     },
                     MirParamArg {
                         name: Some(mojito_types::types::ARRAY_LENGTH_PARAM.to_string()),
+                        value: Some(length_reg),
+                        expr: None,
+                    },
+                    MirParamArg {
+                        name: Some(mojito_types::types::ARRAY_LITERAL_SIZE_PARAM.to_string()),
                         value: Some(length_reg),
                         expr: None,
                     },

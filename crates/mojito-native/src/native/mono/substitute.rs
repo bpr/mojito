@@ -1390,11 +1390,10 @@ fn array_instance_parts(ty: &Ty) -> Option<(&Ty, i64)> {
 /// elements (`owned` for the initializer's `var` collector, each element
 /// then the list's), calling the list's `@implicit` constructor on their
 /// array, and passes it, `__list_literal__` (a `NoneType` built
-/// from `None`) selects the overload,
-/// and the `length` parameter argument reifies the constructed value's
-/// length. Concrete MIR holds no lifetime marker, so the slots an owned
-/// list's construction ends and what it keeps live past the call go
-/// unsaid.
+/// from `None`) selects the overload, and the length binds both the
+/// instance's `length` and the initializer's own `__literal_size__`.
+/// Concrete MIR holds no lifetime marker, so the slots an owned list's
+/// construction ends and what it keeps live past the call go unsaid.
 fn array_literal_construction(
     dest: Reg,
     (constructor, owned): (&str, bool),
@@ -1454,6 +1453,10 @@ fn array_literal_construction(
                 mojito_mir::mir::MirParamArg {
                     value: Some(length_reg),
                     ..unbound(mojito_types::types::ARRAY_LENGTH_PARAM)
+                },
+                mojito_mir::mir::MirParamArg {
+                    value: Some(length_reg),
+                    ..unbound(mojito_types::types::ARRAY_LITERAL_SIZE_PARAM)
                 },
             ],
             receiver: None,
