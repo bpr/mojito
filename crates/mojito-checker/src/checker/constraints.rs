@@ -63,69 +63,69 @@ impl MemberBodyError {
 }
 
 impl Checker {
-    /// Fold every closed top-level constant of `stmts` once, in source
-    /// order, with the one parameter-expression builder: an integer literal
-    /// into the module's constants and the program's table every symbol
-    /// speller reads, an `Int`-annotated one as its `Int` into the module's
-    /// values and that table, a `SIMD`-annotated one as that `SIMD` value
-    /// into the module's values, any other attribute into the module's values,
-    /// and a literal as its initializer. One that reads a declaration not
-    /// yet registered builds in the declaration pass instead.
-    pub(super) fn fold_module_constants(&mut self, stmts: &[Stmt]) {
-        for statement in stmts {
-            let StmtKind::Comptime {
-                name,
-                type_params,
-                ty,
-                value,
-                ..
-            } = &statement.kind
-            else {
-                continue;
-            };
-            if !type_params.is_empty() || self.module_trait_constants.contains(name) {
-                continue;
-            }
-            let ty = ty.as_ref().filter(|annotation| !annotation.is_sentinel());
-            // A `SIMD` annotation converts a scalar initializer to its
-            // dtype, splatting it across the lanes, as `SIMD`'s implicit
-            // scalar constructor does: `comptime Q: UInt8 = 5` is the
-            // `UInt8`, whose operators wrap to its width.
-            if let Some(annotation) = ty
-                && let Some(vector) = self
-                    .closed_module_constant(value)
-                    .and_then(|scalar| self.splat_at_annotation(&scalar, annotation))
+    /// Fold the closed top-level constant `statement` declares, with the
+    /// one parameter-expression builder: an integer literal into the
+    /// module's constants and the program's table every symbol speller
+    /// reads, an `Int`-annotated one as its `Int` into the module's values
+    /// and that table, a `SIMD`-annotated one as that `SIMD` value into the
+    /// module's values, any other attribute into the module's values, and a
+    /// literal as its initializer. One that reads a declaration not yet
+    /// registered builds in the declaration pass instead. Every table it
+    /// writes is keyed by the constant, so a fold typed again overwrites
+    /// the last one's entries.
+    pub(super) fn fold_module_constant(&mut self, statement: &Stmt) {
+        let StmtKind::Comptime {
+            name,
+            type_params,
+            ty,
+            value,
+            ..
+        } = &statement.kind
+        else {
+            return;
+        };
+        if !type_params.is_empty() || self.module_trait_constants.contains(name) {
+            return;
+        }
+        let ty = ty.as_ref().filter(|annotation| !annotation.is_sentinel());
+        // A `SIMD` annotation converts a scalar initializer to its
+        // dtype, splatting it across the lanes, as `SIMD`'s implicit
+        // scalar constructor does: `comptime Q: UInt8 = 5` is the
+        // `UInt8`, whose operators wrap to its width.
+        if let Some(annotation) = ty
+            && let Some(vector) = self
+                .closed_module_constant(value)
+                .and_then(|scalar| self.splat_at_annotation(&scalar, annotation))
+        {
+            self.module_values.insert(name.clone(), vector);
+            return;
+        }
+        match self.closed_module_constant(value) {
+            // An `Int` annotation converts the literal: the constant is
+            // the `Int`, which every compile-time read folds with `Int`'s
+            // operators, while its number still spells the parameter.
+            Some(CtValue::IntLiteral(constant))
+                if self.annotates_int(ty)
+                    && let Some(int) = constant.to_i64() =>
             {
-                self.module_values.insert(name.clone(), vector);
-                continue;
+                self.module_values.insert(name.clone(), CtValue::Int(int));
+                std::sync::Arc::make_mut(&mut self.program_constants)
+                    .declare(name.clone(), constant);
             }
-            match self.closed_module_constant(value) {
-                // An `Int` annotation converts the literal: the constant is
-                // the `Int`, which every compile-time read folds with `Int`'s
-                // operators, while its number still spells the parameter.
-                Some(CtValue::IntLiteral(constant))
-                    if self.annotates_int(ty)
-                        && let Some(int) = constant.to_i64() =>
-                {
-                    self.module_values.insert(name.clone(), CtValue::Int(int));
-                    std::sync::Arc::make_mut(&mut self.program_constants)
-                        .declare(name.clone(), constant);
-                }
-                Some(CtValue::IntLiteral(constant)) => {
-                    self.comptimes.insert(name.clone(), constant.clone());
-                    std::sync::Arc::make_mut(&mut self.program_constants)
-                        .declare(name.clone(), constant);
-                }
-                // A `String` annotation converts a string literal at the
-                // declaration: the constant is the `String`, not the literal.
-                _ if super::traits::literal_default(value) && !self.annotates_string(ty) => {
-                    self.comptime_literals.insert(name.clone(), value.clone());
-                }
-                Some(folded) => {
-                    self.module_values.insert(name.clone(), folded);
-                }
-                None => {}
+            Some(CtValue::IntLiteral(constant)) => {
+                self.comptimes.insert(name.clone(), constant.clone());
+                std::sync::Arc::make_mut(&mut self.program_constants)
+                    .declare(name.clone(), constant);
             }
+            // A `String` annotation converts a string literal at the
+            // declaration: the constant is the `String`, not the literal.
+            _ if super::traits::literal_default(value) && !self.annotates_string(ty) => {
+                self.comptime_literals.insert(name.clone(), value.clone());
+            }
+            Some(folded) => {
+                self.module_values.insert(name.clone(), folded);
+            }
+            None => {}
         }
     }
 
@@ -3854,11 +3854,11 @@ impl Checker {
     /// member `field` yet: before the struct's members register (a trait's
     /// signature reading one) it is the read a deferred declaration waits
     /// on, and after it the member is missing. `None` when `object` names
-    /// no struct or the struct declares `field`.
+    /// no struct or the struct's member `field` has registered.
     fn undeclared_struct_member(&self, object: &Expr, field: &str) -> Option<TypeError> {
         let subject = self.member_subject(object)?;
         let (name, _) = self.nominal_struct(&subject)?;
-        (!self.structs.get(name)?.declares_member(field)).then(|| TypeError::NoTypeAttribute {
+        (!self.structs.get(name)?.registered_member(field)).then(|| TypeError::NoTypeAttribute {
             type_name: subject.to_string(),
             attribute: field.to_string(),
         })

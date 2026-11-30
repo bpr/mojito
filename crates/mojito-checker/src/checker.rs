@@ -3354,6 +3354,11 @@ struct StructInfo {
     /// `fields` arrive (a `#lit.struct` attribute in a module alias).
     #[serde(skip)]
     declared_field_types: Vec<Expr>,
+    /// The declared compile-time members' and cases' names, available from
+    /// shell registration on (the typed members arrive later), so the
+    /// attribute fallback never answers a member the struct declares.
+    #[serde(skip)]
+    declared_member_names: Vec<String>,
     /// For each field whose SOURCE annotation applied origin-binder
     /// arguments (`var iter: EntryIter[Self.o2]`), the (callee origin-param
     /// index, enclosing origin-param index) pairs the application bound —
@@ -3406,9 +3411,20 @@ struct StructInfo {
 
 impl StructInfo {
     /// Whether the struct declares a member `name`: a field, a parameter,
-    /// a compile-time member, or a method. Only an undeclared name reaches
-    /// upstream's attribute fallback (`__getattr_param__`).
+    /// a compile-time member, or a method, registered or not. Only an
+    /// undeclared name reaches upstream's attribute fallback
+    /// (`__getattr_param__`).
     fn declares_member(&self, name: &str) -> bool {
+        self.declared_member_names
+            .iter()
+            .any(|member| member == name)
+            || self.registered_member(name)
+    }
+
+    /// Whether the struct's member `name` has registered: a field, a
+    /// parameter, a compile-time member, or a method. A declaration reading
+    /// a member that has not waits for the struct's members.
+    fn registered_member(&self, name: &str) -> bool {
         self.declared_field_names.iter().any(|field| field == name)
             || self.fields.iter().any(|(field, _)| field == name)
             || self.params.iter().any(|decl| decl.name() == name)

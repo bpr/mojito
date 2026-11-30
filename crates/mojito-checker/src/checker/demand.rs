@@ -5,7 +5,9 @@
 //! Every method a struct of the module declares is pending from the moment
 //! its struct's shell registers until its signatures do
 //! ([`super::MethodTable`]), and so is every module `def` until its
-//! signature binds. A lookup that misses a pending declaration records a
+//! signature binds, every trait until its requirements register, and every
+//! parameter-free module `comptime` until its alias registers or its value
+//! is found no type ([`super::DeclarationTable`]). A lookup that misses a pending declaration records a
 //! [`Demand`]. A declaration item typed through [`Checker::with_demands`]
 //! that recorded one forgets its attempt, has the demanded declarations
 //! registered first, and is typed again. A demand reaching a declaration
@@ -23,6 +25,10 @@ pub(super) enum Demand {
     Methods { owner: String, group: String },
     /// Every overload of the module `def` linked as this name.
     Function(String),
+    /// The parameter-free module `comptime` linked as this name.
+    Alias(String),
+    /// The module trait linked as this name.
+    Trait(String),
 }
 
 impl Demand {
@@ -31,7 +37,7 @@ impl Demand {
     fn recursive_reference(&self) -> TypeError {
         TypeError::RecursiveReference(match self {
             Self::Methods { owner, group } => format!("{owner}.{group}"),
-            Self::Function(name) => name.clone(),
+            Self::Function(name) | Self::Alias(name) | Self::Trait(name) => name.clone(),
         })
     }
 }
@@ -47,23 +53,36 @@ pub(super) struct DemandDriver<'s> {
     stmts: &'s [Stmt],
     structs: HashMap<&'s str, usize>,
     functions: HashMap<&'s str, Vec<usize>>,
+    aliases: HashMap<&'s str, usize>,
+    traits: HashMap<&'s str, usize>,
     in_progress: Vec<Demand>,
     unservable: HashSet<Demand>,
     hard: HashSet<String>,
 }
 
 impl<'s> DemandDriver<'s> {
-    /// The driver over module `stmts`: their structs and module `def`s,
-    /// each `def` name's overloads in source order.
+    /// The driver over module `stmts`: their structs, module `def`s (each
+    /// name's overloads in source order), parameter-free `comptime`s, and
+    /// traits.
     pub(super) fn new(stmts: &'s [Stmt]) -> Self {
         let mut structs = HashMap::new();
         let mut functions: HashMap<&str, Vec<usize>> = HashMap::new();
+        let mut aliases = HashMap::new();
+        let mut traits = HashMap::new();
         for (index, statement) in stmts.iter().enumerate() {
             match &statement.kind {
                 StmtKind::Struct { name, .. } => {
                     structs.insert(name.as_str(), index);
                 }
                 StmtKind::Def { name, .. } => functions.entry(name).or_default().push(index),
+                StmtKind::Comptime {
+                    name, type_params, ..
+                } if type_params.is_empty() => {
+                    aliases.insert(name.as_str(), index);
+                }
+                StmtKind::Trait { name, .. } => {
+                    traits.insert(name.as_str(), index);
+                }
                 _ => {}
             }
         }
@@ -71,6 +90,8 @@ impl<'s> DemandDriver<'s> {
             stmts,
             structs,
             functions,
+            aliases,
+            traits,
             in_progress: Vec::new(),
             unservable: HashSet::new(),
             hard: HashSet::new(),
@@ -143,6 +164,18 @@ impl<'s> DemandDriver<'s> {
         self.functions.get(name).cloned().unwrap_or_default()
     }
 
+    /// The statement declaring parameter-free module `comptime` `name`.
+    pub(super) fn alias_statement(&self, name: &str) -> Option<&'s Stmt> {
+        let stmts = self.stmts;
+        self.aliases.get(name).map(|&index| &stmts[index])
+    }
+
+    /// The statement declaring module trait `name`.
+    pub(super) fn trait_statement(&self, name: &str) -> Option<&'s Stmt> {
+        let stmts = self.stmts;
+        self.traits.get(name).map(|&index| &stmts[index])
+    }
+
     /// Whether an item's `demand` is left unserved: its registration failed
     /// this phase, and its owner is not hard.
     fn skips(&self, demand: &Demand) -> bool {
@@ -195,6 +228,8 @@ impl Checker {
                         self.serve_method_group(driver, current, owner, group)?;
                     }
                     Demand::Function(name) => self.serve_module_function(driver, name),
+                    Demand::Alias(name) => self.serve_alias(driver, name),
+                    Demand::Trait(name) => self.serve_trait(driver, name)?,
                 }
             }
         }
@@ -227,8 +262,8 @@ impl Checker {
     }
 
     /// The pending declarations looked up since the last call: the methods
-    /// of `current` and of every struct `driver` serves, and the module
-    /// `def`s.
+    /// of `current` and of every struct `driver` serves, the module `def`s,
+    /// aliases, and traits.
     fn take_demands(
         &self,
         driver: &DemandDriver<'_>,
@@ -254,6 +289,13 @@ impl Checker {
                 .into_iter()
                 .map(Demand::Function),
         );
+        demands.extend(
+            self.comptime_aliases
+                .take_demands()
+                .into_iter()
+                .map(Demand::Alias),
+        );
+        demands.extend(self.traits.take_demands().into_iter().map(Demand::Trait));
         demands
     }
 }

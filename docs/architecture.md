@@ -284,7 +284,7 @@ import (every compilation that links the bundled library):
   (`InterfaceExport::checked_constants`,
   `DeclarationInterface::project`). In every compilation the check folds
   each module integer constant once, first, before any declaration's
-  symbol is spelled (`Checker::fold_module_constants`), and every reader
+  symbol is spelled (`Checker::fold_module_constant`), and every reader
   of a folded constant — the checker and MIR's lowering — reads them
   (`checked::package::ProgramConstants`, `CheckedProgram::constants`).
   Every symbol is spelled from a checked type (`symbol::TypeKey::from_ty`),
@@ -1851,7 +1851,7 @@ names, so the module constant's folded value is that `CtValue::Int`, which
 every compile-time read folds with `Int`'s operators, while
 `ProgramConstants` still holds its number for symbol spelling. The check builds every module constant
 with the one parameter-expression builder — ahead of every declaration
-(`Checker::fold_module_constants`), or in its declaration pass when the
+(`Checker::fold_module_constant`), or in its declaration pass when the
 initializer reads a declaration — and records a body's read as a
 `SemanticAdjustment::ParamValue` (`Checker::module_constant_value`), as
 is a read of a local `comptime` binding of an application, or of a field
@@ -3384,20 +3384,39 @@ It is responsible for:
   (`checker/demand.rs`): from the moment a struct's shell registers, each
   method name it declares is pending in its `MethodTable` until its
   signatures register, and each module `def` name is pending until its
-  signature binds. A lookup that misses a pending name records a
-  `Demand`. A struct's member types (`check_struct_types`) and each method
-  signature are items typed through `Checker::with_demands`, which forgets
-  an attempt that recorded a demand, registers the demanded overloads
-  first (a method group in its own struct's scope, a `def` at module
-  scope), and types the item again, so a struct's `comptime MAX =
-  Self(7)` is typed against its registered initializers in the types
-  pass. A demand for a declaration whose registration is under way that
-  leaves the item untyped is the pin's "attempt to resolve a recursive
-  reference to declaration 'W.a'". A demanded registration that fails is
-  forgotten and waits for its own pass, except a method of a struct whose
-  own signatures are registering, whose failure is the error. Module
-  constants, aliases, shells, traits, inherited defaults, and the builtin
-  folds are not yet items served this way (R2746, R2747)
+  signature binds. Each module trait is pending until its requirements
+  register, and each parameter-free module `comptime` (not a trait
+  constant) until its alias registers or its value is found no type
+  (`DeclarationTable::{begin_pending, settle, registered}`). A lookup that
+  misses a pending name records a `Demand` (`Methods`, `Function`,
+  `Alias`, `Trait`); a registrar's own "already registered?" check and a
+  park asking whether a declaration has registered read `registered`,
+  which records nothing. A struct's member types (`check_struct_types`),
+  each method signature, each module constant's fold and predeclaration
+  (`fold_module_constant`, `predeclare_module_constant`), each alias
+  registration from the aliases phase on (`register_alias_demanded`), and
+  each trait check (`check_trait_demanded`) are items typed through
+  `Checker::with_demands`, which forgets an attempt that recorded a
+  demand, registers the demanded declarations first (a method group in
+  its own struct's scope; a `def`, an alias, or a trait at module scope),
+  and types the item again, so a struct's `comptime MAX = Self(7)` is
+  typed against its registered initializers in the types pass and `trait
+  Later(Base)` registers `Base` declared below it. An alias or trait item
+  starts every attempt without the entry an earlier one registered, and a
+  constant's predeclaration binds its name once, after the item. Every
+  other table these items write is keyed by the declaration, so a retry
+  overwrites it. A demand for a declaration whose registration is under
+  way that leaves the item untyped is the pin's "attempt to resolve a
+  recursive reference to declaration 'W.a'"; a trait refinement cycle
+  reports it at once. A demanded registration that fails is forgotten and
+  waits for its own pass (each declaration pass may serve it again,
+  `DemandDriver::next_phase`), except a method of a struct whose own
+  signatures are registering, whose failure is the error. Struct shells,
+  their defaults, the shells-phase alias rounds, and the builtin folds are
+  not yet items served this way (R2758, R2747), and since no struct member
+  registers before the types pass, the attribute fallback
+  (`__getattr_param__`) never answers a member a struct declares
+  (`StructInfo::declared_member_names`)
 - overload sets and selected overload targets
 - trait declarations and a limited trait-conformance model
 - trait receiver conventions and associated compile-time facts
@@ -6036,10 +6055,10 @@ function named where a compile-time
 value is read (`comptime h = sq`, `comptime f: OptionalReg[F] = sq`) is the
 same constant, typed by the function's signature
 (`Checker::function_symbol_value`, `checker/constraints.rs`): the check types
-the signature of a module `def` a constant names before the constants fold
-(`declare_functions_comptime_reads`, `checker/statements.rs`), and a struct
-member or method signature reading a module `def` whose signature has not
-bound declares it on demand (`Checker::serve_module_function`), the
+the signature of a module `def` a constant, a struct member, or a method
+signature reads when the read misses it, on demand
+(`Checker::serve_module_function`, for each constant's fold
+`fold_module_constant`), the
 counterparts of upstream's on-demand declaration resolution, and a call through such a
 constant is the call of the function it folds to (`folded_function_callee`,
 `infer_call`); a bracket over a function (`comptime g = twice[4]`) folds to

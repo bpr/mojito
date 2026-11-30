@@ -9,13 +9,20 @@
 
 use super::interface::{DeclarationInterface, InstalledInterfaces, Table};
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// A table of values keyed by a declaration's name, or by a key belonging
 /// to one (an overload's signature-qualified name, a member's
 /// `Owner.member`).
+///
+/// A key the program declares may be *pending* until its declaration
+/// registers ([`Self::begin_pending`]): a lookup that misses it records a
+/// demand ([`super::demand`]).
 pub struct DeclarationTable<V: 'static> {
     own: HashMap<String, V>,
+    pending: HashSet<String>,
+    demanded: Mutex<BTreeSet<String>>,
     /// Entries the check synthesizes while it infers an expression, where
     /// it holds the table only shared: a function's inflated type
     /// ([`Self::synthesize`]). Append-only, so a borrow of one outlives
@@ -40,20 +47,65 @@ impl<V: 'static> DeclarationTable<V> {
         });
     }
 
+    /// The entry `key`, recording a demand when `key` is pending.
     pub fn get(&self, key: &str) -> Option<&V> {
-        self.own
+        let found = self
+            .own
             .get(key)
             .or_else(|| self.synthesized.get(key))
-            .or_else(|| self.installed.as_ref()?.get(key).map(|(_, value)| value))
+            .or_else(|| self.installed.as_ref()?.get(key).map(|(_, value)| value));
+        if found.is_none() {
+            self.demand(key);
+        }
+        found
     }
 
+    /// Whether an entry holds `key`, recording a demand when `key` is
+    /// pending.
     pub fn contains_key(&self, key: &str) -> bool {
+        let found = self.registered(key);
+        if !found {
+            self.demand(key);
+        }
+        found
+    }
+
+    /// Whether an entry holds `key`, recording no demand: a registrar's own
+    /// check, or a park asking whether a declaration has registered yet.
+    pub(super) fn registered(&self, key: &str) -> bool {
         self.own.contains_key(key)
             || self.synthesized.get(key).is_some()
             || self
                 .installed
                 .as_ref()
                 .is_some_and(|installed| installed.interfaces.has_key(installed.table, key))
+    }
+
+    /// Marks `keys` declared but not yet registered.
+    pub(super) fn begin_pending(&mut self, keys: impl IntoIterator<Item = String>) {
+        self.pending.extend(keys);
+    }
+
+    /// Whether `key` is declared but not yet registered.
+    pub(super) fn is_pending(&self, key: &str) -> bool {
+        self.pending.contains(key)
+    }
+
+    /// Marks `key`'s declaration registered, or settled without an entry
+    /// (a module constant whose value is no type).
+    pub(super) fn settle(&mut self, key: &str) {
+        self.pending.remove(key);
+    }
+
+    /// Ends the registration: no key is pending any more.
+    pub(super) fn settle_all(&mut self) {
+        self.pending.clear();
+        self.demands().clear();
+    }
+
+    /// The pending keys looked up since the last call, in key order.
+    pub(super) fn take_demands(&self) -> BTreeSet<String> {
+        std::mem::take(&mut *self.demands())
     }
 
     /// The own entry `key`; an installed entry is never mutated.
@@ -75,7 +127,7 @@ impl<V: 'static> DeclarationTable<V> {
     /// mid-inference, which no statement declares, so the own entries and
     /// an interface never carry it.
     pub(super) fn synthesize(&self, key: &str, value: impl FnOnce() -> V) {
-        if !self.contains_key(key) {
+        if !self.registered(key) {
             self.synthesized.insert(key.to_string(), Box::new(value()));
         }
     }
@@ -132,12 +184,24 @@ impl<V: 'static> DeclarationTable<V> {
     pub(super) const fn own(&self) -> &HashMap<String, V> {
         &self.own
     }
+
+    fn demand(&self, key: &str) {
+        if self.pending.contains(key) {
+            self.demands().insert(key.to_string());
+        }
+    }
+
+    fn demands(&self) -> MutexGuard<'_, BTreeSet<String>> {
+        self.demanded.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 impl<V: 'static> Default for DeclarationTable<V> {
     fn default() -> Self {
         Self {
             own: HashMap::new(),
+            pending: HashSet::new(),
+            demanded: Mutex::new(BTreeSet::new()),
             synthesized: elsa::FrozenMap::new(),
             installed: None,
         }

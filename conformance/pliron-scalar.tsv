@@ -287,6 +287,7 @@ assets/ok/comptime_match_forms.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_match_patterns.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_member_initializer_on_demand.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_method_call_contract.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/comptime_module_alias_constructs_later_struct.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_module_constant_parameter_values.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_module_display_parameter_argument.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_module_sized_scalar_constant.mojo	-	ineligible	no-scalar-entry-shape
@@ -1732,6 +1733,7 @@ assets/ok/trait_parameterized_comptime_default.mojo	-	ineligible	no-scalar-entry
 assets/ok/trait_parameterized_value_generator_witness.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/trait_parameterized_value_requirement.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/trait_reads_module_struct_member.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/trait_refines_later_trait.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/trait_requirement_constant_default.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/trait_requirement_default_from_caller_parameter.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/trait_requirement_default_reads_self.mojo	-	ineligible	no-scalar-entry-shape

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2758**.
+Next free ID: **R2759**.
 
 ## Ordered Work
 
@@ -222,58 +222,51 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2746 Module constants, aliases, shells, traits, and inherited
-  defaults are typed only in their own phase, so a demand they record is
-  never served**
+- [ ] **R2758 Struct shells and the shells-phase alias rounds are typed
+  before any struct member registers, so a demand they record is never
+  served**
 
   Upstream's `Signatures.cpp` emits a declaration's signature when a use
-  first needs it. Since R2741, a struct's member types and method
-  signatures are items that `Checker::with_demands`
-  (`checker/demand.rs`) retries after registering the pending method
-  groups and module `def`s they read. Every other declaration item still
-  runs once, so a compile-time call in one keeps the syntax-built table's
-  result.
-  - Wire `with_demands` around `register_module_alias_when_declared`,
-    `register_module_alias` in `settle_struct_type_dependents` and
-    `settle_constructing_aliases`, `predeclare_module_constant`, each
-    constant of `fold_module_constants`, `bind_module_trait_constants`,
-    `check_struct_shell`, `complete_shell_defaults`, and `check_trait`.
-  - An alias registration that settled must be undone before a retry, or
-    the retry returns `Settled` at once (`register_module_alias`'s
-    `comptime_aliases` check).
-  - `register_default_wrappers` (`checker/trait_defaults.rs`) installs a
-    conformer's inherited defaults outside `with_demands`. A retry must
-    remove the wrappers its attempt installed.
-  - Add `Demand::{Alias, Shell, Trait}`, recorded where
-    `DeclarationTable::get` misses a declared key that has not
-    registered (`declared_structs`, `declared_aliases`,
-    `predeclared_traits`).
-  - Then delete `declare_functions_comptime_reads`, and each park
-    (`settle_deferred_shells`, `retry_waiting_aliases`,
-    `settle_constructing_aliases`, `settle_deferred_traits`) whose loop no
-    longer does work.
-  - Probe: the module constants `DEFAULT_CAP = next_pow2(5)`
-    (`std/algorithms.mojo`), `ASSERT_MODE = get_defined_string[...]()`
-    (`std/builtin/debug_assert.mojo`), `stdin`/`stdout`/`stderr =
-    RawFileDescriptor(n)` (`std/sys/_io.mojo`), and `MOJO_VERSION =
-    MojoVersion()` (`std/sys/defines.mojo`), whose call check fails in
-    the types and signatures phases.
-  - Probe: `default_hasher = AHasher[SIMD[DType.uint64, 4](0)]`
-    (`std/hash/hasher.mojo`), which still ranks its candidates in the
-    traits and aliases phases.
-  - Probe: `UnionLike._unsafe_get_union_payload`'s result
-    `TypeList[...]()[id]` (`std/builtin/enum_like.mojo`), typed by
-    `check_trait`, and the same result in `Optional`'s inherited
-    default (`std/collections/optional.mojo`).
-  - Probe: the shells and pre-shells spans' `Origin`, `SIMD`,
-    `MojoVersion`, and `RawFileDescriptor` constructions.
-  - Measure with the plan's trace, keeping each span's last attempt
-    (`target/probes/R2741/final.py`). Stop when no span before the
-    builtin folds fails to type, except R2747's.
-  - Plan: `docs/comptime-evaluator-plan.md` §D4, slice S2 of
-    `R2741-a-callee-s-signature-registers-only-plan.md`.
-  - Depends on nothing.
-  - Model: Opus, Planned.
+  first needs it. Since R2746, module constants, aliases, and traits are
+  items `Checker::with_demands` (`checker/demand.rs`) retries from the
+  traits phase on, and each module constant's fold is one before the
+  shells. A struct shell, its parameter defaults, the alias rounds beside
+  the shells, and the first pass over trait constants still run once,
+  before the types phase registers any struct member.
+  - Serving a demand there is unsound until a member read records one
+    (R2747): an early signature reading `Self._mlir_type` or a `comptime`
+    member registers silently degraded.
+  - Add `Demand::Shell`, recorded by `structs`' pending own keys
+    (`declared_structs` not yet in `predeclared_structs`). Give
+    `check_struct_shell`'s self-check and the shell parks a
+    non-recording `registered`.
+  - Wire `check_struct_shell` (the shells loop, `retry_deferred_shells`,
+    and the types loop's deferred shells), `complete_shell_defaults` (one
+    shell at a time, undoing a completed default), the shells loop's alias
+    registration, `retry_waiting_aliases`, and the first pass of
+    `bind_module_trait_constants`.
+  - Then delete `settle_deferred_shells`, `retry_waiting_aliases`, and
+    `alias_dependency_order` if their loops do no work.
+  - Known breakages to fix first: running `ImmStaticOrigin`'s
+    registration twice in the shells phase gives `StringSpan[mut]` for
+    `StringSpan[false]` in `GraphemeSliceIter.__init__`. Serving
+    `SIMD.__init__` there registers a signature whose MIR calls
+    `SIMDLength.__init__$ov$Int` with a compile-time application.
+    Reproduce with `target/probes/R2746/prototype.patch` and
+    `PROBE_OLDALIAS`.
+  - Probe: the shells-phase spans `default_hasher`, `stdin`/`stdout`/
+    `stderr`, `MOJO_VERSION`, `ImmStaticOrigin`, `ASSERT_MODE`, and
+    `DEFAULT_CAP`, which fail to type in the alias rounds.
+  - Probe: `CompilationTarget`'s default `_current_target()`
+    (`std/sys/info.mojo`) and `_constrain_fp_type[dtype]()`
+    (`std/utils/numerics.mojo`), which complete in
+    `complete_shell_defaults` with the table's selection.
+  - Measure with the R2746 plan's trace (`target/probes/R2746/trace.patch`,
+    `fails.py`). Stop when no shells-phase span fails to type.
+  - Plan: `R2746-module-constants-aliases-shells-traits-and-plan.md`,
+    the shells entry.
+  - Depends on R2747.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2747 Builtin bodies fold, and applicable signatures classify,
   before any member or method they read registers**
@@ -306,6 +299,18 @@ slice.
     `SIMD.__bool__`'s `Self(0)`, and `SIMD.__init__`'s `comptime res`.
   - Probe: `assets/ok/always_inline_builtin_arithmetic_fold.mojo` and
     `simd_operator_dunder_application.mojo` keep their output.
+  - Probe: `CurrentPlugin`'s `CompilationTarget.current()`
+    (`std/_plugin/_impl.mojo`), a `comptime` member read
+    (`std/sys/info.mojo`), which fails to type in the traits phase.
+  - Probe: `ASSERT_MODE = get_defined_string["ASSERT", "safe"]()`
+    (`std/builtin/debug_assert.mojo`) still fails its call check in the
+    traits and aliases phases with every demanded method and `def`
+    served. It types from the signatures phase on.
+  - Probe: `settle_constructing_aliases` (`checker/statements.rs`) still
+    registers the pointer aliases, whose `address_space` default reads
+    `AddressSpace`'s member `.GENERIC`, and `CurrentPlugin`, in the
+    signatures phase. Once a member read is a demand, delete its alias
+    loop and `AliasRegistration::AwaitsSignatures`.
   - Plan: `docs/comptime-evaluator-plan.md` §D4, slice S3 of
     `R2741-a-callee-s-signature-registers-only-plan.md`.
   - Depends on R2746 (the alias and shell demands the folds also read).
@@ -339,7 +344,7 @@ slice.
     output.
   - Plan: `docs/comptime-evaluator-plan.md` §D4, slice S4 of
     `R2741-a-callee-s-signature-registers-only-plan.md`.
-  - Depends on R2747.
+  - Depends on R2747 and R2758.
   - Model: Opus, Planned.
 
 - [ ] **R2742 Builtin bodies fold over syntax-classified slots**
@@ -4156,7 +4161,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
 
   `comptime W: SIMDLength = 4` then `comptime N: Int = W` fails at each
   read of `N`, where the pin binds the lane count.
-  - `fold_module_constants` (`checker/constraints.rs`) folds both to the
+  - `fold_module_constant` (`checker/constraints.rs`) folds both to the
     literal `4`, dropping `W`'s `SIMDLength` annotation, so `N` checks as
     an `Int`.
   - A read of `N` still lowers its initializer `W`, a `SIMDLength`, not the

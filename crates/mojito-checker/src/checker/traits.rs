@@ -80,7 +80,7 @@ impl Checker {
     pub(super) fn check_trait_name(&self, name: &str) -> Result<(), TypeError> {
         if COMPILER_TRAITS.contains(&name)
             || name == TYPE_OF_ALL_TYPES
-            || self.traits.contains_key(name)
+            || self.traits.registered(name)
             || self.predeclared_traits.contains(name)
         {
             Ok(())
@@ -331,7 +331,7 @@ impl Checker {
         comptime_members: &[TraitComptime],
         module: Option<&str>,
     ) -> Result<(), TypeError> {
-        if self.traits.contains_key(name) || self.structs.contains_key(name) {
+        if self.traits.registered(name) || self.structs.contains_key(name) {
             return Err(TypeError::Redeclaration(name.to_string()));
         }
         let refines = self
@@ -356,8 +356,14 @@ impl Checker {
         // A compiler-known lifecycle parent declares no member a refinement
         // inherits here; the conformance rules answer it by refinement.
         for parent in refines.iter().filter(|parent| !is_lifecycle_trait(parent)) {
+            // A parent this module declares that has not registered is a
+            // demand, served before the trait is checked again.
             let inherited = self.traits.get(parent).ok_or_else(|| {
-                TypeError::InvariantViolation(format!("trait '{parent}' was not registered"))
+                if self.traits.is_pending(parent) {
+                    TypeError::UnknownTrait(parent.clone())
+                } else {
+                    TypeError::InvariantViolation(format!("trait '{parent}' was not registered"))
+                }
             })?;
             for (member, requirement) in &inherited.comptime_members {
                 if let Some(existing) = ct_members.get_mut(member) {
@@ -829,7 +835,7 @@ impl Checker {
     ) -> Result<(), TypeError> {
         let name = declaration.name;
         let type_params = declaration.type_params;
-        if self.structs.contains_key(name) || self.traits.contains_key(name) {
+        if self.structs.contains_key(name) || self.traits.registered(name) {
             return Err(TypeError::Redeclaration(name.to_string()));
         }
         self.trait_entries(declaration.conforms)?;
@@ -924,6 +930,18 @@ impl Checker {
                     .fields
                     .iter()
                     .map(|field| field.ty.clone())
+                    .collect(),
+                declared_member_names: declaration
+                    .associated
+                    .iter()
+                    .map(|member| member.name.clone())
+                    .chain(
+                        declaration
+                            .enum_cases
+                            .into_iter()
+                            .flatten()
+                            .map(|case| case.name.clone()),
+                    )
                     .collect(),
                 field_origin_arguments: HashMap::new(),
                 associated: HashMap::new(),
@@ -4789,7 +4807,7 @@ impl Checker {
                     ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Invoke { .. }
                 ) || names_read(default).iter().any(|name| {
                     self.declared_aliases.contains(name)
-                        && !self.comptime_aliases.contains_key(name)
+                        && !self.comptime_aliases.registered(name)
                         && !self.applied_module_constants.contains(name)
                         && self.module_constant_value(name).is_none()
                 }) || self.reads_unregistered_struct_member(param, default)

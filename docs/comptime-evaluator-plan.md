@@ -256,8 +256,11 @@ signature registers. What remains is chained in this order:
   the method groups and module `def`s they read on demand
   (`checker/demand.rs`), so a struct's own `comptime MAX = Self(x)` is
   typed by its call check in the types pass.
-- R2746: module constants, aliases, shells, traits, and inherited
-  defaults become items served on demand too.
+- R2746 (landed 2026-11-30): module constant predeclarations and folds,
+  aliases, and traits are items served on demand too, with
+  `Demand::{Alias, Trait}` recorded by the alias and trait tables.
+- R2758: struct shells, their defaults, and the shells-phase alias rounds
+  become items served on demand, once a member read is a demand (R2747).
 - R2747: the builtin folds and the applicable-signature classification
   serve their reads on demand, struct members and fields included.
 - R2748: a demanded registration's failure is the error, and

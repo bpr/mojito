@@ -6,7 +6,30 @@ to evolve under the `0.x` compatibility rules.
 
 ## [Unreleased]
 
+### Fixed
+
+- A trait may refine one declared below it (`trait Later(Base)` above
+  `trait Base`): the refined trait registers on demand, where the check
+  reported a compiler invariant violation. Two traits refining each other
+  are the pin's "attempt to resolve a recursive reference to declaration
+  'A'" (R2746).
+
 ### Changed
+
+- Module constants, aliases, and traits now register on demand too, as
+  upstream emits a declaration when a use first needs it: from the traits
+  phase on, a constant's predeclaration, an alias's registration, and a
+  trait's check serve the method groups, module `def`s, aliases, and
+  traits they read before they are typed again, and each module constant's
+  fold serves the `def`s it names (replacing the pass that declared every
+  `def` a constant names first). `stdin = RawFileDescriptor(0)`,
+  `MOJO_VERSION`, `DEFAULT_CAP`, and `default_hasher` are typed by their
+  call check, where the table answered or ranked the candidates, and a
+  `comptime if` over `is_apple_gpu()` applies the function rather than a
+  lifted wrapper. The attribute fallback (`__getattr_param__`) no longer
+  answers a member a struct declares before the member registers. Output
+  is unchanged. Struct shells and the shells-phase alias rounds are not
+  served yet (R2746, residue R2758; member reads are R2747's).
 
 - A static method call through a type in a compile-time position
   (`g[P[3].twice(5)]()`, `g[S.app[inc](7)]()`, the library's

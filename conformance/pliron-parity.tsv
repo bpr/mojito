@@ -288,6 +288,7 @@ assets/ok/comptime_match_forms.mojo	main	exe-differential	sanitized
 assets/ok/comptime_match_patterns.mojo	main	exe-differential	sanitized
 assets/ok/comptime_member_initializer_on_demand.mojo	main	exe-differential	sanitized
 assets/ok/comptime_method_call_contract.mojo	main	exe-differential	sanitized
+assets/ok/comptime_module_alias_constructs_later_struct.mojo	main	exe-differential	sanitized
 assets/ok/comptime_module_constant_parameter_values.mojo	main	exe-differential	sanitized
 assets/ok/comptime_module_display_parameter_argument.mojo	main	exe-differential	sanitized
 assets/ok/comptime_module_sized_scalar_constant.mojo	main	exe-differential	sanitized
@@ -1733,6 +1734,7 @@ assets/ok/trait_parameterized_comptime_default.mojo	main	exe-differential	saniti
 assets/ok/trait_parameterized_value_generator_witness.mojo	main	exe-differential	sanitized
 assets/ok/trait_parameterized_value_requirement.mojo	main	exe-differential	sanitized
 assets/ok/trait_reads_module_struct_member.mojo	main	exe-differential	sanitized
+assets/ok/trait_refines_later_trait.mojo	main	exe-differential	sanitized
 assets/ok/trait_requirement_constant_default.mojo	main	exe-differential	sanitized
 assets/ok/trait_requirement_default_from_caller_parameter.mojo	main	exe-differential	sanitized
 assets/ok/trait_requirement_default_reads_self.mojo	main	exe-differential	sanitized

@@ -61,6 +61,63 @@ impl Checker {
         }
     }
 
+    /// Registers the parameter-free module `comptime` `name`, which a
+    /// declaration item demanded, at module scope. One that does not settle
+    /// yet waits for its own phase ([`DemandDriver`]).
+    pub(super) fn serve_alias(&mut self, driver: &mut DemandDriver<'_>, name: &str) {
+        if !self.comptime_aliases.is_pending(name) {
+            return;
+        }
+        let Some(statement) = driver.alias_statement(name) else {
+            driver.give_up(Demand::Alias(name.to_string()));
+            return;
+        };
+        let saved = self.leave_struct_scope();
+        let generated = self.generated_declaration.replace(false);
+        let registered = self.register_alias_demanded(
+            driver,
+            statement,
+            Self::register_module_alias_when_declared,
+            |registration| matches!(registration, AliasRegistration::Registered),
+        );
+        self.generated_declaration.set(generated);
+        self.exit_struct_scope(saved);
+        if !matches!(registered, Ok(AliasRegistration::Registered)) {
+            driver.give_up(Demand::Alias(name.to_string()));
+        }
+    }
+
+    /// Registers module trait `name`, which a declaration item demanded, at
+    /// module scope. One that does not register yet waits for its own
+    /// phase, unless it reached a registration under way: a refinement
+    /// cycle, which is the pin's recursive reference.
+    pub(super) fn serve_trait(
+        &mut self,
+        driver: &mut DemandDriver<'_>,
+        name: &str,
+    ) -> Result<(), TypeError> {
+        if !self.traits.is_pending(name) || self.traits.registered(name) {
+            return Ok(());
+        }
+        let Some(statement) = driver.trait_statement(name) else {
+            driver.give_up(Demand::Trait(name.to_string()));
+            return Ok(());
+        };
+        let saved = self.leave_struct_scope();
+        let generated = self.generated_declaration.replace(false);
+        let checked = self.check_trait_demanded(driver, statement);
+        self.generated_declaration.set(generated);
+        self.exit_struct_scope(saved);
+        match checked {
+            Err(error @ TypeError::RecursiveReference(_)) => Err(error),
+            Err(_) => {
+                driver.give_up(Demand::Trait(name.to_string()));
+                Ok(())
+            }
+            Ok(()) => Ok(()),
+        }
+    }
+
     fn check_module(&mut self, stmts: &[Stmt]) -> Result<(), TypeError> {
         let mut driver = DemandDriver::new(stmts);
         let phase = timing::span("declarations.tuple_prepass");
@@ -72,11 +129,13 @@ impl Checker {
         for statement in stmts {
             if let StmtKind::Trait { name, .. } = &statement.kind {
                 self.predeclared_traits.insert(name.clone());
+                self.traits.begin_pending([name.clone()]);
             }
         }
         // A trait constant binds before the constants fold, which leave it
         // alone, and binds again once the traits it names register.
         self.bind_module_trait_constants(stmts, false)?;
+        self.mark_aliases_pending(stmts);
         // An importer's own statements add to its own sets, which a name
         // they miss falls through to the package's.
         std::sync::Arc::make_mut(&mut self.overload_sets).scan_more(stmts);
@@ -92,11 +151,7 @@ impl Checker {
         // A named origin is read from its declaration wherever an origin
         // slot names it, ahead of every signature that does.
         self.declare_origin_values(stmts);
-        // A function a constant names is typed before the constant folds.
-        self.declare_functions_comptime_reads(stmts);
-        // A module integer constant folds once, ahead of every declaration
-        // whose symbol spells it.
-        self.fold_module_constants(stmts);
+        self.fold_module_constants(stmts, &mut driver)?;
         let applicable =
             super::comptime_validation::applicable_functions(stmts, &*self.overload_sets);
         self.applicable_functions.extend(applicable);
@@ -154,6 +209,7 @@ impl Checker {
         }
         drop(phase);
         let phase = timing::span("declarations.shells");
+        driver.next_phase();
         // Same-module declarations resolve order-independently: every
         // top-level struct registers its shell (name and parameters), then
         // every trait, then every struct's field/associated types, then every
@@ -183,7 +239,7 @@ impl Checker {
             if let StmtKind::Comptime { value, .. } = &statement.kind
                 && names_read(value).iter().any(|read| {
                     module_constants.contains(read.as_str())
-                        && !self.comptime_aliases.contains_key(read)
+                        && !self.comptime_aliases.registered(read)
                 })
             {
                 continue;
@@ -224,6 +280,7 @@ impl Checker {
         // A builtin body folds before any signature or field type calls it,
         // and over the callable's classified parameters.
         let phase = timing::span("declarations.builtin_folds");
+        driver.next_phase();
         self.register_builtin_result_members(stmts);
         self.classify_applicable_signatures(stmts);
         self.fold_builtin_bodies(stmts)?;
@@ -232,12 +289,13 @@ impl Checker {
         self.complete_shell_defaults(stmts, false)?;
         drop(phase);
         let phase = timing::span("declarations.traits");
+        driver.next_phase();
         // A trait requirement's default folds against the module's constants,
         // which a trait may name wherever they are declared. A constant
         // whose initializer applies a callable is its application (decision
         // D3), whose identity a type keeps and a body's read evaluates.
         for statement in stmts {
-            self.predeclare_module_constant(statement)?;
+            self.predeclare_module_constant(&mut driver, statement)?;
         }
         // A trait whose signature reads a struct member (`_MLIR.
         // KGENParamListType[AnyType]`) or constructs a struct (`TypeList[...]()`)
@@ -246,39 +304,22 @@ impl Checker {
         // `comptime` defaults.
         let mut deferred_traits = Vec::new();
         for (index, statement) in stmts.iter().enumerate() {
-            let StmtKind::Trait {
-                name,
-                refines,
-                methods,
-                comptime_members,
-            } = &statement.kind
-            else {
+            // A trait a demand registered is done; a parent that has not
+            // registered is a demand.
+            let StmtKind::Trait { name, .. } = &statement.kind else {
                 continue;
             };
-            if trait_entry_names(refines)
-                .any(|parent| trait_is_deferred(stmts, &deferred_traits, parent))
-            {
-                deferred_traits.push(index);
+            if self.traits.registered(name) {
                 continue;
             }
-            match self.check_trait(
-                name,
-                refines,
-                methods,
-                comptime_members,
-                statement.module.as_deref(),
-            ) {
-                Ok(()) => {
-                    self.predeclared_traits.insert(name.clone());
-                }
+            match self.check_trait_demanded(&mut driver, statement) {
+                Ok(()) => {}
                 Err(error) if self.trait_awaits_declarations(stmts, &error) => {
                     deferred_traits.push(index);
                 }
                 Err(error) => return Err(error),
             }
         }
-        // A trait naming a later one (`HookFor[...]: PluginHooks` above it).
-        self.settle_deferred_traits(stmts, &mut deferred_traits);
         // A trait constant's set canonicalizes over the registered
         // refinements.
         self.bind_module_trait_constants(stmts, true)?;
@@ -297,10 +338,16 @@ impl Checker {
         // `Int32`).
         drop(phase);
         let phase = timing::span("declarations.aliases");
+        driver.next_phase();
         for index in alias_dependency_order(stmts) {
             waiting_aliases.retain(|waiting| *waiting != index);
             constructing_aliases.retain(|waiting| *waiting != index);
-            match self.register_module_alias_when_declared(&stmts[index])? {
+            match self.register_alias_demanded(
+                &mut driver,
+                &stmts[index],
+                Self::register_module_alias_when_declared,
+                |registration| matches!(registration, AliasRegistration::Registered),
+            )? {
                 AliasRegistration::Registered => {}
                 AliasRegistration::AwaitsTypes => waiting_aliases.push(index),
                 AliasRegistration::AwaitsSignatures => constructing_aliases.push(index),
@@ -316,12 +363,12 @@ impl Checker {
         // it.
         self.complete_shell_defaults(stmts, false)?;
         self.classify_applicable_signatures(stmts);
-        self.settle_deferred_traits(stmts, &mut deferred_traits);
         self.compile_application_constraints(stmts);
         self.compile_pending_header_conditions(stmts);
         self.resolve_materialization_targets(stmts, true)?;
         drop(phase);
         let phase = timing::span("declarations.types");
+        driver.next_phase();
         let mut waiting_conformers = Vec::new();
         let mut constructing_structs = Vec::new();
         let mut typed_structs = HashSet::new();
@@ -334,6 +381,7 @@ impl Checker {
                 self.check_struct_shell(&declaration)?;
                 self.shell_registered(&declaration);
             }
+            self.drop_registered_traits(stmts, &mut deferred_traits);
             if conforms_to_deferred(stmts, &deferred_traits, &declaration) {
                 waiting_conformers.push(index);
                 continue;
@@ -351,7 +399,12 @@ impl Checker {
             }
             self.retry_deferred_shells(stmts, &mut deferred_shells);
         }
-        self.settle_struct_type_dependents(stmts, waiting_aliases, &mut constructing_aliases)?;
+        self.settle_struct_type_dependents(
+            stmts,
+            &mut driver,
+            waiting_aliases,
+            &mut constructing_aliases,
+        )?;
         // A shell deferred until the member types registers its target now.
         self.resolve_materialization_targets(stmts, true)?;
         drop(phase);
@@ -379,7 +432,12 @@ impl Checker {
                 continue;
             }
             if after_aliases {
-                self.settle_constructing_aliases(stmts, &mut constructing_aliases, false)?;
+                self.settle_constructing_aliases(
+                    stmts,
+                    &mut driver,
+                    &mut constructing_aliases,
+                    false,
+                )?;
             }
             // A demanded method of a struct of this round that fails to
             // register is the error.
@@ -401,7 +459,7 @@ impl Checker {
         // An alias constructing a struct of this program
         // (`AHasher[SIMD[DType.uint64, 4](0)]`) registers once that struct's
         // initializers have, and so do the shell defaults naming it.
-        self.settle_constructing_aliases(stmts, &mut constructing_aliases, false)?;
+        self.settle_constructing_aliases(stmts, &mut driver, &mut constructing_aliases, false)?;
         // A struct whose member type constructs another of this program's
         // registers once the others' signatures have.
         while !constructing_structs.is_empty() {
@@ -419,27 +477,17 @@ impl Checker {
                 &mut constructing_structs,
             )?;
         }
-        self.settle_constructing_aliases(stmts, &mut constructing_aliases, true)?;
+        self.settle_constructing_aliases(stmts, &mut driver, &mut constructing_aliases, true)?;
         // A trait still waiting reports its own rejection.
+        self.drop_registered_traits(stmts, &mut deferred_traits);
         for index in deferred_traits {
-            if let StmtKind::Trait {
-                name,
-                refines,
-                methods,
-                comptime_members,
-            } = &stmts[index].kind
-            {
-                self.check_trait(
-                    name,
-                    refines,
-                    methods,
-                    comptime_members,
-                    stmts[index].module.as_deref(),
-                )?;
+            if !self.trait_statement_registered(&stmts[index]) {
+                self.check_trait_demanded(&mut driver, &stmts[index])?;
             }
         }
         drop(phase);
         let phase = timing::span("declarations.functions");
+        driver.next_phase();
         self.settle_pending_declarations(stmts);
         self.declare_module_functions(stmts);
         drop(phase);
@@ -536,14 +584,15 @@ impl Checker {
 
     /// Bind the module constant `statement` declares ahead of its
     /// statement, so a body declared before it reads it; the statement
-    /// binds it again.
-    fn predeclare_module_constant(&mut self, statement: &Stmt) -> Result<(), TypeError> {
+    /// binds it again. Its type is a declaration item serving the demands
+    /// it records ([`Self::with_demands`]).
+    fn predeclare_module_constant(
+        &mut self,
+        driver: &mut DemandDriver<'_>,
+        statement: &Stmt,
+    ) -> Result<(), TypeError> {
         let StmtKind::Comptime {
-            name,
-            type_params,
-            ty,
-            where_clauses,
-            value,
+            name, type_params, ..
         } = &statement.kind
         else {
             return Ok(());
@@ -551,12 +600,39 @@ impl Checker {
         if !type_params.is_empty() {
             return Ok(());
         }
+        let predeclared = self.with_demands(driver, None, |this| {
+            Ok(this.predeclared_constant_type(statement))
+        })?;
+        if let Some(ty) = predeclared
+            && self.lookup(name).is_none()
+        {
+            self.declare_immutable(name, ty)?;
+            self.predeclared_constants.insert(name.clone());
+        }
+        Ok(())
+    }
+
+    /// The type parameter-free module constant `statement` predeclares
+    /// with, recording its folded value, literal, or application. Every
+    /// table it writes is keyed by the constant, so an attempt typed again
+    /// overwrites the last one's entries.
+    fn predeclared_constant_type(&mut self, statement: &Stmt) -> Option<Ty> {
+        let StmtKind::Comptime {
+            name,
+            ty,
+            where_clauses,
+            value,
+            ..
+        } = &statement.kind
+        else {
+            return None;
+        };
         if !where_clauses.is_empty() {
             self.constrained_module_constants
                 .insert(name.clone(), where_clauses.clone());
         }
         // A vector-annotated scalar is its splat, which
-        // `fold_module_constants` folded at the annotation.
+        // `fold_module_constant` folded at the annotation.
         let vector = ty
             .as_ref()
             .filter(|_| matches!(self.module_values.get(name), Some(CtValue::Simd { .. })))
@@ -568,7 +644,7 @@ impl Checker {
             .as_ref()
             .filter(|_| vector.is_none())
             .and_then(|annotation| self.annotated_comptime_conversion(annotation, value));
-        let predeclared = if vector.is_some() {
+        if vector.is_some() {
             vector
         } else if let Some(applied) = converted {
             self.comptimes.remove(name);
@@ -614,14 +690,7 @@ impl Checker {
             }
         } else {
             None
-        };
-        if let Some(ty) = predeclared
-            && self.lookup(name).is_none()
-        {
-            self.declare_immutable(name, ty)?;
-            self.predeclared_constants.insert(name.clone());
         }
-        Ok(())
     }
 
     /// Whether `value` reads (`T.plugin`, `T[4].plugin`) or applies
@@ -697,7 +766,7 @@ impl Checker {
                     let unregistered_struct = self.declared_structs.contains(name)
                         && !self.predeclared_structs.contains(name);
                     let unregistered_alias = self.declared_aliases.contains(name)
-                        && !self.comptime_aliases.contains_key(name);
+                        && !self.comptime_aliases.registered(name);
                     unregistered_struct || unregistered_alias
                 })
             })
@@ -710,7 +779,7 @@ impl Checker {
         matches!(error, TypeError::NoSuchAssociatedType { .. })
             && stmts.iter().any(|statement| {
                 matches!(&statement.kind, StmtKind::Trait { name, .. }
-                    if !self.traits.contains_key(name))
+                    if !self.traits.registered(name))
             })
     }
 
@@ -721,10 +790,10 @@ impl Checker {
     fn trait_awaits_declarations(&self, stmts: &[Stmt], error: &TypeError) -> bool {
         awaits_struct_declarations(error)
             || matches!(error, TypeError::UnknownType(name)
-                if self.declared_structs.contains(name)
-                    || (trait_declared(stmts, name) && !self.traits.contains_key(name)))
+                if self.declared_structs.contains(name))
             || matches!(error, TypeError::UnknownType(name) | TypeError::UnknownTrait(name)
-                if alias_declared(stmts, name) && !self.comptime_aliases.contains_key(name))
+                if (trait_declared(stmts, name) && !self.traits.registered(name))
+                    || (alias_declared(stmts, name) && !self.comptime_aliases.registered(name)))
     }
 
     /// Whether the member types of `declaration`, which failed with
@@ -745,7 +814,7 @@ impl Checker {
                 names_read(&member.value).iter().any(|name| {
                     (self.declared_structs.contains(name) && !typed.contains(name.as_str()))
                         || (self.declared_aliases.contains(name)
-                            && !self.comptime_aliases.contains_key(name))
+                            && !self.comptime_aliases.registered(name))
                 })
             })
     }
@@ -790,49 +859,6 @@ impl Checker {
         }
     }
 
-    /// Check each deferred trait whose parents and the traits its members
-    /// name have checked, until no deferred trait checks: a trait whose
-    /// member names a trait declared after it checks once that trait has.
-    fn settle_deferred_traits(&mut self, stmts: &[Stmt], deferred: &mut Vec<usize>) {
-        loop {
-            let waiting = deferred.len();
-            let mut index = 0;
-            while index < deferred.len() {
-                let statement = &stmts[deferred[index]];
-                let StmtKind::Trait {
-                    name,
-                    refines,
-                    methods,
-                    comptime_members,
-                } = &statement.kind
-                else {
-                    index += 1;
-                    continue;
-                };
-                if trait_entry_names(refines)
-                    .any(|parent| trait_is_deferred(stmts, deferred, parent))
-                    || self
-                        .check_trait(
-                            name,
-                            refines,
-                            methods,
-                            comptime_members,
-                            statement.module.as_deref(),
-                        )
-                        .is_err()
-                {
-                    index += 1;
-                    continue;
-                }
-                self.predeclared_traits.insert(name.clone());
-                deferred.remove(index);
-            }
-            if deferred.len() == waiting {
-                break;
-            }
-        }
-    }
-
     /// Check every deferred trait whose struct declarations have resolved,
     /// then the conformers no deferred trait holds back any longer: their
     /// member types, then their method signatures, which may in turn
@@ -848,31 +874,20 @@ impl Checker {
         loop {
             let mut resolved = false;
             let mut index = 0;
+            let before = deferred.len();
+            self.drop_registered_traits(stmts, deferred);
+            resolved |= deferred.len() < before;
             while index < deferred.len() {
-                let StmtKind::Trait {
-                    name,
-                    refines,
-                    methods,
-                    comptime_members,
-                } = &stmts[deferred[index]].kind
-                else {
+                let statement = &stmts[deferred[index]];
+                let StmtKind::Trait { refines, .. } = &statement.kind else {
                     deferred.remove(index);
                     continue;
                 };
                 let parent_waits = trait_entry_names(refines)
                     .any(|parent| trait_is_deferred(stmts, deferred, parent));
                 if !parent_waits
-                    && self
-                        .check_trait(
-                            name,
-                            refines,
-                            methods,
-                            comptime_members,
-                            stmts[deferred[index]].module.as_deref(),
-                        )
-                        .is_ok()
+                    && recoverable(self.check_trait_demanded(driver, statement))?.is_some()
                 {
-                    self.predeclared_traits.insert(name.clone());
                     deferred.remove(index);
                     resolved = true;
                 } else {
@@ -1001,6 +1016,7 @@ impl Checker {
     fn settle_constructing_aliases(
         &mut self,
         stmts: &[Stmt],
+        driver: &mut DemandDriver<'_>,
         waiting: &mut Vec<usize>,
         report: bool,
     ) -> Result<(), TypeError> {
@@ -1008,7 +1024,12 @@ impl Checker {
             if !waiting.contains(&index) {
                 continue;
             }
-            match self.register_module_alias(&stmts[index]) {
+            match self.register_alias_demanded(
+                driver,
+                &stmts[index],
+                Self::register_module_alias,
+                |evaluation| matches!(evaluation, AliasEvaluation::Settled),
+            ) {
                 // A body still not evaluating in the reporting round is a
                 // value the constant path evaluates and reports.
                 Ok(AliasEvaluation::Settled) => waiting.retain(|alias| *alias != index),
@@ -1032,12 +1053,18 @@ impl Checker {
     fn settle_struct_type_dependents(
         &mut self,
         stmts: &[Stmt],
+        driver: &mut DemandDriver<'_>,
         waiting_aliases: Vec<usize>,
         constructing: &mut Vec<usize>,
     ) -> Result<(), TypeError> {
         for index in waiting_aliases {
             if matches!(
-                self.register_module_alias(&stmts[index])?,
+                self.register_alias_demanded(
+                    driver,
+                    &stmts[index],
+                    Self::register_module_alias,
+                    |evaluation| matches!(evaluation, AliasEvaluation::Settled),
+                )?,
                 AliasEvaluation::Pending
             ) && !constructing.contains(&index)
             {
@@ -1091,8 +1118,20 @@ impl Checker {
     /// value result is left to the constant path, and a body that does not
     /// evaluate yet (a struct still to register, a construction awaiting its
     /// initializers) is [`AliasEvaluation::Pending`]. Any other statement,
-    /// and an alias already registered, is settled.
+    /// and an alias already registered, is settled, and its name pending no
+    /// more ([`DemandDriver`]).
     fn register_module_alias(&mut self, statement: &Stmt) -> Result<AliasEvaluation, TypeError> {
+        let evaluation = self.evaluate_module_alias(statement);
+        if let (Ok(AliasEvaluation::Settled), StmtKind::Comptime { name, .. }) =
+            (&evaluation, &statement.kind)
+        {
+            self.comptime_aliases.settle(name);
+        }
+        evaluation
+    }
+
+    /// [`Self::register_module_alias`]'s registration.
+    fn evaluate_module_alias(&mut self, statement: &Stmt) -> Result<AliasEvaluation, TypeError> {
         let StmtKind::Comptime {
             name,
             type_params,
@@ -1103,7 +1142,7 @@ impl Checker {
         else {
             return Ok(AliasEvaluation::Settled);
         };
-        if self.comptime_aliases.contains_key(name) || self.module_trait_constants.contains(name) {
+        if self.comptime_aliases.registered(name) || self.module_trait_constants.contains(name) {
             return Ok(AliasEvaluation::Settled);
         }
         if type_params.is_empty() {
@@ -1138,7 +1177,7 @@ impl Checker {
         let TypeError::UnknownType(read) = &error else {
             return error;
         };
-        if self.comptime_aliases.contains_key(read) {
+        if self.comptime_aliases.registered(read) {
             return error;
         }
         stmts
@@ -2597,7 +2636,7 @@ impl Checker {
                         Ty::int_literal_of(&v)
                     };
                     // A module `Int` constant's value is the `Int`
-                    // `fold_module_constants` recorded, never the literal.
+                    // `fold_module_constant` recorded, never the literal.
                     if !(at_module && matches!(self.module_values.get(name), Some(CtValue::Int(_))))
                     {
                         self.comptimes.insert(name.clone(), v);
@@ -3277,68 +3316,6 @@ impl Checker {
         result
     }
 
-    /// Declare, ahead of the module's function pass, each module `def` of
-    /// `stmts` that a compile-time initializer names, module or struct
-    /// member (`comptime h: def(Int) thin -> Int = sq`), or that a struct
-    /// method's annotation reads (`x: Int if n > 0 else g()`), so the
-    /// constant folds to the function's symbol at its signature and the
-    /// method's signature types the call, as the pin resolves the
-    /// declaration on demand. Every overload of a name declares, in source
-    /// order, so a call selects among the whole set as upstream resolves a
-    /// callee's overload set while emitting the signature, and a bare
-    /// reference reports the set's ambiguity; a signature that does not
-    /// resolve yet waits, with every later overload of its name, for a
-    /// later round or the function pass, keeping the candidates in source
-    /// order.
-    fn declare_functions_comptime_reads(&mut self, stmts: &[Stmt]) {
-        let mut read = HashSet::new();
-        for stmt in stmts {
-            match &stmt.kind {
-                StmtKind::Comptime { value, .. } => read.extend(names_read(value)),
-                StmtKind::Struct {
-                    associated,
-                    methods,
-                    ..
-                } => {
-                    for member in associated {
-                        read.extend(names_read(&member.value));
-                    }
-                    for annotation in methods.iter().flat_map(|method| {
-                        method
-                            .params
-                            .iter()
-                            .map(|param| &param.ty)
-                            .chain(method.ret.as_ref())
-                    }) {
-                        read.extend(super::comptime_validation::names_referenced(annotation));
-                    }
-                }
-                _ => {}
-            }
-        }
-        let mut definitions: HashMap<&str, Vec<&Stmt>> = HashMap::new();
-        for stmt in stmts {
-            if let StmtKind::Def { name, .. } = &stmt.kind
-                && read.contains(name)
-            {
-                definitions.entry(name.as_str()).or_default().push(stmt);
-            }
-        }
-        for overloads in definitions.into_values() {
-            for stmt in overloads {
-                if self.predeclared_functions.contains(&stmt.source_span()) {
-                    continue;
-                }
-                let declared = self
-                    .in_def_context(stmt, |this| this.def_signature(stmt, false))
-                    .and_then(|signature| self.bind_declared_def(stmt, signature));
-                if declared.is_err() {
-                    break;
-                }
-            }
-        }
-    }
-
     /// Declare every module-level `def` of `stmts` before any body is
     /// checked, as the pin resolves file-scope declarations in any order: a
     /// body calls a function declared below it, and two call each other. A
@@ -3377,6 +3354,8 @@ impl Checker {
     fn settle_pending_declarations(&mut self, stmts: &[Stmt]) {
         self.pending_functions.clear();
         self.demanded_functions.borrow_mut().clear();
+        self.comptime_aliases.settle_all();
+        self.traits.settle_all();
         for statement in stmts {
             if let StmtKind::Struct { name, .. } = &statement.kind
                 && let Some(info) = self.structs.get_mut(name)
@@ -3384,6 +3363,120 @@ impl Checker {
                 info.methods.settle_all();
             }
         }
+    }
+
+    /// Module alias `statement` registered by `register` as a declaration
+    /// item ([`Self::with_demands`]), its own registration under way while
+    /// the name is pending: every attempt starts without the entry an
+    /// earlier one registered, and a result `settled` holds for leaves the
+    /// name pending no more.
+    fn register_alias_demanded<R>(
+        &mut self,
+        driver: &mut DemandDriver<'_>,
+        statement: &Stmt,
+        register: fn(&mut Self, &Stmt) -> Result<R, TypeError>,
+        settled: fn(&R) -> bool,
+    ) -> Result<R, TypeError> {
+        let StmtKind::Comptime { name, .. } = &statement.kind else {
+            return register(self, statement);
+        };
+        let fresh = !self.comptime_aliases.registered(name);
+        let demand = Demand::Alias(name.clone());
+        let begun = self.comptime_aliases.is_pending(name) && driver.begin(demand);
+        let registered = self.with_demands(driver, None, |this| {
+            if fresh {
+                this.comptime_aliases.remove(name);
+            }
+            register(this, statement)
+        });
+        if begun {
+            driver.end();
+        }
+        if registered.as_ref().is_ok_and(settled) {
+            self.comptime_aliases.settle(name);
+        }
+        registered
+    }
+
+    /// Trait `statement` checked as a declaration item
+    /// ([`Self::with_demands`]), its own registration under way: every
+    /// attempt starts without the entry an earlier one registered.
+    fn check_trait_demanded(
+        &mut self,
+        driver: &mut DemandDriver<'_>,
+        statement: &Stmt,
+    ) -> Result<(), TypeError> {
+        let StmtKind::Trait {
+            name,
+            refines,
+            methods,
+            comptime_members,
+        } = &statement.kind
+        else {
+            return Ok(());
+        };
+        if !driver.begin(Demand::Trait(name.clone())) {
+            return Err(TypeError::RecursiveReference(name.clone()));
+        }
+        let fresh = !self.traits.registered(name);
+        let module = statement.module.as_deref();
+        let checked = self.with_demands(driver, None, |this| {
+            if fresh {
+                this.traits.remove(name);
+            }
+            this.check_trait(name, refines, methods, comptime_members, module)
+        });
+        driver.end();
+        if checked.is_ok() {
+            self.traits.settle(name);
+            self.predeclared_traits.insert(name.clone());
+        }
+        checked
+    }
+
+    /// Marks every parameter-free module `comptime` of `stmts` that is not a
+    /// trait constant pending until its alias registers or its value is
+    /// found no type ([`DemandDriver`]).
+    fn mark_aliases_pending(&mut self, stmts: &[Stmt]) {
+        let pending: Vec<String> = stmts
+            .iter()
+            .filter_map(|statement| match &statement.kind {
+                StmtKind::Comptime {
+                    name, type_params, ..
+                } if type_params.is_empty() && !self.module_trait_constants.contains(name) => {
+                    Some(name.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        self.comptime_aliases.begin_pending(pending);
+    }
+
+    /// Fold each module constant of `stmts` once, ahead of every
+    /// declaration whose symbol spells it, each a declaration item: a
+    /// function it names is typed on demand.
+    fn fold_module_constants(
+        &mut self,
+        stmts: &[Stmt],
+        driver: &mut DemandDriver<'_>,
+    ) -> Result<(), TypeError> {
+        stmts.iter().try_for_each(|statement| {
+            self.with_demands(driver, None, |this| {
+                this.fold_module_constant(statement);
+                Ok(())
+            })
+        })
+    }
+
+    /// Drops from `deferred` every trait that has registered since it
+    /// was deferred, on demand.
+    fn drop_registered_traits(&self, stmts: &[Stmt], deferred: &mut Vec<usize>) {
+        deferred.retain(|&index| !self.trait_statement_registered(&stmts[index]));
+    }
+
+    /// Whether trait `statement` has registered.
+    fn trait_statement_registered(&self, statement: &Stmt) -> bool {
+        matches!(&statement.kind, StmtKind::Trait { name, .. } if self.traits.registered(name))
     }
 
     /// A struct shell registered: its methods are pending from here on
@@ -4755,6 +4848,7 @@ impl Checker {
                 fields,
                 declared_field_names: Vec::new(),
                 declared_field_types: Vec::new(),
+                declared_member_names: Vec::new(),
                 field_origin_arguments: HashMap::new(),
                 associated: HashMap::new(),
                 associated_value_types: HashMap::new(),
@@ -4808,6 +4902,7 @@ impl Checker {
             fields: Vec::new(),
             declared_field_names: Vec::new(),
             declared_field_types: Vec::new(),
+            declared_member_names: Vec::new(),
             field_origin_arguments: HashMap::new(),
             associated: HashMap::new(),
             associated_value_types: HashMap::new(),
@@ -4967,7 +5062,7 @@ impl Checker {
             .map_or((type_params, value), |(params, body)| {
                 (params.as_slice(), body)
             });
-        if self.comptime_aliases.contains_key(name)
+        if self.comptime_aliases.registered(name)
             || self.comptimes.contains_key(name)
             || self.structs.contains_key(name)
         {
@@ -5263,6 +5358,16 @@ fn alias_declared(stmts: &[Stmt], name: &str) -> bool {
     stmts.iter().any(
         |statement| matches!(&statement.kind, StmtKind::Comptime { name: declared, .. } if declared == name),
     )
+}
+
+/// A declaration item's `result`, `None` when it failed in a way a later
+/// phase may recover from; a recursive reference fails at once.
+fn recoverable<R>(result: Result<R, TypeError>) -> Result<Option<R>, TypeError> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error @ TypeError::RecursiveReference(_)) => Err(error),
+        Err(_) => Ok(None),
+    }
 }
 
 /// Whether `name` is a trait of `stmts` whose check waits in `deferred`.
