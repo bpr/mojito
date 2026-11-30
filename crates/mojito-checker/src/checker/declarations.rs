@@ -1721,7 +1721,7 @@ impl Checker {
         let moved = match decl {
             ParamDecl::Value { variadic: true, .. } => ParamDecl::push_value_pack(decls, decl),
             ParamDecl::Type { variadic: true, .. } => {
-                ParamDecl::push_type_pack(decls, decl, trait_value)
+                ParamDecl::push_type_pack(decls, decl, &TyArg::Val(trait_value.clone()))
             }
             decl => {
                 decls.push(decl);

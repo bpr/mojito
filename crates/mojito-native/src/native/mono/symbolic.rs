@@ -358,7 +358,7 @@ pub(super) fn is_symbolic(ty: &Ty) -> bool {
             .string_literal_value()
             .or_else(|| kind.numeric_literal_slot()) =>
         {
-            matches!(value, CtValue::Expr(_) | CtValue::Deferred(_))
+            value.as_residual().is_some() || value.as_deferred().is_some()
         }
         kind if let Some((dtype, width)) = kind
             .as_simd()

@@ -326,7 +326,7 @@ sites.
 - The checker constructs no `CtValue::Expr`. The wrapped form stays only
   where `TyArg::Val` needs it, until D7.
 
-### D7. A type's value argument is a parameter expression (R2699)
+### D7. A type's value argument is a parameter expression (R2750–R2755)
 
 - `TyArg::Val` holds a `ParamExpr`, as upstream's type parameter is a
   `TypedAttr`, and `CtValue::Expr` is deleted: 483 `TyArg::Val` and 218
@@ -334,8 +334,37 @@ sites.
   form, with a schema bump), `native`, `mojito-symbol`, and the VM.
 - Mangling and the specialization key read the closed constant, so their
   spellings do not change.
-- This is the largest slice. It is marked Planned so its session first
-  sizes the cut-over crate by crate.
+- It is staged encapsulate-first, swap-last, so the tree builds and runs
+  the same after every step:
+  - **A (landed, 2026-11-30).** `mojito-types` has a `TyArg` value API
+    whose meaning does not depend on the payload (`impl TyArg`: `value`,
+    `expr`, `type_list`, `deferred`, `as_value`, `as_residual`,
+    `value_expr`, `type_list_elements`, and the value queries), and its
+    own sites use it. The literal-type slots, `array_type_of`,
+    `place_origins_with`, and `push_type_pack` take or return the
+    `TyArg`. `impl TyArg`'s doc lists the payload's owners, the only
+    code R2755 edits.
+  - **B–E (R2750–R2753).** Each crate moves its sites onto the API, and
+    its own `CtValue` stores of a residual (solution maps, associated
+    members, `InstanceArg::Value`, constraint operands) to `ParamExpr`.
+    A site that may read a type pack's element list asks
+    `type_list_elements` before `as_value` or `as_residual`.
+  - **F (R2754).** An open type list has one form, the tabulation
+    `ParamContext::type_list` builds, displayed and keyed by its elements.
+    This is the one step that changes a representation.
+  - **G (R2755).** The payload becomes `ParamExpr`. A closed argument is
+    a constant node, a placeholder a constant node built by
+    `ParamContext::placeholder`, and `CtValue::Expr` is deleted.
+    `PACKAGE_FORMAT` is bumped.
+- Common probes for every step, each printing as before: the
+  `assets/ok` fixtures `application_type_pack`, `application_value_pack`,
+  `application_struct_parameter`, `dependent_struct_value_parameter`,
+  `comptime_frozen_struct`, `auto_parameterized_value_parameter`,
+  `callable_contract_forwarded_pack_element`,
+  `struct_origin_mutability_binder_read`,
+  `origin_mutability_binder_where_clause`,
+  `pointer_field_symbolic_origin_mut_parameter_write`,
+  `comptime_application_argument`, and `application_where_clause`.
 
 ## Out of scope
 

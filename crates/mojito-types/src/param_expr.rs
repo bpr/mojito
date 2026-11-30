@@ -586,7 +586,10 @@ impl ParamContext {
     ) -> Result<ParamExpr, ParamError> {
         match argument {
             crate::types::TyArg::Ty(ty) => Ok(self.type_shape(ty.clone())),
-            crate::types::TyArg::Val(value) => self.constant(value.clone()),
+            crate::types::TyArg::Val(_) => argument
+                .value_expr()
+                .map(|value| self.intern(&value))
+                .ok_or_else(|| ParamError::NotConstant(argument.to_string())),
             crate::types::TyArg::Origin(origin) => {
                 let ty =
                     decl.origin_argument_ty(origin)
@@ -1067,8 +1070,9 @@ impl ParamContext {
                 .meta()
                 .as_value()
                 .and_then(|ty| ty.kind().literal_value_slot())
+                .and_then(crate::types::TyArg::value_expr)
         {
-            return self.constant(slot.clone());
+            return Ok(self.intern(&slot));
         }
         if name == crate::ct::MLIR_VALUE_FIELD
             && BoolDomain::of(base.meta()) == Some(BoolDomain::Bool)
@@ -1268,7 +1272,7 @@ impl ParamContext {
                         (_, MetaTy::Type) => crate::types::TyArg::Ty(
                             crate::types::DependentType::resolve(arg.clone()),
                         ),
-                        _ => crate::types::TyArg::Val(arg.clone().into_value()),
+                        _ => crate::types::TyArg::expr(arg.clone()),
                     })
                     .collect();
                 // The specialization is a value of its instance's function
@@ -1428,16 +1432,11 @@ impl ParamContext {
         // A field-less value of a string literal of known text is that
         // text: the literal's type carries everything its value holds.
         if fields.is_empty()
-            && let Some(Ok(literal)) =
-                spelling
-                    .meta()
-                    .as_value()
-                    .and_then(|ty| match ty.kind().string_literal_value() {
-                        Some(CtValue::KgenString(text)) => {
-                            Some(self.constant(CtValue::Str(text.clone())))
-                        }
-                        _ => None,
-                    })
+            && let Some(Ok(literal)) = spelling
+                .meta()
+                .as_value()
+                .and_then(|ty| ty.kind().string_literal_text())
+                .map(|text| self.constant(CtValue::Str(text.to_string())))
         {
             return literal;
         }
@@ -2501,8 +2500,9 @@ impl ParamContext {
             _ => operand
                 .meta()
                 .as_value()
-                .and_then(|ty| ty.kind().int_literal_slot().cloned())
-                .and_then(|slot| self.constant(slot).ok()),
+                .and_then(|ty| ty.kind().int_literal_slot())
+                .and_then(crate::types::TyArg::value_expr)
+                .map(|slot| self.intern(&slot)),
         };
         let image = operands
             .iter()
@@ -2516,7 +2516,7 @@ impl ParamContext {
                 })
             });
         image.map_or_else(MetaTy::int, |image| {
-            MetaTy::value(Ty::int_literal_at(image.into_value()))
+            MetaTy::value(Ty::int_literal_at(crate::types::TyArg::expr(image)))
         })
     }
 
@@ -3978,6 +3978,60 @@ impl ParamExpr {
             Some(ty) => CtValue::Type(ty.clone()),
             None => self.into_value(),
         }
+    }
+
+    /// Whether this residual is over a trait-valued binder: compile-time
+    /// data with no run-time form.
+    pub fn is_trait_valued(&self) -> bool {
+        self.meta()
+            .as_value()
+            .is_some_and(|ty| matches!(ty.kind(), TyKind::AnyTrait(_)))
+    }
+
+    /// Whether this residual is of a function type: a callable binder's
+    /// reference, or a `#kgen.bind_params` over a generic one, which Mojo's
+    /// call carries as an attribute. A `GenericFunc`-typed expression is
+    /// not one.
+    pub fn is_function_valued(&self) -> bool {
+        self.meta()
+            .as_value()
+            .is_some_and(|ty| matches!(ty.kind(), TyKind::Func(_)))
+    }
+
+    /// Whether this residual's elements are types or traits, which no
+    /// run-time value holds: a [trait](Self::is_trait_valued), or a list of
+    /// types (a type pack's `Ts.values`).
+    pub fn is_metatype_valued(&self) -> bool {
+        self.is_trait_valued() || *self.meta() == MetaTy::type_list()
+    }
+
+    /// Whether this residual is compile-time data no run-time value holds:
+    /// a [metatype-valued](Self::is_metatype_valued) one, or one of a type
+    /// mentioning a KGEN string, a POP literal, a deferred attribute, a
+    /// target, or a generator.
+    pub fn is_compile_time_only(&self) -> bool {
+        self.is_metatype_valued()
+            || self.meta().as_value().is_some_and(|ty| {
+                crate::types::mentions(ty, &|ty| {
+                    matches!(
+                        ty.kind(),
+                        TyKind::KgenString
+                            | TyKind::PopIntLiteral
+                            | TyKind::PopFloatLiteral
+                            | TyKind::KgenDeferred
+                            | TyKind::KgenTarget
+                            | TyKind::Generator(_)
+                    )
+                })
+            })
+    }
+
+    /// Whether a residual bracket argument is carried as a parameter
+    /// attribute alone, as Mojo's call carries it: a
+    /// [function-valued](Self::is_function_valued) or
+    /// [compile-time-only](Self::is_compile_time_only) one.
+    pub fn is_parameter_attribute(&self) -> bool {
+        self.is_function_valued() || self.is_compile_time_only()
     }
 
     /// The type this node denotes, closed (a type constant) or not (a
@@ -5489,14 +5543,10 @@ impl ParamBindings {
         arguments: &[crate::types::TyArg],
     ) {
         for (decl, argument) in crate::types::ParamDecl::aligned_pairs(decls, arguments) {
-            if let (crate::types::ParamDecl::Value { id, .. }, crate::types::TyArg::Val(value)) =
-                (decl, argument)
-                && let Some(value) = match value {
-                    CtValue::Expr(expr) => Some(expr.clone()),
-                    value => context.constant(value.clone()).ok(),
-                }
+            if let crate::types::ParamDecl::Value { id, .. } = decl
+                && let Some(value) = argument.value_expr()
             {
-                self.bind(id.clone(), value);
+                self.bind(id.clone(), context.intern(&value));
             }
         }
     }

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2750**.
+Next free ID: **R2756**.
 
 ## Ordered Work
 
@@ -402,23 +402,166 @@ slice.
     syntax-built reader is deleted).
   - Model: Opus, Not Planned.
 
-- [ ] **R2699 A type's value argument is a `CtValue`, so a symbolic one is
+- [ ] **R2750 The checker's type resolution, inference, and constraints
+  match a type's value argument by its `CtValue`**
+
+  These files build and read `TyArg::Val` by its `CtValue` payload, where
+  every site outside the payload's owners goes through the `TyArg` value
+  API (`impl TyArg`, `mojito-types/src/types.rs`), so the swap to a
+  parameter expression (R2755) touches only the owners.
+  - Sites: `checker/type_resolution.rs` (34 `TyArg::Val`, 17
+    `CtValue::Expr`, 10 `into_value`/`into_held_value`),
+    `constraints.rs` (23, 16, 6), `generics.rs` (17, 10, 2), and
+    `call_inference.rs` (8, 2).
+  - The solved-value maps of `generics.rs` (`solve_value_args`,
+    `solve_applied_args`, and their `out` maps) and `type_resolution.rs`'s
+    `values` argument hold a `ParamExpr`. The two `into_value` calls the
+    literal-slot arm of `solve_value_args` gained go with them.
+  - A `ConstraintOperand::Value` built from a residual
+    (`constraints.rs`) becomes `ConstraintOperand::Expr`, so a `Value`
+    operand is always closed.
+  - Every `into_held_value` caller builds `TyArg::expr`.
+  - `generics.rs`'s `AddressSpaceSlot::{of_value, value}` reads move to
+    `of_argument`/`argument`.
+  - Stop when `rg 'CtValue::Expr|into_held_value|TyArg::Val\((CtValue|[a-z_]+ @)'`
+    over the four files is empty.
+  - Probe: §D7's common probes, and the `assets/type_error`
+    fixtures that print a value argument, print as before.
+  - Plan: `docs/comptime-evaluator-plan.md` §D7, step B.
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R2751 The checker's declarations, validation, reflection, and
+  associated members hold a residual as `CtValue::Expr`**
+
+  The rest of the checker builds and reads `TyArg::Val` by its payload,
+  and stores a residual as `CtValue::Expr` in its own maps.
+  - Sites: `declarations.rs` 42, `comptime_validation.rs` 35,
+    `checker.rs` 16, `reflection.rs` 12, `origins/construct.rs` 10,
+    `origins/subst.rs` 7, `traits.rs` 6, and 15 more in 12 files
+    (`rg -c 'TyArg::Val\(|CtValue::Expr|into_value\(\)|into_held_value'`).
+  - `StructInfo::associated` (`checker.rs`) holds a `ParamExpr`, as
+    upstream's associated member is an attribute.
+  - The solution maps in `declarations.rs`, `traits.rs`, `checker.rs`,
+    and `comptime_validation.rs`, `record_param_value`, and the
+    `CtValue`-returning helpers that hand a residual out
+    (`reflection.rs`, `declarations.rs`) take or return a `ParamExpr`.
+  - The transitional `TyArg::Val(…)` wraps around a possibly residual
+    value: the `place_origins_with` closures (`origins/construct.rs`),
+    `push_param`'s `push_type_pack` call (`declarations.rs`), and
+    `reflected_names_array_ty` (`reflection.rs`).
+  - `TyArg::ct_value` is deleted, and its one caller (`declarations.rs`,
+    a value pack's argument list) builds its list as a parameter
+    expression.
+  - Stop when `rg 'CtValue::Expr|into_value\(\)|into_held_value'
+    crates/mojito-checker/src` is empty.
+  - Probe: the common probes, `comptime_parameter_sibling_mut_binder.mojo`,
+    and two `reflect[` fixtures print as before.
+  - Plan: `docs/comptime-evaluator-plan.md` §D7, step C.
+  - Depends on R2750 (this touches the call sites of its maps).
+  - Model: Opus, Planned.
+
+- [ ] **R2752 MIR matches a type's value argument by its `CtValue`**
+
+  MIR lowering, the verifier, and the text reader build and read
+  `TyArg::Val` by its payload (95 `TyArg::Val`, 35 `CtValue::Expr`).
+  - Sites: `mir.rs`, `verify/{types, calls, intrinsics, scope, concrete,
+    subscripts}.rs`, `call_defaults.rs`, `facts.rs`, `nested.rs`,
+    `copy_calls.rs`, `struct_reads.rs`, `variadics.rs`, `param_uses.rs`,
+    `ir.rs`, `text/parse/packs.rs`, and `text/parse/tests.rs`.
+  - `verify.rs`'s `values: HashMap<String, CtValue>` holds a
+    `ParamExpr`.
+  - The `ConstraintOperand::Value(CtValue::Expr)` arms in `mir.rs` are
+    deleted, and the text reader builds `ConstraintOperand::Expr` for a
+    `ct_expr` operand.
+  - `write.rs`'s `ct_expr` arm and `parse/types.rs`'s reader are the
+    payload's owners and stay for R2755.
+  - Probe: the common probes print as before, and the MIR text of
+    `assets/ok/application_value_pack.mojo` is unchanged.
+  - Plan: `docs/comptime-evaluator-plan.md` §D7, step D.
+  - Depends on R2750 (the operand rule).
+  - Model: Opus, Planned.
+
+- [ ] **R2753 Mono, symbol keys, checked metadata, and analysis hold a
+  residual as `CtValue::Expr`**
+
+  The elaborator and the crates around it build and read `TyArg::Val` by
+  its payload, and keep residuals in `CtValue` maps.
+  - Sites: `native/mono/{substitute, availability, unify, symbolic,
+    specializer, infer, catalog, instances}.rs` and `mono/tests.rs` (57
+    `TyArg::Val`, 22 `CtValue::Expr`); `mojito-symbol/src/symbol.rs`
+    (10, 6); `mojito-checked` `declaration.rs` and `closure_uses.rs`
+    (14, 4); `mojito-analysis` `inline_parametric.rs` and
+    `unused_params.rs` (13, 3); `mojito-vm` `dispatch.rs`; and
+    `mojito-pliron` `lower/externs.rs`.
+  - `mono.rs`'s `values: HashMap<ParamRef, CtValue>`, `symbolic.rs`'s
+    result, and `substitute.rs`'s `closed_argument` hold a `ParamExpr`.
+  - `InstanceArg::Value` (`symbol.rs`) holds a `ParamExpr`, and
+    `value_argument_raw` keeps every key spelling.
+  - The `ConstraintOperand::Value(CtValue::Expr)` arms in
+    `availability.rs` and `specializer.rs` are deleted.
+  - `AddressSpaceSlot::{of_value, value, into_value}`
+    (`mojito-types/src/types.rs`) are deleted once `substitute.rs` reads
+    `of_argument`.
+  - Probe: the common probes print as before on both backends, and the
+    function names of `comptime_application_argument.mojo` and
+    `application_type_pack.mojo` are unchanged.
+  - Plan: `docs/comptime-evaluator-plan.md` §D7, step E.
+  - Depends on R2752.
+  - Model: Opus, Planned.
+
+- [ ] **R2754 An open type list has two spellings in a type's value
+  argument**
+
+  `TyArg::type_list` builds a tuple of types, where the checker and
+  analysis build the same list as `ParamContext::type_list`'s
+  tabulation, so one open list is two different arguments.
+  - `TyArg::type_list` builds the tabulation, and a closed list still
+    folds to the constant tuple.
+  - `TyArg`'s `Display` and `value_argument_raw` spell a type-list
+    residual by its elements, so keys and diagnostics do not change.
+  - Each `TyRewrite::expr` implementation (18) substitutes the types a
+    `Select` embeds and refolds, as `rewrite_ty` did for the tuple's.
+    `map_tyargs` maps a residual list's types.
+  - Bump the MIR text `VERSION_MINOR`: an open list is written
+    `ct_expr(param_list.tabulate…)`.
+  - Probe: the common probes, the four `comptime_if_overload_pack_*.mojo`
+    fixtures, and `callable_pack_cases.mojo` print as before on both
+    backends, and R2753's key check is unchanged.
+  - Plan: `docs/comptime-evaluator-plan.md` §D7, step F.
+  - Depends on R2751 and R2753 (no site reads an open list except
+    through the API).
+  - Model: Opus, Planned.
+
+- [ ] **R2755 A type's value argument is a `CtValue`, so a symbolic one is
   a parameter expression wrapped as a value**
 
   `TyArg::Val(CtValue)` holds a symbolic argument as
   `CtValue::Expr(ParamExpr)`, where upstream's type parameter is one
   `TypedAttr`, closed or not.
-  - Sites: 483 `TyArg::Val` references in 59 files, and 218
-    `CtValue::Expr` references in 42 files (`mojito-types` 47, checker
-    108, MIR 25, `native` 22, `mojito-symbol` 6).
-  - `TyArg::Val` holds a `ParamExpr`, and `CtValue::Expr` is deleted.
-    Bump the MIR text schema. Mangling and the specialization key read the
-    closed constant, so their spellings do not change.
-  - The plan pass sizes the cut-over crate by crate. If it is more than
-    one session, it splits into chained entries, each deleting one crate's
-    uses.
-  - Plan: `docs/comptime-evaluator-plan.md` §D7.
-  - Depends on R2698.
+  - `TyArg::Val` holds a `ParamExpr`, and `CtValue::Expr`,
+    `ParamExpr::into_value`, and `into_held_value` are deleted.
+  - Only the payload's owners change, as `impl TyArg`'s doc lists them:
+    `TyArg`'s API, equality, hash, and display; the `TyArg` arms of
+    `rewrite_ty`, `rewrite_value`, `erase_value_origins`, and
+    `ty_arg_symbolic_in`; `ParamContext::constant`; the MIR text
+    `value_arg` writer and reader; and the VM's `vm.rs` and
+    `crossing.rs` arms.
+  - A placeholder (`Deferred`, `RemovedArg`) is a constant node built by
+    a new `ParamContext::placeholder`. A function symbol over a binder is
+    held the same way until R2152 gives it a node.
+  - The `Expr` arms of `MetaTy::of_value`, `ct_value_symbolic_in`,
+    `value_decorated`, and the `CtValue` display go.
+  - Bump `PACKAGE_FORMAT`: the encoding of a value argument changes.
+  - The tests that name the payload move to the API: `mojito-types`'
+    own (`types.rs` tests, `param_expr/tests.rs`), 34 `TyArg::Val` and 7
+    `CtValue::Expr` in `tests/`, and `native-core`'s layout test.
+  - File a `divergences` entry: a closed argument keeps no attribute
+    type.
+  - Probe: the common probes print as before on both backends, and the
+    MIR text of two of them is unchanged.
+  - Plan: `docs/comptime-evaluator-plan.md` §D7, step G.
+  - Depends on R2754.
   - Model: Opus, Planned.
 
 - [ ] **R2724 Concrete MIR has no list of the ops a backend must implement**
@@ -5085,7 +5228,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     the pin prints `[6, 9, 14, 21]`; the non-parametric `Plain.sub`
     already runs (`assets/ok/generic_function_value_binder.mojo`).
   - Found while landing R2110 (2026-11-12).
-  - Depends on R2699 (a symbolic symbol becomes a parameter-expression
+  - Depends on R2755 (a symbolic symbol becomes a parameter-expression
     argument).
   - Model: Fable, Not Planned.
 
@@ -6873,7 +7016,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Probe: `var h = twice[m]` then `h()` runs; only the `comptime`
     binding fails.
   - Found while landing R452 (2026-11-12).
-  - Depends on R2699 (a symbolic symbol becomes a parameter-expression
+  - Depends on R2755 (a symbolic symbol becomes a parameter-expression
     argument).
   - Model: Fable, Not Planned.
 

@@ -612,8 +612,8 @@ pub(super) fn substitute_ty(ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoErro
 /// The literal type `ty` (`StringLiteral[v]`, `IntLiteral[v]`,
 /// `FloatLiteral[v]`) at its `value` closed under `bindings`, through the
 /// [`Ty::new`] bridge; `ty` itself while the value stays symbolic.
-fn closed_literal(ty: &Ty, value: &CtValue, bindings: &Bindings) -> Ty {
-    let CtValue::Expr(expr) = value else {
+fn closed_literal(ty: &Ty, value: &TyArg, bindings: &Bindings) -> Ty {
+    let Some(expr) = value.as_residual() else {
         return ty.clone();
     };
     eval_ct(expr, bindings)
@@ -623,7 +623,7 @@ fn closed_literal(ty: &Ty, value: &CtValue, bindings: &Bindings) -> Ty {
             let (name, _) = mojito_types::types::nominal_parts(ty)?;
             let closed = Ty::new(TyKind::Struct(
                 SymbolRef::new(name),
-                vec![TyArg::Val(closed)],
+                vec![TyArg::value(closed)],
             ));
             (closed.is_string_literal() || closed.is_numeric_literal()).then_some(closed)
         })

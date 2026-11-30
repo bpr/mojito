@@ -723,10 +723,10 @@ impl Checker {
         explicit: &[(mojito_types::param_expr::ParamId, CtValue)],
     ) -> Vec<TyArg> {
         ParamDecl::place_origins_with(decls, view, origins, |decl, origin| {
-            explicit.iter().find(|(id, _)| id == decl.id()).map_or_else(
+            TyArg::Val(explicit.iter().find(|(id, _)| id == decl.id()).map_or_else(
                 || self.origin_mutability_slot(decl, origin, None),
                 |(_, value)| value.clone(),
-            )
+            ))
         })
     }
 
@@ -790,7 +790,7 @@ impl Checker {
                         if let Some((_, value)) =
                             bracket.mutabilities.iter().find(|(id, _)| id == decl.id())
                         {
-                            return value.clone();
+                            return TyArg::Val(value.clone());
                         }
                         let bound = info
                             .origin_decls()
@@ -807,7 +807,7 @@ impl Checker {
                                     self.owner_reference_mutability(owner)
                                 })
                             });
-                        self.origin_mutability_slot(decl, origin, bound)
+                        TyArg::Val(self.origin_mutability_slot(decl, origin, bound))
                     },
                 )
             }

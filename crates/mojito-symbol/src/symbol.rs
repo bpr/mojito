@@ -246,8 +246,9 @@ pub fn instance_symbol(template: &str, arguments: &[InstanceArg]) -> String {
 /// This is the only mapping from a type to that declaration.
 pub fn member_table_name(ty: &Ty) -> Option<Cow<'_, str>> {
     match ty.kind() {
-        kind if let Some(value @ mojito_types::ct::CtValue::KgenString(_)) =
-            kind.string_literal_value() =>
+        kind if let Some(value @ mojito_types::ct::CtValue::KgenString(_)) = kind
+            .string_literal_value()
+            .and_then(mojito_types::types::TyArg::as_value) =>
         {
             Some(Cow::Owned(instance_symbol(
                 LangItem::StringLiteral.linked(),

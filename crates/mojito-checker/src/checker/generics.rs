@@ -415,11 +415,13 @@ pub(super) fn solve_value_args(pattern: &Ty, actual: &Ty, out: &mut HashMap<Stri
                         .zip(actual_kind.float_literal_slot())
                 }) =>
         {
-            if let CtValue::Expr(expr) = pattern {
+            if let Some(expr) = pattern.as_residual() {
                 if let Some(reference) = expr.as_decl_ref() {
-                    out.entry(reference.name.to_string())
-                        .or_insert_with(|| actual.clone());
-                } else if let CtValue::Expr(actual) = actual {
+                    if let Some(actual) = actual.value_expr() {
+                        out.entry(reference.name.to_string())
+                            .or_insert_with(|| actual.into_value());
+                    }
+                } else if let Some(actual) = actual.as_residual() {
                     solve_applied_args(expr, actual, out);
                 }
             }
@@ -428,11 +430,12 @@ pub(super) fn solve_value_args(pattern: &Ty, actual: &Ty, out: &mut HashMap<Stri
             if let Some(pattern) = pattern_kind.float_literal_slot()
                 && actual_kind.is_int_literal() =>
         {
-            if let CtValue::Expr(expr) = pattern
+            if let Some(expr) = pattern.as_residual()
                 && let Some(reference) = expr.as_decl_ref()
                 && let Some(value) = mojito_types::types::int_literal_as_float(actual)
             {
-                out.entry(reference.name.to_string()).or_insert(value);
+                out.entry(reference.name.to_string())
+                    .or_insert_with(|| value.into_value());
             }
         }
         (kind, _) if let Some((dtype, width)) = kind.as_simd() => {

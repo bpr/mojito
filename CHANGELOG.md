@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- `mojito-types` builds and reads a type's value argument through a
+  `TyArg` value API (`TyArg::{value, expr, type_list, deferred, as_value,
+  as_residual, value_expr, type_list_elements}` and the value queries)
+  whose meaning does not depend on how `TyArg::Val` holds the argument, the
+  first step of making that argument a parameter expression. The literal
+  slots, `array_type_of`, `place_origins_with`, and `push_type_pack` take
+  or return the `TyArg`. Output is unchanged (R2699, the rest filed as
+  R2750–R2755).
 - The checker hands a compile-time result out as its folded parameter
   expression, as upstream's sema hands out the attribute, instead of
   wrapping a symbolic one back into a `CtValue`: its callers read a closed

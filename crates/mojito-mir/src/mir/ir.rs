@@ -4897,7 +4897,7 @@ mod tests {
         let binary = fold_binary;
         let literal = int_literal;
         assert!(matches!(
-            binary(InfixOp::Add, literal(2), literal(3), mojito_types::types::Ty::int_literal_at(mojito_types::ct::CtValue::PopIntLiteral(0.into())).kind().clone(), mojito_types::types::Ty::int_literal_at(mojito_types::ct::CtValue::PopIntLiteral(0.into())).kind().clone()),
+            binary(InfixOp::Add, literal(2), literal(3), mojito_types::types::Ty::int_literal_at(mojito_types::types::TyArg::value(mojito_types::ct::CtValue::PopIntLiteral(0.into()))).kind().clone(), mojito_types::types::Ty::int_literal_at(mojito_types::types::TyArg::value(mojito_types::ct::CtValue::PopIntLiteral(0.into()))).kind().clone()),
             Some(Const::IntLiteral(value)) if value == IntLiteral::from(5i64)
         ));
         assert!(matches!(
@@ -4905,8 +4905,8 @@ mod tests {
                 InfixOp::Lt,
                 literal(1),
                 literal(2),
-                mojito_types::types::Ty::int_literal_at(mojito_types::ct::CtValue::PopIntLiteral(
-                    0.into()
+                mojito_types::types::Ty::int_literal_at(mojito_types::types::TyArg::value(
+                    mojito_types::ct::CtValue::PopIntLiteral(0.into())
                 ))
                 .kind()
                 .clone(),
@@ -5096,11 +5096,13 @@ mod tests {
             let reg_types = HashMap::from([
                 (
                     0,
-                    ty(mojito_types::types::Ty::int_literal_at(
-                        mojito_types::ct::CtValue::PopIntLiteral(0.into()),
-                    )
-                    .kind()
-                    .clone()),
+                    ty(
+                        mojito_types::types::Ty::int_literal_at(mojito_types::types::TyArg::value(
+                            mojito_types::ct::CtValue::PopIntLiteral(0.into()),
+                        ))
+                        .kind()
+                        .clone(),
+                    ),
                 ),
                 (1, ty(target.clone())),
             ]);
@@ -5151,8 +5153,8 @@ mod tests {
         let into_lane = |value: i64, dtype| {
             materialize_into(
                 literal(value),
-                mojito_types::types::Ty::int_literal_at(mojito_types::ct::CtValue::PopIntLiteral(
-                    0.into(),
+                mojito_types::types::Ty::int_literal_at(mojito_types::types::TyArg::value(
+                    mojito_types::ct::CtValue::PopIntLiteral(0.into()),
                 ))
                 .kind()
                 .clone(),
@@ -5170,8 +5172,8 @@ mod tests {
         assert!(matches!(
             materialize_into(
                 literal(-1),
-                mojito_types::types::Ty::int_literal_at(mojito_types::ct::CtValue::PopIntLiteral(
-                    0.into()
+                mojito_types::types::Ty::int_literal_at(mojito_types::types::TyArg::value(
+                    mojito_types::ct::CtValue::PopIntLiteral(0.into())
                 ))
                 .kind()
                 .clone(),
@@ -5184,7 +5186,7 @@ mod tests {
         assert!(matches!(
             materialize_into(
                 Const::FloatLiteral(tenth),
-                mojito_types::types::Ty::float_literal_at(mojito_types::ct::CtValue::PopFloatLiteral(mojito_common::literal::FloatLiteral::from_int(&0.into()))).kind().clone(),
+                mojito_types::types::Ty::float_literal_at(mojito_types::types::TyArg::value(mojito_types::ct::CtValue::PopFloatLiteral(mojito_common::literal::FloatLiteral::from_int(&0.into())))).kind().clone(),
                 lane(Dtype::Float32)
             ),
             Some(Const::Value(CtValue::Simd { lanes, .. }))
@@ -5198,8 +5200,8 @@ mod tests {
         assert!(
             materialize_into(
                 literal(1),
-                mojito_types::types::Ty::int_literal_at(mojito_types::ct::CtValue::PopIntLiteral(
-                    0.into()
+                mojito_types::types::Ty::int_literal_at(mojito_types::types::TyArg::value(
+                    mojito_types::ct::CtValue::PopIntLiteral(0.into())
                 ))
                 .kind()
                 .clone(),
@@ -5249,14 +5251,16 @@ mod tests {
         let lanes = |op, a: Const, b: Const, operand: Ty, dest: Ty| {
             let right = match &b {
                 Const::IntLiteral(_) => ty(mojito_types::types::Ty::int_literal_at(
-                    mojito_types::ct::CtValue::PopIntLiteral(0.into()),
+                    mojito_types::types::TyArg::value(mojito_types::ct::CtValue::PopIntLiteral(
+                        0.into(),
+                    )),
                 )
                 .kind()
                 .clone()),
                 Const::FloatLiteral(_) => ty(mojito_types::types::Ty::float_literal_at(
-                    mojito_types::ct::CtValue::PopFloatLiteral(
+                    mojito_types::types::TyArg::value(mojito_types::ct::CtValue::PopFloatLiteral(
                         mojito_common::literal::FloatLiteral::from_int(&0.into()),
-                    ),
+                    )),
                 )
                 .kind()
                 .clone()),
@@ -5579,8 +5583,8 @@ mod tests {
         let literal = |value: i64| {
             (
                 Const::IntLiteral(IntLiteral::from(value)),
-                mojito_types::types::Ty::int_literal_at(mojito_types::ct::CtValue::PopIntLiteral(
-                    0.into(),
+                mojito_types::types::Ty::int_literal_at(mojito_types::types::TyArg::value(
+                    mojito_types::ct::CtValue::PopIntLiteral(0.into()),
                 ))
                 .kind()
                 .clone(),
@@ -5638,8 +5642,10 @@ mod tests {
                     some(
                         Const::FloatLiteral(tenth),
                         mojito_types::types::Ty::float_literal_at(
-                            mojito_types::ct::CtValue::PopFloatLiteral(
-                                mojito_common::literal::FloatLiteral::from_int(&0.into())
+                            mojito_types::types::TyArg::value(
+                                mojito_types::ct::CtValue::PopFloatLiteral(
+                                    mojito_common::literal::FloatLiteral::from_int(&0.into())
+                                )
                             )
                         )
                         .kind()
@@ -5647,9 +5653,9 @@ mod tests {
                     ),
                     some(
                         literal(1).0,
-                        mojito_types::types::Ty::int_literal_at(
+                        mojito_types::types::Ty::int_literal_at(mojito_types::types::TyArg::value(
                             mojito_types::ct::CtValue::PopIntLiteral(0.into())
-                        )
+                        ))
                         .kind()
                         .clone()
                     )
@@ -5684,9 +5690,9 @@ mod tests {
                     some(seven, int32),
                     some(
                         literal(2).0,
-                        mojito_types::types::Ty::int_literal_at(
+                        mojito_types::types::Ty::int_literal_at(mojito_types::types::TyArg::value(
                             mojito_types::ct::CtValue::PopIntLiteral(0.into())
-                        )
+                        ))
                         .kind()
                         .clone()
                     )
@@ -5702,9 +5708,9 @@ mod tests {
                     some(Const::Int(7), Ty::int().kind().clone()),
                     some(
                         literal(2).0,
-                        mojito_types::types::Ty::int_literal_at(
+                        mojito_types::types::Ty::int_literal_at(mojito_types::types::TyArg::value(
                             mojito_types::ct::CtValue::PopIntLiteral(0.into())
-                        )
+                        ))
                         .kind()
                         .clone()
                     )
@@ -5745,8 +5751,8 @@ mod tests {
             conversion(
                 ScalarConversion::Bool,
                 Const::IntLiteral(IntLiteral::from(1)),
-                mojito_types::types::Ty::int_literal_at(mojito_types::ct::CtValue::PopIntLiteral(
-                    0.into()
+                mojito_types::types::Ty::int_literal_at(mojito_types::types::TyArg::value(
+                    mojito_types::ct::CtValue::PopIntLiteral(0.into())
                 ))
                 .kind()
                 .clone()

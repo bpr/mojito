@@ -488,6 +488,28 @@ impl AddressSpaceSlot {
         }
     }
 
+    /// The slot a value argument denotes ([`Self::of_value`]).
+    pub fn of_argument(argument: &TyArg) -> Option<Self> {
+        match (argument.as_value(), argument.as_residual()) {
+            (Some(closed), _) => address_space_of_value(closed).map(Self::Known),
+            (_, Some(expr)) => Self::of(expr.clone()).ok(),
+            _ => None,
+        }
+    }
+
+    /// The value argument a pointer's `address_space` holds of this slot.
+    pub fn argument(&self) -> TyArg {
+        self.clone().into_argument()
+    }
+
+    /// [`AddressSpaceSlot::argument`], consuming the slot.
+    pub fn into_argument(self) -> TyArg {
+        match self {
+            Self::Known(space) => TyArg::value(address_space_value(space)),
+            Self::Expr(space) => TyArg::expr(space),
+        }
+    }
+
     /// The space a concrete use reads.
     pub fn known(&self) -> Option<u32> {
         match self {
@@ -1427,16 +1449,16 @@ impl Ty {
 
     /// The type of the string literal `text`, `StringLiteral[text]`.
     pub fn string_literal_of(text: &str) -> Self {
-        Self::string_literal_at(CtValue::KgenString(text.to_string()))
+        Self::string_literal_at(TyArg::value(CtValue::KgenString(text.to_string())))
     }
 
     /// `StringLiteral[slot]`, the application of the struct
     /// `std.builtin.string_literal` declares at `slot`: a known
     /// [`CtValue::KgenString`] or a `!kgen.string` expression.
-    pub fn string_literal_at(slot: CtValue) -> Self {
+    pub fn string_literal_at(slot: TyArg) -> Self {
         Self::new(TyKind::Struct(
             SymbolRef::from(LangItem::StringLiteral),
-            vec![TyArg::Val(slot)],
+            vec![slot],
         ))
     }
 
@@ -1447,30 +1469,30 @@ impl Ty {
 
     /// The type of the integer literal `value`, `IntLiteral[value]`.
     pub fn int_literal_of(value: &IntLiteral) -> Self {
-        Self::int_literal_at(CtValue::PopIntLiteral(value.clone()))
+        Self::int_literal_at(TyArg::value(CtValue::PopIntLiteral(value.clone())))
     }
 
     /// The type of the float literal `value`, `FloatLiteral[value]`.
     pub fn float_literal_of(value: &FloatLiteral) -> Self {
-        Self::float_literal_at(CtValue::PopFloatLiteral(value.clone()))
+        Self::float_literal_at(TyArg::value(CtValue::PopFloatLiteral(value.clone())))
     }
 
     /// `IntLiteral[slot]`, the application of the struct
     /// `std.builtin.int_literal` declares at `slot`: a known
     /// [`CtValue::PopIntLiteral`] or a `!pop.int_literal` expression.
-    pub fn int_literal_at(slot: CtValue) -> Self {
+    pub fn int_literal_at(slot: TyArg) -> Self {
         Self::new(TyKind::Struct(
             SymbolRef::from(LangItem::IntLiteral),
-            vec![TyArg::Val(slot)],
+            vec![slot],
         ))
     }
 
     /// `FloatLiteral[slot]`, as [`Ty::int_literal_at`] is over a
     /// `!pop.float_literal` slot.
-    pub fn float_literal_at(slot: CtValue) -> Self {
+    pub fn float_literal_at(slot: TyArg) -> Self {
         Self::new(TyKind::Struct(
             SymbolRef::from(LangItem::FloatLiteral),
-            vec![TyArg::Val(slot)],
+            vec![slot],
         ))
     }
 
@@ -1643,10 +1665,10 @@ impl Ty {
         Self::new(TyKind::Struct(
             SymbolRef::from(LangItem::Pointer),
             vec![
-                TyArg::Val(mutability.mut_argument()),
+                TyArg::value(mutability.mut_argument()),
                 TyArg::Ty(element),
                 TyArg::Origin(origin),
-                TyArg::Val(address_space.into_value()),
+                address_space.into_argument(),
             ],
         ))
     }
@@ -1851,17 +1873,11 @@ impl TyKind {
         let Self::Struct(name, args) = self else {
             return None;
         };
-        let [
-            _,
-            TyArg::Ty(element),
-            TyArg::Origin(_),
-            TyArg::Val(address_space),
-        ] = args.as_slice()
-        else {
+        let [_, TyArg::Ty(element), TyArg::Origin(_), address_space] = args.as_slice() else {
             return None;
         };
         (name == LangItem::Pointer.linked())
-            .then(|| AddressSpaceSlot::of_value(address_space))
+            .then(|| AddressSpaceSlot::of_argument(address_space))
             .flatten()
             .map(|space| (element, space))
     }
@@ -1911,39 +1927,39 @@ impl TyKind {
     /// slot is a string: a known [`CtValue::KgenString`] or a symbolic
     /// `!kgen.string` [`CtValue::Expr`]. A bare, erased, or deferred
     /// application answers `None`.
-    pub fn string_literal_value(&self) -> Option<&CtValue> {
-        match self {
-            Self::Struct(name, args) if name == LangItem::StringLiteral.linked() => match args
-                .as_slice()
-            {
-                [TyArg::Val(value @ CtValue::KgenString(_))] => Some(value),
-                [TyArg::Val(value @ CtValue::Expr(expr))]
-                    if matches!(expr.meta().as_value().map(Ty::kind), Some(Self::KgenString)) =>
-                {
-                    Some(value)
-                }
-                _ => None,
-            },
-            _ => None,
-        }
+    pub fn string_literal_value(&self) -> Option<&TyArg> {
+        let Self::Struct(name, args) = self else {
+            return None;
+        };
+        let [slot] = args.as_slice() else {
+            return None;
+        };
+        let string = match (slot.as_value(), slot.as_residual()) {
+            (Some(value), _) => matches!(value, CtValue::KgenString(_)),
+            (_, Some(expr)) => {
+                matches!(expr.meta().as_value().map(Ty::kind), Some(Self::KgenString))
+            }
+            _ => false,
+        };
+        (name == LangItem::StringLiteral.linked() && string).then_some(slot)
     }
 
     /// The `value` argument of an `IntLiteral[value]` application whose
     /// slot is an integer literal: a known [`CtValue::PopIntLiteral`] or a
     /// symbolic `!pop.int_literal` [`CtValue::Expr`]. A bare, erased, or
     /// deferred application answers `None`.
-    pub fn int_literal_slot(&self) -> Option<&CtValue> {
+    pub fn int_literal_slot(&self) -> Option<&TyArg> {
         numeric_literal_application_slot(self, false)
     }
 
     /// The `value` argument of a `FloatLiteral[value]` application, as
     /// [`TyKind::int_literal_slot`] is over a `!pop.float_literal` slot.
-    pub fn float_literal_slot(&self) -> Option<&CtValue> {
+    pub fn float_literal_slot(&self) -> Option<&TyArg> {
         numeric_literal_application_slot(self, true)
     }
 
     /// The slot of an integer or float literal's type.
-    pub fn numeric_literal_slot(&self) -> Option<&CtValue> {
+    pub fn numeric_literal_slot(&self) -> Option<&TyArg> {
         self.int_literal_slot()
             .or_else(|| self.float_literal_slot())
     }
@@ -1951,7 +1967,7 @@ impl TyKind {
     /// The `value` parameter of a literal type's application, string or
     /// numeric: the slot upstream's `StringLiteral.value`,
     /// `IntLiteral.value`, and `FloatLiteral.value` read.
-    pub fn literal_value_slot(&self) -> Option<&CtValue> {
+    pub fn literal_value_slot(&self) -> Option<&TyArg> {
         self.string_literal_value()
             .or_else(|| self.numeric_literal_slot())
     }
@@ -1979,7 +1995,7 @@ impl TyKind {
 
     /// The value of an integer literal whose type carries it.
     pub fn int_literal_value(&self) -> Option<&IntLiteral> {
-        match self.int_literal_slot()? {
+        match self.int_literal_slot()?.as_value()? {
             CtValue::PopIntLiteral(value) => Some(value),
             _ => None,
         }
@@ -1987,7 +2003,7 @@ impl TyKind {
 
     /// The value of a float literal whose type carries it.
     pub fn float_literal_value(&self) -> Option<&FloatLiteral> {
-        match self.float_literal_slot()? {
+        match self.float_literal_slot()?.as_value()? {
             CtValue::PopFloatLiteral(value) => Some(value),
             _ => None,
         }
@@ -1995,7 +2011,7 @@ impl TyKind {
 
     /// The text of a string literal whose value is known.
     pub fn string_literal_text(&self) -> Option<&str> {
-        match self.string_literal_value()? {
+        match self.string_literal_value()?.as_value()? {
             CtValue::KgenString(text) => Some(text),
             _ => None,
         }
@@ -2569,10 +2585,10 @@ pub fn scalar_range_parts(ty: &TyKind) -> Option<(&'static str, mojito_ast::ast:
         .chain(std::iter::once(&LangItem::FloatStridedRange))
         .map(|family| family.name())
         .find(|family| *family == name || name.ends_with(&format!("${family}")))?;
-    let [TyArg::Val(dtype)] = arguments.as_slice() else {
+    let [dtype] = arguments.as_slice() else {
         return None;
     };
-    Some((family, dtype_of_value(dtype)?))
+    Some((family, dtype_of_value(dtype.as_value()?)?))
 }
 
 /// Compiler-private inline possibly-uninitialized storage, the field type of
@@ -2611,15 +2627,15 @@ pub fn list_type(element: Ty) -> Ty {
 }
 
 pub fn array_type(element: Ty, length: i64) -> Ty {
-    array_type_of(element, CtValue::Int(length))
+    array_type_of(element, TyArg::value(CtValue::Int(length)))
 }
 
 /// `Array[element, length]` whose length may still be symbolic, as a
 /// reflected list over a type parameter is sized by its field count.
-pub fn array_type_of(element: Ty, length: CtValue) -> Ty {
+pub fn array_type_of(element: Ty, length: TyArg) -> Ty {
     TyKind::Struct(
         SymbolRef::from(LangItem::Array),
-        vec![TyArg::Ty(element), TyArg::Val(length)],
+        vec![TyArg::Ty(element), length],
     )
     .into()
 }
@@ -2629,14 +2645,14 @@ pub fn array_parts(ty: &TyKind) -> Option<(&Ty, i64)> {
         return None;
     };
     let element = array_element(ty)?;
-    let Some(TyArg::Val(CtValue::Int(length))) = arguments.last() else {
+    let Some(CtValue::Int(length)) = arguments.last().and_then(TyArg::as_value) else {
         return None;
     };
     Some((element, *length))
 }
 
 /// The element of any `Array` instantiation, including a struct-body template
-/// whose `length` is still a symbolic `CtValue::Expr`.
+/// whose `length` is still a symbolic parameter expression.
 pub fn array_element(ty: &TyKind) -> Option<&Ty> {
     let TyKind::Struct(name, arguments) = ty else {
         return None;
@@ -2726,10 +2742,10 @@ pub fn variadic_list_type(
     TyKind::Struct(
         SymbolRef::from(LangItem::VariadicList),
         vec![
-            TyArg::Val(CtValue::Bool(mutable)),
+            TyArg::value(CtValue::Bool(mutable)),
             TyArg::Origin(origin),
             TyArg::Ty(element),
-            TyArg::Val(CtValue::Bool(is_owned)),
+            TyArg::value(CtValue::Bool(is_owned)),
         ],
     )
     .into()
@@ -2765,9 +2781,7 @@ pub fn bound_variadic_pack_type(
 ) -> Ty {
     variadic_pack_over(
         pack_traits(pack),
-        TyArg::Val(CtValue::Tuple(
-            elements.iter().cloned().map(CtValue::Type).collect(),
-        )),
+        TyArg::type_list(elements.to_vec()),
         mutable,
         is_owned,
         origin,
@@ -2785,8 +2799,8 @@ pub fn variadic_pack_owned(ty: &TyKind) -> Option<bool> {
         arguments
             .iter()
             .rev()
-            .find_map(|argument| match argument {
-                TyArg::Val(CtValue::Bool(owned)) => Some(*owned),
+            .find_map(|argument| match argument.as_value() {
+                Some(CtValue::Bool(owned)) => Some(*owned),
                 _ => None,
             })
             .unwrap_or(false)
@@ -2801,13 +2815,7 @@ pub fn variadic_pack_elements(ty: &TyKind) -> Option<Vec<Ty>> {
         return None;
     };
     arguments.iter().find_map(|argument| match argument {
-        TyArg::Val(CtValue::Tuple(values)) => values
-            .iter()
-            .map(|value| match value {
-                CtValue::Type(ty) => Some(ty.clone()),
-                _ => None,
-            })
-            .collect(),
+        TyArg::Val(_) if argument.is_parameter_list() => argument.type_list_elements(),
         TyArg::Ty(pack) => match pack.kind() {
             TyKind::RuntimePack(elements) | TyKind::Tuple(elements) => Some(elements.clone()),
             _ => None,
@@ -3017,18 +3025,18 @@ pub fn unqualified_type_name(ty: &Ty) -> String {
                     TyArg::Ty(ty) => Some(unqualified_type_name(ty)),
                     // A bound type pack (`TypeNames[Int, String]`) spells
                     // its element types.
-                    TyArg::Val(CtValue::Tuple(values))
-                        if values.iter().all(|value| matches!(value, CtValue::Type(_))) =>
-                    {
-                        Some(
-                            values
-                                .iter()
-                                .map(unqualified_value_argument)
-                                .collect::<Vec<_>>()
-                                .join(", "),
-                        )
-                    }
-                    TyArg::Val(value) => Some(unqualified_value_argument(value)),
+                    TyArg::Val(_) if let Some(elements) = argument.type_list_elements() => Some(
+                        elements
+                            .iter()
+                            .map(unqualified_type_name)
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                    ),
+                    TyArg::Val(_) => Some(
+                        argument
+                            .as_value()
+                            .map_or_else(|| argument.to_string(), unqualified_value_argument),
+                    ),
                     TyArg::Origin(_) => None,
                 })
                 .collect::<Vec<_>>();
@@ -3120,7 +3128,7 @@ pub fn expand_pack_spread(ty: &Ty, pack: &str, elements: &[Ty]) -> Ty {
                         argument if spread(argument) => {
                             elements.iter().cloned().map(TyArg::Ty).collect()
                         }
-                        TyArg::Val(value) if ParamDecl::is_pack_value(value) => Vec::new(),
+                        argument if argument.is_pack_value() => Vec::new(),
                         argument => vec![argument.clone()],
                     })
                     .collect()
@@ -3129,9 +3137,7 @@ pub fn expand_pack_spread(ty: &Ty, pack: &str, elements: &[Ty]) -> Ty {
                     .iter()
                     .map(|argument| {
                         if spread(argument) {
-                            TyArg::Val(CtValue::Tuple(
-                                elements.iter().cloned().map(CtValue::Type).collect(),
-                            ))
+                            TyArg::type_list(elements.to_vec())
                         } else {
                             argument.clone()
                         }
@@ -3232,9 +3238,7 @@ pub fn spread_arguments(name: &str, list: &ParamExpr) -> Result<Vec<TyArg>, Para
     Ok(if binds_pack_elementwise(name) {
         types.map(TyArg::Ty).collect()
     } else {
-        vec![TyArg::Val(CtValue::Tuple(
-            types.map(CtValue::Type).collect(),
-        ))]
+        vec![TyArg::type_list(types.collect())]
     })
 }
 
@@ -3267,27 +3271,20 @@ pub fn canonical_pack_arguments(name: &str, arguments: Vec<TyArg>) -> Vec<TyArg>
     // list beside it spells.
     let mut canonical: Vec<TyArg> = arguments
         .into_iter()
-        .filter(
-            |argument| !matches!(argument, TyArg::Val(value) if ParamDecl::is_pack_value(value)),
-        )
+        .filter(|argument| !argument.is_pack_value())
         .collect();
-    let bound = canonical.iter().position(|argument| {
-        matches!(argument, TyArg::Val(CtValue::Tuple(values))
-            if values.iter().all(|value| matches!(value, CtValue::Type(_))))
-    });
-    let Some(position) = bound else {
+    let bound = canonical
+        .iter()
+        .enumerate()
+        .find_map(|(position, argument)| {
+            argument
+                .type_list_elements()
+                .map(|elements| (position, elements))
+        });
+    let Some((position, elements)) = bound else {
         return canonical;
     };
-    let TyArg::Val(CtValue::Tuple(values)) = canonical.remove(position) else {
-        unreachable!("the bound pack was matched above");
-    };
-    canonical.splice(
-        position..position,
-        values.into_iter().map(|value| match value {
-            CtValue::Type(ty) => TyArg::Ty(ty),
-            _ => unreachable!("every element is a type"),
-        }),
-    );
+    canonical.splice(position..=position, elements.into_iter().map(TyArg::Ty));
     canonical
 }
 
@@ -3299,18 +3296,15 @@ pub fn canonical_pack_arguments(name: &str, arguments: Vec<TyArg>) -> Vec<TyArg>
 /// when the struct binds no pack.
 pub fn pack_list_arguments(arguments: &[TyArg]) -> Option<(usize, usize)> {
     let is_list = |argument: &TyArg| match argument {
-        TyArg::Val(CtValue::Tuple(_)) => true,
-        TyArg::Val(CtValue::Expr(expr)) => matches!(expr.meta(), MetaTy::ParamList(_)),
+        TyArg::Val(_) => argument.is_parameter_list(),
         TyArg::Ty(ty) => {
             pack_spread(std::slice::from_ref(ty)).is_some()
                 || list_spread(ty).is_some()
                 || matches!(ty.kind(), TyKind::RuntimePack(_))
         }
-        TyArg::Val(_) | TyArg::Origin(_) => false,
+        TyArg::Origin(_) => false,
     };
-    let pack = arguments.iter().position(
-        |argument| matches!(argument, TyArg::Val(value) if ParamDecl::is_pack_value(value)),
-    )?;
+    let pack = arguments.iter().position(TyArg::is_pack_value)?;
     Some((arguments.iter().position(is_list)?, pack))
 }
 
@@ -3332,9 +3326,7 @@ pub fn declared_pack_arguments<'a>(
         .iter()
         .position(|decl| matches!(decl, ParamDecl::Type { variadic: true, .. }));
     let visible = decls.iter().position(ParamDecl::is_type_pack);
-    let declared_visible = arguments
-        .iter()
-        .any(|argument| matches!(argument, TyArg::Val(value) if ParamDecl::is_pack_value(value)));
+    let declared_visible = arguments.iter().any(TyArg::is_pack_value);
     let extra = usize::from(visible.is_some()) + 1;
     let (Some(position), false, Some(count)) = (
         pack,
@@ -3351,17 +3343,17 @@ pub fn declared_pack_arguments<'a>(
         if pack_spread_argument(elements).is_some() || list_spread_argument(elements).is_some() {
             elements[0].clone()
         } else {
-            let types: Option<Vec<CtValue>> = elements
+            let types: Option<Vec<Ty>> = elements
                 .iter()
                 .map(|argument| match argument {
-                    TyArg::Ty(ty) => Some(CtValue::Type(ty.clone())),
+                    TyArg::Ty(ty) => Some(ty.clone()),
                     TyArg::Val(_) | TyArg::Origin(_) => None,
                 })
                 .collect();
             let Some(types) = types else {
                 return arguments.into();
             };
-            TyArg::Val(CtValue::Tuple(types))
+            TyArg::type_list(types)
         };
     let mut declared = arguments[..position].to_vec();
     declared.push(list);
@@ -3369,7 +3361,7 @@ pub fn declared_pack_arguments<'a>(
     if let Some(visible) = visible
         && visible <= declared.len()
     {
-        declared.insert(visible, TyArg::Val(ParamDecl::type_list_value()));
+        declared.insert(visible, TyArg::value(ParamDecl::type_list_value()));
     }
     declared.into()
 }
@@ -3388,10 +3380,7 @@ pub fn lone_pack_arguments(decls: &[ParamDecl], arguments: &[TyArg]) -> Option<V
         .iter()
         .filter(|argument| !matches!(argument, TyArg::Origin(_)))
         .collect();
-    if arguments
-        .iter()
-        .any(|argument| matches!(argument, TyArg::Val(value) if ParamDecl::is_pack_value(value)))
-    {
+    if arguments.iter().any(|argument| argument.is_pack_value()) {
         return None;
     }
     let whole = |ty: &Ty| {
@@ -3402,19 +3391,19 @@ pub fn lone_pack_arguments(decls: &[ParamDecl], arguments: &[TyArg]) -> Option<V
     let list = match arguments.as_slice() {
         [list @ TyArg::Val(_)] => (*list).clone(),
         [list @ TyArg::Ty(ty)] if whole(ty) => (*list).clone(),
-        elements => TyArg::Val(CtValue::Tuple(
+        elements => TyArg::type_list(
             elements
                 .iter()
                 .map(|argument| match argument {
-                    TyArg::Ty(ty) => Some(CtValue::Type(ty.clone())),
+                    TyArg::Ty(ty) => Some(ty.clone()),
                     TyArg::Val(_) | TyArg::Origin(_) => None,
                 })
                 .collect::<Option<Vec<_>>>()?,
-        )),
+        ),
     };
     let mut declared = vec![list];
     if decls.len() == 2 {
-        declared.push(TyArg::Val(ParamDecl::type_list_value()));
+        declared.push(TyArg::value(ParamDecl::type_list_value()));
     }
     Some(declared)
 }
@@ -3477,7 +3466,7 @@ pub fn contains_string_literal(ty: &Ty) -> bool {
 pub fn erases_an_argument(ty: &Ty) -> bool {
     mentions(ty, &|ty| {
         matches!(ty.kind(), TyKind::Struct(_, arguments)
-            if arguments.iter().any(|argument| matches!(argument, TyArg::Val(CtValue::RemovedArg))))
+            if arguments.iter().any(TyArg::is_removed))
     })
 }
 
@@ -4255,7 +4244,7 @@ impl ParamDecl {
             .cloned()
             .chain(decls[instance.len()..].iter().map(|decl| match decl {
                 Self::Origin { .. } => TyArg::Origin(crate::origin::Origin::Unbound),
-                _ => TyArg::Val(CtValue::Deferred(decl.binder())),
+                _ => TyArg::deferred(decl.binder()),
             }))
             .collect()
     }
@@ -4274,7 +4263,7 @@ impl ParamDecl {
         decls: &[Self],
         view: impl IntoIterator<Item = TyArg>,
         origins: impl IntoIterator<Item = crate::origin::Origin>,
-        mutability: impl Fn(&Self, &crate::origin::Origin) -> CtValue,
+        mutability: impl Fn(&Self, &crate::origin::Origin) -> TyArg,
     ) -> Vec<TyArg> {
         let view: Vec<TyArg> = view.into_iter().collect();
         let mut origins = origins.into_iter();
@@ -4288,10 +4277,10 @@ impl ParamDecl {
                 if decl.is_origin() {
                     TyArg::Origin(origins.next().unwrap_or(crate::origin::Origin::Unbound))
                 } else if decl.is_origin_mutability_binder(decls) {
-                    TyArg::Val(CtValue::Deferred(decl.binder()))
+                    TyArg::deferred(decl.binder())
                 } else {
                     view.next()
-                        .unwrap_or_else(|| TyArg::Val(CtValue::Deferred(decl.binder())))
+                        .unwrap_or_else(|| TyArg::deferred(decl.binder()))
                 }
             })
             .collect();
@@ -4313,7 +4302,7 @@ impl ParamDecl {
                     _ => None,
                 })
                 .unwrap_or(crate::origin::Origin::Unbound);
-            placed[index] = TyArg::Val(mutability(decl, &governed));
+            placed[index] = mutability(decl, &governed);
         }
         placed
     }
@@ -4332,10 +4321,11 @@ impl ParamDecl {
     /// origin argument is `origin`, where the origin alone decides it
     /// ([`crate::origin::Origin::static_mutability`]), and
     /// [`CtValue::Deferred`] otherwise.
-    pub fn static_mutability_slot(decl: &Self, origin: &crate::origin::Origin) -> CtValue {
-        origin
-            .static_mutability()
-            .map_or_else(|| CtValue::Deferred(decl.binder()), CtValue::Bool)
+    pub fn static_mutability_slot(decl: &Self, origin: &crate::origin::Origin) -> TyArg {
+        origin.static_mutability().map_or_else(
+            || TyArg::deferred(decl.binder()),
+            |mutable| TyArg::value(CtValue::Bool(mutable)),
+        )
     }
 
     /// The arguments an instance's `arguments` give the argument binders
@@ -4553,9 +4543,11 @@ impl ParamDecl {
             (OriginMutability::Set, _, _) => TyKind::LitOriginSet.into(),
             (_, true, Some(known)) => TyKind::LitOrigin(LitOriginMut::Known(known)).into(),
             (OriginMutability::Fixed(fixed), false, _) => {
-                origin_struct_ty(CtValue::Bool(*fixed), argument.clone())
+                origin_struct_ty(TyArg::value(CtValue::Bool(*fixed)), argument.clone())
             }
-            (_, false, Some(known)) => origin_struct_ty(CtValue::Bool(known), argument.clone()),
+            (_, false, Some(known)) => {
+                origin_struct_ty(TyArg::value(CtValue::Bool(known)), argument.clone())
+            }
             (OriginMutability::Binder(_), false, None) => {
                 return self.origin_value_ty().map(|declared| {
                     let mutable = declared
@@ -4563,7 +4555,9 @@ impl ParamDecl {
                         .as_non_pointer_struct()
                         .and_then(|(_, arguments)| arguments.first().cloned());
                     match mutable {
-                        Some(TyArg::Val(mutable)) => origin_struct_ty(mutable, argument.clone()),
+                        Some(mutable @ TyArg::Val(_)) => {
+                            origin_struct_ty(mutable, argument.clone())
+                        }
                         _ => declared,
                     }
                 });
@@ -4609,7 +4603,7 @@ impl ParamDecl {
             );
             let ty = TyKind::Struct(
                 SymbolRef::from(LangItem::ParameterList),
-                vec![TyArg::Ty(element), TyArg::Val(CtValue::Expr(reference))],
+                vec![TyArg::Ty(element), TyArg::expr(reference)],
             );
             (list, ty.into())
         })
@@ -4628,28 +4622,27 @@ impl ParamDecl {
     pub fn push_type_pack(
         decls: &mut Vec<Self>,
         list: Self,
-        trait_value: &CtValue,
+        trait_value: &TyArg,
     ) -> Vec<(ParamId, ParamId)> {
         if !matches!(list, Self::Type { .. }) {
             decls.push(list);
             return Vec::new();
         }
         push_pack(decls, list, |list, bindings| {
-            let trait_value = match trait_value {
-                CtValue::Expr(expr) => CtValue::Expr(
-                    ParamContext::detached()
-                        .replace(expr, bindings)
-                        .unwrap_or_else(|_| expr.clone()),
-                ),
-                value => value.clone(),
-            };
+            let trait_value = trait_value.as_residual().map_or_else(
+                || trait_value.clone(),
+                |expr| {
+                    TyArg::expr(
+                        ParamContext::detached()
+                            .replace(expr, bindings)
+                            .unwrap_or_else(|_| expr.clone()),
+                    )
+                },
+            );
             let reference = list.list_reference(list.id());
             let ty = TyKind::Struct(
                 SymbolRef::from(LangItem::TypeList),
-                vec![
-                    TyArg::Val(trait_value),
-                    TyArg::Val(CtValue::Expr(reference)),
-                ],
+                vec![trait_value, TyArg::expr(reference)],
             );
             (list, ty.into())
         })
@@ -4756,10 +4749,10 @@ impl ParamDecl {
         let TyKind::Struct(_, arguments) = ty.kind() else {
             return None;
         };
-        let [_, TyArg::Val(CtValue::Expr(list))] = arguments.as_slice() else {
+        let [_, list] = arguments.as_slice() else {
             return None;
         };
-        list.as_decl_ref().cloned()
+        list.as_residual()?.as_decl_ref().cloned()
     }
 
     /// The argument `arguments`, aligned with `decls`, gives `decls[index]`
@@ -4950,12 +4943,12 @@ impl ParamDecl {
                 .into(),
             ),
             Self::Origin { origin, .. } => TyArg::Origin(crate::origin::Origin::Param(*origin)),
-            Self::Value { .. } if let Some(value) = self.pack_value() => TyArg::Val(value),
-            Self::Value { .. } => TyArg::Val(CtValue::Expr(ParamContext::detached().decl_ref(
+            Self::Value { .. } if let Some(value) = self.pack_value() => TyArg::value(value),
+            Self::Value { .. } => TyArg::expr(ParamContext::detached().decl_ref(
                 self.id().clone(),
                 self.name().trim_start_matches('*'),
                 self.binder_meta(),
-            ))),
+            )),
         }
     }
 
@@ -5043,7 +5036,191 @@ impl std::hash::Hash for TyArg {
     }
 }
 
+/// A value argument's API, whose meaning does not depend on how
+/// [`TyArg::Val`] holds the argument.
+///
+/// Upstream's type parameter is one typed attribute, closed or not, and
+/// `TyArg::Val` is moving from a [`CtValue`] (a residual wrapped as
+/// [`CtValue::Expr`]) to that [`ParamExpr`]. Code outside the payload's
+/// owners builds and reads a value argument only through these methods.
+/// The payload's owners are this `impl` and `TyArg`'s `PartialEq`, `Hash`,
+/// and `Display`; the `TyArg` arms of [`rewrite_ty`], [`rewrite_value`],
+/// [`erase_value_origins`], and `ty_arg_symbolic_in`;
+/// [`ParamContext::constant`], [`ParamExpr::into_value`], and
+/// [`ParamExpr::into_held_value`]; the MIR text `value_arg` writer and
+/// reader; and the VM's materialization and crossing of a value argument.
+///
+/// A site that reads an argument which may be a type pack's element list
+/// asks [`Self::type_list_elements`] before [`Self::as_value`] or
+/// [`Self::as_residual`], since the open list moves from a value to a
+/// residual.
 impl TyArg {
+    /// A value argument holding the closed value or placeholder
+    /// ([`CtValue::Deferred`], [`CtValue::RemovedArg`]) `value`.
+    pub fn value(value: CtValue) -> Self {
+        debug_assert!(
+            !matches!(value, CtValue::Expr(_)),
+            "a residual value argument is built by TyArg::expr"
+        );
+        Self::Val(value)
+    }
+
+    /// A value argument holding the parameter expression `expr`; a closed
+    /// one is its constant.
+    pub fn expr(expr: ParamExpr) -> Self {
+        Self::Val(expr.into_held_value())
+    }
+
+    /// A type pack's element list (`VariadicPack`'s `element_types`).
+    pub fn type_list(elements: Vec<Ty>) -> Self {
+        Self::Val(CtValue::Tuple(
+            elements.into_iter().map(CtValue::Type).collect(),
+        ))
+    }
+
+    /// The value argument a binder no argument decides yet holds.
+    pub const fn deferred(binder: ParamRef) -> Self {
+        Self::Val(CtValue::Deferred(binder))
+    }
+
+    /// Whether this is a value argument.
+    pub const fn is_value(&self) -> bool {
+        matches!(self, Self::Val(_))
+    }
+
+    /// The closed value or placeholder this value argument holds; `None`
+    /// for a residual or a type or origin argument.
+    pub const fn as_value(&self) -> Option<&CtValue> {
+        match self {
+            Self::Val(CtValue::Expr(_)) | Self::Ty(_) | Self::Origin(_) => None,
+            Self::Val(value) => Some(value),
+        }
+    }
+
+    /// The residual parameter expression this value argument holds.
+    pub const fn as_residual(&self) -> Option<&ParamExpr> {
+        match self {
+            Self::Val(CtValue::Expr(expr)) => Some(expr),
+            _ => None,
+        }
+    }
+
+    /// The type this value argument holds, closed or not.
+    pub fn as_type_value(&self) -> Option<&Ty> {
+        match self {
+            Self::Val(CtValue::Type(ty)) => Some(ty),
+            Self::Val(CtValue::Expr(expr)) => expr.as_type(),
+            _ => None,
+        }
+    }
+
+    /// The binder whose deferred slot this value argument is.
+    pub const fn as_deferred(&self) -> Option<&ParamRef> {
+        match self {
+            Self::Val(CtValue::Deferred(binder)) => Some(binder),
+            _ => None,
+        }
+    }
+
+    /// Whether this value argument is a removed argument's placeholder.
+    pub const fn is_removed(&self) -> bool {
+        matches!(self, Self::Val(CtValue::RemovedArg))
+    }
+
+    /// The parameter expression this value argument denotes: a residual
+    /// itself, a closed value its constant, a type its shape. `None` for a
+    /// placeholder, an open list of values, or a type or origin argument.
+    pub fn value_expr(&self) -> Option<ParamExpr> {
+        let context = ParamContext::detached();
+        match self {
+            Self::Val(CtValue::Expr(expr)) => Some(expr.clone()),
+            Self::Val(CtValue::Type(ty)) => Some(context.type_shape(ty.clone())),
+            Self::Val(value) => context.constant(value.clone()).ok(),
+            Self::Ty(_) | Self::Origin(_) => None,
+        }
+    }
+
+    /// The element types of a type pack's element list, closed or not.
+    pub fn type_list_elements(&self) -> Option<Vec<Ty>> {
+        match self {
+            Self::Val(CtValue::Tuple(values)) => values
+                .iter()
+                .map(|value| match value {
+                    CtValue::Type(ty) => Some(ty.clone()),
+                    _ => None,
+                })
+                .collect(),
+            Self::Val(CtValue::Expr(expr)) if *expr.meta() == MetaTy::type_list() => {
+                ParamContext::detached()
+                    .list_elements(expr)
+                    .ok()
+                    .flatten()?
+                    .into_iter()
+                    .map(|element| {
+                        (*element.meta() == MetaTy::Type).then(|| DependentType::resolve(element))
+                    })
+                    .collect()
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether this value argument is a pack's visible binder's value
+    /// ([`ParamDecl::is_pack_value`]).
+    pub fn is_pack_value(&self) -> bool {
+        self.as_value().is_some_and(ParamDecl::is_pack_value)
+    }
+
+    /// Whether this value argument is a parameter list: a list of values or
+    /// types, closed or not.
+    pub fn is_parameter_list(&self) -> bool {
+        match self {
+            Self::Val(CtValue::Tuple(_)) => true,
+            Self::Val(CtValue::Expr(expr)) => matches!(expr.meta(), MetaTy::ParamList(_)),
+            _ => false,
+        }
+    }
+
+    /// Whether this value argument is a trait, or a residual over a
+    /// trait-valued binder.
+    pub fn is_trait_valued(&self) -> bool {
+        self.value_query(CtValue::is_trait_valued, ParamExpr::is_trait_valued)
+    }
+
+    /// Whether this value argument is a residual of a function type.
+    pub fn is_function_valued(&self) -> bool {
+        self.value_query(CtValue::is_function_valued, ParamExpr::is_function_valued)
+    }
+
+    /// Whether this value argument's elements are types or traits.
+    pub fn is_metatype_valued(&self) -> bool {
+        self.value_query(CtValue::is_metatype_valued, ParamExpr::is_metatype_valued)
+    }
+
+    /// Whether this value argument is compile-time data no run-time value
+    /// holds.
+    pub fn is_compile_time_only(&self) -> bool {
+        self.value_query(
+            CtValue::is_compile_time_only,
+            ParamExpr::is_compile_time_only,
+        )
+    }
+
+    /// Whether this value argument has no run-time form at its call, which
+    /// carries it as a parameter attribute alone.
+    pub fn is_parameter_attribute(&self) -> bool {
+        self.value_query(
+            CtValue::is_parameter_attribute,
+            ParamExpr::is_parameter_attribute,
+        )
+    }
+
+    /// Whether this value argument carries a value parameter, a type
+    /// parameter, or a deferred slot anywhere below it.
+    pub fn is_symbolic(&self) -> bool {
+        self.is_value() && ty_arg_symbolic_in(self, false)
+    }
+
     /// The compile-time value this argument binds in a CTFE/elaboration
     /// scope. Origins erase from runtime state and bind no value.
     pub fn ct_value(&self) -> Option<CtValue> {
@@ -5051,6 +5228,14 @@ impl TyArg {
             Self::Ty(ty) => Some(CtValue::Type(ty.clone())),
             Self::Val(value) => Some(value.clone()),
             Self::Origin(_) => None,
+        }
+    }
+
+    fn value_query(&self, value: fn(&CtValue) -> bool, residual: fn(&ParamExpr) -> bool) -> bool {
+        match (self.as_value(), self.as_residual()) {
+            (Some(closed), _) => value(closed),
+            (_, Some(expr)) => residual(expr),
+            _ => false,
         }
     }
 }
@@ -5513,10 +5698,10 @@ pub fn symbolic_cast_pointer(
     Ok(TyKind::Struct(
         SymbolRef::from(LangItem::Pointer),
         vec![
-            TyArg::Val(CtValue::Expr(mutable)),
+            TyArg::expr(mutable),
             TyArg::Ty(element),
             TyArg::Origin(origin),
-            TyArg::Val(address_space.value()),
+            address_space.argument(),
         ],
     )
     .into())
@@ -5540,7 +5725,7 @@ pub fn settle_symbolic_cast_pointers(ty: &Ty) -> Ty {
                 TyArg::Val(_),
                 TyArg::Ty(element),
                 TyArg::Origin(origin),
-                TyArg::Val(space),
+                space @ TyArg::Val(_),
             ] = args.as_slice()
             else {
                 return None;
@@ -5559,7 +5744,7 @@ pub fn settle_symbolic_cast_pointers(ty: &Ty) -> Ty {
                 referent: settle_symbolic_cast_pointers(element),
                 origin,
                 mutability,
-                address_space: AddressSpaceSlot::of_value(space)?,
+                address_space: AddressSpaceSlot::of_argument(space)?,
             }))
         }
 
@@ -5760,8 +5945,8 @@ pub fn defer_mutability_reads<'a>(
             return arguments;
         };
         let deferred: Vec<Option<ParamRef>> = ParamDecl::aligned_pairs(params, &arguments)
-            .map(|(decl, argument)| match argument {
-                TyArg::Val(CtValue::Expr(read))
+            .map(|(decl, argument)| match argument.as_residual() {
+                Some(read)
                     if decl.is_origin_mutability_binder(params)
                         && read
                             .free_parameters()
@@ -5779,9 +5964,7 @@ pub fn defer_mutability_reads<'a>(
         arguments
             .into_iter()
             .zip(deferred)
-            .map(|(argument, deferred)| {
-                deferred.map_or(argument, |binder| TyArg::Val(CtValue::Deferred(binder)))
-            })
+            .map(|(argument, deferred)| deferred.map_or(argument, TyArg::deferred))
             .collect()
     })
 }
@@ -5803,8 +5986,8 @@ pub fn bind_mutability_reads<'a>(
             return arguments;
         };
         let values: Vec<Option<CtValue>> = ParamDecl::aligned_pairs(params, &arguments)
-            .map(|(decl, argument)| match argument {
-                TyArg::Val(CtValue::Expr(read)) if decl.is_origin_mutability_binder(params) => {
+            .map(|(decl, argument)| match argument.as_residual() {
+                Some(read) if decl.is_origin_mutability_binder(params) => {
                     let read = read.as_decl_ref()?;
                     bound
                         .iter()
@@ -5820,7 +6003,7 @@ pub fn bind_mutability_reads<'a>(
         arguments
             .into_iter()
             .zip(values)
-            .map(|(argument, value)| value.map_or(argument, TyArg::Val))
+            .map(|(argument, value)| value.map_or(argument, TyArg::value))
             .collect()
     })
 }
@@ -5849,10 +6032,10 @@ pub fn bind_instance_mutabilities<'a>(
             .filter(|_| whole)
             .map(|index| &arguments[index]);
         match argument {
-            Some(TyArg::Val(value))
-                if matches!(value, CtValue::Expr(_)) || !ct_value_is_symbolic(value) =>
+            Some(argument @ TyArg::Val(_))
+                if argument.as_residual().is_some() || !argument.is_symbolic() =>
             {
-                bindings.bind(decl.id().clone(), context.constant(value.clone()).ok()?);
+                bindings.bind(decl.id().clone(), context.intern(&argument.value_expr()?));
             }
             _ => open.push(decl.id().clone()),
         }
@@ -5920,7 +6103,7 @@ pub fn defer_mutability_arguments(decls: &[ParamDecl], arguments: Vec<TyArg>) ->
         .zip(arguments)
         .map(|(decl, argument)| {
             if decl.is_origin_mutability_binder(decls) {
-                TyArg::Val(CtValue::Deferred(decl.binder()))
+                TyArg::deferred(decl.binder())
             } else {
                 argument
             }
@@ -5962,7 +6145,7 @@ pub fn defer_origin_decided_mutability(decls: &[ParamDecl], arguments: Vec<TyArg
         .zip(decided)
         .map(|((decl, argument), decided)| {
             if decided {
-                TyArg::Val(CtValue::Deferred(decl.binder()))
+                TyArg::deferred(decl.binder())
             } else {
                 argument
             }
@@ -6133,16 +6316,16 @@ pub fn canonical_simd_ty(dtype: Dtype, width: i64) -> Ty {
 /// It is built directly, since its slots are already canonical.
 fn simd_node(dtype: SimdDtype, width: SimdWidth) -> Ty {
     let dtype = match dtype {
-        SimdDtype::Known(dtype) => dtype_value(dtype),
-        SimdDtype::Expr(expr) => CtValue::Expr(expr),
+        SimdDtype::Known(dtype) => TyArg::value(dtype_value(dtype)),
+        SimdDtype::Expr(expr) => TyArg::expr(expr),
     };
     let length = match width {
-        SimdWidth::Known(lanes) => simd_length_value(lanes),
-        SimdWidth::Expr(length) => CtValue::Expr(length),
+        SimdWidth::Known(lanes) => TyArg::value(simd_length_value(lanes)),
+        SimdWidth::Expr(length) => TyArg::expr(length),
     };
     Ty(Arc::new(TyNode::new(TyKind::Struct(
         SymbolRef::from(LangItem::Simd),
-        vec![TyArg::Val(dtype), TyArg::Val(length)],
+        vec![dtype, length],
     ))))
 }
 
@@ -6155,12 +6338,12 @@ fn simd_struct_slots(kind: &TyKind) -> Option<(SimdDtype, SimdWidth)> {
     if name != LangItem::Simd.linked() {
         return None;
     }
-    let [TyArg::Val(dtype), TyArg::Val(length)] = args.as_slice() else {
+    let [dtype, length] = args.as_slice() else {
         return None;
     };
-    let width = match length {
-        CtValue::Struct { .. } => SimdWidth::Known(known_simd_length(length)?),
-        CtValue::Expr(expr) => SimdWidth::Expr(expr.clone()),
+    let width = match (length.as_value(), length.as_residual()) {
+        (Some(value @ CtValue::Struct { .. }), _) => SimdWidth::Known(known_simd_length(value)?),
+        (_, Some(expr)) => SimdWidth::Expr(expr.clone()),
         _ => return None,
     };
     Some((simd_dtype_slot(dtype)?, width))
@@ -6168,16 +6351,14 @@ fn simd_struct_slots(kind: &TyKind) -> Option<(SimdDtype, SimdWidth)> {
 
 /// A `SIMD` application's dtype argument as its slot: a `DType` value, or a
 /// `DType`-typed expression.
-fn simd_dtype_slot(value: &CtValue) -> Option<SimdDtype> {
-    if let Some(dtype) = dtype_of_value(value) {
+fn simd_dtype_slot(argument: &TyArg) -> Option<SimdDtype> {
+    if let Some(dtype) = argument.as_value().and_then(dtype_of_value) {
         return Some(SimdDtype::Known(dtype));
     }
-    match value {
-        CtValue::Expr(expr) if expr.meta().as_value().is_some_and(is_dtype) => {
-            Some(SimdDtype::Expr(expr.clone()))
-        }
-        _ => None,
-    }
+    argument
+        .as_residual()
+        .filter(|expr| expr.meta().as_value().is_some_and(is_dtype))
+        .map(|expr| SimdDtype::Expr(expr.clone()))
 }
 
 /// The canonical form of a `SIMD[dtype, length]` application, upstream's
@@ -6189,23 +6370,26 @@ fn canonical_simd_application(kind: &TyKind) -> Option<Ty> {
     let TyKind::Struct(name, args) = kind else {
         return None;
     };
-    let [TyArg::Val(dtype), TyArg::Val(length)] = args.as_slice() else {
+    let [dtype @ TyArg::Val(_), length @ TyArg::Val(_)] = args.as_slice() else {
         return None;
     };
     if name != LangItem::Simd.linked() {
         return None;
     }
     let dtype = simd_dtype_slot(dtype)?;
-    let width = match (length, known_simd_length(length)) {
-        (_, Some(lanes)) => SimdWidth::Known(lanes),
-        (CtValue::Struct { name, .. }, None) if name == LangItem::SimdLength.linked() => {
+    let known = length.as_value().and_then(known_simd_length);
+    let width = match (length.as_value(), length.as_residual(), known) {
+        (_, _, Some(lanes)) => SimdWidth::Known(lanes),
+        (Some(value @ CtValue::Struct { name, .. }), _, None)
+            if name == LangItem::SimdLength.linked() =>
+        {
             SimdWidth::of_length(
                 &ParamContext::detached(),
-                ParamContext::detached().constant(length.clone()).ok()?,
+                ParamContext::detached().constant(value.clone()).ok()?,
             )
             .ok()?
         }
-        (CtValue::Expr(expr), None) => {
+        (_, Some(expr), None) => {
             SimdWidth::of_length(&ParamContext::detached(), expr.clone()).ok()?
         }
         _ => return None,
@@ -6225,10 +6409,10 @@ fn canonical_pointer_application(kind: &TyKind) -> Option<Ty> {
         return None;
     };
     let [
-        TyArg::Val(mutable),
+        mutable @ TyArg::Val(_),
         TyArg::Ty(element),
         TyArg::Origin(origin),
-        TyArg::Val(space),
+        space @ TyArg::Val(_),
     ] = args.as_slice()
     else {
         return None;
@@ -6256,15 +6440,15 @@ fn canonical_pointer_application(kind: &TyKind) -> Option<Ty> {
             .then(symbolic)
             .flatten()
     };
-    let mutability = match mutable {
-        CtValue::Bool(mutable) => crate::origin::Mutability::of(*mutable),
-        CtValue::Deferred(binder)
+    let mutability = match (mutable.as_value(), mutable.as_residual()) {
+        (Some(CtValue::Bool(mutable)), _) => crate::origin::Mutability::of(*mutable),
+        (Some(CtValue::Deferred(binder)), _)
             if let Some(mutability) = crate::origin::Mutability::of_mut_argument(binder) =>
         {
             mutability
         }
-        CtValue::Deferred(_) => symbolic()?,
-        CtValue::Expr(expr) => match expr.as_constant() {
+        (Some(CtValue::Deferred(_)), _) => symbolic()?,
+        (_, Some(expr)) => match expr.as_constant() {
             Some(CtValue::Bool(mutable)) => crate::origin::Mutability::of(*mutable),
             Some(_) => return None,
             None => symbolic()?,
@@ -6276,7 +6460,7 @@ fn canonical_pointer_application(kind: &TyKind) -> Option<Ty> {
         element.clone(),
         origin,
         mutability,
-        AddressSpaceSlot::of_value(space)?,
+        AddressSpaceSlot::of_argument(space)?,
     ))
 }
 
@@ -6292,10 +6476,10 @@ fn raw_pointer(
     Ty(Arc::new(TyNode::new(TyKind::Struct(
         SymbolRef::from(LangItem::Pointer),
         vec![
-            TyArg::Val(mutability.mut_argument()),
+            TyArg::value(mutability.mut_argument()),
             TyArg::Ty(element),
             TyArg::Origin(origin),
-            TyArg::Val(address_space.into_value()),
+            address_space.into_argument(),
         ],
     ))))
 }
@@ -6306,7 +6490,7 @@ struct PointerArguments<'a> {
     mutability: crate::origin::Mutability,
     element: &'a Ty,
     origin: &'a crate::origin::Origin,
-    address_space: &'a CtValue,
+    address_space: &'a TyArg,
 }
 
 impl PointerArguments<'_> {
@@ -6315,7 +6499,7 @@ impl PointerArguments<'_> {
     fn decode(&self) -> Option<AddressSpaceSlot> {
         self.origin
             .holdable_by_pointer(self.mutability)
-            .then(|| AddressSpaceSlot::of_value(self.address_space))
+            .then(|| AddressSpaceSlot::of_argument(self.address_space))
             .flatten()
     }
 }
@@ -6327,10 +6511,10 @@ fn pointer_arguments(kind: &TyKind) -> Option<PointerArguments<'_>> {
         return None;
     };
     let [
-        TyArg::Val(mutable),
+        mutable @ TyArg::Val(_),
         TyArg::Ty(element),
         TyArg::Origin(origin),
-        TyArg::Val(address_space),
+        address_space @ TyArg::Val(_),
     ] = args.as_slice()
     else {
         return None;
@@ -6338,7 +6522,7 @@ fn pointer_arguments(kind: &TyKind) -> Option<PointerArguments<'_>> {
     if name != LangItem::Pointer.linked() {
         return None;
     }
-    let mutability = match mutable {
+    let mutability = match mutable.as_value()? {
         CtValue::Bool(mutable) => crate::origin::Mutability::of(*mutable),
         CtValue::Deferred(binder) => crate::origin::Mutability::of_mut_argument(binder)?,
         _ => return None,
@@ -6500,22 +6684,20 @@ pub fn scalar_simd_dtype(ty: &TyKind) -> Option<Dtype> {
 /// `x.value = 3.0`, and a symbolic `IntLiteral[x.value]` solves the
 /// attribute `#pop<int_to_float_literal<x.value>>`. `None` for any other
 /// type.
-pub fn int_literal_as_float(actual: &Ty) -> Option<CtValue> {
-    match actual.kind().int_literal_slot()? {
-        CtValue::Expr(slot) => {
-            let context = ParamContext::detached();
+pub fn int_literal_as_float(actual: &Ty) -> Option<ParamExpr> {
+    let context = ParamContext::detached();
+    match actual.kind().int_literal_slot()?.as_residual() {
+        Some(slot) => context
+            .op(
+                crate::param_expr::ParamOp::IntToFloatLiteral,
+                std::slice::from_ref(slot),
+            )
+            .ok(),
+        None => actual.kind().int_literal_value().and_then(|value| {
             context
-                .op(
-                    crate::param_expr::ParamOp::IntToFloatLiteral,
-                    std::slice::from_ref(slot),
-                )
+                .constant(CtValue::PopFloatLiteral(FloatLiteral::from_int(value)))
                 .ok()
-                .map(ParamExpr::into_value)
-        }
-        _ => actual
-            .kind()
-            .int_literal_value()
-            .map(|value| CtValue::PopFloatLiteral(FloatLiteral::from_int(value))),
+        }),
     }
 }
 
@@ -6763,8 +6945,8 @@ fn arguments_coerce(
             // A deferred value (an origin's `mut=` slot no binder decides
             // yet) agrees with any, the origin beside it deciding, as an
             // unbound origin infers.
-            (TyArg::Val(a), TyArg::Val(b)) => {
-                a == b || matches!(a, CtValue::Deferred(_)) || matches!(b, CtValue::Deferred(_))
+            (TyArg::Val(_), TyArg::Val(_)) => {
+                a == b || a.as_deferred().is_some() || b.as_deferred().is_some()
             }
             // The origin tail is part of the application's identity: for a
             // struct, an unbound slot infers and a bound one must match.
@@ -7514,10 +7696,10 @@ pub fn struct_argument_bindings(
                     variadic: false,
                     ..
                 },
-                TyArg::Val(value),
-            ) if !matches!(value, CtValue::RemovedArg) => {
-                if let Ok(value) = context.constant(value.clone()) {
-                    bindings.bind(id.clone(), value);
+                argument @ TyArg::Val(_),
+            ) if !argument.is_removed() => {
+                if let Some(value) = argument.value_expr() {
+                    bindings.bind(id.clone(), context.intern(&value));
                 }
             }
             _ => {}
@@ -7578,18 +7760,15 @@ pub fn substitute(ty: &Ty, subst: &TySubst) -> Ty {
         TyKind::Struct(name, args) => {
             let mut args = map_tyargs(args, |t| substitute(t, subst));
             // A value argument's expression names type binders too (`Box[T.K]`).
-            if !subst.is_empty()
-                && args
-                    .iter()
-                    .any(|argument| matches!(argument, TyArg::Val(CtValue::Expr(_))))
-            {
+            if !subst.is_empty() && args.iter().any(|argument| argument.as_residual().is_some()) {
                 let bindings = type_bindings(subst);
                 let context = ParamContext::detached();
                 for argument in &mut args {
-                    if let TyArg::Val(value @ CtValue::Expr(_)) = argument
-                        && let Ok(replaced) = replace_value_parameters(&context, value, &bindings)
+                    if argument.as_residual().is_some()
+                        && let Ok(replaced) =
+                            replace_argument_parameters(&context, argument, &bindings)
                     {
-                        *value = replaced;
+                        *argument = replaced;
                     }
                 }
             }
@@ -8466,9 +8645,10 @@ pub fn nested_placeholder(argument: &TyArg) -> Option<&'static str> {
         TyArg::Ty(ty) => {
             let _ = rewrite_ty(ty, &mut finder);
         }
-        TyArg::Val(CtValue::Deferred(_)) | TyArg::Origin(crate::origin::Origin::Unbound) => {}
-        TyArg::Val(value) => {
-            let _ = rewrite_value(value, &mut finder);
+        TyArg::Origin(crate::origin::Origin::Unbound) => {}
+        TyArg::Val(_) if argument.as_deferred().is_some() => {}
+        TyArg::Val(_) => {
+            let _ = rewrite_tyargs(std::slice::from_ref(argument), &mut finder);
         }
         TyArg::Origin(origin) => finder.origin(origin),
     }
@@ -8513,15 +8693,12 @@ pub fn map_tyargs(args: &[TyArg], mut f: impl FnMut(&Ty) -> Ty) -> Vec<TyArg> {
             TyArg::Ty(t) => TyArg::Ty(f(t)),
             // A pack bound whole (`Pair[T, Int]` as one list) holds type
             // positions too: its element types map like `TyArg::Ty`.
-            TyArg::Val(CtValue::Tuple(values)) => TyArg::Val(CtValue::Tuple(
-                values
-                    .iter()
-                    .map(|value| match value {
-                        CtValue::Type(ty) => CtValue::Type(f(ty)),
-                        other => other.clone(),
-                    })
-                    .collect(),
-            )),
+            TyArg::Val(_)
+                if a.as_value().is_some()
+                    && let Some(elements) = a.type_list_elements() =>
+            {
+                TyArg::type_list(elements.iter().map(&mut f).collect())
+            }
             TyArg::Val(v) => TyArg::Val(v.clone()),
             // Origin substitution is threaded separately; pass origins through.
             TyArg::Origin(o) => TyArg::Origin(o.clone()),
@@ -8774,8 +8951,9 @@ fn ty_arg_symbolic_in(argument: &TyArg, keyed: bool) -> bool {
 /// one of the struct's own binders left deferred: an origin's `mut=` value
 /// no binder decides ([`ParamDecl::place_origins_with`]).
 fn is_own_deferred_argument(name: &str, argument: &TyArg) -> bool {
-    matches!(argument, TyArg::Val(CtValue::Deferred(binder))
-        if *binder.id.owner == *struct_template(name))
+    argument
+        .as_deferred()
+        .is_some_and(|binder| *binder.id.owner == *struct_template(name))
 }
 
 fn symbolic_in(ty: &Ty, keyed: bool) -> bool {
@@ -9012,16 +9190,16 @@ fn mentions_below(ty: &Ty, predicate: &dyn Fn(&Ty) -> bool, skip_closed: bool) -
     }
     let argument_mentions = |argument: &TyArg| match argument {
         TyArg::Ty(ty) => mentions(ty, predicate),
-        TyArg::Val(CtValue::Expr(expr)) => expr_mentions(expr, predicate),
-        // A pack bound whole holds type positions (see `map_tyargs`).
-        TyArg::Val(CtValue::Tuple(values)) => values.iter().any(|value| match value {
-            CtValue::Type(ty) => mentions(ty, predicate),
-            _ => false,
-        }),
+        TyArg::Val(_) => match argument.as_residual() {
+            Some(expr) => expr_mentions(expr, predicate),
+            // A pack bound whole holds type positions (see `map_tyargs`).
+            None => argument
+                .type_list_elements()
+                .is_some_and(|elements| elements.iter().any(|ty| mentions(ty, predicate))),
+        },
         TyArg::Origin(origin) => {
             origin.any_cast_mutability(&mut |mutability| expr_mentions(mutability, predicate))
         }
-        TyArg::Val(_) => false,
     };
     match ty.kind() {
         kind if let Some((element, address_space)) = kind.address_parts() => {
@@ -9134,7 +9312,10 @@ fn decorated(ty: &Ty) -> bool {
 fn argument_decorated(argument: &TyArg) -> bool {
     match argument {
         TyArg::Ty(ty) => ty.carries_decorations(),
-        TyArg::Val(value) => value_decorated(value),
+        TyArg::Val(_) => match argument.as_residual() {
+            Some(expr) => expr.carries_decorations(),
+            None => argument.as_value().is_some_and(value_decorated),
+        },
         TyArg::Origin(origin) => {
             origin.any_cast_mutability(&mut |mutability| mutability.carries_decorations())
         }
@@ -9192,7 +9373,7 @@ impl TyNode {
 fn closed_argument(argument: &TyArg) -> bool {
     match argument {
         TyArg::Ty(ty) => ty.is_closed(),
-        TyArg::Val(value) => {
+        TyArg::Val(_) => argument.as_value().is_some_and(|value| {
             matches!(
                 value,
                 CtValue::Int(_)
@@ -9206,7 +9387,7 @@ fn closed_argument(argument: &TyArg) -> bool {
                     | CtValue::Simd { .. } // A `SIMD`'s known lane count.
             ) || known_simd_length(value).is_some()
                 || dtype_of_value(value).is_some()
-        }
+        }),
         TyArg::Origin(origin) => matches!(origin, crate::origin::Origin::Unbound),
     }
 }
@@ -9403,9 +9584,7 @@ fn spread_struct_arguments<E>(
     for (index, argument) in arguments.iter().enumerate() {
         if index == position {
             spelled.extend(elements.iter().cloned());
-        } else if !(elementwise
-            && matches!(argument, TyArg::Val(value) if ParamDecl::is_pack_value(value)))
-        {
+        } else if !(elementwise && argument.is_pack_value()) {
             spelled.push(other(argument)?);
         }
     }
@@ -9418,9 +9597,7 @@ fn pack_elements_arguments(name: &str, elements: Vec<Ty>) -> Vec<TyArg> {
     if binds_pack_elementwise(name) {
         elements.into_iter().map(TyArg::Ty).collect()
     } else {
-        vec![TyArg::Val(CtValue::Tuple(
-            elements.into_iter().map(CtValue::Type).collect(),
-        ))]
+        vec![TyArg::type_list(elements)]
     }
 }
 
@@ -9519,10 +9696,11 @@ fn expand_packs<S: std::hash::BuildHasher>(
                 let context = ParamContext::detached();
                 let bindings = pack_bindings(&context, subst, packs, values);
                 for argument in &mut arguments {
-                    if let TyArg::Val(value) = argument
-                        && let Ok(closed) = replace_value_parameters(&context, value, &bindings)
+                    if argument.is_value()
+                        && let Ok(closed) =
+                            replace_argument_parameters(&context, argument, &bindings)
                     {
-                        *value = closed;
+                        *argument = closed;
                     }
                 }
             }
@@ -9780,18 +9958,12 @@ fn struct_pack_arguments(decls: &[ParamDecl], arguments: &[TyArg]) -> HashMap<Pa
                 return None;
             };
             let elements = match argument {
-                TyArg::Val(CtValue::Tuple(values)) => values
-                    .iter()
-                    .map(|value| match value {
-                        CtValue::Type(ty) => Some(ty.clone()),
-                        _ => None,
-                    })
-                    .collect::<Option<Vec<_>>>()?,
+                TyArg::Val(_) => argument.type_list_elements()?,
                 TyArg::Ty(pack) => match pack.kind() {
                     TyKind::RuntimePack(elements) => elements.clone(),
                     _ => return None,
                 },
-                _ => return None,
+                TyArg::Origin(_) => return None,
             };
             elements
                 .iter()
@@ -9814,18 +9986,18 @@ fn canonical_string_literal_application(kind: &TyKind) -> Option<Ty> {
     let TyKind::Struct(name, args) = kind else {
         return None;
     };
-    let [TyArg::Val(CtValue::Expr(expr))] = args.as_slice() else {
+    let [slot] = args.as_slice() else {
         return None;
     };
     if name != LangItem::StringLiteral.linked() {
         return None;
     }
-    let value @ CtValue::KgenString(_) = expr.as_constant()? else {
+    let value @ CtValue::KgenString(_) = slot.as_residual()?.as_constant()? else {
         return None;
     };
     Some(Ty(Arc::new(TyNode::new(TyKind::Struct(
         name.clone(),
-        vec![TyArg::Val(value.clone())],
+        vec![TyArg::value(value.clone())],
     )))))
 }
 
@@ -9838,9 +10010,10 @@ fn canonical_numeric_literal_application(kind: &TyKind) -> Option<Ty> {
     let TyKind::Struct(name, args) = kind else {
         return None;
     };
-    let [TyArg::Val(CtValue::Expr(expr))] = args.as_slice() else {
+    let [slot] = args.as_slice() else {
         return None;
     };
+    let expr = slot.as_residual()?;
     let float = match name.as_str() {
         name if name == LangItem::IntLiteral.linked() => false,
         name if name == LangItem::FloatLiteral.linked() => true,
@@ -9850,7 +10023,7 @@ fn canonical_numeric_literal_application(kind: &TyKind) -> Option<Ty> {
     numeric_literal_attribute(value, float).then(|| {
         Ty(Arc::new(TyNode::new(TyKind::Struct(
             name.clone(),
-            vec![TyArg::Val(value.clone())],
+            vec![TyArg::value(value.clone())],
         ))))
     })
 }
@@ -9858,7 +10031,7 @@ fn canonical_numeric_literal_application(kind: &TyKind) -> Option<Ty> {
 /// The slot of an `IntLiteral[value]` (or, when `float`, a
 /// `FloatLiteral[value]`) application whose argument is that family's
 /// attribute or a symbolic expression of its type.
-fn numeric_literal_application_slot(kind: &TyKind, float: bool) -> Option<&CtValue> {
+fn numeric_literal_application_slot(kind: &TyKind, float: bool) -> Option<&TyArg> {
     let TyKind::Struct(name, args) = kind else {
         return None;
     };
@@ -9867,20 +10040,21 @@ fn numeric_literal_application_slot(kind: &TyKind, float: bool) -> Option<&CtVal
     } else {
         LangItem::IntLiteral.linked()
     };
-    let [TyArg::Val(value)] = args.as_slice() else {
+    let [slot] = args.as_slice() else {
         return None;
     };
     if name != family {
         return None;
     }
-    let literal = match value {
-        CtValue::Expr(expr) => matches!(
+    let literal = match (slot.as_value(), slot.as_residual()) {
+        (Some(value), _) => numeric_literal_attribute(value, float),
+        (_, Some(expr)) => matches!(
             (expr.meta().as_value().map(Ty::kind), float),
             (Some(TyKind::PopIntLiteral), false) | (Some(TyKind::PopFloatLiteral), true)
         ),
-        value => numeric_literal_attribute(value, float),
+        _ => false,
     };
-    literal.then_some(value)
+    literal.then_some(slot)
 }
 
 /// Whether `value` is a known integer (or, when `float`, float) literal
@@ -10263,12 +10437,12 @@ fn variadic_pack_over(
     TyKind::Struct(
         SymbolRef::from(LangItem::VariadicPack),
         vec![
-            TyArg::Val(CtValue::Bool(mutable)),
+            TyArg::value(CtValue::Bool(mutable)),
             TyArg::Origin(origin),
-            TyArg::Val(CtValue::Trait(traits)),
+            TyArg::value(CtValue::Trait(traits)),
             pack,
-            TyArg::Val(CtValue::Bool(is_owned)),
-            TyArg::Val(ParamDecl::type_list_value()),
+            TyArg::value(CtValue::Bool(is_owned)),
+            TyArg::value(ParamDecl::type_list_value()),
         ],
     )
     .into()
@@ -10298,16 +10472,20 @@ fn is_identity_application(decls: &[ParamDecl], arguments: &[TyArg]) -> bool {
                 (ParamDecl::Type { id, .. }, TyArg::Ty(ty)) => {
                     matches!(ty.kind(), TyKind::Param { binder, .. } if binder.id == *id)
                 }
-                (ParamDecl::Value { id, .. }, TyArg::Val(CtValue::Expr(expr))) => {
+                (ParamDecl::Value { id, .. }, TyArg::Val(_))
+                    if let Some(expr) = argument.as_residual() =>
+                {
                     matches!(expr.kind(), ParamKind::DeclRef(reference) if reference.id == *id)
                 }
                 // An origin's `mut=` binder deferred to itself, and a pack's
                 // visible list binder at its own list.
-                (ParamDecl::Value { id, .. }, TyArg::Val(CtValue::Deferred(binder))) => {
+                (ParamDecl::Value { id, .. }, TyArg::Val(_))
+                    if let Some(binder) = argument.as_deferred() =>
+                {
                     binder.id == *id
                 }
-                (decl @ ParamDecl::Value { .. }, TyArg::Val(value)) => {
-                    decl.pack_value().as_ref() == Some(value)
+                (decl @ ParamDecl::Value { .. }, TyArg::Val(_)) => {
+                    decl.pack_value().as_ref() == argument.as_value()
                 }
                 _ => false,
             })
@@ -10391,8 +10569,11 @@ fn collect_named_origins(ty: &Ty, out: &mut Vec<crate::origin::Origin>) {
                 match argument {
                     TyArg::Ty(inner) => collect_named_origins(inner, out),
                     TyArg::Origin(origin) => out.push(origin.clone()),
-                    TyArg::Val(CtValue::Type(inner)) => collect_named_origins(inner, out),
-                    TyArg::Val(_) => {}
+                    TyArg::Val(_) => {
+                        if let Some(inner) = argument.as_type_value() {
+                            collect_named_origins(inner, out);
+                        }
+                    }
                 }
             }
         }
@@ -10427,21 +10608,22 @@ fn origin_binder_ty(
         (OriginMutability::Binder(binder), true) => {
             TyKind::LitOrigin(LitOriginMut::Expr(binder_mut(binder))).into()
         }
-        (OriginMutability::Fixed(fixed), false) => {
-            origin_struct_ty(CtValue::Bool(*fixed), crate::origin::Origin::Param(origin))
-        }
+        (OriginMutability::Fixed(fixed), false) => origin_struct_ty(
+            TyArg::value(CtValue::Bool(*fixed)),
+            crate::origin::Origin::Param(origin),
+        ),
         (OriginMutability::Binder(binder), false) => origin_struct_ty(
-            CtValue::Expr(binder_mut(binder)),
+            TyArg::expr(binder_mut(binder)),
             crate::origin::Origin::Param(origin),
         ),
     }
 }
 
 /// `Origin[mut=mutable, _mlir_origin=origin]`.
-fn origin_struct_ty(mutable: CtValue, origin: crate::origin::Origin) -> Ty {
+fn origin_struct_ty(mutable: TyArg, origin: crate::origin::Origin) -> Ty {
     TyKind::Struct(
         SymbolRef::from(LangItem::Origin),
-        vec![TyArg::Val(mutable), TyArg::Origin(origin)],
+        vec![mutable, TyArg::Origin(origin)],
     )
     .into()
 }
@@ -11515,7 +11697,7 @@ mod numeric_literal_application_tests {
             "value",
             crate::param_expr::MetaTy::value(TyKind::PopIntLiteral.into()),
         );
-        let ty = Ty::int_literal_at(CtValue::Expr(value));
+        let ty = Ty::int_literal_at(TyArg::expr(value));
         assert!(ty.is_int_literal());
         assert!(is_symbolic(&ty));
         assert_eq!(ty.to_string(), "IntLiteral[value]");
@@ -11553,7 +11735,7 @@ mod type_pack_decl_tests {
         let moved = ParamDecl::push_type_pack(
             &mut decls,
             list,
-            &CtValue::Trait(vec!["Movable".to_string()]),
+            &TyArg::value(CtValue::Trait(vec!["Movable".to_string()])),
         );
         assert_eq!(
             moved,
@@ -11595,7 +11777,7 @@ mod type_pack_decl_tests {
             variadic: true,
             constraints: Vec::new(),
         };
-        ParamDecl::push_type_pack(&mut decls, list, &CtValue::Trait(Vec::new()));
+        ParamDecl::push_type_pack(&mut decls, list, &TyArg::value(CtValue::Trait(Vec::new())));
         let canonical = vec![TyArg::Ty(Ty::int()), TyArg::Ty(Ty::bool())];
         let declared =
             declared_pack_arguments(LangItem::Tuple.linked(), &decls, &canonical).into_owned();

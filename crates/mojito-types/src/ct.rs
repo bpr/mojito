@@ -1214,10 +1214,7 @@ impl CtValue {
     pub fn is_trait_valued(&self) -> bool {
         match self {
             Self::Trait(_) => true,
-            Self::Expr(expr) => expr
-                .meta()
-                .as_value()
-                .is_some_and(|ty| matches!(ty.kind(), TyKind::AnyTrait(_))),
+            Self::Expr(expr) => expr.is_trait_valued(),
             _ => false,
         }
     }
@@ -1227,10 +1224,7 @@ impl CtValue {
     /// one, which Mojo's call carries as an attribute. A `GenericFunc`-typed
     /// expression is not one.
     pub fn is_function_valued(&self) -> bool {
-        matches!(self, Self::Expr(expr) if expr
-            .meta()
-            .as_value()
-            .is_some_and(|ty| matches!(ty.kind(), TyKind::Func(_))))
+        matches!(self, Self::Expr(expr) if expr.is_function_valued())
     }
 
     /// Whether this value is compile-time data whose elements are types or
@@ -1238,8 +1232,10 @@ impl CtValue {
     /// [trait](Self::is_trait_valued), or a parameter expression over a
     /// list of types (a type pack's `Ts.values`).
     pub fn is_metatype_valued(&self) -> bool {
-        self.is_trait_valued()
-            || matches!(self, Self::Expr(expr) if *expr.meta() == crate::param_expr::MetaTy::type_list())
+        match self {
+            Self::Expr(expr) => expr.is_metatype_valued(),
+            _ => self.is_trait_valued(),
+        }
     }
 
     /// Whether this value is compile-time data no run-time value holds, so a
@@ -1260,19 +1256,7 @@ impl CtValue {
                 Self::List(values) | Self::Tuple(values) => values
                     .iter()
                     .any(|value| matches!(value, Self::Type(_)) || value.is_compile_time_only()),
-                Self::Expr(expr) => expr.meta().as_value().is_some_and(|ty| {
-                    crate::types::mentions(ty, &|ty| {
-                        matches!(
-                            ty.kind(),
-                            TyKind::KgenString
-                                | TyKind::PopIntLiteral
-                                | TyKind::PopFloatLiteral
-                                | TyKind::KgenDeferred
-                                | TyKind::KgenTarget
-                                | TyKind::Generator(_)
-                        )
-                    })
-                }),
+                Self::Expr(expr) => expr.is_compile_time_only(),
                 _ => false,
             }
     }
@@ -1926,7 +1910,7 @@ pub fn source_expr(ty: &Ty, span: Span) -> Option<Expr> {
         // struct, `StringLiteral["text".value]`.
         kind if let Some(value) = kind.string_literal_value() => named_subscript(
             ScalarKind::StringLiteral.name(),
-            &[ParamArg::Value(value.materialize(span)?)],
+            &[ParamArg::Value(value.as_value()?.materialize(span)?)],
             span,
         ),
         // A literal whose type carries its value has no closed spelling:
@@ -1966,7 +1950,7 @@ pub fn source_expr(ty: &Ty, span: Span) -> Option<Expr> {
                 .map(|argument| {
                     Some(ParamArg::Value(match argument {
                         TyArg::Ty(ty) => source_operand(ty, span)?,
-                        TyArg::Val(value) => value.materialize(span)?,
+                        TyArg::Val(_) => argument.as_value()?.materialize(span)?,
                         // An origin tail entry has no source spelling of its
                         // own; upstream's `_` placeholder leaves the slot to
                         // inference at the materialized spelling's use.

@@ -737,7 +737,7 @@ pub(super) fn contains_type_param(ty: &Ty) -> bool {
             .string_literal_value()
             .or_else(|| kind.numeric_literal_slot()) =>
         {
-            matches!(value, CtValue::Expr(_))
+            value.as_residual().is_some()
         }
         struct_ty if let Some((_, arguments)) = struct_ty.as_non_simd_struct() => {
             arguments.iter().any(|argument| match argument {

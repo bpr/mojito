@@ -793,7 +793,7 @@ impl Checker {
         self.reflection_list_count(list).map(|count| {
             mojito_types::types::array_type_of(
                 mojito_types::types::nominal_type(LangItem::String.linked(), Vec::new()),
-                count,
+                TyArg::Val(count),
             )
         })
     }

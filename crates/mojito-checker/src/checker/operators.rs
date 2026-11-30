@@ -770,10 +770,15 @@ impl Checker {
             )));
         };
         let context = &self.param_context;
-        let slot = |value: &CtValue| context.constant(value.clone());
+        let slot = |value: &TyArg| {
+            value
+                .value_expr()
+                .map(|value| context.intern(&value))
+                .ok_or_else(|| ParamError::NotConstant(value.to_string()))
+        };
         slot(left)
             .and_then(|left| context.op(ParamOp::StringConcat, &[left, slot(right)?]))
-            .map(|value| Ty::string_literal_at(value.into_value()))
+            .map(|value| Ty::string_literal_at(TyArg::expr(value)))
             .map_err(param_error)
     }
 

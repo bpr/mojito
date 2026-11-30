@@ -1700,7 +1700,7 @@ fn literal_value_reads_the_type_slot() {
     let s = context.register(
         ParamId::new("F", 1),
         "s",
-        MetaTy::value(Ty::string_literal_at(v.clone().into_value())),
+        MetaTy::value(Ty::string_literal_at(crate::types::TyArg::expr(v.clone()))),
     );
     assert_eq!(
         context

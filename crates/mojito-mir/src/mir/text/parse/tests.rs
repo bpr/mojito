@@ -4043,7 +4043,7 @@ fn type_pack_declarations_from_older_artifacts_split() {
     ParamDecl::push_type_pack(
         &mut decls,
         old_pack,
-        &CtValue::Trait(vec!["Movable".into()]),
+        &TyArg::value(CtValue::Trait(vec!["Movable".into()])),
     );
     let expected = vec![
         referencing("f", 0, "Ts", MetaTy::type_list()),
