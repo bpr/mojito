@@ -163,55 +163,6 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2756 A direct call and a construction record no call contract,
-  so a compile-time one is bound again against the syntax-built table**
-
-  The call check records a `CheckedCallContract` for a method call, a
-  subscript, and (in a compile-time position) a static call through a
-  type. A call of a module `def` and a struct construction record only an
-  `overload_target`, so `selection_at` (`checker/comptime_validation.rs`)
-  binds their arguments again through `applied_arguments`. Upstream's
-  `CallEmitter` binds every call once and `emitCallInParamContext` wraps
-  that bound call in `#pop.apply`.
-  - Record the contract where the call stands in a compile-time position,
-    as `record_static_call_contract`
-    (`checker/method_calls/call_contract.rs`) does, so MIR, which reads
-    `SelectedCall` before a direct call's other facts (`callable_target`
-    in `mojito-mir/src/mir.rs`), sees none on a run-time call.
-  - Sites: `infer_callable_ty` and `infer_generic_call` (a plain and a
-    generic `def`), the overload probe in `infer_call`, a call through a
-    function-valued module constant (`folded_function_callee`), the pack-
-    element and type-parameter constructions, and the initializer
-    selection that records a construction's `overload_target`
-    (`checker/declarations.rs`).
-  - `contract_selection` rejects a constructing target. A construction's
-    contract must give it the instance and the `Self` slot that
-    `table_selection` passes to `applied_arguments`.
-  - Probe: while the library packages (a fresh `MOJITO_CACHE_DIR`), a
-    trace on `table_selection` fires at 513 distinct sites. 329 are
-    constructions (216 `SIMD`, 31 `DType`, 15 `IntLiteral`, 13
-    `SIMDLength`, 10 `Scalar`), the rest module `def` calls
-    (`_get_kgen_string`, `bit_width_of`, `is_defined`,
-    `_integral_type_of`).
-  - Probe: a direct call or a construction in a parameter position
-    (`h[mk[inc](4).v]`, `W(5)`, `Self(x)`), including a construction the
-    check spelled in its place (`StaticTuple` in `std/simd.mojo`).
-  - Probe: `assets/ok/comptime_*` keep their output on both backends.
-  - Probe: `DefaultPlugin`'s `comptime name =
-    _get_kgen_string["default"]()` (`std/_plugin`) converts `"default"`
-    through `implicit_parameter_application`, which reads
-    `StringSpan.__init__`'s table entry before the aliases-phase classify
-    has classified it, so a demanded `Types(DefaultPlugin)` fails "a
-    parameter argument converted by `StringSpan.__init__$ov$StringLiteral…`
-    is not supported yet". The conversion applies the initializer its
-    check resolved through the registered signature instead.
-  - A direct call typed inside a builtin fold must not record body facts
-    at the fold-body span (`record_folded_builtin_call`), which the body
-    check later reads as a folded constant.
-  - Plan: `docs/comptime-evaluator-plan.md` §D4.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2757 A compile-time operator picks its dunder itself instead of
   applying the one its check bound**
 
@@ -488,6 +439,21 @@ slice.
     (`target/probes/plans/D/*.mojo`, the R2696 probes, and the fixtures
     the plan names) keep their output, and `src/fmf2.mojo` prints `1 2`.
   - Probe: the library's package strings match the pre-change package's.
+  - Probe: since R2756, a direct call or a construction falls to the
+    table only where it is evaluated before its callee registers, so its
+    run-time typing fails (`UndefinedVariable`, `NoConstructor`) and binds
+    no contract: 323 distinct library sites while the library packages
+    with a fresh `MOJITO_CACHE_DIR`. They are module constants
+    (`comptime DEFAULT_CAP = next_pow2(5)`, `std/sys/_io.mojo`'s
+    `RawFileDescriptor(0)`), struct `comptime` members (`FastMathFlag`'s
+    `Self(0)`, `SIMD`'s `MAX = Self(_max_or_inf[Self.dtype]())`,
+    `DType`'s `DType(mlir_value=…)`, `AddressSpace.GENERIC`), and calls
+    in a signature (`dtype: DType = _uint_type_of_width[src_width]()` in
+    `std/memory/unsafe.mojo`, `SIMD[_integral_type_of[dtype](), width]`
+    in `std/math/math.mojo`, `FPUtils`'s `_constrain_fp_type[dtype]()`
+    default). Upstream emits each of them with its callee's signature
+    already demanded. A user module's `comptime TOP = f(10)` and a
+    struct's `comptime TEN = Self(5, 2)` are the same shape.
   - Plan: `R2748-a-demanded-registration-that-fails-is-plan.md`, slice
     S-final, and `docs/comptime-evaluator-plan.md` §D4.
   - Depends on R2756, R2758, R2759, R2760, R2761, R2762, R2763, and
@@ -514,6 +480,12 @@ slice.
     (`self.eq(rhs)` and `self.gt(rhs).__bool__()` in `std/simd.mojo`,
     `self.__int__()` in `std/builtin/bool.mojo`) reaches
     `table_selection` with no contract while the library packages.
+  - Probe: a direct call or a construction in a builtin body the fold
+    binds (`return Self(mlir_value=…)` in `std/builtin/simd_length.mojo`,
+    `return Bool(mlir_value=…)` in `std/builtin/dtype.mojo`, `return {}`
+    in `std/builtin/float_literal.mojo` and `std/origin/__init__.mojo`,
+    `select(…)` in `std/builtin/bool.mojo`) reaches `table_selection`
+    with no contract, since no call check has typed the body.
   - Probe: the library packages, and
     `assets/ok/always_inline_builtin_arithmetic_fold.mojo` and
     `simd_operator_dunder_application.mojo` keep their output.
@@ -565,6 +537,19 @@ slice.
     `intres`, `method`, `closed4`, `closed8`, `closed9`, and `r396_*`),
     `assets/ok/comptime_method_call_contract.mojo`, and the vector-alias
     constructions above keep their output, and the library packages.
+  - `contract_selection` and `implicit_parameter_application` still find
+    the callee by its table entry (`overloads_of`). A contract whose
+    target the table lists unclassified or not at all falls back to the
+    table: `bit_width_of[dtype]()` (both overloads unclassified while
+    `SIMD`'s members evaluate), `next_pow2`, `List.__init__` over an
+    `Iterable`, and `max` over two `SIMD`s. Both read the registered
+    signature instead.
+  - Probe: `DefaultPlugin`'s `comptime name =
+    _get_kgen_string["default"]()` (`std/_plugin/_trait.mojo`) converts
+    `"default"` through `implicit_parameter_application`, whose run-time
+    typing fails "a parameter argument converted by
+    `StringSpan.__init__$ov$StringLiteral…` is not supported yet" while
+    the initializer's table entry is unclassified.
   - Closes R2075.
   - Plan: `docs/comptime-evaluator-plan.md` §D4.
   - Depends on R2742, R2756 and R2757 (every call carries a contract once

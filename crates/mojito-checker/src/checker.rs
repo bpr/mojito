@@ -832,6 +832,10 @@ pub struct Checker {
     /// The types a generic `def` call solved for the callee's binders, held
     /// from the call's typing until its transfer replay takes them.
     call_bindings: RefCell<FactMap<SourceSpan, TySubst>>,
+    /// The contract a direct call's typing bound
+    /// ([`Self::bound_call_contract`]), held from that typing until
+    /// [`Self::infer_call`] names its target and records it.
+    bound_direct_calls: RefCell<FactMap<SourceSpan, mojito_checked::checked::CheckedCallContract>>,
     /// Per-body accumulation frames for inferred loan-transfer effects.
     transfer_frames: RefCell<Vec<TransferFrame>>,
     /// Inferred per-callable transfer effects, keyed by callable name
@@ -1219,6 +1223,7 @@ impl Checker {
             nested_origins_read_only_functions: declaration_table::DeclarationSet::default(),
             trait_bounded_binders: RefCell::new(HashMap::new()),
             call_bindings: RefCell::new(FactMap::default()),
+            bound_direct_calls: RefCell::new(FactMap::default()),
             transfer_frames: RefCell::new(Vec::new()),
             transfer_effects: RefCell::new(transfer_effects.into()),
             resolving_parameter_annotation: std::cell::Cell::new(false),

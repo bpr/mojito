@@ -15,7 +15,188 @@ pub(super) struct SelectedMethodCall {
     pub(super) boundary: mojito_checked::checked::CheckedCallBoundary,
 }
 
+/// Each argument slot's convention, `None` for the default `read`.
+pub(in crate::checker) type SlotConventions<'a> = &'a [Option<ArgConvention>];
+
+/// What a direct call of a declared `def`, or a construction, bound where
+/// it stands in a compile-time position: each slot's source and solved
+/// parameter type, the run its collector gathers, its own compile-time
+/// arguments over its whole declared list, and its result.
+pub(in crate::checker) struct BoundCall<'a> {
+    pub(in crate::checker) slots: &'a [ArgSlot],
+    /// The parameter type each slot binds, solved.
+    pub(in crate::checker) param_types: &'a [Ty],
+    /// Each slot's declared convention.
+    pub(in crate::checker) conventions: &'a [Option<ArgConvention>],
+    /// Each slot's convention as the call's origins solved it.
+    pub(in crate::checker) effective: &'a [Option<ArgConvention>],
+    pub(in crate::checker) by_address: &'a [bool],
+    /// Each positional argument its collector gathers, at the type it binds.
+    pub(in crate::checker) gathered: Vec<(usize, Ty)>,
+    pub(in crate::checker) collector_convention: Option<ArgConvention>,
+    pub(in crate::checker) param_decls: Vec<ParamDecl>,
+    pub(in crate::checker) instantiated_args: Vec<TyArg>,
+    /// The value it returns, the referent of a reference result.
+    pub(in crate::checker) result: Ty,
+    pub(in crate::checker) reference_result: Option<mojito_types::origin::RefTy>,
+    pub(in crate::checker) raises: Option<Ty>,
+}
+
 impl Checker {
+    /// The contract a direct call or a construction bound to `target`
+    /// ([`BoundCall`]), held for its application in a compile-time
+    /// position, as upstream's `emitCallInParamContext` wraps the call its
+    /// `CallEmitter` bound in `#pop.apply`. The call has no receiver, and an
+    /// application carries no run-time argument boundary.
+    pub(in crate::checker) fn bound_call_contract(
+        target: String,
+        bound: BoundCall<'_>,
+    ) -> mojito_checked::checked::CheckedCallContract {
+        use mojito_checked::checked::{CheckedCallArgument, CheckedCallArgumentSource};
+        let BoundCall {
+            slots,
+            param_types,
+            conventions,
+            effective,
+            by_address,
+            gathered,
+            collector_convention,
+            param_decls,
+            instantiated_args,
+            result,
+            reference_result,
+            raises,
+        } = bound;
+        let collector = collector_convention
+            .filter(|convention| matches!(convention, ArgConvention::Var | ArgConvention::Deinit));
+        let arguments = slots
+            .iter()
+            .enumerate()
+            .map(|(index, slot)| CheckedCallArgument {
+                source: match slot {
+                    ArgSlot::Positional(position) => {
+                        CheckedCallArgumentSource::Positional(*position)
+                    }
+                    ArgSlot::Keyword(position) => CheckedCallArgumentSource::Keyword(*position),
+                    ArgSlot::Default => CheckedCallArgumentSource::Default,
+                },
+                parameter_ty: param_types.get(index).cloned().unwrap_or_else(Ty::error),
+                requires_place: matches!(
+                    conventions.get(index).copied().flatten(),
+                    Some(ArgConvention::Mut | ArgConvention::Ref)
+                ),
+                convention: effective.get(index).copied().flatten(),
+                by_address: by_address.get(index).copied().unwrap_or(false),
+            })
+            .chain(
+                gathered
+                    .into_iter()
+                    .map(|(position, parameter_ty)| CheckedCallArgument {
+                        source: CheckedCallArgumentSource::Positional(position),
+                        parameter_ty,
+                        requires_place: false,
+                        convention: collector,
+                        by_address: false,
+                    }),
+            )
+            .collect();
+        mojito_checked::checked::CheckedCallContract {
+            target,
+            raises,
+            result_ty: reference_result
+                .clone()
+                .map_or(result, |reference| TyKind::Ref(reference).into()),
+            result_adapter: None,
+            receiver_requires_place: false,
+            receiver_elided: false,
+            receiver_convention: None,
+            arguments,
+            captures: Vec::new(),
+            reference_result,
+            parameter_arguments: Vec::new(),
+            param_decls,
+            instantiated_args,
+            boundary: mojito_checked::checked::CheckedCallBoundary::default(),
+            refined_bound: None,
+        }
+    }
+
+    /// Hold the contract the call at `span` of the `def` `name` bound
+    /// ([`Self::bound_call_contract`]) for [`Self::infer_call`] to name and
+    /// record, where the call stands in a compile-time position: each slot
+    /// at its solved parameter type `bound` (`declared` before the solve),
+    /// the run its collector `gathered` (`None` when one has no element to
+    /// take it, which records nothing) taken by `name`'s declared
+    /// convention, its own arguments over its whole declared list, and its
+    /// result, read through `reference` for a reference result. A `Never`
+    /// error raises nothing.
+    pub(in crate::checker) fn stash_direct_call(
+        &self,
+        (span, name): (&SourceSpan, &str),
+        (slots, declared, bound, conventions, effective): (
+            &[ArgSlot],
+            &[Ty],
+            &[Ty],
+            SlotConventions<'_>,
+            SlotConventions<'_>,
+        ),
+        gathered: Option<Vec<(usize, Ty)>>,
+        (param_decls, instantiated_args): (&[ParamDecl], &[TyArg]),
+        (result, reference, raises): (&Ty, Option<&mojito_types::origin::RefTy>, Option<&Ty>),
+    ) {
+        let Some(gathered) = gathered.filter(|_| !self.crosses_to_runtime()) else {
+            return;
+        };
+        let by_address = self.declared_by_address_slots(conventions, declared, bound);
+        let contract = Self::bound_call_contract(
+            name.to_string(),
+            BoundCall {
+                slots,
+                param_types: bound,
+                conventions,
+                effective,
+                by_address: &by_address,
+                gathered,
+                collector_convention: (self.owned_collectors.get(name) == Some(&true))
+                    .then_some(ArgConvention::Var),
+                param_decls: param_decls.to_vec(),
+                instantiated_args: instantiated_args.to_vec(),
+                result: result.clone(),
+                reference_result: reference.map(|reference| mojito_types::origin::RefTy {
+                    referent: result.clone(),
+                    ..reference.clone()
+                }),
+                raises: raises.filter(|ty| **ty != TyKind::Never).cloned(),
+            },
+        );
+        self.bound_direct_calls
+            .borrow_mut()
+            .insert(span.clone(), contract);
+    }
+
+    /// Record `contract`, a direct call's ([`Self::bound_call_contract`]),
+    /// at `span`, with the explicit compile-time arguments `param_args`
+    /// its bracket bound, where the call stands in a compile-time position.
+    /// A run-time direct call is lowered from its own records, so it
+    /// records none.
+    pub(in crate::checker) fn record_direct_call_contract(
+        &self,
+        span: &SourceSpan,
+        param_args: &[mojito_ast::ast::ParamArg],
+        mut contract: mojito_checked::checked::CheckedCallContract,
+    ) {
+        if self.crosses_to_runtime() {
+            return;
+        }
+        contract.parameter_arguments = checked_parameter_arguments(
+            param_args,
+            &self
+                .fact(span, |facts| facts.parameter_attributes.as_ref())
+                .unwrap_or_default(),
+        );
+        self.record_at(span.clone()).selected_call = Some(Box::new(contract));
+    }
+
     /// Retain the complete selected-call payload independently of the
     /// compatibility adjustment slot. This is the authoritative handoff for
     /// nominal subscripts, and lets reference results coexist with descriptor

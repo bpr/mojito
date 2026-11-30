@@ -1084,7 +1084,7 @@ impl Checker {
                 match select_callable_overload(matches) {
                     Ok((ret, target, selected_index, error)) => {
                         reject_unavailable(origin_signatures.get(selected_index))?;
-                        self.record_at(span.clone()).overload_target = Some(target);
+                        self.record_at(span.clone()).overload_target = Some(target.clone());
                         if let Some((index, selected)) = candidates
                             .get(selected_index)
                             .map(|selected| (selected_index, selected))
@@ -1098,6 +1098,12 @@ impl Checker {
                                 kwargs,
                             )?;
                             self.record_declared_attributes(span.clone(), &attributes);
+                            if let Some(mut contract) =
+                                self.bound_direct_calls.borrow_mut().remove(&span)
+                            {
+                                contract.target.clone_from(&target);
+                                self.record_direct_call_contract(&span, param_args, contract);
+                            }
                             self.record_call_environment_effects(
                                 span.clone(),
                                 &prepared,
@@ -1268,6 +1274,18 @@ impl Checker {
             kwargs,
         )?;
         self.record_declared_attributes(span.clone(), &attributes);
+        // A module `def` is applied by its name, and a capture-free nested
+        // one, which a run-time call reaches through its closure, by the
+        // symbol it lowers to.
+        let nested = self
+            .nested_application(name)
+            .and_then(|listed| listed.first()?.symbol())
+            .map(str::to_string);
+        let bound_call = self
+            .bound_direct_calls
+            .borrow_mut()
+            .remove(&span)
+            .filter(|_| indirect_target.is_none() || nested.is_some());
         // Replay the callee's loan-transfer effects against the actuals.
         let bindings = self.call_bindings.borrow_mut().remove(&span);
         self.apply_transfer_effects(name, None, args, &span, &bindings.unwrap_or_default())?;
@@ -1329,8 +1347,32 @@ impl Checker {
         // by the selected signature, is the call of that function, as
         // upstream folds a call of a `#kgen.func.symbol` constant; a local
         // one calls its slot.
+        let module_def = self.binding_scope(name) == Some(0)
+            && matches!(ty.kind(), TyKind::Func(_) | TyKind::GenericFunc(_));
+        let mut bound_call =
+            bound_call
+                .filter(|_| module_def || nested.is_some())
+                .map(|mut contract| {
+                    if let Some(symbol) = nested {
+                        contract.target = symbol;
+                    }
+                    contract
+                });
         if let Some(function) = folded.filter(|_| self.binding_scope(name) == Some(0)) {
             let arguments = self.folded_call_arguments(&span, &ty, &function);
+            // The call applies the function the constant folds to, over
+            // its whole declared list.
+            if let Some(contract) = bound_call.as_mut() {
+                contract.target = function.symbol.to_string();
+                if !function.is_bare() {
+                    contract.param_decls = self
+                        .lookup(&function.symbol)
+                        .and_then(Ty::as_generic_func)
+                        .map(|generic| generic.decls.clone())
+                        .unwrap_or_default();
+                    contract.instantiated_args.clone_from(&arguments);
+                }
+            }
             let mut record = self.record_at(span.clone());
             record.overload_target = Some(function.symbol.to_string());
             if !function.is_bare() {
@@ -1340,6 +1382,9 @@ impl Checker {
                         arguments,
                     });
             }
+        }
+        if let Some(contract) = bound_call {
+            self.record_direct_call_contract(&span, param_args, contract);
         }
         let ret = self.bind_call_result_origins(&span, ret);
         if let Some(error) = error.filter(|ty| *ty != TyKind::Never) {
@@ -1863,6 +1908,21 @@ impl Checker {
             None,
         );
 
+        self.stash_direct_call(
+            (span, name),
+            (
+                &slots,
+                &declared,
+                &params,
+                &conventions,
+                &effective_conventions,
+            ),
+            gathered_at_elements(variadic.as_ref(), &overflow, (&[], &[]), |element| {
+                Ok(element.clone())
+            }),
+            (&[], &[]),
+            (&ret, return_ref.as_ref(), error.as_ref()),
+        );
         let result = self.free_call_result(span, return_ref, ret)?;
         Ok((
             result,
@@ -2178,8 +2238,15 @@ impl Checker {
             // over the caller's own pack.
             referent = self.close_pack_elements(referent, &[(decls, &tyargs)]);
         }
-        let result = self.free_call_result(span, return_ref, referent)?;
         let error = error.as_ref().map(resolve).transpose()?;
+        self.stash_direct_call(
+            (span, name),
+            (&slots, params, &bound, conventions, &effective_conventions),
+            gathered_at_elements(variadic.as_ref(), &overflow, (decls, &tyargs), resolve),
+            (binders, &declared),
+            (&referent, return_ref.as_ref(), error.as_ref()),
+        );
+        let result = self.free_call_result(span, return_ref, referent)?;
         self.call_bindings
             .borrow_mut()
             .insert(span.clone(), subst.clone());
@@ -3886,4 +3953,38 @@ fn converted_compile_time_places(
         })
         .collect();
     converted.then_some(places)
+}
+
+/// The argument each of a collector's `overflow` positions gathers, at its
+/// element: the solved element of a type pack among `decls` (`cnt(5,
+/// True)` binds `*Ts` to `(Int, Bool)`), else the collector's element as
+/// `resolve` closes it. `None` when one has no element to take it.
+fn gathered_at_elements(
+    element: Option<&Ty>,
+    overflow: &[usize],
+    (decls, arguments): (&[ParamDecl], &[TyArg]),
+    resolve: impl Fn(&Ty) -> Result<Ty, TypeError>,
+) -> Option<Vec<(usize, Ty)>> {
+    let Some(element) = element else {
+        return Some(Vec::new());
+    };
+    let pack = match element.kind() {
+        TyKind::Param { binder, .. } if binder.name.starts_with('*') => Some(
+            ParamDecl::aligned_pairs(decls, arguments)
+                .find(|(decl, _)| *decl.id() == binder.id)
+                .and_then(|(_, argument)| argument.type_list_elements()),
+        ),
+        _ => None,
+    };
+    overflow
+        .iter()
+        .enumerate()
+        .map(|(index, position)| {
+            let ty = match &pack {
+                Some(elements) => elements.as_ref()?.get(index).cloned()?,
+                None => resolve(element).ok()?,
+            };
+            Some((*position, ty))
+        })
+        .collect()
 }

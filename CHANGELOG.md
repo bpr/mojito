@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A compile-time call of a module or capture-free nested `def`
+  (`h[mk(4).v]()`, `h[sq(5)]()`, a local `comptime c = f(3)`) and a struct
+  construction (`h[W(5)]()`, `Self(x)`, `UInt8(200)`, a construction over
+  its struct's `*Ts` collector) now record the contract their call check
+  bound and apply it, instead of binding their arguments again against
+  the syntax-built table. A t-string `comptime assert` message
+  (`assets/ok/comptime_assert_judged_per_instance.mojo`) runs again, where
+  it stopped with "names parameter `*Ts` of `__make_tstring@applicable0`
+  that no enclosing declaration binds" (R2756). A call evaluated before its
+  callee registers still binds against the table (R2764).
+
 - A struct's own `comptime` member constructs the struct through an
   initializer whose parameter is typed by one of its `comptime` type
   members (`comptime bool = DT(mlir_value=…)` over `__init__(out self, *,

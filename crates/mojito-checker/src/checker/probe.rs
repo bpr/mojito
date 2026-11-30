@@ -33,6 +33,7 @@ macro_rules! define_probe {
             linear_declarations: ProbeMark,
             linear_bindings: ProbeMark,
             call_bindings: ProbeMark,
+            bound_direct_calls: ProbeMark,
             emitter: EmitProbe,
         }
 
@@ -44,6 +45,7 @@ macro_rules! define_probe {
                     linear_declarations: deletability.declarations.open_probe(),
                     linear_bindings: deletability.bindings.open_probe(),
                     call_bindings: self.call_bindings.borrow_mut().open_probe(),
+                    bound_direct_calls: self.bound_direct_calls.borrow_mut().open_probe(),
                     emitter: self.emitter.borrow_mut().open_probe(),
                 }
             }
@@ -54,6 +56,9 @@ macro_rules! define_probe {
                 deletability.declarations.roll_back(marks.linear_declarations);
                 deletability.bindings.roll_back(marks.linear_bindings);
                 self.call_bindings.borrow_mut().roll_back(marks.call_bindings);
+                self.bound_direct_calls
+                    .borrow_mut()
+                    .roll_back(marks.bound_direct_calls);
                 self.emitter.borrow_mut().roll_back(marks.emitter);
             }
         }

@@ -3091,7 +3091,7 @@ impl Checker {
         &self,
         span: &SourceSpan,
         name: &str,
-        binding: &ConstructorBinding<'_>,
+        (binding, constructed): (&ConstructorBinding<'_>, Option<ConstructedInstance<'_>>),
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
     ) -> Result<(), TypeError> {
@@ -3159,6 +3159,9 @@ impl Checker {
         );
         self.record_constructor_reference_borrows(span, binding.ref_params, binding.slots);
         self.record_constructor_parameters(span, binding, &effective, args, kwargs);
+        if let Some(constructed) = constructed {
+            self.record_construction_contract(span, binding, &effective, constructed, args);
+        }
         if binding.raises {
             let error = binding.error.cloned().unwrap_or_else(Ty::error);
             self.require_call_error(
@@ -3168,6 +3171,100 @@ impl Checker {
             )?;
         }
         Ok(())
+    }
+
+    /// Record the contract the construction at `span` bound to the
+    /// initializer its `overload_target` names, where it stands in a
+    /// compile-time position: its application applies that initializer at
+    /// the `constructed` instance, as upstream's `emitCallInParamContext`
+    /// wraps the call its `CallEmitter` bound in `#pop.apply`. A
+    /// construction whose collector's run is not each of its gathered
+    /// arguments records none.
+    fn record_construction_contract(
+        &self,
+        span: &SourceSpan,
+        binding: &ConstructorBinding<'_>,
+        effective: &[Option<ArgConvention>],
+        constructed: ConstructedInstance<'_>,
+        args: &[Expr],
+    ) {
+        if self.crosses_to_runtime() {
+            return;
+        }
+        let Some(target) = self.fact(span, |facts| facts.overload_target.as_ref()) else {
+            return;
+        };
+        let exclusivity = &binding.exclusivity;
+        // A collector over its struct's type pack (`*args: *Self.Ts`) takes
+        // each argument at the pack's element the instance binds; any other
+        // at the element type the call bound.
+        let pack = exclusivity
+            .gathered
+            .elements
+            .first()
+            .and_then(|(_, types)| types.first())
+            .filter(|declared| {
+                matches!(declared.kind(), TyKind::Param { binder, .. } if binder.name.starts_with('*'))
+            })
+            .map(|declared| {
+                let (owner, instance_args) = nominal_parts(constructed.instance)?;
+                let info = self.structs.get(
+                    mojito_symbol::symbol::specialization_template(owner).unwrap_or(owner),
+                )?;
+                match self
+                    .substitute_variadic_at(declared, info, &instance_args)
+                    .kind()
+                {
+                    TyKind::RuntimePack(elements) => Some(elements.clone()),
+                    _ => None,
+                }
+            });
+        let gathered = exclusivity
+            .gathered
+            .elements
+            .iter()
+            .enumerate()
+            .map(|(index, (argument, types))| {
+                let position = args
+                    .iter()
+                    .position(|candidate| std::ptr::eq(candidate, *argument))?;
+                let ty = match &pack {
+                    Some(elements) => elements.as_ref()?.get(index)?.clone(),
+                    None => types.last()?.clone(),
+                };
+                Some((position, ty))
+            })
+            .collect::<Option<Vec<_>>>();
+        let Some(gathered) =
+            gathered.filter(|gathered| gathered.len() == binding.collected.positions.len())
+        else {
+            return;
+        };
+        let by_address = self.declared_by_address_slots(
+            binding.conventions,
+            &exclusivity.declared,
+            &exclusivity.bound,
+        );
+        let contract = Self::bound_call_contract(
+            target,
+            super::method_calls::BoundCall {
+                slots: binding.slots,
+                param_types: &exclusivity.bound,
+                conventions: binding.conventions,
+                effective,
+                by_address: &by_address,
+                gathered,
+                collector_convention: exclusivity.gathered.convention,
+                param_decls: constructed.own.to_vec(),
+                instantiated_args: constructed.own_declared.to_vec(),
+                result: constructed.instance.clone(),
+                reference_result: None,
+                raises: binding
+                    .raises
+                    .then(|| binding.error.cloned().unwrap_or_else(Ty::error)),
+            },
+        );
+        self.record_at(span.clone()).selected_call = Some(Box::new(contract));
     }
 
     /// Record the parameter each argument of the construction at `span`
@@ -4117,22 +4214,33 @@ impl Checker {
                 self.record_constructor_call(
                     span,
                     name,
-                    &ConstructorBinding {
-                        slots: &selected.slots,
-                        conventions: &selected.conventions,
-                        ref_params: &selected.ref_params,
-                        collected: selected.gathered_arguments(),
-                        raises: selected.raises,
-                        error: selected.error.as_ref(),
-                        exclusivity: ConstructorExclusivity {
-                            callee: selected.return_type.to_string(),
-                            parameter_names: &selected.parameter_names,
-                            declared: selected.declared_params.clone(),
-                            bound: selected.param_types.clone(),
-                            nested_origins: selected.nested_origins,
-                            gathered: self.method_collected_arguments(&selected, args),
+                    (
+                        &ConstructorBinding {
+                            slots: &selected.slots,
+                            conventions: &selected.conventions,
+                            ref_params: &selected.ref_params,
+                            collected: selected.gathered_arguments(),
+                            raises: selected.raises,
+                            error: selected.error.as_ref(),
+                            exclusivity: ConstructorExclusivity {
+                                callee: selected.return_type.to_string(),
+                                parameter_names: &selected.parameter_names,
+                                declared: selected.declared_params.clone(),
+                                bound: selected.param_types.clone(),
+                                nested_origins: selected.nested_origins,
+                                gathered: self.method_collected_arguments(&selected, args),
+                            },
                         },
-                    },
+                        Some(ConstructedInstance {
+                            instance: &selected.return_type,
+                            own: &selected.param_decls,
+                            own_declared: selected
+                                .declared_instantiation
+                                .as_deref()
+                                .or(selected.instantiation.as_deref())
+                                .unwrap_or_default(),
+                        }),
+                    ),
                     args,
                     kwargs,
                 )?;
@@ -4366,7 +4474,14 @@ impl Checker {
                 self.record_constructor_call(
                     span,
                     name,
-                    &ConstructorBinding::of_signature(sig, &slots, &[], exclusivity),
+                    (
+                        &ConstructorBinding::of_signature(sig, &slots, &[], exclusivity),
+                        Some(ConstructedInstance {
+                            instance: &constructed,
+                            own: &sig.declared,
+                            own_declared: &own.declared,
+                        }),
+                    ),
                     args,
                     kwargs,
                 )?;
@@ -4889,7 +5004,14 @@ impl Checker {
                 self.record_constructor_call(
                     span,
                     name,
-                    &ConstructorBinding::of_signature(&sig, &slots, &overflow, exclusivity),
+                    (
+                        &ConstructorBinding::of_signature(&sig, &slots, &overflow, exclusivity),
+                        Some(ConstructedInstance {
+                            instance: &constructed,
+                            own: &sig.declared,
+                            own_declared: &own_declared,
+                        }),
+                    ),
                     args,
                     kwargs,
                 )?;
@@ -4922,6 +5044,7 @@ impl Checker {
         // keyword arguments bind by name, and the fieldwise tail below sees
         // the arguments in field order.
         let ordered: Vec<Expr>;
+        let spelled_in_order = kwargs.is_empty();
         let args = if kwargs.is_empty() {
             args
         } else {
@@ -5058,7 +5181,16 @@ impl Checker {
         self.record_constructor_call(
             span,
             name,
-            &ConstructorBinding::fieldwise(&slots, &conventions, exclusivity),
+            (
+                &ConstructorBinding::fieldwise(&slots, &conventions, exclusivity),
+                // Keyword arguments were put in field order, so no slot
+                // names the call's own argument.
+                spelled_in_order.then_some(ConstructedInstance {
+                    instance: &constructed,
+                    own: &[],
+                    own_declared: &[],
+                }),
+            ),
             args,
             &[],
         )?;
@@ -7793,6 +7925,16 @@ impl<'a> ConstructorBinding<'a> {
             exclusivity,
         }
     }
+}
+
+/// The initializer a construction selected, beyond how it binds the
+/// arguments ([`ConstructorBinding`]): the instance it constructs, and its
+/// own compile-time arguments over its own declared list.
+#[derive(Clone, Copy)]
+struct ConstructedInstance<'a> {
+    instance: &'a Ty,
+    own: &'a [ParamDecl],
+    own_declared: &'a [TyArg],
 }
 
 /// What a construction's within-call exclusivity is judged against, as

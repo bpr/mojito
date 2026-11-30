@@ -2916,13 +2916,21 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `AppliedSignature` (with its result and its `SlotType::Declared`
   runtime parameter types) before the builtin folds and again after the
   traits, `selected_application` applies a method call's, a static call's
-  through a type, or a subscript's `CheckedCallContract` when the call
-  check recorded one (`contract_selection`, its target, solved
-  compile-time arguments, argument sources, and result, read off the
-  call's run-time typing by `checked_contract`; no `where` clause is
-  checked again; a static call's is recorded only in a compile-time
-  position, by `record_static_call_contract` in
-  `checker/method_calls/call_contract.rs`), else picks the
+  through a type, a direct call's, a construction's, or a subscript's
+  `CheckedCallContract` when the call check recorded one
+  (`contract_selection`, its target, solved compile-time arguments,
+  argument sources, and result, read off the call's run-time typing by
+  `checked_contract`, a construction applied at the instance its
+  contract constructs and a capture-free nested `def` found by its symbol
+  through `nested_overloads_of`; no `where` clause is checked again; a
+  static call's, a direct call's, and a construction's are recorded only
+  in a compile-time position, by `record_static_call_contract` and
+  `record_direct_call_contract` in `checker/method_calls/call_contract.rs`
+  over the `BoundCall` that `infer_callable_ty` and `infer_generic_call`
+  stash in `bound_direct_calls` for `infer_call` to name, and by
+  `record_construction_contract` in `checker/declarations.rs`, which
+  `record_constructor_call` runs for every selected initializer), else
+  picks the
   one overload the arguments bind and
   type (several tied by value, such as `__init__(IntLiteral)` beside
   `__init__(Int)`, by the overload the run-time call selects,

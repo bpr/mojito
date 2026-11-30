@@ -994,7 +994,7 @@ impl Checker {
     /// The nested `def` a call of `name` applies, when `name` is a nested
     /// `def` that captures nothing the check listed
     /// ([`Self::list_nested_application`]).
-    fn nested_application(&self, name: &str) -> Option<&[ApplicableFunction]> {
+    pub(super) fn nested_application(&self, name: &str) -> Option<&[ApplicableFunction]> {
         if !self.compile_time_callee(name) {
             return None;
         }
@@ -3651,11 +3651,9 @@ impl Checker {
             }
             _ => return None,
         };
-        // A method call, a static call through a type, or a subscript the
-        // call check bound is the application of its contract, as upstream
-        // wraps the call it already bound in `#pop.apply`.
+        // A call the check bound is the application of its contract, as
+        // upstream wraps the call it already bound in `#pop.apply`.
         if explicit_initializer.is_none()
-            && !matches!(expr.kind, ExprKind::Call { .. })
             && let Some(contract) = self.checked_contract(expr)
             && let Some(selected) = self.contract_selection(
                 &contract,
@@ -3909,12 +3907,23 @@ impl Checker {
         })
     }
 
-    /// The `selected_call` fact of the call `expr`'s node.
+    /// The `selected_call` fact of the call `expr`'s node, or of the
+    /// construction the check spelled in its place (`W(5)` for `WW(5)`
+    /// over `comptime WW = W`).
     fn recorded_contract(
         &self,
         expr: &Expr,
     ) -> Option<mojito_checked::checked::CheckedCallContract> {
-        self.fact(&expr.source_span(), |facts| facts.selected_call.as_deref())
+        let mut spelled = Some(expr.clone());
+        while let Some(expression) = spelled {
+            if let Some(contract) = self.fact(&expression.source_span(), |facts| {
+                facts.selected_call.as_deref()
+            }) {
+                return Some(contract);
+            }
+            spelled = self.spelled_construction(&expression);
+        }
+        None
     }
 
     /// The application of the call the check bound by `contract`, on
@@ -3923,8 +3932,9 @@ impl Checker {
     /// solved ones, each run-time argument the call supplies built at its
     /// parameter's type (a display through [`Self::display_application`],
     /// one its callee takes by reference stored in compile-time memory),
-    /// and its result the contract's. `None` for a target the table lists
-    /// no entry of.
+    /// and its result the contract's. A construction is applied at the
+    /// instance its contract constructs. `None` for a target the table
+    /// lists no entry of.
     fn contract_selection(
         &self,
         contract: &mojito_checked::checked::CheckedCallContract,
@@ -3937,12 +3947,15 @@ impl Checker {
         if contract.receiver_elided {
             return None;
         }
-        let (name, overloads) = self.overloads_of(&contract.target)?;
+        let (name, overloads) = self
+            .overloads_of(&contract.target)
+            .or_else(|| self.nested_overloads_of(&contract.target))?;
         let function = overloads
             .iter()
             .find(|function| function.symbol() == Some(contract.target.as_str()))?;
-        if function.constructs()
-            || function.takes_self() != receiver.is_some()
+        let constructed = function.constructs().then(|| contract.result_ty.clone());
+        let instance = constructed.as_ref().or(instance);
+        if function.takes_self() != receiver.is_some()
             || (function.on_instance && instance.is_none())
         {
             return None;
@@ -4086,6 +4099,19 @@ impl Checker {
                     .any(|function| function.symbol() == Some(target))
                     .then_some((listed, overloads.as_slice()))
             })
+    }
+
+    /// The capture-free nested `def` whose symbol is `target`, listed
+    /// under that symbol ([`Self::list_nested_application`]).
+    fn nested_overloads_of(&self, target: &str) -> Option<(String, &[ApplicableFunction])> {
+        self.nested_applications
+            .values()
+            .find(|listed| {
+                listed
+                    .iter()
+                    .any(|function| function.symbol() == Some(target))
+            })
+            .map(|listed| (target.to_string(), listed.as_slice()))
     }
 
     /// The callable `expr`'s run-time call resolves to: its node's

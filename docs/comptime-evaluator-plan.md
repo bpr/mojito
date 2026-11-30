@@ -247,8 +247,12 @@ signature registers. What remains is chained in this order:
 - R2745 (landed 2026-11-30): a static method call through a type
   records its contract where it stands in a compile-time position
   (`record_static_call_contract`), and its application applies it.
-- R2756: a direct call and a construction record a contract too. The
-  check records none for them today, so they still re-bind.
+- R2756 (landed 2026-11-30): a direct call of a module or capture-free
+  nested `def` and a construction record their contract where they stand
+  in a compile-time position (`record_direct_call_contract`,
+  `record_construction_contract`), and their application applies it. One
+  evaluated before its callee registers still binds against the table
+  (R2764), as does one whose callee the table has not classified (R2743).
 - R2757: an operator applies the dunder its check bound, reflected or
   not, instead of trying the forward dunder first.
 - R2741 (landed 2026-11-29): a struct's member types and method
