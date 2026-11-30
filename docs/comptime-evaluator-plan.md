@@ -259,14 +259,20 @@ signature registers. What remains is chained in this order:
 - R2746 (landed 2026-11-30): module constant predeclarations and folds,
   aliases, and traits are items served on demand too, with
   `Demand::{Alias, Trait}` recorded by the alias and trait tables.
+- R2747 (landed 2026-11-30): a struct's `comptime` members and fields
+  are a demand from the traits phase on (`Demand::Types`), and the
+  applicable-signature classification and `where`-clause emission after
+  the builtin folds serve their reads on demand.
+- R2759: the builtin-folds phase serves its reads too, with a `Fold`
+  demand and members demandable from the shells phase on.
 - R2758: struct shells, their defaults, and the shells-phase alias rounds
-  become items served on demand, once a member read is a demand (R2747).
-- R2747: the builtin folds and the applicable-signature classification
-  serve their reads on demand, struct members and fields included.
+  become items served on demand, once a member read is a demand there
+  (R2759).
+- R2760: a struct's members register one by one, as upstream emits each.
 - R2748: a demanded registration's failure is the error, and
   `selection_at`'s own ranking goes.
 - R2742: builtin bodies fold over the registered signature, which the
-  fold demands, so it waits for R2747's on-demand folds.
+  fold demands, so it waits for R2759's on-demand folds.
 - R2743: the syntax-built reader and the staged vector-alias constructions
   are deleted (closing R2075).
 - R2749: the package keeps only the folded bodies. A dependent module's

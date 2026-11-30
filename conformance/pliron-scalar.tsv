@@ -286,6 +286,7 @@ assets/ok/comptime_match_coverage_warnings.mojo	-	ineligible	no-scalar-entry-sha
 assets/ok/comptime_match_forms.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_match_patterns.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_member_initializer_on_demand.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/comptime_member_read_before_struct.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_method_call_contract.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_module_alias_constructs_later_struct.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_module_constant_parameter_values.mojo	-	ineligible	no-scalar-entry-shape

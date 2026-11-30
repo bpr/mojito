@@ -310,6 +310,7 @@ pub(crate) use declaration_table::DeclarationTable;
 pub(crate) use emit::Emitter;
 mod interface;
 mod method_table;
+mod struct_types;
 use method_table::MethodTable;
 mod node_facts;
 pub use interface::{DeclarationInterfaces, InstalledInterfaces, InterfaceExport};
@@ -3344,7 +3345,7 @@ struct StructInfo {
     #[serde(serialize_with = "interface::sorted")]
     conformance_conditions: HashMap<String, HeaderCondition>,
     /// Declared fields, in order (drives the fieldwise constructor).
-    fields: Vec<(String, Ty)>,
+    fields: struct_types::FieldList,
     /// The declared field names, available from shell registration on (the
     /// typed `fields` arrive later), so a `Self.<field>` in a compile-time
     /// position can be told from an unknown parameter.
@@ -3370,31 +3371,26 @@ struct StructInfo {
     field_origin_arguments: HashMap<String, Vec<(u32, u32)>>,
     /// Associated compile-time facts declared by `comptime NAME = ...` in the
     /// struct body. These live on the type, not on runtime instances.
-    #[serde(serialize_with = "interface::sorted")]
-    associated: HashMap<String, CtValue>,
+    associated: struct_types::MemberMap<CtValue>,
     /// The declared type of each `associated` value whose annotation names
     /// one (`comptime _types: KGENParamListType[AnyType] = ...`), or the
     /// raw-list type of an unannotated list body (`comptime _cases =
     /// Self.Ts.values`), at the struct's own binders: a read of the member
     /// has this type.
-    #[serde(serialize_with = "interface::sorted")]
-    associated_value_types: HashMap<String, Ty>,
+    associated_value_types: struct_types::MemberMap<Ty>,
     /// The body expression of each `associated` type alias whose body
     /// names a type (`comptime _Mask = SIMD[.bool, Self.length]`), which a
     /// construction through the alias (`Self._Mask(mlir_value=v)`) calls.
-    #[serde(serialize_with = "interface::sorted")]
-    associated_spellings: HashMap<String, Expr>,
+    associated_spellings: struct_types::MemberMap<Expr>,
     /// Availability constraints for monomorphic associated members, one entry
     /// per trailing `where` clause. They are evaluated against the enclosing
     /// struct arguments at projection time.
-    #[serde(serialize_with = "interface::sorted")]
-    associated_constraints: HashMap<String, Vec<GenericConstraint>>,
+    associated_constraints: struct_types::MemberMap<Vec<GenericConstraint>>,
     /// Parameterized associated types declared by `comptime NAME[params] = body`.
     /// Unlike `associated`, the body cannot be evaluated eagerly (it references
     /// the member's own parameters); it is lowered once to a symbolic template
     /// and substituted per application. See [`ParameterizedMember`].
-    #[serde(serialize_with = "interface::sorted")]
-    parameterized_associated: HashMap<String, ParameterizedMember>,
+    parameterized_associated: struct_types::MemberMap<ParameterizedMember>,
     methods: MethodTable,
     fieldwise_init: bool,
     explicit_destroy_message: Option<String>,
@@ -3426,11 +3422,15 @@ impl StructInfo {
     /// a member that has not waits for the struct's members.
     fn registered_member(&self, name: &str) -> bool {
         self.declared_field_names.iter().any(|field| field == name)
-            || self.fields.iter().any(|(field, _)| field == name)
+            || self
+                .fields
+                .registered()
+                .iter()
+                .any(|(field, _)| field == name)
             || self.params.iter().any(|decl| decl.name() == name)
-            || self.associated.contains_key(name)
-            || self.associated_value_types.contains_key(name)
-            || self.parameterized_associated.contains_key(name)
+            || self.associated.registered(name)
+            || self.associated_value_types.registered(name)
+            || self.parameterized_associated.registered(name)
             || self.methods.contains_key(name)
     }
 
@@ -3456,8 +3456,8 @@ impl StructInfo {
     /// Whether the typed `fields` have arrived: a struct's members resolve
     /// before its fields, so a reflection query read while they do has no
     /// field table to answer from yet.
-    const fn fields_resolved(&self) -> bool {
-        self.fields.len() == self.declared_field_names.len()
+    fn fields_resolved(&self) -> bool {
+        self.fields.registered().len() == self.declared_field_names.len()
     }
 
     /// The struct's origin binders — every `Origin`/`OriginSet` binder its

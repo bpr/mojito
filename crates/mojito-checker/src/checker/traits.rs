@@ -920,7 +920,7 @@ impl Checker {
                         ))
                     })
                     .collect(),
-                fields: Vec::new(),
+                fields: Vec::new().into(),
                 declared_field_names: declaration
                     .fields
                     .iter()
@@ -944,11 +944,11 @@ impl Checker {
                     )
                     .collect(),
                 field_origin_arguments: HashMap::new(),
-                associated: HashMap::new(),
-                associated_value_types: HashMap::new(),
-                associated_spellings: HashMap::new(),
-                associated_constraints: HashMap::new(),
-                parameterized_associated: HashMap::new(),
+                associated: HashMap::new().into(),
+                associated_value_types: HashMap::new().into(),
+                associated_spellings: HashMap::new().into(),
+                associated_constraints: HashMap::new().into(),
+                parameterized_associated: HashMap::new().into(),
                 methods: MethodTable::default(),
                 fieldwise_init: declaration.fieldwise_init,
                 explicit_destroy_message,
@@ -1261,11 +1261,12 @@ impl Checker {
             .structs
             .get_mut(name)
             .expect("struct shell is registered before member-type resolution");
-        info.fields = fields;
+        info.fields.replace(fields);
         info.field_origin_arguments = field_origin_arguments;
-        info.associated = associated;
-        info.associated_constraints = associated_constraints;
-        info.parameterized_associated = parameterized_associated;
+        info.associated.replace(associated);
+        info.associated_constraints.replace(associated_constraints);
+        info.parameterized_associated
+            .replace(parameterized_associated);
         info.callable_conformance = callable_conformance;
         Ok(())
     }
@@ -1337,12 +1338,12 @@ impl Checker {
             self.check_struct_associated(declaration.associated, &conforms, &conditions)?
         };
         if let Some(info) = self.structs.get_mut(name) {
-            info.associated.clone_from(&associated_values);
-            info.associated_value_types = associated_value_types;
+            info.associated.replace(associated_values.clone());
+            info.associated_value_types.replace(associated_value_types);
             info.associated_constraints
-                .clone_from(&associated_constraints);
+                .replace(associated_constraints.clone());
             info.parameterized_associated
-                .clone_from(&parameterized_associated);
+                .replace(parameterized_associated.clone());
         }
         // Field types resolve with every module struct shell registered, so a
         // field may reference a struct declared later in the module (by-value
@@ -2101,8 +2102,8 @@ impl Checker {
                 return Ok(());
             };
             let subst = struct_subst(&info.params, args);
-            for (_, field_ty) in info.fields.clone() {
-                visit_field(checker, root, &substitute(&field_ty, &subst), visiting)?;
+            for (_, field_ty) in &info.fields {
+                visit_field(checker, root, &substitute(field_ty, &subst), visiting)?;
             }
             Ok(())
         }
@@ -2123,8 +2124,8 @@ impl Checker {
             return Ok(());
         };
         let mut visiting = HashSet::new();
-        for (_, field_ty) in info.fields.clone() {
-            visit_field(self, name, &field_ty, &mut visiting)?;
+        for (_, field_ty) in &info.fields {
+            visit_field(self, name, field_ty, &mut visiting)?;
         }
         Ok(())
     }

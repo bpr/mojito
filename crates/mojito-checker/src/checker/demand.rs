@@ -5,13 +5,18 @@
 //! Every method a struct of the module declares is pending from the moment
 //! its struct's shell registers until its signatures do
 //! ([`super::MethodTable`]), and so is every module `def` until its
-//! signature binds, every trait until its requirements register, and every
+//! signature binds, every trait until its requirements register, every
 //! parameter-free module `comptime` until its alias registers or its value
-//! is found no type ([`super::DeclarationTable`]). A lookup that misses a pending declaration records a
-//! [`Demand`]. A declaration item typed through [`Checker::with_demands`]
-//! that recorded one forgets its attempt, has the demanded declarations
-//! registered first, and is typed again. A demand reaching a declaration
-//! whose registration is under way is the pin's recursive reference.
+//! is found no type ([`super::DeclarationTable`]), and every struct's
+//! `comptime` members and fields until they register, which an item may
+//! demand from the traits phase on ([`super::struct_types`]). A lookup that
+//! misses a pending declaration records a [`Demand`]. A declaration item
+//! typed through [`Checker::with_demands`] that recorded one forgets its
+//! attempt, has the demanded declarations registered first, and is typed
+//! again. A demand reaching a declaration
+//! whose registration is under way is the pin's recursive reference, except
+//! a struct's read of its own members while they register, which its
+//! members' read order answers.
 
 use super::{Checker, StructDeclaration};
 use mojito_ast::ast::{Stmt, StmtKind};
@@ -29,6 +34,8 @@ pub(super) enum Demand {
     Alias(String),
     /// The module trait linked as this name.
     Trait(String),
+    /// The `comptime` members and typed fields of struct `owner`.
+    Types(String),
 }
 
 impl Demand {
@@ -37,7 +44,9 @@ impl Demand {
     fn recursive_reference(&self) -> TypeError {
         TypeError::RecursiveReference(match self {
             Self::Methods { owner, group } => format!("{owner}.{group}"),
-            Self::Function(name) | Self::Alias(name) | Self::Trait(name) => name.clone(),
+            Self::Function(name) | Self::Alias(name) | Self::Trait(name) | Self::Types(name) => {
+                name.clone()
+            }
         })
     }
 }
@@ -58,6 +67,8 @@ pub(super) struct DemandDriver<'s> {
     in_progress: Vec<Demand>,
     unservable: HashSet<Demand>,
     hard: HashSet<String>,
+    types_open: bool,
+    typed: HashSet<String>,
 }
 
 impl<'s> DemandDriver<'s> {
@@ -95,6 +106,8 @@ impl<'s> DemandDriver<'s> {
             in_progress: Vec::new(),
             unservable: HashSet::new(),
             hard: HashSet::new(),
+            types_open: false,
+            typed: HashSet::new(),
         }
     }
 
@@ -144,6 +157,22 @@ impl<'s> DemandDriver<'s> {
     /// gave up on may succeed.
     pub(super) fn next_phase(&mut self) {
         self.unservable.clear();
+    }
+
+    /// Lets an item demand a struct's types from here on: earlier, the
+    /// builtin bodies a member applies have not folded.
+    pub(super) const fn open_struct_types(&mut self) {
+        self.types_open = true;
+    }
+
+    /// Records that struct `owner`'s types registered.
+    pub(super) fn types_registered(&mut self, owner: &str) {
+        self.typed.insert(owner.to_string());
+    }
+
+    /// Whether struct `owner`'s types have registered.
+    pub(super) fn typed(&self, owner: &str) -> bool {
+        self.typed.contains(owner)
     }
 
     /// The module statements the driver serves.
@@ -207,10 +236,15 @@ impl Checker {
         loop {
             let snapshot = self.lift_snapshot();
             let attempt = item(self);
+            // A struct reading its own members while they register reads
+            // them in its members' own order.
             let (recursive, demanded): (Vec<_>, Vec<_>) = self
                 .take_demands(driver, current)
                 .into_iter()
                 .filter(|demand| !driver.skips(demand))
+                .filter(|demand| {
+                    !matches!(demand, Demand::Types(_)) || driver.in_progress.last() != Some(demand)
+                })
                 .partition(|demand| driver.in_progress.contains(demand));
             if demanded.is_empty() {
                 return attempt.map_err(|error| {
@@ -230,6 +264,7 @@ impl Checker {
                     Demand::Function(name) => self.serve_module_function(driver, name),
                     Demand::Alias(name) => self.serve_alias(driver, name),
                     Demand::Trait(name) => self.serve_trait(driver, name)?,
+                    Demand::Types(owner) => self.serve_struct_types(driver, owner)?,
                 }
             }
         }
@@ -275,6 +310,8 @@ impl Checker {
             .chain(driver.structs.keys().copied())
             .filter_map(|owner| Some((owner, self.structs.get(owner)?)))
             .flat_map(|(owner, info)| {
+                let types = (info.take_types_demand() && driver.types_open)
+                    .then(|| Demand::Types(owner.to_string()));
                 info.methods
                     .take_demands()
                     .into_iter()
@@ -282,6 +319,7 @@ impl Checker {
                         owner: owner.to_string(),
                         group,
                     })
+                    .chain(types)
             })
             .collect();
         demands.extend(

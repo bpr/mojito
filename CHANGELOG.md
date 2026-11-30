@@ -16,6 +16,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- A struct's `comptime` members and fields now register on demand from
+  the traits phase on, as upstream emits a struct's type when a use first
+  needs it: a module constant, an alias, a trait, a signature's
+  classification, or another struct's members that read them have them
+  registered first. Two structs whose members read each other are the
+  pin's "attempt to resolve a recursive reference to declaration 'A'",
+  where the check reported a missing attribute. The builtin-folds phase
+  serves no demand yet (R2747, residue R2759; per-member registration
+  R2760). Output is unchanged.
+
 - Module constants, aliases, and traits now register on demand too, as
   upstream emits a declaration when a use first needs it: from the traits
   phase on, a constant's predeclaration, an alias's registration, and a

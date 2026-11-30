@@ -5,6 +5,7 @@
 //! would otherwise consume are bound here. Extracted from `checker.rs`; see
 //! `docs/symbol-map.md`.
 
+use super::demand::DemandDriver;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::ast::{CaptureList, ParamArg};
@@ -2942,42 +2943,27 @@ impl Checker {
     /// have registered, emits them again; one already emitted is kept. The
     /// emission is the callable's only one: its registered signature reads
     /// it rather than compiling the clauses again.
-    pub(super) fn compile_application_constraints(&mut self, stmts: &[Stmt]) {
+    pub(super) fn compile_application_constraints(
+        &mut self,
+        stmts: &[Stmt],
+        mut driver: Option<&mut DemandDriver<'_>>,
+    ) -> Result<(), TypeError> {
         let declarations = self.listed_declarations(stmts);
         for declaration in declarations {
             if declaration.function.constraints.is_some() {
                 continue;
             }
-            // `None` when the gate's condition does not compile.
-            let gate = match declaration.function.gate() {
-                None => Some(None),
-                Some(gate) => declaration
-                    .owner
-                    .and_then(|owner| match &owner.kind {
-                        StmtKind::Struct { name, .. } => Some(name.clone()),
-                        _ => None,
-                    })
-                    .and_then(|owner| self.conformance_availability(&owner, gate).ok()),
+            let compiled = match driver.as_deref_mut() {
+                Some(driver) => self.with_demands(driver, None, |checker| {
+                    Ok(checker.compiled_application_constraints(&declaration))
+                })?,
+                None => self.compiled_application_constraints(&declaration),
             };
-            let compiled = self
-                .in_signature_clause_scope(&declaration, |checker, _| {
-                    declaration
-                        .function
-                        .where_clauses()
-                        .iter()
-                        .map(|clause| checker.compile_where_clause(clause))
-                        .collect::<Result<Vec<_>, _>>()
-                        .ok()
-                })
-                .zip(gate)
-                .map(|(mut compiled, gate)| {
-                    compiled.extend(gate);
-                    compiled
-                });
             if let Some(entry) = self.applicable_entry(&declaration) {
                 entry.constraints = compiled;
             }
         }
+        Ok(())
     }
 
     /// Classify the own compile-time parameters of each callable `stmts`
@@ -2988,7 +2974,11 @@ impl Checker {
     /// callable whose parameter default applies another waits for that one
     /// to classify; one that classifies in no round stays unclassified, and
     /// a later run retries it.
-    pub(super) fn classify_applicable_signatures(&mut self, stmts: &[Stmt]) {
+    pub(super) fn classify_applicable_signatures(
+        &mut self,
+        stmts: &[Stmt],
+        mut driver: Option<&mut DemandDriver<'_>>,
+    ) -> Result<(), TypeError> {
         let declarations = self.listed_declarations(stmts);
         let mut pending: Vec<_> = declarations
             .iter()
@@ -2996,24 +2986,27 @@ impl Checker {
             .collect();
         loop {
             let before = pending.len();
-            pending.retain(|declaration| {
-                let Some((signature, params)) = self
-                    .in_owner_scope(declaration, |checker| {
-                        checker.applied_signature(declaration)
-                    })
-                    .flatten()
-                else {
-                    return true;
+            let mut waiting = Vec::with_capacity(pending.len());
+            for declaration in pending {
+                let applied = match driver.as_deref_mut() {
+                    Some(driver) => self.with_demands(driver, None, |checker| {
+                        Ok(checker.owner_applied_signature(declaration))
+                    })?,
+                    None => self.owner_applied_signature(declaration),
+                };
+                let Some((signature, params)) = applied else {
+                    waiting.push(declaration);
+                    continue;
                 };
                 let symbol = self.classified_symbol(declaration, &signature, &params);
                 if let Some(entry) = self.applicable_entry(declaration) {
                     classify_entry(entry, signature, params);
                     entry.symbol = entry.symbol.take().or(symbol);
                 }
-                false
-            });
+            }
+            pending = waiting;
             if pending.is_empty() || pending.len() == before {
-                return;
+                return Ok(());
             }
         }
     }
@@ -3024,7 +3017,10 @@ impl Checker {
     /// application wherever it is built: `SIMD.reduce_add`'s `SIMD[Self.dtype,
     /// size_out]` width converts through `SIMDLength.__init__`, which folds
     /// after the signatures it appears in first classify.
-    pub(super) fn reclassify_signatures_over_folded_builtins(&mut self, stmts: &[Stmt]) {
+    pub(super) fn reclassify_signatures_over_folded_builtins(
+        &mut self,
+        stmts: &[Stmt],
+    ) -> Result<(), TypeError> {
         let declarations = self.listed_declarations(stmts);
         let folded: HashSet<String> = declarations
             .iter()
@@ -3032,21 +3028,21 @@ impl Checker {
             .filter_map(|declaration| declaration.function.symbol().map(str::to_string))
             .collect();
         if folded.is_empty() {
-            return;
+            return Ok(());
         }
         let stale: Vec<_> = declarations
             .into_iter()
             .filter(|declaration| declaration.function.applies_any_of(&folded))
             .collect();
         if stale.is_empty() {
-            return;
+            return Ok(());
         }
         for declaration in &stale {
             if let Some(entry) = self.applicable_entry(declaration) {
                 entry.signature = None;
             }
         }
-        self.classify_applicable_signatures(stmts);
+        self.classify_applicable_signatures(stmts, None)
     }
 
     /// [`applicable_declarations`] of `stmts`, each callable as
@@ -3179,6 +3175,39 @@ impl Checker {
             .find(|function| function.site.as_ref() == Some(&site))
     }
 
+    /// The `where` clauses of `declaration` compiled in its signature's
+    /// scope, joined by its gating conformance condition; `None` when a
+    /// clause or the gate's condition does not compile yet.
+    fn compiled_application_constraints(
+        &mut self,
+        declaration: &ApplicableDeclaration<'_>,
+    ) -> Option<Vec<GenericConstraint>> {
+        let gate = match declaration.function.gate() {
+            None => Some(None),
+            Some(gate) => declaration
+                .owner
+                .and_then(|owner| match &owner.kind {
+                    StmtKind::Struct { name, .. } => Some(name.clone()),
+                    _ => None,
+                })
+                .and_then(|owner| self.conformance_availability(&owner, gate).ok()),
+        };
+        self.in_signature_clause_scope(declaration, |checker, _| {
+            declaration
+                .function
+                .where_clauses()
+                .iter()
+                .map(|clause| checker.compile_where_clause(clause))
+                .collect::<Result<Vec<_>, _>>()
+                .ok()
+        })
+        .zip(gate)
+        .map(|(mut compiled, gate)| {
+            compiled.extend(gate);
+            compiled
+        })
+    }
+
     /// The symbol an overloaded `declaration` lowers to, named once its
     /// own compile-time parameters classify as `signature` and its declared
     /// runtime parameters as `params`: the one its registration recorded,
@@ -3275,6 +3304,18 @@ impl Checker {
             .borrow_mut()
             .insert(site, symbol.clone());
         Some(symbol)
+    }
+
+    /// [`Self::applied_signature`] in `declaration`'s struct's member
+    /// scope.
+    fn owner_applied_signature(
+        &mut self,
+        declaration: &ApplicableDeclaration<'_>,
+    ) -> Option<(AppliedSignature, Vec<Option<Ty>>)> {
+        self.in_owner_scope(declaration, |checker| {
+            checker.applied_signature(declaration)
+        })
+        .flatten()
     }
 
     /// `declaration`'s own compile-time parameters classified, its result

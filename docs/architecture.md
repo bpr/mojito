@@ -3411,10 +3411,21 @@ It is responsible for:
   reports it at once. A demanded registration that fails is forgotten and
   waits for its own pass (each declaration pass may serve it again,
   `DemandDriver::next_phase`), except a method of a struct whose own
-  signatures are registering, whose failure is the error. Struct shells,
-  their defaults, the shells-phase alias rounds, and the builtin folds are
-  not yet items served this way (R2758, R2747), and since no struct member
-  registers before the types pass, the attribute fallback
+  signatures are registering, whose failure is the error. From the traits
+  phase on, a struct's `comptime` members and typed fields are a demand
+  too (`Demand::Types`): `StructInfo`'s member tables and field list
+  (`checker/struct_types.rs`) record a read that misses a declared member,
+  or any read of the fields, while the struct's types are pending, and
+  `Checker::serve_struct_types` registers them in the struct's scope,
+  restoring the earlier ones if the registration fails. A struct reading
+  its own members while they register is answered by their read order,
+  not a recursive reference. The aliases-, types-, and signatures-phase
+  runs of `classify_applicable_signatures` and
+  `compile_application_constraints` are items too. Struct shells, their
+  defaults, the shells-phase alias rounds, and the builtin-folds phase are
+  not yet items served this way (R2758, R2759): a declaration served
+  before the builtin bodies fold would keep their applications. Since no
+  struct member registers before the traits pass, the attribute fallback
   (`__getattr_param__`) never answers a member a struct declares
   (`StructInfo::declared_member_names`)
 - overload sets and selected overload targets

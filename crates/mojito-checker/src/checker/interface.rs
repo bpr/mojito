@@ -1197,7 +1197,7 @@ impl DeclarationInterface {
                 info.methods = MethodTable::default();
             }
             info.params = Vec::new();
-            info.fields = Vec::new();
+            info.fields.replace(Vec::new());
             info.fieldwise_init = false;
             info.explicit_destroy_message = None;
             info.explicit_destructors = HashMap::new();
@@ -1281,7 +1281,7 @@ impl DeclarationInterface {
                 .find(|(owner, _)| *owner == name)
                 .ok_or_else(|| format!("struct `{name}` has no row"))?;
             info.params.clone_from(&declaration.param_decls);
-            info.fields.clone_from(&declaration.fields);
+            info.fields.replace(declaration.fields.clone());
             info.fieldwise_init = declaration.fieldwise_init;
             info.explicit_destructors
                 .clone_from(&declaration.explicit_destructors);
@@ -2111,16 +2111,16 @@ mod tests {
             callable_target: None,
             witness_tables: Vec::new(),
             conformance_conditions: HashMap::new(),
-            fields: Vec::new(),
+            fields: Vec::new().into(),
             declared_field_names: Vec::new(),
             declared_field_types: Vec::new(),
             declared_member_names: Vec::new(),
             field_origin_arguments: HashMap::new(),
-            associated: HashMap::new(),
-            associated_value_types: HashMap::new(),
-            associated_spellings: HashMap::new(),
-            associated_constraints: HashMap::new(),
-            parameterized_associated: HashMap::new(),
+            associated: HashMap::new().into(),
+            associated_value_types: HashMap::new().into(),
+            associated_spellings: HashMap::new().into(),
+            associated_constraints: HashMap::new().into(),
+            parameterized_associated: HashMap::new().into(),
             methods: rows.into(),
             fieldwise_init: false,
             explicit_destroy_message: None,

@@ -425,7 +425,7 @@ impl Checker {
                 let Some(info) = self.structs.get(name) else {
                     return self.call_result_field_origins(expression);
                 };
-                let fields = info.fields.clone();
+                let fields = info.fields.to_vec();
                 let mut result = HashMap::new();
                 if info.fieldwise_init {
                     for ((field_name, field_ty), argument) in fields.into_iter().zip(args) {

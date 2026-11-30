@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2759**.
+Next free ID: **R2761**.
 
 ## Ordered Work
 
@@ -192,6 +192,9 @@ slice.
     (`h[mk[inc](4).v]`, `W(5)`, `Self(x)`), including a construction the
     check spelled in its place (`StaticTuple` in `std/simd.mojo`).
   - Probe: `assets/ok/comptime_*` keep their output on both backends.
+  - A direct call typed inside a builtin fold must not record body facts
+    at the fold-body span (`record_folded_builtin_call`), which the body
+    check later reads as a folded constant.
   - Plan: `docs/comptime-evaluator-plan.md` §D4.
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -232,10 +235,10 @@ slice.
   traits phase on, and each module constant's fold is one before the
   shells. A struct shell, its parameter defaults, the alias rounds beside
   the shells, and the first pass over trait constants still run once,
-  before the types phase registers any struct member.
+  before any struct member may be demanded.
   - Serving a demand there is unsound until a member read records one
-    (R2747): an early signature reading `Self._mlir_type` or a `comptime`
-    member registers silently degraded.
+    in those phases (R2759): an early signature reading
+    `Self._mlir_type` or a `comptime` member registers silently degraded.
   - Add `Demand::Shell`, recorded by `structs`' pending own keys
     (`declared_structs` not yet in `predeclared_structs`). Give
     `check_struct_shell`'s self-check and the shell parks a
@@ -261,59 +264,69 @@ slice.
     (`std/sys/info.mojo`) and `_constrain_fp_type[dtype]()`
     (`std/utils/numerics.mojo`), which complete in
     `complete_shell_defaults` with the table's selection.
+  - Probe: `settle_constructing_aliases` (`checker/statements.rs`) still
+    settles `CurrentPlugin` (`std/_plugin/_impl.mojo`) in the signatures
+    phase. Its value evaluates `Pending` in the aliases phase, so it parks
+    as `AliasRegistration::AwaitsSignatures`. The loop leaves
+    `ImmStaticOrigin`, `DEFAULT_CAP`, `_DEFAULT_COMPARISON_ORDERING`,
+    `ASSERT_MODE`, `tau`, `stdin`/`stdout`/`stderr`, and `MOJO_VERSION`
+    as values. Delete the loop and `AwaitsSignatures` once none waits.
   - Measure with the R2746 plan's trace (`target/probes/R2746/trace.patch`,
     `fails.py`). Stop when no shells-phase span fails to type.
   - Plan: `R2746-module-constants-aliases-shells-traits-and-plan.md`,
     the shells entry.
-  - Depends on R2747.
+  - Depends on R2747 and R2759 (a shell's reads are demands only once a
+    struct's members are demandable from the shells phase on).
   - Model: Opus, Not Planned.
 
-- [ ] **R2747 Builtin bodies fold, and applicable signatures classify,
-  before any member or method they read registers**
+- [ ] **R2759 The builtin-folds phase serves no demand, so its items
+  read the table where upstream folds a builtin at its call**
 
-  `fold_builtin_bodies` (`checker/builtin_fold.rs`) and
-  `classify_applicable_signatures` (`checker/comptime_validation.rs`) run
-  as eager passes in the builtin-folds, aliases, and types phases. A
-  compile-time call they type reads method groups, module `def`s, struct
-  members, and fields that register later, so its call check fails and
-  the table answers.
-  - Wire `with_demands` around each pass of `fold_builtin_bodies`'
-    pending loop. `folded_builtin_body` is `&self` inside a `retain`, so
-    collect the demands, serve them after the pass, and loop.
-  - Add `Demand::{Members, Fields}`, recorded where a `Self.X` or `T.X`
-    member read or a field read misses on a struct whose member types are
-    pending. Then delete `register_builtin_result_members` and
-    `resolved_builtin_struct_fields`.
-  - A retry must not read a stale `folded_builtin_calls` or
-    `asserting_builtin_spellings` entry.
-  - Probe: the builtin folds' method groups of `SIMD`, `SIMDLength`,
-    `Bool`, `IntLiteral`, `FloatLiteral`, `DType`, `Int`, `Origin`, and
-    `StringLiteral`, the module `def`s `_constrain_fp_type`,
-    `_current_target`, `_select_register_value`, `_uint_type_of_width`,
-    and `bit_width_of`, the alias `Int`, and `AddressSpace._value`.
-  - Probe: `SIMD.to_bits`' default `_uint_type_of_width[bit_width_of[
-    Self.dtype]()]()` (`std/simd.mojo`), whose classification fails in
-    the builtin-folds, aliases, and types phases.
-  - Probe: the ranked selections `SIMDLength(1)` in a `comptime assert`
-    (`std/simd.mojo`, one span the folds evaluate 60 times),
-    `SIMD.__bool__`'s `Self(0)`, and `SIMD.__init__`'s `comptime res`.
-  - Probe: `assets/ok/always_inline_builtin_arithmetic_fold.mojo` and
-    `simd_operator_dunder_application.mojo` keep their output.
-  - Probe: `CurrentPlugin`'s `CompilationTarget.current()`
-    (`std/_plugin/_impl.mojo`), a `comptime` member read
-    (`std/sys/info.mojo`), which fails to type in the traits phase.
-  - Probe: `ASSERT_MODE = get_defined_string["ASSERT", "safe"]()`
-    (`std/builtin/debug_assert.mojo`) still fails its call check in the
-    traits and aliases phases with every demanded method and `def`
-    served. It types from the signatures phase on.
-  - Probe: `settle_constructing_aliases` (`checker/statements.rs`) still
-    registers the pointer aliases, whose `address_space` default reads
-    `AddressSpace`'s member `.GENERIC`, and `CurrentPlugin`, in the
-    signatures phase. Once a member read is a demand, delete its alias
-    loop and `AliasRegistration::AwaitsSignatures`.
-  - Plan: `docs/comptime-evaluator-plan.md` §D4, slice S3 of
-    `R2741-a-callee-s-signature-registers-only-plan.md`.
-  - Depends on R2746 (the alias and shell demands the folds also read).
+  A struct's `comptime` members and fields are a demand
+  (`Demand::Types`, `checker/struct_types.rs`) from the traits phase on,
+  and the aliases-, types-, and signatures-phase runs of
+  `classify_applicable_signatures` and `compile_application_constraints`
+  serve what they read. The builtin-folds phase runs its items
+  (`classify_applicable_signatures`, `fold_builtin_bodies`,
+  `reclassify_signatures_over_folded_builtins`,
+  `compile_application_constraints`) with no driver. Upstream's
+  `foldInlineBuiltinFunction` folds a builtin when a call of it is built.
+  - Serving there is unsound in two ways, both reproduced by passing the
+    driver (`target/probes/R2747/session.patch`).
+  - An alias the pre-fold classify serves keeps the application of a
+    builtin not yet folded: `comptime U8x16 = SIMD[.uint8, 16]` keeps
+    `SIMDLength(16)`, and the library fails to package ("expected
+    `SIMD[DType.uint8, SIMDLength(16, 16)]`").
+  - `SIMD.__init__`'s group served inside the fold registers before
+    `SIMD`'s members can be demanded, gains an applicable `from_int`
+    slot, and `assets/ok/always_inline_builtin_runtime_fold.mojo` and
+    `comptime_simd_initializer_applications.mojo` fail ("keeps the
+    parameter constant `from_int`").
+  - Add `Demand::Fold(symbol)`, recorded by `folded_builtin_call`
+    (`checker/comptime_validation.rs`) for a builtin of this module whose
+    body is still pending, and served by folding that body.
+  - Then call `DemandDriver::open_struct_types` at the end of the shells
+    phase, pass the driver to the four items, and delete
+    `register_builtin_result_members` and `resolved_builtin_struct_fields`
+    (`checker/builtin_fold.rs`).
+  - Typing a fold-body call at run time writes the span's
+    `folded_builtin_calls` entry, which the body check later reads: keep
+    such typing in a compile-time position.
+  - Probe: the folds' method groups of `SIMD`, `SIMDLength`, `Bool`,
+    `IntLiteral`, `FloatLiteral`, `DType`, `Origin`, and `StringLiteral`,
+    the `def`s `_uint_type_of_width`, `bit_width_of`, and
+    `_integral_type_of`, and the field reads `SIMD._mlir_value`,
+    `AddressSpace._value`, and `Ordering._value`.
+  - Probe: the ranked selections `SIMDLength(1)` in a `comptime assert`,
+    `SIMD.__bool__`'s `Self(0)`, and `SIMD.__init__`'s `comptime res`
+    (`std/simd.mojo`), and `SIMD.to_bits`' default.
+  - Probe: the library's package matches the one built before the change
+    (`target/probes/R2747/c_base.strings`), apart from newly folded
+    entries each explained, and the two fixtures above and
+    `always_inline_builtin_arithmetic_fold.mojo` keep their output.
+  - Plan: `R2747-builtin-bodies-fold-and-applicable-signatures-plan.md`,
+    the folds entry.
+  - Depends on nothing.
   - Model: Opus, Planned.
 
 - [ ] **R2748 A demanded registration that fails is forgotten, and
@@ -344,7 +357,7 @@ slice.
     output.
   - Plan: `docs/comptime-evaluator-plan.md` §D4, slice S4 of
     `R2741-a-callee-s-signature-registers-only-plan.md`.
-  - Depends on R2747 and R2758.
+  - Depends on R2747, R2758, and R2759.
   - Model: Opus, Planned.
 
 - [ ] **R2742 Builtin bodies fold over syntax-classified slots**
@@ -371,8 +384,8 @@ slice.
     `assets/ok/always_inline_builtin_arithmetic_fold.mojo` and
     `simd_operator_dunder_application.mojo` keep their output.
   - Plan: `docs/comptime-evaluator-plan.md` §D4.
-  - Depends on R2747 (builtin bodies fold with the signatures they read
-    registered on demand).
+  - Depends on R2747 and R2759 (builtin bodies fold with the signatures
+    they read registered on demand).
   - Model: Opus, Not Planned.
 
 - [ ] **R2743 The checker keeps a second, syntax-built signature reader for
@@ -5868,6 +5881,26 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     (`assets/ok/local_comptime_member_base_shadows_type.mojo`).
   - Found while landing R1540 (2026-11-07).
   - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2760 A struct's `comptime` members register together, so a
+  member chain across two structs is a recursive reference**
+
+  Over `struct A` with `comptime x = B.y + 1` and `comptime w = 5`, and
+  `struct B` with `comptime y = A.w * 2`, `print(A.x)` is "attempt to
+  resolve a recursive reference to declaration 'A'", where the pin prints
+  `11`.
+  - Upstream emits a `comptime` member alone when a use first needs it,
+    so `A.w` emits while `A.x` is under way.
+  - `Demand::Types` (`checker/demand.rs`) registers a struct's members
+    and fields together, through `check_struct_types`
+    (`checker/traits.rs`), whose `check_struct_associated` resolves every
+    member in one pass under the header's `where` clauses.
+  - Split the registration: a header step compiling the conditions and
+    clauses, then one demand per member, and the fields with the struct.
+  - Probe: `assets/type_error/comptime_member_recursive_reference.mojo`
+    keeps its verdict, naming `A.x` as the pin does.
+  - Depends on R2759 (members demandable from the shells phase on).
   - Model: Opus, Not Planned.
 
 - [ ] **R2459 A `_` hole in a function type's parameter is not concrete**
@@ -13404,9 +13437,9 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `assets/ok/always_inline_builtin_arithmetic_fold.mojo` and
     `simd_operator_dunder_application.mojo` keep their output.
   - Found while landing R1994 (2026-11-08).
-  - Depends on R2695 (the callee is the resolved overload) and R2747 (a
-    builtin fold's reads register at first demand, which folding on demand
-    needs).
+  - Depends on R2695 (the callee is the resolved overload), R2747, and
+    R2759 (a builtin fold's reads register at first demand, which folding
+    on demand needs).
   - Model: Opus, Not Planned.
 
 - [ ] **R1790 A `_` in a binding's annotation is not solved by its

@@ -118,6 +118,51 @@ impl Checker {
         }
     }
 
+    /// Registers the `comptime` members and fields of module struct
+    /// `owner`, which a declaration item demanded, in the struct's scope,
+    /// as upstream emits a struct's type when a use first needs it. A
+    /// struct whose shell has not registered, or that conforms to a trait
+    /// of the module still registering, waits for its own phase, and so
+    /// does one whose registration fails, its earlier types restored
+    /// ([`DemandDriver`]).
+    pub(super) fn serve_struct_types(
+        &mut self,
+        driver: &mut DemandDriver<'_>,
+        owner: &str,
+    ) -> Result<(), TypeError> {
+        let demand = Demand::Types(owner.to_string());
+        let Some(declaration) = driver
+            .struct_declaration(owner)
+            .filter(|_| !driver.typed(owner) && self.predeclared_structs.contains(owner))
+        else {
+            driver.give_up(demand);
+            return Ok(());
+        };
+        let conforms_to_pending = trait_entry_names(declaration.conforms)
+            .any(|name| self.traits.is_pending(name) && !self.traits.registered(name));
+        let snapshot = self.structs.get(owner).map(StructInfo::types_snapshot);
+        let Some(snapshot) = snapshot.filter(|_| !conforms_to_pending) else {
+            driver.give_up(demand);
+            return Ok(());
+        };
+        let saved = self.leave_struct_scope();
+        let generated = self.generated_declaration.replace(false);
+        let checked = self.check_struct_types_demanded(driver, &declaration);
+        self.generated_declaration.set(generated);
+        self.exit_struct_scope(saved);
+        let Err(error) = checked else {
+            return Ok(());
+        };
+        if let Some(info) = self.structs.get_mut(owner) {
+            info.restore_types(snapshot);
+        }
+        if let TypeError::RecursiveReference(_) = error {
+            return Err(error);
+        }
+        driver.give_up(demand);
+        Ok(())
+    }
+
     fn check_module(&mut self, stmts: &[Stmt]) -> Result<(), TypeError> {
         let mut driver = DemandDriver::new(stmts);
         let phase = timing::span("declarations.tuple_prepass");
@@ -281,15 +326,24 @@ impl Checker {
         // and over the callable's classified parameters.
         let phase = timing::span("declarations.builtin_folds");
         driver.next_phase();
+        // Its items serve no demand yet: a declaration a demand registered
+        // here would keep the application of a builtin whose body has not
+        // folded (`comptime U8x16 = SIMD[.uint8, 16]` keeping
+        // `SIMDLength(16)`), and a method signature would read struct
+        // members no demand registers before the traits phase, where
+        // upstream folds a builtin at its call.
         self.register_builtin_result_members(stmts);
-        self.classify_applicable_signatures(stmts);
+        self.classify_applicable_signatures(stmts, None)?;
         self.fold_builtin_bodies(stmts)?;
-        self.reclassify_signatures_over_folded_builtins(stmts);
-        self.compile_application_constraints(stmts);
+        self.reclassify_signatures_over_folded_builtins(stmts)?;
+        self.compile_application_constraints(stmts, None)?;
         self.complete_shell_defaults(stmts, false)?;
         drop(phase);
         let phase = timing::span("declarations.traits");
         driver.next_phase();
+        // A struct's members and fields register on demand from here on,
+        // once every builtin body a member may apply has folded.
+        driver.open_struct_types();
         // A trait requirement's default folds against the module's constants,
         // which a trait may name wherever they are declared. A constant
         // whose initializer applies a callable is its application (decision
@@ -362,8 +416,8 @@ impl Checker {
         // Hasher = default_hasher`) completes before the struct types read
         // it.
         self.complete_shell_defaults(stmts, false)?;
-        self.classify_applicable_signatures(stmts);
-        self.compile_application_constraints(stmts);
+        self.classify_applicable_signatures(stmts, Some(&mut driver))?;
+        self.compile_application_constraints(stmts, Some(&mut driver))?;
         self.compile_pending_header_conditions(stmts);
         self.resolve_materialization_targets(stmts, true)?;
         drop(phase);
@@ -714,8 +768,8 @@ impl Checker {
         };
         self.declared_structs.contains(base)
             && !self.structs.get(base).is_some_and(|info| {
-                info.parameterized_associated.contains_key(field)
-                    || (!applied && info.associated.contains_key(field))
+                info.parameterized_associated.registered(field)
+                    || (!applied && info.associated.registered(field))
             })
     }
 
@@ -1041,8 +1095,7 @@ impl Checker {
             }
         }
         self.complete_shell_defaults(stmts, report)?;
-        self.classify_applicable_signatures(stmts);
-        Ok(())
+        self.classify_applicable_signatures(stmts, Some(driver))
     }
 
     /// Register each alias that waited for the struct types, and classify
@@ -1071,8 +1124,7 @@ impl Checker {
                 constructing.push(index);
             }
         }
-        self.classify_applicable_signatures(stmts);
-        Ok(())
+        self.classify_applicable_signatures(stmts, Some(driver))
     }
 
     /// Bind each parameter-free module `comptime` whose value is a trait
@@ -3361,6 +3413,7 @@ impl Checker {
                 && let Some(info) = self.structs.get_mut(name)
             {
                 info.methods.settle_all();
+                info.settle_types();
             }
         }
     }
@@ -3485,6 +3538,9 @@ impl Checker {
         self.predeclared_structs
             .insert(declaration.name.to_string());
         self.mark_methods_pending(declaration);
+        if let Some(info) = self.structs.get_mut(declaration.name) {
+            info.begin_types_pending();
+        }
     }
 
     /// [`Self::check_struct_types`] serving the demands its members' typing
@@ -3496,16 +3552,28 @@ impl Checker {
         driver: &mut DemandDriver<'_>,
         declaration: &StructDeclaration<'_>,
     ) -> Result<(), TypeError> {
-        let params = self
-            .structs
-            .get(declaration.name)
-            .map(|info| info.params.clone());
-        self.with_demands(driver, None, |this| {
-            if let (Some(params), Some(info)) = (&params, this.structs.get_mut(declaration.name)) {
+        let name = declaration.name;
+        if driver.typed(name) {
+            return Ok(());
+        }
+        if !driver.begin(Demand::Types(name.to_string())) {
+            return Err(TypeError::RecursiveReference(name.to_string()));
+        }
+        let params = self.structs.get(name).map(|info| info.params.clone());
+        let checked = self.with_demands(driver, None, |this| {
+            if let (Some(params), Some(info)) = (&params, this.structs.get_mut(name)) {
                 info.params.clone_from(params);
             }
             this.check_struct_types(declaration)
-        })
+        });
+        driver.end();
+        if checked.is_ok() {
+            driver.types_registered(name);
+            if let Some(info) = self.structs.get_mut(name) {
+                info.settle_types();
+            }
+        }
+        checked
     }
 
     #[allow(
@@ -4802,7 +4870,7 @@ impl Checker {
         }
         mojito_types::closure_trait::declare_closure_trait(&name, &contract);
         let params = storage.origin_parameters(&name, 0);
-        let fields = storage
+        let fields: Vec<(String, Ty)> = storage
             .fields
             .iter()
             .map(|field| {
@@ -4845,16 +4913,16 @@ impl Checker {
                 callable_conformance: Some(contract),
                 witness_tables: Vec::new(),
                 conformance_conditions: HashMap::new(),
-                fields,
+                fields: fields.into(),
                 declared_field_names: Vec::new(),
                 declared_field_types: Vec::new(),
                 declared_member_names: Vec::new(),
                 field_origin_arguments: HashMap::new(),
-                associated: HashMap::new(),
-                associated_value_types: HashMap::new(),
-                associated_spellings: HashMap::new(),
-                associated_constraints: HashMap::new(),
-                parameterized_associated: HashMap::new(),
+                associated: HashMap::new().into(),
+                associated_value_types: HashMap::new().into(),
+                associated_spellings: HashMap::new().into(),
+                associated_constraints: HashMap::new().into(),
+                parameterized_associated: HashMap::new().into(),
                 methods,
                 fieldwise_init: false,
                 explicit_destroy_message: None,
@@ -4899,16 +4967,16 @@ impl Checker {
             callable_conformance: Some(signature.clone()),
             witness_tables: Vec::new(),
             conformance_conditions: HashMap::new(),
-            fields: Vec::new(),
+            fields: Vec::new().into(),
             declared_field_names: Vec::new(),
             declared_field_types: Vec::new(),
             declared_member_names: Vec::new(),
             field_origin_arguments: HashMap::new(),
-            associated: HashMap::new(),
-            associated_value_types: HashMap::new(),
-            associated_spellings: HashMap::new(),
-            associated_constraints: HashMap::new(),
-            parameterized_associated: HashMap::new(),
+            associated: HashMap::new().into(),
+            associated_value_types: HashMap::new().into(),
+            associated_spellings: HashMap::new().into(),
+            associated_constraints: HashMap::new().into(),
+            parameterized_associated: HashMap::new().into(),
             methods: MethodTable::default(),
             fieldwise_init: false,
             explicit_destroy_message: None,

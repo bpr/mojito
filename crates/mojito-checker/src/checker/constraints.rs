@@ -4519,7 +4519,7 @@ impl Checker {
         // reads `SIMDLength` above the struct types) resolves its declared
         // annotations here, as the pin resolves a declaration on demand.
         let field_tys = if info.fields_resolved() {
-            info.fields.clone()
+            info.fields.to_vec()
         } else {
             info.declared_field_names
                 .iter()
