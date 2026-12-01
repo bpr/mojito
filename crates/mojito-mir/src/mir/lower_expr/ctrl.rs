@@ -85,13 +85,18 @@ impl<'a> Flatten<'a> {
     }
 
     /// The truth of `value`, the receiver [`Self::truthiness_operand`]
-    /// lowered for truthiness test `operand`: the `x.__bool__()` call the
-    /// check recorded for it, as upstream's IR generation emits for every
+    /// lowered for the truthiness test of `operand`: its `x.__bool__()`
+    /// call `truthiness`, as upstream's IR generation emits for every
     /// truthiness test, raising what that `__bool__` raises, or a scalar's
     /// [`Self::scalar_truth`].
-    pub(in crate::mir) fn truthiness_test(&mut self, operand: Node<'a>, value: Reg) -> Reg {
+    pub(in crate::mir) fn truthiness_test(
+        &mut self,
+        operand: Node<'a>,
+        truthiness: Option<&'a mojito_checked::checked::CheckedTruthinessCall>,
+        value: Reg,
+    ) -> Reg {
         let span = operand.location();
-        let Some(truthiness) = operand.truthiness_call() else {
+        let Some(truthiness) = truthiness else {
             if operand
                 .ty()
                 .is_some_and(|ty| !ScalarConversion::Bool.casts_from(&ty))
@@ -153,9 +158,9 @@ impl<'a> Flatten<'a> {
     /// yields `a`; `or` swaps the arms. The right operand is evaluated only
     /// when needed, which matters for observable side effects and for
     /// ownership, where a moved operand on the not-taken side must not
-    /// count as moved. A left operand the checker marked `Truthiness` is
-    /// tested through `a.__bool__()`: when the result is `Bool` that test
-    /// is what its arm yields, and the right arm converts `b` likewise.
+    /// count as moved. A truthiness test of the left operand is its
+    /// `a.__bool__()`: when the result is `Bool` that test is what its arm
+    /// yields, and the right arm converts `b` likewise.
     /// Otherwise the arm yields `a`'s own value: a scalar's directly, and
     /// any other's from the slot it is held in for its `__bool__` to read
     /// ([`Self::hold_tested_operand`]), moved out in its arm, or into a
@@ -167,26 +172,29 @@ impl<'a> Flatten<'a> {
         a: Node<'a>,
         b: Node<'a>,
     ) -> Reg {
-        let value_result = (a.is_truthiness_test() || converts_left_operand(a))
+        let (truthiness, tested) = a
+            .truthiness()
+            .map_or((None, a), |(call, tested)| (call, tested));
+        let value_result = (a.truthiness().is_some() || converts_left_operand(tested))
             && !node.ty().is_some_and(|ty| ty.is_bool());
         if value_result && !node.register_passable_result() {
-            return self.short_circuit_into_slot(node, op, a, b);
+            return self.short_circuit_into_slot(node, op, (tested, truthiness), b);
         }
         let (cond, lhs) = if value_result {
-            let ra = self.tested_operand(a);
-            let ty = self.f.reg_types.get(&ra.0).cloned().or_else(|| a.ty());
+            let ra = self.tested_operand(tested);
+            let ty = self.f.reg_types.get(&ra.0).cloned().or_else(|| tested.ty());
             if ty
                 .as_ref()
                 .is_some_and(|ty| ScalarConversion::Bool.casts_from(ty))
             {
                 let cond = self.scalar_truth(a.location(), ra);
-                let lhs = self.region(|this| MirTerm::Yield(vec![this.convert_tested(a, ra)]));
+                let lhs = self.region(|this| MirTerm::Yield(vec![this.convert_tested(tested, ra)]));
                 (cond, lhs)
             } else {
-                let (held, cond) = self.hold_tested_operand(a, ra, ty.as_ref());
+                let (held, cond) = self.hold_tested_operand((tested, truthiness), ra, ty.as_ref());
                 let lhs = self.region(|this| {
-                    let moved = this.move_out_held(a, held, ty);
-                    MirTerm::Yield(vec![this.convert_tested(a, moved)])
+                    let moved = this.move_out_held(tested, held, ty);
+                    MirTerm::Yield(vec![this.convert_tested(tested, moved)])
                 });
                 (cond, lhs)
             }
@@ -303,12 +311,15 @@ impl<'a> Flatten<'a> {
         &mut self,
         node: Node<'a>,
         op: InfixOp,
-        a: Node<'a>,
+        (a, truthiness): (
+            Node<'a>,
+            Option<&'a mojito_checked::checked::CheckedTruthinessCall>,
+        ),
         b: Node<'a>,
     ) -> Reg {
         let ra = self.tested_operand(a);
         let ty = self.f.reg_types.get(&ra.0).cloned().or_else(|| a.ty());
-        let (held, cond) = self.hold_tested_operand(a, ra, ty.as_ref());
+        let (held, cond) = self.hold_tested_operand((a, truthiness), ra, ty.as_ref());
         let result = self.fresh_var();
         // Each arm moves its operand into the result slot and puts that
         // operand's loans on it, as upstream keeps the storage the result
@@ -320,8 +331,8 @@ impl<'a> Flatten<'a> {
                 binding_ty: None,
                 in_place: false,
             });
-            let loans = this.aggregate_borrows(operand);
-            this.establish_storage_loans(operand, result, loans);
+            let loans = this.aggregate_borrows(operand.core());
+            this.establish_storage_loans(operand.core(), result, loans);
             MirTerm::Yield(Vec::new())
         };
         let rhs = self.region(|this| {
@@ -361,10 +372,11 @@ impl<'a> Flatten<'a> {
     /// upstream's `emitAndOr` tests the left operand before converting it
     /// to the result's type ([`Self::convert_tested`]).
     fn tested_operand(&mut self, a: Node<'a>) -> Reg {
-        if !converts_left_operand(a) {
-            return self.expr(a);
-        }
-        let value = self.expr_unconverted(a);
+        let value = match a.literal_materialization() {
+            Some((_, literal)) => self.expr_with_adjustments(literal),
+            None if a.implicit_conversion().is_some() => self.expr_unconverted(a),
+            None => return self.expr(a),
+        };
         if let Some(ty) = a.ty() {
             self.f.reg_types.entry(value.0).or_insert(ty);
         }
@@ -372,14 +384,14 @@ impl<'a> Flatten<'a> {
     }
 
     /// `value`, the tested left operand `a`, converted to the result's
-    /// type in its arm: by its recorded implicit conversion or literal
-    /// materialization.
+    /// type in its arm: by its literal's materialization or its recorded
+    /// implicit conversion.
     fn convert_tested(&mut self, a: Node<'a>, value: Reg) -> Reg {
-        if let Some(target) = a.implicit_conversion() {
-            return self.apply_conversion(a, &target, value, None, None);
+        if let Some((target, _)) = a.literal_materialization() {
+            return self.materialize_literal(value, target, a.location());
         }
-        match a.literal_materialization() {
-            Some(target) => self.materialize_literal(value, &target, a.location()),
+        match a.implicit_conversion() {
+            Some(target) => self.apply_conversion(a, &target, value, None, None),
             None => value,
         }
     }
@@ -390,7 +402,15 @@ impl<'a> Flatten<'a> {
     /// so the test borrows it: a type the check did not prove
     /// register-passable is passed as the slot's immutable address, the
     /// receiver of its `__bool__`. Returns the slot and the test's `Bool`.
-    fn hold_tested_operand(&mut self, a: Node<'a>, value: Reg, ty: Option<&Ty>) -> (VarId, Reg) {
+    fn hold_tested_operand(
+        &mut self,
+        (a, truthiness): (
+            Node<'a>,
+            Option<&'a mojito_checked::checked::CheckedTruthinessCall>,
+        ),
+        value: Reg,
+        ty: Option<&Ty>,
+    ) -> (VarId, Reg) {
         let held = self.fresh_var();
         if let Some(ty) = ty {
             self.var_types.insert(held, ty.clone());
@@ -421,7 +441,7 @@ impl<'a> Flatten<'a> {
             )
             .0
         };
-        (held, self.truthiness_test(a, read))
+        (held, self.truthiness_test(a, truthiness, read))
     }
 
     /// Move `a`'s value out of `held`, the slot holding it, of type `ty`.
@@ -1559,11 +1579,11 @@ fn is_field_chain(node: Node<'_>) -> bool {
     }
 }
 
-/// Whether left operand `a` of `a and b` / `a or b` converts to the
-/// result's type, by a recorded implicit conversion or a literal's
-/// materialization.
+/// Whether left operand `a` of `a and b` / `a or b`, under its truthiness
+/// test, converts to the result's type, by a literal's materialization or
+/// a recorded implicit conversion.
 fn converts_left_operand(a: Node<'_>) -> bool {
-    a.implicit_conversion().is_some() || a.literal_materialization().is_some()
+    a.literal_materialization().is_some() || a.implicit_conversion().is_some()
 }
 
 /// The then and else arms of `a and b` / `a or b`, from the arm yielding

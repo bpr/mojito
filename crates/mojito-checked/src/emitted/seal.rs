@@ -20,8 +20,8 @@ use crate::checked::{
     CheckedStruct, CheckedStructComptime, CheckedTables, CheckedTarget, CheckedTargetKind,
     CheckedTrait, CheckedTraitComptime, CheckedTraitDefault, CheckedTraitMethod, ConformanceFacts,
     DeclarationSites, DeclaredLeaf, MatchPlan, NodeFacts, NodeMap, Outermost, Signatures,
-    apply_spelled, expression_node, lifted, map_params, parameter_layout, spelled_construction,
-    statement_node, subscript_attribute,
+    apply_spelled, expression_node, implicit_node, implicit_ops, lifted, map_params,
+    parameter_layout, spelled_construction, statement_node, subscript_attribute,
 };
 use mojito_ast::ast::BindingMode;
 use mojito_common::token::{SourceSpan, Span, SyntaxId};
@@ -120,8 +120,9 @@ impl NodeMap for Seal<'_> {
                 return self.missing_expression(Some(&node.at));
             }
             let id = self.expression(construction);
-            apply_spelled(&mut self.nodes[id.0 as usize], facts, lifted);
-            return id;
+            let core = self.core(id);
+            apply_spelled(&mut self.nodes[core.0 as usize], facts, lifted);
+            return self.wrap(id, facts);
         }
         let bracket_base = self.bracket_base(op);
         let op = self.shape_expression(node, op, facts).map_operands(self);
@@ -133,7 +134,7 @@ impl NodeMap for Seal<'_> {
             facts,
             bracket_base,
         ));
-        id
+        self.wrap(id, facts)
     }
 
     fn statement(&mut self, slot: CheckedStmtId) -> CheckedStmtId {
@@ -169,6 +170,26 @@ impl NodeMap for Seal<'_> {
 }
 
 impl<'a> Seal<'a> {
+    /// The node `id` names under the implicit operations wrapping it.
+    fn core(&self, mut id: CheckedNodeId) -> CheckedNodeId {
+        while let CheckedOp::Implicit { operand, .. } = self.nodes[id.0 as usize].op {
+            id = operand;
+        }
+        id
+    }
+
+    /// Node `id` under the implicit operations its `facts` record, one
+    /// node per operation, innermost first: the outermost, which the
+    /// parent's operand names ([`implicit_ops`]).
+    fn wrap(&mut self, id: CheckedNodeId, facts: &NodeFacts) -> CheckedNodeId {
+        implicit_ops(facts).into_iter().fold(id, |operand, op| {
+            let wrapper = CheckedNodeId(self.nodes.len() as u32);
+            let node = implicit_node(wrapper, op, &self.nodes[operand.0 as usize]);
+            self.nodes.push(node);
+            wrapper
+        })
+    }
+
     /// The outermost lifted applications among `candidates`, the emitted
     /// nodes under an operand in walk order.
     fn outermost(&self, candidates: Option<&Vec<CheckedNodeId>>) -> Vec<CheckedNodeId> {
@@ -872,9 +893,9 @@ mod tests {
     use super::seal;
     use crate::checked::{
         BracketBinding, BracketBound, CheckedCommand, CheckedDefaultWrapper, CheckedMatchCase,
-        CheckedOp, CheckedParamArg, CheckedParameter, CheckedPathRead, CheckedPattern,
-        CheckedPatternKind, CheckedStmtOp, CheckedTables, ConformanceFacts, DeclarationSites,
-        MatchEmission, MatchPlan, NodeFacts, SemanticAdjustment,
+        CheckedNodeId, CheckedOp, CheckedParamArg, CheckedParameter, CheckedPathRead,
+        CheckedPattern, CheckedPatternKind, CheckedStmtOp, CheckedTables, ConformanceFacts,
+        DeclarationSites, ImplicitOp, MatchEmission, MatchPlan, NodeFacts, SemanticAdjustment,
     };
     use crate::emitted::Unsealed;
     use crate::emitted::{EmittedDesugar, EmittedExpr, EmittedNodes, EmittedSlot, EmittedStmt};
@@ -1182,6 +1203,84 @@ mod tests {
                 .iter()
                 .any(|adjustment| matches!(adjustment, SemanticAdjustment::ImplicitConversion(_)))
         );
+    }
+
+    #[test]
+    fn an_operands_implicit_operations_wrap_it_innermost_first() {
+        let mut syntax = Syntax::default();
+        let literal = syntax.expr(ExprKind::Int(5u64.into()));
+        let statement = syntax.stmt(StmtKind::Expr(literal.clone()));
+        let mut emitted = Emitted::default();
+        let slot = emitted.expr(&literal, CheckedOp::Int(5u64.into()), Vec::new());
+        emitted.stmt(&statement, CheckedStmtOp::Expr(slot));
+        let facts = HashMap::from([(
+            literal.source_span(),
+            NodeFacts {
+                ty: Some(Ty::int_literal_of(&5u64.into())),
+                implicit_operation: Some(Box::new(ImplicitOp::Materialize {
+                    target: Ty::int(),
+                    materialized: None,
+                })),
+                truthiness_condition: true,
+                ..NodeFacts::default()
+            },
+        )]);
+        let sealed = sealed(&emitted.0, &[statement], &facts).expect("every node was emitted");
+        let ops: Vec<_> = sealed
+            .expressions
+            .iter()
+            .map(|node| (&node.op, node.ty.clone(), node.span))
+            .collect();
+        assert!(matches!(
+            ops.as_slice(),
+            [
+                (CheckedOp::Int(_), _, _),
+                (
+                    CheckedOp::Implicit {
+                        op: ImplicitOp::Materialize { .. },
+                        operand: CheckedNodeId(0),
+                    },
+                    Some(materialized),
+                    _,
+                ),
+                (
+                    CheckedOp::Implicit {
+                        op: ImplicitOp::Truthy(None),
+                        operand: CheckedNodeId(1),
+                    },
+                    Some(truth),
+                    span,
+                ),
+            ] if *materialized == Ty::int() && *truth == Ty::bool() && *span == literal.span
+        ));
+        assert!(matches!(
+            sealed.statements.last().map(|statement| &statement.op),
+            Some(CheckedStmtOp::Expr(CheckedNodeId(2)))
+        ));
+    }
+
+    #[test]
+    fn a_materialization_of_a_value_not_of_literal_type_is_no_operation() {
+        let mut syntax = Syntax::default();
+        let name = syntax.expr(ExprKind::Identifier("n".to_string()));
+        let statement = syntax.stmt(StmtKind::Expr(name.clone()));
+        let mut emitted = Emitted::default();
+        let slot = emitted.expr(&name, CheckedOp::Identifier("n".to_string()), Vec::new());
+        emitted.stmt(&statement, CheckedStmtOp::Expr(slot));
+        let facts = HashMap::from([(
+            name.source_span(),
+            NodeFacts {
+                ty: Some(Ty::int()),
+                implicit_operation: Some(Box::new(ImplicitOp::Materialize {
+                    target: Ty::int(),
+                    materialized: None,
+                })),
+                ..NodeFacts::default()
+            },
+        )]);
+        let sealed = sealed(&emitted.0, &[statement], &facts).expect("every node was emitted");
+        assert_eq!(sealed.expressions.len(), 1);
+        assert!(matches!(sealed.expressions[0].op, CheckedOp::Identifier(_)));
     }
 
     #[test]

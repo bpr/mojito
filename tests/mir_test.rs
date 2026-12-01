@@ -2,6 +2,7 @@
 //! A-Normal Form, that writes lower through places, and that the program driver
 //! produces one function per `def` / method.
 
+use mojito::checked::{CheckedOp, ImplicitOp};
 use mojito::hir::Cfg;
 use mojito::lang_items::LangItem;
 use mojito::mir::{
@@ -2498,14 +2499,12 @@ fn checked_indexer_normalization_becomes_explicit_typed_mir_calls() {
         .checked()
         .expressions()
         .iter()
-        .filter_map(|expression| {
-            expression
-                .adjustments
-                .iter()
-                .find_map(|adjustment| match adjustment {
-                    SemanticAdjustment::IndexNormalization { target } => Some(target),
-                    _ => None,
-                })
+        .filter_map(|expression| match &expression.op {
+            CheckedOp::Implicit {
+                op: ImplicitOp::IndexOf { method },
+                ..
+            } => Some(method),
+            _ => None,
         })
         .collect::<Vec<_>>();
     assert_eq!(

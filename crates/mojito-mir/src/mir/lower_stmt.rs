@@ -617,8 +617,43 @@ impl<'a> Flatten<'a> {
     /// subscript index into a register **once**. The checker guarantees the root
     /// is a variable (or `self`), so a non-variable root is unreachable.
     pub(super) fn place(&mut self, e: Node<'a>) -> MirPlace {
+        if let Some((_, operand)) = e.rebind() {
+            let place = self.place(operand);
+            return e.rebound_place(place);
+        }
         let place = self.place_unrebound(e);
-        e.rebound_place(place)
+        self.rebound_operand_place(e, place)
+    }
+
+    /// `lower` of the operand of `rebind` node `e`, whose place reads are
+    /// retyped to the rebind's target while it runs
+    /// ([`Flatten::rebound_operands`]), as upstream's reference overload
+    /// rebinds the pointer it returns; `None` when `e` is no `rebind`.
+    pub(super) fn through_rebind<R>(
+        &mut self,
+        e: Node<'a>,
+        lower: impl FnOnce(&mut Self, Node<'a>) -> R,
+    ) -> Option<R> {
+        let (dest, operand) = e.rebind()?;
+        self.rebound_operands
+            .push((operand.address(), dest.clone()));
+        let lowered = lower(self, operand);
+        self.rebound_operands.pop();
+        Some(lowered)
+    }
+
+    /// `place`, the place of `e`, read retyped when `e` is the operand of
+    /// a `rebind` whose value is being lowered ([`Flatten::rebound_operands`]).
+    fn rebound_operand_place(&self, e: Node<'a>, place: MirPlace) -> MirPlace {
+        match self
+            .rebound_operands
+            .iter()
+            .rev()
+            .find(|(address, _)| *address == e.address())
+        {
+            Some((_, dest)) => super::facts::rebound(place, dest),
+            None => place,
+        }
     }
 
     fn place_unrebound(&mut self, e: Node<'a>) -> MirPlace {
@@ -627,7 +662,7 @@ impl<'a> Flatten<'a> {
         }
         // A materialized borrow-source temporary's place is its hidden slot,
         // registered under the checker-minted owner when the argument lowered.
-        if let Some(owner) = mojito_checked::checked::materialized_borrow_owner(e.adjustments())
+        if let Some(owner) = e.materialized_owner()
             && let Some(var) = self.owner_vars.get(&owner).copied()
         {
             return MirPlace::root(var, self.var_types.get(&var).cloned());
@@ -2503,8 +2538,11 @@ impl<'a> Flatten<'a> {
     /// `None` for a temporary or an indexed place (write-back to those is refused by
     /// the VM). Distinct from [`Self::try_place`], which emits index evaluations.
     pub(super) fn simple_place(&mut self, e: Node<'a>) -> Option<MirPlace> {
+        if let Some((_, operand)) = e.rebind() {
+            return Some(e.rebound_place(self.simple_place(operand)?));
+        }
         let place = self.simple_place_unrebound(e)?;
-        Some(e.rebound_place(place))
+        Some(self.rebound_operand_place(e, place))
     }
 
     fn simple_place_unrebound(&mut self, e: Node<'a>) -> Option<MirPlace> {
@@ -2556,8 +2594,11 @@ impl<'a> Flatten<'a> {
     /// distinguish a place read (`LoadPlace`) from a temporary/indexed read, and
     /// a partial move (`p.a^`) from an untracked indexed transfer. Emits nothing.
     pub(super) fn pure_field_place(&mut self, e: Node<'a>) -> Option<MirPlace> {
+        if let Some((_, operand)) = e.rebind() {
+            return Some(e.rebound_place(self.pure_field_place(operand)?));
+        }
         let place = self.pure_field_place_unrebound(e)?;
-        Some(e.rebound_place(place))
+        Some(self.rebound_operand_place(e, place))
     }
 
     fn pure_field_place_unrebound(&mut self, e: Node<'a>) -> Option<MirPlace> {
@@ -2592,8 +2633,11 @@ impl<'a> Flatten<'a> {
     }
 
     pub(super) fn try_place(&mut self, e: Node<'a>) -> Option<MirPlace> {
+        if let Some((_, operand)) = e.rebind() {
+            return Some(e.rebound_place(self.try_place(operand)?));
+        }
         let place = self.try_place_unrebound(e)?;
-        Some(e.rebound_place(place))
+        Some(self.rebound_operand_place(e, place))
     }
 
     fn try_place_unrebound(&mut self, e: Node<'a>) -> Option<MirPlace> {
@@ -2859,8 +2903,7 @@ impl<'a> Flatten<'a> {
                 // owner; the binding then aliases that slot exactly like an
                 // owned place (the place branch below resolves the expression
                 // to the slot's root).
-                let materialized =
-                    mojito_checked::checked::materialized_borrow_owner(value.adjustments());
+                let materialized = value.materialized_owner();
                 if let Some(owner) = materialized {
                     let source = self.expr(value);
                     // Reference-context expression lowering may already have
@@ -3865,7 +3908,9 @@ impl<'a> Flatten<'a> {
                 .bind_value(binding, application.clone());
             return;
         }
-        let materialized = value.literal_materialization();
+        let materialized = value
+            .literal_materialization()
+            .map(|(target, _)| target.clone());
         // A literal a vector annotation splats (`comptime v: SIMD[DType.int32,
         // 4] = 1`) is its materialized slot, never the scalar it spells.
         if materialized.as_ref().is_some_and(|ty| {
@@ -3906,7 +3951,9 @@ impl<'a> Flatten<'a> {
         statement_binding: Option<mojito_types::origin::OwnerId>,
         src: Reg,
     ) {
-        let materialized = value.literal_materialization();
+        let materialized = value
+            .literal_materialization()
+            .map(|(target, _)| target.clone());
         self.bind_comptime_register(name, value, statement_binding, materialized, src);
     }
 
@@ -4145,8 +4192,8 @@ impl<'a> Flatten<'a> {
                 .as_ref()
                 .is_some_and(|place| self.hir_place_holds_reference(place))
                 || self
-                    .hir_node(expression)
-                    .adjustments
+                    .handle(expression)
+                    .adjustments()
                     .iter()
                     .any(|adjustment| {
                         matches!(

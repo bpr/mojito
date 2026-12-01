@@ -5402,7 +5402,10 @@ impl Checker {
             return;
         };
         let mut record = self.record_at(index.source_span());
-        if record.adjustment.is_none() && value.as_constant().is_none() {
+        if record.adjustment.is_none()
+            && record.implicit_operation.is_none()
+            && value.as_constant().is_none()
+        {
             record.adjustment = Some(Box::new(
                 mojito_checked::checked::SemanticAdjustment::ParamValue {
                     value,

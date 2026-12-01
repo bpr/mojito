@@ -1,4 +1,5 @@
 use mojito::Ty;
+use mojito::checked::{CheckedOp, ImplicitOp};
 use mojito::{
     CheckedSource, Compiler, CompilerError, Lexer, Parser, SemanticAdjustment, TypeError, check,
     parse,
@@ -6651,8 +6652,15 @@ fn multi_indexer_normalization_uses_each_argument_position() {
     let normalizations = checked
         .expressions()
         .iter()
-        .flat_map(|expression| &expression.adjustments)
-        .filter(|adjustment| matches!(adjustment, SemanticAdjustment::IndexNormalization { .. }))
+        .filter(|expression| {
+            matches!(
+                expression.op,
+                CheckedOp::Implicit {
+                    op: ImplicitOp::IndexOf { .. },
+                    ..
+                }
+            )
+        })
         .count();
     assert_eq!(normalizations, 2);
 
@@ -6911,7 +6919,7 @@ fn raising_iter_normalization_obeys_the_enclosing_effect_context() {
 /// A truthiness test is its operand's `x.__bool__()` call, as upstream's
 /// IR generation emits it: a raising `__bool__` needs a raising context in
 /// a condition and under `not` alike, and its contract rides on the
-/// operand's `Truthiness` record.
+/// `Truthy` node wrapping the operand.
 #[test]
 fn truthiness_test_is_a_bool_call_in_the_enclosing_effect_context() {
     let declarations = "struct R(Movable):\n    var v: Int\n    def __init__(out self, v: Int):\n        self.v = v\n    def __bool__(self) raises -> Bool:\n        return self.v != 0\n\n";
@@ -6933,9 +6941,11 @@ fn truthiness_test_is_a_bool_call_in_the_enclosing_effect_context() {
     ))
     .expect("a raising `__bool__` in a raising condition checks");
     let calls: Vec<_> = own_expressions(&checked)
-        .flat_map(|expression| expression.adjustments.iter())
-        .filter_map(|adjustment| match adjustment {
-            SemanticAdjustment::Truthiness(Some(call)) => Some(call.call.target.clone()),
+        .filter_map(|expression| match &expression.op {
+            CheckedOp::Implicit {
+                op: ImplicitOp::Truthy(Some(call)),
+                ..
+            } => Some(call.call.target.clone()),
             _ => None,
         })
         .collect();
@@ -10727,13 +10737,13 @@ fn scalar_construction_from_a_literal_binds_the_declared_initializer() {
     // pin, rather than materializing the literal by a checker rule.
     let checked = checked_with_std("def main():\n    print(UInt(7))\n").expect("check");
     assert!(!own_expressions(&checked).any(|expression| {
-        expression.adjustments.iter().any(|adjustment| {
-            matches!(
-                adjustment,
-                SemanticAdjustment::MaterializeLiteral { .. }
-                    | SemanticAdjustment::ConvertedArgument
-            )
-        })
+        matches!(
+            expression.op,
+            CheckedOp::Implicit {
+                op: ImplicitOp::Materialize { .. },
+                ..
+            }
+        )
     }));
     assert!(own_expressions(&checked).any(|expression| expression.ty == Some(Ty::uint())));
 }

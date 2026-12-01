@@ -125,8 +125,8 @@ impl<'a> Flatten<'a> {
         self.lower_call_argument_with(expression, CheckedCallArgumentSource::Positional(0))
     }
 
-    /// The operand of truthiness test `operand`, the receiver of its
-    /// `__bool__` call: a `read self` of a type the check proved
+    /// The receiver `operand` of a truthiness test's `__bool__` call
+    /// `truthiness`: a `read self` of a type the check proved
     /// register-passable (`RegisterPassableRead`) is read as a value, and
     /// any other is the immutable address of its place, or of the storage
     /// a temporary is materialized in, as upstream's `lit.call` takes the
@@ -134,11 +134,13 @@ impl<'a> Flatten<'a> {
     /// place's mutable address. A result slot an `and`/`or` or a ternary
     /// forwards is read where it lies: the test borrows the temporary
     /// rather than taking it.
-    pub(super) fn truthiness_operand(&mut self, operand: Node<'a>) -> Reg {
+    pub(super) fn truthiness_operand(
+        &mut self,
+        operand: Node<'a>,
+        truthiness: Option<&'a mojito_checked::checked::CheckedTruthinessCall>,
+    ) -> Reg {
         use mojito_types::origin::Mutability;
-        let call = operand
-            .truthiness_call()
-            .map(|truthiness| &*truthiness.call);
+        let call = truthiness.map(|truthiness| &*truthiness.call);
         let register_passable = operand.register_passable_read();
         let by_address = call.map_or_else(
             || (!register_passable).then_some(Mutability::Immutable),
@@ -520,9 +522,7 @@ impl<'a> Flatten<'a> {
     /// the setup then moves would leave later reads of the slot ahead of
     /// its definition.
     fn reads_materialized_temporary(&self, expression: Node<'a>) -> bool {
-        let materialized = |node: Node<'a>| {
-            mojito_checked::checked::materialized_borrow_owner(node.adjustments()).is_some()
-        };
+        let materialized = |node: Node<'a>| node.materialized_owner().is_some();
         materialized(expression)
             || self.place_chain(expression).into_iter().any(|node| {
                 materialized(node)
@@ -536,6 +536,10 @@ impl<'a> Flatten<'a> {
     /// that are values rather than reads (callables, closures, pointer
     /// handles, folded constants, materialized borrow slots).
     fn setup_read(&mut self, expression: Node<'a>) -> bool {
+        // A literal's materialization is read where the literal lies.
+        let expression = expression
+            .literal_materialization()
+            .map_or(expression, |(_, literal)| literal);
         self.reads_value(expression)
             && self.simple_place(expression).is_some_and(|place| {
                 place.through.is_none()
@@ -684,8 +688,8 @@ impl<'a> Flatten<'a> {
 
     /// Whether the body defines `value` as a fresh value of its own: a call
     /// or getter result not returned by reference, a copy, a construction,
-    /// a pointer formed from a place, or a constant. A slot's forward or move is not: its loans stay with
-    /// the slot.
+    /// a pointer formed from a place, a constant, or a value `rebind` of
+    /// one. A slot's forward or move is not: its loans stay with the slot.
     fn owned_temporary(&self, value: Reg) -> bool {
         self.f
             .body
@@ -693,6 +697,10 @@ impl<'a> Flatten<'a> {
             .iter()
             .rev()
             .any(|instruction| match instruction {
+                MirInstr::Rebind {
+                    dest,
+                    value: source,
+                } => *dest == value && self.owned_temporary(*source),
                 MirInstr::Call { dest, .. }
                 | MirInstr::CallIndirect { dest, .. }
                 | MirInstr::CopyValue { dest, .. }
@@ -1004,12 +1012,12 @@ impl<'a> Flatten<'a> {
         // parameter) materializes inside the conversion lowering instead: the
         // slot holds the unconverted source and the callee receives the view.
         // An `Indexer` normalized to `Int` likewise passes its result.
-        let converted = expression.implicit_conversion().is_some()
-            || expression.index_normalization().is_some();
+        let converted =
+            expression.implicit_conversion().is_some() || expression.is_index_normalization();
         // A register-passable `read` operand passes by value with no
         // storage, as upstream passes it (a compile-time value as its
         // constant): nothing borrows a slot for it.
-        if let Some(owner) = mojito_checked::checked::materialized_borrow_owner(adjustments)
+        if let Some(owner) = expression.materialized_owner()
             && !converted
         {
             if self.register_passable_read_binding(expression) {
@@ -1961,14 +1969,13 @@ impl<'a> Flatten<'a> {
             .args()
             .first()
             .expect("a checked field_ref call has its one argument");
-        let mut place =
-            match mojito_checked::checked::materialized_borrow_owner(argument.adjustments()) {
-                Some(owner) if !self.owner_vars.contains_key(&owner) => self
-                    .materialize_borrow_source(argument, owner)
-                    .1
-                    .unwrap_or_else(|| self.place(argument)),
-                _ => self.place(argument),
-            };
+        let mut place = match argument.materialized_owner() {
+            Some(owner) if !self.owner_vars.contains_key(&owner) => self
+                .materialize_borrow_source(argument, owner)
+                .1
+                .unwrap_or_else(|| self.place(argument)),
+            _ => self.place(argument),
+        };
         let projection = match step {
             mojito_checked::checked::ReflectedFieldStep::Named(name) => Proj::Field(name.clone()),
             mojito_checked::checked::ReflectedFieldStep::At(index) => Proj::FieldAt(index.clone()),
@@ -1998,9 +2005,7 @@ impl<'a> Flatten<'a> {
         }
         // A temporary receiver the checker materialized (the result borrows
         // it: `ref[self]`) lives in its hidden slot for the statement.
-        if let Some(owner) =
-            mojito_checked::checked::materialized_borrow_owner(expression.adjustments())
-        {
+        if let Some(owner) = expression.materialized_owner() {
             return self.materialize_borrow_source(expression, owner);
         }
         if let Some(place) = self.materialize_reference_result_place(expression) {
@@ -2555,9 +2560,7 @@ impl<'a> Flatten<'a> {
     /// value. `None`, emitting nothing, for a reference result or a
     /// materialized borrow source.
     fn temporary_root_place(&mut self, object: Node<'a>) -> Option<MirPlace> {
-        if object.reference_result().is_some()
-            || mojito_checked::checked::materialized_borrow_owner(object.adjustments()).is_some()
-        {
+        if object.reference_result().is_some() || object.materialized_owner().is_some() {
             return None;
         }
         let slot = match self.expr_c(object) {
@@ -2576,7 +2579,7 @@ impl<'a> Flatten<'a> {
         &mut self,
         identifier: Node<'a>,
     ) -> Option<MirPlace> {
-        let owner = mojito_checked::checked::materialized_borrow_owner(identifier.adjustments())?;
+        let owner = identifier.materialized_owner()?;
         if let Some(variable) = self.owner_vars.get(&owner).copied() {
             return Some(self.hidden_slot_place(variable));
         }
@@ -2818,7 +2821,6 @@ impl<'a> Flatten<'a> {
         &mut self,
         expression: Node<'a>,
         value: Reg,
-        adjustments: &[mojito_checked::checked::SemanticAdjustment],
         converted: bool,
         reads: bool,
     ) -> Option<(Reg, Option<MirPlace>)> {
@@ -2835,7 +2837,7 @@ impl<'a> Flatten<'a> {
         // `$conv_view_r` slot by the conversion lowering; a second anchor
         // would duplicate that loan.
         let anchored_by_conversion = converted
-            && (mojito_checked::checked::materialized_borrow_owner(adjustments).is_some()
+            && (expression.materialized_owner().is_some()
                 || self
                     .conversion_view_loans
                     .contains_key(&expression.address()));
@@ -2917,7 +2919,7 @@ impl<'a> Flatten<'a> {
         if !base.is_fresh_temporary() {
             return None;
         }
-        let owner = mojito_checked::checked::materialized_borrow_owner(base.adjustments())?;
+        let owner = base.materialized_owner()?;
         self.materialize_borrow_source(base, owner).1
     }
 
@@ -3076,6 +3078,10 @@ impl<'a> Flatten<'a> {
         &mut self,
         expression: Node<'a>,
     ) -> Option<(Reg, Option<MirPlace>)> {
+        // A `rebind` is read where its operand lies, retyped.
+        if let Some(read) = self.through_rebind(expression, Self::lower_borrowed_read_operand) {
+            return read;
+        }
         if let Some((object, _)) = expression.index_operands() {
             return self.lower_borrowed_element_read(expression, object);
         }
@@ -3236,13 +3242,9 @@ impl<'a> Flatten<'a> {
         };
         let value = match self.operand_expr_c(expression) {
             CValue::Value(value) => {
-                if let Some((read, place)) = self.anchor_temporary_argument(
-                    expression,
-                    value,
-                    expression.adjustments(),
-                    converted,
-                    reads,
-                ) {
+                if let Some((read, place)) =
+                    self.anchor_temporary_argument(expression, value, converted, reads)
+                {
                     return (read, place.filter(|_| by_address));
                 }
                 match self.loaned_call_result(expression, value) {

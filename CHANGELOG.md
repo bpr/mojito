@@ -8,6 +8,18 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- An operand's simple conversions are now operations of their own: a
+  literal's materialization, a function's inflation at a `def(...)` bound,
+  an index normalization, a `rebind`, and a truthiness test are each a
+  checked node (`CheckedOp::Implicit` over an `ImplicitOp`) the seal wraps
+  around the operand's, as upstream's emitter emits each as an op on the
+  operand's value, and the `SemanticAdjustment`s `MaterializeLiteral`,
+  `InflateFunction`, `IndexNormalization`, `Rebind`, and `Truthiness` are
+  gone, with the unproduced `ScalarCast` and `ConvertedArgument`. A
+  `rebind` of a temporary method receiver, which lowering used to drop,
+  is now applied. The package format is `mojito-package 300`. Output is
+  unchanged (R2709).
+
 - A binder no argument decides yet is now its own declaration reference,
   as upstream's undecided parameter is its `#kgen.param.decl.ref`,
   instead of a constant `CtValue::Deferred` slot, which is gone: no

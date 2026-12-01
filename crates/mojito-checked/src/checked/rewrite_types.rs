@@ -22,7 +22,7 @@ use super::{
     CheckedStmtOp, CheckedStorageField, CheckedStruct, CheckedSubscriptWriteBack, CheckedTables,
     CheckedTarget, CheckedTargetKind, CheckedTruthinessCall, CheckedTupleUnpackElement,
     ComptimeIteration, ConformanceFacts, ConversionMaterialization, DeclarationEffect, EffectFacts,
-    IterationProtocol, OmittedSliceOperand, ReflectedFieldStep, SemanticAdjustment,
+    ImplicitOp, IterationProtocol, OmittedSliceOperand, ReflectedFieldStep, SemanticAdjustment,
 };
 use crate::declaration::{
     ParameterizedAssociatedType, ParameterizedAssociatedValue, TraitDeclaration, TraitRequirement,
@@ -433,6 +433,27 @@ impl RewriteTypes for CheckedTruthinessCall {
     }
 }
 
+impl RewriteTypes for ImplicitOp {
+    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+        match self {
+            Self::Inflate { ty, signature }
+            | Self::Rebind {
+                operand: ty,
+                dest: signature,
+            } => {
+                ty.rewrite_types(rewrite);
+                signature.rewrite_types(rewrite);
+            }
+            Self::Materialize {
+                target,
+                materialized: _,
+            } => target.rewrite_types(rewrite),
+            Self::Truthy(call) => call.rewrite_types(rewrite),
+            Self::IndexOf { method: _ } => {}
+        }
+    }
+}
+
 impl RewriteTypes for ReflectedFieldStep {
     fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
         match self {
@@ -447,14 +468,6 @@ impl RewriteTypes for ReflectedFieldStep {
 impl RewriteTypes for SemanticAdjustment {
     fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
         match self {
-            Self::Rebind {
-                operand: ty,
-                dest: signature,
-            }
-            | Self::InflateFunction { ty, signature } => {
-                ty.rewrite_types(rewrite);
-                signature.rewrite_types(rewrite);
-            }
             Self::ConstructType { ty } => ty.rewrite_types(rewrite),
             Self::SelectedCall(f0) => f0.rewrite_types(rewrite),
             Self::AugmentedSubscript(f0) => f0.rewrite_types(rewrite),
@@ -485,9 +498,6 @@ impl RewriteTypes for SemanticAdjustment {
             Self::ConversionResultType(f0) => {
                 f0.rewrite_types(rewrite);
             }
-            Self::Truthiness(f0) => {
-                f0.rewrite_types(rewrite);
-            }
             Self::ConversionRaises(f0) => {
                 f0.rewrite_types(rewrite);
             }
@@ -499,12 +509,6 @@ impl RewriteTypes for SemanticAdjustment {
             }
             Self::ConversionMaterializesSource(f0) | Self::RaiseConversion(f0) => {
                 f0.rewrite_types(rewrite);
-            }
-            Self::MaterializeLiteral {
-                target,
-                materialized: _,
-            } => {
-                target.rewrite_types(rewrite);
             }
             Self::ReferenceResult { reference } => {
                 reference.rewrite_types(rewrite);
@@ -686,9 +690,6 @@ impl RewriteTypes for SemanticAdjustment {
             Self::ResolveCallable(_)
             | Self::ConstructTypeParam { param: _ }
             | Self::ConstructPackElement { pack: _ }
-            | Self::ConvertedArgument
-            | Self::ScalarCast(_)
-            | Self::IndexNormalization { target: _ }
             | Self::ImplicitConversion(_)
             | Self::BorrowShared
             | Self::BorrowMutable
@@ -849,6 +850,7 @@ impl RewriteTypes for CheckedOp {
             } => {
                 clauses.rewrite_types(rewrite);
             }
+            Self::Implicit { op, operand: _ } => op.rewrite_types(rewrite),
             Self::Int(_)
             | Self::Float(_)
             | Self::Bool(_)
@@ -1433,10 +1435,16 @@ mod tests {
     }
 
     #[test]
-    fn rewrites_a_node_type_and_its_adjustments() {
+    fn rewrites_a_node_type_its_op_and_its_adjustments() {
         let mut node = CheckedExpr {
             id: CheckedNodeId::default(),
-            op: CheckedOp::Bool(true),
+            op: CheckedOp::Implicit {
+                op: ImplicitOp::Materialize {
+                    target: Ty::int(),
+                    materialized: None,
+                },
+                operand: CheckedNodeId::default(),
+            },
             span: (3, 7),
             source: None,
             syntax_id: mojito_common::token::SyntaxId(0),
@@ -1446,10 +1454,7 @@ mod tests {
             category: ValueCategory::Place,
             binding: None,
             effects: EffectFacts::default(),
-            adjustments: vec![SemanticAdjustment::MaterializeLiteral {
-                target: Ty::int(),
-                materialized: None,
-            }],
+            adjustments: vec![SemanticAdjustment::ConstructType { ty: Ty::int() }],
             comprehension_bindings: Vec::new(),
             call_transfers: Vec::new(),
         };
@@ -1460,8 +1465,15 @@ mod tests {
             Some(TyKind::Tuple(vec![Ty::bool()]).into())
         );
         assert!(matches!(
+            &node.op,
+            CheckedOp::Implicit {
+                op: ImplicitOp::Materialize { target, .. },
+                ..
+            } if *target == Ty::bool()
+        ));
+        assert!(matches!(
             node.adjustments.as_slice(),
-            [SemanticAdjustment::MaterializeLiteral { target, .. }] if *target == Ty::bool()
+            [SemanticAdjustment::ConstructType { ty }] if *ty == Ty::bool()
         ));
     }
 }

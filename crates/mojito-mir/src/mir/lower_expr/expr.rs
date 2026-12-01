@@ -56,8 +56,11 @@ pub(in crate::mir) fn struct_operator_method(
 
 impl<'a> Flatten<'a> {
     /// Lower `node` without its adjustments, by the family its op names:
-    /// each reads its operands off the handle.
+    /// each reads its operands off the handle. The implicit operations on
+    /// a value are its conversions too: their operand's own value is
+    /// lowered.
     pub(in crate::mir) fn expr_unconverted(&mut self, node: Node<'a>) -> Reg {
+        let node = node.core();
         // The `comptime assert`s of the builtin dunders and constructors
         // `node` applies, for each reached instance to judge.
         for adjustment in node.adjustments() {
@@ -893,9 +896,11 @@ impl<'a> Flatten<'a> {
         // `not x` over anything but a `Bool` is `not x.__bool__()`, as
         // upstream's IR generation emits it: the check marked its operand a
         // truthiness test, so the negation is scalar on both backends.
-        if op == PrefixOp::Not && value.is_truthiness_test() {
-            let receiver = self.truthiness_operand(value);
-            let truth = self.truthiness_test(value, receiver);
+        if op == PrefixOp::Not
+            && let Some((call, operand)) = value.truthiness()
+        {
+            let receiver = self.truthiness_operand(operand, call);
+            let truth = self.truthiness_test(operand, call, receiver);
             let d = self.fresh_typed(node.location(), None, Ty::bool());
             self.emit(MirInstr::UnOp {
                 op,

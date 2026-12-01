@@ -2499,8 +2499,8 @@ therefore exact, subject only to the compiler's explicit exponent/shift resource
 quota.
 
 Contextual typing selects the one transition to a runtime scalar. The checker
-records `SemanticAdjustment::MaterializeLiteral(target)`, HIR retains that
-decision, and MIR converts the literal at the target's `!kgen.simd` storage
+records the literal's materialization, which the seal makes an
+`ImplicitOp::Materialize { target }` node wrapping the literal's, and MIR converts the literal at the target's `!kgen.simd` storage
 (`MaterializeLiteral { value, target: storage }`) and `struct.create`s the
 scalar over it, as `SIMD.__init__(IntLiteral)` writes
 `#pop.int_literal_convert` at `Self._mlir_type`; the verifier requires an
@@ -3167,10 +3167,20 @@ final: the seal composes each node's op with its facts and its
 declaration's sites (a call's parameters as its binder laid them out, a
 subscript's key, a type value's type, a symbol and signature, a match's
 and a `case`'s plan), puts each spelled sugar's construction in its place,
-splices the check's desugars into every body, and numbers the nodes
-post-order, through the composition helpers in `checked.rs`
-(`expression_node`, `apply_spelled`, `parameter_layout`, and
-`Signatures`). An occurrence the check emitted no node or op for is an
+wraps each node in a node per implicit operation the check applied to its
+value (`CheckedOp::Implicit` over an `ImplicitOp`: a literal's
+materialization, a function's inflation, an index normalization, a
+`rebind`, and a truthiness test, innermost first, at the operand's
+location and typed by the operation's result), so the parent's operand
+names the outermost, as upstream's emitter emits each such op on the
+operand's value, splices the check's desugars into every body, and
+numbers the nodes post-order, through the composition helpers in
+`checked.rs` (`expression_node`, `implicit_ops`, `implicit_node`,
+`apply_spelled`, `parameter_layout`, and `Signatures`). MIR lowers an
+implicit operation by its op; until the facts left on its operand are
+ops of their own (`docs/implicit-operations-plan.md`), a wrapper's MIR
+handle reads its operand's remaining adjustments and checked type
+(`Node::core`). An occurrence the check emitted no node or op for is an
 `InvariantViolation` naming the first one, never a placeholder in the
 tables; a spelled-construction record on a sugar the seal does not
 replace is one too, so no emitted node reaches the tables as a record.
@@ -5841,8 +5851,9 @@ as upstream binds `F` in `apply(dbl)` to `inflated$<signature>` with
 bound (`Checker::callable_bound_argument`), synthesizing one field-less
 struct per signature whose `__CALL__` value parameter names the callee
 (`Checker::register_inflated_function`, held in the declaration table's
-synthesized tier, `DeclarationTable::synthesize`), and records
-`SemanticAdjustment::InflateFunction`, which MIR lowers as an empty
+synthesized tier, `DeclarationTable::synthesize`), and records the
+inflation, which the seal makes an `ImplicitOp::Inflate` node wrapping the
+reference's, which MIR lowers as an empty
 `MakeStruct` and declares the struct from (`inflated_function_declarations`,
 `mir.rs`). A capture-free nested `def` or lambda inflates too, its
 `__CALL__` the nested generator applied to the enclosing binders
@@ -7372,11 +7383,11 @@ current Mojo:
   condition reads it for its `x.__bool__()` test (`condition_value` over
   `truthiness_operand`, which passes an operand the check did not prove
   register-passable, `SemanticAdjustment::RegisterPassableRead` on the
-  `Truthiness` node, as the address of its place or storage, the
+  operand an `ImplicitOp::Truthy` node wraps, as the address of its place or storage, the
   `!lit.ref` upstream's `x.__bool__()` takes, and reads a register-passable
   named place `Checker::record_truthiness` marked `BorrowReadArgument`
   where it lies; the check types the test as that method call and carries
-  its contract on the operand, `checked::CheckedTruthinessCall`, so a
+  its contract on the `Truthy` node, `checked::CheckedTruthinessCall`, so a
   raising `__bool__` raises from a condition, a `not`, or an `and`/`or`
   operand as upstream's does), and a discarded
   statement leaves it dead at its definition (`discard_result`). The call
@@ -8728,10 +8739,10 @@ point where a slot declared in a loop is uninitialized again.
   `SIMD.__init__(*elems: Scalar[dtype])`), each element a literal, a
   one-lane constant of its dtype, or a `Bool` into a `bool` vector, a built-in scalar conversion
   (`MirInstr::ScalarCast`, `scalar.cast`: the `pop.cast` or compare
-  upstream's inlined `SIMD.__init__` and `Bool.__init__` leave, which the
-  check records as `SemanticAdjustment::ScalarCast` over a scalar operand
-  and the elaborator writes for a conversion a template spelled over a
-  type parameter at a scalar instance), and an identity
+  upstream's inlined `SIMD.__init__` and `Bool.__init__` leave, which a
+  truthiness test of a scalar lowers to and the elaborator writes for a
+  conversion a template spelled over a type parameter at a scalar
+  instance), and an identity
   copy, over values whose constant kind is the one their register's type
   names. A conversion folds by `CtValue::folded_conversion` over
   `ct::convert_lane`, the rule the VM's `runtime::builtin_convert` and the

@@ -1,8 +1,8 @@
 # Implicit Operations Become Nodes: Staged Plan
 
 **Status:** plan recorded 2026-11-29 at `403f3f4a9`, after Redesign C's
-first half (R764–R769, R2567–R2579) and Redesign B (B1–B3) landed. No
-slice has landed. The scheduled tasks are on
+first half (R764–R769, R2567–R2579) and Redesign B (B1–B3) landed. C2a
+(R2709) landed 2026-12-01; no other slice has. The scheduled tasks are on
 [`docs/roadmap.md`](roadmap.md)'s `mojo-shape` track, R2709–R2723, one
 entry per slice below, chained by their Depends bullets. This document is
 their design record. Update it as slices land.
@@ -206,6 +206,36 @@ slice updates `docs/architecture.md`'s checked-handoff section and
 `docs/symbol-map.md` for the ops it adds.
 
 ### C2a. Wrapping, and the simple conversions (R2709)
+
+Landed 2026-12-01. `emit-mir` of 3460 of the corpus's 3461 fixtures is
+byte-identical; in `implicit_conversion_own_parameters.mojo` the value
+`rebind` of a temporary method receiver (`rebind[Self.E](Int(x)).copy()`),
+which the receiver path used to drop, is now applied, as at the pin, and
+its output is unchanged. As built:
+
+- `CheckedOp::Implicit { op: ImplicitOp, operand }`, with the ops
+  `Inflate`, `IndexOf`, `Materialize`, `Rebind`, and `Truthy`. The seal
+  composes them from the facts on the operand's node (`implicit_ops`):
+  the check records a materialization or an inflation as
+  `NodeFacts::implicit_operation`, and keeps its truthiness, `rebind`,
+  and index-normalization facts, rather than a separate
+  `EmittedExpr::implicit` list.
+- `ScalarCast` and `ConvertedArgument` had no producer left, so they
+  went with no op.
+- A wrapper copies its operand's `binding_ty`: the value a binding is
+  initialized with is the outermost.
+- While the operand's other facts are adjustments, MIR's handle of a
+  wrapper reads its operand's adjustments and type (`Node::core`),
+  `expr_unconverted` lowers the core, a lifted application under wrappers
+  and a closed `comptime if` condition are read off the core
+  (`CheckedTables::core`), and a literal's materialization is read at
+  call setup where the literal lies. R2723 deletes the forwarding with the
+  last adjustment.
+- A `rebind` reads its operand's place retyped while its operand lowers
+  (`Flatten::through_rebind`), as a value, a reference handle, and a
+  borrowed read, and a value `rebind` of a fresh temporary is one.
+- A lifted application under wrappers is lifted with them: its thunk
+  returns the outermost one's value.
 
 - Builds the wrapping mechanism.
 - Deletes `MaterializeLiteral`, `ScalarCast`, `ConvertedArgument`,

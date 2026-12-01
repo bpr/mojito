@@ -662,6 +662,12 @@ impl Lower {
                 place.ty = ty;
                 Some(place)
             }
+            // A `rebind` of a place denotes the place's storage; MIR
+            // retypes it to the rebind's target.
+            CheckedOp::Implicit {
+                op: mojito_checked::checked::ImplicitOp::Rebind { .. },
+                operand,
+            } => self.checked_place(self.checked.expression(*operand)?),
             _ => None,
         }
     }

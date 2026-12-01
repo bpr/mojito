@@ -9,7 +9,9 @@
 //!
 //! A node's op is set when the node is allocated, from its syntax, with its
 //! operands the nodes allocated for its operands (`ops`), and never changes:
-//! what the check decides later is a fact on the node. So a probe's
+//! what the check decides later is a fact on the node, and the seal wraps
+//! the node in a node per implicit operation those facts decide on its
+//! value (`CheckedOp::Implicit`), so lowering sees each as an op. So a probe's
 //! roll-back drops the nodes it allocated, ops and all, and restores only
 //! records.
 //!

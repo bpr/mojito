@@ -901,14 +901,14 @@ impl Checker {
         });
         self.clear_fact(&value_source, |facts| facts.conversion_source_borrow.take());
         self.clear_fact(&value_source, |facts| facts.ty.take());
-        if matches!(
-            self.emitter
-                .borrow()
-                .get(&value_source)
-                .and_then(|facts| facts.adjustment.as_deref()),
-            Some(mojito_checked::checked::SemanticAdjustment::MaterializeLiteral { .. })
-        ) {
-            self.clear_fact(&value_source, |facts| facts.adjustment.take());
+        if self
+            .emitter
+            .borrow()
+            .get(&value_source)
+            .and_then(mojito_checked::checked::NodeFacts::literal_materialization)
+            .is_some()
+        {
+            self.clear_fact(&value_source, |facts| facts.implicit_operation.take());
         }
         self.clear_flag(&value_source, |facts| &mut facts.read_temporary_argument);
         self.unconsumed_temporaries

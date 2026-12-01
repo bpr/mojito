@@ -3,7 +3,7 @@
 //! attributes are its facts ([`super::facts`]).
 
 use mojito_checked::checked::{
-    CheckedExpr, CheckedNodeId, CheckedOp, CheckedParamArg, CheckedTables,
+    CheckedExpr, CheckedNodeId, CheckedOp, CheckedParamArg, CheckedTables, ImplicitOp,
 };
 use mojito_common::token::SourceSpan;
 use mojito_hir::hir::HirExpr;
@@ -51,6 +51,31 @@ impl<'a> Node<'a> {
 
     pub(super) const fn op(self) -> &'a CheckedOp {
         &self.checked.op
+    }
+
+    /// The implicit operation this node is, and the node whose value it
+    /// applies to ([`CheckedOp::Implicit`]).
+    pub(super) fn implicit(self) -> Option<(&'a ImplicitOp, Self)> {
+        match self.op() {
+            CheckedOp::Implicit { op, .. } => Some((op, self.operand(0)?)),
+            _ => None,
+        }
+    }
+
+    /// The anonymous owner this node's temporary materializes as
+    /// ([`CheckedTables::materialized_borrow_owner`]).
+    pub(super) fn materialized_owner(self) -> Option<mojito_types::origin::OwnerId> {
+        self.tables.materialized_borrow_owner(self.id())
+    }
+
+    /// The node this node's implicit operations apply to: itself when it
+    /// is none.
+    pub(super) fn core(self) -> Self {
+        let mut node = self;
+        while let Some((_, operand)) = node.implicit() {
+            node = operand;
+        }
+        node
     }
 
     /// The occurrence this node was checked at.

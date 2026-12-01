@@ -4,6 +4,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::{LangItem, LangMethod};
+use mojito_checked::checked::ImplicitOp;
 use mojito_types::origin::Mutability;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
@@ -159,16 +160,45 @@ impl<'a> Flatten<'a> {
 
     pub(in crate::mir) fn expr(&mut self, e: Node<'a>) -> Reg {
         let result = self.expr_with_adjustments(e);
-        let result = match e.rebind_target() {
-            Some((operand, dest)) => self.rebind_value(e, result, operand, dest),
-            None => result,
-        };
         // An emit-site type (a conversion result, a closure value) is more
         // precise than the source expression's pre-adjustment checked type.
         if let Some(ty) = e.ty() {
             self.f.reg_types.entry(result.0).or_insert(ty);
         }
         result
+    }
+
+    /// The value of implicit operation `op` on `operand`'s value, node `e`
+    /// ([`mojito_checked::checked::CheckedOp::Implicit`]).
+    fn implicit_value(&mut self, e: Node<'a>, op: &'a ImplicitOp, operand: Node<'a>) -> Reg {
+        match op {
+            // A function inflated where it binds a `def(...)` bound is its
+            // inflated type's value, which has no field.
+            ImplicitOp::Inflate { ty, .. } => {
+                let dest = self.fresh_typed(e.location(), None, ty.clone());
+                self.emit(MirInstr::MakeStruct {
+                    dest,
+                    fields: Vec::new(),
+                });
+                dest
+            }
+            ImplicitOp::IndexOf { method } => self.index_of(e, method, operand),
+            ImplicitOp::Materialize { target, .. } => {
+                let value = self.expr_with_adjustments(operand);
+                if let Some(source) = operand.ty() {
+                    self.f.reg_types.entry(value.0).or_insert(source);
+                }
+                self.materialize_literal(value, target, e.location())
+            }
+            // The operand's place, where it has one, is read retyped.
+            ImplicitOp::Rebind { operand: ty, dest } => {
+                let value = self
+                    .through_rebind(e, Self::expr_with_adjustments)
+                    .unwrap_or_else(|| self.expr_with_adjustments(operand));
+                self.rebind_value(e, value, ty.clone(), dest.clone())
+            }
+            ImplicitOp::Truthy(_) => self.condition_value(e),
+        }
     }
 
     /// `rebind[dest](e)` read as a value: `value` holds the operand at its
@@ -187,25 +217,47 @@ impl<'a> Flatten<'a> {
         rebound
     }
 
+    /// `e`, the normalization of `Indexer` `operand` through `method`, its
+    /// `__mlir_index__`: the operand is evaluated exactly once, and the
+    /// `index` it returns casts to `Int`, as upstream's `index(idx)` does.
+    /// The method may be concrete or an abstract trait-dispatch symbol;
+    /// `MethodCall` retargets the latter from the runtime receiver while
+    /// preserving the selected signature. Its `read` receiver binds a named
+    /// memory-only Indexer where it lies.
+    fn index_of(&mut self, e: Node<'a>, method: &str, operand: Node<'a>) -> Reg {
+        let recv = operand
+            .ty()
+            .filter(super::super::calls::owns_droppable_storage)
+            .and_then(|_| self.read_in_place(operand))
+            .map_or_else(|| self.expr_with_adjustments(operand), |(value, _)| value);
+        if let Some(source) = operand.ty() {
+            self.f.reg_types.entry(recv.0).or_insert(source);
+        }
+        let dest = self.fresh_typed(e.location(), None, Ty::index());
+        self.emit(MirInstr::MethodCall {
+            dest,
+            recv,
+            method: "__mlir_index__".to_string(),
+            resolved: Some(SymbolRef::new(method)),
+            raises: None,
+            reference_result: None,
+            result_adapter: None,
+            args: Vec::new(),
+            recv_writes: false,
+            receiver_convention: None,
+            capture_accesses: Vec::new(),
+            param_arg_regs: Vec::new(),
+            param_decls: Vec::new(),
+            instantiated_args: Vec::new(),
+            spread: None,
+            refined_bound: None,
+        });
+        self.int_from_index(dest, e.location())
+    }
+
     pub(in crate::mir) fn expr_with_adjustments(&mut self, e: Node<'a>) -> Reg {
-        // A function inflated where it binds a `def(...)` bound is its
-        // inflated type's value, which has no field.
-        if let Some(ty) = e
-            .adjustments()
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::InflateFunction { ty, .. } => {
-                    Some(ty.clone())
-                }
-                _ => None,
-            })
-        {
-            let dest = self.fresh_typed(e.location(), None, ty);
-            self.emit(MirInstr::MakeStruct {
-                dest,
-                fields: Vec::new(),
-            });
-            return dest;
+        if let Some((op, operand)) = e.implicit() {
+            return self.implicit_value(e, op, operand);
         }
         if e.adjustments().iter().any(|adjustment| {
             matches!(
@@ -216,12 +268,8 @@ impl<'a> Flatten<'a> {
         }) {
             return self.reference_handle(e);
         }
-        // A conversion of an index-normalized source applies after the
-        // normalization below; every other conversion reads its source here,
-        // a reference result included.
-        if e.index_normalization().is_none()
-            && let Some(target) = e.implicit_conversion()
-        {
+        // A conversion reads its source here, a reference result included.
+        if let Some(target) = e.implicit_conversion() {
             // A view-constructor conversion (`BorrowConversionSource`) binds
             // its `ref [origin]` parameter to the source's caller place, and
             // the result register keeps the source root's provenance so the
@@ -233,9 +281,7 @@ impl<'a> Flatten<'a> {
             // register-passable one) whose place the constructor borrows.
             let adjustments = e.adjustments();
             let mut read_place = None;
-            let (argument, source_place) = if let Some(owner) =
-                mojito_checked::checked::materialized_borrow_owner(adjustments)
-            {
+            let (argument, source_place) = if let Some(owner) = e.materialized_owner() {
                 let value = self.expr_unconverted(e);
                 // The slot holds the source at its own checked type (a
                 // constructor call's register is typed at its emit site).
@@ -274,49 +320,6 @@ impl<'a> Flatten<'a> {
         }
         if let Some(value) = self.reference_result_value(e) {
             return value;
-        }
-        if let Some(target) = e.index_normalization() {
-            // The source Indexer is evaluated exactly once. The checked target
-            // may be concrete or an abstract trait-dispatch symbol; MethodCall
-            // already retargets the latter from the runtime receiver while
-            // preserving the selected signature. The `index` it returns
-            // casts to `Int`, as upstream's `index(idx)` does. Its `read`
-            // receiver binds a named memory-only Indexer where it lies.
-            let recv = e
-                .ty()
-                .filter(super::super::calls::owns_droppable_storage)
-                .and_then(|_| self.read_in_place(e))
-                .map_or_else(|| self.expr_unconverted(e), |(value, _)| value);
-            if let Some(source) = e.ty() {
-                self.f.reg_types.entry(recv.0).or_insert(source);
-            }
-            let dest = self.fresh_typed(e.location(), None, Ty::index());
-            self.emit(MirInstr::MethodCall {
-                dest,
-                recv,
-                method: "__mlir_index__".to_string(),
-                resolved: Some(SymbolRef::new(target)),
-                raises: None,
-                reference_result: None,
-                result_adapter: None,
-                args: Vec::new(),
-                recv_writes: false,
-                receiver_convention: None,
-                capture_accesses: Vec::new(),
-                param_arg_regs: Vec::new(),
-                param_decls: Vec::new(),
-                instantiated_args: Vec::new(),
-                spread: None,
-                refined_bound: None,
-            });
-            return self.int_from_index(dest, e.location());
-        }
-        if let Some(target) = e.literal_materialization() {
-            let value = self.expr_unconverted(e);
-            if let Some(source) = e.ty() {
-                self.f.reg_types.entry(value.0).or_insert(source);
-            }
-            return self.materialize_literal(value, &target, e.location());
         }
         self.expr_unconverted(e)
     }
@@ -498,11 +501,8 @@ impl<'a> Flatten<'a> {
         let mut roots = Vec::new();
         origin_place_roots(&reference.origin, &mut roots);
         let owner = |node| {
-            self.place_root_binding(node).or_else(|| {
-                self.checked.expression(node).and_then(|node| {
-                    mojito_checked::checked::materialized_borrow_owner(&node.adjustments)
-                })
-            })
+            self.place_root_binding(node)
+                .or_else(|| self.checked.materialized_borrow_owner(node))
         };
         let receiver = owner(*object);
         args.iter()

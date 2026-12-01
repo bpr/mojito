@@ -44,7 +44,12 @@ end, each node carrying its facts across the handoff as an op carries its
 attributes (R767), and the checked program keeps no span-keyed copy of a
 node's facts beside it: a call's resolved callable, its instantiated
 arguments, and an implicit conversion are read off the node, and only the
-warnings sit beside the nodes (R2572). No program's behavior depends on
+warnings sit beside the nodes (R2572). A literal's materialization, a
+function's inflation at a `def(...)` bound, an index normalization, a
+`rebind`, and a truthiness test are each a checked node of its own
+(`CheckedOp::Implicit`) wrapping its operand's, as upstream's emitter
+emits each as an op on the operand's value, rather than an adjustment on
+the operand (R2709). No program's behavior depends on
 where the facts are kept. The supported CPU surface includes
 exact numeric literals, type/value/origin generics and heterogeneous packs,
 scope-stable and lexical nested-pack specialization, refined and conditional

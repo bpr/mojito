@@ -5,13 +5,22 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_checked::checked::CheckedOp;
+use mojito_checked::checked::{CheckedOp, ImplicitOp};
 use mojito_types::types::TyKind;
 
 /// One lowered subscript operand, with the source occurrence it was
 /// evaluated from when a checked expression is that source (a slice
 /// literal built from bounds is none).
 pub(super) type SubscriptOperand = (Option<SourceSpan>, MirSubscriptArg);
+
+/// `place` followed by a [`Proj::Rebind`] step to `dest`, unless it is
+/// already at `dest` ([`Node::rebound_place`]).
+pub(super) fn rebound(mut place: MirPlace, dest: &Ty) -> MirPlace {
+    if place.ty.as_ref() != Some(dest) {
+        place.project(Proj::Rebind, dest.clone());
+    }
+    place
+}
 
 impl<'a> Node<'a> {
     /// Whether this is a name node.
@@ -35,6 +44,10 @@ impl<'a> Node<'a> {
     /// constructor call. Whether its storage is a call-result slot is
     /// [`Self::indirect_result`]'s answer.
     pub(super) fn is_fresh_temporary(self) -> bool {
+        // A `rebind` of a temporary is that temporary at its target type.
+        if let Some((_, operand)) = self.rebind() {
+            return operand.is_fresh_temporary();
+        }
         self.is_call()
             || matches!(
                 self.op(),
@@ -103,8 +116,7 @@ impl<'a> Node<'a> {
         {
             root = object;
         }
-        root.is_fresh_temporary()
-            && mojito_checked::checked::materialized_borrow_owner(root.adjustments()).is_some()
+        root.is_fresh_temporary() && root.materialized_owner().is_some()
     }
 
     /// The operand of a transfer: `None` when this is not one.
@@ -153,8 +165,11 @@ impl<'a> Node<'a> {
         }
     }
 
+    /// The checked type of the value this node's occurrence denotes. An
+    /// implicit operation's is its core's ([`Node::core`]): lowering types
+    /// each operation's result where it emits it.
     pub(super) fn ty(self) -> Option<Ty> {
-        self.checked.ty.clone()
+        self.core().checked.ty.clone()
     }
 
     /// The type HIR's place for this node stores (`HirPlace::ty`).
@@ -175,8 +190,11 @@ impl<'a> Node<'a> {
             .or_else(|| self.hir.place.as_ref().map(|place| place.owner))
     }
 
+    /// The operation records the check left at this node's occurrence. An
+    /// implicit operation's are its core's ([`Node::core`]): the facts its
+    /// occurrence records that are not yet ops of their own.
     pub(super) fn adjustments(self) -> &'a [mojito_checked::checked::SemanticAdjustment] {
-        &self.checked.adjustments
+        &self.core().checked.adjustments
     }
 
     /// Whether a borrowing-view call lends this place argument to its result:
@@ -201,17 +219,13 @@ impl<'a> Node<'a> {
             }))
     }
 
-    /// The operand and target types of the `rebind` this node is the
-    /// operand of, where the two differ.
-    pub(super) fn rebind_target(self) -> Option<(Ty, Ty)> {
-        self.adjustments()
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::Rebind { operand, dest } => {
-                    Some((operand.clone(), dest.clone()))
-                }
-                _ => None,
-            })
+    /// The target type of the `rebind` this node is, and the node it
+    /// rebinds ([`ImplicitOp::Rebind`]).
+    pub(super) fn rebind(self) -> Option<(&'a Ty, Self)> {
+        match self.implicit()? {
+            (ImplicitOp::Rebind { dest, .. }, operand) => Some((dest, operand)),
+            _ => None,
+        }
     }
 
     /// Whether this is a checker-resolved `DType.<name>` value, which is a
@@ -547,13 +561,11 @@ impl<'a> Node<'a> {
     /// [`Proj::Rebind`] step to `dest`: the same storage, read and written at
     /// the type the rebind names, as upstream's reference overload rebinds
     /// the pointer it returns. A later projection addresses `dest`.
-    pub(super) fn rebound_place(self, mut place: MirPlace) -> MirPlace {
-        if let Some((_, dest)) = self.rebind_target()
-            && place.ty.as_ref() != Some(&dest)
-        {
-            place.project(Proj::Rebind, dest);
+    pub(super) fn rebound_place(self, place: MirPlace) -> MirPlace {
+        match self.rebind() {
+            Some((dest, _)) => rebound(place, dest),
+            None => place,
         }
-        place
     }
 
     pub(super) fn reference_result(self) -> Option<mojito_types::origin::RefTy> {
@@ -584,7 +596,7 @@ impl<'a> Node<'a> {
     /// The parameter expression the checker recorded for this node, a
     /// compile-time query read as a runtime value.
     pub(super) fn recorded_value(self) -> Option<mojito_types::param_expr::ParamExpr> {
-        recorded_param_value(&self.checked.adjustments)
+        recorded_param_value(self.adjustments())
     }
 
     /// The type the literal parameter value this node reads converts to at
@@ -604,7 +616,7 @@ impl<'a> Node<'a> {
     /// materialized borrow source of its own (a module constant), which
     /// lowers as a value wherever it stands.
     pub(super) fn constant_param_value(self) -> bool {
-        constant_param_value(&self.checked.adjustments)
+        constant_param_value(self.adjustments())
     }
 
     /// The field step a `reflect[T].field_ref[idx](s)` reference takes into
@@ -646,28 +658,19 @@ impl<'a> Node<'a> {
         callable_target(self.adjustments())
     }
 
-    /// Whether the check marked this operand a truthiness test
-    /// ([`mojito_checked::checked::SemanticAdjustment::Truthiness`]).
-    pub(super) fn is_truthiness_test(self) -> bool {
-        self.adjustments().iter().any(|adjustment| {
-            matches!(
-                adjustment,
-                mojito_checked::checked::SemanticAdjustment::Truthiness(_)
-            )
-        })
-    }
-
-    /// The `__bool__` call this truthiness test makes of its operand;
-    /// `None` for a scalar's test, which is a `scalar.cast`.
-    pub(super) fn truthiness_call(
+    /// The truthiness test this node is: the `__bool__` call it makes of
+    /// its operand (`None` for a scalar's test, which is a `scalar.cast`),
+    /// and the operand ([`ImplicitOp::Truthy`]).
+    pub(super) fn truthiness(
         self,
-    ) -> Option<&'a mojito_checked::checked::CheckedTruthinessCall> {
-        self.adjustments()
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::Truthiness(call) => call.as_deref(),
-                _ => None,
-            })
+    ) -> Option<(
+        Option<&'a mojito_checked::checked::CheckedTruthinessCall>,
+        Self,
+    )> {
+        match self.implicit()? {
+            (ImplicitOp::Truthy(call), operand) => Some((call.as_deref(), operand)),
+            _ => None,
+        }
     }
 
     /// What each link of this chained comparison dispatched, in link order;
@@ -696,16 +699,10 @@ impl<'a> Node<'a> {
             .cloned()
     }
 
-    pub(super) fn index_normalization(self) -> Option<String> {
-        self.adjustments()
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::IndexNormalization { target } => {
-                    Some(target)
-                }
-                _ => None,
-            })
-            .cloned()
+    /// Whether this node is an index normalization
+    /// ([`ImplicitOp::IndexOf`]).
+    pub(super) fn is_index_normalization(self) -> bool {
+        matches!(self.implicit(), Some((ImplicitOp::IndexOf { .. }, _)))
     }
 
     /// The contract of the parameterized accessor call a type-keyed subscript
@@ -891,23 +888,13 @@ impl<'a> Node<'a> {
         })
     }
 
-    pub(super) fn literal_materialization(self) -> Option<Ty> {
-        if !self.ty().as_ref().is_some_and(Ty::is_numeric_literal) {
-            // Checker fact tables are still keyed by source span while HIR owns
-            // stable node identities. Comptime expansion can produce several
-            // nodes at one source span; only a node whose checked source type is
-            // actually a literal may consume a materialization adjustment.
-            return None;
+    /// The type this node materializes its literal operand to, and the
+    /// operand ([`ImplicitOp::Materialize`]).
+    pub(super) fn literal_materialization(self) -> Option<(&'a Ty, Self)> {
+        match self.implicit()? {
+            (ImplicitOp::Materialize { target, .. }, operand) => Some((target, operand)),
+            _ => None,
         }
-        self.adjustments()
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::MaterializeLiteral {
-                    target, ..
-                } => Some(target),
-                _ => None,
-            })
-            .cloned()
     }
 
     pub(super) fn intrinsic_index_dispatch(self) -> Option<MirIntrinsicSubscript> {
@@ -1035,7 +1022,7 @@ impl<'a> Flatten<'a> {
         // slot is lent with the capability the checker recorded, so the loan
         // permits what it would over a named local.
         let adjustments = node.adjustments();
-        if let Some(owner) = mojito_checked::checked::materialized_borrow_owner(adjustments)
+        if let Some(owner) = node.materialized_owner()
             && let Some(var) = self.owner_vars.get(&owner).copied()
         {
             return vec![MirLoan {

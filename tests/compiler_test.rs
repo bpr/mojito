@@ -1,5 +1,5 @@
 use mojito::Ty;
-use mojito::checked::{CheckedStmtOp, WalkResult, Walked};
+use mojito::checked::{CheckedOp, CheckedStmtOp, ImplicitOp, WalkResult, Walked};
 use mojito::{Compiler, CompilerError, SemanticAdjustment, ValueCategory};
 
 /// The callable the check resolved each node of `checked` to, by the
@@ -1454,17 +1454,21 @@ fn generic_def_declares_no_clone() {
     );
     let ids = returned;
     let node = program.checked().expression(ids[0]).expect("checked node");
+    let CheckedOp::Implicit {
+        op: ImplicitOp::Materialize { target, .. },
+        operand,
+    } = &node.op
+    else {
+        panic!("the literal keeps its materialization: {:?}", node.op);
+    };
+    assert_eq!(*target, Ty::int());
+    let literal = program
+        .checked()
+        .expression(*operand)
+        .expect("literal node");
     assert_eq!(
-        node.ty.as_ref().map(ToString::to_string).as_deref(),
+        literal.ty.as_ref().map(ToString::to_string).as_deref(),
         Some("IntLiteral[7]")
-    );
-    assert!(
-        node.adjustments.iter().any(|adjustment| matches!(
-            adjustment,
-            SemanticAdjustment::MaterializeLiteral { target, .. } if *target == Ty::int()
-        )),
-        "the literal keeps its materialization: {:?}",
-        node.adjustments
     );
 }
 

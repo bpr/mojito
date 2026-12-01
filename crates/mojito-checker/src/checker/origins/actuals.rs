@@ -492,10 +492,7 @@ impl Checker {
         self.emitter
             .borrow()
             .get(&expr.source_span())
-            .and_then(|facts| facts.adjustment.as_deref())
-            .and_then(|adjustment| {
-                mojito_checked::checked::materialized_borrow_owner(std::slice::from_ref(adjustment))
-            })
+            .and_then(mojito_checked::checked::NodeFacts::materialized_owner)
     }
 
     /// The anonymous owner a temporary expression materializes as when a
@@ -516,6 +513,17 @@ impl Checker {
             return self.materialize_borrow_owner(&construction, mutable);
         }
         let mut record = self.record_at(expr.source_span());
+        if record.adjustment.is_none()
+            && let Some(mojito_checked::checked::ImplicitOp::Materialize { materialized, .. }) =
+                record.implicit_operation.as_deref_mut()
+        {
+            if let Some(owner) = materialized {
+                return Ok(*owner);
+            }
+            let owner = self.temporary_owner(expr)?;
+            *materialized = Some(owner);
+            return Ok(owner);
+        }
         match record.adjustment.as_deref_mut() {
             Some(mojito_checked::checked::SemanticAdjustment::MaterializeBorrowSource {
                 owner,
@@ -548,10 +556,6 @@ impl Checker {
                     materialized, ..
                 }
                 | mojito_checked::checked::SemanticAdjustment::CallableCaptureAccesses {
-                    materialized,
-                    ..
-                }
-                | mojito_checked::checked::SemanticAdjustment::MaterializeLiteral {
                     materialized,
                     ..
                 },
@@ -607,7 +611,7 @@ impl Checker {
         use mojito_checked::checked::SemanticAdjustment;
         let mut record = self.record_at(span);
         if let Some(owner) = record.adjustment.as_deref().and_then(|established| {
-            mojito_checked::checked::materialized_borrow_owner(std::slice::from_ref(established))
+            mojito_checked::checked::adjusted_borrow_owner(std::slice::from_ref(established))
         }) && let SemanticAdjustment::PointerToPlace { materialized, .. } = &mut adjustment
         {
             *materialized = Some(owner);

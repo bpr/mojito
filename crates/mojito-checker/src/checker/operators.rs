@@ -460,7 +460,7 @@ impl Checker {
 
     /// Type `left and right` or `left or right` as upstream's `emitAndOr`
     /// does: the left operand is tested through its `__bool__` call,
-    /// a `Truthiness` mark on it where it is not a `Bool`, and the result is
+    /// a truthiness test of it where it is not a `Bool`, and the result is
     /// the operand the test selects. Operands with a common type
     /// ([`Self::coerce_to_each_other`]) yield that type (`n or 2` is an
     /// `Int`), each place operand copied into the result; operands with
@@ -681,11 +681,8 @@ impl Checker {
         if facts.implicit_conversion.take().is_some() {
             facts.implicit_conversion_type = None;
             facts.conversion_materialization = None;
-        } else if matches!(
-            facts.adjustment.as_deref(),
-            Some(mojito_checked::checked::SemanticAdjustment::MaterializeLiteral { .. })
-        ) {
-            facts.adjustment = None;
+        } else if facts.literal_materialization().is_some() {
+            facts.implicit_operation = None;
         }
         adjustments
     }

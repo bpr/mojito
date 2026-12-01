@@ -1476,6 +1476,13 @@ upgrades are gone with it. The checked field and interface records drop
 their `ref`-field facts, so the package format moves to
 `mojito-package 288` (R2668).
 
+A literal's materialization, a function's inflation, an index
+normalization, a `rebind`, and a truthiness test are checked nodes of
+their own, `CheckedOp::Implicit` over an `ImplicitOp`, which wrap their
+operand's node, where each was a checked adjustment on the operand. The
+text is unchanged, so the schema stays; the package format, which
+serializes the checked nodes, moves to `mojito-package 300` (R2709).
+
 Schema 1.247 writes a binder no argument decides as its declaration
 reference, `ct_expr(param_decl_ref { … })`, as upstream's undecided
 parameter is its `#kgen.param.decl.ref`, where it was a `ct_deferred`

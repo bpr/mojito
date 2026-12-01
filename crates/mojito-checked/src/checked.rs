@@ -656,6 +656,62 @@ pub struct CheckedTruthinessCall {
     pub raise_conversion: Option<Box<ConversionMaterialization>>,
 }
 
+/// An implicit operation the check applies to an operand's value.
+///
+/// Upstream's emitter emits each as an op on the operand's value when it
+/// decides it; the seal makes each one a node of its own
+/// ([`CheckedOp::Implicit`]) naming the operand's node, innermost first.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ImplicitOp {
+    /// A function's compile-time reference (`dbl`, `twice[4]`) binding a
+    /// `def(...)` bound, inflated to `ty`: the struct its signature names,
+    /// applied to the callee, as upstream binds `F` in `apply(dbl)` to
+    /// `inflated$<signature>` with `#__CALL__#=dbl`
+    /// (`getInflatedClosureTarget`). The value has no field: MIR lowers it
+    /// as an empty struct of `ty`, and declares the struct from
+    /// `signature`, the callee's function type.
+    Inflate { ty: Ty, signature: Ty },
+    /// An `Indexer` normalized through the exact checked
+    /// `__mlir_index__() -> Int` method `method` before a concrete indexing
+    /// operation, as upstream's `emitIndex` calls `__index__`: the operand
+    /// is evaluated once, and its `Int` index is the value.
+    IndexOf { method: String },
+    /// An exact, compile-time-only numeric literal materialized into its
+    /// runtime scalar type `target`. Literal arithmetic is unbounded; the
+    /// scalar has fixed-width semantics. A borrow of the materialized value
+    /// (a `ref` parameter, a pack origin a call's result names) holds it in
+    /// the hidden slot of the `materialized` owner.
+    Materialize {
+        target: Ty,
+        materialized: Option<mojito_types::origin::OwnerId>,
+    },
+    /// `rebind[dest](x)` over an operand of type `operand`, which only a
+    /// generator holds, as upstream's `emitRebindOpIfNeeded`: MIR reads the
+    /// operand as a value at `dest` through a value rebind, or retypes its
+    /// place to `dest`, and the elaborator asserts the two types equal per
+    /// instance.
+    Rebind { operand: Ty, dest: Ty },
+    /// A truthiness test (`if`/`while`/ternary/comprehension filter/case
+    /// guard condition, `not`'s operand, an `and`/`or` left operand) of a
+    /// value that is not a `Bool`, through `x.__bool__()`, the call it
+    /// carries, as upstream's `emitScalarBool` emits it. A numeric
+    /// scalar's or literal's test carries none: it is that
+    /// `@always_inline("builtin")` method's folded `scalar.cast`.
+    Truthy(Option<Box<CheckedTruthinessCall>>),
+}
+
+impl ImplicitOp {
+    /// The type of the value the operation leaves.
+    pub fn result_ty(&self) -> Ty {
+        match self {
+            Self::Inflate { ty, .. } | Self::Materialize { target: ty, .. } => ty.clone(),
+            Self::IndexOf { .. } => Ty::int(),
+            Self::Rebind { dest, .. } => dest.clone(),
+            Self::Truthy(_) => Ty::bool(),
+        }
+    }
+}
+
 /// The field a `reflect[T].field_ref[idx](s)` reference selects: named
 /// once its subject and index are closed, or still the index while either
 /// is a parameter, which the elaborator closes per instance.
@@ -707,14 +763,6 @@ pub enum TransferVerdict {
 #[non_exhaustive]
 pub enum SemanticAdjustment {
     ResolveCallable(String),
-    /// `rebind[dest](x)` over an operand `x` of type `operand`, which only
-    /// a generator holds: MIR reads the operand as a value at `dest` through
-    /// a value rebind, or retypes its place to `dest`, and the elaborator
-    /// asserts the two types equal per instance.
-    Rebind {
-        operand: Ty,
-        dest: Ty,
-    },
     /// Construct the concrete runtime type bound to a checked type parameter.
     ConstructTypeParam {
         param: mojito_types::param_expr::ParamRef,
@@ -732,29 +780,6 @@ pub enum SemanticAdjustment {
     ConstructType {
         ty: Ty,
     },
-    /// A function's compile-time reference (`dbl`, `twice[4]`) binding a
-    /// `def(...)` bound, inflated to `ty`: the struct its signature names,
-    /// applied to the callee, as upstream binds `F` in `apply(dbl)` to
-    /// `inflated$<signature>` with `#__CALL__#=dbl`. The value has no
-    /// field: MIR lowers the reference as an empty struct of `ty`, and
-    /// declares the struct from `signature`, the callee's function type.
-    InflateFunction {
-        ty: Ty,
-        signature: Ty,
-    },
-    /// A built-in vector constructed by its one argument's own conversion,
-    /// which the argument carries: `UInt(7)`, `Float64(2.5)` from a literal,
-    /// upstream's builtin-inline `SIMD.__init__(IntLiteral)` (its
-    /// `MaterializeLiteral`), or `Int(w)`, `SIMD[dt, n](w)` from a
-    /// `SIMDLength`, its declared `SIMD.__init__(SIMDLength)` (its
-    /// `ImplicitConversion`).
-    /// MIR lowers the call as its one argument.
-    ConvertedArgument,
-    /// `Int(x)`, `UInt(x)`, `Float64(x)`, `Bool(x)` over a scalar operand:
-    /// upstream's inlined `SIMD.__init__` or `Bool.__init__`, a `pop.cast`
-    /// or a compare. MIR lowers the call as a `scalar.cast` of its one
-    /// argument.
-    ScalarCast(mojito_types::ct::ScalarConversion),
     /// Complete selected method/subscript contract.  `ResolveCallable` remains
     /// as a compatibility projection while downstream consumers migrate; this
     /// record is authoritative whenever both are present.
@@ -778,13 +803,6 @@ pub enum SemanticAdjustment {
     AugmentedInPlace {
         call: Box<CheckedCallContract>,
         place_reference: Option<mojito_types::origin::RefTy>,
-    },
-    /// Normalize an `Indexer` expression through the exact checked
-    /// `__mlir_index__() -> Int` method before a concrete indexing operation.
-    /// MIR evaluates the source expression once and emits this call explicitly;
-    /// backends receive an ordinary `Int` index and never guess by runtime type.
-    IndexNormalization {
-        target: String,
     },
     /// Direct invocation of a parameterized method written
     /// `receiver.method[parameters](arguments)`. The source parser represents
@@ -842,19 +860,6 @@ pub enum SemanticAdjustment {
     /// `@implicit` constructor, as upstream's `emitRaise` converts a raised
     /// value to its error slot's type.
     RaiseConversion(Box<ConversionMaterialization>),
-    /// Materialize an exact, compile-time-only numeric literal expression into
-    /// its checked runtime scalar type.  Keeping this distinct from a user
-    /// `@implicit` constructor preserves the language boundary: literal
-    /// arithmetic is unbounded, while the resulting scalar has fixed-width
-    /// runtime semantics. A borrow of the materialized value (a `ref`
-    /// parameter, a pack origin a call's result names) holds it in the
-    /// hidden slot of the `materialized` owner, as
-    /// [`Self::MaterializeBorrowSource`] does.
-    MaterializeLiteral {
-        target: Ty,
-        #[serde(default)]
-        materialized: Option<mojito_types::origin::OwnerId>,
-    },
     BorrowShared,
     BorrowMutable,
     /// Constructor arguments bound to origin-solving `ref` parameters: the
@@ -999,13 +1004,6 @@ pub enum SemanticAdjustment {
     ReceiverFromFirstArgument {
         inner: Option<Box<Self>>,
     },
-    /// A truthiness test (`if`/`while`/ternary/comprehension filter/case
-    /// guard condition, `not`'s operand, an `and`/`or` left operand) of a
-    /// value that is not a `Bool`: MIR tests it through `x.__bool__()`,
-    /// the call the record carries, as upstream's IR generation emits it.
-    /// A numeric scalar's or literal's test carries none: it is that
-    /// `@always_inline("builtin")` method's folded `scalar.cast`.
-    Truthiness(Option<Box<CheckedTruthinessCall>>),
     /// A conditional expression whose result type is proven
     /// register-passable: lowering yields it from its `if` as a value, as
     /// upstream's `mergeCValuesAcrossIfLikeOp` does. Any other result is
@@ -1013,7 +1011,7 @@ pub enum SemanticAdjustment {
     RegisterPassableResult,
     /// A [`Self::BorrowReadArgument`], a temporary bound to a `read`
     /// parameter, a place receiver of a `read self`, or a
-    /// [`Self::Truthiness`] operand (the receiver of its `__bool__`), whose type is proven
+    /// [`ImplicitOp::Truthy`] operand (the receiver of its `__bool__`), whose type is proven
     /// register-passable, which upstream passes to a `read` parameter by
     /// value. Any other read argument is memory-only and passed by address:
     /// lowering retains its place, or a temporary's storage, so the callee
@@ -1690,6 +1688,14 @@ pub enum CheckedOp {
         parts: Vec<CheckedTStringPart>,
         raw: bool,
     },
+    /// An implicit operation the check applied to `operand`'s value, as
+    /// upstream's emitter emits an op on the operand's value. The seal
+    /// allocates it after its operand, at its operand's location, typed by
+    /// the operation's result ([`ImplicitOp::result_ty`]).
+    Implicit {
+        op: ImplicitOp,
+        operand: CheckedNodeId,
+    },
 }
 
 impl CheckedOp {
@@ -1716,7 +1722,8 @@ impl CheckedOp {
             Self::Prefix(_, value)
             | Self::Transfer(value)
             | Self::Spread(value)
-            | Self::Member { object: value, .. } => operands.push(*value),
+            | Self::Member { object: value, .. }
+            | Self::Implicit { operand: value, .. } => operands.push(*value),
             Self::Infix(_, left, right)
             | Self::Named {
                 target: left,
@@ -1926,6 +1933,10 @@ impl CheckedOp {
             Self::Prefix(op, value) => Self::Prefix(*op, map.expression(*value)),
             Self::Transfer(value) => Self::Transfer(map.expression(*value)),
             Self::Spread(value) => Self::Spread(map.expression(*value)),
+            Self::Implicit { op, operand } => Self::Implicit {
+                op: op.clone(),
+                operand: map.expression(*operand),
+            },
             Self::Named { target, value } => {
                 let target = map.expression(*target);
                 Self::Named {
@@ -4249,6 +4260,38 @@ pub struct CheckedTables {
 }
 
 impl CheckedTables {
+    /// The node `id`'s implicit operations apply to: `id` itself when it
+    /// is no implicit operation ([`CheckedOp::Implicit`]).
+    pub fn core(&self, mut id: CheckedNodeId) -> CheckedNodeId {
+        while let Some(CheckedExpr {
+            op: CheckedOp::Implicit { operand, .. },
+            ..
+        }) = self.expression(id)
+        {
+            id = *operand;
+        }
+        id
+    }
+
+    /// The anonymous owner the temporary of node `id` materializes as: a
+    /// literal's materialization's, which a borrow holds in a slot, and
+    /// otherwise its adjustments' ([`adjusted_borrow_owner`]), those of
+    /// the node any other implicit operation applies to.
+    pub fn materialized_borrow_owner(
+        &self,
+        id: CheckedNodeId,
+    ) -> Option<mojito_types::origin::OwnerId> {
+        let node = self.expression(id)?;
+        match &node.op {
+            CheckedOp::Implicit {
+                op: ImplicitOp::Materialize { materialized, .. },
+                ..
+            } => *materialized,
+            CheckedOp::Implicit { operand, .. } => self.materialized_borrow_owner(*operand),
+            _ => adjusted_borrow_owner(&node.adjustments),
+        }
+    }
+
     pub fn expression(&self, id: CheckedNodeId) -> Option<&CheckedExpr> {
         self.expressions.get(id.0 as usize)
     }
@@ -4561,9 +4604,10 @@ impl CheckedTables {
     }
 
     /// The `Bool` a `comptime if` condition folds to over no parameter, read
-    /// from the value the check recorded on it.
+    /// from the value the check recorded on it, on the node its truthiness
+    /// test applies to.
     fn closed_comptime_condition(&self, cond: &CheckedCondition) -> Option<bool> {
-        self.expression(cond.boolean()?)?
+        self.expression(self.core(cond.boolean()?))?
             .adjustments
             .iter()
             .find_map(|adjustment| match adjustment {
@@ -5701,6 +5745,84 @@ pub(crate) fn expression_node(
     }
 }
 
+/// The implicit operations the check's `facts` at a node apply to its
+/// value, innermost first: a function's inflation, a literal's
+/// materialization, or an index normalization; then a `rebind`; then a
+/// truthiness test. A literal's materialization applies only to a node of
+/// literal type that nothing else converts or borrows.
+pub(crate) fn implicit_ops(facts: &NodeFacts) -> Vec<ImplicitOp> {
+    let index = facts
+        .implicit_conversion
+        .as_ref()
+        .filter(|target| mojito_symbol::symbol::is_index_normalization_symbol(target));
+    let operation = facts
+        .implicit_operation
+        .as_deref()
+        .filter(|operation| match operation {
+            ImplicitOp::Materialize { .. } => {
+                facts.ty.as_ref().is_some_and(Ty::is_numeric_literal)
+                    && facts.implicit_conversion.is_none()
+                    && facts.reference_value_use.is_none()
+            }
+            _ => true,
+        })
+        .cloned();
+    let rebind = facts
+        .rebind_assertion
+        .as_ref()
+        .filter(|assertion| assertion.operand != assertion.dest)
+        .map(|assertion| ImplicitOp::Rebind {
+            operand: assertion.operand.clone(),
+            dest: assertion.dest.clone(),
+        });
+    let truthy = facts
+        .truthiness_condition
+        .then(|| ImplicitOp::Truthy(facts.truthiness_call.clone()));
+    operation
+        .into_iter()
+        .chain(index.map(|method| ImplicitOp::IndexOf {
+            method: method.clone(),
+        }))
+        .chain(rebind)
+        .chain(truthy)
+        .collect()
+}
+
+/// The node `id` of implicit operation `op` on `operand`'s value, at the
+/// operand's location ([`CheckedOp::Implicit`]). A `rebind` of a place is
+/// the place retyped. The binding a value initializes is the one its
+/// operations' value initializes.
+pub(crate) fn implicit_node(
+    id: CheckedNodeId,
+    op: ImplicitOp,
+    operand: &CheckedExpr,
+) -> CheckedExpr {
+    let ty = op.result_ty();
+    let category = match (&op, operand.category) {
+        (ImplicitOp::Rebind { .. }, ValueCategory::Place) => ValueCategory::Place,
+        _ => ValueCategory::Value,
+    };
+    CheckedExpr {
+        id,
+        op: CheckedOp::Implicit {
+            op,
+            operand: operand.id,
+        },
+        span: operand.span,
+        source: operand.source.clone(),
+        syntax_id: operand.syntax_id,
+        category,
+        place_ty: (category == ValueCategory::Place).then(|| ty.clone()),
+        ty: Some(ty),
+        binding_ty: operand.binding_ty.clone(),
+        binding: None,
+        effects: EffectFacts::default(),
+        adjustments: Vec::new(),
+        comprehension_bindings: Vec::new(),
+        call_transfers: Vec::new(),
+    }
+}
+
 /// The node `id` of a statement whose op is `op`, located at `at` (span,
 /// module, identity), with the facts `facts` the check recorded at it.
 pub(crate) fn statement_node(
@@ -5749,8 +5871,7 @@ pub(crate) fn spelled_construction(
 /// Give the node of a spelled sugar's construction what the sugar's
 /// `facts` record of its use, and the sugar's `lifted` lift. A conversion
 /// the sugar takes converts its construction, a `for` loop iterates the
-/// construction it spells, a `comptime for` steps it, and `and`/`or` tests
-/// its truth. A place the sugar spells (an address builtin's dereference)
+/// construction it spells, and a `comptime for` steps it. A place the sugar spells (an address builtin's dereference)
 /// is the place a `mut` or `ref` argument retains and a `ref` binding or
 /// result borrows. A binding the sugar initializes is initialized by its
 /// construction.
@@ -5780,9 +5901,6 @@ pub(crate) fn apply_spelled(
                 .iter()
                 .map(|iteration| SemanticAdjustment::ComptimeIteration(iteration.clone())),
         );
-    let truthiness = facts
-        .truthiness_condition
-        .then(|| SemanticAdjustment::Truthiness(facts.truthiness_call.clone()));
     let initialization = facts
         .pointee_initialization
         .clone()
@@ -5795,7 +5913,6 @@ pub(crate) fn apply_spelled(
             .into_iter()
             .chain(place_uses)
             .chain(loops)
-            .chain(truthiness)
             .chain(lifted)
             .chain(initialization),
     );
@@ -6047,18 +6164,15 @@ pub(crate) fn map_params(map: &mut dyn NodeMap, params: &[CheckedFnParam]) -> Ve
 }
 
 /// The adjustments the implicit conversion `facts` record at a node
-/// compose to: an index normalization, or a converting constructor's call
-/// with its result type, effects, and source borrow.
+/// compose to: a converting constructor's call with its result type,
+/// effects, and source borrow. An index normalization is an operation of
+/// its own ([`implicit_ops`]).
 fn conversion_adjustments(facts: &NodeFacts) -> Vec<SemanticAdjustment> {
     let mut adjustments = Vec::new();
     let Some(target) = &facts.implicit_conversion else {
         return adjustments;
     };
-    if mojito_symbol::symbol::is_index_normalization_symbol(target) {
-        adjustments.push(SemanticAdjustment::IndexNormalization {
-            target: target.clone(),
-        });
-    } else {
+    if !mojito_symbol::symbol::is_index_normalization_symbol(target) {
         adjustments.push(SemanticAdjustment::ImplicitConversion(target.clone()));
         if let Some(ty) = &facts.implicit_conversion_type {
             adjustments.push(SemanticAdjustment::ConversionResultType(ty.clone()));
@@ -6159,11 +6273,6 @@ fn node_adjustments(facts: &NodeFacts, op: &CheckedOp) -> Vec<SemanticAdjustment
     if facts.reflected_operator {
         adjustments.push(SemanticAdjustment::ReflectedOperator);
     }
-    if facts.truthiness_condition {
-        adjustments.push(SemanticAdjustment::Truthiness(
-            facts.truthiness_call.clone(),
-        ));
-    }
     if facts.register_passable_result {
         adjustments.push(SemanticAdjustment::RegisterPassableResult);
     }
@@ -6195,14 +6304,6 @@ fn node_adjustments(facts: &NodeFacts, op: &CheckedOp) -> Vec<SemanticAdjustment
     }
     if facts.comptime_conditional {
         adjustments.push(SemanticAdjustment::ComptimeConditional);
-    }
-    if let Some(assertion) = &facts.rebind_assertion
-        && assertion.operand != assertion.dest
-    {
-        adjustments.push(SemanticAdjustment::Rebind {
-            operand: assertion.operand.clone(),
-            dest: assertion.dest.clone(),
-        });
     }
     if let Some(value) = &facts.comptime_condition {
         adjustments.push(SemanticAdjustment::ComptimeCondition {
@@ -6304,12 +6405,13 @@ pub fn materialized_borrow_mutability(adjustments: &[SemanticAdjustment]) -> boo
         .unwrap_or(true)
 }
 
-/// The anonymous owner a temporary expression materializes as.
+/// The anonymous owner a temporary expression materializes as, among its
+/// `adjustments` ([`CheckedTables::materialized_borrow_owner`]).
 ///
 /// A `MaterializeBorrowSource`, or a `BorrowRefArguments` construction or
 /// `BorrowViewResult` view that is also a borrow source; `None` when the
 /// expression is not materialized.
-pub fn materialized_borrow_owner(
+pub fn adjusted_borrow_owner(
     adjustments: &[SemanticAdjustment],
 ) -> Option<mojito_types::origin::OwnerId> {
     adjustments.iter().find_map(|adjustment| match adjustment {
@@ -6339,10 +6441,6 @@ pub fn materialized_borrow_owner(
             ..
         }
         | SemanticAdjustment::CallableCaptureAccesses {
-            materialized: Some(owner),
-            ..
-        }
-        | SemanticAdjustment::MaterializeLiteral {
             materialized: Some(owner),
             ..
         } => Some(*owner),
@@ -6449,6 +6547,10 @@ node_facts! {
         subscript_write_back: Box<CheckedSubscriptWriteBack>,
         /// The one operation record of the occurrence.
         adjustment: Box<SemanticAdjustment>,
+        /// The implicit operation the check decided on the occurrence's
+        /// value as an operation of its own: a literal's materialization
+        /// or a function's inflation ([`implicit_ops`]).
+        implicit_operation: Box<ImplicitOp>,
         parameterized_method_call: Vec<mojito_types::types::ParamDecl>,
         /// See [`SemanticAdjustment::ReflectedField`].
         reflected_field: ReflectedFieldStep,
@@ -6494,7 +6596,7 @@ node_facts! {
         /// How a `^` takes its source ([`SemanticAdjustment::Transfer`]).
         transfer_verdict: TransferVerdict,
         /// The `__bool__` call a truthiness test of this operand makes
-        /// ([`SemanticAdjustment::Truthiness`]).
+        /// ([`ImplicitOp::Truthy`]).
         truthiness_call: Box<CheckedTruthinessCall>,
         /// The element an assignment to `__get_address_as_uninit_lvalue(k)`
         /// initializes through the pointer spelled for `k`
@@ -6553,6 +6655,27 @@ node_facts! {
 }
 
 impl NodeFacts {
+    /// The anonymous owner the occurrence's temporary materializes as: its
+    /// operation record's ([`adjusted_borrow_owner`]), else its literal's
+    /// materialization's.
+    pub fn materialized_owner(&self) -> Option<mojito_types::origin::OwnerId> {
+        self.adjustment
+            .as_deref()
+            .and_then(|adjustment| adjusted_borrow_owner(std::slice::from_ref(adjustment)))
+            .or(match self.implicit_operation.as_deref() {
+                Some(ImplicitOp::Materialize { materialized, .. }) => *materialized,
+                _ => None,
+            })
+    }
+
+    /// The target the check materializes the occurrence's literal to.
+    pub fn literal_materialization(&self) -> Option<&Ty> {
+        match self.implicit_operation.as_deref() {
+            Some(ImplicitOp::Materialize { target, .. }) => Some(target),
+            _ => None,
+        }
+    }
+
     /// Replace every node the facts name through `map`: a spelled sugar's
     /// construction, nested in the operation records that hold one, and a
     /// match plan's operands, as an op's operands are relocated with it.

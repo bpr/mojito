@@ -2617,12 +2617,14 @@ impl Checker {
         if self.inflates_to(from, to)
             && let Some(signature) = self.inflated_signature(to)
         {
-            self.record_at(expression.source_span()).adjustment = Some(Box::new(
-                mojito_checked::checked::SemanticAdjustment::InflateFunction {
+            // The inflation is the reference's one operation record.
+            let mut record = self.record_at(expression.source_span());
+            record.adjustment = None;
+            record.implicit_operation =
+                Some(Box::new(mojito_checked::checked::ImplicitOp::Inflate {
                     ty: to.clone(),
                     signature,
-                },
-            ));
+                }));
             return Ok(true);
         }
         if let TyKind::Overload(candidates) = from.kind() {
@@ -2739,23 +2741,30 @@ impl Checker {
             // Re-inference keeps the owner a borrow already minted, the
             // literal's own or the temporary's a `ref` argument lent.
             let mut record = self.record_at(expression.source_span());
-            let materialized = match record.adjustment.as_deref() {
-                Some(mojito_checked::checked::SemanticAdjustment::MaterializeLiteral {
-                    materialized,
-                    ..
-                }) => *materialized,
-                Some(mojito_checked::checked::SemanticAdjustment::MaterializeBorrowSource {
-                    owner,
-                    ..
-                }) => Some(*owner),
+            let materialized = match (
+                record.implicit_operation.as_deref(),
+                record.adjustment.as_deref(),
+            ) {
+                (
+                    _,
+                    Some(mojito_checked::checked::SemanticAdjustment::MaterializeBorrowSource {
+                        owner,
+                        ..
+                    }),
+                ) => Some(*owner),
+                (
+                    Some(mojito_checked::checked::ImplicitOp::Materialize { materialized, .. }),
+                    _,
+                ) => *materialized,
                 _ => None,
             };
-            record.adjustment = Some(Box::new(
-                mojito_checked::checked::SemanticAdjustment::MaterializeLiteral {
+            // The materialization is the literal's one operation record.
+            record.adjustment = None;
+            record.implicit_operation =
+                Some(Box::new(mojito_checked::checked::ImplicitOp::Materialize {
                     target: to.clone(),
                     materialized,
-                },
-            ));
+                }));
             return Ok(());
         }
 

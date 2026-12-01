@@ -672,16 +672,11 @@ pub(in crate::checker) fn call_value_adjustments(
         }
     } else {
         facts
-            .adjustment
-            .as_deref()
-            .and_then(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::MaterializeLiteral {
-                    target, ..
-                } => Some(vec![CheckedCallValueAdjustment::MaterializeLiteral {
+            .literal_materialization()
+            .map(|target| {
+                vec![CheckedCallValueAdjustment::MaterializeLiteral {
                     target: target.clone(),
-                }]),
-
-                _ => None,
+                }]
             })
             .unwrap_or_default()
     }

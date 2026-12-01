@@ -208,7 +208,7 @@ impl<'a> Flatten<'a> {
     /// result where its callee wrote it.
     pub(super) fn loaned_call_result(&mut self, e: Node<'a>, value: Reg) -> Option<VarId> {
         if !e.indirect_result()
-            || mojito_checked::checked::materialized_borrow_owner(e.adjustments()).is_some()
+            || e.materialized_owner().is_some()
             || matches!(
                 self.f.body.instrs.last(),
                 Some(MirInstr::UseVar { dest, mode: UseMode::Forward, .. }) if *dest == value
@@ -393,16 +393,15 @@ impl<'a> Flatten<'a> {
         }
     }
 
-    /// A condition's `Bool`: its value, or, for an operand the checker
-    /// marked a truthiness test, its `__bool__` test
-    /// ([`Self::truthiness_test`]), which reads a place where it lies and a
-    /// temporary in its call-result slot.
+    /// A condition's `Bool`: its value, or, for a truthiness test, its
+    /// operand's `__bool__` test ([`Self::truthiness_test`]), which reads a
+    /// place where it lies and a temporary in its call-result slot.
     pub(super) fn condition_value(&mut self, condition: Node<'a>) -> Reg {
-        if !condition.is_truthiness_test() {
+        let Some((call, operand)) = condition.truthiness() else {
             return self.expr(condition);
-        }
-        let value = self.truthiness_operand(condition);
-        self.truthiness_test(condition, value)
+        };
+        let value = self.truthiness_operand(operand, call);
+        self.truthiness_test(operand, call, value)
     }
 
     /// `e` read by a consumer with a read convention: a place the checker
@@ -446,7 +445,7 @@ impl<'a> Flatten<'a> {
         let indirect = indirect || constant && owns_droppable_storage(&ty);
         if forwarded
             || !indirect
-            || mojito_checked::checked::materialized_borrow_owner(e.adjustments()).is_some()
+            || e.materialized_owner().is_some()
             || !self.aggregate_borrows(e).is_empty()
         {
             return CValue::Value(value);
@@ -480,10 +479,7 @@ impl<'a> Flatten<'a> {
         else {
             return None;
         };
-        let adjusted = e.implicit_conversion().is_some()
-            || e.index_normalization().is_some()
-            || e.rebind_target().is_some()
-            || e.borrow_mutability().is_some();
+        let adjusted = e.implicit_conversion().is_some() || e.borrow_mutability().is_some();
         if adjusted || e.register_passable_result() {
             return None;
         }

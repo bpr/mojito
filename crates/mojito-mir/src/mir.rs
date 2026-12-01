@@ -2142,7 +2142,7 @@ fn struct_declaration(
 
 /// The MIR declaration of each type a function inflated to where the
 /// program binds a `def(...)` bound with it
-/// ([`mojito_checked::checked::SemanticAdjustment::InflateFunction`]), as
+/// ([`mojito_checked::checked::ImplicitOp::Inflate`]), as
 /// upstream declares `inflated$<signature>`: one value parameter naming
 /// the callee, which is its `__call__` witness, no field, no member, and
 /// trivial lifecycles. Every signature recorded under one name is equal up
@@ -2152,9 +2152,11 @@ fn inflated_function_declarations(checked: &CheckedProgram) -> Vec<MirStructDecl
     let signatures: std::collections::BTreeMap<String, Ty> = checked
         .expressions()
         .iter()
-        .flat_map(|expression| &expression.adjustments)
-        .filter_map(|adjustment| match adjustment {
-            mojito_checked::checked::SemanticAdjustment::InflateFunction { ty, signature } => {
+        .filter_map(|expression| match &expression.op {
+            CheckedOp::Implicit {
+                op: mojito_checked::checked::ImplicitOp::Inflate { ty, signature },
+                ..
+            } => {
                 let (name, _) = ty.kind().as_non_simd_struct()?;
                 Some((name.to_string(), signature.clone()))
             }
@@ -2219,18 +2221,28 @@ fn inflated_function_declarations(checked: &CheckedProgram) -> Vec<MirStructDecl
 /// a `None` default for `Optional[T]`). Any other default is `None` here;
 /// [`lower_default`] lowers it as code.
 fn mir_default(checked: &CheckedProgram, default: CheckedNodeId) -> Option<CheckedConst> {
+    // An index normalization of the default is a construction through its
+    // `__mlir_index__`, as a converting constructor's is.
+    let (default, normalization) = match &checked.expression(default)?.op {
+        CheckedOp::Implicit {
+            op: mojito_checked::checked::ImplicitOp::IndexOf { method },
+            operand,
+        } => (*operand, Some(method.clone())),
+        _ => (default, None),
+    };
     let base = CheckedConst::from_node(checked.tables(), default)?;
     let adjustments = &checked.expression(default)?.adjustments;
-    let conversion = adjustments
-        .iter()
-        .rev()
-        .find_map(|adjustment| match adjustment {
-            mojito_checked::checked::SemanticAdjustment::ImplicitConversion(target)
-            | mojito_checked::checked::SemanticAdjustment::IndexNormalization { target } => {
-                Some(target.clone())
-            }
-            _ => None,
-        });
+    let conversion = normalization.or_else(|| {
+        adjustments
+            .iter()
+            .rev()
+            .find_map(|adjustment| match adjustment {
+                mojito_checked::checked::SemanticAdjustment::ImplicitConversion(target) => {
+                    Some(target.clone())
+                }
+                _ => None,
+            })
+    });
     match conversion {
         Some(target) => Some(CheckedConst::Construct {
             target: SymbolRef::new(target),
@@ -3214,6 +3226,10 @@ impl ComptimeThunks {
     fn request_applications(&mut self, checked: &CheckedProgram, body: &[CheckedStmtId]) {
         let tables = checked.tables();
         let mut found = Vec::new();
+        // An expression lifted under implicit operations is lifted with
+        // them: its function returns the outermost one's value, which the
+        // walk reaches first.
+        let mut wrapped = HashSet::new();
         tables.walk(body, &mut |reached| match reached {
             Walked::Statement(statement) => match statement.op {
                 CheckedStmtOp::Def(_) | CheckedStmtOp::Struct(_) | CheckedStmtOp::Trait(_) => {
@@ -3222,8 +3238,21 @@ impl ComptimeThunks {
                 _ => WalkResult::Advance,
             },
             Walked::Expression(node) => {
+                let lifted = (!wrapped.contains(&node.id))
+                    .then(|| tables.expression(tables.core(node.id)))
+                    .flatten()
+                    .and_then(|core| lifted_application(&core.adjustments));
+                if lifted.is_some() {
+                    let mut inner = node;
+                    while let CheckedOp::Implicit { operand, .. } = &inner.op
+                        && let Some(operand) = tables.expression(*operand)
+                    {
+                        wrapped.insert(operand.id);
+                        inner = operand;
+                    }
+                }
                 found.extend(
-                    lifted_application(&node.adjustments)
+                    lifted
                         .into_iter()
                         .chain(iteration_initial(&node.adjustments))
                         .map(|found| (node.id, found)),
@@ -3593,6 +3622,11 @@ struct Flatten<'a> {
     /// HIR address: a binding of the converted value inherits them. An entry
     /// lives as long as the lowering of one HIR expression or statement.
     conversion_view_loans: HashMap<usize, Vec<MirLoan>>,
+    /// The operands, by HIR address, of the `rebind`s whose values are being
+    /// lowered, with each one's target: the operand's place is read
+    /// retyped to it, as upstream's reference overload rebinds the pointer
+    /// it returns ([`Node::rebound_place`]).
+    rebound_operands: Vec<(usize, Ty)>,
     /// Hidden `$arg_loan_r` slots created for loan-carrying temporary call
     /// arguments while lowering the current statement. Flushed as `KeepAlive`
     /// uses at the statement's end so the anchored loans live through the
@@ -3883,13 +3917,19 @@ impl<'a> Flatten<'a> {
     }
 
     fn reference_handle(&mut self, expression: Node<'a>) -> Reg {
+        // A `rebind` of a reference is its operand's handle, whose place is
+        // read retyped.
+        if let Some(handle) = self.through_rebind(expression, Self::reference_handle) {
+            return handle;
+        }
         // A materialized borrow-source temporary: store it in its hidden owned
         // slot (registered under the checker-minted owner) and hand back a
         // fresh handle to that slot — the auto-borrow a `ref` binding of the
         // temporary would produce. A module constant read as a receiver is
         // materialized the same way, under the constant's owner.
         let constant = expression.constant_param_value();
-        let owner = mojito_checked::checked::materialized_borrow_owner(expression.adjustments())
+        let owner = expression
+            .materialized_owner()
             .or_else(|| constant.then(|| expression.owner()).flatten());
         if let Some(owner) = owner {
             let variable = if let Some(variable) = self.owner_vars.get(&owner).copied() {
@@ -4692,12 +4732,21 @@ impl<'a> Flatten<'a> {
     /// lifts for it, or an expression that applies one (`lt(4, h(n))`).
     /// `None` inside that function, which computes the expression.
     fn comptime_application(&self, expression: Node<'a>) -> Option<ParamExpr> {
-        self.node_application(expression.checked)
+        self.applied(expression.adjustments())
     }
 
     /// [`Self::comptime_application`] of node `node`.
     fn node_application(&self, node: &mojito_checked::checked::CheckedExpr) -> Option<ParamExpr> {
-        lifted_application(&node.adjustments).filter(|application| {
+        self.applied(&node.adjustments)
+    }
+
+    /// The lifted application among `adjustments`, unless it applies the
+    /// function being lowered.
+    fn applied(
+        &self,
+        adjustments: &[mojito_checked::checked::SemanticAdjustment],
+    ) -> Option<ParamExpr> {
+        lifted_application(adjustments).filter(|application| {
             !matches!(application.kind(),
                 mojito_types::param_expr::ParamKind::Apply { function, .. }
                     if *function == self.comptime_thunks.owner)
@@ -4743,7 +4792,8 @@ impl<'a> Flatten<'a> {
     /// are [`ParamContext`]'s.
     fn value_binder_node(&self, id: mojito_checked::checked::CheckedNodeId) -> Option<ParamExpr> {
         use mojito_checked::checked::CheckedOp;
-        let node = self.checked.expression(id)?;
+        // A literal's materialization denotes the literal's value.
+        let node = self.checked.expression(self.checked.core(id))?;
         // A compile-time query the checker recorded (`Self.Ts.length`, a
         // `comptime for` index) is its parameter expression.
         if let Some(value) =
@@ -4808,7 +4858,7 @@ impl<'a> Flatten<'a> {
         id: mojito_checked::checked::CheckedNodeId,
     ) -> Option<ParamExpr> {
         let value = self.value_binder_node(id)?;
-        let expression = self.checked.expression(id)?;
+        let expression = self.checked.expression(self.checked.core(id))?;
         let converts = expression
             .ty
             .as_ref()
@@ -5150,6 +5200,7 @@ fn lower_cfg_nested(
                 .collect(),
             aggregate_loans: HashMap::new(),
             conversion_view_loans: HashMap::new(),
+            rebound_operands: Vec::new(),
             pending_argument_anchors: Vec::new(),
             emitted_call_invalidations: HashSet::new(),
             pending_write_backs: Vec::new(),

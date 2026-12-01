@@ -10525,34 +10525,6 @@ new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
-- [ ] **R2709 An operand's simple conversions are adjustments, not nodes**
-
-  A literal's materialization, a scalar cast, a `rebind`, a truthiness
-  test's `__bool__`, an index's `__mlir_index__`, and a function's inflation
-  to a `def(...)` bound are `SemanticAdjustment`s on the operand's node.
-  Upstream's emitter emits each as an op on the operand's value.
-  - The lever: the wrapping mechanism of `docs/implicit-operations-plan.md`
-    (C2a). The check records an `ImplicitOp` on the operand's emitted node.
-    The seal allocates a wrapper node per op and maps the parent's operand
-    to it.
-  - Deletes `MaterializeLiteral`, `ScalarCast`, `ConvertedArgument`,
-    `Rebind`, `Truthiness`, `IndexNormalization`, and `InflateFunction`.
-  - Sites:
-    - `mir/lower_expr/entry.rs` (`expr`, `rebind_value`,
-      `expr_with_adjustments`);
-    - `mir/lower_expr/ctrl.rs`'s condition lowering;
-    - `mir/facts.rs` accessors (`rebind_target`, `is_truthiness_test`,
-      `truthiness_call`, `index_normalization`, `literal_materialization`);
-    - `node_adjustments` (`mojito-checked/src/checked.rs`);
-    - the checker's 26 `truthiness_condition` and 3 `rebind_assertion`
-      writes.
-  - Done when the seven variants are gone, and `emit-mir` of
-    `indexer_normalization.mojo`, `collection_truthiness.mojo`,
-    `and_or_left_operand_converts.mojo`, and a sample of the `rebind[`
-    fixtures is unchanged.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2710 An `@implicit` conversion is ten records on its operand, not
   one op**
 
@@ -10570,6 +10542,9 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `ConversionIndirectResult`, `ConversionReadsSource`, and
     `BorrowConversionSource`, and the `NodeFacts` fields that feed them.
   - `RaiseConversion` stays for R2718.
+  - An index normalization still rides the `implicit_conversion` fact the
+    seal splits by symbol (`implicit_ops`): record it as its own
+    `ImplicitOp::IndexOf` beside the new op.
   - Sites:
     - `entry.rs` lines 222–476 (`apply_conversion`,
       `borrowed_conversion_source`, `conversion_source_loans`);
@@ -10595,7 +10570,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - The lever: a `MaterializeTemporary { owner, mutable }` wrapper node
     (plan C2c).
   - Deletes `MaterializeBorrowSource`, and the `materialized` field of
-    `MaterializeLiteral`'s op, `BorrowRefArguments`, `BorrowViewResult`,
+    `ImplicitOp::Materialize`, `BorrowRefArguments`, `BorrowViewResult`,
     `ConstructCollection`, `ConstructArrayLiteral`, `ParamValue`,
     `CallableCaptureAccesses`, and `PointerToPlace`.
   - Deletes `materialized_borrow_owner` and
@@ -10915,6 +10890,10 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `InstanceAssertion`.
   - Then deletes `SemanticAdjustment`, `CheckedExpr::adjustments` and its
     encoding attribute, `NodeFacts::adjustment`, and `node_adjustments`.
+  - With them goes MIR's reading of an implicit operation's facts and
+    type off its operand (`Node::adjustments` and `Node::ty` through
+    `Node::core`, and `expr_unconverted` lowering the core), which keeps
+    MIR unchanged while the operand's remaining facts are adjustments.
   - Sites:
     - `checker/comptime_validation.rs` (10);
     - `mir.rs` (7);
