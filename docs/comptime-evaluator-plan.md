@@ -293,7 +293,7 @@ signature registers. What remains is chained in this order:
 - R2761 (landed 2026-11-30): a demanded module `comptime` the builder
   cannot read settles as a value when it types as one, as upstream's
   `emitExprType` decides. R2770: such a value binds when it settles.
-- R2763, R2765: a struct's types do not wait for its
+- R2763, R2765 (landed 2026-11-30): a struct's types do not wait for its
   conformed traits, and the folds before the shells serve shell and
   struct-type demands (filed from R2748, whose library spellings of
   `NoneType` and `Optional` landed 2026-11-30).

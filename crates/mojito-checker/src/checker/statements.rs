@@ -230,6 +230,17 @@ impl Checker {
     fn check_module(&mut self, stmts: &[Stmt]) -> Result<(), TypeError> {
         let mut driver = DemandDriver::new(stmts);
         let phase = timing::span("declarations.tuple_prepass");
+        // Every struct of the module is pending from the first item on, so a
+        // use typed before the shells phase registers the shell it reads.
+        let own_structs: Vec<String> = stmts
+            .iter()
+            .filter_map(|statement| match &statement.kind {
+                StmtKind::Struct { name, .. } => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
+        self.structs.begin_pending(own_structs.iter().cloned());
+        self.declared_structs.extend(own_structs);
         // Trait names predeclare before anything reads a spelling: a struct
         // parameter's bound may name a user trait declared anywhere in the
         // module (`struct Wrap[T: Show]`), and so may a trait constant
@@ -260,7 +271,6 @@ impl Checker {
         // A named origin is read from its declaration wherever an origin
         // slot names it, ahead of every signature that does.
         self.declare_origin_values(stmts);
-        self.fold_module_constants(stmts, &mut driver)?;
         let applicable =
             super::comptime_validation::applicable_functions(stmts, &*self.overload_sets);
         self.applicable_functions.extend(applicable);
@@ -278,15 +288,6 @@ impl Checker {
                     .or_insert_with(|| ret.clone());
             }
         }
-        let own_structs: Vec<String> = stmts
-            .iter()
-            .filter_map(|statement| match &statement.kind {
-                StmtKind::Struct { name, .. } => Some(name.clone()),
-                _ => None,
-            })
-            .collect();
-        self.structs.begin_pending(own_structs.iter().cloned());
-        self.declared_structs.extend(own_structs);
         self.declared_aliases
             .extend(stmts.iter().filter_map(|statement| match &statement.kind {
                 StmtKind::Comptime {
@@ -320,13 +321,16 @@ impl Checker {
                 self.applied_module_constants.insert(name.clone());
             }
         }
+        // Every syntactic declaration set, the applied-constant
+        // classification among them, is filled before the constants fold:
+        // a module constant's fold registers the shells, members, fields,
+        // and builtin folds it reads, as upstream emits each at its first
+        // use.
+        self.open_builtin_folds(stmts);
+        self.fold_module_constants(stmts, &mut driver)?;
         drop(phase);
         let phase = timing::span("declarations.shells");
         driver.next_phase();
-        // A struct's shell, members, and fields register on demand from
-        // here on, and so does the fold of a builtin body a call applies.
-        driver.open_struct_types();
-        self.open_builtin_folds(stmts);
         // Same-module declarations resolve order-independently: every
         // top-level struct registers its shell (name and parameters), then
         // every trait, then every struct's field/associated types, then every

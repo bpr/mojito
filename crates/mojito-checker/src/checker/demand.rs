@@ -9,7 +9,7 @@
 //! register, every module `comptime` until its alias registers or its value
 //! is found no type ([`super::DeclarationTable`]), and each `comptime`
 //! member a struct declares, and the struct's fields, until they register,
-//! which an item may demand from the shells phase on
+//! which any declaration item may demand, from the module-constant folds on
 //! ([`super::struct_types`]). A lookup that
 //! misses a pending declaration records a [`Demand`]. A declaration item
 //! typed through [`Checker::with_demands`] that recorded one forgets its
@@ -85,7 +85,6 @@ pub(super) struct DemandDriver<'s> {
     in_progress: Vec<Demand>,
     unservable: HashSet<Demand>,
     hard: HashSet<String>,
-    types_open: bool,
     typed: HashSet<String>,
     headed: HashSet<String>,
     fielded: HashSet<String>,
@@ -124,7 +123,6 @@ impl<'s> DemandDriver<'s> {
             in_progress: Vec::new(),
             unservable: HashSet::new(),
             hard: HashSet::new(),
-            types_open: false,
             typed: HashSet::new(),
             headed: HashSet::new(),
             fielded: HashSet::new(),
@@ -178,14 +176,6 @@ impl<'s> DemandDriver<'s> {
     /// gave up on may succeed.
     pub(super) fn next_phase(&mut self) {
         self.unservable.clear();
-    }
-
-    /// Lets an item demand a struct's types from here on: before the shells
-    /// phase, no struct's shell is pending, so none may register. A member
-    /// applying a builtin whose body has not folded demands the fold
-    /// ([`Demand::Fold`]).
-    pub(super) const fn open_struct_types(&mut self) {
-        self.types_open = true;
     }
 
     /// Records that struct `owner`'s types registered: its header, every
@@ -374,19 +364,13 @@ impl Checker {
             .flat_map(|(owner, info)| {
                 let members = info.take_member_demands();
                 let fields = info.take_fields_demand();
-                let types = driver
-                    .types_open
-                    .then(|| {
-                        members
-                            .into_iter()
-                            .map(|name| Demand::Member {
-                                owner: owner.to_string(),
-                                name,
-                            })
-                            .chain(fields.then(|| Demand::Fields(owner.to_string())))
-                    })
+                let types = members
                     .into_iter()
-                    .flatten();
+                    .map(|name| Demand::Member {
+                        owner: owner.to_string(),
+                        name,
+                    })
+                    .chain(fields.then(|| Demand::Fields(owner.to_string())));
                 info.methods
                     .take_demands()
                     .into_iter()

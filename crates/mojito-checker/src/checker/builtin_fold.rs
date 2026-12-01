@@ -21,11 +21,11 @@ use mojito_types::param_expr::{MetaTy, ParamKind, ParamOp};
 use std::collections::BTreeSet;
 
 /// The builtin callables of the module being checked whose bodies have not
-/// folded, by [`ApplicableFunction::owner`], from the start of the shells
-/// phase, when struct types open, until the builtin-folds phase's fold loop
-/// ends: a call applying one demands its fold
-/// ([`super::demand::Demand::Fold`]), as upstream folds a builtin when a
-/// call of it is built, whatever declaration builds the call.
+/// folded, by [`ApplicableFunction::owner`], from the module-constant folds
+/// before the shells, once the module's applicable callables are listed,
+/// until the builtin-folds phase's fold loop ends: a call applying one
+/// demands its fold ([`super::demand::Demand::Fold`]), as upstream folds a
+/// builtin when a call of it is built, whatever declaration builds the call.
 ///
 /// [`ApplicableFunction::owner`]: comptime_validation::ApplicableFunction::owner
 #[derive(Default)]
@@ -70,9 +70,9 @@ impl BuiltinFolds {
 
 impl Checker {
     /// Make every `@always_inline("builtin")` body `stmts` declare pending
-    /// ([`BuiltinFolds`]) as struct types open at the start of the shells
-    /// phase, so a call applying one demands its fold from the first
-    /// declaration that builds such a call on.
+    /// ([`BuiltinFolds`]) once the module's applicable callables are listed,
+    /// before its constants fold, so a call applying one demands its fold
+    /// from the first declaration that builds such a call on.
     pub(super) fn open_builtin_folds(&mut self, stmts: &[Stmt]) {
         self.builtin_procedures = builtin_procedures(stmts);
         let pending = self

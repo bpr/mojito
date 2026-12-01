@@ -203,41 +203,6 @@ slice.
   - Depends on R2770.
   - Model: Opus, Not Planned.
 
-- [ ] **R2765 The module-constant folds before the shells serve no shell
-  or struct-type demand**
-
-  `fold_module_constants` runs under `with_demands` in the pre-shells span
-  (`declarations.tuple_prepass`, `checker/statements.rs`), before any
-  struct shell registers. A demand it records for an alias over a struct
-  (`Int`, `Scalar`, `StaticString`) or for a `def` whose signature names
-  one fails "awaits signatures" or "unknown type" and is given up.
-  Upstream emits the struct's declaration at that first use.
-  - Cause: shell demands record from `structs`' pending own keys, which
-    `check_module` marks after the fold, and struct types open only at
-    the start of the shells phase.
-  - Fill `declared_structs` and mark the shells pending before the
-    pre-shells span, and open struct types there, so the folds demand
-    shells and members.
-  - Probe: the R2748 measurement shows no pre-shells give-up for the
-    library's `Int`, `Int8`–`Int64`, `UInt`, `UInt8`–`UInt64`, `Float32`,
-    `Float64`, `Scalar`, `StaticString`, `_DEFAULT_ARITHMETIC_ORDERING`,
-    and `get_defined_string`.
-  - Probe: the pre-shells spans of `stdin`/`stdout`/`stderr`
-    (`RawFileDescriptor(…)`), `MOJO_VERSION`, `ASSERT_MODE`,
-    `CurrentPlugin`, `ImmStaticOrigin`, and `DEFAULT_CAP` type
-    (R2746's trace, `target/probes/R2746/trace.patch` and `fails.py`).
-  - Probe: nor for `assets/ok/ctfe_display_binding_element_load.mojo`
-    (`mk`, `mkc`), `ctfe_projection_of_temporary_in_body`,
-    `ctfe_reference_result_load`, and `mlir_pop_array_ops` (`filled`).
-  - Probe: `assets/type_error/comptime_module_struct_constant_crossing.mojo`
-    keeps the pin's verdict, not "unknown type 'Q'".
-  - Since R2763 builtin bodies are pending (`open_builtin_folds`) from
-    the moment struct types open. Opening struct types in the pre-shells
-    span opens the builtin folds there too.
-  - Plan: `R2748-a-demanded-registration-that-fails-is-plan.md`, slice E.
-  - Depends on R2758 and R2759.
-  - Model: Opus, Planned.
-
 - [ ] **R2770 A module value constant settles with no binding, so a
   reader typed before the traits phase does not see it**
 
@@ -255,11 +220,20 @@ slice.
     (`lookup(name).is_none()`) and `predeclared_constants`, which assume
     the bind happens in the traits phase.
   - Probe: `assets/ok/comptime_applied_constant_in_signature.mojo` gives
-    up neither `B` nor `C` in the builtin-folds phase (the R2761 trace,
+    up `B` neither in the module-constant folds before the shells nor,
+    with `C`, in the builtin-folds phase (the R2761 trace,
     `target/probes/R2761/exp.patch`'s `P61GIVEUP` and `P61PHASE` lines).
   - Probe: the library's `_DEFAULT_COMPARISON_ORDERING =
     _DEFAULT_ARITHMETIC_ORDERING` (`std/atomic/atomic.mojo`) settles in
     the shells phase, with its source, not in the functions phase.
+  - `applied_module_constants` (`check_module`) is a syntactic stand-in
+    for that typing: `lifts_comptime_value` asks `CalleeOracle::callee`,
+    which answers a struct only once it is registered. So the library's
+    `default_hasher = AHasher[SIMD[DType.uint64, 4](0)]` is not applied
+    (no own struct is registered when it classifies), but the same
+    spelling over package structs in an importer is. Typing that binds
+    the value retires the set, and `Dict`'s deferred default over
+    `default_hasher` must keep registering.
   - Plan: `R2761-a-demanded-module-comptime-whose-value-plan.md`, slice E.
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -417,14 +391,17 @@ slice.
     typing fails "a parameter argument converted by
     `StringSpan.__init__$ov$StringLiteral…` is not supported yet" while
     the initializer's table entry is unclassified.
-  - Probe: in the shells phase, before any entry classifies,
-    `implicit_parameter_application` takes the pre-registration
-    conversion for a registered initializer, which cannot convert yet. So
-    `ASSERT_MODE`'s `get_defined_string["ASSERT", "safe"]()`
-    (`std/builtin/debug_assert.mojo`) fails to type in the shells-phase
-    alias rounds, and `AHasher`'s shell (`key: U256`, `std/hash/_ahash.mojo`)
-    waits for the types pass. Measure with R2746's trace
-    (`target/probes/R2746/trace.patch`, `fails.py`): no shells-phase span
+  - Probe: from the module-constant folds before the shells on, before
+    any entry classifies, `implicit_parameter_application` takes the
+    pre-registration conversion for a registered initializer, which
+    cannot convert yet. So `ASSERT_MODE`'s
+    `get_defined_string["ASSERT", "safe"]()`
+    (`std/builtin/debug_assert.mojo`) fails to type in those folds and
+    the shells-phase alias rounds, and `AHasher`'s shell (`key: U256`,
+    `std/hash/_ahash.mojo`), which `default_hasher`'s fold demands, fails
+    "expected SIMDLength, found IntLiteral[4]" and waits for the types
+    pass. Measure with R2765's trace (`target/probes/R2765/exec/add_trace.py`,
+    then `../add_trace2.py`, `../tab.py`): no pre-shells or shells-phase span
     should fail.
   - Closes R2075.
   - Plan: `docs/comptime-evaluator-plan.md` §D4.

@@ -3420,8 +3420,10 @@ It is responsible for:
   reports it at once. A demanded registration that fails is forgotten and
   waits for its own pass (each declaration pass may serve it again,
   `DemandDriver::next_phase`), except a method of a struct whose own
-  signatures are registering, whose failure is the error. From the start
-  of the shells phase on, each `comptime` member a struct declares is a
+  signatures are registering, whose failure is the error. The span before
+  the shells fills every syntactic declaration set (the pending structs
+  and aliases, the applicable callables, the applied constants) before
+  its module constants fold, so from those folds on, each `comptime` member a struct declares is a
   demand of its own (`Demand::Member`), as upstream emits a member alone
   when a use first needs it, and so are the struct's typed fields
   (`Demand::Fields`): `StructInfo`'s member tables (`checker/struct_types.rs`)
@@ -3447,7 +3449,7 @@ It is responsible for:
   `classify_applicable_signatures` and
   `compile_application_constraints` is an item too, and so is each fold
   of an `@always_inline("builtin")` body (`fold_builtin_bodies`). From the
-  start of the shells phase on, with struct types, a builtin body is a
+  module-constant folds before the shells on, a builtin body is a
   demand as well
   (`Demand::Fold`, keyed by its applicable entry's binder owner, which an
   entry has before its signature classifies): `open_builtin_folds`

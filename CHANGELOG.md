@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A module constant folded before the struct shells now registers the
+  shells, `comptime` members, fields, and builtin folds it reads when it
+  first reads them, as upstream emits each declaration at its first use.
+  The library's `Int`, `Scalar`, `StaticString`, and sized integer and
+  float aliases, and constants such as `stdout`'s
+  `RawFileDescriptor(…)` and `MOJO_VERSION`, no longer give up there and
+  wait for the shells phase. Program output is unchanged (R2765).
+
 - A struct's demanded member or fields now register without the traits the
   struct conforms to, as upstream emits a member the struct declares, and
   a default the struct takes from a trait registers that trait first. A
