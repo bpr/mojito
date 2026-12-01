@@ -2150,7 +2150,7 @@ impl<'a> Flatten<'a> {
                 Self::subscript_operand(target, *object),
                 SetArguments::Slice([*lower, *upper, *step]),
             ),
-            CheckedOp::MultiIndex { object, args } => (
+            CheckedOp::MultiIndex { object, args, .. } => (
                 Self::subscript_operand(target, *object),
                 SetArguments::Multi(args),
             ),

@@ -295,8 +295,11 @@ fn checked_boundary_keys_template_source_provenance_by_occurrence() {
     });
     assert_eq!(xs, 1);
 
+    // An implicit operation's node is at its operand's occurrence.
     let mut locations = std::collections::HashSet::new();
-    for expression in own_expressions(&checked) {
+    for expression in own_expressions(&checked)
+        .filter(|expression| !matches!(expression.op, mojito::checked::CheckedOp::Implicit { .. }))
+    {
         assert!(
             locations.insert(expression.location()),
             "one checked syntax occurrence must build exactly one node"
@@ -310,8 +313,11 @@ fn type_member_construction_spells_its_alias_under_the_call_identity() {
     let checked = checked_source_with_std(source, "alias_construction.mojo")
         .expect("check")
         .into_checked();
+    // An implicit operation's node is at its operand's occurrence.
     let mut locations = std::collections::HashSet::new();
-    for expression in own_expressions(&checked) {
+    for expression in own_expressions(&checked)
+        .filter(|expression| !matches!(expression.op, mojito::checked::CheckedOp::Implicit { .. }))
+    {
         assert!(
             locations.insert(expression.location()),
             "one checked syntax occurrence must build exactly one node: {expression:?}"
@@ -3928,7 +3934,8 @@ fn checked_calls_mark_ordinary_and_parameterized_implicit_receiver_copies() {
     let checked = checked_with_std(source).expect("check");
     let tables = checked.tables();
     // Each consuming receiver is a copy of `counter`'s place
-    // (`ImplicitOp::Copy`), the object of the call that consumes it.
+    // (`ImplicitOp::Copy`) under the `deinit` receiver's consumption
+    // (`ImplicitOp::Consume`), the object of the call that consumes it.
     let copied_objects = own_expressions(&checked)
         .filter_map(|expression| match &expression.op {
             mojito::checked::CheckedOp::MethodCall { object, method, .. }
@@ -3939,13 +3946,22 @@ fn checked_calls_mark_ordinary_and_parameterized_implicit_receiver_copies() {
             _ => None,
         })
         .filter(|(_, object)| {
-            matches!(
-                object.op,
-                mojito::checked::CheckedOp::Implicit {
-                    op: mojito::checked::ImplicitOp::Copy,
-                    ..
-                }
-            )
+            let mojito::checked::CheckedOp::Implicit {
+                op: mojito::checked::ImplicitOp::Consume { .. },
+                operand,
+            } = object.op
+            else {
+                return false;
+            };
+            tables.expression(operand).is_some_and(|copied| {
+                matches!(
+                    copied.op,
+                    mojito::checked::CheckedOp::Implicit {
+                        op: mojito::checked::ImplicitOp::Copy,
+                        ..
+                    }
+                )
+            })
         })
         .map(|(method, _)| method)
         .collect::<Vec<_>>();
@@ -3968,27 +3984,19 @@ fn checked_calls_mark_ordinary_and_parameterized_implicit_receiver_copies() {
 #[test]
 fn read_temporaries_record_register_passability() {
     // A `read` temporary of a register-passable type (the literal `3` the
-    // `Int` construction reads) is passed by value (`RegisterPassableRead`);
-    // a memory-only one (`String("ab")`) is passed by address. The
-    // free calls binding them record their parameters' `read` convention
+    // `Int` construction reads) is passed by value, and a memory-only one
+    // (`String("ab")`) by address (`ImplicitOp::Read`). The free calls
+    // binding them record their parameters' `read` convention
     // (`CallConventions`), which lowering reads them by.
     let source = "def show(s: String) -> Int:\n    return s.byte_length()\n\ndef bump(x: Int) -> Int:\n    return x + 1\n\ndef main():\n    print(show(String(\"ab\")))\n    print(bump(Int(3)))\n";
     let checked = checked_with_std(source).expect("check");
     let read_temporaries = own_expressions(&checked)
-        .filter(|expression| match &expression.op {
-            mojito::checked::CheckedOp::Call { name, .. } => {
-                !["show", "bump", "print"].contains(&name.as_str())
-            }
-            mojito::checked::CheckedOp::Int(_) | mojito::checked::CheckedOp::Str(_) => true,
-            _ => false,
-        })
-        .map(|expression| {
-            (
-                format!("{:?}", expression.ty),
-                expression.adjustments.iter().any(|adjustment| {
-                    matches!(adjustment, SemanticAdjustment::RegisterPassableRead)
-                }),
-            )
+        .filter_map(|expression| match &expression.op {
+            mojito::checked::CheckedOp::Implicit {
+                op: mojito::checked::ImplicitOp::Read { by_address, .. },
+                ..
+            } => Some((format!("{:?}", expression.ty), !by_address)),
+            _ => None,
         })
         .collect::<Vec<_>>();
     assert!(
@@ -4086,7 +4094,7 @@ fn display_argument_to_generic_constructor_constructs_its_parameter() {
     let source = "struct W[K: Copyable & Deinitable]:\n    var keys: List[Self.K]\n\n    def __init__(out self, var keys: List[Self.K], n: Optional[Int]):\n        self.keys = keys^\n\ndef main():\n    var w = W[String](['a', 'b'], None)\n    print(len(w.keys))\n";
     let checked = checked_with_std(source).expect("check");
     let display = own_expressions(&checked)
-        .find(|expression| matches!(expression.op, mojito::checked::CheckedOp::ListLit(_)))
+        .find(|expression| matches!(expression.op, mojito::checked::CheckedOp::ListLit(..)))
         .expect("the display argument is checked");
     assert!(
         display.adjustments.iter().any(|adjustment| matches!(
@@ -8903,7 +8911,9 @@ fn call_method_receivers(
             mojito::checked::CheckedOp::MethodCall { object, method, .. }
                 if method == "__call__" =>
             {
-                checked.expression(*object).map(|object| &object.op)
+                checked
+                    .expression(checked.tables().held(*object))
+                    .map(|object| &object.op)
             }
             _ => None,
         })
@@ -10343,7 +10353,11 @@ fn leading_dot_bracket_argument_takes_its_parameter_type() {
 fn leading_dot_chain_is_checked_as_its_resolved_construction() {
     let source = "@fieldwise_init\nstruct Color(Copyable, Movable):\n    var value: Int\n\n    @staticmethod\n    def of(v: Int) -> Color:\n        return Color(v)\n\n    def brighten(self) -> Color:\n        return Color(self.value + 100)\n\ndef main():\n    var b: Color = .of(7).brighten()\n    print(b.value)\n";
     let checked = checked_with_std(source).expect("a leading-dot chain checks");
-    let op = |id| checked.expression(id).map(|expression| &expression.op);
+    let op = |id| {
+        checked
+            .expression(checked.tables().held(id))
+            .map(|expression| &expression.op)
+    };
     assert!(
         own_expressions(&checked).all(|expression| !matches!(
             &expression.op,

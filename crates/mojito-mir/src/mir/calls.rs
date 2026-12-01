@@ -127,7 +127,7 @@ impl<'a> Flatten<'a> {
 
     /// The receiver `operand` of a truthiness test's `__bool__` call
     /// `truthiness`: a `read self` of a type the check proved
-    /// register-passable (`RegisterPassableRead`) is read as a value, and
+    /// register-passable (`ImplicitOp::Read` by value) is read as a value, and
     /// any other is the immutable address of its place, or of the storage
     /// a temporary is materialized in, as upstream's `lit.call` takes the
     /// `!lit.ref` of a memory-only `x`; a `mut self` receiver is its
@@ -141,7 +141,7 @@ impl<'a> Flatten<'a> {
     ) -> Reg {
         use mojito_types::origin::Mutability;
         let call = truthiness.map(|truthiness| &*truthiness.call);
-        let register_passable = operand.register_passable_read();
+        let register_passable = operand.reads_by_value();
         let by_address = call.map_or_else(
             || (!register_passable).then_some(Mutability::Immutable),
             |call| match call.receiver_convention {
@@ -220,9 +220,9 @@ impl<'a> Flatten<'a> {
         )
     }
 
-    /// Lower one operand of a struct operator, prefix or infix: a place the checker
-    /// marked `BorrowReadArgument` (the dunder reads it) is read where it
-    /// lies, as a read-convention call argument is; a temporary returned
+    /// Lower one operand of a struct operator, prefix or infix: a place the
+    /// dunder reads in place (`ImplicitOp::Read`) is read where it lies,
+    /// as a read-convention call argument is; a temporary returned
     /// through memory is used in its call-result slot by the operand's
     /// convention ([`Self::operand_c`]), as a call argument's is, so a read
     /// one dies when the dunder returns; anything else is an ordinary
@@ -239,13 +239,8 @@ impl<'a> Flatten<'a> {
         let saved_anchor_permission = self.allow_argument_anchors;
         self.allow_argument_anchors = operator.call_anchors_arguments();
         let value = self.lower_setup_operand(expression, None, false, |this| {
-            let borrowed = expression.adjustments().iter().any(|adjustment| {
-                matches!(
-                    adjustment,
-                    mojito_checked::checked::SemanticAdjustment::BorrowReadArgument
-                )
-            });
-            borrowed
+            expression
+                .reads_in_place()
                 .then(|| this.lower_borrowed_read_argument(expression))
                 .flatten()
                 .unwrap_or_else(|| this.temporary_operand(expression, false, false).0)
@@ -576,7 +571,7 @@ impl<'a> Flatten<'a> {
     const fn setup_display(expression: Node<'a>) -> bool {
         matches!(
             expression.op(),
-            CheckedOp::ListLit(_) | CheckedOp::BraceLit(_)
+            CheckedOp::ListLit(..) | CheckedOp::BraceLit(..)
         )
     }
 
@@ -601,7 +596,7 @@ impl<'a> Flatten<'a> {
     /// so a copied-value read of a simple place defers to setup.
     ///
     /// An argument the checker bound to a `mut` or `ref` parameter
-    /// (`RetainCallPlace`) is the mutable address of its place, a
+    /// (`ImplicitOp::Retain`) is the mutable address of its place, a
     /// `ref.make`, and one bound to a `read` parameter the check judged by
     /// address ([`OperandBinding::Read`]) the immutable address of the
     /// place it retains, as upstream emits the `!lit.ref` while lowering
@@ -616,13 +611,7 @@ impl<'a> Flatten<'a> {
         if expression.spread_operand().is_some() {
             return lowered;
         }
-        let by_reference = expression.adjustments().iter().any(|adjustment| {
-            matches!(
-                adjustment,
-                mojito_checked::checked::SemanticAdjustment::RetainCallPlace
-            )
-        });
-        if by_reference {
+        if expression.retains_place() {
             return self.address_operand(expression, lowered, Mutability::Mutable);
         }
         if self.read_by_address_binding(expression) {
@@ -987,16 +976,10 @@ impl<'a> Flatten<'a> {
         if let Some(operand) = expression.spread_operand() {
             return self.lower_pack_spread_argument(expression, operand);
         }
-        let adjustments = expression.adjustments();
         // A `^` the checker bound to a read parameter lends its place like a
         // plain read argument.
         if let Some(inner) = expression.transfer_operand()
-            && adjustments.iter().any(|adjustment| {
-                matches!(
-                    adjustment,
-                    mojito_checked::checked::SemanticAdjustment::BorrowReadArgument
-                )
-            })
+            && expression.reads_in_place()
         {
             return self.lower_call_operand_value(inner, setup);
         }
@@ -1021,23 +1004,13 @@ impl<'a> Flatten<'a> {
             }
             return self.materialize_borrow_source(expression, owner);
         }
-        let retains_place = adjustments.iter().any(|adjustment| {
-            matches!(
-                adjustment,
-                mojito_checked::checked::SemanticAdjustment::RetainCallPlace
-            )
-        });
-        if !retains_place {
+        if !expression.retains_place() {
             // An implicit conversion supersedes the shallow-read shortcut:
             // the ordinary lowering emits the converting constructor (which
             // performs its own source borrow), and the callee receives the
             // constructed value rather than the raw source aggregate.
-            if adjustments.iter().any(|adjustment| {
-                matches!(
-                    adjustment,
-                    mojito_checked::checked::SemanticAdjustment::BorrowReadArgument
-                )
-            }) && !converted
+            if expression.reads_in_place()
+                && !converted
                 && let Some((register, reference_place)) = match setup {
                     Some(source) => self.defer_to_setup(expression, Some(source), true, |this| {
                         this.lower_borrowed_read_operand(expression)
@@ -1053,8 +1026,7 @@ impl<'a> Flatten<'a> {
                 // register-passable read is passed by value and retains no
                 // place: a result's loans come from the origin its type
                 // names, never from the argument's storage.
-                if self.read_by_address_binding(expression) || !expression.register_passable_read()
-                {
+                if self.read_by_address_binding(expression) || !expression.reads_by_value() {
                     return (
                         register,
                         reference_place.or_else(|| self.simple_place(expression)),
@@ -1990,12 +1962,7 @@ impl<'a> Flatten<'a> {
     pub(super) fn lower_call_receiver(&mut self, expression: Node<'a>) -> (Reg, Option<MirPlace>) {
         // A `^` receiver of a read method lends its place (checker-marked).
         if let Some(inner) = expression.transfer_operand()
-            && expression.adjustments().iter().any(|adjustment| {
-                matches!(
-                    adjustment,
-                    mojito_checked::checked::SemanticAdjustment::BorrowReadArgument
-                )
-            })
+            && expression.reads_in_place()
         {
             return self.lower_call_receiver(inner);
         }
@@ -2234,7 +2201,7 @@ impl<'a> Flatten<'a> {
             return self.consume_receiver(
                 receiver.location(),
                 (value, place),
-                receiver.register_passable_consume(),
+                receiver.consumes_by_value(),
             );
         }
         // A register-passable receiver the method reads is passed by
@@ -2252,7 +2219,7 @@ impl<'a> Flatten<'a> {
                     None | Some(mojito_ast::ast::ArgConvention::Imm)
                 )
             })
-            && receiver.register_passable_read()
+            && receiver.reads_by_value()
         {
             if let Some(ty) = receiver.ty() {
                 self.f
@@ -2269,7 +2236,7 @@ impl<'a> Flatten<'a> {
         // storage its value came from, as a by-address `read` argument does
         // ([`Self::materialize_operand`]).
         let lowered = match place {
-            None if receiver_by_address(&contract, receiver.register_passable_read()).is_some() => {
+            None if receiver_by_address(&contract, receiver.reads_by_value()).is_some() => {
                 self.materialize_operand(receiver, value)
             }
             place => (value, place),
@@ -2343,7 +2310,7 @@ impl<'a> Flatten<'a> {
     ) -> (Reg, Option<MirPlace>) {
         self.address_receiver_with(
             contract,
-            receiver.register_passable_read(),
+            receiver.reads_by_value(),
             receiver.location(),
             lowered,
         )
@@ -2411,7 +2378,7 @@ impl<'a> Flatten<'a> {
     ) -> Reg {
         if let Some(place) = place
             && place.ty.is_some()
-            && let Some(wanted) = receiver_by_address(setter, receiver.register_passable_read())
+            && let Some(wanted) = receiver_by_address(setter, receiver.reads_by_value())
         {
             return if self.place_holds_reference(place) {
                 let stored = self.stored_handle(place, wanted);
@@ -3052,7 +3019,7 @@ impl<'a> Flatten<'a> {
     /// Bind a borrowed actual as a shallow place read — the read
     /// method-receiver model — instead of the `UseVar` lifecycle copy, so a
     /// user `__copyinit__` never runs for the pass itself. Serves both
-    /// checker-marked `BorrowReadArgument` reads and retained `mut`/`ref`
+    /// in-place reads (`ImplicitOp::Read`) and retained `mut`/`ref`
     /// places, whose bound value the VM replaces with a caller-place
     /// reference before the callee runs. Restricted
     /// to a bare aggregate-typed variable whose special identifier lowerings
@@ -3278,19 +3245,19 @@ impl<'a> Flatten<'a> {
 
     /// Whether call operand `expression` binds a `read` parameter by value
     /// and the check proved its type register-passable
-    /// (`RegisterPassableRead`), as upstream passes it with no storage.
+    /// (`ImplicitOp::Read` by value), as upstream passes it with no storage.
     fn register_passable_read_binding(&self, expression: Node<'a>) -> bool {
-        expression.register_passable_read()
+        expression.reads_by_value()
             && self.operand_binding(expression) == Some(OperandBinding::Read { by_address: false })
     }
 
     /// Whether call operand `expression` is a `read` temporary upstream
     /// passes by address: its call reads it ([`Self::operand_reads`]), and
     /// the check did not prove its type register-passable
-    /// (`RegisterPassableRead`).
+    /// (`ImplicitOp::Read` by address).
     fn read_by_address(&self, expression: Node<'a>) -> bool {
         expression.ty().is_some()
-            && !expression.register_passable_read()
+            && !expression.reads_by_value()
             && self.operand_reads(expression, false)
     }
 

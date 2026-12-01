@@ -1409,7 +1409,7 @@ impl UseMode {
 /// `__call_result_tmp__`.
 ///
 /// A result its callee returns through memory (the checker's
-/// `IndirectResult`) that no destination takes is bound to one such slot
+/// `ResultConvention::Slot`) that no destination takes is bound to one such slot
 /// at its call, in place when the call cannot raise, and each consumer
 /// uses that storage by its own convention: a read parameter, receiver, or
 /// operand reads it once, an owned one takes it by a forward at the call's

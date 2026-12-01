@@ -1500,6 +1500,13 @@ their own, `ImplicitOp::{Copy, Borrow { mutable }, LoadNoCopy}`, and a
 checked adjustments. The text is unchanged; the package format moves to
 `mojito-package 303` (R2712).
 
+How a call passes an argument is a checked node of its own,
+`ImplicitOp::{Retain, Read { in_place, by_address }, Consume { by_address
+}}`, and whether an op returns its fresh value through a slot is the
+op's `result` field, a `ResultConvention`, where all of them were checked
+adjustments. The text is unchanged; the package format moves to
+`mojito-package 304` (R2713).
+
 Schema 1.247 writes a binder no argument decides as its declaration
 reference, `ct_expr(param_decl_ref { … })`, as upstream's undecided
 parameter is its `#kgen.param.decl.ref`, where it was a `ct_deferred`

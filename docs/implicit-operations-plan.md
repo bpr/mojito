@@ -2,8 +2,8 @@
 
 **Status:** plan recorded 2026-11-29 at `403f3f4a9`, after Redesign C's
 first half (R764–R769, R2567–R2579) and Redesign B (B1–B3) landed. C2a
-(R2709), C2b (R2710), and C2c (R2711) landed 2026-12-01; no other slice
-has. The scheduled tasks are on
+(R2709), C2b (R2710), C2c (R2711), C2d (R2712), and C2e (R2713) landed
+2026-12-01; no other slice has. The scheduled tasks are on
 [`docs/roadmap.md`](roadmap.md)'s `mojo-shape` track, R2709–R2723, one
 entry per slice below, chained by their Depends bullets. This document is
 their design record. Update it as slices land.
@@ -402,6 +402,36 @@ byte-identical. As built:
   ownership fixtures.
 
 ### C2e. Argument and result passing (R2713)
+
+Landed 2026-12-01. As built:
+
+- An argument's passing is a use wrapper of its own, not a field of
+  C2d's `Borrow`: `Borrow { mutable }` is a reference its context keeps,
+  which MIR reads as `borrow_mutability`, and a `mut` argument made a
+  mutable `Borrow` would answer that question for every one of them. So
+  `ImplicitOp::Retain` (a `mut`/`ref` argument, upstream's `emitLValue`),
+  `ImplicitOp::Read { in_place, by_address }` (upstream's `emitBValue`),
+  and `ImplicitOp::Consume { by_address }`, sealed from the facts the
+  check kept (`argument_ops`) on every `read` argument, `mut`/`ref`
+  argument, and `deinit` receiver, outside every conversion and `rebind`
+  and under a truthiness test, whose `__bool__` takes its operand. Each
+  is a use (`ImplicitOp::is_use`), so MIR's handle folds it onto its
+  operand (`Node::uses`).
+- A spelled sugar's construction is wrapped in the sugar's passing, so
+  the checker no longer copies the sugar's by-value verdict onto the
+  construction and `apply_spelled` no longer forwards the retained place.
+- `ResultConvention::{Direct, Slot}` is the `result` field of `Call`,
+  `Invoke`, `MethodCall`, `Prefix`, `Infix`, `Index`, `Slice`,
+  `MultiIndex`, the displays, `Comprehension`, and `IfExpr`, set by
+  `expression_node`. A conditional's and a non-`Bool` `and`/`or`'s is its
+  merge: `Direct` when the check proved it register-passable. A `Bool`
+  `and`/`or` keeps the callee-style judgment every other op takes (a
+  slot for a raising node's non-`None` result), which no corpus program
+  makes a slot.
+- `emit-mir` of all 3461 corpus fixtures is byte-identical.
+- `CheckedConst::from_node` reads a default through its use wrappers
+  (`CheckedTables::held`): a negated literal's operand is now a `Read`.
+- The package format is `mojito-package 304`.
 
 - Deletes `RetainCallPlace`, `BorrowReadArgument`,
   `RegisterPassableRead`, `RegisterPassableConsume`,

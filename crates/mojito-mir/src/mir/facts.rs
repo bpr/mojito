@@ -5,7 +5,9 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_checked::checked::{CheckedOp, ConversionSource, ImplicitConstruct, ImplicitOp};
+use mojito_checked::checked::{
+    CheckedOp, ConversionSource, ImplicitConstruct, ImplicitOp, ResultConvention,
+};
 use mojito_types::types::TyKind;
 
 /// One lowered subscript operand, with the source occurrence it was
@@ -54,9 +56,9 @@ impl<'a> Node<'a> {
                 CheckedOp::Infix(..)
                     | CheckedOp::Prefix(..)
                     | CheckedOp::IfExpr { .. }
-                    | CheckedOp::ListLit(_)
-                    | CheckedOp::BraceLit(_)
-                    | CheckedOp::TupleLit(_)
+                    | CheckedOp::ListLit(..)
+                    | CheckedOp::BraceLit(..)
+                    | CheckedOp::TupleLit(..)
                     | CheckedOp::Comprehension { .. }
             )
             || (matches!(
@@ -194,10 +196,10 @@ impl<'a> Node<'a> {
     /// Whether a borrowing-view call lends this place argument to its result,
     /// the place an argument's conversion converts
     /// ([`Self::unconverted`]): an aggregate place the callee could have
-    /// borrowed into the view, or a
-    /// place bound to a `mut`/`ref` parameter (the checker retained its call
-    /// place), whatever its type — a `ref n: Int` source of a `Pointer[Int,
-    /// o]` field is lent exactly like a `ref xs: List[Int]` source.
+    /// borrowed into the view, or a place bound to a `mut`/`ref` parameter
+    /// ([`Self::retains_place`]), whatever its type — a `ref n: Int` source
+    /// of a `Pointer[Int, o]` field is lent exactly like a `ref xs:
+    /// List[Int]` source.
     pub(super) fn lends_to_view(self) -> bool {
         matches!(
             self.op(),
@@ -207,12 +209,19 @@ impl<'a> Node<'a> {
             .ty
             .as_ref()
             .is_some_and(|ty| ty.kind().is_non_simd_struct())
-            || self.adjustments().iter().any(|adjustment| {
-                matches!(
-                    adjustment,
-                    mojito_checked::checked::SemanticAdjustment::RetainCallPlace
-                )
-            }))
+            || self.retains_place())
+    }
+
+    /// Whether this is a `mut` or `ref` argument its call keeps at its
+    /// caller place ([`ImplicitOp::Retain`]).
+    pub(super) fn retains_place(self) -> bool {
+        self.uses().retain
+    }
+
+    /// Whether this is a `read` argument whose place its call reads where
+    /// it lies, with no copy ([`ImplicitOp::Read`]'s `in_place`).
+    pub(super) fn reads_in_place(self) -> bool {
+        self.uses().read.is_some_and(|read| read.in_place)
     }
 
     /// The target type of the `rebind` this node is, and the node it
@@ -761,46 +770,36 @@ impl<'a> Node<'a> {
         (accessor && returns_element).then_some(contract)
     }
 
-    /// Whether this conditional expression's result is proven
-    /// register-passable, so its `if` yields the value.
+    /// How this node's op returns the fresh value it produces: its core's
+    /// ([`CheckedOp::result`]).
+    pub(super) fn result_convention(self) -> Option<ResultConvention> {
+        self.core().op().result()
+    }
+
+    /// Whether this conditional expression's or `and`/`or`'s result is
+    /// proven register-passable, so its `if` yields the value
+    /// ([`ResultConvention::Direct`]).
     pub(super) fn register_passable_result(self) -> bool {
-        self.adjustments().iter().any(|adjustment| {
-            matches!(
-                adjustment,
-                mojito_checked::checked::SemanticAdjustment::RegisterPassableResult
-            )
-        })
+        self.result_convention() == Some(ResultConvention::Direct)
     }
 
     /// Whether this read argument's type is proven register-passable, so
-    /// it is passed by value rather than by address.
-    pub(super) fn register_passable_read(self) -> bool {
-        self.adjustments().iter().any(|adjustment| {
-            matches!(
-                adjustment,
-                mojito_checked::checked::SemanticAdjustment::RegisterPassableRead
-            )
-        })
+    /// it is passed by value rather than by address ([`ImplicitOp::Read`]).
+    pub(super) fn reads_by_value(self) -> bool {
+        self.uses().read.is_some_and(|read| !read.by_address)
     }
 
     /// Whether this `deinit` receiver's type is proven register-passable,
     /// so it is passed as an owned value taken out of its storage rather
-    /// than by address.
-    pub(super) fn register_passable_consume(self) -> bool {
-        self.adjustments().iter().any(|adjustment| {
-            matches!(
-                adjustment,
-                mojito_checked::checked::SemanticAdjustment::RegisterPassableConsume
-            )
-        })
+    /// than by address ([`ImplicitOp::Consume`]).
+    pub(super) fn consumes_by_value(self) -> bool {
+        self.uses().consume == Some(false)
     }
 
     /// Whether the value this node lowers to is returned through memory, as
     /// upstream's `ByRefResult` argument: an implicit conversion's when its
-    /// constructor's is, a conditional expression's when the checker did
-    /// not prove it register-passable, and otherwise a fresh temporary's
-    /// when the checker found its selected callee's is
-    /// (`IndirectResult`).
+    /// constructor's is, and otherwise a fresh temporary's when its op
+    /// returns it through a slot ([`ResultConvention::Slot`]).
     pub(super) fn indirect_result(self) -> bool {
         if let Some((conversion, _)) = self.conversion() {
             return conversion.indirect_result;
@@ -812,17 +811,11 @@ impl<'a> Node<'a> {
     }
 
     /// Whether this node's value before any implicit conversion is a fresh
-    /// temporary its selected callee returns through memory
-    /// (`IndirectResult`).
+    /// temporary its op returns through a slot ([`ResultConvention::Slot`]).
     pub(super) fn unconverted_indirect_result(self) -> bool {
         self.is_fresh_temporary()
             && self.reference_result().is_none()
-            && self.adjustments().iter().any(|adjustment| {
-                matches!(
-                    adjustment,
-                    mojito_checked::checked::SemanticAdjustment::IndirectResult
-                )
-            })
+            && self.result_convention() == Some(ResultConvention::Slot)
     }
 
     /// The conversion this raising call's error takes to the error type
@@ -1666,7 +1659,7 @@ impl<'a> Flatten<'a> {
                 else_branch: b,
                 ..
             }
-            | CheckedOp::Infix(InfixOp::And | InfixOp::Or, a, b)
+            | CheckedOp::Infix(InfixOp::And | InfixOp::Or, a, b, _)
                 if node.ty().is_some_and(|ty| carries_references(&ty)) =>
             {
                 [*a, *b]
@@ -1675,7 +1668,7 @@ impl<'a> Flatten<'a> {
                     .flat_map(|arm| self.aggregate_borrows(arm))
                     .collect()
             }
-            CheckedOp::ListLit(_) | CheckedOp::TupleLit(_) => node
+            CheckedOp::ListLit(..) | CheckedOp::TupleLit(..) => node
                 .operands()
                 .flat_map(|value| self.aggregate_borrows(value))
                 .collect(),

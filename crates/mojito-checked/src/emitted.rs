@@ -182,9 +182,9 @@ impl std::fmt::Display for Unsealed {
 const fn substituted(op: &CheckedOp) -> bool {
     matches!(
         op,
-        CheckedOp::BraceLit(_)
+        CheckedOp::BraceLit(..)
             | CheckedOp::InitializerList { .. }
-            | CheckedOp::ListLit(_)
+            | CheckedOp::ListLit(..)
             | CheckedOp::TString { .. }
             | CheckedOp::Identifier(_)
             | CheckedOp::Member { .. }

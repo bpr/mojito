@@ -24,7 +24,7 @@ use mojito_checked::checked::{
     CheckedSequenceTarget, CheckedSignature, CheckedStmtId, CheckedStmtOp, CheckedStruct,
     CheckedStructComptime, CheckedSubscriptArg, CheckedTStringPart, CheckedTarget,
     CheckedTargetKind, CheckedTrait, CheckedTraitComptime, CheckedTraitDefault, CheckedTraitMethod,
-    CheckedWithItem, MatchEmission,
+    CheckedWithItem, MatchEmission, ResultConvention,
 };
 use mojito_checked::declaration::InlineLevel;
 use mojito_common::token::SourceSpan;
@@ -79,7 +79,9 @@ impl Ops<'_> {
                     applications: Vec::new(),
                 }
             }
-            ExprKind::Prefix(op, value) => CheckedOp::Prefix(*op, self.expr(value)?),
+            ExprKind::Prefix(op, value) => {
+                CheckedOp::Prefix(*op, self.expr(value)?, ResultConvention::Direct)
+            }
             ExprKind::Transfer(value) => CheckedOp::Transfer {
                 value: self.expr(value)?,
                 verdict: None,
@@ -89,14 +91,18 @@ impl Ops<'_> {
                 target: self.expr(target)?,
                 value: self.expr(value)?,
             },
-            ExprKind::Infix(op, left, right) => {
-                CheckedOp::Infix(*op, self.expr(left)?, self.expr(right)?)
-            }
+            ExprKind::Infix(op, left, right) => CheckedOp::Infix(
+                *op,
+                self.expr(left)?,
+                self.expr(right)?,
+                ResultConvention::Direct,
+            ),
             ExprKind::Index { object, index } => {
                 applications.push(self.candidates(|found| visit::walk_expr(found, index)));
                 CheckedOp::Index {
                     object: self.expr(object)?,
                     index: CheckedParamArg::Value(self.expr(index)?),
+                    result: ResultConvention::Direct,
                 }
             }
             ExprKind::Call {
@@ -109,6 +115,7 @@ impl Ops<'_> {
                 param_args: self.param_args(param_args, &mut applications)?,
                 args: self.values(args)?,
                 kwargs: self.kwargs(kwargs)?,
+                result: ResultConvention::Direct,
             },
             ExprKind::Invoke {
                 callee,
@@ -120,6 +127,7 @@ impl Ops<'_> {
                 param_args: self.param_args(param_args, &mut applications)?,
                 args: self.values(args)?,
                 kwargs: self.kwargs(kwargs)?,
+                result: ResultConvention::Direct,
             },
             ExprKind::Member { object, field } => CheckedOp::Member {
                 object: self.expr(object)?,
@@ -135,18 +143,25 @@ impl Ops<'_> {
                 method: method.clone(),
                 args: self.values(args)?,
                 kwargs: self.kwargs(kwargs)?,
+                result: ResultConvention::Direct,
             },
-            ExprKind::ListLit(items) => CheckedOp::ListLit(self.values(items)?),
-            ExprKind::TupleLit(items) => CheckedOp::TupleLit(self.values(items)?),
+            ExprKind::ListLit(items) => {
+                CheckedOp::ListLit(self.values(items)?, ResultConvention::Direct)
+            }
+            ExprKind::TupleLit(items) => {
+                CheckedOp::TupleLit(self.values(items)?, ResultConvention::Direct)
+            }
             ExprKind::BraceLit(entries) => CheckedOp::BraceLit(
                 entries
                     .iter()
                     .map(|(key, value)| Ok((self.expr(key)?, self.optional(value.as_ref())?)))
                     .collect::<Result<_, _>>()?,
+                ResultConvention::Direct,
             ),
             ExprKind::InitializerList { args, kwargs } => CheckedOp::InitializerList {
                 args: self.values(args)?,
                 kwargs: self.kwargs(kwargs)?,
+                result: ResultConvention::Direct,
             },
             ExprKind::Comprehension {
                 kind,
@@ -167,6 +182,7 @@ impl Ops<'_> {
                         self.comprehension_clause(clause)
                     })
                     .collect::<Result<_, _>>()?,
+                result: ResultConvention::Direct,
             },
             ExprKind::IfExpr {
                 cond,
@@ -176,6 +192,7 @@ impl Ops<'_> {
                 cond: self.expr(cond)?,
                 then_branch: self.expr(then_branch)?,
                 else_branch: self.expr(else_branch)?,
+                result: ResultConvention::Direct,
             },
             ExprKind::Compare { first, rest } => CheckedOp::Compare {
                 first: self.expr(first)?,
@@ -194,6 +211,7 @@ impl Ops<'_> {
                 lower: self.optional(lower.as_deref())?,
                 upper: self.optional(upper.as_deref())?,
                 step: self.optional(step.as_deref())?,
+                result: ResultConvention::Direct,
             },
             ExprKind::MultiIndex { object, args } => CheckedOp::MultiIndex {
                 object: self.expr(object)?,
@@ -201,6 +219,7 @@ impl Ops<'_> {
                     .iter()
                     .map(|argument| self.subscript_arg(argument))
                     .collect::<Result<_, _>>()?,
+                result: ResultConvention::Direct,
             },
             ExprKind::TString { parts, raw } => CheckedOp::TString {
                 parts: parts

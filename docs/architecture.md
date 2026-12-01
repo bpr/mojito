@@ -2183,7 +2183,10 @@ and MIR's handle of that node is its operand's holding the slot,
 `Node::materialized`; a borrow, a copy, and a compile-time initializer's
 uncopied load of a value are such use nodes too, `ImplicitOp::{Borrow,
 Copy, LoadNoCopy}` over the slot when there is one, which the handle
-carries as `Node::uses` for the consumer to apply), and `lower_call_receiver`
+carries as `Node::uses` for the consumer to apply, and so is how a call
+passes an argument, `ImplicitOp::{Retain, Read, Consume}`, read as
+`Node::{retains_place, reads_in_place, reads_by_value,
+consumes_by_value}`), and `lower_call_receiver`
 stores it in its storage so the result handle roots at real frame
 storage. Every anchor binds the storage `Flatten::temporary_storage`
 (`mir/call_results.rs`) picks: a memory-only temporary's one call-result slot,
@@ -3180,12 +3183,16 @@ constructor's conversion, `ImplicitOp::Construct` over one
 error, literal parameter, materialization, source passing, and result
 convention; a literal's materialization, the hidden slot a borrowed
 temporary is held in, a function's inflation, an
-index normalization, a `rebind`, and a truthiness test, innermost first, at the operand's
+index normalization, a `rebind`, how a call passes the value as an
+argument (`ImplicitOp::{Retain, Read, Consume}`, upstream's value
+categories), and a truthiness test, innermost first, at the operand's
 location and typed by the operation's result, a slot by its operand's), so the parent's operand
 names the outermost, as upstream's emitter emits each such op on the
 operand's value, splices the check's desugars into every body, and
 numbers the nodes post-order, through the composition helpers in
-`checked.rs` (`expression_node`, `implicit_ops`, `implicit_node`,
+`checked.rs` (`expression_node`, which also sets an op's
+`ResultConvention`, upstream's `ByRefResult` slot, `implicit_ops`,
+`implicit_node`,
 `apply_spelled`, `parameter_layout`, and `Signatures`). MIR lowers an
 implicit operation by its op; until the facts left on its operand are
 ops of their own (`docs/implicit-operations-plan.md`), a wrapper's MIR

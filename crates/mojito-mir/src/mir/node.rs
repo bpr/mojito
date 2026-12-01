@@ -293,7 +293,9 @@ impl<'a> Node<'a> {
 }
 
 /// How a node's consumer takes its value ([`ImplicitOp::Borrow`],
-/// [`ImplicitOp::Copy`], [`ImplicitOp::LoadNoCopy`]).
+/// [`ImplicitOp::Copy`], [`ImplicitOp::LoadNoCopy`]), and how a call
+/// passes it as an argument ([`ImplicitOp::Retain`], [`ImplicitOp::Read`],
+/// [`ImplicitOp::Consume`]).
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Uses {
     /// A borrow of the place, and whether it is mutable.
@@ -302,10 +304,25 @@ pub(super) struct Uses {
     pub(super) copy: bool,
     /// An uncopied compile-time load.
     pub(super) load_no_copy: bool,
+    /// A `mut` or `ref` argument kept at its caller place.
+    pub(super) retain: bool,
+    /// A `read` argument: whether its call reads its place in place, and
+    /// whether it passes it by address.
+    pub(super) read: Option<ReadPassing>,
+    /// A `deinit` receiver, and whether its call consumes it by address.
+    pub(super) consume: Option<bool>,
+}
+
+/// How a call passes a `read` argument ([`ImplicitOp::Read`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct ReadPassing {
+    pub(super) in_place: bool,
+    pub(super) by_address: bool,
 }
 
 impl Uses {
-    /// Both `self`'s uses and `other`'s.
+    /// Both `self`'s uses and `other`'s: a passing either answers by value
+    /// or in place answers so.
     const fn or(self, other: Self) -> Self {
         Self {
             borrow: match self.borrow {
@@ -314,27 +331,61 @@ impl Uses {
             },
             copy: self.copy || other.copy,
             load_no_copy: self.load_no_copy || other.load_no_copy,
+            retain: self.retain || other.retain,
+            read: match (self.read, other.read) {
+                (Some(read), Some(other)) => Some(ReadPassing {
+                    in_place: read.in_place || other.in_place,
+                    by_address: read.by_address && other.by_address,
+                }),
+                (Some(read), None) | (None, Some(read)) => Some(read),
+                (None, None) => None,
+            },
+            consume: match (self.consume, other.consume) {
+                (Some(by_address), Some(other)) => Some(by_address && other),
+                (Some(by_address), None) | (None, Some(by_address)) => Some(by_address),
+                (None, None) => None,
+            },
         }
     }
 
-    /// The use operation `op` is: `None` when it is no borrow, copy, or
-    /// uncopied load.
+    /// The use operation `op` is: `None` when it is no borrow, copy,
+    /// uncopied load, or argument passing.
     const fn of(op: &ImplicitOp) -> Option<Self> {
+        let none = Self {
+            borrow: None,
+            copy: false,
+            load_no_copy: false,
+            retain: false,
+            read: None,
+            consume: None,
+        };
         match op {
             ImplicitOp::Borrow { mutable } => Some(Self {
                 borrow: Some(*mutable),
-                copy: false,
-                load_no_copy: false,
+                ..none
             }),
-            ImplicitOp::Copy => Some(Self {
-                borrow: None,
-                copy: true,
-                load_no_copy: false,
-            }),
+            ImplicitOp::Copy => Some(Self { copy: true, ..none }),
             ImplicitOp::LoadNoCopy => Some(Self {
-                borrow: None,
-                copy: false,
                 load_no_copy: true,
+                ..none
+            }),
+            ImplicitOp::Retain => Some(Self {
+                retain: true,
+                ..none
+            }),
+            ImplicitOp::Read {
+                in_place,
+                by_address,
+            } => Some(Self {
+                read: Some(ReadPassing {
+                    in_place: *in_place,
+                    by_address: *by_address,
+                }),
+                ..none
+            }),
+            ImplicitOp::Consume { by_address } => Some(Self {
+                consume: Some(*by_address),
+                ..none
             }),
             _ => None,
         }

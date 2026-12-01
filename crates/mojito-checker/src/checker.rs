@@ -2816,7 +2816,7 @@ impl Checker {
     /// argument: a result whose declared type (the selected callee's, an
     /// initializer's struct at its own parameters, else the node's own) is
     /// memory-only is returned through memory
-    /// ([`mojito_checked::checked::SemanticAdjustment::IndirectResult`]),
+    /// ([`mojito_checked::checked::ResultConvention::Slot`]),
     /// as is any raising callee's non-`None` result, since a throwing
     /// signature's ABI result is its error flag; so is an implicit
     /// conversion's when its type is memory-only or its constructor raises.
@@ -2825,11 +2825,11 @@ impl Checker {
     /// ([`mojito_checked::checked::ConversionSource::Read`]).
     /// A read argument, a borrowed place or a temporary,
     /// whose type is not memory-only is passed by value
-    /// ([`mojito_checked::checked::SemanticAdjustment::RegisterPassableRead`]),
+    /// ([`mojito_checked::checked::ImplicitOp::Read`]),
     /// and so is a `deinit` receiver whose type is not memory-only
-    /// ([`mojito_checked::checked::SemanticAdjustment::RegisterPassableConsume`]).
-    /// Sugar the checker spells as a construction (`Self()`) is lowered as
-    /// that construction, which takes the sugar's by-value verdict.
+    /// ([`mojito_checked::checked::ImplicitOp::Consume`]).
+    /// Sugar the checker spells as a construction (`Self()`) passes as
+    /// that construction, which the seal wraps in the sugar's passing.
     fn record_result_conventions(&self) {
         let memory_only = |ty: &Ty| self.memory_only(ty);
         // An initializer's declared result is its `out self`, the struct at
@@ -2896,14 +2896,6 @@ impl Checker {
                 })
                 .collect()
         };
-        let spelled: Vec<SourceSpan> = {
-            let records = self.emitter.borrow();
-            judged
-                .iter()
-                .filter(|(_, _, _, by_value, _)| *by_value)
-                .filter_map(|(span, ..)| records.construction(span).map(Expr::source_span))
-                .collect()
-        };
         let mut records = self.emitter.borrow_mut();
         for (span, indirect, converted, by_value, consumed_by_value) in judged {
             if let Some(facts) = records.get_mut(&span) {
@@ -2913,11 +2905,6 @@ impl Checker {
                 }
                 facts.register_passable_read = by_value;
                 facts.register_passable_consume = consumed_by_value;
-            }
-        }
-        for span in spelled {
-            if let Some(facts) = records.get_mut(&span) {
-                facts.register_passable_read = true;
             }
         }
     }

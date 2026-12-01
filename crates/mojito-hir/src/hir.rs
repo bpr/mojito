@@ -631,7 +631,7 @@ impl Lower {
                 place.ty = ty;
                 Some(place)
             }
-            CheckedOp::Index { object, index } => {
+            CheckedOp::Index { object, index, .. } => {
                 let base = self.checked.expression(*object)?;
                 let mut place = self.checked_place(base)?;
                 let ty = node.place_ty.clone()?;

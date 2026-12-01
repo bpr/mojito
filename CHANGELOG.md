@@ -8,6 +8,20 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- How a call passes an argument is now an operation of its own: the seal
+  wraps a `mut` or `ref` argument in an `ImplicitOp::Retain` node, a
+  `read` one in an `ImplicitOp::Read { in_place, by_address }` node, and
+  a `deinit` receiver in an `ImplicitOp::Consume { by_address }` node, as
+  upstream's call emission emits each argument in its convention's value
+  category. Whether an op returns its fresh value through a slot, as
+  upstream's signature synthesizes a `ByRefResult` argument, is the op's
+  own `result` field (`ResultConvention::{Direct, Slot}`) on the call,
+  operator, subscript, display, comprehension, and conditional ops. Six
+  adjustments are gone (`RetainCallPlace`, `BorrowReadArgument`,
+  `RegisterPassableRead`, `RegisterPassableConsume`,
+  `RegisterPassableResult`, and `IndirectResult`). The package format is
+  `mojito-package 304`. Output is unchanged (R2713).
+
 - A copy, a borrow, and an uncopied compile-time load of an operand are
   now operations of their own: the seal wraps the operand in an
   `ImplicitOp::Copy`, `ImplicitOp::Borrow { mutable }`, or

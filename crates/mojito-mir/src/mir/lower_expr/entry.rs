@@ -206,7 +206,10 @@ impl<'a> Flatten<'a> {
             ImplicitOp::MaterializeTemporary(_)
             | ImplicitOp::Borrow { .. }
             | ImplicitOp::Copy
-            | ImplicitOp::LoadNoCopy => self.expr_with_adjustments(operand),
+            | ImplicitOp::LoadNoCopy
+            | ImplicitOp::Read { .. }
+            | ImplicitOp::Retain
+            | ImplicitOp::Consume { .. } => self.expr_with_adjustments(operand),
             ImplicitOp::Construct(conversion) => self.construct_value(e, conversion, operand),
         }
     }

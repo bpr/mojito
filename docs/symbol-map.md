@@ -1131,7 +1131,18 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   copy_place_value_use, implicitly_copied_consuming_receiver,
   reference_value_use}`, which `ImplicitOp::is_use` keeps at their
   operand's place and MIR's handle folds onto its operand (`Node::uses`,
-  read by `Node::{borrow_mutability, copies_place, loads_without_copy}`);
+  read by `Node::{borrow_mutability, copies_place, loads_without_copy}`),
+  and an argument's passing as `ImplicitOp::{Retain, Read { in_place,
+  by_address }, Consume { by_address }}` from `NodeFacts::{call_place_use,
+  borrowed_read_call_place, register_passable_read, consumed_receiver,
+  register_passable_consume}` (`argument_ops`), read by
+  `Node::{retains_place, reads_in_place, reads_by_value,
+  consumes_by_value}`; `expression_node` sets a fresh-value op's
+  `result` field, a `ResultConvention`, from `NodeFacts::{indirect_result,
+  register_passable_result}` (`result_convention`), which
+  `CheckedOp::{result, with_result}` and MIR's
+  `Node::{result_convention, register_passable_result,
+  unconverted_indirect_result}` read;
   `Seal::core` finds the node a spelled
   construction's facts go on under its wrappers), `parameter_layout`,
   `subscript_attribute`, `lifted` and

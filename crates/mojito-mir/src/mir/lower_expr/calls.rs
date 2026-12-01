@@ -775,6 +775,7 @@ impl<'a> Flatten<'a> {
             param_args,
             args,
             kwargs,
+            ..
         } = &node.op
         else {
             return None;

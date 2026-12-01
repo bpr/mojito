@@ -347,7 +347,7 @@ impl<'a> Seal<'a> {
     fn bracket_base(&self, op: &CheckedOp) -> Option<&'a str> {
         let object = match op {
             CheckedOp::Index { object, .. } => object,
-            CheckedOp::MultiIndex { object, args }
+            CheckedOp::MultiIndex { object, args, .. }
                 if args.iter().all(|argument| {
                     matches!(
                         argument,
@@ -391,30 +391,37 @@ impl<'a> Seal<'a> {
                 param_args,
                 args,
                 kwargs,
+                result,
             } => CheckedOp::Call {
                 name: name.clone(),
                 param_args: self.parameters(node, param_args, facts),
                 args: args.clone(),
                 kwargs: kwargs.clone(),
+                result: *result,
             },
             CheckedOp::Invoke {
                 callee,
                 param_args,
                 args,
                 kwargs,
+                result,
             } => CheckedOp::Invoke {
                 callee: *callee,
                 param_args: self.parameters(node, param_args, facts),
                 args: args.clone(),
                 kwargs: kwargs.clone(),
+                result: *result,
             },
-            CheckedOp::Index { object, .. } if let Some(attribute) = subscript_attribute(facts) => {
+            CheckedOp::Index { object, result, .. }
+                if let Some(attribute) = subscript_attribute(facts) =>
+            {
                 CheckedOp::Index {
                     object: *object,
                     index: CheckedParamArg::Attribute {
                         value: Some(attribute),
                         applications: self.outermost(node.applications.first()),
                     },
+                    result: *result,
                 }
             }
             // A `^` the check bound to a read parameter or receiver lends
@@ -438,7 +445,9 @@ impl<'a> Seal<'a> {
                 key,
                 value,
                 clauses,
+                result,
             } => CheckedOp::Comprehension {
+                result: *result,
                 kind: *kind,
                 key: *key,
                 value: *value,
@@ -922,7 +931,7 @@ mod tests {
         CheckedNodeId, CheckedOp, CheckedParamArg, CheckedParameter, CheckedPathRead,
         CheckedPattern, CheckedPatternKind, CheckedStmtOp, CheckedTables, ConformanceFacts,
         DeclarationSites, ImplicitConstruct, ImplicitOp, MatchEmission, MatchPlan, NodeFacts,
-        SemanticAdjustment, TransferVerdict,
+        ResultConvention, SemanticAdjustment, TransferVerdict,
     };
     use crate::emitted::Unsealed;
     use crate::emitted::{EmittedDesugar, EmittedExpr, EmittedNodes, EmittedSlot, EmittedStmt};
@@ -1061,6 +1070,7 @@ mod tests {
                 param_args: vec![written(a_slot), written(b_slot)],
                 args: vec![y_slot],
                 kwargs: Vec::new(),
+                result: ResultConvention::Direct,
             },
             vec![vec![a_slot], vec![b_slot]],
         );
@@ -1283,8 +1293,19 @@ mod tests {
                 ),
                 (
                     CheckedOp::Implicit {
-                        op: ImplicitOp::Truthy(None),
+                        op: ImplicitOp::Read {
+                            in_place: false,
+                            by_address: true,
+                        },
                         operand: CheckedNodeId(2),
+                    },
+                    _,
+                    _,
+                ),
+                (
+                    CheckedOp::Implicit {
+                        op: ImplicitOp::Truthy(None),
+                        operand: CheckedNodeId(3),
                     },
                     Some(truth),
                     span,
@@ -1297,7 +1318,7 @@ mod tests {
         ));
         assert!(matches!(
             sealed.statements.last().map(|statement| &statement.op),
-            Some(CheckedStmtOp::Expr(CheckedNodeId(3)))
+            Some(CheckedStmtOp::Expr(CheckedNodeId(4)))
         ));
     }
 
@@ -1552,6 +1573,123 @@ mod tests {
                     && node.category == sealed.expressions[0].category)
         );
         assert_eq!(sealed.held(CheckedNodeId(3)), CheckedNodeId(0));
+    }
+
+    #[test]
+    fn an_arguments_passing_wraps_it_outside_its_conversion() {
+        let mut syntax = Syntax::default();
+        let name = syntax.expr(ExprKind::Identifier("x".to_string()));
+        let statement = syntax.stmt(StmtKind::Expr(name.clone()));
+        let mut emitted = Emitted::default();
+        let slot = emitted.expr(&name, CheckedOp::Identifier("x".to_string()), Vec::new());
+        emitted.stmt(&statement, CheckedStmtOp::Expr(slot));
+        let facts = HashMap::from([(
+            name.source_span(),
+            NodeFacts {
+                ty: Some(Ty::int()),
+                place_ty: Some(Ty::int()),
+                call_place_use: true,
+                borrowed_read_call_place: true,
+                register_passable_read: true,
+                consumed_receiver: true,
+                ..NodeFacts::default()
+            },
+        )]);
+        let sealed = sealed(&emitted.0, &[statement], &facts).expect("every node was emitted");
+        let ops: Vec<_> = sealed.expressions.iter().map(|node| &node.op).collect();
+        assert!(matches!(
+            ops.as_slice(),
+            [
+                CheckedOp::Identifier(_),
+                CheckedOp::Implicit {
+                    op: ImplicitOp::Retain,
+                    operand: CheckedNodeId(0),
+                },
+                CheckedOp::Implicit {
+                    op: ImplicitOp::Read {
+                        in_place: true,
+                        by_address: false,
+                    },
+                    operand: CheckedNodeId(1),
+                },
+                CheckedOp::Implicit {
+                    op: ImplicitOp::Consume { by_address: true },
+                    operand: CheckedNodeId(2),
+                },
+            ]
+        ));
+        assert_eq!(sealed.held(CheckedNodeId(3)), CheckedNodeId(0));
+    }
+
+    #[test]
+    fn a_results_convention_is_its_ops_and_a_conditionals_its_merge() {
+        let mut syntax = Syntax::default();
+        let call = syntax.expr(ExprKind::Identifier("f".to_string()));
+        let then_branch = syntax.expr(ExprKind::Identifier("a".to_string()));
+        let else_branch = syntax.expr(ExprKind::Identifier("b".to_string()));
+        let conditional = syntax.expr(ExprKind::Identifier("c".to_string()));
+        let statement = syntax.stmt(StmtKind::Expr(conditional.clone()));
+        let mut emitted = Emitted::default();
+        let call_slot = emitted.expr(
+            &call,
+            CheckedOp::Call {
+                name: "f".to_string(),
+                param_args: Vec::new(),
+                args: Vec::new(),
+                kwargs: Vec::new(),
+                result: ResultConvention::Direct,
+            },
+            Vec::new(),
+        );
+        let then_slot = emitted.expr(
+            &then_branch,
+            CheckedOp::Identifier("a".to_string()),
+            Vec::new(),
+        );
+        let else_slot = emitted.expr(
+            &else_branch,
+            CheckedOp::Identifier("b".to_string()),
+            Vec::new(),
+        );
+        let slot = emitted.expr(
+            &conditional,
+            CheckedOp::IfExpr {
+                cond: call_slot,
+                then_branch: then_slot,
+                else_branch: else_slot,
+                result: ResultConvention::Direct,
+            },
+            Vec::new(),
+        );
+        emitted.stmt(&statement, CheckedStmtOp::Expr(slot));
+        let facts = HashMap::from([
+            (
+                call.source_span(),
+                NodeFacts {
+                    indirect_result: true,
+                    ..NodeFacts::default()
+                },
+            ),
+            (
+                conditional.source_span(),
+                NodeFacts {
+                    indirect_result: true,
+                    register_passable_result: true,
+                    ..NodeFacts::default()
+                },
+            ),
+        ]);
+        let sealed = sealed(&emitted.0, &[statement], &facts).expect("every node was emitted");
+        let results: Vec<_> = sealed
+            .expressions
+            .iter()
+            .filter_map(|node| node.op.result())
+            .collect();
+        assert_eq!(
+            results,
+            [ResultConvention::Slot, ResultConvention::Direct],
+            "a call's slot is its callee's, a conditional's its proven merge"
+        );
     }
 
     #[test]

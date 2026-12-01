@@ -428,7 +428,7 @@ impl<'a> Flatten<'a> {
             dest: read,
             place: place.clone(),
         });
-        let read = if a.register_passable_read() {
+        let read = if a.reads_by_value() {
             read
         } else {
             self.address_lowered_operand(
@@ -1384,10 +1384,7 @@ impl<'a> Flatten<'a> {
                     Some(Mutability::Mutable)
                 } else {
                     contract.and_then(|contract| {
-                        crate::mir::calls::receiver_by_address(
-                            contract,
-                            receiver.register_passable_read(),
-                        )
+                        crate::mir::calls::receiver_by_address(contract, receiver.reads_by_value())
                     })
                 };
                 let left = match by_address.filter(|_| !left_lent) {

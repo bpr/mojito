@@ -1713,9 +1713,15 @@ fn implicitly_copied_tuple_transform_receivers_take_an_owned_copy() {
                     if tables.expression(*object).is_some_and(|object| matches!(
                         object.op,
                         CheckedOp::Implicit {
-                            op: ImplicitOp::Copy,
-                            ..
-                        }
+                            op: ImplicitOp::Consume { .. },
+                            operand,
+                        } if tables.expression(operand).is_some_and(|copied| matches!(
+                            copied.op,
+                            CheckedOp::Implicit {
+                                op: ImplicitOp::Copy,
+                                ..
+                            }
+                        ))
                     ))
             )
         }),

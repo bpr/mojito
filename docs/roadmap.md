@@ -990,8 +990,8 @@ slice.
     consumed (`check_consuming`, "collection display element").
   - MIR's `display_elements` (`mir/calls.rs`) lowers each element as a
     plain value, without the facts a call argument carries
-    (`BorrowReadArgument`, and the conventions `bind_call_operands` binds
-    a call's operands by).
+    (the `ImplicitOp::Read` that passes a read argument in place, and
+    the conventions `bind_call_operands` binds a call's operands by).
   - So only an owning collector (`var *values`) works. A read collector
     (`*ts`) leaks each element temporary and copies each place element.
   - Lever: bind the elements through the call-argument recording
@@ -10525,36 +10525,6 @@ new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
-- [ ] **R2713 How an argument or a result passes is six flags, not the
-  op's form**
-
-  Whether a read argument passes by value or by address, a `mut` argument
-  keeps its place, a `deinit` receiver is consumed by address, and a
-  result returns through a slot are the flags `RetainCallPlace`,
-  `BorrowReadArgument`, `RegisterPassableRead`, `RegisterPassableConsume`,
-  `RegisterPassableResult`, and `IndirectResult`. Upstream decides each
-  one by the value category it emits, and by a `ByRefResult` argument.
-  - The lever (plan C2e):
-    - an argument becomes R2712's `Borrow` node with a by-value or
-      by-address field;
-    - a consumed receiver becomes a `Consume { by_address }` wrapper;
-    - the result-producing ops gain a `result: Direct | Slot` field.
-  - Deletes the six variants.
-  - Sites:
-    - `facts.rs` (`register_passable_read` with 10 call sites,
-      `register_passable_consume`, `register_passable_result`,
-      `indirect_result` with 10, `unconverted_indirect_result`,
-      `lends_to_view`, `binds_temporary`);
-    - `call_results.rs`;
-    - the `indirect_result` op filter in `node_adjustments`;
-    - the checker's `borrowed_read_call_place` (11) and `call_place_use`
-      writes.
-  - Done when the six variants are gone, and `emit-mir` of the
-    memory-only `read`/`mut` argument fixtures and the raising-call
-    fixtures is unchanged.
-  - Depends on R2712, whose `Borrow` node the arguments become.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2714 A reference result read as a value is an adjustment, not a
   read op**
 
@@ -11272,7 +11242,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `synthetic_slice_descriptor`) still say "descriptor", from before
     `Slice` was a library struct; they go with it.
   - `CheckedSliceLiteral::indirect_result` goes with it too: the literal's
-    node then records its own `IndirectResult`.
+    node then carries its own `ResultConvention`.
   - Probe: the rebuilt constructor's `Optional` operands carry no
     checked node, so `xs[::2]` keeps each `Optional.__init__` result in a
     register a `drop.reg` destroys, where upstream reads it in a

@@ -242,7 +242,7 @@ last producer. Every stage keeps program output unchanged; the
    also a `Loop`) inside today's blocks, each region one block built by
    `Flatten::region`, so MIR lowering creates no block of its own.
    - `and`/`or` yield `Bool` (Mojito accepts no other operand). A ternary
-     the checker proved register-passable (`RegisterPassableResult`)
+     the checker proved register-passable (`ResultConvention::Direct`)
      yields its value; any other result is stored by each arm into a
      result slot forwarded after a result-less `If`, upstream's
      destination buffer.

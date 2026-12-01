@@ -472,7 +472,13 @@ impl RewriteTypes for ImplicitOp {
             | Self::MaterializeTemporary(_)
             | Self::Borrow { mutable: _ }
             | Self::Copy
-            | Self::LoadNoCopy => {}
+            | Self::LoadNoCopy
+            | Self::Read {
+                in_place: _,
+                by_address: _,
+            }
+            | Self::Retain
+            | Self::Consume { by_address: _ } => {}
         }
     }
 }
@@ -700,16 +706,10 @@ impl RewriteTypes for SemanticAdjustment {
             | Self::ConstructPackElement { pack: _ }
             | Self::BorrowRefArguments { arguments: _ }
             | Self::BorrowViewResult { interior: _ }
-            | Self::RetainCallPlace
-            | Self::BorrowReadArgument
             | Self::CallConventions(_)
             | Self::CallableCaptureAccesses { captures: _ }
             | Self::ReflectedOperator
             | Self::ReceiverFromFirstArgument { inner: _ }
-            | Self::RegisterPassableResult
-            | Self::RegisterPassableRead
-            | Self::RegisterPassableConsume
-            | Self::IndirectResult
             | Self::ComptimeConditional
             | Self::LitRefPlace
             | Self::DtypeConstant { dtype: _ }
@@ -812,6 +812,7 @@ impl RewriteTypes for CheckedOp {
                 param_args,
                 args: _,
                 kwargs: _,
+                result: _,
             } => {
                 param_args.rewrite_types(rewrite);
             }
@@ -820,6 +821,7 @@ impl RewriteTypes for CheckedOp {
                 param_args,
                 args: _,
                 kwargs: _,
+                result: _,
             } => {
                 param_args.rewrite_types(rewrite);
             }
@@ -828,6 +830,7 @@ impl RewriteTypes for CheckedOp {
                 key: _,
                 value: _,
                 clauses,
+                result: _,
             } => {
                 clauses.rewrite_types(rewrite);
             }
@@ -841,8 +844,8 @@ impl RewriteTypes for CheckedOp {
             | Self::EmptySubscript
             | Self::IsRunInComptimeInterpreter
             | Self::Identifier(_)
-            | Self::Prefix(_, _)
-            | Self::Infix(_, _, _)
+            | Self::Prefix(_, _, _)
+            | Self::Infix(_, _, _, _)
             | Self::Member {
                 object: _,
                 field: _,
@@ -852,21 +855,27 @@ impl RewriteTypes for CheckedOp {
                 method: _,
                 args: _,
                 kwargs: _,
+                result: _,
             }
             | Self::Index {
                 object: _,
                 index: _,
+                result: _,
             }
             | Self::Spread(_)
             | Self::Transfer {
                 value: _,
                 verdict: _,
             }
-            | Self::ListLit(_)
-            | Self::BraceLit(_)
-            | Self::InitializerList { args: _, kwargs: _ }
+            | Self::ListLit(_, _)
+            | Self::BraceLit(_, _)
+            | Self::InitializerList {
+                args: _,
+                kwargs: _,
+                result: _,
+            }
             | Self::Lambda { def: _ }
-            | Self::TupleLit(_)
+            | Self::TupleLit(_, _)
             | Self::Named {
                 target: _,
                 value: _,
@@ -875,6 +884,7 @@ impl RewriteTypes for CheckedOp {
                 cond: _,
                 then_branch: _,
                 else_branch: _,
+                result: _,
             }
             | Self::Compare { first: _, rest: _ }
             | Self::Slice {
@@ -882,8 +892,13 @@ impl RewriteTypes for CheckedOp {
                 lower: _,
                 upper: _,
                 step: _,
+                result: _,
             }
-            | Self::MultiIndex { object: _, args: _ }
+            | Self::MultiIndex {
+                object: _,
+                args: _,
+                result: _,
+            }
             | Self::TString { parts: _, raw: _ } => {}
         }
     }

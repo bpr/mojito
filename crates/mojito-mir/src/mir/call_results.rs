@@ -8,9 +8,7 @@ use super::calls::owns_droppable_storage;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::ast::ArgConvention;
-use mojito_checked::checked::{
-    CheckedCallArgumentSource, CheckedCallContract, CheckedOp, SemanticAdjustment,
-};
+use mojito_checked::checked::{CheckedCallArgumentSource, CheckedCallContract, CheckedOp};
 
 /// A lowered expression's value, as upstream's `CValue` is an rvalue or an
 /// lvalue: a register, or the call-result slot
@@ -404,15 +402,11 @@ impl<'a> Flatten<'a> {
         self.truthiness_test(operand, call, value)
     }
 
-    /// `e` read by a consumer with a read convention: a place the checker
-    /// marked `BorrowReadArgument` where it lies, and anything else in its
+    /// `e` read by a consumer with a read convention: a place read in
+    /// place (`ImplicitOp::Read`) where it lies, and anything else in its
     /// call-result slot, so no copy of `e` runs for the read.
     pub(super) fn read_operand(&mut self, e: Node<'a>) -> Reg {
-        let borrowed = e
-            .adjustments()
-            .iter()
-            .any(|adjustment| matches!(adjustment, SemanticAdjustment::BorrowReadArgument));
-        borrowed
+        e.reads_in_place()
             .then(|| self.lower_borrowed_read_argument(e))
             .flatten()
             .unwrap_or_else(|| {
@@ -475,6 +469,7 @@ impl<'a> Flatten<'a> {
             cond,
             then_branch,
             else_branch,
+            ..
         } = e.op()
         else {
             return None;

@@ -744,7 +744,7 @@ mod tests {
             .expect("the expression was emitted");
         let op = node.op.as_ref().expect("the node holds its op");
         let operands = match op {
-            CheckedOp::Infix(_, left, right) => vec![*left, *right],
+            CheckedOp::Infix(_, left, right, _) => vec![*left, *right],
             _ => Vec::new(),
         };
         (

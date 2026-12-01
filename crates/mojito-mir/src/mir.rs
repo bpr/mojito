@@ -3856,7 +3856,7 @@ impl<'a> Flatten<'a> {
         ty: Ty,
         deinit: bool,
     ) -> (Reg, Option<MirPlace>) {
-        if !deinit || receiver.register_passable_consume() || !calls::owns_droppable_storage(&ty) {
+        if !deinit || receiver.consumes_by_value() || !calls::owns_droppable_storage(&ty) {
             return (copied, None);
         }
         let slot = self.call_result_slot(copied, ty, true);
@@ -4799,7 +4799,7 @@ impl<'a> Flatten<'a> {
             {
                 self.enclosing_binders.value(field, true)
             }
-            CheckedOp::Prefix(PrefixOp::Neg, value) => {
+            CheckedOp::Prefix(PrefixOp::Neg, value, _) => {
                 context.neg(&self.value_binder_operand(*value)?).ok()
             }
             CheckedOp::Infix(
@@ -4812,6 +4812,7 @@ impl<'a> Flatten<'a> {
                 | InfixOp::Shl),
                 left,
                 right,
+                _,
             ) => context
                 .infix(
                     *op,

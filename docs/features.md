@@ -61,7 +61,14 @@ initializer's uncopied load are nodes as well, `ImplicitOp::Copy`,
 `ImplicitOp::Borrow`, and `ImplicitOp::LoadNoCopy`, as upstream's
 `emitCopyOfValue` and `emitBValue` emit them, and a `^`'s verdict, an
 explicit destructor's receiver included, is a field of its transfer op
-(R2712). No program's behavior depends on
+(R2712). How a call passes an argument is a node too, as upstream's call
+emission emits the argument in its convention's value category: a `mut`
+or `ref` argument is an `ImplicitOp::Retain`, a `read` one an
+`ImplicitOp::Read { in_place, by_address }`, and a `deinit` receiver an
+`ImplicitOp::Consume { by_address }`; and whether an op returns its fresh
+value through a slot, upstream's `ByRefResult`, is the op's own `result`
+field (`ResultConvention::{Direct, Slot}`), a conditional's and an
+`and`/`or`'s merge included (R2713). No program's behavior depends on
 where the facts are kept. The supported CPU surface includes
 exact numeric literals, type/value/origin generics and heterogeneous packs,
 scope-stable and lexical nested-pack specialization, refined and conditional

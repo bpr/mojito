@@ -319,7 +319,7 @@ pub struct CheckedElementInvocation {
     pub raises: Option<Ty>,
     /// Whether the getter's receiver, the subscripted value, is of a type
     /// proven register-passable, so a `read self` getter takes it by value
-    /// ([`SemanticAdjustment::RegisterPassableRead`] on a receiver node).
+    /// ([`ImplicitOp::Read`] on a receiver node).
     #[serde(default)]
     pub receiver_register_passable: bool,
 }
@@ -721,6 +721,26 @@ pub enum ImplicitOp {
     /// scalar's or literal's test carries none: it is that
     /// `@always_inline("builtin")` method's folded `scalar.cast`.
     Truthy(Option<Box<CheckedTruthinessCall>>),
+    /// A call's `read` argument (a `read` receiver, and the receiver of a
+    /// truthiness test's `__bool__`, included) in the value category its
+    /// convention emits it as, upstream's `emitBValue`. `in_place` when
+    /// the call reads the argument's place where it lies, with no copy,
+    /// since no exclusive access to it overlaps within the call.
+    /// `by_address` unless the check proved its type register-passable,
+    /// which upstream loads into a register and passes by value; a
+    /// memory-only argument is passed by address, its place or its
+    /// temporary's storage. The value keeps its operand's type and place.
+    Read { in_place: bool, by_address: bool },
+    /// A call's `mut` or `ref` argument, kept at its caller place through
+    /// the call, as upstream's `emitLValue` emits the place's reference
+    /// for the convention. The value keeps its operand's type and place.
+    Retain,
+    /// A call's `deinit` receiver, which the call consumes, as upstream's
+    /// call emission takes it owned: `by_address` for a memory-only type,
+    /// a `!lit.ref` with the `DeinitMem` convention whose storage the call
+    /// consumes, else an owned value taken out of its storage. The value
+    /// keeps its operand's type and place.
+    Consume { by_address: bool },
 }
 
 impl ImplicitOp {
@@ -733,20 +753,30 @@ impl ImplicitOp {
             Self::IndexOf { .. } => Some(Ty::int()),
             Self::Rebind { dest, .. } => Some(dest.clone()),
             Self::Truthy(_) => Some(Ty::bool()),
-            Self::Borrow { .. } | Self::Copy | Self::LoadNoCopy | Self::MaterializeTemporary(_) => {
-                None
-            }
+            Self::Borrow { .. }
+            | Self::Copy
+            | Self::LoadNoCopy
+            | Self::MaterializeTemporary(_)
+            | Self::Read { .. }
+            | Self::Retain
+            | Self::Consume { .. } => None,
         }
     }
 
     /// Whether the operation denotes its operand's value where it lies,
     /// so the node keeps its operand's category and place: a borrow, a
-    /// copy, an uncopied load, or a temporary's slot. MIR lowers each
-    /// where its consumer takes the operand.
+    /// copy, an uncopied load, a temporary's slot, or how a call passes
+    /// an argument. MIR lowers each where its consumer takes the operand.
     pub const fn is_use(&self) -> bool {
         matches!(
             self,
-            Self::Borrow { .. } | Self::Copy | Self::LoadNoCopy | Self::MaterializeTemporary(_)
+            Self::Borrow { .. }
+                | Self::Copy
+                | Self::LoadNoCopy
+                | Self::MaterializeTemporary(_)
+                | Self::Read { .. }
+                | Self::Retain
+                | Self::Consume { .. }
         )
     }
 }
@@ -783,7 +813,7 @@ pub struct ImplicitConstruct {
     pub materialization: Option<ConversionMaterialization>,
     pub source: ConversionSource,
     /// Whether the constructor returns the converted value through memory,
-    /// as [`SemanticAdjustment::IndirectResult`] answers for a call: its
+    /// as [`ResultConvention::Slot`] answers for a call: its
     /// type is memory-only or its constructor raises.
     pub indirect_result: bool,
 }
@@ -996,18 +1026,6 @@ pub enum SemanticAdjustment {
     TupleUnpack {
         elements: Vec<CheckedTupleUnpackElement>,
     },
-    /// This actual argument must retain its caller place through the call
-    /// because the selected parameter uses `mut`/`ref` handle or write-back
-    /// semantics. Ordinary copied arguments intentionally omit this marker so
-    /// ASAP destruction may still occur after argument evaluation.
-    RetainCallPlace,
-    /// The read-convention sibling of `RetainCallPlace`: this actual argument
-    /// is a shared read of a place no exclusive access overlaps within the
-    /// call, so lowering may bind it as a shallow place read instead of the
-    /// implicit `__copyinit__` copy. Arguments overlapping a `mut`/`ref`/`^`
-    /// access in the same call intentionally omit this marker — their implicit
-    /// copy is what makes the call's exclusivity check pass.
-    BorrowReadArgument,
     /// The effective conventions the selected callee's signature binds a
     /// call's run-time arguments by, one per argument, the elements its
     /// `*args` collector gathers included, for a call that records no
@@ -1049,35 +1067,6 @@ pub enum SemanticAdjustment {
     ReceiverFromFirstArgument {
         inner: Option<Box<Self>>,
     },
-    /// A conditional expression whose result type is proven
-    /// register-passable: lowering yields it from its `if` as a value, as
-    /// upstream's `mergeCValuesAcrossIfLikeOp` does. Any other result is
-    /// stored into a result slot by each arm.
-    RegisterPassableResult,
-    /// A [`Self::BorrowReadArgument`], a temporary bound to a `read`
-    /// parameter, a place receiver of a `read self`, or a
-    /// [`ImplicitOp::Truthy`] operand (the receiver of its `__bool__`), whose type is proven
-    /// register-passable, which upstream passes to a `read` parameter by
-    /// value. Any other read argument is memory-only and passed by address:
-    /// lowering retains its place, or a temporary's storage, so the callee
-    /// binds that storage. This judges the actual's type; whether the
-    /// callee's declared parameter takes the argument by address is
-    /// [`CheckedArgumentConvention::by_address`].
-    RegisterPassableRead,
-    /// A `deinit` receiver whose type is proven register-passable, which
-    /// upstream passes as an owned value taken out of its storage. Any
-    /// other `deinit` receiver is memory-only and passed by address, a
-    /// `!lit.ref` with the `DeinitMem` convention, so the call consumes the
-    /// referenced storage.
-    RegisterPassableConsume,
-    /// A call, dispatched operator, by-value subscript, or display whose
-    /// selected callee returns its result through memory, as upstream's
-    /// signature synthesizes a `ByRefResult` argument: the callee's declared
-    /// result type is memory-only, or the callee raises and its result is
-    /// not `None`, since a throwing signature's ABI result is its error
-    /// flag. Lowering gives a result no destination takes one hidden slot
-    /// at the call, upstream's `__call_result_tmp__`.
-    IndirectResult,
     /// A conditional expression whose condition is a parameter value:
     /// lowering builds upstream's `hlcf.comptime.if`, its condition the
     /// recorded `ComptimeCondition`'s value, so the elaborator keeps the
@@ -1489,7 +1478,7 @@ pub struct CheckedSliceLiteral {
     /// parameter.
     pub marker: OmittedSliceOperand,
     /// Whether the constructor returns through memory, as a call's
-    /// [`SemanticAdjustment::IndirectResult`] records: the constructed
+    /// [`ResultConvention::Slot`] records: the constructed
     /// value then lives in a call-result slot its subscript reads.
     pub indirect_result: bool,
 }
@@ -1587,6 +1576,21 @@ impl CheckedExpr {
     }
 }
 
+/// How an op that produces a fresh value returns it: in registers, or
+/// through a slot its caller provides.
+///
+/// Upstream's signature synthesizes
+/// a `ByRefResult` argument for a memory-only result and a raising
+/// callee's non-`None` one, and its `hlcf.if` stores a result not proven
+/// register-passable into a slot each arm moves its value into.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ResultConvention {
+    #[default]
+    Direct,
+    /// Through a hidden slot at the op, upstream's `__call_result_tmp__`.
+    Slot,
+}
+
 /// A checked expression's own operation.
 ///
 /// It is the node's [`ExprKind`], with each child expression replaced by
@@ -1615,8 +1619,11 @@ pub enum CheckedOp {
         ty: Option<Ty>,
         applications: Vec<CheckedNodeId>,
     },
-    Prefix(PrefixOp, CheckedNodeId),
-    Infix(InfixOp, CheckedNodeId, CheckedNodeId),
+    /// A prefix operator, and how its result returns.
+    Prefix(PrefixOp, CheckedNodeId, ResultConvention),
+    /// An infix operator, and how its result returns: a dunder's call
+    /// result, or the value an `and`/`or` merges across its arms.
+    Infix(InfixOp, CheckedNodeId, CheckedNodeId, ResultConvention),
     /// A call by name. `param_args` holds one entry per declared
     /// compile-time parameter of the callee, in declaration order, as
     /// upstream's op carries one attribute per declared parameter
@@ -1626,6 +1633,7 @@ pub enum CheckedOp {
         param_args: Vec<CheckedParameter>,
         args: Vec<CheckedNodeId>,
         kwargs: Vec<CheckedKwArg>,
+        result: ResultConvention,
     },
     /// A call of a callee expression, its `param_args` as a
     /// [`CheckedOp::Call`]'s.
@@ -1634,6 +1642,7 @@ pub enum CheckedOp {
         param_args: Vec<CheckedParameter>,
         args: Vec<CheckedNodeId>,
         kwargs: Vec<CheckedKwArg>,
+        result: ResultConvention,
     },
     Member {
         object: CheckedNodeId,
@@ -1644,6 +1653,7 @@ pub enum CheckedOp {
         method: String,
         args: Vec<CheckedNodeId>,
         kwargs: Vec<CheckedKwArg>,
+        result: ResultConvention,
     },
     /// A subscript. Its key is the run-time index node, or, for a
     /// type-keyed subscript (`v[Int]` on the bundled `Variant`), the
@@ -1652,6 +1662,7 @@ pub enum CheckedOp {
     Index {
         object: CheckedNodeId,
         index: CheckedParamArg,
+        result: ResultConvention,
     },
     Spread(CheckedNodeId),
     /// A `^` of `value`, as upstream's `emitTransfer`: how it takes its
@@ -1662,34 +1673,46 @@ pub enum CheckedOp {
         value: CheckedNodeId,
         verdict: Option<TransferVerdict>,
     },
-    ListLit(Vec<CheckedNodeId>),
-    BraceLit(Vec<(CheckedNodeId, Option<CheckedNodeId>)>),
+    /// A list display, and how its constructed result returns.
+    ListLit(Vec<CheckedNodeId>, ResultConvention),
+    /// A set or dict display, and how its constructed result returns.
+    BraceLit(
+        Vec<(CheckedNodeId, Option<CheckedNodeId>)>,
+        ResultConvention,
+    ),
     /// An initializer list with a keyword entry, kept only where the check
     /// spelled no construction for it.
     InitializerList {
         args: Vec<CheckedNodeId>,
         kwargs: Vec<CheckedKwArg>,
+        result: ResultConvention,
     },
     Comprehension {
         kind: CollectionKind,
         key: Option<CheckedNodeId>,
         value: CheckedNodeId,
         clauses: Vec<CheckedComprehensionClause>,
+        result: ResultConvention,
     },
     Lambda {
         def: CheckedStmtId,
     },
-    TupleLit(Vec<CheckedNodeId>),
+    /// A tuple display, and how its constructed result returns.
+    TupleLit(Vec<CheckedNodeId>, ResultConvention),
     /// A walrus `target := value`, its target an lvalue as an
     /// assignment's is.
     Named {
         target: CheckedNodeId,
         value: CheckedNodeId,
     },
+    /// A conditional expression. Its `result` is [`ResultConvention::Direct`]
+    /// when the check proved it register-passable, so the arms yield it as
+    /// the `if`'s value, as upstream's `mergeCValuesAcrossIfLikeOp` does.
     IfExpr {
         cond: CheckedNodeId,
         then_branch: CheckedNodeId,
         else_branch: CheckedNodeId,
+        result: ResultConvention,
     },
     Compare {
         first: CheckedNodeId,
@@ -1700,10 +1723,12 @@ pub enum CheckedOp {
         lower: Option<CheckedNodeId>,
         upper: Option<CheckedNodeId>,
         step: Option<CheckedNodeId>,
+        result: ResultConvention,
     },
     MultiIndex {
         object: CheckedNodeId,
         args: Vec<CheckedSubscriptArg>,
+        result: ResultConvention,
     },
     TString {
         parts: Vec<CheckedTStringPart>,
@@ -1720,6 +1745,52 @@ pub enum CheckedOp {
 }
 
 impl CheckedOp {
+    /// How the op returns the fresh value it produces
+    /// ([`ResultConvention`]): `None` for an op that produces none.
+    pub const fn result(&self) -> Option<ResultConvention> {
+        match self {
+            Self::Prefix(_, _, result)
+            | Self::Infix(_, _, _, result)
+            | Self::ListLit(_, result)
+            | Self::BraceLit(_, result)
+            | Self::TupleLit(_, result)
+            | Self::Call { result, .. }
+            | Self::Invoke { result, .. }
+            | Self::MethodCall { result, .. }
+            | Self::Index { result, .. }
+            | Self::Slice { result, .. }
+            | Self::MultiIndex { result, .. }
+            | Self::InitializerList { result, .. }
+            | Self::Comprehension { result, .. }
+            | Self::IfExpr { result, .. } => Some(*result),
+            _ => None,
+        }
+    }
+
+    /// The op returning its fresh value by `convention`; an op that
+    /// produces none unchanged.
+    #[must_use]
+    pub const fn with_result(mut self, convention: ResultConvention) -> Self {
+        match &mut self {
+            Self::Prefix(_, _, result)
+            | Self::Infix(_, _, _, result)
+            | Self::ListLit(_, result)
+            | Self::BraceLit(_, result)
+            | Self::TupleLit(_, result)
+            | Self::Call { result, .. }
+            | Self::Invoke { result, .. }
+            | Self::MethodCall { result, .. }
+            | Self::Index { result, .. }
+            | Self::Slice { result, .. }
+            | Self::MultiIndex { result, .. }
+            | Self::InitializerList { result, .. }
+            | Self::Comprehension { result, .. }
+            | Self::IfExpr { result, .. } => *result = convention,
+            _ => {}
+        }
+        self
+    }
+
     /// The operand nodes, in evaluation order: a comprehension's clauses
     /// before its key and value, a call's callee before its compile-time
     /// value arguments, its arguments, and its keyword arguments.
@@ -1740,17 +1811,17 @@ impl CheckedOp {
             | Self::Identifier(_)
             | Self::TypeValue { .. }
             | Self::Lambda { .. } => {}
-            Self::Prefix(_, value)
+            Self::Prefix(_, value, _)
             | Self::Transfer { value, .. }
             | Self::Spread(value)
             | Self::Member { object: value, .. }
             | Self::Implicit { operand: value, .. } => operands.push(*value),
-            Self::Infix(_, left, right)
+            Self::Infix(_, left, right, _)
             | Self::Named {
                 target: left,
                 value: right,
             } => operands.extend([*left, *right]),
-            Self::Index { object, index } => {
+            Self::Index { object, index, .. } => {
                 operands.push(*object);
                 index.operands(&mut operands);
             }
@@ -1771,6 +1842,7 @@ impl CheckedOp {
                 param_args,
                 args,
                 kwargs: keywords,
+                ..
             } => {
                 operands.push(*callee);
                 for argument in bracket_arguments(param_args) {
@@ -1789,8 +1861,8 @@ impl CheckedOp {
                 operands.extend(args);
                 kwargs(&mut operands, keywords);
             }
-            Self::ListLit(values) | Self::TupleLit(values) => operands.extend(values),
-            Self::BraceLit(entries) => {
+            Self::ListLit(values, _) | Self::TupleLit(values, _) => operands.extend(values),
+            Self::BraceLit(entries, _) => {
                 for (key, value) in entries {
                     operands.push(*key);
                     operands.extend(value);
@@ -1799,6 +1871,7 @@ impl CheckedOp {
             Self::InitializerList {
                 args,
                 kwargs: keywords,
+                ..
             } => {
                 operands.extend(args);
                 kwargs(&mut operands, keywords);
@@ -1828,6 +1901,7 @@ impl CheckedOp {
                 cond,
                 then_branch,
                 else_branch,
+                ..
             } => operands.extend([*cond, *then_branch, *else_branch]),
             Self::Compare { first, rest } => {
                 operands.push(*first);
@@ -1843,7 +1917,7 @@ impl CheckedOp {
                 operands.push(*object);
                 operands.extend([lower, upper, step].into_iter().flatten());
             }
-            Self::MultiIndex { object, args } => {
+            Self::MultiIndex { object, args, .. } => {
                 operands.push(*object);
                 for argument in args {
                     match argument {
@@ -1895,7 +1969,7 @@ impl CheckedOp {
                 nodes.extend(args);
                 nodes.extend(kwargs.iter().map(|kwarg| kwarg.value));
             }
-            Self::Index { object, index } => {
+            Self::Index { object, index, .. } => {
                 nodes.push(*object);
                 index.reached(&mut nodes);
             }
@@ -1951,7 +2025,7 @@ impl CheckedOp {
                 ty: ty.clone(),
                 applications: values(map, applications),
             },
-            Self::Prefix(op, value) => Self::Prefix(*op, map.expression(*value)),
+            Self::Prefix(op, value, result) => Self::Prefix(*op, map.expression(*value), *result),
             Self::Transfer { value, verdict } => Self::Transfer {
                 value: map.expression(*value),
                 verdict: *verdict,
@@ -1968,15 +2042,20 @@ impl CheckedOp {
                     value: map.expression(*value),
                 }
             }
-            Self::Infix(op, left, right) => {
+            Self::Infix(op, left, right, result) => {
                 let left = map.expression(*left);
-                Self::Infix(*op, left, map.expression(*right))
+                Self::Infix(*op, left, map.expression(*right), *result)
             }
-            Self::Index { object, index } => {
+            Self::Index {
+                object,
+                index,
+                result,
+            } => {
                 let object = map.expression(*object);
                 Self::Index {
                     object,
                     index: index.map_operands(map),
+                    result: *result,
                 }
             }
             Self::Call {
@@ -1984,22 +2063,26 @@ impl CheckedOp {
                 param_args: arguments,
                 args,
                 kwargs: keywords,
+                result,
             } => Self::Call {
                 name: name.clone(),
                 param_args: param_args(map, arguments),
                 args: values(map, args),
                 kwargs: kwargs(map, keywords),
+                result: *result,
             },
             Self::Invoke {
                 callee,
                 param_args: arguments,
                 args,
                 kwargs: keywords,
+                result,
             } => Self::Invoke {
                 callee: map.expression(*callee),
                 param_args: param_args(map, arguments),
                 args: values(map, args),
                 kwargs: kwargs(map, keywords),
+                result: *result,
             },
             Self::Member { object, field } => Self::Member {
                 object: map.expression(*object),
@@ -2010,32 +2093,38 @@ impl CheckedOp {
                 method,
                 args,
                 kwargs: keywords,
+                result,
             } => Self::MethodCall {
                 object: map.expression(*object),
                 method: method.clone(),
                 args: values(map, args),
                 kwargs: kwargs(map, keywords),
+                result: *result,
             },
-            Self::ListLit(items) => Self::ListLit(values(map, items)),
-            Self::TupleLit(items) => Self::TupleLit(values(map, items)),
-            Self::BraceLit(entries) => Self::BraceLit(
+            Self::ListLit(items, result) => Self::ListLit(values(map, items), *result),
+            Self::TupleLit(items, result) => Self::TupleLit(values(map, items), *result),
+            Self::BraceLit(entries, result) => Self::BraceLit(
                 entries
                     .iter()
                     .map(|(key, value)| (map.expression(*key), optional(map, value)))
                     .collect(),
+                *result,
             ),
             Self::InitializerList {
                 args,
                 kwargs: keywords,
+                result,
             } => Self::InitializerList {
                 args: values(map, args),
                 kwargs: kwargs(map, keywords),
+                result: *result,
             },
             Self::Comprehension {
                 kind,
                 key,
                 value,
                 clauses,
+                result,
             } => {
                 let clauses = clauses
                     .iter()
@@ -2064,16 +2153,19 @@ impl CheckedOp {
                     key: optional(map, key),
                     value: map.expression(*value),
                     clauses,
+                    result: *result,
                 }
             }
             Self::IfExpr {
                 cond,
                 then_branch,
                 else_branch,
+                result,
             } => Self::IfExpr {
                 cond: map.expression(*cond),
                 then_branch: map.expression(*then_branch),
                 else_branch: map.expression(*else_branch),
+                result: *result,
             },
             Self::Compare { first, rest } => Self::Compare {
                 first: map.expression(*first),
@@ -2087,13 +2179,20 @@ impl CheckedOp {
                 lower,
                 upper,
                 step,
+                result,
             } => Self::Slice {
                 object: map.expression(*object),
                 lower: optional(map, lower),
                 upper: optional(map, upper),
                 step: optional(map, step),
+                result: *result,
             },
-            Self::MultiIndex { object, args } => Self::MultiIndex {
+            Self::MultiIndex {
+                object,
+                args,
+                result,
+            } => Self::MultiIndex {
+                result: *result,
                 object: map.expression(*object),
                 args: args
                     .iter()
@@ -5241,20 +5340,21 @@ impl CheckedConst {
         }
     }
 
-    /// [`Self::from_expr`] over the node `id` of `tables`.
+    /// [`Self::from_expr`] over the node `id` of `tables`, through the uses
+    /// that take its value where it lies ([`CheckedTables::held`]).
     pub fn from_node(tables: &CheckedTables, id: CheckedNodeId) -> Option<Self> {
-        match &tables.expression(id)?.op {
+        match &tables.expression(tables.held(id))?.op {
             CheckedOp::Int(value) => Some(Self::Int(value.clone())),
             CheckedOp::Float(value) => Some(Self::Float(value.clone())),
             CheckedOp::Bool(value) => Some(Self::Bool(*value)),
             CheckedOp::Str(value) => Some(Self::String(value.clone())),
             CheckedOp::None => Some(Self::None),
-            CheckedOp::Prefix(PrefixOp::Neg, inner) => match Self::from_node(tables, *inner)? {
+            CheckedOp::Prefix(PrefixOp::Neg, inner, _) => match Self::from_node(tables, *inner)? {
                 Self::Int(value) => Some(Self::Int(value.neg())),
                 Self::Float(value) => Some(Self::Float(value.neg())),
                 _ => None,
             },
-            CheckedOp::Prefix(PrefixOp::Pos, inner) => match Self::from_node(tables, *inner)? {
+            CheckedOp::Prefix(PrefixOp::Pos, inner, _) => match Self::from_node(tables, *inner)? {
                 value @ (Self::Int(_) | Self::Float(_)) => Some(value),
                 _ => None,
             },
@@ -5763,9 +5863,11 @@ pub(crate) fn expression_node(
     bracket_base: Option<&str>,
 ) -> CheckedExpr {
     let (span, source, syntax_id) = at;
+    let result = result_convention(facts, &op);
+    let op = op.with_result(result);
     CheckedExpr {
         id,
-        adjustments: node_adjustments(facts, &op),
+        adjustments: node_adjustments(facts),
         category: value_category(facts, &op, bracket_base),
         op,
         span,
@@ -5786,7 +5888,9 @@ pub(crate) fn expression_node(
 /// slot a borrowed temporary is held in; then an uncopied compile-time
 /// load, a copy, or a borrow of the value; then an `@implicit` constructor's
 /// conversion, a function's inflation, or an index normalization; then a
-/// `rebind`; then a truthiness test. A literal's materialization applies
+/// `rebind`; then how a call passes the value as its argument
+/// ([`argument_ops`]); then a truthiness test, whose `__bool__` takes its
+/// operand as an argument. A literal's materialization applies
 /// only to a node of literal type that nothing else converts or borrows,
 /// and a literal not materialized at its own node holds no temporary.
 pub(crate) fn implicit_ops(facts: &NodeFacts) -> Vec<ImplicitOp> {
@@ -5846,8 +5950,57 @@ pub(crate) fn implicit_ops(facts: &NodeFacts) -> Vec<ImplicitOp> {
             method: method.clone(),
         }))
         .chain(rebind)
+        .chain(argument_ops(facts))
         .chain(truthy)
         .collect()
+}
+
+/// How the call the check's `facts` at a node record it an argument of
+/// passes its value, in the value category upstream's call emission emits
+/// it as: a `mut` or `ref` argument kept at its place
+/// ([`ImplicitOp::Retain`]), a `read` one by value or by address
+/// ([`ImplicitOp::Read`]), and a `deinit` receiver consumed
+/// ([`ImplicitOp::Consume`]).
+fn argument_ops(facts: &NodeFacts) -> impl Iterator<Item = ImplicitOp> {
+    let retain = facts.call_place_use.then_some(ImplicitOp::Retain);
+    let read = (facts.borrowed_read_call_place
+        || facts.read_temporary_argument
+        || facts.read_place_receiver
+        || facts.truthiness_condition
+        || facts.register_passable_read)
+        .then_some(ImplicitOp::Read {
+            in_place: facts.borrowed_read_call_place,
+            by_address: !facts.register_passable_read,
+        });
+    let consume = facts.consumed_receiver.then_some(ImplicitOp::Consume {
+        by_address: !facts.register_passable_consume,
+    });
+    retain.into_iter().chain(read).chain(consume)
+}
+
+/// How an op whose `facts` these are returns the fresh value it
+/// produces: a conditional expression's or a non-`Bool` `and`/`or`'s
+/// merged value in registers when the check proved it register-passable,
+/// and any other's through a slot when the check found its selected
+/// callee returns it through memory.
+fn result_convention(facts: &NodeFacts, op: &CheckedOp) -> ResultConvention {
+    let merged = match op {
+        CheckedOp::IfExpr { .. } => true,
+        CheckedOp::Infix(InfixOp::And | InfixOp::Or, ..) => {
+            !facts.ty.as_ref().is_some_and(|ty| ty.is_bool())
+        }
+        _ => false,
+    };
+    let slot = if merged {
+        !facts.register_passable_result
+    } else {
+        facts.indirect_result
+    };
+    if slot {
+        ResultConvention::Slot
+    } else {
+        ResultConvention::Direct
+    }
 }
 
 /// The node `id` of implicit operation `op` on `operand`'s value, at the
@@ -5942,19 +6095,13 @@ pub(crate) fn spelled_construction(
 
 /// Give the node of a spelled sugar's construction what the sugar's
 /// `facts` record of its use, and the sugar's `lifted` lift. A `for` loop
-/// iterates the
-/// construction it spells, and a `comptime for` steps it. A place the sugar spells (an address builtin's dereference)
-/// is the place a `mut` or `ref` argument retains. A binding the sugar
-/// initializes is initialized by its construction.
+/// iterates the construction it spells, and a `comptime for` steps it. A
+/// binding the sugar initializes is initialized by its construction.
 pub(crate) fn apply_spelled(
     constructed: &mut CheckedExpr,
     facts: &NodeFacts,
     lifted: Option<SemanticAdjustment>,
 ) {
-    let place_uses = facts
-        .call_place_use
-        .then_some(SemanticAdjustment::RetainCallPlace)
-        .into_iter();
     let loops = facts
         .iteration_protocol
         .iter()
@@ -5974,7 +6121,7 @@ pub(crate) fn apply_spelled(
     }
     constructed
         .adjustments
-        .extend(place_uses.chain(loops).chain(lifted).chain(initialization));
+        .extend(loops.chain(lifted).chain(initialization));
 }
 
 /// A call's compile-time parameters as the binder `binding` laid out its
@@ -6224,7 +6371,7 @@ pub(crate) fn map_params(map: &mut dyn NodeMap, params: &[CheckedFnParam]) -> Ve
 
 /// The adjustments the check's `facts` at a node whose op is `op` record,
 /// in the order lowering applies them.
-fn node_adjustments(facts: &NodeFacts, op: &CheckedOp) -> Vec<SemanticAdjustment> {
+fn node_adjustments(facts: &NodeFacts) -> Vec<SemanticAdjustment> {
     let mut adjustments = Vec::new();
     if let Some(target) = &facts.overload_target {
         adjustments.push(SemanticAdjustment::ResolveCallable(target.clone()));
@@ -6247,12 +6394,6 @@ fn node_adjustments(facts: &NodeFacts, op: &CheckedOp) -> Vec<SemanticAdjustment
     if let Some(protocol) = &facts.iteration_protocol {
         adjustments.push(SemanticAdjustment::Iterate((**protocol).clone()));
     }
-    if facts.call_place_use {
-        adjustments.push(SemanticAdjustment::RetainCallPlace);
-    }
-    if facts.borrowed_read_call_place {
-        adjustments.push(SemanticAdjustment::BorrowReadArgument);
-    }
     if let Some(conventions) = &facts.call_conventions {
         adjustments.push(SemanticAdjustment::CallConventions(conventions.clone()));
     }
@@ -6261,35 +6402,6 @@ fn node_adjustments(facts: &NodeFacts, op: &CheckedOp) -> Vec<SemanticAdjustment
     }
     if facts.reflected_operator {
         adjustments.push(SemanticAdjustment::ReflectedOperator);
-    }
-    if facts.register_passable_result {
-        adjustments.push(SemanticAdjustment::RegisterPassableResult);
-    }
-    if facts.register_passable_read {
-        adjustments.push(SemanticAdjustment::RegisterPassableRead);
-    }
-    if facts.register_passable_consume {
-        adjustments.push(SemanticAdjustment::RegisterPassableConsume);
-    }
-    if facts.indirect_result
-        && matches!(
-            op,
-            CheckedOp::Call { .. }
-                | CheckedOp::Invoke { .. }
-                | CheckedOp::MethodCall { .. }
-                | CheckedOp::Prefix(..)
-                | CheckedOp::Infix(..)
-                | CheckedOp::Index { .. }
-                | CheckedOp::Slice { .. }
-                | CheckedOp::MultiIndex { .. }
-                | CheckedOp::ListLit(_)
-                | CheckedOp::BraceLit(_)
-                | CheckedOp::InitializerList { .. }
-                | CheckedOp::TupleLit(_)
-                | CheckedOp::Comprehension { .. }
-        )
-    {
-        adjustments.push(SemanticAdjustment::IndirectResult);
     }
     if facts.comptime_conditional {
         adjustments.push(SemanticAdjustment::ComptimeConditional);
@@ -6497,7 +6609,7 @@ node_facts! {
         compare_links: Vec<CheckedCompareLink>,
         /// The selected callee's declared result type, its parameters
         /// abstract, which decides its result convention
-        /// ([`SemanticAdjustment::IndirectResult`]).
+        /// ([`ResultConvention`]).
         declared_result: Ty,
         /// How a `^` takes its source ([`CheckedOp::Transfer`]).
         transfer_verdict: TransferVerdict,
@@ -6519,26 +6631,31 @@ node_facts! {
         copy_place_value_use,
         /// See [`ImplicitOp::LoadNoCopy`].
         compile_time_load,
+        /// A `mut` or `ref` argument, kept at its caller place
+        /// ([`ImplicitOp::Retain`]).
         call_place_use,
+        /// A `read` argument whose place the call reads where it lies, no
+        /// exclusive access to it overlapping within the call
+        /// ([`ImplicitOp::Read`]'s `in_place`).
         borrowed_read_call_place,
         /// An owned temporary (a call result, a construction, a converted
         /// literal) bound to a read-convention parameter or receiver, which
         /// the caller destroys once the call returns: the check's own
-        /// record, which decides [`SemanticAdjustment::RegisterPassableRead`].
+        /// record, which decides [`ImplicitOp::Read`].
         read_temporary_argument,
         /// A temporary a read `*args` collector gathers whose pack origin
         /// the call's result borrows: the pack refers to the temporary in
         /// its owner's storage, as upstream's `!lit.ref.pack` does, so it
         /// is never passed by value
-        /// ([`SemanticAdjustment::RegisterPassableRead`]).
+        /// ([`ImplicitOp::Read`]).
         pack_borrowed_temporary,
         /// A place receiver whose declared convention is a read, which a
         /// register-passable type passes by value
-        /// ([`SemanticAdjustment::RegisterPassableRead`]).
+        /// ([`ImplicitOp::Read`]).
         read_place_receiver,
         /// A receiver whose declared convention is `deinit`, which a
         /// register-passable type passes by value
-        /// ([`SemanticAdjustment::RegisterPassableConsume`]).
+        /// ([`ImplicitOp::Consume`]).
         consumed_receiver,
         /// A consuming receiver place the call copies, its type being
         /// `ImplicitlyCopyable`, rather than consuming the caller's place
@@ -6547,12 +6664,14 @@ node_facts! {
         /// See [`SemanticAdjustment::ReflectedOperator`].
         reflected_operator,
         truthiness_condition,
+        /// A conditional expression's or `and`/`or`'s result proven
+        /// register-passable ([`ResultConvention::Direct`]).
         register_passable_result,
-        /// See [`SemanticAdjustment::RegisterPassableRead`].
+        /// See [`ImplicitOp::Read`].
         register_passable_read,
-        /// See [`SemanticAdjustment::RegisterPassableConsume`].
+        /// See [`ImplicitOp::Consume`].
         register_passable_consume,
-        /// See [`SemanticAdjustment::IndirectResult`].
+        /// See [`ResultConvention`].
         indirect_result,
         comptime_conditional,
         /// A `comptime assert` condition that folds to the constant

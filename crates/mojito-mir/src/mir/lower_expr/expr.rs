@@ -658,9 +658,9 @@ impl<'a> Flatten<'a> {
             }
             // A bare read defaults to `Copy` — the lifecycle copy for owned
             // storage. Consuming conventions keep it; a read-convention call
-            // argument is instead bound as a shallow place read where the
-            // checker marked `BorrowReadArgument` (`lower_call_argument`), and
-            // `x^` lowers as `Move`.
+            // argument read in place (`ImplicitOp::Read`) is instead bound as
+            // a shallow place read (`lower_call_argument`), and `x^` lowers
+            // as `Move`.
             CheckedOp::Identifier(name) => self.identifier_read(node, name),
             CheckedOp::Named { target, value } => {
                 let (target, value) = (node.operand_of(*target)?, node.operand_of(*value)?);
@@ -763,8 +763,8 @@ impl<'a> Flatten<'a> {
     /// family lowers.
     fn display_family(&mut self, node: Node<'a>) -> Option<Reg> {
         Some(match node.op() {
-            CheckedOp::ListLit(_) => self.list_literal(node),
-            CheckedOp::BraceLit(entries) => self.brace_literal(node, entries)?,
+            CheckedOp::ListLit(..) => self.list_literal(node),
+            CheckedOp::BraceLit(entries, _) => self.brace_literal(node, entries)?,
             CheckedOp::InitializerList { .. } => {
                 self.display_without_plan(node, "an initializer list")
             }
@@ -780,7 +780,7 @@ impl<'a> Flatten<'a> {
                 };
                 self.comprehension(node, clauses, key, node.operand_of(*value)?)
             }
-            CheckedOp::TupleLit(_) => self.tuple_literal(node),
+            CheckedOp::TupleLit(..) => self.tuple_literal(node),
             _ => return None,
         })
     }
@@ -802,9 +802,9 @@ impl<'a> Flatten<'a> {
     fn operator_family(&mut self, node: Node<'a>) -> Option<Reg> {
         let operand = |id: &CheckedNodeId| node.operand_of(*id);
         Some(match node.op() {
-            CheckedOp::Prefix(op, value) => self.prefix_op(node, *op, operand(value)?),
+            CheckedOp::Prefix(op, value, _) => self.prefix_op(node, *op, operand(value)?),
             // `and`/`or` short-circuit — lowered to CFG blocks, not an eager BinOp.
-            CheckedOp::Infix(op @ (InfixOp::And | InfixOp::Or), a, b) => {
+            CheckedOp::Infix(op @ (InfixOp::And | InfixOp::Or), a, b, _) => {
                 self.short_circuit(node, *op, operand(a)?, operand(b)?)
             }
             // A checked nominal membership operation (a `SIMD`'s too) is an ordinary borrowed
@@ -815,7 +815,7 @@ impl<'a> Flatten<'a> {
             // free the caller's storage.  Preserve source evaluation order
             // (value before container), the selected overload, and the normal
             // method-call place/capture contract.
-            CheckedOp::Infix(op @ (InfixOp::In | InfixOp::NotIn), value, container)
+            CheckedOp::Infix(op @ (InfixOp::In | InfixOp::NotIn), value, container, _)
                 if operand(container)
                     .and_then(Node::ty)
                     .as_ref()
@@ -824,12 +824,13 @@ impl<'a> Flatten<'a> {
             {
                 self.contains_call(node, *op, operand(value)?, operand(container)?)
             }
-            CheckedOp::Infix(op, a, b) => self.infix_op(node, *op, operand(a)?, operand(b)?),
+            CheckedOp::Infix(op, a, b, _) => self.infix_op(node, *op, operand(a)?, operand(b)?),
             // Ternary `a if cond else b`: an `if` whose arms produce the result.
             CheckedOp::IfExpr {
                 cond,
                 then_branch,
                 else_branch,
+                ..
             } => self.ternary(
                 node,
                 operand(cond)?,
