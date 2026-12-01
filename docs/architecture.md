@@ -3185,7 +3185,9 @@ convention; a literal's materialization, the hidden slot a borrowed
 temporary is held in, a function's inflation, an
 index normalization, a `rebind`, how a call passes the value as an
 argument (`ImplicitOp::{Retain, Read, Consume}`, upstream's value
-categories), and a truthiness test, innermost first, at the operand's
+categories), and a truthiness test, innermost first, under a reference
+result's read (`ImplicitOp::ReadReference`) when the node is a call
+returning a reference, at the operand's
 location and typed by the operation's result, a slot by its operand's), so the parent's operand
 names the outermost, as upstream's emitter emits each such op on the
 operand's value, splices the check's desugars into every body, and
@@ -3643,12 +3645,24 @@ slot's declaration makes it an address (a `ref` binding, or a parameter
 `mir::address_parameters` passes by address).
 
 A call's result is a reference by the same rule: the callee's `ref`
-result convention, never its result type. The check records
-`SemanticAdjustment::ReferenceResult` where the call binds its result
+result convention, never its result type. The check records the
+reference as `NodeFacts::reference_result` where the call binds its result
 (`Checker::record_reference_result`, from `method_reference_result` and
 the free-call tails of `infer_callable_ty`/`infer_generic_call`) and types
 the expression as the referent; a getter's view and interior facts, an
-element call, and a `ref` binding read that recorded convention. The
+element call, and a `ref` binding read that recorded convention. The seal
+wraps the call in an `ImplicitOp::ReadReference { reference }` node, its
+innermost implicit operation, as upstream's call hands back the `!lit.ref`
+its expression reads through. It is a use (`ImplicitOp::is_use`): MIR's
+handle of it is its call's carrying the reference (`Node::read_reference`,
+read by `Node::reference_result`), and the consumer decides, as upstream's
+emitter requests an lvalue's category, whether to keep the handle (a `ref`
+binding, a `mut`/`ref` argument, a receiver, a projection) or load it.
+An occurrence the check makes another operation of (an augmented
+subscript's accessor pair, an element call) drops the getter's reference,
+which that operation's getter contract keeps.
+`reflect[T].field_ref[idx](s)` is `CheckedOp::FieldRef { base, step }`,
+the seal's replacement of its call, read through the same way. The
 iteration plan (`iteration_binding_plan`) reads
 `CheckedIteratorCall::reference_result`; the elaborator reads no
 destination type, binding a call from its record alone (`infer_call`).
@@ -4029,9 +4043,8 @@ dedicated in-place dunder rather than the binary operator: the checker selects
 as an `AugmentedInPlace` adjustment on the place, so lowering emits an ordinary
 receiver-committing `MethodCall` (the mutation writes back through the receiver's
 slot, alias, or reference handle) instead of a `BinOp` read-modify-write. A
-module `def` call place (`text(s) += "d"`) has no selected-call contract, so the
-record also keeps the call's `ReferenceResult` it shares a span with, and MIR
-reaches the handle through it. There is no fall-through to `__add__`; a missing in-place dunder is a checker error.
+module `def` call place (`text(s) += "d"`) has no selected-call contract; MIR
+reaches its handle through the place's own `ImplicitOp::ReadReference`. There is no fall-through to `__add__`; a missing in-place dunder is a checker error.
 A value of a bare type parameter whose bound requires the dunder dispatches
 through the bound the same way, as the call `x.__iadd__(y)` would; a parameter
 whose bounds do not require it keeps the operator path. The call's result
@@ -4382,7 +4395,7 @@ liveness, and its write capability come from the selected getter's
 primitive: the getters' bodies end in `__get_litref_as_mvalue(r)`, the
 place the `!lit.ref` `r` refers to, which `infer_spelled_address_builtin`
 records as a call carrying the `LitRefPlace` adjustment and a
-`ReferenceResult` built from `r`'s type (`litref_reference`), and which
+reference result built from `r`'s type (`litref_reference`), and which
 MIR lowers to the `pointer.convert` of `r` to that `ref`, read, stored,
 bound, and returned as any reference result is.
 Every initializer, `to=` included, is the declaration's. Any other
@@ -6908,7 +6921,7 @@ a pointer with a tracked place origin names that origin, as upstream's
 (`returned_pointer_dereference_origin`, `origin_of(self)` read at the
 receiver's place), and a field of a reference-returning call's result is a
 place within the call's recorded result origin (`origin_place` reads its
-`ReferenceResult`). A `Pointer(...)` construction or a call whose pointer result has a
+`NodeFacts::reference_result`). A `Pointer(...)` construction or a call whose pointer result has a
 tracked origin (a declared cast) is the holder of a dereference place
 through an `ImplicitOp::MaterializeTemporary` slot, which carries the call's loans.
 A read of the bound pointer

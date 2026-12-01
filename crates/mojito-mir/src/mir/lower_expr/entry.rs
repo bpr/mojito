@@ -200,10 +200,12 @@ impl<'a> Flatten<'a> {
                 self.rebind_value(e, value, ty.clone(), dest.clone())
             }
             ImplicitOp::Truthy(_) => self.condition_value(e),
-            // A handle folds a temporary's slot, a borrow, a copy, and an
-            // uncopied load onto its operand ([`Node::new`]), whose
+            // A handle folds a temporary's slot, a borrow, a copy, an
+            // uncopied load, an argument's passing, and a reference
+            // result's read onto its operand ([`Node::new`]), whose
             // consumer applies each.
             ImplicitOp::MaterializeTemporary(_)
+            | ImplicitOp::ReadReference { .. }
             | ImplicitOp::Borrow { .. }
             | ImplicitOp::Copy
             | ImplicitOp::LoadNoCopy

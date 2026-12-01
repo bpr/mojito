@@ -89,13 +89,7 @@ impl Checker {
                 .emitter
                 .borrow()
                 .get(&object.source_span())
-                .and_then(|facts| facts.adjustment.as_deref())
-                .and_then(|adjustment| match adjustment {
-                    mojito_checked::checked::SemanticAdjustment::ReferenceResult { reference } => {
-                        Some(reference.clone())
-                    }
-                    _ => None,
-                });
+                .and_then(|facts| facts.reference_result.clone());
             if let Some(reference) = returned_reference {
                 if !Self::require_writable_reference(reference.mutability) {
                     return Err(TypeError::ImmutableBinding(
@@ -134,31 +128,15 @@ impl Checker {
     /// Record that the call at `span` returns `reference` by its `ref`
     /// result convention, as upstream's `lit.call` hands back the
     /// `!lit.ref` the expression reads through, and give the referent as
-    /// the expression's type. A call carrying another checked adjustment
-    /// has no slot for its result convention and is rejected.
+    /// the expression's type ([`mojito_checked::checked::ImplicitOp::ReadReference`]).
     pub(in crate::checker) fn record_reference_result(
         &self,
         span: &SourceSpan,
         reference: mojito_types::origin::RefTy,
-    ) -> Result<Ty, TypeError> {
-        let occupied = self
-            .fact(span, |facts| facts.adjustment.as_deref())
-            .is_some_and(|adjustment| {
-                !matches!(
-                    adjustment,
-                    mojito_checked::checked::SemanticAdjustment::ReferenceResult { .. }
-                )
-            });
-        if occupied {
-            return Err(TypeError::Unsupported(
-                "a reference result of a call carrying another checked adjustment".to_string(),
-            ));
-        }
+    ) -> Ty {
         let referent = reference.referent.clone();
-        self.record_at(span.clone()).adjustment = Some(Box::new(
-            mojito_checked::checked::SemanticAdjustment::ReferenceResult { reference },
-        ));
-        Ok(referent)
+        self.record_at(span.clone()).reference_result = Some(reference);
+        referent
     }
 
     /// A `ref self` receiver classifies as an immutable access for
@@ -586,7 +564,7 @@ impl Checker {
             mutability: mutable,
             address_space: signature.address_space.clone(),
         };
-        self.record_reference_result(span, reference.clone())?;
+        self.record_reference_result(span, reference.clone());
         // Iterator refinement: a `ref`-returning `__next__` satisfying a
         // by-value `Self.Element` contract is read out as a checked copy
         // (`CopyIteratorReference`). The generic body sees only the

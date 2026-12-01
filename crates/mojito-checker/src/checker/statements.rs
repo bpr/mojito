@@ -1211,25 +1211,15 @@ impl Checker {
         Ok(contract)
     }
 
-    /// Record the in-place dunder `call` selected for the place at `span`,
-    /// keeping the `ReferenceResult` a module `def` call place recorded at the
-    /// same span, which no selected-call contract carries.
+    /// Record the in-place dunder `call` selected for the place at `span`.
     pub(super) fn record_augmented_in_place(
         &self,
         span: SourceSpan,
         call: mojito_checked::checked::CheckedCallContract,
     ) {
-        let mut record = self.record_at(span);
-        let place_reference = match record.adjustment.as_deref() {
-            Some(mojito_checked::checked::SemanticAdjustment::ReferenceResult { reference }) => {
-                Some(reference.clone())
-            }
-            _ => None,
-        };
-        record.adjustment = Some(Box::new(
+        self.record_at(span).adjustment = Some(Box::new(
             mojito_checked::checked::SemanticAdjustment::AugmentedInPlace {
                 call: Box::new(call),
-                place_reference,
             },
         ));
     }
@@ -1409,7 +1399,7 @@ impl Checker {
                 // (`f(x)` over a callable struct, its `f.__call__(x)`).
                 let spelled = self.spelled_construction(value);
                 let value = spelled.as_ref().unwrap_or(value);
-                // A call's `ref` result left its checked `ReferenceResult`,
+                // A call's `ref` result left its checked reference result,
                 // which the binding retains instead of reinterpreting the
                 // call as a syntactic place. The materializing reading
                 // consumes that result, binds an ordinary place, and accepts
@@ -2027,7 +2017,11 @@ impl Checker {
                         // it stales every view lent below that element.
                         self.record_place_write_invalidation(site.clone(), place);
                         self.record_at(site.clone()).ty = Some(target.clone());
-                        self.record_at(site).adjustment = Some(Box::new(
+                        // The occurrence is the accessor pair, whose getter's
+                        // contract carries the reference it writes through.
+                        let mut record = self.record_at(site);
+                        record.reference_result = None;
+                        record.adjustment = Some(Box::new(
                             mojito_checked::checked::SemanticAdjustment::AugmentedSubscript(
                                 Box::new(mojito_checked::checked::CheckedAugmentedSubscript {
                                     getter,
@@ -2078,7 +2072,11 @@ impl Checker {
                     self.remove_call_boundary_invalidations(&site, &setter.boundary);
                     self.record_at(site.clone()).selected_call = Some(Box::new(setter.clone()));
                     self.record_at(site.clone()).ty = Some(target.clone());
-                    self.record_at(site).adjustment = Some(Box::new(
+                    // The occurrence is the accessor pair, whose getter's
+                    // contract carries the reference it reads through.
+                    let mut record = self.record_at(site);
+                    record.reference_result = None;
+                    record.adjustment = Some(Box::new(
                         mojito_checked::checked::SemanticAdjustment::AugmentedSubscript(Box::new(
                             mojito_checked::checked::CheckedAugmentedSubscript {
                                 getter,

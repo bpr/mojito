@@ -394,17 +394,18 @@ impl<'a> Node<'a> {
     /// The places this node's reference value may point into: its interior
     /// references and its reference result's origin.
     pub(super) fn reference_places(self) -> Vec<mojito_types::origin::OriginPlace> {
-        let mut places = Vec::new();
-        for adjustment in self.adjustments() {
-            match adjustment {
+        let mut places: Vec<_> = self
+            .adjustments()
+            .iter()
+            .filter_map(|adjustment| match adjustment {
                 mojito_checked::checked::SemanticAdjustment::InteriorReference { origin } => {
-                    places.push(origin.clone());
+                    Some(origin.clone())
                 }
-                mojito_checked::checked::SemanticAdjustment::ReferenceResult { reference } => {
-                    collect_origin_places(&reference.origin, &mut places);
-                }
-                _ => {}
-            }
+                _ => None,
+            })
+            .collect();
+        if let Some(reference) = self.read_reference() {
+            collect_origin_places(&reference.origin, &mut places);
         }
         places.sort();
         places.dedup();
@@ -583,29 +584,13 @@ impl<'a> Node<'a> {
         }
     }
 
+    /// The reference this node's call returns by its `ref` result
+    /// convention: its selected call's, else the one its value reads
+    /// through ([`Node::read_reference`]).
     pub(super) fn reference_result(self) -> Option<mojito_types::origin::RefTy> {
-        // The selected-call contract is the canonical checked handoff.  In
-        // particular, a free-function reference result may share its source
-        // expression with another compatibility adjustment, so consulting only
-        // the legacy single-operation slot can silently lose `ref[a, b] T` and
-        // type a runtime handle local as ordinary `T` storage.
         self.call_contract()
             .and_then(|contract| contract.reference_result)
-            .or_else(|| {
-                self.adjustments()
-                    .iter()
-                    .find_map(|adjustment| match adjustment {
-                        mojito_checked::checked::SemanticAdjustment::ReferenceResult {
-                            reference,
-                        } => Some(reference),
-                        mojito_checked::checked::SemanticAdjustment::AugmentedInPlace {
-                            place_reference,
-                            ..
-                        } => place_reference.as_ref(),
-                        _ => None,
-                    })
-                    .cloned()
-            })
+            .or_else(|| self.read_reference().cloned())
     }
 
     /// The parameter expression the checker recorded for this node, a
@@ -635,14 +620,16 @@ impl<'a> Node<'a> {
     }
 
     /// The field step a `reflect[T].field_ref[idx](s)` reference takes into
-    /// its argument's place, if this node is one.
-    pub(super) fn reflected_field(self) -> Option<&'a mojito_checked::checked::ReflectedFieldStep> {
-        self.adjustments()
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::ReflectedField(step) => Some(step),
-                _ => None,
-            })
+    /// its argument's place, and that argument, if this node's value is one
+    /// ([`CheckedOp::FieldRef`]).
+    pub(super) fn field_ref(
+        self,
+    ) -> Option<(&'a mojito_checked::checked::ReflectedFieldStep, Self)> {
+        let core = self.core();
+        match core.op() {
+            CheckedOp::FieldRef { base, step } => Some((step, core.operand_of(*base)?)),
+            _ => None,
+        }
     }
 
     /// The alternative index of a checked Variant projection recorded on this

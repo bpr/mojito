@@ -10525,28 +10525,6 @@ new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
-- [ ] **R2714 A reference result read as a value is an adjustment, not a
-  read op**
-
-  A call returning a reference that is read through is marked
-  `ReferenceResult`, and MIR's 26 `reference_result` call sites decide
-  where to emit the `ReadRef`. Upstream emits the read explicitly on the
-  reference.
-  - The lever: a `ReadReference` wrapper over the call node, and a
-    `FieldRef(step)` op for `reflect[T].field_ref[i](s)` (plan C2f).
-  - Deletes `ReferenceResult` and `ReflectedField`.
-  - Sites:
-    - `reference_result`'s call sites (`calls.rs`, `mir.rs`, `facts.rs`,
-      `lower_expr/{calls,entry,expr_access,expr_call}.rs`,
-      `lower_stmt.rs`);
-    - `entry.rs`'s `reference_result_value`;
-    - `reflected_field`;
-    - the checker's 16 `ReferenceResult` builders.
-  - Done when both variants are gone, and `emit-mir` of the `ref`-returning
-    accessor fixtures and a sample of the `reflect[` fixtures is unchanged.
-  - Depends on R2709, which builds the wrapping mechanism.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2715 Pointer and uninitialized-storage operations are
   adjustments on rewritten method calls**
 

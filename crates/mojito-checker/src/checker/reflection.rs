@@ -12,7 +12,7 @@
 use super::*;
 use mojito_ast::ast::ParamArg;
 use mojito_ast::lang_items::LangItem;
-use mojito_checked::checked::{ReflectedFieldStep, SemanticAdjustment};
+use mojito_checked::checked::ReflectedFieldStep;
 use mojito_types::param_expr::{ParamKind, ReflectQuery, TypeNameForm};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::DependentType;
@@ -416,7 +416,7 @@ impl Checker {
     /// typed as upstream's static method `field_ref[idx: Int](ref s: T) ->
     /// ref[s] _field_types_of[T]()[idx]`. Its origin and mutability are the
     /// argument's, and the step its body's `lit.ref.struct.ger` takes is
-    /// recorded beside the `ReferenceResult`: the field's name once the
+    /// recorded beside the reference result: the field's name once the
     /// subject is a struct and the index is closed, else the index, which
     /// the elaborator closes per instance.
     fn infer_reflected_field_ref(
@@ -469,7 +469,7 @@ impl Checker {
             address_space: actual.address_space,
         };
         let mut record = self.record_at(expr.source_span());
-        record.adjustment = Some(Box::new(SemanticAdjustment::ReferenceResult { reference }));
+        record.reference_result = Some(reference);
         record.reflected_field = Some(step);
         Ok(field_ty)
     }

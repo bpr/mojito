@@ -386,6 +386,17 @@ impl<'a> Seal<'a> {
     /// still emitted slots.
     fn shape_expression(&self, node: &EmittedExpr, op: &CheckedOp, facts: &NodeFacts) -> CheckedOp {
         match op {
+            // `reflect[T].field_ref[idx](s)` is the field's reference into
+            // its one argument's place.
+            CheckedOp::Invoke { args, .. }
+                if let Some(step) = &facts.reflected_field
+                    && let [base] = args.as_slice() =>
+            {
+                CheckedOp::FieldRef {
+                    base: *base,
+                    step: step.clone(),
+                }
+            }
             CheckedOp::Call {
                 name,
                 param_args,

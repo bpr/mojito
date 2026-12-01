@@ -91,14 +91,12 @@ impl Checker {
             // A reference-returning call is a place: the one its result
             // origin names, so `inner(w).t` projects `w.t`.
             ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Invoke { .. }
-                if let Some(mojito_checked::checked::SemanticAdjustment::ReferenceResult {
-                    reference,
-                }) = self
+                if let Some(mojito_types::origin::Origin::Place(place)) = self
                     .emitter
                     .borrow()
                     .get(&expr.source_span())
-                    .and_then(|facts| facts.adjustment.as_deref())
-                    && let mojito_types::origin::Origin::Place(place) = &reference.origin =>
+                    .and_then(|facts| facts.reference_result.as_ref())
+                    .map(|reference| &reference.origin) =>
             {
                 Ok(place.clone())
             }
@@ -710,13 +708,8 @@ impl Checker {
                     .emitter
                     .borrow()
                     .get(&expr.source_span())
-                    .and_then(|facts| facts.adjustment.as_deref())
-                    .and_then(|adjustment| match adjustment {
-                        mojito_checked::checked::SemanticAdjustment::ReferenceResult {
-                            reference,
-                        } => Some(reference.origin.clone()),
-                        _ => None,
-                    });
+                    .and_then(|facts| facts.reference_result.as_ref())
+                    .map(|reference| reference.origin.clone());
                 if let Some(origin) = recorded.filter(is_abstract) {
                     return Some(origin);
                 }

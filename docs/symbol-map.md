@@ -508,7 +508,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `__getitem_param__`, R2043; a pointer receiver's subscript is a call of
   its declared `__getitem__`s too, whose bodies end in
   `__get_litref_as_mvalue(r)`, the call `infer_spelled_address_builtin`
-  records with the `litref_place` node fact and the `ReferenceResult`
+  records with the `litref_place` node fact and the reference result
   `litref_reference` builds from `r`'s `!lit.ref`), the subscript receiver
   chain's write check over the getters' reference results
   (`require_writable_reference`, which rejects an `Origin[mut=m]` binder's
@@ -1137,7 +1137,13 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   borrowed_read_call_place, register_passable_read, consumed_receiver,
   register_passable_consume}` (`argument_ops`), read by
   `Node::{retains_place, reads_in_place, reads_by_value,
-  consumes_by_value}`; `expression_node` sets a fresh-value op's
+  consumes_by_value}`, and a reference result's read, innermost, as
+  `ImplicitOp::ReadReference { reference }` from
+  `NodeFacts::reference_result` (`Checker::record_reference_result`),
+  folded onto its call too and read by `Node::{read_reference,
+  reference_result}`; `Seal::shape_expression` replaces a
+  `reflect[T].field_ref[idx](s)` call by `CheckedOp::FieldRef { base,
+  step }` from `NodeFacts::reflected_field`; `expression_node` sets a fresh-value op's
   `result` field, a `ResultConvention`, from `NodeFacts::{indirect_result,
   register_passable_result}` (`result_convention`), which
   `CheckedOp::{result, with_result}` and MIR's
@@ -1360,12 +1366,14 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   over the `field_types()` node, viewed through `opaque_element`).
   `infer_reflected_field_ref` types `field_ref[idx](s)` as upstream's
   static method returning `ref[s]` the field: the argument binds through
-  `materialized_reference_actual`, the result is a `ReferenceResult` with
+  `materialized_reference_actual`, the result is a reference result with
   the argument's origin and mutability, and beside it
-  `SemanticAdjustment::ReflectedField` (`ReflectedFieldStep`, `NodeFacts::
-  reflected_field`) records the field's name once `reflected_fields` gives
-  the subject's fields and the index is closed, else the index. MIR's
-  `mir/calls.rs:reflected_field_place` projects the argument's place by
+  `NodeFacts::reflected_field` (`ReflectedFieldStep`) records the field's
+  name once `reflected_fields` gives the subject's fields and the index
+  is closed, else the index; the seal replaces the call by
+  `CheckedOp::FieldRef { base, step }` (`Seal::shape_expression`). MIR's
+  `Node::field_ref` reads it, and `mir/calls.rs:reflected_field_place`
+  projects the argument's place by
   `Proj::Field` or the symbolic `Proj::FieldAt`, which
   `mono/substitute.rs:close_field_step` closes per instance through the
   `MutTypeVisitor::visit_field_step` hook.

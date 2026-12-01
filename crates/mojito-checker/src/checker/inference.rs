@@ -541,11 +541,11 @@ impl Checker {
             self.record_at(expr.source_span()).ty = Some(ty.clone());
             self.record_linear_temporary(expr, ty);
             self.materialize_parameter_read(expr, ty);
-            if let Some(mojito_checked::checked::SemanticAdjustment::ReferenceResult { reference }) =
-                self.emitter
-                    .borrow()
-                    .get(&expr.source_span())
-                    .and_then(|facts| facts.adjustment.as_deref())
+            if let Some(reference) = self
+                .emitter
+                .borrow()
+                .get(&expr.source_span())
+                .and_then(|facts| facts.reference_result.as_ref())
                 && self.is_implicitly_copyable(&reference.referent)
             {
                 self.copyable_reference_result_reads
@@ -584,13 +584,13 @@ impl Checker {
         if let Some(construction) = self.spelled_construction(expr) {
             return self.infer_reference_value(&construction);
         }
-        if let Some(mojito_checked::checked::SemanticAdjustment::ReferenceResult { reference }) =
-            self.emitter
-                .borrow()
-                .get(&expr.source_span())
-                .and_then(|facts| facts.adjustment.as_deref())
+        if let Some(reference) = self
+            .emitter
+            .borrow()
+            .get(&expr.source_span())
+            .and_then(|facts| facts.reference_result.clone())
         {
-            return Some(reference.clone());
+            return Some(reference);
         }
         match &expr.kind {
             // `^` changes ownership of the reference *value*, not what that

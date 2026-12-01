@@ -1507,6 +1507,12 @@ op's `result` field, a `ResultConvention`, where all of them were checked
 adjustments. The text is unchanged; the package format moves to
 `mojito-package 304` (R2713).
 
+A reference result's read is a checked node of its own,
+`ImplicitOp::ReadReference { reference }` over its call, and
+`reflect[T].field_ref[idx](s)` is the op `CheckedOp::FieldRef { base,
+step }`, where both were checked adjustments. The text is unchanged; the
+package format moves to `mojito-package 305` (R2714).
+
 Schema 1.247 writes a binder no argument decides as its declaration
 reference, `ct_expr(param_decl_ref { … })`, as upstream's undecided
 parameter is its `#kgen.param.decl.ref`, where it was a `ct_deferred`

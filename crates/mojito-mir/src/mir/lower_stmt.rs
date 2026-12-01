@@ -4191,16 +4191,7 @@ impl<'a> Flatten<'a> {
                 .place
                 .as_ref()
                 .is_some_and(|place| self.hir_place_holds_reference(place))
-                || self
-                    .handle(expression)
-                    .adjustments()
-                    .iter()
-                    .any(|adjustment| {
-                        matches!(
-                            adjustment,
-                            mojito_checked::checked::SemanticAdjustment::ReferenceResult { .. }
-                        )
-                    });
+                || self.handle(expression).read_reference().is_some();
             if forwards_handle {
                 self.reference_handle_hir(expression)
             } else {

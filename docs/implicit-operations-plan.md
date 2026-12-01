@@ -2,8 +2,8 @@
 
 **Status:** plan recorded 2026-11-29 at `403f3f4a9`, after Redesign C's
 first half (R764–R769, R2567–R2579) and Redesign B (B1–B3) landed. C2a
-(R2709), C2b (R2710), C2c (R2711), C2d (R2712), and C2e (R2713) landed
-2026-12-01; no other slice has. The scheduled tasks are on
+(R2709), C2b (R2710), C2c (R2711), C2d (R2712), C2e (R2713), and C2f
+(R2714) landed 2026-12-01; no other slice has. The scheduled tasks are on
 [`docs/roadmap.md`](roadmap.md)'s `mojo-shape` track, R2709–R2723, one
 entry per slice below, chained by their Depends bullets. This document is
 their design record. Update it as slices land.
@@ -457,6 +457,32 @@ Landed 2026-12-01. As built:
   memory-only types, and the raising-call fixtures.
 
 ### C2f. Reference reads (R2714)
+
+Landed 2026-12-01. `emit-mir` of all 3461 corpus fixtures is
+byte-identical. As built:
+
+- `ImplicitOp::ReadReference { reference }`, the innermost wrapper over
+  a call the check recorded a reference result for, now its own fact
+  (`NodeFacts::reference_result`) rather than the occurrence's one
+  operation record. It is a use (`ImplicitOp::is_use`): the referent
+  where it lies. MIR's handle of it is its call's carrying the reference
+  (`Node::read_reference`), and the consumer decides whether to keep the
+  handle or load it, as upstream's emitter requests an lvalue's category
+  of its consumer. So the `reference_result` call sites keep their
+  questions, answered by the node.
+- Where the old record was overwritten, the occurrence is another
+  operation whose getter contract keeps the reference: an augmented
+  subscript's accessor pair and an element call clear the fact.
+  `AugmentedInPlace::place_reference` went, since the place keeps its own
+  wrapper. The augmented-subscript snapshot restores the fact with the
+  record.
+- A reference result no longer needs an empty operation slot, so
+  `record_reference_result` no longer rejects a call carrying another
+  record.
+- `CheckedOp::FieldRef { base, step }`, installed by
+  `Seal::shape_expression` over the `Invoke` from
+  `NodeFacts::reflected_field`, and read by `Node::field_ref`.
+- The package format is `mojito-package 305`.
 
 - Deletes `ReferenceResult` and `ReflectedField`.
 - A call that returns a reference, read as a value, becomes a

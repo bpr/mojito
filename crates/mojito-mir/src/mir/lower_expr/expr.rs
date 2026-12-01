@@ -706,8 +706,9 @@ impl<'a> Flatten<'a> {
     }
 
     /// Lower `node` by its op when that op is a member read, a subscript, a
-    /// slice, a multi-subscript, or a `Variant` projection: `None` for any
-    /// other op, which another family lowers.
+    /// slice, a multi-subscript, a `Variant` projection, or a reflected
+    /// field reference: `None` for any other op, which another family
+    /// lowers.
     fn access_family(&mut self, node: Node<'a>) -> Option<Reg> {
         let bound = |id: &Option<CheckedNodeId>| id.and_then(|id| node.operand_of(id));
         // A static read through its struct (`S.st`, `S.gst[10]`) or a
@@ -754,6 +755,8 @@ impl<'a> Flatten<'a> {
                 bound(step),
             ),
             CheckedOp::MultiIndex { args, .. } => self.multi_index_expr(node, node.object()?, args),
+            // `reflect[T].field_ref[idx](s)` is its reference into `s`.
+            CheckedOp::FieldRef { .. } => self.reference_handle(node),
             _ => return None,
         })
     }

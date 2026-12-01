@@ -2923,15 +2923,14 @@ impl Checker {
             let borrowed_receivers = self.borrowed_reference_receivers.borrow();
             records
                 .iter()
-                .filter_map(|(span, facts)| match facts.adjustment.as_deref() {
-                    Some(mojito_checked::checked::SemanticAdjustment::ReferenceResult {
-                        reference,
-                    }) if facts.reference_value_use.is_none()
-                        && !facts.borrowed_read_call_place
-                        && !facts.compile_time_load
-                        && !copyable_reads.contains(span)
-                        && !discarded.contains(span)
-                        && !borrowed_receivers.contains(span) =>
+                .filter_map(|(span, facts)| match &facts.reference_result {
+                    Some(reference)
+                        if facts.reference_value_use.is_none()
+                            && !facts.borrowed_read_call_place
+                            && !facts.compile_time_load
+                            && !copyable_reads.contains(span)
+                            && !discarded.contains(span)
+                            && !borrowed_receivers.contains(span) =>
                     {
                         Some(reference.referent.clone())
                     }
@@ -4529,6 +4528,7 @@ struct ValueAdjustmentSnapshot {
     implicit_conversion: Option<Box<mojito_checked::checked::ImplicitConstruct>>,
     index_normalization: Option<String>,
     operation: Option<Box<mojito_checked::checked::SemanticAdjustment>>,
+    reference_result: Option<mojito_types::origin::RefTy>,
 }
 
 /// The first declared binder of the generator `ty` a bare reference leaves

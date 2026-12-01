@@ -735,6 +735,17 @@ pub enum ImplicitOp {
     /// the call, as upstream's `emitLValue` emits the place's reference
     /// for the convention. The value keeps its operand's type and place.
     Retain,
+    /// The referent of the reference a call returns by its `ref` result
+    /// convention, `reference`, as upstream's call hands back the
+    /// `!lit.ref` its expression reads through. The value keeps its
+    /// operand's type (the referent's) and place: the referent where it
+    /// lies, which a reference-valued consumer (a `ref` binding, a
+    /// `mut`/`ref` argument, a receiver, a projection) takes as the handle,
+    /// and a value consumer loads, as upstream's emitter takes an lvalue's
+    /// reference or loads it by the category its consumer requests.
+    ReadReference {
+        reference: mojito_types::origin::RefTy,
+    },
     /// A call's `deinit` receiver, which the call consumes, as upstream's
     /// call emission takes it owned: `by_address` for a memory-only type,
     /// a `!lit.ref` with the `DeinitMem` convention whose storage the call
@@ -759,14 +770,16 @@ impl ImplicitOp {
             | Self::MaterializeTemporary(_)
             | Self::Read { .. }
             | Self::Retain
-            | Self::Consume { .. } => None,
+            | Self::Consume { .. }
+            | Self::ReadReference { .. } => None,
         }
     }
 
     /// Whether the operation denotes its operand's value where it lies,
     /// so the node keeps its operand's category and place: a borrow, a
-    /// copy, an uncopied load, a temporary's slot, or how a call passes
-    /// an argument. MIR lowers each where its consumer takes the operand.
+    /// copy, an uncopied load, a temporary's slot, how a call passes an
+    /// argument, or a reference result's referent. MIR lowers each where
+    /// its consumer takes the operand.
     pub const fn is_use(&self) -> bool {
         matches!(
             self,
@@ -777,6 +790,7 @@ impl ImplicitOp {
                 | Self::Read { .. }
                 | Self::Retain
                 | Self::Consume { .. }
+                | Self::ReadReference { .. }
         )
     }
 }
@@ -856,9 +870,11 @@ pub enum ConversionSource {
     Borrow { mutable: bool },
 }
 
-/// The field a `reflect[T].field_ref[idx](s)` reference selects: named
-/// once its subject and index are closed, or still the index while either
-/// is a parameter, which the elaborator closes per instance.
+/// The field a `reflect[T].field_ref[idx](s)` reference selects.
+///
+/// It is named once its subject and index are closed, or still the index
+/// while either is a parameter, which the elaborator closes per instance
+/// ([`CheckedOp::FieldRef`]).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ReflectedFieldStep {
     Named(String),
@@ -945,13 +961,9 @@ pub enum SemanticAdjustment {
     /// `mut self` receiver, argument conventions/conversions, effects, and raising
     /// type; MIR emits a receiver-committing method call instead of a `BinOp`
     /// read-modify-write. Absent for native scalar operands, which keep the
-    /// builtin operator path. `place_reference` is the place's own
-    /// `ReferenceResult` when the place is a module `def` call returning a
-    /// reference (`text(s) += "d"`), which has no selected-call contract to
-    /// carry it past this record at the same span.
+    /// builtin operator path.
     AugmentedInPlace {
         call: Box<CheckedCallContract>,
-        place_reference: Option<mojito_types::origin::RefTy>,
     },
     /// Direct invocation of a parameterized method written
     /// `receiver.method[parameters](arguments)`. The source parser represents
@@ -1008,16 +1020,6 @@ pub enum SemanticAdjustment {
         /// result's origin is the receiver itself.
         interior: Vec<String>,
     },
-    /// A call produced a reference handle, while ordinary expression typing
-    /// reads through that handle to the referent. Reference-valued contexts
-    /// retain the handle; MIR emits an explicit `ReadRef` everywhere else.
-    ReferenceResult {
-        reference: mojito_types::origin::RefTy,
-    },
-    /// `reflect[T].field_ref[idx](s)`: beside its `ReferenceResult`, the
-    /// step into the argument's place the reference designates, as
-    /// upstream's body applies `lit.ref.struct.ger` to the reference to `s`.
-    ReflectedField(ReflectedFieldStep),
     /// Exact per-element extraction selected for one tuple-unpacking RHS. The
     /// unpack syntax has no source `Index` child nodes, so checking carries the
     /// synthetic result type, concrete accessor, and reference-return contract
@@ -1378,7 +1380,7 @@ pub enum SemanticAdjustment {
     },
     /// `__get_litref_as_mvalue(r)`: the place the `!lit.ref` `r` refers
     /// to, which is the reference `r` already is. The call's
-    /// [`Self::ReferenceResult`] is built from `r`'s type; lowering retypes
+    /// [`ImplicitOp::ReadReference`] is built from `r`'s type; lowering retypes
     /// `r`'s register to that `ref` handle.
     LitRefPlace,
     /// `__get_address_as_owned_value(k)`: move the pointee out of the
@@ -1734,6 +1736,15 @@ pub enum CheckedOp {
         parts: Vec<CheckedTStringPart>,
         raw: bool,
     },
+    /// `reflect[T].field_ref[idx](s)`: the reference to field `step` of
+    /// `base`'s place, `s`, as upstream's `field_ref` body applies
+    /// `lit.ref.struct.ger` to the reference to `s`. The check reads it
+    /// through ([`ImplicitOp::ReadReference`]), its origin and mutability
+    /// `s`'s.
+    FieldRef {
+        base: CheckedNodeId,
+        step: ReflectedFieldStep,
+    },
     /// An implicit operation the check applied to `operand`'s value, as
     /// upstream's emitter emits an op on the operand's value. The seal
     /// allocates it after its operand, at its operand's location, typed by
@@ -1815,6 +1826,7 @@ impl CheckedOp {
             | Self::Transfer { value, .. }
             | Self::Spread(value)
             | Self::Member { object: value, .. }
+            | Self::FieldRef { base: value, .. }
             | Self::Implicit { operand: value, .. } => operands.push(*value),
             Self::Infix(_, left, right, _)
             | Self::Named {
@@ -2034,6 +2046,10 @@ impl CheckedOp {
             Self::Implicit { op, operand } => Self::Implicit {
                 op: op.clone(),
                 operand: map.expression(*operand),
+            },
+            Self::FieldRef { base, step } => Self::FieldRef {
+                base: map.expression(*base),
+                step: step.clone(),
             },
             Self::Named { target, value } => {
                 let target = map.expression(*target);
@@ -5884,7 +5900,8 @@ pub(crate) fn expression_node(
 }
 
 /// The implicit operations the check's `facts` at a node apply to its
-/// value, innermost first: a literal's materialization; then the hidden
+/// value, innermost first: a reference result's referent, read through
+/// the reference its call returns; a literal's materialization; then the hidden
 /// slot a borrowed temporary is held in; then an uncopied compile-time
 /// load, a copy, or a borrow of the value; then an `@implicit` constructor's
 /// conversion, a function's inflation, or an index normalization; then a
@@ -5938,8 +5955,12 @@ pub(crate) fn implicit_ops(facts: &NodeFacts) -> Vec<ImplicitOp> {
     let borrow = facts
         .reference_value_use
         .map(|mutable| ImplicitOp::Borrow { mutable });
-    materialization
-        .into_iter()
+    let read = facts
+        .reference_result
+        .clone()
+        .map(|reference| ImplicitOp::ReadReference { reference });
+    read.into_iter()
+        .chain(materialization)
         .chain(temporary)
         .chain(load)
         .chain(copy)
@@ -6431,9 +6452,6 @@ fn node_adjustments(facts: &NodeFacts) -> Vec<SemanticAdjustment> {
             adjustments.push((**inner).clone());
         }
     }
-    // Kept apart from the single per-span operation record: a
-    // parameterized method invoke that yields a reference carries
-    // both this and the `ReferenceResult` operation.
     if let Some(param_decls) = &facts.parameterized_method_call {
         adjustments.push(SemanticAdjustment::ParameterizedMethodCall {
             param_decls: param_decls.clone(),
@@ -6452,9 +6470,6 @@ fn node_adjustments(facts: &NodeFacts) -> Vec<SemanticAdjustment> {
         adjustments.push(SemanticAdjustment::TupleUnpack {
             elements: elements.clone(),
         });
-    }
-    if let Some(step) = &facts.reflected_field {
-        adjustments.push(SemanticAdjustment::ReflectedField(step.clone()));
     }
     if let Some(origin) = &facts.interior_reference {
         adjustments.push(SemanticAdjustment::InteriorReference {
@@ -6569,8 +6584,12 @@ node_facts! {
         /// borrow of it ([`ImplicitOp::MaterializeTemporary`]).
         materialized_temporary: MaterializedTemporary,
         parameterized_method_call: Vec<mojito_types::types::ParamDecl>,
-        /// See [`SemanticAdjustment::ReflectedField`].
+        /// The field a `reflect[T].field_ref[idx](s)` call references,
+        /// which the seal installs as its op ([`CheckedOp::FieldRef`]).
         reflected_field: ReflectedFieldStep,
+        /// The reference a call returns by its `ref` result convention,
+        /// which its value reads through ([`ImplicitOp::ReadReference`]).
+        reference_result: mojito_types::origin::RefTy,
         tuple_unpack_plan: Vec<CheckedTupleUnpackElement>,
         /// A destructuring statement's declared leaves, in its target's
         /// pre-order.

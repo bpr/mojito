@@ -702,9 +702,7 @@ impl Checker {
             reference
         });
         if let Some(reference) = reference_result.clone() {
-            self.record_at(span.clone()).adjustment = Some(Box::new(
-                mojito_checked::checked::SemanticAdjustment::ReferenceResult { reference },
-            ));
+            self.record_at(span.clone()).reference_result = Some(reference);
         }
         let copied_reads = selected
             .slots

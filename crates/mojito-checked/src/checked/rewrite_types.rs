@@ -468,6 +468,7 @@ impl RewriteTypes for ImplicitOp {
             Self::Materialize { target } => target.rewrite_types(rewrite),
             Self::Truthy(call) => call.rewrite_types(rewrite),
             Self::Construct(conversion) => conversion.rewrite_types(rewrite),
+            Self::ReadReference { reference } => reference.rewrite_types(rewrite),
             Self::IndexOf { method: _ }
             | Self::MaterializeTemporary(_)
             | Self::Borrow { mutable: _ }
@@ -501,13 +502,7 @@ impl RewriteTypes for SemanticAdjustment {
             Self::SelectedCall(f0) => f0.rewrite_types(rewrite),
             Self::AugmentedSubscript(f0) => f0.rewrite_types(rewrite),
             Self::SubscriptWriteBack(f0) => f0.rewrite_types(rewrite),
-            Self::AugmentedInPlace {
-                call,
-                place_reference,
-            } => {
-                call.rewrite_types(rewrite);
-                place_reference.rewrite_types(rewrite);
-            }
+            Self::AugmentedInPlace { call } => call.rewrite_types(rewrite),
             Self::ParameterizedMethodCall { param_decls } => {
                 param_decls.rewrite_types(rewrite);
             }
@@ -525,12 +520,6 @@ impl RewriteTypes for SemanticAdjustment {
                 arguments.rewrite_types(rewrite);
             }
             Self::RaiseConversion(f0) => {
-                f0.rewrite_types(rewrite);
-            }
-            Self::ReferenceResult { reference } => {
-                reference.rewrite_types(rewrite);
-            }
-            Self::ReflectedField(f0) => {
                 f0.rewrite_types(rewrite);
             }
             Self::TupleUnpack { elements } => {
@@ -835,6 +824,7 @@ impl RewriteTypes for CheckedOp {
                 clauses.rewrite_types(rewrite);
             }
             Self::Implicit { op, operand: _ } => op.rewrite_types(rewrite),
+            Self::FieldRef { base: _, step } => step.rewrite_types(rewrite),
             Self::Int(_)
             | Self::Float(_)
             | Self::Bool(_)

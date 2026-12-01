@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A call returning a reference is now read through by an operation of its
+  own: the seal wraps the call in an `ImplicitOp::ReadReference
+  { reference }` node, as upstream's call hands back the `!lit.ref` its
+  expression reads through, and `reflect[T].field_ref[idx](s)` is a
+  `CheckedOp::FieldRef { base, step }` op on `s`. A reference result no
+  longer shares the occurrence's one operation record, so a call carrying
+  another one is no longer rejected for it. The `ReferenceResult` and
+  `ReflectedField` adjustments, and `AugmentedInPlace`'s
+  `place_reference`, are gone. The package format is `mojito-package
+  305`. Output is unchanged (R2714).
+
 - How a call passes an argument is now an operation of its own: the seal
   wraps a `mut` or `ref` argument in an `ImplicitOp::Retain` node, a
   `read` one in an `ImplicitOp::Read { in_place, by_address }` node, and

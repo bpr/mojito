@@ -1878,8 +1878,8 @@ impl<'a> Flatten<'a> {
         if let Some(place) = self.materialize_write_back_place(expression) {
             return Some(place);
         }
-        if let Some(step) = expression.reflected_field() {
-            return Some(self.reflected_field_place(expression, step));
+        if let Some((step, argument)) = expression.field_ref() {
+            return Some(self.reflected_field_place(expression, step, argument));
         }
         let base_place = |this: &mut Self, base: Node<'a>| {
             if base.reference_result().is_some() {
@@ -1926,17 +1926,14 @@ impl<'a> Flatten<'a> {
     }
 
     /// The place a `reflect[T].field_ref[idx](s)` reference designates: the
-    /// argument's place, a temporary's in its hidden slot, plus the field
-    /// step upstream's `lit.ref.struct.ger` takes.
+    /// place of its argument `s`, a temporary's in its hidden slot, plus the
+    /// field step upstream's `lit.ref.struct.ger` takes.
     fn reflected_field_place(
         &mut self,
         expression: Node<'a>,
         step: &mojito_checked::checked::ReflectedFieldStep,
+        argument: Node<'a>,
     ) -> MirPlace {
-        let argument = *expression
-            .args()
-            .first()
-            .expect("a checked field_ref call has its one argument");
         let mut place = match argument.materialized_owner() {
             Some(owner) if !self.owner_vars.contains_key(&owner) => self
                 .materialize_borrow_source(argument, owner)

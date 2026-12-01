@@ -393,27 +393,13 @@ impl Checker {
                     _ => "the call".to_string(),
                 };
                 let span = place.source_span();
-                let reference = self
-                    .emitter
-                    .borrow()
-                    .get(&span)
-                    .and_then(|facts| facts.selected_call.as_deref())
-                    .and_then(|contract| contract.reference_result.clone())
-                    .or_else(|| {
-                        match self
-                            .emitter
-                            .borrow()
-                            .get(&span)
-                            .and_then(|facts| facts.adjustment.as_deref())
-                        {
-                            Some(
-                                mojito_checked::checked::SemanticAdjustment::ReferenceResult {
-                                    reference,
-                                },
-                            ) => Some(reference.clone()),
-                            _ => None,
-                        }
-                    });
+                let reference = self.emitter.borrow().get(&span).and_then(|facts| {
+                    facts
+                        .selected_call
+                        .as_deref()
+                        .and_then(|contract| contract.reference_result.clone())
+                        .or_else(|| facts.reference_result.clone())
+                });
                 match reference {
                     Some(reference) if Self::require_writable_reference(reference.mutability) => {
                         self.record_at(span).reference_value_use = Some(true);
@@ -1070,7 +1056,11 @@ impl Checker {
             .get_or_insert_with(|| (vec![None], None));
         self.record_at(site.clone()).ty = Some(element.clone());
         self.record_at(site.clone()).place_ty = Some(element.clone());
-        self.record_at(site).adjustment = Some(Box::new(
+        // The occurrence is the accessor pair, whose getter's contract
+        // carries the reference it writes through: no value is read.
+        let mut record = self.record_at(site);
+        record.reference_result = None;
+        record.adjustment = Some(Box::new(
             mojito_checked::checked::SemanticAdjustment::AugmentedSubscript(Box::new(
                 mojito_checked::checked::CheckedAugmentedSubscript {
                     getter,

@@ -395,13 +395,7 @@ impl Checker {
                 .emitter
                 .borrow()
                 .get(&source.source_span())
-                .and_then(|facts| facts.adjustment.as_deref())
-                .is_some_and(|adjustment| {
-                    matches!(
-                        adjustment,
-                        mojito_checked::checked::SemanticAdjustment::ReferenceResult { .. }
-                    )
-                })
+                .is_some_and(|facts| facts.reference_result.is_some())
         {
             return Err(TypeError::UntrackedTransfer);
         }

@@ -991,7 +991,7 @@ impl Checker {
     /// `name` is one and no binding shadows it. The place a `!lit.ref`
     /// refers to is `r`'s element under `r`'s origin, the reference
     /// `r` already is, recorded as the call's
-    /// [`mojito_checked::checked::SemanticAdjustment::ReferenceResult`]
+    /// [`mojito_checked::checked::ImplicitOp::ReadReference`]
     /// ([`Self::litref_reference`]); the owned value a
     /// `!kgen.pointer` holds is the pointee taken out of the address,
     /// leaving it uninitialized, and transferred as a `var` holding it
@@ -1326,9 +1326,7 @@ impl Checker {
         })?;
         let element = reference.referent.clone();
         let mut facts = self.record_at(call.source_span());
-        facts.adjustment = Some(Box::new(
-            mojito_checked::checked::SemanticAdjustment::ReferenceResult { reference },
-        ));
+        facts.reference_result = Some(reference);
         facts.litref_place = true;
         drop(facts);
         Ok(element)

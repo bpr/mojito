@@ -4352,13 +4352,11 @@ impl Checker {
     /// [`ImplicitOp::LoadNoCopy`]: mojito_checked::checked::ImplicitOp::LoadNoCopy
     pub(super) fn load_compile_time_result(&self, value: &Expr, ty: &Ty, evaluated_below: bool) {
         let span = value.source_span();
-        let reference_result = matches!(
-            self.emitter
-                .borrow()
-                .get(&span)
-                .and_then(|facts| facts.adjustment.as_deref()),
-            Some(mojito_checked::checked::SemanticAdjustment::ReferenceResult { .. })
-        );
+        let reference_result = self
+            .emitter
+            .borrow()
+            .get(&span)
+            .is_some_and(|facts| facts.reference_result.is_some());
         let projected_from_attribute = match &value.kind {
             ExprKind::Index { object, .. } | ExprKind::MethodCall { object, .. } => {
                 !self.designates_place(object)

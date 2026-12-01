@@ -68,7 +68,11 @@ or `ref` argument is an `ImplicitOp::Retain`, a `read` one an
 `ImplicitOp::Consume { by_address }`; and whether an op returns its fresh
 value through a slot, upstream's `ByRefResult`, is the op's own `result`
 field (`ResultConvention::{Direct, Slot}`), a conditional's and an
-`and`/`or`'s merge included (R2713). No program's behavior depends on
+`and`/`or`'s merge included (R2713). A call returning a reference is read
+through by an `ImplicitOp::ReadReference` node over the call, as upstream's
+call hands back the `!lit.ref` its expression reads, and
+`reflect[T].field_ref[idx](s)` is a `CheckedOp::FieldRef` op on `s`, as
+upstream's body applies `lit.ref.struct.ger` (R2714). No program's behavior depends on
 where the facts are kept. The supported CPU surface includes
 exact numeric literals, type/value/origin generics and heterogeneous packs,
 scope-stable and lexical nested-pack specialization, refined and conditional

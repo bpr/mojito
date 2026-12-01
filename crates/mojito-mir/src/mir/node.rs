@@ -8,6 +8,7 @@ use mojito_checked::checked::{
 };
 use mojito_common::token::SourceSpan;
 use mojito_hir::hir::HirExpr;
+use mojito_types::origin::RefTy;
 
 /// One checked expression as MIR lowers it: HIR's tree for it (its operands'
 /// trees and the storage it denotes) and its checked node. Operand `i` is
@@ -19,7 +20,10 @@ use mojito_hir::hir::HirExpr;
 /// ([`ImplicitOp::MaterializeTemporary`]) holds the operand's value at its
 /// type, and the borrow that needs it stores the value there
 /// ([`Node::materialized`]); a borrow, a copy, or an uncopied load is how
-/// the consumer reads the operand ([`Node::uses`]). An implicit operation's
+/// the consumer reads the operand ([`Node::uses`]); a reference result's
+/// referent ([`ImplicitOp::ReadReference`]) is its call's handle carrying
+/// the reference, which a value consumer reads through and a reference
+/// consumer keeps ([`Node::read_reference`]). An implicit operation's
 /// operand carries the uses of the operations over it.
 #[derive(Clone, Copy)]
 pub(super) struct Node<'a> {
@@ -27,6 +31,7 @@ pub(super) struct Node<'a> {
     pub(super) checked: &'a CheckedExpr,
     tables: &'a CheckedTables,
     temporary: Option<MaterializedTemporary>,
+    reference: Option<&'a RefTy>,
     uses: Uses,
 }
 
@@ -42,6 +47,12 @@ impl<'a> Node<'a> {
             if let ImplicitOp::MaterializeTemporary(temporary) = op {
                 return Self {
                     temporary: Some(*temporary),
+                    ..Self::new(operand, tables)
+                };
+            }
+            if let ImplicitOp::ReadReference { reference } = op {
+                return Self {
+                    reference: Some(reference),
                     ..Self::new(operand, tables)
                 };
             }
@@ -66,6 +77,7 @@ impl<'a> Node<'a> {
             checked,
             tables,
             temporary: None,
+            reference: None,
             uses: Uses::default(),
         }
     }
@@ -127,6 +139,17 @@ impl<'a> Node<'a> {
         self.temporary.or_else(|| {
             self.implicit()
                 .and_then(|(_, operand)| operand.materialized())
+        })
+    }
+
+    /// The reference this node's call returns by its `ref` result
+    /// convention, whose referent the node's value is
+    /// ([`ImplicitOp::ReadReference`]): its own, else that of the value an
+    /// implicit operation on it applies to.
+    pub(super) fn read_reference(self) -> Option<&'a RefTy> {
+        self.reference.or_else(|| {
+            self.implicit()
+                .and_then(|(_, operand)| operand.read_reference())
         })
     }
 

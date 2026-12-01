@@ -541,8 +541,8 @@ What blocks the clone bodies, by how many bodies each reason appears in:
 | adjustment `PointerOriginCast` | 7 | 5 |
 | adjustment `BorrowViewResult` | 6 | 6 |
 
-The four reference facts (`ReferenceValueUses`, the `ReferenceResult`
-adjustment, `InteriorReferences`, `CopyableReferenceResultReads`),
+The four reference facts (`ReferenceValueUses`, the reference result
+(then an adjustment), `InteriorReferences`, `CopyableReferenceResultReads`),
 `SubscriptDescriptors`, `CallPlaceUses`, a transfer summary that vanishes
 for plain data, `ConstructionImmutableBinders`, and the return annotation's
 re-resolution (the facts once keyed outside the body) have recipes and left

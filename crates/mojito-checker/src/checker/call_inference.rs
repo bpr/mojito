@@ -1618,17 +1618,21 @@ impl Checker {
             self.apply_transfer_effects(effect_key, Some(receiver), args, &span, &TySubst::new())?;
         }
         self.record_call_environment_effects(span.clone(), &callable, &[], &[], args, kwargs)?;
-        self.record_at(span.clone()).adjustment = Some(Box::new(
-            mojito_checked::checked::SemanticAdjustment::ElementInvocation(Box::new(
-                mojito_checked::checked::CheckedElementInvocation {
-                    getter,
-                    callable,
-                    target,
-                    raises: error.clone(),
-                    receiver_register_passable: !self.memory_only(receiver_ty),
-                },
-            )),
+        let invocation = mojito_checked::checked::CheckedElementInvocation {
+            getter,
+            callable,
+            target,
+            raises: error.clone(),
+            receiver_register_passable: !self.memory_only(receiver_ty),
+        };
+        // The getter's reference result is its contract's: the occurrence
+        // is the element's call, whose result is the callable's.
+        let mut record = self.record_at(span.clone());
+        record.reference_result = None;
+        record.adjustment = Some(Box::new(
+            mojito_checked::checked::SemanticAdjustment::ElementInvocation(Box::new(invocation)),
         ));
+        drop(record);
         if let Some(error) = error.filter(|ty| *ty != TyKind::Never) {
             self.require_call_error(span, "call through a raising callable element", error)?;
         }
@@ -1926,7 +1930,7 @@ impl Checker {
             (&[], &[]),
             (&ret, return_ref.as_ref(), error.as_ref()),
         );
-        let result = self.free_call_result(span, return_ref, ret)?;
+        let result = self.free_call_result(span, return_ref, ret);
         Ok((
             result,
             concrete_overload_rank(score, variadic.is_some() || has_kw_collector, &declared)
@@ -2249,7 +2253,7 @@ impl Checker {
             (binders, &declared),
             (&referent, return_ref.as_ref(), error.as_ref()),
         );
-        let result = self.free_call_result(span, return_ref, referent)?;
+        let result = self.free_call_result(span, return_ref, referent);
         self.call_bindings
             .borrow_mut()
             .insert(span.clone(), subst.clone());
@@ -2401,7 +2405,7 @@ impl Checker {
         span: &SourceSpan,
         returned: Option<mojito_types::origin::RefTy>,
         referent: Ty,
-    ) -> Result<Ty, TypeError> {
+    ) -> Ty {
         match returned {
             Some(reference) => self.record_reference_result(
                 span,
@@ -2410,7 +2414,7 @@ impl Checker {
                     ..reference
                 },
             ),
-            None => Ok(referent),
+            None => referent,
         }
     }
 
