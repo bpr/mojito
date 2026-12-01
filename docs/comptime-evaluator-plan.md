@@ -257,8 +257,8 @@ signature registers. What remains is chained in this order:
 - R2757 (landed 2026-11-30): an operator applies the dunder call its
   check bound at its occurrence (`bound_operator`), reflected or not,
   typing an occurrence the check has not reached in place. One in a
-  builtin body the folds phase folds types to no contract, since its
-  struct's dunders are not registered yet (R2742).
+  builtin body the folds phase folds registers its struct's dunders on
+  demand (R2759, R2742).
 - R2741 (landed 2026-11-29): a struct's member types and method
   signatures are items `Checker::with_demands` retries after registering
   the method groups and module `def`s they read on demand
@@ -304,8 +304,12 @@ signature registers. What remains is chained in this order:
   (`AliasRegistration::AwaitsTypes`).
 - R2772: every other demanded registration's failure is the error
   (`give_up`, `unservable`, `next_phase` go).
-- R2742: builtin bodies fold over the registered signature, which the
-  fold demands, so it waits for R2759's on-demand folds.
+- R2742 (landed 2026-12-01): builtin bodies fold, and are judged and
+  scanned, over the registered signature (`registered_slots`), which
+  each demands, and a `return {…}` is typed against the declared result.
+  A construction whose contract does not apply still falls back to the
+  table (R2743), and a module value constant is unbound in the folds
+  (R2770).
 - R2743: the syntax-built reader and the staged vector-alias constructions
   are deleted (closing R2075).
 - R2749: the package keeps only the folded bodies. A dependent module's

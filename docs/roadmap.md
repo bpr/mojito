@@ -223,6 +223,11 @@ slice.
     up `B` neither in the module-constant folds before the shells nor,
     with `C`, in the builtin-folds phase (the R2761 trace,
     `target/probes/R2761/exp.patch`'s `P61GIVEUP` and `P61PHASE` lines).
+  - Probe: `DType`'s builtin bodies reading `_mIsFloat`, `_mIsSigned`,
+    and `_mIsInteger` (`self._match(_mIsFloat)` in `is_floating_point`,
+    `is_signed`, `is_unsigned`, and `_is_non_index_integral`) fold with
+    the constant undefined, so the call has no contract and binds against
+    the table.
   - Probe: the library's `_DEFAULT_COMPARISON_ORDERING =
     _DEFAULT_ARITHMETIC_ORDERING` (`std/atomic/atomic.mojo`) settles in
     the shells phase, with its source, not in the functions phase.
@@ -321,55 +326,6 @@ slice.
   - Depends on R2742, R2743, R2770, R2771, and R2773.
   - Model: Opus, Planned.
 
-- [ ] **R2742 Builtin bodies fold over syntax-classified slots**
-
-  `fold_builtin_bodies` (`checker/builtin_fold.rs`) binds a builtin's body
-  over `ApplicableFunction::argument_slots`, which the syntax table
-  classifies. Upstream's `foldInlineBuiltinFunction` folds over the
-  resolved callee's own signature.
-  - The fold's binders come from the registered signature: `MethodSig`'s
-    `declared`, `params`, and `variadic` for a method, the `def`'s
-    `generic_parameters` and `Ty::Func` for a module `def`.
-  - The callee's own signature must be demanded inside the fold's
-    `with_demands` loop: the folds run before any method signature
-    registers, and a signature reading a builtin waits for its fold
-    (`reclassify_signatures_over_folded_builtins`).
-  - Sites: `builtin_fold.rs`'s 6 `argument_slots` reads,
-    `folded_builtin_body`, `bind_struct_slots`, `folded_construction`,
-    `applicable_signature_rejection`, and `mark_asserting_builtins`.
-  - Probe: a method call in a builtin body the fold binds
-    (`self.eq(rhs)` and `self.gt(rhs).__bool__()` in `std/simd.mojo`,
-    `self.__int__()` in `std/builtin/bool.mojo`) reaches
-    `table_selection` with no contract while the library packages.
-  - Probe: a direct call or a construction in a builtin body the fold
-    binds (`return Self(mlir_value=…)` in `std/builtin/simd_length.mojo`,
-    `return Bool(mlir_value=…)` in `std/builtin/dtype.mojo`, `return {}`
-    in `std/builtin/float_literal.mojo` and `std/origin/__init__.mojo`,
-    `select(…)` in `std/builtin/bool.mojo`) reaches `table_selection`
-    with no contract, since no call check has typed the body.
-  - Probe: an operator in a builtin body the fold binds (`~self & rhs`
-    and `lhs & self` in `std/builtin/bool.mojo`, `self == DType.uint` in
-    `std/builtin/dtype.mojo`, `value + self` and `self ^ -1` in
-    `std/simd.mojo`, `self & (self - 1)` in
-    `std/builtin/simd_length.mojo`, `dtype != DType.float4_e2m1fn` in
-    `_simd_dtype_checks`) types in place to no contract
-    (`bound_operator`), since its struct's dunders are not registered
-    yet, so it picks its dunder itself and reaches `table_selection`.
-  - Probe: the library packages, and
-    `assets/ok/always_inline_builtin_arithmetic_fold.mojo` and
-    `simd_operator_dunder_application.mojo` keep their output.
-  - Retry the fold-demand prototype
-    (`target/probes/R2742/fold-demand-prototype.patch`). It once failed
-    with `always_inline_builtin_runtime_fold.mojo` and
-    `comptime_simd_initializer_applications.mojo` keeping the parameter
-    constant `from_int`. That was the fold's typing leaving facts on the
-    builtin's own body, which each fold attempt now undoes
-    (`Checker::probe_mut` in `fold_declaration`).
-  - Plan: `docs/comptime-evaluator-plan.md` §D4.
-  - Depends on R2747 and R2759 (builtin bodies fold with the signatures
-    they read registered on demand).
-  - Model: Opus, Not Planned.
-
 - [ ] **R2743 The checker keeps a second, syntax-built signature reader for
   compile-time calls**
 
@@ -421,6 +377,16 @@ slice.
     `SIMD`'s members evaluate), `next_pow2`, `List.__init__` over an
     `Iterable`, and `max` over two `SIMD`s. Both read the registered
     signature instead.
+  - Probe: a construction in a builtin body whose contract
+    `contract_selection` cannot apply falls back to the table, which
+    fails too, while the library packages: `Bool(mlir_value=…)` over a
+    `pop.cmp` in `DType.__eq__`, `__ne__`, and `_match`, `DType(…)` in
+    `_from_ui8`, `SIMD(…)` in `SIMD.__abs__`, `__ceil__`, `__floor__`,
+    `__round__`, and `__trunc__`, `SIMDLength(…)` in
+    `StringLiteral.byte_length`, and the `return {…}` of `Pointer`'s
+    `unsafe_mut_cast`, `unsafe_bitcast`, and `unsafe_address_space_cast`.
+    These bodies stay unfolded either way. Measure by logging each
+    `table_selection` a fold's last `with_demands` attempt reaches.
   - Probe: `DefaultPlugin`'s `comptime name =
     _get_kgen_string["default"]()` (`std/_plugin/_trait.mojo`) converts
     `"default"` through `implicit_parameter_application`, whose run-time

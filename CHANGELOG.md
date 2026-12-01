@@ -8,6 +8,19 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- An `@always_inline("builtin")` body now folds over the parameters its
+  registered signature declares, registering that signature on demand,
+  as upstream's fold reads the resolved callee's own signature, instead
+  of over slots classified from the declaration's syntax. A body's
+  `return {…}` is typed against the declared result as its body check
+  types it, so the construction carries the check's contract
+  (`IntLiteral.__add__`'s `return {}`). A builtin body's scan for
+  ordinary calls reads its registered receiver too, so a builtin method
+  calling a non-builtin method of `self` is rejected again with the pin's
+  "only supports calls to other" message
+  (`type_error/always_inline_builtin_method_ordinary_call`). Program
+  output is otherwise unchanged (R2742).
+
 - A compile-time call no longer ranks tied overloads itself: it applies
   the overload its call check resolves, and a tie the check does not
   resolve reports the check's error, as at the pin. A demanded method

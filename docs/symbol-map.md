@@ -3001,7 +3001,14 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   call applying one records `Demand::Fold` and `Checker::serve_fold`
   folds it, a fold demanded before the builtin-folds phase scanning its
   own body for ordinary calls first (`scan_demanded_fold`), callee first by demand, over `annotations::builtin_body_binder`
-  slots, each attempt under `Checker::probe_mut`;
+  slots built from its registered signature (`builtin_fold`'s
+  `registered_slots`, over `GenericSite`'s `generic_parameters` and each
+  parameter's `declaration_types` entry, through
+  `comptime_validation::binder_slots`, which `argument_slots` shares),
+  which the fold, its judgement, and its scan demand, each attempt under
+  `Checker::probe_mut`; a `return {…}` is typed against the declared
+  result (`display_construction`, `infer_initializer_list`) and folds as
+  that construction's contract;
   `Checker::fold_builtin_bodies` then folds what no call demanded,
   retrying a body that waits on a cycle; `Checker::prepare_builtin_folds`
   (run as `declarations.builtin_folds`, after the shells and before any

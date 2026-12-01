@@ -3463,7 +3463,11 @@ It is responsible for:
   phase's `prepare_builtin_folds` rejects builtin receivers, scans the
   bodies no fold scanned, and marks the asserting builtins, and its fold
   loop folds what no call demanded and retries a body waiting on a
-  cycle. Each fold attempt is typed inside a
+  cycle. A fold, its signature and body judgement, and its scan bind the
+  body over the callee's registered signature (`registered_slots`), which
+  each demands (`Demand::Methods`, `Demand::Function`), as upstream's
+  `foldInlineBuiltinFunction` reads the resolved callee's own signature.
+  Each fold attempt is typed inside a
   probe (`Checker::probe_mut`), so the builtin's own body check reads no
   fact the fold typed, as upstream's fold clones the callee's emitted body
   and writes nothing to it; the probe sits inside the item, so a

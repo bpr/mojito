@@ -284,6 +284,12 @@ impl ApplicableFunction {
         &self.owner
     }
 
+    /// The declaration it lists, whose registered signature its fold reads
+    /// ([`Checker::fold_builtin_bodies`]); `None` for a packaged entry.
+    pub(in crate::checker) const fn site(&self) -> Option<&mojito_checked::checked::GenericSite> {
+        self.site.as_ref()
+    }
+
     /// Whether its signature has classified ([`Self::signature`]).
     pub(in crate::checker) const fn is_classified(&self) -> bool {
         self.signature.is_some()
@@ -292,12 +298,6 @@ impl ApplicableFunction {
     /// Whether it lists a declaration of the module being checked.
     pub(in crate::checker) const fn is_local(&self) -> bool {
         self.site.is_some()
-    }
-
-    /// How many of its [`Self::argument_slots`] are run-time arguments, the
-    /// last ones: `self`, the runtime parameters, and the collector.
-    pub(in crate::checker) fn runtime_slot_count(&self) -> usize {
-        self.params.len() + usize::from(self.takes_self()) + usize::from(self.collector.is_some())
     }
 
     /// The compile-time parameters, then `self`, then the runtime
@@ -314,114 +314,31 @@ impl ApplicableFunction {
     /// `owner`, or a callable whose parameters have not classified.
     pub(in crate::checker) fn argument_slots(&self, owner: Option<&Ty>) -> Option<Vec<ParamDecl>> {
         let signature = self.signature.as_ref()?;
-        let binder = |slot: usize, name: &str| {
-            super::annotations::builtin_body_binder(&self.owner, slot, name)
+        let receiver = if self.takes_self() {
+            Some(("self", owner?.clone()))
+        } else {
+            None
         };
-        let subst: TySubst = signature
-            .decls
+        let params = self
+            .params
             .iter()
-            .enumerate()
-            .filter_map(|(slot, decl)| {
-                let ParamDecl::Type {
-                    id,
-                    bounds,
-                    callable_bound,
-                    ..
-                } = decl
-                else {
-                    return None;
-                };
-                let ty = TyKind::Param {
-                    binder: binder(slot, decl.name()),
-                    bounds: bounds.clone(),
-                    callable_bound: callable_bound.clone(),
-                    trait_param: None,
-                };
-                Some((id.clone(), ty.into()))
-            })
-            .collect();
-        let context = mojito_types::param_expr::ParamContext::detached();
-        let mut values = mojito_types::param_expr::ParamBindings::new();
-        for (slot, decl) in signature.decls.iter().enumerate() {
-            if let ParamDecl::Value { id, name, ty, .. } = decl {
-                values.bind(
-                    id.clone(),
-                    context.decl_ref(
-                        binder(slot, name).id,
-                        name.trim_start_matches('*'),
-                        mojito_types::param_expr::MetaTy::value(substitute(ty, &subst)),
-                    ),
-                );
-            }
-        }
-        let slot_ty = |ty: &Ty| {
-            let ty = substitute(ty, &subst);
-            mojito_types::types::replace_parameters(&context, &ty, &values, 0).unwrap_or(ty)
-        };
-        let receiver = self
-            .takes_self()
-            .then(|| Some(("self", Some(owner?.clone()), false)));
-        let mut slots = ParamDecl::argument_binders(&signature.decls)
-            .map(|decl| match decl {
-                ParamDecl::Value { name, ty, .. } => Some((name.as_str(), Some(ty.clone()), false)),
-                ParamDecl::Type { name, .. } | ParamDecl::Origin { name, .. } => {
-                    Some((name.as_str(), None, false))
-                }
-            })
-            .chain(receiver)
-            .chain(self.params.iter().map(|param| {
-                Some((
-                    param.name.as_str(),
-                    Some(param.ty.resolved(owner)?.clone()),
-                    false,
-                ))
-            }))
+            .map(|param| Some((param.name.as_str(), param.ty.resolved(owner)?.clone())))
             .collect::<Option<Vec<_>>>()?;
-        if let Some(collector) = &self.collector {
-            let element = collector.element.resolved(owner)?.clone();
-            slots.insert(
-                self.collector_slot()?,
-                (collector.name.as_str(), Some(element), true),
-            );
-        }
-        Some(
-            slots
-                .into_iter()
-                .enumerate()
-                .map(|(slot, (name, ty, variadic))| {
-                    let id = binder(slot, name).id;
-                    if let Some(ty) = ty {
-                        return ParamDecl::Value {
-                            id,
-                            name: name.to_string(),
-                            ty: if variadic {
-                                TyKind::ParamList(slot_ty(&ty)).into()
-                            } else {
-                                slot_ty(&ty)
-                            },
-                            default: None,
-                            callable_default: None,
-                            infer_only: false,
-                            variadic,
-                            constraints: Vec::new(),
-                        };
-                    }
-                    let mut decl = signature.decls[slot].clone();
-                    if let ParamDecl::Type {
-                        id: declared,
-                        default,
-                        constraints,
-                        ..
-                    } = &mut decl
-                    {
-                        *declared = id;
-                        *default = None;
-                        constraints.clear();
-                    }
-                    decl
-                })
-                .collect(),
-        )
+        let collector = match &self.collector {
+            Some(collector) => Some((
+                collector.index,
+                collector.name.as_str(),
+                collector.element.resolved(owner)?.clone(),
+            )),
+            None => None,
+        };
+        Some(binder_slots(
+            &self.owner,
+            &signature.decls,
+            receiver,
+            params,
+            collector,
+        ))
     }
 
     /// Its own compile-time parameters as its signature declares them,
@@ -554,7 +471,7 @@ impl ApplicableFunction {
     }
 
     /// Whether it is a method taking `self`.
-    const fn takes_self(&self) -> bool {
+    pub(in crate::checker) const fn takes_self(&self) -> bool {
         matches!(self.self_slot, SelfSlot::Receiver { .. })
     }
 
@@ -596,9 +513,122 @@ pub(super) struct ApplicableDeclaration<'a> {
     pub(super) owner: Option<&'a Stmt>,
     /// The method it is, `None` for a module `def` or a synthesized
     /// fieldwise `__init__`.
-    method: Option<&'a mojito_ast::ast::Method>,
+    pub(super) method: Option<&'a mojito_ast::ast::Method>,
     /// Its own compile-time parameters as it declares them.
     type_params: &'a [mojito_ast::ast::TypeParam],
+    /// Its parameters as it declares them; empty for a synthesized
+    /// fieldwise `__init__`.
+    pub(super) params: &'a [mojito_ast::ast::FnParam],
+}
+
+/// The argument slots of a callable whose binders `owner` owns
+/// ([`ApplicableFunction::argument_slots`]): its own compile-time binders
+/// `decls` (those a call binds by position), then `receiver`, then the
+/// runtime `params`, with `collector` (its position among them, its name,
+/// and its element type) at its position, each slot declared as its own
+/// binder ([`super::annotations::builtin_body_binder`]) and every type
+/// over a declared binder read at that binder's slot.
+pub(super) fn binder_slots(
+    owner: &str,
+    decls: &[ParamDecl],
+    receiver: Option<(&str, Ty)>,
+    params: Vec<(&str, Ty)>,
+    collector: Option<(usize, &str, Ty)>,
+) -> Vec<ParamDecl> {
+    let binder =
+        |slot: usize, name: &str| super::annotations::builtin_body_binder(owner, slot, name);
+    let own: Vec<&ParamDecl> = ParamDecl::argument_binders(decls).collect();
+    let subst: TySubst = own
+        .iter()
+        .enumerate()
+        .filter_map(|(slot, decl)| {
+            let ParamDecl::Type {
+                id,
+                bounds,
+                callable_bound,
+                ..
+            } = decl
+            else {
+                return None;
+            };
+            let ty = TyKind::Param {
+                binder: binder(slot, decl.name()),
+                bounds: bounds.clone(),
+                callable_bound: callable_bound.clone(),
+                trait_param: None,
+            };
+            Some((id.clone(), ty.into()))
+        })
+        .collect();
+    let context = mojito_types::param_expr::ParamContext::detached();
+    let mut values = mojito_types::param_expr::ParamBindings::new();
+    for (slot, decl) in own.iter().enumerate() {
+        if let ParamDecl::Value { id, name, ty, .. } = decl {
+            values.bind(
+                id.clone(),
+                context.decl_ref(
+                    binder(slot, name).id,
+                    name.trim_start_matches('*'),
+                    mojito_types::param_expr::MetaTy::value(substitute(ty, &subst)),
+                ),
+            );
+        }
+    }
+    let slot_ty = |ty: &Ty| {
+        let ty = substitute(ty, &subst);
+        mojito_types::types::replace_parameters(&context, &ty, &values, 0).unwrap_or(ty)
+    };
+    let runtime = own.len() + usize::from(receiver.is_some());
+    let mut slots: Vec<(&str, Option<Ty>, bool)> = own
+        .iter()
+        .map(|decl| match decl {
+            ParamDecl::Value { name, ty, .. } => (name.as_str(), Some(ty.clone()), false),
+            ParamDecl::Type { name, .. } | ParamDecl::Origin { name, .. } => {
+                (name.as_str(), None, false)
+            }
+        })
+        .chain(receiver.map(|(name, ty)| (name, Some(ty), false)))
+        .chain(params.into_iter().map(|(name, ty)| (name, Some(ty), false)))
+        .collect();
+    if let Some((index, name, element)) = collector {
+        slots.insert(runtime + index, (name, Some(element), true));
+    }
+    slots
+        .into_iter()
+        .enumerate()
+        .map(|(slot, (name, ty, variadic))| {
+            let id = binder(slot, name).id;
+            if let Some(ty) = ty {
+                return ParamDecl::Value {
+                    id,
+                    name: name.to_string(),
+                    ty: if variadic {
+                        TyKind::ParamList(slot_ty(&ty)).into()
+                    } else {
+                        slot_ty(&ty)
+                    },
+                    default: None,
+                    callable_default: None,
+                    infer_only: false,
+                    variadic,
+                    constraints: Vec::new(),
+                };
+            }
+            let mut decl = own[slot].clone();
+            if let ParamDecl::Type {
+                id: declared,
+                default,
+                constraints,
+                ..
+            } = &mut decl
+            {
+                *declared = id;
+                *default = None;
+                constraints.clear();
+            }
+            decl
+        })
+        .collect()
 }
 
 /// A body being checked, as a nested `def` or lambda it declares is
@@ -1238,6 +1268,7 @@ pub(super) fn applicable_declarations<'a>(
                             owner: None,
                             method: None,
                             type_params,
+                            params,
                         }),
                 );
             }
@@ -1264,6 +1295,7 @@ pub(super) fn applicable_declarations<'a>(
                             owner: Some(statement),
                             method,
                             type_params: method.map_or(&[], |method| method.type_params.as_slice()),
+                            params: method.map_or(&[], |method| method.params.as_slice()),
                         }));
                     };
                 if mojito_checked::unit::synthesizes_fieldwise_constructor(

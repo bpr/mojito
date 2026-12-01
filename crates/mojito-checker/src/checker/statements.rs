@@ -401,7 +401,7 @@ impl Checker {
         // (`comptime U8x16 = SIMD[.uint8, 16]` folding `SIMDLength(16)`).
         let phase = timing::span("declarations.builtin_folds");
         driver.next_phase();
-        self.prepare_builtin_folds(stmts)?;
+        self.prepare_builtin_folds(stmts, &mut driver)?;
         self.classify_applicable_signatures(stmts, &mut driver)?;
         self.fold_builtin_bodies(stmts, &mut driver)?;
         self.reclassify_signatures_over_folded_builtins(stmts, &mut driver)?;

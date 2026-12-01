@@ -90,7 +90,11 @@ impl Checker {
     /// the pin rejects, judge each pending body no earlier fold scanned for
     /// calls of an ordinary callable, and mark the builtins whose fold
     /// drops a `comptime assert`, before the signatures classify.
-    pub(super) fn prepare_builtin_folds(&mut self, stmts: &[Stmt]) -> Result<(), TypeError> {
+    pub(super) fn prepare_builtin_folds(
+        &mut self,
+        stmts: &[Stmt],
+        driver: &mut DemandDriver<'_>,
+    ) -> Result<(), TypeError> {
         if let Some(error) = self.builtin_convention_rejection(stmts) {
             return Err(error);
         }
@@ -100,12 +104,10 @@ impl Checker {
             if self.builtin_folds.pending.contains_key(owner)
                 && !self.builtin_folds.scanned.contains(owner)
             {
-                let calls = self
-                    .in_owner_scope(declaration, |checker| {
-                        checker.body_operations(declaration, declaration.body).1
-                    })
-                    .unwrap_or_else(|| self.body_operations(declaration, declaration.body).1);
-                self.record_ordinary_calls(owner, calls);
+                let calls = self.with_demands(driver, None, |checker| {
+                    Ok(checker.ordinary_calls(declaration))
+                })?;
+                self.record_ordinary_calls(owner, calls.unwrap_or_default());
             }
         }
         self.mark_asserting_builtins(&declarations);
@@ -134,9 +136,11 @@ impl Checker {
                     .applicable_signature_rejection(declaration)
                     .or_else(|| checker.builtin_body_rejection(declaration))
             };
-            let rejection = self
-                .in_owner_scope(declaration, |checker| judge(checker))
-                .unwrap_or_else(|| judge(self));
+            let rejection = self.with_demands(driver, None, |checker| {
+                Ok(checker
+                    .in_owner_scope(declaration, |checker| judge(checker))
+                    .unwrap_or_else(|| judge(checker)))
+            })?;
             if let Some(error) = rejection {
                 return Err(error);
             }
@@ -383,8 +387,9 @@ impl Checker {
         first.map(|(_, error)| error)
     }
 
-    /// `f` run where each argument slot of `declaration` is a binder of its
-    /// own ([`super::annotations::builtin_body_binder`]) under the slot's
+    /// `f` run where each argument slot of `declaration`'s registered
+    /// signature ([`Self::registered_slots`]) is a binder of its own
+    /// ([`super::annotations::builtin_body_binder`]) under the slot's
     /// name, in a parameter scope opened at the level `f` receives, within
     /// its struct's member scope ([`Self::in_owner_scope`]).
     pub(super) fn in_argument_scope<T>(
@@ -393,9 +398,7 @@ impl Checker {
         f: impl FnOnce(&mut Self, usize) -> T,
     ) -> Option<T> {
         self.in_owner_scope(declaration, |checker| {
-            let slots = declaration
-                .function
-                .argument_slots(checker.self_ty.as_ref())?;
+            let slots = checker.registered_slots(declaration, checker.self_ty.as_ref())?;
             checker.push_param_scope(&slots);
             let level = checker.param_depth() - 1;
             checker.local_comptime_parameters.push(HashMap::new());
@@ -405,6 +408,82 @@ impl Checker {
             Some(result)
         })
         .flatten()
+    }
+
+    /// The argument slots of `declaration` over its registered signature,
+    /// `self` and a `Self` parameter typed `owner`, as upstream's fold binds
+    /// the resolved callee's own signature: its declared binders and each
+    /// runtime parameter's type as the signature registered them
+    /// ([`comptime_validation::binder_slots`]), in the order a call's
+    /// contract applies them. `None` while the signature has not
+    /// registered, which demands it ([`super::demand::Demand::Methods`],
+    /// [`super::demand::Demand::Function`]).
+    fn registered_slots(
+        &self,
+        declaration: &ApplicableDeclaration<'_>,
+        owner: Option<&Ty>,
+    ) -> Option<Vec<ParamDecl>> {
+        use mojito_checked::checked::{AnnotationSite, GenericSite};
+        let site = declaration.function.site()?;
+        let Some(decls) = self.generic_parameters.borrow().get(site).cloned() else {
+            match (declaration.owner, declaration.method) {
+                (Some(statement), Some(method)) => {
+                    let group = super::calls::lifecycle_method_name(method);
+                    overload_support::struct_declaration(statement)
+                        .and_then(|declared| self.structs.get(declared.name))
+                        .map(|info| info.methods.get(group));
+                }
+                _ => self.demand_function(&declaration.name),
+            }
+            return None;
+        };
+        let param_site = |param: usize| match site {
+            GenericSite::Function {
+                module,
+                declaration,
+                syntax,
+            } => Some(AnnotationSite::FunctionParam {
+                module: module.clone(),
+                declaration: *declaration,
+                syntax: *syntax,
+                param,
+            }),
+            GenericSite::Method {
+                module,
+                declaration,
+                method,
+            } => Some(AnnotationSite::MethodParam {
+                module: module.clone(),
+                declaration: declaration.clone(),
+                method: *method,
+                param,
+            }),
+            GenericSite::Struct { .. } => None,
+        };
+        let types = self.declaration_types.borrow();
+        let params = declaration
+            .params
+            .iter()
+            .enumerate()
+            .filter(|(_, param)| !mojito_ast::ast::DeclaredParam::is_named_result(*param))
+            .map(|(index, param)| {
+                let ty = types.get(&param_site(index)?)?;
+                (param.kind == mojito_ast::ast::ParamKind::Regular)
+                    .then(|| (param.name.as_str(), ty.clone()))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let receiver = if declaration.function.takes_self() {
+            Some(("self", owner?.clone()))
+        } else {
+            None
+        };
+        Some(comptime_validation::binder_slots(
+            declaration.function.owner(),
+            &decls,
+            receiver,
+            params,
+            None,
+        ))
     }
 
     /// The `@always_inline("builtin")` callables `stmts` declare that fold
@@ -497,15 +576,38 @@ impl Checker {
         {
             self.serve_shell(driver, owner.name)?;
         }
-        let Some(calls) = self.in_owner_scope(declaration, |checker| {
-            checker.body_operations(declaration, declaration.body).1
-        }) else {
+        let Some(calls) = self
+            .with_demands(driver, None, |checker| {
+                Ok(checker.in_owner_scope(declaration, |checker| {
+                    checker
+                        .body_operations(declaration, declaration.body)
+                        .map(|(_, calls)| calls)
+                }))
+            })?
+            .flatten()
+        else {
             return Ok(false);
         };
         let owner = declaration.function.owner();
         let foldable = calls.is_empty();
         self.record_ordinary_calls(owner, calls);
         Ok(foldable)
+    }
+
+    /// The calls of an ordinary callable `declaration`'s body makes
+    /// ([`Self::body_operations`]), in its struct's scope once its shell
+    /// registers; `None` while its signature has not registered.
+    fn ordinary_calls(
+        &mut self,
+        declaration: &ApplicableDeclaration<'_>,
+    ) -> Option<Vec<SourceSpan>> {
+        let scan = |checker: &Self| {
+            checker
+                .body_operations(declaration, declaration.body)
+                .map(|(_, calls)| calls)
+        };
+        self.in_owner_scope(declaration, |checker| scan(checker))
+            .unwrap_or_else(|| scan(self))
     }
 
     /// Record the calls of an ordinary callable the body of the builtin
@@ -624,12 +726,18 @@ impl Checker {
         &self,
         declaration: &ApplicableDeclaration<'_>,
     ) -> Option<TypeError> {
-        let slots = declaration.function.argument_slots(self.self_ty.as_ref())?;
+        let slots = self.registered_slots(declaration, self.self_ty.as_ref())?;
         let result = match declaration.function.result() {
             result if result.is_self_annotation() => self.self_ty.clone(),
             result => self.ty_from_anno(result).ok(),
         };
-        let runtime = slots.len() - declaration.function.runtime_slot_count();
+        let runtime = declaration
+            .params
+            .iter()
+            .filter(|param| !mojito_ast::ast::DeclaredParam::is_named_result(*param))
+            .count()
+            + usize::from(declaration.function.takes_self());
+        let runtime = slots.len().checked_sub(runtime)?;
         let by_value = slots[runtime..]
             .iter()
             .filter_map(slot_ty)
@@ -759,7 +867,7 @@ impl Checker {
                 StmtKind::For { .. } => Some(non_builtin_call()),
                 _ => {
                     let (operator, calls) =
-                        self.body_operations(declaration, std::slice::from_ref(statement));
+                        self.body_operations(declaration, std::slice::from_ref(statement))?;
                     if !calls.is_empty() {
                         return None;
                     }
@@ -786,7 +894,7 @@ impl Checker {
         &self,
         declaration: &ApplicableDeclaration<'_>,
         statements: &[Stmt],
-    ) -> (bool, Vec<SourceSpan>) {
+    ) -> Option<(bool, Vec<SourceSpan>)> {
         struct Operations<'a> {
             checker: &'a Checker,
             /// The names of the body's operands typed `Self`.
@@ -892,10 +1000,7 @@ impl Checker {
             }
             _ => (&[][..], None),
         };
-        let slots = declaration
-            .function
-            .argument_slots(self.self_ty.as_ref())
-            .unwrap_or_default();
+        let slots = self.registered_slots(declaration, self.self_ty.as_ref())?;
         let named = |typed: &dyn Fn(&Ty) -> bool| {
             slots
                 .iter()
@@ -917,7 +1022,7 @@ impl Checker {
             calls: Vec::new(),
         };
         mojito_ast::visit::walk_block(&mut operations, statements);
-        (operations.operator, operations.calls)
+        Some((operations.operator, operations.calls))
     }
 
     /// Whether `SIMD` declares its `method` dunder builtin, as an operator
@@ -955,8 +1060,8 @@ impl Checker {
                 })
     }
 
-    /// The body of `declaration` as a parameter expression over its argument
-    /// slots ([`super::annotations::builtin_body_binder`]): a docstring, a
+    /// The body of `declaration` as a parameter expression over the argument
+    /// slots of its registered signature ([`Self::registered_slots`]): a docstring, a
     /// `var` or `comptime` binding, and a `comptime assert`, which the fold
     /// drops, may stand before the final `return`. An `__init__`'s body is
     /// the fields it stores instead ([`Self::folded_construction`]). `None`
@@ -998,7 +1103,7 @@ impl Checker {
         level: usize,
         self_ty: &Ty,
     ) -> Option<()> {
-        let slots = declaration.function.argument_slots(Some(self_ty))?;
+        let slots = self.registered_slots(declaration, Some(self_ty))?;
         if slots.iter().all(|slot| slot_ty(slot) != Some(self_ty)) {
             return Some(());
         }
@@ -1106,7 +1211,9 @@ impl Checker {
     /// `level`. A body with no result value folds to `None` once each of
     /// its statements does, as the pin folds `_simd_construction_checks`:
     /// a call of it over compile-time arguments is a constant, and its
-    /// `comptime assert` is never judged.
+    /// `comptime assert` is never judged. A returned initializer list
+    /// (`return {}`) is typed against `result`, as the body's check types
+    /// it, and folds as the construction that typing spells.
     fn folded_statements(&mut self, body: &[Stmt], level: usize, result: &Ty) -> Option<ParamExpr> {
         if matches!(result.kind(), TyKind::None)
             && !matches!(
@@ -1128,11 +1235,15 @@ impl Checker {
         let StmtKind::Return(Some(value)) = &last.kind else {
             return None;
         };
-        match initializer_call(value, result) {
-            Some(call) => self
-                .applied_call(&call, Some(result))
-                .filter(|value| value.meta().as_value() == Some(result)),
-            None => self.builtin_value(value, result),
+        match &value.kind {
+            ExprKind::BraceLit(_) | ExprKind::InitializerList { .. } => {
+                let construction = self.display_construction(value, result)?.ok()?;
+                self.infer_initializer_list(value, construction.clone(), result, true)
+                    .ok()?;
+                self.applied_call(&construction, Some(result))
+                    .filter(|value| value.meta().as_value() == Some(result))
+            }
+            _ => self.builtin_value(value, result),
         }
     }
 
@@ -1152,9 +1263,8 @@ impl Checker {
         let self_ty = self.self_ty.clone()?;
         let (constructed, declared) = self.constructed_fields(declaration)?;
         let symbol = declaration.function.symbol()?;
-        let mut slots: Vec<ParamExpr> = declaration
-            .function
-            .argument_slots(Some(&self_ty))?
+        let mut slots: Vec<ParamExpr> = self
+            .registered_slots(declaration, Some(&self_ty))?
             .iter()
             .map(|slot| match slot {
                 ParamDecl::Value { id, name, ty, .. } => {
@@ -1598,30 +1708,6 @@ fn call_spellings(body: &[Stmt]) -> Vec<String> {
     let mut spellings = Spellings::default();
     mojito_ast::visit::walk_block(&mut spellings, body);
     spellings.0
-}
-
-/// The construction an initializer list `value` (`{}`, `{a, k=b}`) spells
-/// at the declared result `result`, as upstream's parser reads a `return
-/// {…}`: the call `R(…)` of the struct `result` names, which constructs
-/// `result` itself. `None` for any other value.
-fn initializer_call(value: &Expr, result: &Ty) -> Option<Expr> {
-    let (args, kwargs) = match &value.kind {
-        ExprKind::BraceLit(entries) if entries.is_empty() => (Vec::new(), Vec::new()),
-        ExprKind::InitializerList { args, kwargs } => (args.clone(), kwargs.clone()),
-        _ => return None,
-    };
-    let (name, _) = result.kind().as_non_pointer_struct()?;
-    let mut call = Expr::new(
-        ExprKind::Call {
-            name: name.to_string(),
-            param_args: Vec::new(),
-            args,
-            kwargs,
-        },
-        value.span,
-    );
-    call.source.clone_from(&value.source);
-    Some(call)
 }
 
 /// A rejection of a builtin body, in the pin's words.
