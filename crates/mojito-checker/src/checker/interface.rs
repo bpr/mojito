@@ -476,6 +476,29 @@ impl InstalledInterfaces {
         self.lowered_owning(name)?.call_through_effects(name)
     }
 
+    /// The lowered declaration of the package callable `symbol`, decoding
+    /// the lowered part of the declaration owning it.
+    pub(super) fn function_declaration(&self, symbol: &str) -> Option<&FunctionDeclaration> {
+        lowered_function(self.lowered_owning(symbol)?, symbol)
+    }
+
+    /// The symbols of the package callables a compile-time call spelling
+    /// `family` may apply: the overloads of the function or method
+    /// `family` (`f`, `S.f`), or of the struct `family`'s initializer.
+    pub(super) fn family_symbols(&self, family: &str) -> Vec<String> {
+        let initializer = format!("{family}.__init__");
+        self.lowered_owning(family)
+            .into_iter()
+            .flat_map(|lowered| &lowered.functions)
+            .map(|function| function.lowered_name.as_str())
+            .filter(|symbol| {
+                let base = comptime_validation::overload_base(symbol);
+                base == family || base == initializer
+            })
+            .map(str::to_string)
+            .collect()
+    }
+
     /// The lowered part of the declaration owning `name`, noting a record
     /// that does not decode.
     fn lowered_owning(&self, name: &str) -> Option<&LoweredDeclaration> {
@@ -611,7 +634,7 @@ pub(super) struct DeclarationInterface {
     #[serde(with = "keyless")]
     comptime_applied: Vec<(String, ParamExpr)>,
     #[serde(with = "keyless")]
-    applicable_functions: Vec<(String, Vec<comptime_validation::ApplicableFunction>)>,
+    folded_builtins: Vec<(String, comptime_validation::FoldedBuiltin)>,
     #[serde(with = "keyless")]
     def_results: Vec<(String, Expr)>,
     #[serde(with = "keyless")]
@@ -816,11 +839,18 @@ impl Checker {
             Table::ComptimeApplied,
             comptime_applied
         );
+        let folded_builtins: BTreeMap<String, comptime_validation::FoldedBuiltin> = self
+            .applicable_functions
+            .own()
+            .values()
+            .flatten()
+            .filter_map(comptime_validation::ApplicableFunction::packaged)
+            .collect();
         export_map!(
-            self.applicable_functions,
-            builtin.applicable_functions,
-            Table::ApplicableFunctions,
-            applicable_functions
+            folded_builtins,
+            BTreeMap::<String, comptime_validation::FoldedBuiltin>::new(),
+            Table::FoldedBuiltins,
+            folded_builtins
         );
         export_map!(
             self.module_def_results,
@@ -958,9 +988,9 @@ impl Checker {
             .attach(installed, Table::ComptimeApplied, |record| {
                 &record.comptime_applied
             });
-        self.applicable_functions
-            .attach(installed, Table::ApplicableFunctions, |record| {
-                &record.applicable_functions
+        self.folded_builtins
+            .attach(installed, Table::FoldedBuiltins, |record| {
+                &record.folded_builtins
             });
         self.module_def_results
             .attach(installed, Table::DefResults, |record| &record.def_results);
@@ -1385,8 +1415,8 @@ impl DeclarationInterface {
                 keys(&mut self.comptime_applied),
             ),
             (
-                KeyColumn::Table(Table::ApplicableFunctions),
-                keys(&mut self.applicable_functions),
+                KeyColumn::Table(Table::FoldedBuiltins),
+                keys(&mut self.folded_builtins),
             ),
             (
                 KeyColumn::Table(Table::DefResults),
@@ -1452,7 +1482,7 @@ impl DeclarationInterface {
         by_name(&mut self.comptime_literals);
         by_name(&mut self.module_values);
         by_name(&mut self.comptime_applied);
-        by_name(&mut self.applicable_functions);
+        by_name(&mut self.folded_builtins);
         by_name(&mut self.def_results);
         by_name(&mut self.owned_collectors);
         by_name(&mut self.collector_names);

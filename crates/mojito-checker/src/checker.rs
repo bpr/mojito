@@ -626,6 +626,18 @@ pub struct Checker {
     /// one declared below it.
     applicable_functions:
         declaration_table::DeclarationTable<Vec<comptime_validation::ApplicableFunction>>,
+    /// The package's builtin callables' folded bodies, by symbol
+    /// ([`comptime_validation::FoldedBuiltin`]), as upstream's package
+    /// keeps a builtin's folded body.
+    folded_builtins: declaration_table::DeclarationTable<comptime_validation::FoldedBuiltin>,
+    /// The entry of each package callable a compile-time call named, by
+    /// symbol, built from its lowered declaration on first use
+    /// ([`Self::imported_applicable`]); `None` for one no call applies.
+    imported_applicables:
+        elsa::FrozenMap<String, Box<Option<comptime_validation::ApplicableFunction>>>,
+    /// The symbols of the package callables of each family a compile-time
+    /// call spelled ([`Self::listed_overloads`]).
+    imported_families: elsa::FrozenMap<String, Vec<String>>,
     /// The module `def`s every declaration of which is
     /// `@always_inline("builtin")` and declares no result, whose call
     /// statement a folded builtin body drops
@@ -1174,6 +1186,9 @@ impl Checker {
             member_object_memo: RefCell::default(),
             probing_literal: std::cell::Cell::new(false),
             applicable_functions: declaration_table::DeclarationTable::default(),
+            folded_builtins: declaration_table::DeclarationTable::default(),
+            imported_applicables: elsa::FrozenMap::new(),
+            imported_families: elsa::FrozenMap::new(),
             builtin_procedures: HashSet::new(),
             builtin_ordinary_calls: HashSet::new(),
             asserting_builtin_spellings: RefCell::new(HashMap::new()),

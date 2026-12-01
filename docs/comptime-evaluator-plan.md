@@ -321,7 +321,10 @@ signature registers. What remains is chained in this order:
   used to stand in for are recorded now: a collector over the callee's own
   type pack (`String(a, n)`) and a fieldwise construction by keyword
   (`Extent(rows=2, cols=3)`).
-- R2749: the package keeps only the folded bodies.
+- R2749 (landed 2026-12-01): the package keeps only each builtin's
+  folded body and assertion flag, by symbol (`FoldedBuiltin`), and an
+  importer builds a package callable's entry from its lowered declaration
+  (`ApplicableFunction::imported`).
 
 The end state, as first planned:
 

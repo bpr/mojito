@@ -326,35 +326,6 @@ slice.
   - Depends on R2742, R2743, R2770, R2771, and R2773.
   - Model: Opus, Planned.
 
-- [ ] **R2749 The package serializes the whole compile-time call table**
-
-  The package stores every `ApplicableFunction` entry
-  (`Table::ApplicableFunctions`, `mojito-checked/src/package.rs`), though
-  a dependent module's compile-time call applies its contract and reads
-  of an imported entry only its symbol, defaults, collector position, and
-  folded body (`contract_selection`). Upstream's package keeps a
-  builtin's folded body and nothing of a second signature reader.
-  - The table shrinks to a per-symbol record of the folded body, its
-    assertions, and its inline level, keyed by overload identity.
-  - `Table::ApplicableFunctions` becomes that record's table,
-    `checker/interface.rs`'s 8 uses move to it, and `PACKAGE_FORMAT` is
-    bumped.
-  - Probe: an operator in a builtin body the fold binds (`~self & rhs`
-    and `lhs & self` in `std/builtin/bool.mojo`, `self == DType.uint` in
-    `std/builtin/dtype.mojo`, `value + self` and `self ^ -1` in
-    `std/simd.mojo`, `self & (self - 1)` in
-    `std/builtin/simd_length.mojo`, `dtype != DType.float4_e2m1fn` in
-    `_simd_dtype_checks`) types in place to no contract
-    (`bound_operator`), since its struct's dunders are not registered
-    yet, so it applies nothing.
-  - Probe: the library packages, and
-    `assets/ok/always_inline_builtin_arithmetic_fold.mojo` and
-    `simd_operator_dunder_application.mojo` keep their output.
-  - Plan: `docs/comptime-evaluator-plan.md` §D4.
-  - Depends on R2743 (no call reads an imported entry's slots once the
-    syntax-built reader is deleted).
-  - Model: Opus, Not Planned.
-
 - [ ] **R2767 An open list of values holds its residual elements inside a
   closed tuple**
 
@@ -12919,6 +12890,9 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Probe: every `DType` builtin has a `folded_body`, and
     `is_floating_point` over a binder builds to the `_match` mask
     expression.
+  - Probe: `_simd_dtype_checks` (`std/simd.mojo`), whose
+    `dtype != DType.float4_e2m1fn` applies the unfolded `DType.__ne__`,
+    folds (filed from R2749, whose package keeps no record of it).
   - Depends on nothing.
   - Model: Fable, Not Planned.
 

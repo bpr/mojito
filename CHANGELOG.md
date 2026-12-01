@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A library package no longer serializes the checker's whole
+  compile-time call table: it keeps each `@always_inline("builtin")`
+  callable's folded body and dropped-assertion flag under the callable's
+  symbol, and an importing module's compile-time call reads everything
+  else (defaults, collector, receiver, inline level) from the callee's
+  lowered declaration, as upstream's package keeps a builtin's folded body
+  beside its declaration. The package format moves to
+  `mojito-package 296`; corpus output is unchanged (R2749).
+
 - A compile-time call is now only the application of the call its check
   bound, as upstream's `emitCallInParamContext` wraps that call in
   `#pop.apply`: the checker's second, syntax-built signature reader for

@@ -1491,6 +1491,12 @@ writes and reads it as `value_arg(ct_type …)`, so the schema stays 1.245;
 the package's binary encoding of the argument changes, and the package
 format moves to `mojito-package 295`.
 
+A package keeps, of the checker's compile-time call table, only each
+builtin callable's folded body, under the callable's symbol
+(`FoldedBuiltins`); an importer builds every other fact of a package
+callable's entry from its lowered declaration. The text is unchanged, and
+the package format moves to `mojito-package 296` (R2749).
+
 Schema 1.244 removes the `kwargs` list of `index.multi` and
 `index.multi_set` and a store's `value_keyword`, as upstream's `s[byte=i]`
 and `a[k=i] = v` are the positional calls `s.__getitem__(i)` and

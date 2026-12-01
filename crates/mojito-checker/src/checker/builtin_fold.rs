@@ -277,19 +277,26 @@ impl Checker {
         if let Some(&asserting) = self.asserting_builtin_spellings.borrow().get(spelling) {
             return asserting;
         }
+        let spelled = |family: &str| folded_spellings(family).iter().any(|own| own == spelling);
         let asserting = self
             .applicable_functions
-            .keys()
-            .filter(|family| folded_spellings(family).iter().any(|own| own == spelling))
-            .any(|family| {
-                self.applicable_functions
-                    .get(family)
-                    .is_some_and(|overloads| {
-                        overloads
-                            .iter()
-                            .any(|function| function.assertions == BuiltinAssertions::Dropped)
-                    })
-            });
+            .own()
+            .iter()
+            .filter(|(family, _)| spelled(family))
+            .any(|(_, overloads)| {
+                overloads
+                    .iter()
+                    .any(|function| function.assertions == BuiltinAssertions::Dropped)
+            })
+            || self
+                .folded_builtins
+                .keys()
+                .filter(|symbol| spelled(&comptime_validation::listed_name(symbol)))
+                .any(|symbol| {
+                    self.folded_builtins
+                        .get(symbol)
+                        .is_some_and(comptime_validation::FoldedBuiltin::asserts)
+                });
         self.asserting_builtin_spellings
             .borrow_mut()
             .insert(spelling.to_string(), asserting);
@@ -1026,13 +1033,9 @@ impl Checker {
     /// Whether `SIMD` declares its `method` dunder builtin, as an operator
     /// over a non-literal operand calls it.
     fn simd_dunder_is_builtin(&self, method: &str) -> bool {
-        self.applicable_functions
-            .get(&format!("{}.{method}", LangItem::Simd.linked()))
-            .is_some_and(|overloads| {
-                overloads
-                    .iter()
-                    .any(|function| function.inline == InlineLevel::Builtin)
-            })
+        self.listed_overloads(&format!("{}.{method}", LangItem::Simd.linked()))
+            .iter()
+            .any(|function| function.inline == InlineLevel::Builtin)
     }
 
     /// Whether a call of `method` on `object` applies a static method no
@@ -1047,15 +1050,14 @@ impl Checker {
     /// is builtin: a function, or a construction by a struct's `__init__`
     /// (a synthesized fieldwise one is never builtin).
     fn calls_ordinary_function(&self, name: &str) -> bool {
-        self.binding_scope(name).is_none_or(|scope| scope == 0)
-            && self
-                .applicable_functions
-                .get(name)
-                .is_some_and(|overloads| {
-                    overloads
-                        .iter()
-                        .all(|function| function.inline != InlineLevel::Builtin)
-                })
+        if self.binding_scope(name).is_some_and(|scope| scope != 0) {
+            return false;
+        }
+        let overloads = self.listed_overloads(name);
+        !overloads.is_empty()
+            && overloads
+                .iter()
+                .all(|function| function.inline != InlineLevel::Builtin)
     }
 
     /// The body of `declaration` as a parameter expression over the argument

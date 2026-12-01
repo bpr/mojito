@@ -149,8 +149,11 @@ pub(in crate::checker) struct BuiltOperandKey {
 /// registration emitted, and this record keeps only what an application
 /// reads beside the contract: where its binders and slots are owned, the
 /// symbol MIR names it by, the defaults a call omitting an argument
-/// applies, and its folded builtin body.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+/// applies, and its folded builtin body. A package callable's entry is
+/// built from its lowered declaration and its packaged fold
+/// ([`ApplicableFunction::imported`]), as upstream reads an imported
+/// function's signature off its declaration.
+#[derive(Debug, Clone)]
 pub(in crate::checker) struct ApplicableFunction {
     /// The owner of its builtin body's argument slots
     /// ([`super::annotations::builtin_body_binder`]): declaration-relative,
@@ -161,9 +164,8 @@ pub(in crate::checker) struct ApplicableFunction {
     /// The declaration it lists: a module `def`'s statement, a method's
     /// index among its struct's, or the struct itself for the synthesized
     /// fieldwise `__init__`. A source location is local to the check of
-    /// its module, so a packaged entry, whose declaration no later check
-    /// registers, has none.
-    #[serde(skip)]
+    /// its module, so a package callable's entry, whose declaration no
+    /// later check registers, has none.
     site: Option<mojito_checked::checked::GenericSite>,
     /// The MIR declaration it names: its plain name, or, when its name is
     /// overloaded, the symbol its registered signature spells, which its
@@ -173,7 +175,6 @@ pub(in crate::checker) struct ApplicableFunction {
     /// The enclosing binders a nested `def`'s generator is applied to
     /// before its own arguments, in the elaborator's order
     /// ([`NestedScope::binders`]); empty for a module declaration.
-    #[serde(skip)]
     enclosing: Vec<ParamExpr>,
     /// Whether it is a static method or an `__init__` of a generic struct,
     /// which is applied to the instance it is called on, or constructs,
@@ -184,14 +185,15 @@ pub(in crate::checker) struct ApplicableFunction {
     /// The default each of its runtime parameters but its collector
     /// declares, in declared order: a call omitting the argument applies
     /// it at the parameter's type.
-    defaults: Vec<Option<Expr>>,
+    defaults: Vec<Option<ListedDefault>>,
     /// Its positional collector's position among its runtime parameters,
     /// where a call passes the run of its collected arguments, flat, as
     /// the pin's application keeps them (`total(n, Int(1))`).
     collector: Option<usize>,
     /// The declared result's annotation, the `None` expression when `->`
     /// is omitted: for a reference result its referent, for a named `out`
-    /// result the `out` parameter's type. Its builtin body folds at it.
+    /// result the `out` parameter's type. Its builtin body folds at it; a
+    /// package callable's, whose body is folded, is the `None` expression.
     result: Expr,
     /// How it returns its result.
     returns: ResultConvention,
@@ -214,6 +216,29 @@ pub(in crate::checker) struct ApplicableFunction {
     /// parameter operands folds it away
     /// ([`Checker::record_folded_builtin_call`]).
     pub(in crate::checker) assertions: BuiltinAssertions,
+}
+
+/// What a package keeps of a builtin callable's entry, by the symbol its
+/// lowered declaration is named by, as upstream's package keeps a
+/// builtin's folded body: the rest of an entry is its lowered
+/// declaration's ([`ApplicableFunction::imported`]).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(in crate::checker) struct FoldedBuiltin {
+    /// The owner of its folded body's argument slots
+    /// ([`ApplicableFunction::owner`]).
+    owner: String,
+    /// Its folded body ([`ApplicableFunction::folded_body`]).
+    folded_body: Option<FoldedBody>,
+    /// Whether its fold drops a `comptime assert`
+    /// ([`ApplicableFunction::assertions`]).
+    assertions: BuiltinAssertions,
+}
+
+impl FoldedBuiltin {
+    /// Whether its fold drops a `comptime assert`.
+    pub(in crate::checker) fn asserts(&self) -> bool {
+        self.assertions == BuiltinAssertions::Dropped
+    }
 }
 
 /// Whether a builtin callable's fold drops a `comptime assert`
@@ -290,6 +315,100 @@ impl ApplicableFunction {
     /// The declared result.
     pub(in crate::checker) const fn result(&self) -> &Expr {
         &self.result
+    }
+
+    /// What a package keeps of it, by its symbol: a builtin's folded body
+    /// and whether its fold drops a `comptime assert`. `None` for any
+    /// other callable, whose lowered declaration is all an importer reads.
+    pub(in crate::checker) fn packaged(&self) -> Option<(String, FoldedBuiltin)> {
+        (self.inline == mojito_checked::declaration::InlineLevel::Builtin
+            && (self.folded_body.is_some() || self.assertions == BuiltinAssertions::Dropped))
+            .then(|| {
+                Some((
+                    self.symbol.clone()?,
+                    FoldedBuiltin {
+                        owner: self.owner.clone(),
+                        folded_body: self.folded_body.clone(),
+                        assertions: self.assertions,
+                    },
+                ))
+            })
+            .flatten()
+    }
+
+    /// The entry of the package callable `declaration`, with its builtin
+    /// body's packaged `fold`: `method` names a struct method and whether
+    /// its struct is generic, and is `None` for a module function. Its
+    /// signature is its lowered declaration's, as upstream reads an
+    /// imported function's. `None` for one no compile-time call can pass
+    /// its arguments ([`ListedCallable::applicable`]).
+    fn imported(
+        declaration: &mojito_checked::declaration::FunctionDeclaration,
+        method: Option<(&str, bool)>,
+        fold: Option<&FoldedBuiltin>,
+    ) -> Option<Self> {
+        let passed = |convention: Option<ArgConvention>, by_reference: bool| {
+            matches!(
+                convention,
+                None | Some(ArgConvention::Imm | ArgConvention::Var)
+            ) || (by_reference && convention == Some(ArgConvention::Ref))
+        };
+        if declaration.kw_variadic.is_some()
+            || declaration
+                .param_conventions
+                .iter()
+                .any(|convention| !passed(*convention, true))
+            || (declaration.variadic.is_some() && !passed(declaration.variadic_convention, false))
+        {
+            return None;
+        }
+        let (on_instance, self_slot) = match method {
+            Some(("__init__", generic))
+                if !declaration.has_receiver
+                    || declaration.receiver_convention == Some(ArgConvention::Out) =>
+            {
+                (generic, SelfSlot::Constructed)
+            }
+            Some((_, generic)) if declaration.has_receiver => {
+                passed(declaration.receiver_convention, true).then_some(())?;
+                (
+                    generic,
+                    SelfSlot::Receiver {
+                        by_reference: declaration.receiver_convention == Some(ArgConvention::Ref),
+                    },
+                )
+            }
+            Some((_, generic)) => (generic, SelfSlot::None),
+            None => (false, SelfSlot::None),
+        };
+        Some(Self {
+            owner: fold.map(|fold| fold.owner.clone()).unwrap_or_default(),
+            site: None,
+            symbol: Some(declaration.lowered_name.clone()),
+            enclosing: Vec::new(),
+            on_instance,
+            self_slot,
+            defaults: declaration
+                .defaults
+                .iter()
+                .map(|default| default.as_ref().and_then(ListedDefault::declared))
+                .collect(),
+            collector: declaration
+                .variadic
+                .as_ref()
+                .and(declaration.variadic_index),
+            result: Expr::from(ExprKind::None),
+            returns: if declaration.returns_reference {
+                ResultConvention::Reference
+            } else {
+                ResultConvention::Value
+            },
+            raises: declaration.raises,
+            refined_self: None,
+            inline: declaration.inline,
+            folded_body: fold.and_then(|fold| fold.folded_body.clone()),
+            assertions: fold.map_or(BuiltinAssertions::None, |fold| fold.assertions),
+        })
     }
 }
 
@@ -1150,6 +1269,21 @@ pub(super) fn applicable_declarations<'a>(
         }
     }
     declarations
+}
+
+/// `symbol` without its overload qualifier
+/// ([`mojito_symbol::symbol::overload_qualifier`]).
+pub(super) fn overload_base(symbol: &str) -> &str {
+    mojito_symbol::symbol::overload_qualifier(symbol).map_or(symbol, |qualifier| {
+        &symbol[..symbol.len() - qualifier.len()]
+    })
+}
+
+/// The name the callable `symbol` is listed under ([`listed_member`]), a
+/// function's its base.
+pub(super) fn listed_name(symbol: &str) -> String {
+    let base = overload_base(symbol);
+    mojito_symbol::symbol::split_method_symbol(base).map_or_else(|| base.to_string(), listed_member)
 }
 
 /// The name [`applicable_functions`] lists module `def` `statement` under,
@@ -2324,15 +2458,13 @@ impl Checker {
             kind if kind.is_simd() => LangItem::Simd.linked(),
             _ => return Ok(None),
         };
-        let name = template_name(owner).to_string();
         let Some(conversion) = self.implicit_conversion_constructor(source, ty)? else {
             return Ok(None);
         };
-        let Some(function) = self.applicable_functions.get(&name).and_then(|overloads| {
-            overloads.iter().find(|function| {
-                function.constructs() && function.symbol() == Some(conversion.target.as_str())
-            })
-        }) else {
+        let Some(function) = self
+            .listed_callee(&conversion.target)
+            .filter(|function| function.constructs())
+        else {
             return Err(TypeError::Unsupported(format!(
                 "a parameter argument converted by '{}' is not supported yet: its \
                  parameter type is not one a compile-time call applies",
@@ -2994,25 +3126,64 @@ impl Checker {
 
     /// The entry whose symbol is `target`: listed under its struct for an
     /// initializer, under `Struct.method` for a method, and under its own
-    /// name for a function, or a capture-free nested `def` listed under
-    /// its binding ([`Self::list_nested_application`]).
+    /// name for a function, a capture-free nested `def` listed under its
+    /// binding ([`Self::list_nested_application`]), or a package
+    /// callable's ([`Self::imported_applicable`]).
     fn listed_callee(&self, target: &str) -> Option<&ApplicableFunction> {
-        let base = mojito_symbol::symbol::overload_qualifier(target).map_or(target, |qualifier| {
-            &target[..target.len() - qualifier.len()]
-        });
-        let member =
-            mojito_symbol::symbol::split_method_symbol(base).map(|(owner, method)| {
-                match (template_name(owner), method) {
-                    (owner, "__init__") => owner.to_string(),
-                    (owner, method) => format!("{owner}.{method}"),
-                }
-            });
+        let base = overload_base(target);
+        let member = mojito_symbol::symbol::split_method_symbol(base).map(listed_member);
         let named = |function: &&ApplicableFunction| function.symbol() == Some(target);
         member
             .into_iter()
             .chain(std::iter::once(base.to_string()))
             .find_map(|listed| self.applicable_functions.get(&listed)?.iter().find(named))
             .or_else(|| self.nested_applications.values().flatten().find(named))
+            .or_else(|| self.imported_applicable(target))
+    }
+
+    /// Every overload a compile-time call spelling `name` may apply (`f`,
+    /// `S.f`, `S` for its initializers): the module's own listed under it,
+    /// else the package's callables of that family
+    /// ([`Self::imported_applicable`]).
+    pub(super) fn listed_overloads(&self, name: &str) -> Vec<&ApplicableFunction> {
+        if let Some(own) = self.applicable_functions.get(name) {
+            return own.iter().collect();
+        }
+        let Some((interfaces, _)) = self.installed.as_ref() else {
+            return Vec::new();
+        };
+        let symbols = match self.imported_families.get(name) {
+            Some(symbols) => symbols,
+            None => self
+                .imported_families
+                .insert(name.to_string(), interfaces.family_symbols(name)),
+        };
+        symbols
+            .iter()
+            .filter_map(|symbol| self.imported_applicable(symbol))
+            .collect()
+    }
+
+    /// The entry of the package callable `symbol`, built from its lowered
+    /// declaration and its packaged fold on first use
+    /// ([`ApplicableFunction::imported`]). `None` for a symbol the package
+    /// does not declare, or a callable no compile-time call can pass its
+    /// arguments.
+    pub(super) fn imported_applicable(&self, symbol: &str) -> Option<&ApplicableFunction> {
+        if let Some(entry) = self.imported_applicables.get(symbol) {
+            return entry.as_ref();
+        }
+        let entry = self.installed.as_ref().and_then(|(interfaces, _)| {
+            let declaration = interfaces.function_declaration(symbol)?;
+            let method = mojito_symbol::symbol::split_method_symbol(overload_base(symbol))
+                .and_then(|(owner, method)| {
+                    Some((method, !self.structs.get(owner)?.params.is_empty()))
+                });
+            ApplicableFunction::imported(declaration, method, self.folded_builtins.get(symbol))
+        });
+        self.imported_applicables
+            .insert(symbol.to_string(), Box::new(entry))
+            .as_ref()
     }
 
     /// Why the run-time check of the call `expr` rejects it, as a body's
@@ -3099,11 +3270,9 @@ impl Checker {
             self.collector_constructor(name)?
         };
         let name = template_name(name).to_string();
-        let function = self.applicable_functions.get(&name).and_then(|overloads| {
-            overloads.iter().find(|function| {
-                function.constructs() && function.symbol() == Some(symbol.as_str())
-            })
-        });
+        let function = self
+            .listed_callee(&symbol)
+            .filter(|function| function.constructs());
         let (Some(function), Some(info)) = (function, self.structs.get(name.as_str())) else {
             return Some(Err(TypeError::Unsupported(format!(
                 "a display whose literal constructor '{symbol}' no compile-time call applies"
@@ -3284,14 +3453,9 @@ impl Checker {
         function: &str,
         args: &[ParamExpr],
     ) -> Option<CtValue> {
-        let family = function
-            .split_once(mojito_symbol::symbol::OV_SEP)
-            .map_or(function, |(family, _)| family);
         let function = self
-            .applicable_functions
-            .get(family)?
-            .iter()
-            .find(|candidate| candidate.symbol() == Some(function))?;
+            .listed_callee(function)
+            .filter(|function| !function.constructs())?;
         if function.folded_body.is_none() {
             self.builtin_folds.record(function);
             return None;
@@ -3511,9 +3675,8 @@ impl Checker {
             kind => kind.as_non_pointer_struct()?.0.as_str(),
         };
         let name = format!("{}.{method}", template_name(owner));
-        self.applicable_functions
-            .get(&name)?
-            .iter()
+        self.listed_overloads(&name)
+            .into_iter()
             .any(ApplicableFunction::takes_self)
             .then_some((name, instance, Some(receiver)))
     }
@@ -3544,8 +3707,9 @@ impl Checker {
     /// applicable `method`.
     pub(super) fn applied_owner(&self, object: &Expr, method: &str) -> Option<(String, Ty)> {
         let applicable = |owner: &str| {
-            self.applicable_functions
-                .contains_key(&format!("{owner}.{method}"))
+            !self
+                .listed_overloads(&format!("{owner}.{method}"))
+                .is_empty()
         };
         let named = |name: &str, args: Vec<ParamArg>| {
             (self.binding_scope(name).is_none() && applicable(name))
@@ -3667,7 +3831,11 @@ impl Checker {
     /// parameter of type `ty`. The default is its declaration's, so it
     /// stands only where every name it reads means what it means there: no
     /// local and no binder of the calling declaration.
-    fn applied_default(&self, default: &Expr, ty: &Ty) -> Option<ParamExpr> {
+    fn applied_default(&self, default: &ListedDefault, ty: &Ty) -> Option<ParamExpr> {
+        let default = match default {
+            ListedDefault::Spelled(default) => default,
+            ListedDefault::Declared(value) => return self.applied_closed(value.clone(), ty),
+        };
         names_read(default)
             .iter()
             .all(|name| {
@@ -6505,8 +6673,39 @@ struct Selected<'a> {
     raises: bool,
 }
 
+/// The default a call omitting an argument applies
+/// ([`ApplicableFunction::defaults`]).
+#[derive(Debug, Clone)]
+enum ListedDefault {
+    /// A declaration of the module being checked, its default as it spells
+    /// it, built where the call stands ([`Checker::applied_default`]).
+    Spelled(Expr),
+    /// A package callable's literal default, as its lowered declaration
+    /// holds it before any conversion to the parameter type, which the
+    /// call applies at that type as it applies the literal spelled.
+    Declared(CtValue),
+}
+
+impl ListedDefault {
+    /// The default a package callable's lowered declaration holds, when it
+    /// is a literal or a conversion of one: a default its declaration
+    /// evaluates as code is an application of that code, which no
+    /// compile-time call applies.
+    fn declared(default: &mojito_checked::checked::CheckedConst) -> Option<Self> {
+        use mojito_checked::checked::CheckedConst;
+        Some(Self::Declared(match default.unconverted() {
+            CheckedConst::Int(value) => CtValue::IntLiteral(value.clone()),
+            CheckedConst::Float(value) => CtValue::FloatLiteral(value.clone()),
+            CheckedConst::Bool(value) => CtValue::Bool(*value),
+            CheckedConst::String(value) => CtValue::Str(value.clone()),
+            CheckedConst::None => CtValue::None,
+            CheckedConst::Construct { .. } | CheckedConst::Evaluate { .. } => return None,
+        }))
+    }
+}
+
 /// What an [`ApplicableFunction`]'s `self` is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SelfSlot {
     /// It has none: a module `def` or a static method.
     None,
@@ -6525,7 +6724,7 @@ enum SelfSlot {
 }
 
 /// How an [`ApplicableFunction`] returns its result.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ResultConvention {
     /// By value.
     Value,
@@ -6597,7 +6796,7 @@ impl ListedCallable<'_> {
             .map(|param| {
                 (param.kind == mojito_ast::ast::ParamKind::Regular
                     && (by_value(param) || param.convention == Some(ArgConvention::Ref)))
-                .then(|| param.default.clone())
+                .then(|| param.default.clone().map(ListedDefault::Spelled))
             })
             .collect::<Option<Vec<_>>>()?;
         let result = match mojito_ast::ast::named_result(self.params) {
@@ -6685,6 +6884,15 @@ fn reads_rebound_binder(folded: &ParamExpr, decls: &[ParamDecl], arguments: &[Ty
 
 /// The name a struct was declared under, whichever instance clone `name`
 /// spells.
+/// The name a callable whose symbol's base is `owner.method` is listed
+/// under: its struct's for an initializer, else `Struct.method`.
+fn listed_member((owner, method): (&str, &str)) -> String {
+    match (template_name(owner), method) {
+        (owner, "__init__") => owner.to_string(),
+        (owner, method) => format!("{owner}.{method}"),
+    }
+}
+
 fn template_name(name: &str) -> &str {
     mojito_symbol::symbol::specialization_template(name).unwrap_or(name)
 }

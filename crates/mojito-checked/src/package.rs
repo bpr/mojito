@@ -223,7 +223,8 @@ pub enum InterfaceTable {
     ComptimeLiterals,
     ModuleValues,
     ComptimeApplied,
-    ApplicableFunctions,
+    /// A builtin callable's folded body, under its symbol.
+    FoldedBuiltins,
     DefResults,
     OwnedCollectors,
     CollectorNames,
@@ -252,7 +253,7 @@ impl InterfaceTable {
         Self::ComptimeLiterals,
         Self::ModuleValues,
         Self::ComptimeApplied,
-        Self::ApplicableFunctions,
+        Self::FoldedBuiltins,
         Self::DefResults,
         Self::OwnedCollectors,
         Self::CollectorNames,

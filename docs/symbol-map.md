@@ -2914,7 +2914,14 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   registration publishes once its signature names it
   (`Checker::{publish_def_symbol, publish_method_symbol}`), its defaults,
   its collector's position, and its folded builtin body) before any
-  declaration is checked, and
+  declaration is checked. A package callable's entry is built on first
+  use from its lowered `FunctionDeclaration`
+  (`ApplicableFunction::imported`, `Checker::{imported_applicable,
+  listed_overloads}` over `InstalledInterfaces::{function_declaration,
+  family_symbols}`), with its builtin body's packaged fold: the package
+  keeps only `comptime_validation::FoldedBuiltin` records, by symbol
+  (`ApplicableFunction::packaged`, the `FoldedBuiltins` interface table,
+  attached as `Checker::folded_builtins`); and
   `Checker::list_nested_application` lists a nested `def` as it is bound
   (`nested_applications`, under the body symbol and binder scope its
   `NestedScope` tracks; its `enclosing` binders lead the application,
