@@ -1534,16 +1534,12 @@ impl Checker {
         driver: &mut DemandDriver<'_>,
     ) -> Result<(), TypeError> {
         let name = declaration.name;
-        let hardened = driver.harden(name);
-        let result = self.enter_struct_scope(declaration).and_then(|(_, saved)| {
-            let result = self.register_struct_method_signatures(declaration, driver);
-            self.exit_struct_scope(saved);
-            result
-        });
-        if hardened {
-            driver.soften(name);
-        }
-        result?;
+        self.enter_struct_scope(declaration)
+            .and_then(|(_, saved)| {
+                let result = self.register_struct_method_signatures(declaration, driver);
+                self.exit_struct_scope(saved);
+                result
+            })?;
         // `@fieldwise_init` and a hand-written `__init__` both define a
         // constructor; having both is a conflict (the decorator *generates*
         // `__init__`).
@@ -1560,8 +1556,7 @@ impl Checker {
 
     /// Registers method `group` of struct `owner`, which a declaration
     /// item demanded, in `owner`'s own struct scope when it is not
-    /// `current`. A registration that fails is forgotten and waits for its
-    /// own struct's turn, unless `owner` is hard ([`DemandDriver`]).
+    /// `current`. Its registration's error is the error, as at the pin.
     pub(super) fn serve_method_group(
         &mut self,
         driver: &mut DemandDriver<'_>,
@@ -1569,10 +1564,6 @@ impl Checker {
         owner: &str,
         group: &str,
     ) -> Result<(), TypeError> {
-        let demand = Demand::Methods {
-            owner: owner.to_string(),
-            group: group.to_string(),
-        };
         let found;
         let declaration = if let Some(current) = current.filter(|current| current.name == owner) {
             current
@@ -1582,14 +1573,12 @@ impl Checker {
                 if let Some(info) = self.structs.get_mut(owner) {
                     info.methods.settle(group);
                 }
-                driver.give_up(demand);
                 return Ok(());
             };
             found = declaration;
             &found
         };
-        let snapshot = self.lift_snapshot();
-        let resolved = if current.is_some_and(|current| current.name == owner) {
+        if current.is_some_and(|current| current.name == owner) {
             self.resolve_method_group(declaration, group, driver)
         } else {
             self.enter_struct_scope(declaration).and_then(|(_, saved)| {
@@ -1599,15 +1588,6 @@ impl Checker {
                 self.exit_struct_scope(saved);
                 resolved
             })
-        };
-        match resolved {
-            Err(_) if !driver.is_hard(owner) => {
-                self.restore_lifts(snapshot);
-                self.declared_methods_mut(owner)?.unregister(group);
-                driver.give_up(demand);
-                Ok(())
-            }
-            resolved => resolved,
         }
     }
 

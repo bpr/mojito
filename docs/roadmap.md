@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2772**.
+Next free ID: **R2775**.
 
 ## Ordered Work
 
@@ -238,51 +238,87 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2764 A demanded registration that fails is forgotten, and
-  `selection_at` still ranks tied candidates itself**
+- [ ] **R2774 Reflection's `field_types()` over a struct whose field types
+  are open builds the open list as a closed value**
 
-  Every `serve_*` in `Checker::with_demands` (`checker/demand.rs`) treats
-  a failed registration as soft: `DemandDriver::give_up` undoes it, it
-  waits for its own phase, and the demanding item keeps the table's
-  result. `table_selection` (`checker/comptime_validation.rs`) still
-  ranks tied candidates with `overload_support::overload_rank` when the
-  call check types no call. At the pin, a demanded emission's error is
-  the error, and overload resolution is the call check's.
-  - First re-apply the measurement (`target/probes/R2748/measure3.patch`,
-    rebased by hand), package the library with a fresh
-    `MOJITO_CACHE_DIR`, and run `sweep.sh` over the corpus. Proceed only
-    if no `giveup`, `ranked`, or `tablefail … true` line remains outside
-    the bodies phase (R2757's operator sites there do not count).
-  - Delete `unservable`, `hard`, `replace_hard`, `harden`, `soften`,
-    `is_hard`, `give_up`, `next_phase`, and `skips`, so a served
-    registration's error is the error.
-  - Delete `MethodTable::unregister`, which only the undo paths call.
-  - In `table_selection`, keep no candidate when several fit and the
-    call check bound none, so `run_time_call_rejection` reports the
-    check's error. `overload_rank` stays for call inference.
-  - Probe: the 47 programs in `target/probes/R2748/base_out/`
-    (`target/probes/plans/D/*.mojo`, the R2696 probes, and the fixtures
-    the plan names) keep their output, and `src/fmf2.mojo` prints `1 2`.
-  - Probe: the library's package strings match the pre-change package's.
-  - Probe: since R2756, a direct call or a construction falls to the
-    table only where it is evaluated before its callee registers, so its
-    run-time typing fails (`UndefinedVariable`, `NoConstructor`) and binds
-    no contract: 323 distinct library sites while the library packages
-    with a fresh `MOJITO_CACHE_DIR`. They are module constants
-    (`comptime DEFAULT_CAP = next_pow2(5)`, `std/sys/_io.mojo`'s
-    `RawFileDescriptor(0)`), struct `comptime` members (`FastMathFlag`'s
-    `Self(0)`, `SIMD`'s `MAX = Self(_max_or_inf[Self.dtype]())`,
-    `DType`'s `DType(mlir_value=…)`, `AddressSpace.GENERIC`), and calls
-    in a signature (`dtype: DType = _uint_type_of_width[src_width]()` in
-    `std/memory/unsafe.mojo`, `SIMD[_integral_type_of[dtype](), width]`
-    in `std/math/math.mojo`, `FPUtils`'s `_constrain_fp_type[dtype]()`
-    default). Upstream emits each of them with its callee's signature
-    already demanded. A user module's `comptime TOP = f(10)` and a
-    struct's `comptime TEN = Self(5, 2)` are the same shape.
-  - Plan: `R2748-a-demanded-registration-that-fails-is-plan.md`, slice
-    S-final, and `docs/comptime-evaluator-plan.md` §D4.
-  - Depends on R2756, R2758, R2759, R2760, R2761, R2762, R2763, R2765,
-    and R2770.
+  `assets/ok/reflection_field_ref_generic.mojo` panics under `check` and
+  `run` with "an open type list is built by TyArg::type_list"
+  (`TyArg::value`'s debug assertion, `mojito-types/src/types.rs`).
+  Upstream's type list over a parameter is one attribute, which
+  `ParamContext::type_list` builds.
+  - `eval_reflection_expr` (`checker/reflection.rs`) wraps
+    `ReflectQuery::answer`'s `FieldTypes` tuple in `TyArg::value` whenever
+    the subject itself is closed, but a closed subject's substituted
+    field types may still hold a parameter (`Self.T`).
+  - Such an answer is a type list: build it through `TyArg::type_list`,
+    as every other open type list is (R2754).
+  - The assertion came with R2754 (`a063a3b28`); the fixture panics at
+    `ee3140a75` too. Found while landing R2764.
+  - Probe: `assets/ok/reflection_field_ref_generic.mojo` runs and prints
+    its expected output on both backends.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2773 A module `comptime` waits for the struct types while a
+  struct shell is pending**
+
+  `register_module_alias_when_declared` (`checker/statements.rs`) returns
+  `AliasRegistration::AwaitsTypes` when the alias applies an unregistered
+  member (`applies_unregistered_member`), or evaluates `Pending` or fails
+  while any module shell is pending (`structs.any_pending()`), discarding
+  the error. The shells and aliases phases park it in `waiting_aliases`,
+  and `settle_struct_type_dependents` registers it after the struct
+  types. Upstream emits a shell, member, or field on demand, so nothing
+  waits for a phase.
+  - Delete the `applies_unregistered_member` branch, both
+    `unregistered_structs` branches, `AwaitsTypes`, `waiting_aliases`,
+    and the alias half of `settle_struct_type_dependents`.
+  - An alias's error, demanded or registered in its own phase, is its
+    error.
+  - First count the phase-level `AwaitsTypes` results too; R2764's
+    measurement logged only the served ones.
+  - Probe: `default_hasher` and `U256` (the library, cascades of R2743's
+    `SIMDLength` conversion) register with no wait, and the library's
+    package strings are unchanged.
+  - Probe: `type_error/shell_default_alias_bad_construction` keeps "type
+    mismatch for field 1 of 'Key': expected Int".
+  - Probe: R2771's probe fixtures keep their output.
+  - Plan: `R2764-a-demanded-registration-that-fails-is-plan.md`, slice S3.
+  - Depends on R2743 and R2771.
+  - Model: Opus, Planned.
+
+- [ ] **R2772 A demanded shell, member, fields, function, alias, or fold
+  whose registration fails is forgotten**
+
+  Every `serve_*` but `serve_method_group` and `serve_trait` in
+  `Checker::with_demands` (`checker/demand.rs`) treats a failed
+  registration as soft: `DemandDriver::give_up` forgets it, it waits for
+  its own phase (`next_phase`), and the demanding item keeps its attempt.
+  At the pin, a demanded emission's error is the error.
+  - First re-apply `target/probes/R2764/measure5.patch` (rebased by
+    hand), package the library with a fresh `MOJITO_CACHE_DIR`, and run
+    `target/probes/R2764/sweep.sh` over the corpus. Proceed only if no
+    `giveup` line remains in any phase, and no owner a `foldwhy` names
+    folds later in `fold_builtin_bodies`.
+  - Delete `unservable`, `give_up`, `next_phase`, `skips`, and the
+    `skips` filter, so every serve ends registered, settled, or `Err`.
+  - A demanded fold that does not fold settles the builtin unfolded: the
+    call stays a call, as at the pin.
+  - `serve_struct_part` serves the struct's shell first instead of giving
+    up, as upstream emits the struct before its member.
+  - Sites at `ee3140a75`: `AHasher`'s shell, `default_hasher`, `U256`,
+    and `StringDict.IteratorType` (R2743), the `DType`/`SIMD` comparison
+    folds (R2742), `comptime_applied_constant_in_signature` and
+    `comptime_call_callee_shapes` (R2770), and
+    `shell_default_alias_bad_construction` (R2771, R2773).
+  - Probe: the 47 programs `target/probes/R2764/base.sh` runs keep their
+    `head_out` output (re-baselined at this entry's base), and the
+    library's package strings are unchanged.
+  - Probe: `check` over the corpus (`target/probes/R2764/vsweep.sh`) is
+    unchanged, except `type_error` verdicts that move earlier with the
+    same message.
+  - Plan: `R2764-a-demanded-registration-that-fails-is-plan.md`, slice S2.
+  - Depends on R2742, R2743, R2770, R2771, and R2773.
   - Model: Opus, Planned.
 
 - [ ] **R2742 Builtin bodies fold over syntax-classified slots**

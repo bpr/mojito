@@ -2797,7 +2797,6 @@ impl Checker {
             instance: function.on_instance.then_some(instance),
             arguments,
             result: None,
-            conversions: 0,
             raises: function.raises,
             checked: false,
         };
@@ -3881,7 +3880,7 @@ impl Checker {
                     let owner = instance
                         .clone()
                         .or_else(|| function.constructs().then(|| instance_type(&[])).flatten());
-                    let (mut arguments, result, conversions) = self.applied_arguments(
+                    let (mut arguments, result) = self.applied_arguments(
                         &name,
                         function,
                         owner.as_ref(),
@@ -3904,7 +3903,6 @@ impl Checker {
                         instance,
                         arguments,
                         result,
-                        conversions,
                         raises: function.raises,
                         checked: false,
                     })
@@ -3918,33 +3916,12 @@ impl Checker {
         let mut selected = candidates(None);
         if selected.len() > 1 {
             // Several overloads take the arguments' values (`W(3)` over
-            // `__init__(IntLiteral)` and `__init__(Int)`): the call applies
-            // the one its run-time typing resolves. A call evaluated before
-            // its callee's struct registers its initializers (a struct's own
-            // `comptime MAX = Self(x)`) has no run-time typing yet, and the
-            // pin's ranking applies to the candidates directly: fewest
-            // conversions, then no variadic arguments, then fewest own
-            // parameters, so `SIMD`'s `Scalar[Self.dtype]` splat ranks above
-            // its element list and above its dtype cast.
-            if let Some(target) = self.run_time_overload(expr) {
-                selected.retain(|selected| selected.function.symbol() == Some(target.as_str()));
-            } else {
-                let rank = |selected: &Selected<'_>| {
-                    let own = selected
-                        .function
-                        .signature
-                        .as_ref()
-                        .map_or(0, |signature| signature.decls.len());
-                    overload_support::overload_rank(
-                        selected.conversions,
-                        selected.function.collector.is_some(),
-                        own,
-                        own > 0,
-                    )
-                };
-                let best = selected.iter().map(rank).min()?;
-                selected.retain(|selected| rank(selected) == best);
-            }
+            // `__init__(IntLiteral)` and `__init__(Int)`): overload
+            // resolution is the call check's, so the call applies the one
+            // its run-time typing resolves, and none when that typing
+            // resolves none, whose error `run_time_call_rejection` reports.
+            let target = self.run_time_overload(expr)?;
+            selected.retain(|selected| selected.function.symbol() == Some(target.as_str()));
         }
         (selected.len() == 1).then(|| selected.remove(0))
     }
@@ -4113,7 +4090,6 @@ impl Checker {
             instance: instance.cloned(),
             arguments,
             result: Some(result),
-            conversions: 0,
             raises: contract.raises.is_some(),
             checked: true,
         })
@@ -4361,7 +4337,6 @@ impl Checker {
                 instance: function.on_instance.then(|| ty.clone()),
                 arguments,
                 result: None,
-                conversions: 0,
                 raises: function.raises,
                 checked: false,
             };
@@ -4810,9 +4785,8 @@ impl Checker {
     }
 
     /// The parameter expressions a call's arguments give `function`, its
-    /// compile-time parameters first, a `Self` parameter typed `owner`, its
-    /// result under them, and the conversion cost of the arguments
-    /// ([`Self::applied_conversions`]). Its compile-time parameters bind as a runtime
+    /// compile-time parameters first, a `Self` parameter typed `owner`, and
+    /// its result under them. Its compile-time parameters bind as a runtime
     /// call's do ([`Self::resolve_use_params`]): from the bracket arguments
     /// the call spells, from the runtime arguments their declared types
     /// read, or from their defaults. A type parameter is its type's shape.
@@ -4826,7 +4800,7 @@ impl Checker {
         param_args: &[ParamArg],
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
-    ) -> Option<(Vec<ParamExpr>, Option<Ty>, usize)> {
+    ) -> Option<(Vec<ParamExpr>, Option<Ty>)> {
         use mojito_ast::call::{ArgSlot, CallVariadics, match_call_slots};
         let signature = function.signature.as_ref()?;
         let names: Vec<String> = function
@@ -4953,7 +4927,6 @@ impl Checker {
             }
             slot => slot.resolved(owner).cloned(),
         };
-        let mut conversions = 0;
         let mut applied_params = Vec::with_capacity(function.params.len());
         for ((argument, expression), param) in supplied
             .into_iter()
@@ -4971,10 +4944,7 @@ impl Checker {
                 {
                     applied.ok()?
                 }
-                Some(argument) => {
-                    conversions += self.applied_conversions(&argument, &ty);
-                    self.applied_value(argument, &ty)?
-                }
+                Some(argument) => self.applied_value(argument, &ty)?,
                 None => self.applied_default(param.default.as_ref()?, &ty)?,
             };
             applied_params.push(if param.by_reference {
@@ -5015,7 +4985,6 @@ impl Checker {
                     Some(elements) => elements.get(index)?.clone(),
                     None => declared_ty(&collector.element)?,
                 };
-                conversions += self.applied_conversions(&argument, &ty);
                 applied_run.push(self.applied_value(argument, &ty)?);
             }
         }
@@ -5053,7 +5022,7 @@ impl Checker {
             Some(result) => Some(close(resolve(&at_owner(result))?)),
             None => None,
         };
-        Some((arguments, result, conversions))
+        Some((arguments, result))
     }
 
     /// The compile-time value of a call's run-time argument `argument`: an
@@ -5073,14 +5042,6 @@ impl Checker {
         }
         self.compile_dependent_ct_expr(spelled.as_ref().unwrap_or(argument))
             .ok()
-    }
-
-    /// The conversion cost of applying the compile-time `value` at a slot of
-    /// type `ty`, as [`Self::applied_value`] applies it: none for a value
-    /// of the slot's type.
-    fn applied_conversions(&self, value: &ParamExpr, ty: &Ty) -> usize {
-        self.param_expr_ty(value, ty)
-            .map_or(0, |source| overload_support::conversion_count(&source, ty))
     }
 
     /// The parameter expressions of a callable's own compile-time arguments
@@ -7995,9 +7956,6 @@ struct Selected<'a> {
     /// Its declared result under the parameters the call binds; `None` for
     /// one the call resolves where it stands.
     result: Option<Ty>,
-    /// The conversion cost of its arguments at their slots
-    /// ([`overload_support::conversion_count`]).
-    conversions: usize,
     /// Whether the call raises.
     raises: bool,
     /// Whether the call check bound it ([`Checker::contract_selection`]),

@@ -212,10 +212,11 @@ alias selects among the aliased struct's initializers. The every-overload
 fallback is deleted: a display argument is built at the resolved
 overload's slot type, so `Span([4, 5, 6])` applies `Span`'s `List`
 initializer, as at the pin. A rejected call reports its run-time check's
-error (`run_time_call_rejection`). The compile-time ranking stays for a
-call evaluated before its callee's struct registers its initializers, as
-do `staged_simd_construction` and `literal_initializer_body`; R2743 owns
-their deletion.
+error (`run_time_call_rejection`). The compile-time ranking is deleted
+(R2764, 2026-12-01): a tie the call check does not resolve selects
+nothing. The every-overload table fallback for a call evaluated before
+its callee registers stays, as do `staged_simd_construction` and
+`literal_initializer_body`; R2743 owns their deletion.
 
 - `selection_at` takes the callee from the node's resolved overload
   (`overload_target`, `run_time_overload`) and looks the table up by that
@@ -252,7 +253,7 @@ signature registers. What remains is chained in this order:
   in a compile-time position (`record_direct_call_contract`,
   `record_construction_contract`), and their application applies it. One
   evaluated before its callee registers still binds against the table
-  (R2764), as does one whose callee the table has not classified (R2743).
+  (R2743), as does one whose callee the table has not classified (R2743).
 - R2757 (landed 2026-11-30): an operator applies the dunder call its
   check bound at its occurrence (`bound_operator`), reflected or not,
   typing an occurrence the check has not reached in place. One in a
@@ -297,8 +298,12 @@ signature registers. What remains is chained in this order:
   conformed traits, and the folds before the shells serve shell and
   struct-type demands (filed from R2748, whose library spellings of
   `NoneType` and `Optional` landed 2026-11-30).
-- R2764: a demanded registration's failure is the error, and
-  `selection_at`'s own ranking goes.
+- R2764 (landed 2026-12-01): `selection_at`'s own ranking goes, and a
+  demanded method group or trait's failure is the error.
+- R2773: a module `comptime` no longer waits for the struct types
+  (`AliasRegistration::AwaitsTypes`).
+- R2772: every other demanded registration's failure is the error
+  (`give_up`, `unservable`, `next_phase` go).
 - R2742: builtin bodies fold over the registered signature, which the
   fold demands, so it waits for R2759's on-demand folds.
 - R2743: the syntax-built reader and the staged vector-alias constructions

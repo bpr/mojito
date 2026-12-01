@@ -72,10 +72,10 @@ impl Demand {
 /// The module's declarations a demand may register, and the registrations
 /// under way.
 ///
-/// A demanded registration that fails is *unservable*: it is forgotten,
-/// stays pending for its own phase, and the demanding item keeps its
-/// attempt, unless its owner is *hard*, a struct whose own method
-/// registration is under way, whose failure is the error.
+/// A demanded method group or trait whose registration fails is the
+/// error, as at the pin. Any other demanded registration that fails is
+/// *unservable*: it is forgotten, stays pending for its own phase, and the
+/// demanding item keeps its attempt (R2772).
 pub(super) struct DemandDriver<'s> {
     stmts: &'s [Stmt],
     structs: HashMap<&'s str, usize>,
@@ -84,7 +84,6 @@ pub(super) struct DemandDriver<'s> {
     traits: HashMap<&'s str, usize>,
     in_progress: Vec<Demand>,
     unservable: HashSet<Demand>,
-    hard: HashSet<String>,
     typed: HashSet<String>,
     headed: HashSet<String>,
     fielded: HashSet<String>,
@@ -122,33 +121,11 @@ impl<'s> DemandDriver<'s> {
             traits,
             in_progress: Vec::new(),
             unservable: HashSet::new(),
-            hard: HashSet::new(),
             typed: HashSet::new(),
             headed: HashSet::new(),
             fielded: HashSet::new(),
             shelled: HashSet::new(),
         }
-    }
-
-    /// Makes `owners` the structs whose demanded registration's failure is
-    /// the error, returning the previous ones.
-    pub(super) const fn replace_hard(&mut self, owners: HashSet<String>) -> HashSet<String> {
-        std::mem::replace(&mut self.hard, owners)
-    }
-
-    /// Makes `owner` hard, returning whether it was not already.
-    pub(super) fn harden(&mut self, owner: &str) -> bool {
-        self.hard.insert(owner.to_string())
-    }
-
-    /// Makes `owner` soft again.
-    pub(super) fn soften(&mut self, owner: &str) {
-        self.hard.remove(owner);
-    }
-
-    /// Whether a demanded registration of `owner` that fails is the error.
-    pub(super) fn is_hard(&self, owner: &str) -> bool {
-        self.hard.contains(owner)
     }
 
     /// Starts registering `demand`, returning `false` when its registration
@@ -251,10 +228,9 @@ impl<'s> DemandDriver<'s> {
     }
 
     /// Whether an item's `demand` is left unserved: its registration failed
-    /// this phase, and its owner is not hard.
+    /// this phase.
     fn skips(&self, demand: &Demand) -> bool {
         self.unservable.contains(demand)
-            && !matches!(demand, Demand::Methods { owner, .. } if self.hard.contains(owner))
     }
 }
 

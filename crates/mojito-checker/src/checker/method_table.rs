@@ -68,14 +68,6 @@ impl MethodTable {
         self.pending.extend(names);
     }
 
-    /// Forgets `name`'s registered signatures, which stays pending: a
-    /// registration on demand that failed, which registers again in its
-    /// own struct's turn.
-    pub(super) fn unregister(&mut self, name: &str) {
-        self.methods.remove(name);
-        self.pending.insert(name.to_string());
-    }
-
     /// Whether `name` is declared but not yet registered.
     pub(super) fn is_pending(&self, name: &str) -> bool {
         self.pending.contains(name)

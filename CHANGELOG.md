@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A compile-time call no longer ranks tied overloads itself: it applies
+  the overload its call check resolves, and a tie the check does not
+  resolve reports the check's error, as at the pin. A demanded method
+  group or trait whose registration fails is now the error instead of
+  being forgotten until its own phase. Program output is unchanged
+  (R2764).
+
 - A module constant folded before the struct shells now registers the
   shells, `comptime` members, fields, and builtin folds it reads when it
   first reads them, as upstream emits each declaration at its first use.

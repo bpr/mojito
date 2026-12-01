@@ -88,9 +88,9 @@ impl Checker {
     }
 
     /// Registers module trait `name`, which a declaration item demanded, at
-    /// module scope. One that does not register yet waits for its own
-    /// phase, unless it reached a registration under way: a refinement
-    /// cycle, which is the pin's recursive reference.
+    /// module scope. Its registration's error is the error, as at the pin:
+    /// a refinement cycle reaching a registration under way is the pin's
+    /// recursive reference.
     pub(super) fn serve_trait(
         &mut self,
         driver: &mut DemandDriver<'_>,
@@ -100,22 +100,16 @@ impl Checker {
             return Ok(());
         }
         let Some(statement) = driver.trait_statement(name) else {
-            driver.give_up(Demand::Trait(name.to_string()));
-            return Ok(());
+            return Err(TypeError::InvariantViolation(format!(
+                "pending trait '{name}' has no declaration"
+            )));
         };
         let saved = self.leave_struct_scope();
         let generated = self.generated_declaration.replace(false);
         let checked = self.check_trait_demanded(driver, statement);
         self.generated_declaration.set(generated);
         self.exit_struct_scope(saved);
-        match checked {
-            Err(error @ TypeError::RecursiveReference(_)) => Err(error),
-            Err(_) => {
-                driver.give_up(Demand::Trait(name.to_string()));
-                Ok(())
-            }
-            Ok(()) => Ok(()),
-        }
+        checked
     }
 
     /// Registers the shell of module struct `name`, which a declaration item
@@ -539,15 +533,9 @@ impl Checker {
                     false,
                 )?;
             }
-            // A demanded method of a struct of this round that fails to
-            // register is the error.
-            let outer =
-                driver.replace_hard(peers.iter().map(|peer| peer.name.to_string()).collect());
-            let registered = peers.iter().try_for_each(|declaration| {
+            peers.iter().try_for_each(|declaration| {
                 self.check_struct_method_signatures_among(declaration, &mut driver)
-            });
-            driver.replace_hard(outer);
-            registered?;
+            })?;
         }
         // An alias constructing a struct of this program
         // (`AHasher[SIMD[DType.uint64, 4](0)]`) registers once that struct's

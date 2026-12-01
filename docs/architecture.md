@@ -3417,10 +3417,10 @@ It is responsible for:
   overwrites it. A demand for a declaration whose registration is under
   way that leaves the item untyped is the pin's "attempt to resolve a
   recursive reference to declaration 'W.a'"; a trait refinement cycle
-  reports it at once. A demanded registration that fails is forgotten and
-  waits for its own pass (each declaration pass may serve it again,
-  `DemandDriver::next_phase`), except a method of a struct whose own
-  signatures are registering, whose failure is the error. The span before
+  reports it at once. A demanded method group or trait whose registration
+  fails is the error, as at the pin. Any other demanded registration that
+  fails is still forgotten and waits for its own pass (each declaration
+  pass may serve it again, `DemandDriver::next_phase`, R2772). The span before
   the shells fills every syntactic declaration set (the pending structs
   and aliases, the applicable callables, the applied constants) before
   its module constants fold, so from those folds on, each `comptime` member a struct declares is a
