@@ -335,22 +335,21 @@ pub(super) fn bind_mutability_args(
         return;
     }
     for (decl, argument) in decls.iter().zip(arguments) {
-        if !argument.is_value()
-            || !decl.is_origin_mutability_binder(decls)
-            || argument.as_residual().is_some()
-        {
+        if !argument.is_value() || !decl.is_origin_mutability_binder(decls) {
             continue;
         }
         // An erased slot leaves the binder unbound, as an erased
-        // instance's `_REMOVED_ARG` leaves any parameter; so does a
-        // deferred one, which [`owner_argument`] erases from the
+        // instance's `_REMOVED_ARG` leaves any parameter; so does an
+        // undecided one, which [`owner_argument`] erases from the
         // instance.
-        if argument.is_removed() || argument.as_deferred().is_some() {
+        if argument.is_removed() || argument.leaves_open(decl) {
             let binder = decl.binder();
             if !bindings.values.contains_key(&binder) && !bindings.removed.contains(&binder) {
                 bindings.removed.push(binder);
             }
-        } else if let Some(binding) = argument_binding(argument) {
+        } else if argument.as_residual().is_none()
+            && let Some(binding) = argument_binding(argument)
+        {
             bindings.values.insert(decl.binder(), binding);
         }
     }

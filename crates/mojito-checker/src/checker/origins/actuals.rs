@@ -1201,7 +1201,7 @@ impl Checker {
                     .position(|candidate| candidate.id() == decl.id())
             })
             .filter(|_| whole)
-            && arguments[index].as_deferred().is_some()
+            && arguments[index].leaves_open(&info.params[index])
         {
             arguments[index] =
                 TyArg::expr(self.origin_mutability_slot(&info.params[index], origin, mutability));

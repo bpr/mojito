@@ -410,9 +410,7 @@ impl StructDeclaration {
             return None;
         }
         for (decl, argument) in pairs {
-            if decl.is_origin_mutability_binder(&self.param_decls)
-                && argument.as_deferred().is_some()
-            {
+            if decl.is_origin_mutability_binder(&self.param_decls) && argument.leaves_open(decl) {
                 continue;
             }
             match (decl, argument) {
@@ -437,7 +435,7 @@ impl StructDeclaration {
                     argument,
                 ) if argument.is_value()
                     && !decl.binds_callables()
-                    && argument.as_deferred().is_none() =>
+                    && !argument.leaves_open(decl) =>
                 {
                     bindings.bind(id.clone(), argument.value_expr()?);
                 }
@@ -451,7 +449,7 @@ impl StructDeclaration {
         }
         let mut deferred = Vec::new();
         for (binder, argument) in member.values {
-            if argument.as_deferred().is_some() {
+            if argument.leaves_open(&binder.id) {
                 deferred.push((binder.id, argument));
             } else if argument.is_placeholder() {
                 return None;
@@ -1397,7 +1395,11 @@ mod tests {
                 Some(closed(mutable)),
             );
         }
-        let deferred = TyArg::deferred(member_mut());
+        let deferred = TyArg::expr(ParamContext::detached().decl_ref(
+            member_mut().id,
+            "iterable_mut",
+            mojito_types::param_expr::MetaTy::Value(Ty::bool()),
+        ));
         assert_eq!(
             bag.associated_type(
                 &instance,

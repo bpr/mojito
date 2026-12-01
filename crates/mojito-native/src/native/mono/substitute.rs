@@ -683,10 +683,22 @@ fn substituted_struct_arguments(
         match spread_arguments(argument)? {
             Some(spread) => args.extend(spread),
             None if elementwise && argument.is_pack_value() => {}
+            None if is_undecided_own(name, argument, bindings) => args.push(argument.clone()),
             None => args.push(substitute_arg(argument, bindings)?),
         }
     }
     Ok(args)
+}
+
+/// Whether `argument`, of an application of the declaration `owner`, is
+/// one of `owner`'s own binders the application leaves undecided (an
+/// unbound origin's `mut=`), which no binding closes: the instance's
+/// origin decides it ([`closed_mutability_arguments`]).
+fn is_undecided_own(owner: &str, argument: &TyArg, bindings: &Bindings) -> bool {
+    argument
+        .as_decl_ref()
+        .is_some_and(|binder| !bindings.values.contains_key(binder))
+        && argument.leaves_open_in(owner)
 }
 
 fn sub_spread_types(types: &[Ty], bindings: &Bindings) -> Result<Vec<Ty>, MonoError> {
@@ -737,6 +749,19 @@ pub(super) fn substitute_arg(arg: &TyArg, bindings: &Bindings) -> Result<TyArg, 
                 && let Some(ty) = value.as_type_value() =>
         {
             TyArg::value(CtValue::Type(substitute_ty(ty, bindings)?))
+        }
+        // A caller's `$origin_mut` read takes the mutability the instance
+        // binds the implicit binder to, and stays the read, as an unbound
+        // origin's `mut` does, where it binds none.
+        value @ TyArg::Val(_)
+            if let Some(binder) = value.as_decl_ref().filter(|binder| {
+                mojito_types::origin::Mutability::of_mut_argument(binder).is_some()
+            }) =>
+        {
+            bindings
+                .values
+                .get(binder)
+                .map_or_else(|| value.clone(), |bound| TyArg::expr(bound.clone()))
         }
         value @ TyArg::Val(_) if let Some(expr) = value.as_residual() => {
             TyArg::expr(closed_argument(expr, bindings)?)
@@ -852,7 +877,7 @@ fn closed_mutability_arguments(name: &str, original: &[TyArg], bindings: &Bindin
         .structs
         .closed_mutability(name, original, |argument, origin| {
             let removed = argument
-                .as_deferred()
+                .as_decl_ref()
                 .is_some_and(|binder| bindings.removed.contains(binder))
                 || (argument.as_residual().is_some() && erases_whole(argument, bindings));
             if removed {
@@ -862,7 +887,7 @@ fn closed_mutability_arguments(name: &str, original: &[TyArg], bindings: &Bindin
             {
                 return Some(TyArg::value(CtValue::Bool(mutable)));
             }
-            match (argument.as_deferred(), argument.as_residual()) {
+            match (argument.as_decl_ref(), argument.as_residual()) {
                 (Some(binder), _) => bindings.values.get(binder).cloned().map(TyArg::expr),
                 (_, Some(expr)) => closed_argument(expr, bindings).ok().map(TyArg::expr),
                 _ => None,
@@ -1313,9 +1338,18 @@ fn declared_associated_type(
     let arguments = mojito_types::types::nominal_parts(instance_ty)
         .map(|(_, arguments)| arguments)
         .unwrap_or_default();
+    // A member binder the application leaves undecided (an unbound
+    // origin's `mut=`) is the member's own reference, which no binding
+    // closes; the member's application defers its reads.
     let args = args
         .iter()
-        .map(|arg| substitute_arg(arg, bindings))
+        .map(|arg| {
+            if is_undecided_own(name, arg, bindings) {
+                Ok(arg.clone())
+            } else {
+                substitute_arg(arg, bindings)
+            }
+        })
         .collect::<Result<Vec<_>, _>>()?;
     let member = match instance
         .declaration
@@ -1335,22 +1369,34 @@ fn declared_associated_type(
     };
     let mut member_bindings = instance.bindings;
     member_bindings.types.extend(member.types);
-    let mut deferred = Vec::new();
+    // A `$origin_mut` read holds in each `mut=` slot reading its binder;
+    // a binder the application leaves undecided leaves each such slot
+    // undecided too, its own binder's reference.
+    let mut reads = Vec::new();
+    let mut open = Vec::new();
     for (binder, argument) in member.values {
-        if argument.as_deferred().is_some() {
-            deferred.push((binder.id, argument));
+        if argument.as_mut_argument().is_some() {
+            reads.push((binder.id, argument));
+        } else if argument.leaves_open(&binder.id)
+            || is_undecided_own(name, &TyArg::expr(argument.clone()), bindings)
+        {
+            open.push(binder.id);
         } else if let Some(binding) = expr_binding(&argument) {
             member_bindings.values.insert(binder, binding);
         }
     }
-    let template =
-        mojito_types::types::bind_mutability_reads(&member.template, &deferred, &|name| {
-            bindings
-                .structs
-                .declaration(name)
-                .or_else(|| bindings.structs.declaration(nominal_template(name)))
-                .map(|declaration| declaration.param_decls.as_slice())
-        });
+    let decls_of = |name: &str| {
+        bindings
+            .structs
+            .declaration(name)
+            .or_else(|| bindings.structs.declaration(nominal_template(name)))
+            .map(|declaration| declaration.param_decls.as_slice())
+    };
+    let template = mojito_types::types::defer_mutability_reads(
+        &mojito_types::types::bind_mutability_reads(&member.template, &reads, &decls_of),
+        &open,
+        &decls_of,
+    );
     substitute_ty(&template, &member_bindings).map(Some)
 }
 

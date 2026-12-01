@@ -569,7 +569,7 @@ impl Specializer<'_> {
                     },
                     argument,
                 ) if argument.is_value()
-                    && argument.as_deferred().is_none()
+                    && !argument.leaves_open(decl)
                     && !argument.is_removed() =>
                 {
                     let closed = match argument.as_residual() {

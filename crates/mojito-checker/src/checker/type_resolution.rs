@@ -246,15 +246,7 @@ impl DependentValues {
 /// parameters, or an aggregate holding one.
 pub(super) fn tyarg_is_symbolic(argument: &TyArg) -> bool {
     match argument {
-        TyArg::Val(_) if argument.as_residual().is_some() || argument.as_deferred().is_some() => {
-            true
-        }
-        TyArg::Val(_) => match argument.as_value() {
-            Some(CtValue::Tuple(values) | CtValue::List(values)) => values
-                .iter()
-                .any(|value| matches!(value, CtValue::Deferred(_))),
-            _ => false,
-        },
+        TyArg::Val(_) => argument.as_residual().is_some(),
         TyArg::Origin(origin) => matches!(
             origin.projection_base(),
             mojito_types::origin::Origin::Param(_) | mojito_types::origin::Origin::SelfParam
@@ -832,7 +824,7 @@ impl Checker {
             && self.is_local_binding(local)
         {
             if self.compile_time_callee(local) {
-                return Ok(TyArg::deferred(decl.binder()));
+                return Ok(TyArg::deferred(decl));
             }
             if !self.reads_compile_time_binding(local) {
                 return Err(TypeError::DynamicParameterValue);
@@ -841,7 +833,7 @@ impl Checker {
         if symbolic && let Some((_, symbol)) = self.callable_value_symbol(expr, ty)? {
             return Ok(TyArg::value(CtValue::FuncSymbol(symbol)));
         }
-        Ok(TyArg::deferred(decl.binder()))
+        Ok(TyArg::deferred(decl))
     }
 
     /// The argument of a generator-typed parameter (`apply[Twice]()`,
@@ -1279,12 +1271,9 @@ impl Checker {
                 constraints: Vec::new(),
             };
             let value = TyArg::expr(self.origin_mutability_slot(&decl, &origin, None));
-            let undecided = value.as_deferred().is_some_and(|binder| {
-                mojito_types::origin::Mutability::of_mut_argument(binder).is_none()
-            });
+            let undecided = self.slot_mutability(&origin, None).is_none();
             let slot = &mut slots[index];
-            if slot.is_none()
-                || (!undecided && slot.as_ref().is_some_and(|s| s.as_deferred().is_some()))
+            if slot.is_none() || (!undecided && slot.as_ref().is_some_and(|s| s.leaves_open(&decl)))
             {
                 *slot = Some(value);
             }
@@ -2364,11 +2353,8 @@ impl Checker {
             .filter_map(|bound| {
                 let mutability = bound.mutability?;
                 let decl = ParamDecl::governing_mutability_binder(params, bound.id)?;
-                let value = self.origin_mutability_slot(decl, &bound.origin, Some(mutability));
-                (value
-                    .as_deferred()
-                    .is_none_or(|binder| binder.id != *decl.id()))
-                .then(|| (decl.id().clone(), value))
+                self.slot_mutability(&bound.origin, Some(mutability))
+                    .map(|value| (decl.id().clone(), value))
             });
         let mutabilities = explicit
             .mutabilities()
@@ -3360,20 +3346,14 @@ impl Checker {
                 _ => None,
             });
             let read = governed
-                .map(|origin| self.origin_mutability_slot(decl, origin, None))
-                .and_then(|value| match value.as_deferred() {
+                .and_then(|origin| self.slot_mutability(origin, None))
+                .and_then(|value| match value.as_mut_argument() {
                     // An argument's implicit binder read holds as itself.
-                    Some(binder)
-                        if mojito_types::origin::Mutability::of_mut_argument(binder).is_some() =>
-                    {
-                        argument_reads.push((
-                            decl.id().clone(),
-                            ParamExpr::of_value(CtValue::Deferred(binder.clone())),
-                        ));
+                    Some(_) => {
+                        argument_reads.push((decl.id().clone(), value));
                         None
                     }
-                    Some(_) => None,
-                    None => (!value.is_placeholder()).then(|| value.clone()),
+                    None => (!value.is_placeholder()).then_some(value),
                 });
             match read {
                 Some(read) => ids.bind(decl.id().clone(), read),
@@ -4990,7 +4970,7 @@ impl Checker {
                                 TyArg::Origin(mojito_types::origin::Origin::Unbound),
                                 TyArg::Origin(_),
                             ) => found.clone(),
-                            (TyArg::Val(_), TyArg::Val(_)) if declared.as_deferred().is_some() => {
+                            (TyArg::Val(_), TyArg::Val(_)) if declared.leaves_open_in(name) => {
                                 found.clone()
                             }
                             _ => declared.clone(),
@@ -5631,10 +5611,9 @@ fn bind_alias_origin_placeholders(
             pointers
                 .origins
                 .insert(*origin, Origin::UnsafeAny { mutable });
-            pointers.mutabilities.insert(
-                *origin,
-                ParamExpr::of_value(Mutability::of(mutable).mut_argument()),
-            );
+            pointers
+                .mutabilities
+                .insert(*origin, Mutability::of(mutable).mut_argument());
         }
     }
     substitute_struct_origins(&substitute_struct_origins(ty, &tails), &pointers)

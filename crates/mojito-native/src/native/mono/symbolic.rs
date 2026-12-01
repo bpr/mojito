@@ -371,7 +371,7 @@ pub(super) fn is_symbolic(ty: &Ty) -> bool {
             .string_literal_value()
             .or_else(|| kind.numeric_literal_slot()) =>
         {
-            value.as_residual().is_some() || value.as_deferred().is_some()
+            value.as_residual().is_some()
         }
         kind if let Some((dtype, width)) = kind
             .as_simd()
@@ -402,12 +402,9 @@ pub(super) fn arg_has_symbolic(arg: &TyArg) -> bool {
     match arg {
         TyArg::Ty(ty) => is_symbolic(ty),
         TyArg::Origin(_) => false,
-        value @ TyArg::Val(_) => {
-            value
-                .as_residual()
-                .is_some_and(|expr| !expr.is_closed_application())
-                || value.as_deferred().is_some()
-        }
+        value @ TyArg::Val(_) => value
+            .as_residual()
+            .is_some_and(|expr| !expr.is_closed_application()),
     }
 }
 pub(super) fn function_types(function: &MirFunction) -> impl Iterator<Item = &Ty> {

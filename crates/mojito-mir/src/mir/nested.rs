@@ -1962,7 +1962,7 @@ pub(super) fn upgrade_struct_instance_arguments(
 /// Give every struct instance `functions` and `declarations` spell, as an
 /// artifact before MIR 1.209 writes it without its origins' `mut=`
 /// arguments, each of them at its binder's position: its origin's static
-/// mutability, or [`CtValue::Deferred`] ([`ParamDecl::place_origins`]).
+/// mutability, or the binder's own reference ([`ParamDecl::place_origins`]).
 pub(super) fn upgrade_struct_instance_mutability(
     functions: &mut [(String, MirFunction)],
     declarations: &mut MirDeclarations,

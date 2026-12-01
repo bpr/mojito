@@ -118,6 +118,11 @@ fn nested_callable_symbol_is_named_wherever_declared() {
             // Every nested body at a callable slot is its lifted symbol,
             // never the deferred marker read back from a register.
             for argument in instantiated_args {
+                assert!(
+                    argument.as_decl_ref().is_none(),
+                    "a nested body at `{}` stays undecided",
+                    func.0
+                );
                 match argument.as_value() {
                     Some(CtValue::FuncSymbol(function)) => {
                         assert!(
@@ -128,9 +133,6 @@ fn nested_callable_symbol_is_named_wherever_declared() {
                             function.symbol
                         );
                         named += 1;
-                    }
-                    Some(CtValue::Deferred(_)) => {
-                        panic!("a nested body at `{}` stays deferred", func.0)
                     }
                     _ => {}
                 }
@@ -175,6 +177,11 @@ fn nested_callable_symbol_carries_pack_and_callable_binders() {
             // A body over a pack or callable binder is its generator
             // applied to them, never the deferred marker.
             for argument in instantiated_args {
+                assert!(
+                    argument.as_decl_ref().is_none(),
+                    "a nested body at `{}` stays undecided",
+                    func.0
+                );
                 match argument.as_value() {
                     Some(CtValue::FuncSymbol(function)) => {
                         assert!(
@@ -185,9 +192,6 @@ fn nested_callable_symbol_carries_pack_and_callable_binders() {
                             function.symbol
                         );
                         named += 1;
-                    }
-                    Some(CtValue::Deferred(_)) => {
-                        panic!("a nested body at `{}` stays deferred", func.0)
                     }
                     _ => {}
                 }

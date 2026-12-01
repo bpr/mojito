@@ -286,9 +286,10 @@ pub(super) fn verify_call_instruction(
 /// callee that declares none) carries none, since an instance is its
 /// generator already applied. Each argument is closed or open only over
 /// the caller's own binders, which the caller's instance closes: an
-/// unbound origin, or a deferred slot other than the caller-open
-/// `$origin_mut` read ([`Mutability::of_mut_argument`]), is neither, a
-/// copy or move constructor's application included. So is a placeholder
+/// unbound origin is neither, a copy or move constructor's application
+/// included, and a binder no argument decides, its own declaration
+/// reference, names no binder of the caller's, which the scope rule
+/// (`verify::scope`) reports. So is a placeholder
 /// nested in an argument's own type
 /// ([`mojito_types::types::nested_placeholder`], `T = Span[mut, Int, _]`),
 /// which the substitution closes no more than a top-level one: one finding
@@ -1590,13 +1591,11 @@ fn owner_instance_param_types(
 /// application, the top-level half of [`verify_application`]'s placeholder
 /// rule, or `None` for a slot closed or open over the caller's binders.
 fn placeholder_kind(argument: &TyArg) -> Option<&'static str> {
-    match argument {
-        TyArg::Origin(mojito_types::origin::Origin::Unbound) => Some("origin_unbound"),
-        _ => argument
-            .as_deferred()
-            .filter(|binder| Mutability::of_mut_argument(binder).is_none())
-            .map(|_| "ct_deferred"),
-    }
+    matches!(
+        argument,
+        TyArg::Origin(mojito_types::origin::Origin::Unbound)
+    )
+    .then_some("origin_unbound")
 }
 
 #[cfg(test)]
@@ -1694,25 +1693,6 @@ mod tests {
         );
     }
 
-    /// A slot deferred over the callee's own binder is left unfilled.
-    #[test]
-    fn application_rejects_a_deferred_own_binder() {
-        let own = mojito_types::param_expr::ParamRef {
-            id: ParamId::new("g", 0),
-            name: "m".into(),
-        };
-        assert_eq!(
-            findings(
-                &origin_binder(),
-                &[
-                    TyArg::deferred(own),
-                    TyArg::Origin(mojito_types::origin::Origin::Static)
-                ]
-            ),
-            ["f: call of 'g' leaves its compile-time argument `m` a placeholder (ct_deferred)"]
-        );
-    }
-
     /// The `$origin_mut` read names an implicit binder of the caller, which
     /// the caller's instance closes.
     #[test]
@@ -1722,7 +1702,7 @@ mod tests {
             findings(
                 &origin_binder(),
                 &[
-                    TyArg::value(Mutability::Param(origin).mut_argument()),
+                    TyArg::expr(Mutability::Param(origin).mut_argument()),
                     TyArg::Origin(mojito_types::origin::Origin::Param(origin))
                 ]
             )
@@ -1776,28 +1756,12 @@ mod tests {
         );
     }
 
-    /// `T = Span[mut, Int, static]` nests `Span`'s own deferred binder.
-    #[test]
-    fn application_rejects_a_nested_deferred_binder() {
-        let own = mojito_types::param_expr::ParamRef {
-            id: ParamId::new("Span", 0),
-            name: "mut".into(),
-        };
-        let ty = span(TyArg::deferred(own), mojito_types::origin::Origin::Static);
-        assert_eq!(
-            findings(&generic(), &[TyArg::Ty(ty)]),
-            [
-                "f: call of 'g' leaves a placeholder (ct_deferred) nested in its compile-time argument `T`"
-            ]
-        );
-    }
-
     /// A nested `$origin_mut` read is open over the caller's binders.
     #[test]
     fn application_accepts_a_nested_origin_mut_read() {
         let origin = mojito_types::origin::OriginParamId(0);
         let ty = span(
-            TyArg::value(Mutability::Param(origin).mut_argument()),
+            TyArg::expr(Mutability::Param(origin).mut_argument()),
             mojito_types::origin::Origin::Param(origin),
         );
         assert!(findings(&generic(), &[TyArg::Ty(ty)]).is_empty());

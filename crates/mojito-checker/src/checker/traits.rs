@@ -2801,7 +2801,7 @@ impl Checker {
 
     pub(super) fn ct_value_ty(&self, value: &CtValue, self_ty: &Ty) -> Option<Ty> {
         match value {
-            CtValue::Int(_) | CtValue::Deferred(_) => Some(Ty::int()),
+            CtValue::Int(_) => Some(Ty::int()),
             // A closed raw parameter list holds its elements as a tuple.
             CtValue::Tuple(values) if let TyKind::ParamList(element) = self_ty.kind() => {
                 let first = values.first().map_or_else(

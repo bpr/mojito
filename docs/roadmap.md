@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2780**.
+Next free ID: **R2781**.
 
 ## Ordered Work
 
@@ -239,27 +239,29 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2776 A deferred slot is a constant parameter expression, where
-  `ParamKind::Constant` is closed**
+- [ ] **R2780 An origin's `mut=` slot no origin decides outlives the check
+  as its binder's own reference**
 
-  A value argument no binder decides yet holds `CtValue::Deferred` as a
-  constant node, built by `ParamContext::placeholder`, so a `Constant`
-  node can name a binder. Upstream has no such attribute: an undecided
-  parameter is its declaration reference (`#kgen.param.decl.ref`).
-  - Sites: `TyArg::deferred` and `TyArg::held` (`mojito-types`
-    `types.rs`), which build the node, and every reader of
-    `TyArg::as_deferred`.
-  - `ParamKind::Constant`'s doc names the exception, and
-    `TyArg::value_expr` answers `None` for it, and
-    `ParamBindings::from_named_values` binds no such node
-    (`ParamExpr::is_placeholder`).
-  - The slot belongs with the binder representation
-    (`docs/comptime-evaluator-plan.md` §Out of scope): a `mut=` binder,
-    a struct's own unbound argument, and an origin in a type view.
-  - Probe: §D7's common probes print as before, and no `Constant` node
-    holds a `Deferred`.
-  - Found while landing R2768 (2026-12-01).
-  - Depends on nothing.
+  Where the check leaves an origin unbound, its `mut=` slot holds the
+  binder's own declaration reference (`TyArg::deferred`), which no
+  binding closes. Upstream decides every parameter of a type it emits,
+  so no such slot reaches its elaborator.
+  - Three places admit the slot only for this reason:
+    - MIR's scope rule skips a struct's or associated member's own
+      binder outside a call's application (`ScopeCx::arguments`,
+      `TyArg::leaves_open_in`).
+    - The elaborator passes it through a struct or associated
+      application (`is_undecided_own`, `declared_associated_type` in
+      `mono/substitute.rs`), and the instance erases it.
+    - The checker asks whether an origin decides a slot
+      (`Checker::{slot_mutability, decided_mutability_slot}`), because
+      the slot's value is the binder's in-scope read too.
+  - Probe: `Dict.__iter__`'s `_DictKeyIter` register types, and `iter`'s
+    `IterableType.IteratorType[origin_of(iterable)]` return type with
+    `MOJITO_PRE_ELABORATION=0` (`assets/ok/std_iter_map.mojo`).
+  - Probe: deleting the three admissions leaves the corpus running.
+  - Found while landing R2776 (2026-12-01).
+  - Depends on R2396.
   - Model: Fable, Not Planned.
 
 - [ ] **R2724 Concrete MIR has no list of the ops a backend must implement**
@@ -10965,6 +10967,10 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `OriginBindings::undecided_mut_binders` (`checker/origins/subst.rs`),
     which leaves a pointer's origin binder unbound when nothing decides
     its `mut`, then go.
+  - Probe: with them go the `$origin_mut` read's exemptions: a binding
+    environment binds no binder to it (`TyArg::value_expr`), the
+    elaborator passes it through unbound (`substitute_arg`), and
+    `ParamExpr::leaves_open` counts it as open.
   - Depends on R2371, R2376, R570.
   - Model: Fable, Not Planned.
 

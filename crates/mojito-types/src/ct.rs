@@ -10,10 +10,9 @@
 //! type-valued compile-time members.
 //!
 //! Scalar values and recursively materializable tuples/lists/dicts/sets have a
-//! runtime literal form; `Type`, `Trait`, `Deferred`, and `RemovedArg` are
-//! compile-time-only.
+//! runtime literal form; `Type`, `Trait`, and `RemovedArg` are compile-time-only.
 
-use crate::param_expr::{ParamExpr, ParamRef};
+use crate::param_expr::ParamExpr;
 use crate::symbol_ref::SymbolRef;
 use crate::types::{ScalarKind, TyKind};
 use crate::types::{Ty, TyArg, dict_elements, list_element, set_element, tuple_elements};
@@ -516,8 +515,9 @@ pub fn convert_lane(lane: &CtLane, target: ScalarConversion) -> CtValue {
 /// Scalar values drive folding; `Tuple`/`List` are compile-time
 /// collections; `Type` carries a semantic type for associated
 /// comptime members. A value is closed but for the placeholders
-/// (`Deferred`, `RemovedArg`, a function symbol over a binder); a residual
-/// is a [`ParamExpr`], never a `CtValue`.
+/// (`RemovedArg`, a function symbol over a binder); a residual, a
+/// parameter no binder decides yet included, is a [`ParamExpr`], never a
+/// `CtValue`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum CtValue {
     /// An already-materialized machine `Int` compile-time value. Compiler
@@ -662,13 +662,6 @@ pub enum CtValue {
     /// (`S[seven]`) or to a specialization of one (`S[twice[4]]`). It joins
     /// generic identity, and it displays as the source spells it.
     FuncSymbol(FuncSymbolRef),
-    /// The slot of a declared value parameter whose value arrives later and
-    /// takes no part in generic identity: a callable-value parameter the VM
-    /// reifies under the binder's spelling, or a value argument only the
-    /// elaborator can fold. It names the binder whose slot it fills, is not a
-    /// reference to a parameter in scope, and never enters a specialization
-    /// key.
-    Deferred(ParamRef),
     /// A struct argument that mentions a parameter the instance's generator
     /// removed — upstream's `_REMOVED_ARG`. It stands in a value or a type
     /// slot alike and is closed: an instance's erased struct type
@@ -1348,7 +1341,6 @@ impl CtValue {
             | Self::KgenTarget(_)
             | Self::Generator(_)
             | Self::FuncSymbol(_)
-            | Self::Deferred(_)
             | Self::RemovedArg => return None,
         })
     }
@@ -1804,7 +1796,6 @@ impl CtValue {
             | Self::Trait(_)
             | Self::Generator(_)
             | Self::FuncSymbol(_)
-            | Self::Deferred(_)
             | Self::RemovedArg => return None,
         };
         Some(Expr {
@@ -2109,7 +2100,6 @@ impl fmt::Display for CtValue {
                 write!(f, " {}", generator.body)
             }
             Self::FuncSymbol(symbol) => write!(f, "{symbol}"),
-            Self::Deferred(binder) => write!(f, "{binder}"),
             Self::RemovedArg => f.write_str("_REMOVED_ARG"),
             Self::Dict { entries, .. } => {
                 write!(f, "{{")?;

@@ -416,7 +416,7 @@ impl ConstructorOriginBindings {
                 self.bound.origins.insert(id, origin);
                 self.bound
                     .mutabilities
-                    .insert(id, ParamExpr::of_value(mutability.mut_argument()));
+                    .insert(id, mutability.mut_argument());
                 Ok(())
             }
             Some(existing) if existing == (origin, mutability) => Ok(()),
@@ -461,8 +461,8 @@ impl Checker {
     /// `ref` parameter's reference binder, or a bare `o: Origin`'s own),
     /// where upstream's call reads the caller's implicit `self_is_mut`,
     /// is that binder's `$origin_mut` read ([`Mutability::mut_argument`]),
-    /// and only an undecided one is [`CtValue::Deferred`] of the callee's
-    /// binder. A raw origin binder no bracket or place binds takes the
+    /// and only an undecided one is the callee's binder's own reference
+    /// ([`TyArg::deferred`]). A raw origin binder no bracket or place binds takes the
     /// binding of the sibling whose `_mlir_origin=` names it
     /// ([`ParamDecl::raw_origin_source`]), and so does the `mut=` binder it
     /// governs, as upstream infers both from that sibling's type.
@@ -513,7 +513,7 @@ impl Checker {
                         _ => None,
                     });
                     governed.map_or_else(
-                        || TyArg::deferred(decl.binder()),
+                        || TyArg::deferred(decl),
                         |id| {
                             TyArg::expr(match bracket.get(&source(id)) {
                                 Some(origin) => self.call_mutability_slot(decl, origin, None),
@@ -540,19 +540,42 @@ impl Checker {
     /// a static origin's `False`), else `bound`, the mutability a
     /// construction's arguments bound, when there is one, else the
     /// origin's own (a place's owner's). A mutability nothing decides
-    /// yet (an unbound origin's) or a binder out of scope decides (a `ref`
-    /// parameter's) is [`CtValue::Deferred`], following its origin as
-    /// `Origin::Unbound` and `Origin::Param` do; a `mut=` binder in scope
-    /// (`o: Origin[mut=m]`) decides it as its read, which the instance
-    /// holds, as upstream's does.
+    /// yet (an unbound origin's, or one a binder out of scope decides)
+    /// is `decl`'s own reference, the binder left undecided, following its
+    /// origin as `Origin::Unbound` and `Origin::Param` do; a `mut=` binder
+    /// in scope (`o: Origin[mut=m]`) decides it as its read, which the
+    /// instance holds, as upstream's does.
     pub(in crate::checker) fn origin_mutability_slot(
         &self,
         decl: &ParamDecl,
         origin: &Origin,
         bound: Option<Mutability>,
     ) -> ParamExpr {
+        self.slot_mutability(origin, bound)
+            .unwrap_or_else(|| decl.reference())
+    }
+
+    /// [`Self::origin_mutability_slot`]'s value where the origin, `bound`,
+    /// or a binder in scope decides it: `None` where nothing does yet, and
+    /// where a caller's implicit binder holds it as its `$origin_mut` read.
+    pub(in crate::checker) fn decided_mutability_slot(
+        &self,
+        origin: &Origin,
+        bound: Option<Mutability>,
+    ) -> Option<ParamExpr> {
+        self.slot_mutability(origin, bound)
+            .filter(|value| value.as_mut_argument().is_none())
+    }
+
+    /// [`Self::origin_mutability_slot`]'s value, `None` where nothing
+    /// decides it yet.
+    pub(in crate::checker) fn slot_mutability(
+        &self,
+        origin: &Origin,
+        bound: Option<Mutability>,
+    ) -> Option<ParamExpr> {
         let context = mojito_types::param_expr::ParamContext::detached();
-        match self.decided_slot_mutability(origin, bound) {
+        Some(match self.decided_slot_mutability(origin, bound) {
             Some(Mutability::Mutable) => context.value_argument(CtValue::Bool(true)),
             Some(Mutability::Immutable) => context.value_argument(CtValue::Bool(false)),
             Some(Mutability::Param(id))
@@ -568,13 +591,12 @@ impl Checker {
             Some(Mutability::Param(id))
                 if id.is_reference_binder() || self.is_bare_origin_binder(id) =>
             {
-                context.value_argument(Mutability::Param(id).mut_argument())
+                Mutability::Param(id).mut_argument()
             }
-            Some(Mutability::Param(_)) | None => origin.symbolic_cast_mutability().map_or_else(
-                || context.placeholder(CtValue::Deferred(decl.binder())),
-                |read| context.argument_node(read.clone()),
-            ),
-        }
+            Some(Mutability::Param(_)) | None => {
+                context.argument_node(origin.symbolic_cast_mutability()?.clone())
+            }
+        })
     }
 
     /// How a call of a callee declaring the whole list `binders`, with
@@ -583,8 +605,8 @@ impl Checker {
     /// binders in the types it substitutes: over the whole list, its `mut=`
     /// binders among them, as upstream's call binds every declared
     /// parameter, else over the argument view `decls` and its solutions
-    /// `arguments`. A `mut=` binder the call leaves open (a
-    /// [`CtValue::Deferred`] value) is listed for
+    /// `arguments`. A `mut=` binder the call leaves open (its own
+    /// reference, or a `$origin_mut` read) is listed for
     /// [`Self::defer_mutability_reads`].
     pub(in crate::checker) fn call_values(
         &self,
@@ -603,7 +625,7 @@ impl Checker {
             .enumerate()
             .filter(|(index, decl)| {
                 decl.is_origin_mutability_binder(binders)
-                    && (!whole || declared[*index].as_deferred().is_some())
+                    && (!whole || declared[*index].leaves_open(decl))
             })
             .map(|(_, decl)| decl.id().clone())
             .collect();
@@ -637,7 +659,7 @@ impl Checker {
     }
 
     /// The value a struct application's `mut=` slot `decl` holds when it
-    /// holds [`CtValue::Deferred`], read as its governed origin's
+    /// leaves it open ([`TyArg::leaves_open`]), read as its governed origin's
     /// mutability, as `Origin[mut=mut]` ties the two: the `Bool` or
     /// binder read the origin decides. `None`
     /// where nothing decides it yet (an unbound origin's).
@@ -657,8 +679,7 @@ impl Checker {
         else {
             return None;
         };
-        Some(self.origin_mutability_slot(decl, origin, None))
-            .filter(|value| value.as_deferred().is_none())
+        self.decided_mutability_slot(origin, None)
     }
 
     /// The value each origin `mut=` binder among `decls`, a callee's whole
@@ -668,6 +689,19 @@ impl Checker {
         decls: &[ParamDecl],
         bindings: &ConstructorOriginBindings,
     ) -> Vec<(mojito_types::param_expr::ParamId, ParamExpr)> {
+        self.own_origin_mutability_slots(decls, bindings)
+            .into_iter()
+            .map(|(id, value, _)| (id, value))
+            .collect()
+    }
+
+    /// [`Self::own_origin_mutabilities`], each with whether the origin
+    /// decides it ([`Self::decided_mutability_slot`]).
+    fn own_origin_mutability_slots(
+        &self,
+        decls: &[ParamDecl],
+        bindings: &ConstructorOriginBindings,
+    ) -> Vec<(mojito_types::param_expr::ParamId, ParamExpr, bool)> {
         ParamDecl::mutability_binders(decls)
             .filter_map(|decl| {
                 let governed = decls.iter().find_map(|candidate| match candidate {
@@ -684,6 +718,7 @@ impl Checker {
                 Some((
                     decl.id().clone(),
                     self.origin_mutability_slot(decl, origin, bound),
+                    self.decided_mutability_slot(origin, bound).is_some(),
                 ))
             })
             .collect()
@@ -707,10 +742,10 @@ impl Checker {
         decls: &[ParamDecl],
         bindings: &ConstructorOriginBindings,
     ) -> Vec<(String, ParamExpr)> {
-        self.own_origin_mutabilities(decls, bindings)
+        self.own_origin_mutability_slots(decls, bindings)
             .into_iter()
-            .filter(|(_, value)| value.as_deferred().is_none())
-            .filter_map(|(id, value)| {
+            .filter(|(_, _, decided)| *decided)
+            .filter_map(|(id, value, _)| {
                 decls
                     .iter()
                     .find(|decl| *decl.id() == id)
@@ -1099,7 +1134,7 @@ impl Checker {
             bindings
                 .bound
                 .mutabilities
-                .insert(id, ParamExpr::of_value(mutability.mut_argument()));
+                .insert(id, mutability.mut_argument());
         }
         for (index, actual) in bound {
             let Some(pattern) = params.get(*index) else {
@@ -1322,15 +1357,13 @@ impl Checker {
         origin: &Origin,
         bound: Option<Mutability>,
     ) -> ParamExpr {
-        match self.origin_mutability_slot(decl, origin, bound) {
-            value
-                if value.as_deferred().is_some()
-                    && let Some(Mutability::Param(id)) =
-                        self.decided_slot_mutability(origin, bound) =>
+        match self.slot_mutability(origin, bound) {
+            None if let Some(Mutability::Param(id)) =
+                self.decided_slot_mutability(origin, bound) =>
             {
-                ParamExpr::of_value(Mutability::Param(id).mut_argument())
+                Mutability::Param(id).mut_argument()
             }
-            value => value,
+            value => value.unwrap_or_else(|| decl.reference()),
         }
     }
 

@@ -124,7 +124,7 @@ pub fn ct_to_vm(value: &CtValue) -> Result<Value, RuntimeError> {
         | CtValue::PopFloatLiteral(_)
         | CtValue::KgenTarget(_)
         | CtValue::Generator(_) => Ok(Value::Attribute(value.clone())),
-        CtValue::Type(_) | CtValue::Trait(_) | CtValue::Deferred(_) | CtValue::RemovedArg => {
+        CtValue::Type(_) | CtValue::Trait(_) | CtValue::RemovedArg => {
             Err(RuntimeError::Unsupported(
                 "type-valued or symbolic values cannot cross into VM CTFE".to_string(),
             ))

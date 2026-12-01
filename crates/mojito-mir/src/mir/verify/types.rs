@@ -211,7 +211,9 @@ pub(super) fn types_compatible(found: &Ty, expected: &Ty) -> bool {
                 .zip(&expected_args)
                 .all(|(found, expected)| match (found, expected) {
                     (TyArg::Ty(found), TyArg::Ty(expected)) => types_compatible(found, expected),
-                    (TyArg::Val(_), TyArg::Val(_)) => arguments_compatible(found, expected),
+                    (TyArg::Val(_), TyArg::Val(_)) => {
+                        arguments_compatible(found, expected, found_name)
+                    }
                     _ => false,
                 })
         {
@@ -250,8 +252,10 @@ const fn mutability_weakens(found: Mutability, expected: Mutability) -> bool {
 /// Whether two compile-time arguments are one value at run time: equal, or
 /// a type or a list of them (a `VariadicPack`'s element types) that agrees
 /// by [`types_compatible`], so the origins it erases inside a struct's
-/// argument erase inside a type-valued one too.
-fn arguments_compatible(found: &TyArg, expected: &TyArg) -> bool {
+/// argument erase inside a type-valued one too. An undecided `mut=` slot
+/// of the struct declared by `owner` (its own binder's reference, or a
+/// caller's `$origin_mut` read) agrees with any, as an unbound origin does.
+fn arguments_compatible(found: &TyArg, expected: &TyArg, owner: &str) -> bool {
     if let (Some(found), Some(expected)) =
         (found.type_list_elements(), expected.type_list_elements())
     {
@@ -264,7 +268,7 @@ fn arguments_compatible(found: &TyArg, expected: &TyArg) -> bool {
     if let (Some(found), Some(expected)) = (found.spelled_value(), expected.spelled_value()) {
         return values_compatible(&found, &expected);
     }
-    found == expected || found.as_deferred().is_some() || expected.as_deferred().is_some()
+    found == expected || found.leaves_open_in(owner) || expected.leaves_open_in(owner)
 }
 
 fn values_compatible(found: &CtValue, expected: &CtValue) -> bool {
@@ -278,13 +282,7 @@ fn values_compatible(found: &CtValue, expected: &CtValue) -> bool {
                     .zip(expected)
                     .all(|(found, expected)| values_compatible(found, expected))
         }
-        // A deferred value (an unbound origin's `mut=`) agrees with any,
-        // as an unbound origin does.
-        (found, expected) => {
-            found == expected
-                || matches!(found, CtValue::Deferred(_))
-                || matches!(expected, CtValue::Deferred(_))
-        }
+        (found, expected) => found == expected,
     }
 }
 
@@ -762,12 +760,9 @@ pub(super) fn contains_type_param(ty: &Ty) -> bool {
                 mojito_types::types::TyArg::Ty(inner) => contains_type_param(inner),
                 // A symbolic value argument (`Counter[Self.length]` in an erased
                 // method's signature) is an ABI slot the instance binds.
-                argument @ mojito_types::types::TyArg::Val(_) => {
-                    argument.as_type_value().map_or_else(
-                        || argument.as_residual().is_some() || argument.as_deferred().is_some(),
-                        contains_type_param,
-                    )
-                }
+                argument @ mojito_types::types::TyArg::Val(_) => argument
+                    .as_type_value()
+                    .map_or_else(|| argument.as_residual().is_some(), contains_type_param),
                 mojito_types::types::TyArg::Origin(_) => false,
             })
         }

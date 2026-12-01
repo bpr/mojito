@@ -1275,7 +1275,7 @@ impl Checker {
                 .position(|candidate| candidate.id() == decl.id())
                 .filter(|_| whole)
                 .map(|index| &targs[index])
-                .filter(|argument| argument.is_value() && argument.as_deferred().is_none())
+                .filter(|argument| argument.is_value() && !argument.leaves_open(decl))
                 .cloned();
             let value = own.or_else(|| {
                 let governed = params.iter().find_map(|candidate| match candidate {
@@ -1287,8 +1287,7 @@ impl Checker {
                     _ => None,
                 })?;
                 let (_, origin) = origins.iter().find(|(id, _)| *id == governed)?;
-                Some(TyArg::expr(self.origin_mutability_slot(decl, origin, None)))
-                    .filter(|value| value.as_deferred().is_none())
+                self.decided_mutability_slot(origin, None).map(TyArg::expr)
             });
             let read = value.and_then(|value| value.value_expr());
             match read {
@@ -2784,7 +2783,7 @@ impl Checker {
             slot: index,
             id: binder.id().clone(),
             position,
-            value: value.map_or_else(|| TyArg::deferred(binder.binder()), TyArg::expr),
+            value: value.map_or_else(|| TyArg::deferred(binder), TyArg::expr),
         })
     }
 

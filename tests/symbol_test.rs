@@ -912,14 +912,12 @@ fn param_expr_closed_specialization_keys() {
         Ok("Holder$y3:Int$p6:origin".to_string())
     );
 
-    // A deferred slot, and a residual inside a type payload: direct and
-    // nested in an aggregate.
+    // A residual inside a type payload: direct and nested in an aggregate.
     let context = ParamContext::new();
     let n = context.decl_ref(ParamId::new("f", 0), "n", MetaTy::int());
     let buf = CtValue::Type(TyKind::Struct(SymbolRef::new("Buf"), vec![TyArg::expr(n)]).into());
     let open = [
         buf.clone(),
-        CtValue::Deferred(mojito::param_expr::ParamRef::unbound("callback")),
         CtValue::Tuple(vec![CtValue::Int(1), buf.clone()]),
         CtValue::Struct {
             name: SymbolRef::new("Extent"),

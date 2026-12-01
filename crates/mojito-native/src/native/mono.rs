@@ -541,11 +541,10 @@ fn argument_binding(argument: &TyArg) -> Option<ParamExpr> {
 
 /// The attribute a value binder takes of the parameter expression `expr`
 /// an argument holds: a residual itself, a closed value or placeholder its
-/// [`value_binding`]. `None` for a deferred slot.
+/// [`value_binding`].
 fn expr_binding(expr: &ParamExpr) -> Option<ParamExpr> {
     match expr.as_constant() {
         None => Some(expr.clone()),
-        Some(_) if expr.as_deferred().is_some() => None,
         Some(value) => value_binding(value.clone()),
     }
 }

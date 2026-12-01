@@ -529,7 +529,6 @@ fn fancy_struct_ty() -> TyKind {
                 CtValue::Dtype(Dtype::Float32),
                 CtValue::Dtype(Dtype::Float16),
                 CtValue::Type(Ty::int()),
-                CtValue::Deferred(test_binder("callback")),
                 CtValue::Dict {
                     spelling: Some(mojito_types::types::dict_type(Ty::int(), Ty::bool())),
                     entries: vec![(CtValue::Int(1), CtValue::Bool(true))],
@@ -2805,9 +2804,9 @@ fn param_expr_mir_round_trip() {
         params[0],
         TyKind::Struct(
             SymbolRef::new("Buf"),
-            vec![TyArg::deferred(
-                mojito_types::param_expr::ParamRef::unbound("callback")
-            )]
+            vec![undecided(mojito_types::param_expr::ParamRef::unbound(
+                "callback"
+            ))]
         )
     );
 
@@ -3458,7 +3457,7 @@ fn older_struct_instances_gain_their_mutability_arguments() {
     assert_eq!(
         reg_types.get(&1),
         Some(&instance(vec![
-            TyArg::deferred(mutability.binder()),
+            TyArg::deferred(&mutability),
             TyArg::Origin(Origin::Unbound),
         ]))
     );
@@ -4256,56 +4255,69 @@ fn constraint_binders_round_trip_and_read_from_older_artifacts() {
     assert_bound(&read_decls(&older));
 }
 
-/// Schema 1.5 carries the identity of the binder a deferred slot fills; an
-/// older artifact spells only its name, which reads as an unbound reference,
-/// or as the elaborator marker the name spells.
+/// The value argument of a binder no argument decides, as an older
+/// artifact's deferred slot reads: the binder's reference, of a kind the
+/// artifact did not record.
+fn undecided(binder: mojito_types::param_expr::ParamRef) -> TyArg {
+    TyArg::expr(ParamContext::detached().decl_ref(
+        binder.id,
+        &binder.name,
+        MetaTy::value(Ty::infer()),
+    ))
+}
+
+/// `text` with its one value argument `ct_expr(param_decl_ref { … })`
+/// spelled `spelling` instead.
+fn respell_reference(text: &str, spelling: &str) -> String {
+    let start = text
+        .find("ct_expr(param_decl_ref {")
+        .expect("a written reference");
+    let end = start + text[start..].find(" })").expect("the reference's end") + " })".len();
+    format!("{}{spelling}{}", &text[..start], &text[end..])
+}
+
+/// A binder no argument decides is its declaration reference, written as
+/// any residual is. An artifact older than schema 1.247 spells it as a
+/// `ct_deferred` slot, which reads as that reference; one older than 1.5
+/// spells only its name, which reads as an unbound reference.
 #[test]
-fn deferred_slots_round_trip_and_read_from_older_artifacts() {
-    let holder = |values: Vec<CtValue>| {
-        Ty::new(TyKind::Struct(
-            SymbolRef::new("Buf"),
-            values.into_iter().map(TyArg::value).collect::<Vec<_>>(),
-        ))
-    };
+fn deferred_slots_read_from_older_artifacts_as_references() {
     let program = program_with(vec![(
         "main".into(),
         function_with(
-            vec![holder(vec![CtValue::Deferred(test_binder("callback"))])],
+            vec![Ty::new(TyKind::Struct(
+                SymbolRef::new("Buf"),
+                vec![undecided(test_binder("callback"))],
+            ))],
             Vec::new(),
         ),
     )]);
     assert_reprints(&program);
     let text = write::program(&program);
+    assert!(!text.contains("ct_deferred"), "{text}");
     let read = |text: &str| {
         let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("parse artifact");
-        parsed.program.functions[0].1.reg_types[&0].clone()
+        let TyKind::Struct(_, arguments) = parsed.program.functions[0].1.reg_types[&0].kind()
+        else {
+            panic!("expected a struct type");
+        };
+        arguments[0].clone()
     };
-    let current = read(&text);
-    let TyKind::Struct(_, arguments) = current.kind() else {
-        panic!("expected a struct type");
-    };
-    assert!(matches!(
-        &arguments[0],
-        argument if argument.as_deferred().is_some_and(|binder| binder.id == test_id("callback"))
-    ));
-
-    let older = text
-        .replacen("mojito-mir 1.10", "mojito-mir 1.4", 1)
-        .replace(
-            "ct_deferred(binder { owner: \"$test:callback\", slot: 0, name: callback })",
-            "ct_deferred(callback)",
-        );
-    assert_ne!(older.replacen("mojito-mir 1.4", "mojito-mir 1.10", 1), text);
-    let earlier = read(&older);
-    let TyKind::Struct(_, arguments) = earlier.kind() else {
-        panic!("expected a struct type");
-    };
-    assert!(matches!(
-        &arguments[0],
-        argument if argument
-            .as_deferred()
-            .is_some_and(|binder| binder.is_unbound() && &*binder.name == "callback")
-    ));
+    assert_eq!(read(&text), undecided(test_binder("callback")));
+    let current = format!("mojito-mir 1.{}", crate::mir::text::VERSION_MINOR);
+    let older = respell_reference(
+        &text.replacen(&current, "mojito-mir 1.246", 1),
+        "ct_deferred(binder { owner: \"$test:callback\", slot: 0, name: callback })",
+    );
+    assert_eq!(read(&older), undecided(test_binder("callback")));
+    let oldest = respell_reference(
+        &text.replacen(&current, "mojito-mir 1.4", 1),
+        "ct_deferred(callback)",
+    );
+    assert_eq!(
+        read(&oldest),
+        undecided(mojito_types::param_expr::ParamRef::unbound("callback"))
+    );
 }
 
 /// Schema 1.185 withdraws the elaborator markers: neither `ct_marker` nor
@@ -4317,14 +4329,13 @@ fn withdrawn_elaborator_markers_do_not_load() {
         function_with(
             vec![Ty::new(TyKind::Struct(
                 SymbolRef::new("Buf"),
-                vec![TyArg::deferred(test_binder("callback"))],
+                vec![undecided(test_binder("callback"))],
             ))],
             Vec::new(),
         ),
     )]);
-    let text = write::program(&program);
-    let binder = "ct_deferred(binder { owner: \"$test:callback\", slot: 0, name: callback })";
-    assert!(text.contains(binder));
+    let current = format!("mojito-mir 1.{}", crate::mir::text::VERSION_MINOR);
+    let text = write::program(&program).replacen(&current, "mojito-mir 1.246", 1);
     for (spelling, message) in [
         (
             "ct_marker(marker_local)",
@@ -4340,7 +4351,7 @@ fn withdrawn_elaborator_markers_do_not_load() {
         ),
     ] {
         let error = artifact(
-            text.replace(binder, spelling).as_bytes(),
+            respell_reference(&text, spelling).as_bytes(),
             "unit.mir".to_string(),
         )
         .expect_err("a withdrawn marker must not load");

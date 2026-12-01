@@ -596,12 +596,9 @@ fn names_parameter(argument: &TyArg, decl: &ParamDecl) -> bool {
             matches!(decl, ParamDecl::Origin { origin: declared, .. } if declared == origin)
         }
         TyArg::Origin(_) => false,
-        value @ TyArg::Val(_) => match (value.as_residual(), value.as_deferred()) {
-            (Some(expr), _) => {
-                matches!(expr.kind(), ParamKind::DeclRef(reference) if reference.id == *id)
-            }
-            (_, Some(binder)) => binder.id == *id,
-            _ => decl
+        value @ TyArg::Val(_) => match value.as_decl_ref() {
+            Some(binder) => binder.id == *id,
+            None => decl
                 .pack_value()
                 .is_some_and(|pack| value.as_value() == Some(&pack)),
         },

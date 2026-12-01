@@ -126,14 +126,15 @@ impl ParamContext {
 
     /// The constant node a value argument holds for `value`, a closed value
     /// or a placeholder: a removed argument's slot (upstream's
-    /// `_REMOVED_ARG`), a binder's deferred slot (R2776), a function symbol
-    /// whose arguments name a binder (R2152), or a tuple of these.
-    /// [`Self::constant`] rejects the last three as symbolic; a value
-    /// argument holds them as constants until each has its own node.
+    /// `_REMOVED_ARG`), a function symbol whose arguments name a binder
+    /// (R2152), or a tuple of these. [`Self::constant`] rejects the last
+    /// two as symbolic; a value argument holds them as constants until
+    /// each has its own node. A binder no argument decides is its own
+    /// declaration reference ([`Self::decl_ref`]), never a constant.
     pub fn placeholder(&self, value: CtValue) -> ParamExpr {
         debug_assert!(
             is_placeholder(&value) || !crate::types::ct_value_is_symbolic(&value),
-            "a placeholder is a deferred slot, a removed argument, or a function symbol: {value}"
+            "a placeholder is a removed argument or a function symbol: {value}"
         );
         self.make(MetaTy::of_value(&value), ParamKind::Constant(value))
     }
@@ -4109,12 +4110,21 @@ impl ParamExpr {
         }
     }
 
-    /// The binder whose deferred slot this placeholder is.
-    pub fn as_deferred(&self) -> Option<&ParamRef> {
-        match self.as_constant() {
-            Some(CtValue::Deferred(binder)) => Some(binder),
-            _ => None,
-        }
+    /// The origin binder's mutability this is a caller's `$origin_mut`
+    /// read of ([`crate::origin::Mutability::mut_argument`]).
+    pub fn as_mut_argument(&self) -> Option<crate::origin::Mutability> {
+        self.as_decl_ref()
+            .and_then(crate::origin::Mutability::of_mut_argument)
+    }
+
+    /// Whether this argument of the binder `id` leaves it open: it is the
+    /// binder's own reference, which no argument decides yet, or a
+    /// caller's `$origin_mut` read
+    /// ([`crate::origin::Mutability::mut_argument`]), which the origin
+    /// beside it decides.
+    pub fn leaves_open(&self, id: &ParamId) -> bool {
+        self.as_decl_ref().is_some_and(|binder| binder.id == *id)
+            || self.as_mut_argument().is_some()
     }
 
     /// Whether this is a removed argument's placeholder.
@@ -4546,7 +4556,8 @@ impl From<ParamExpr> for ParamEval {
 pub enum ParamKind {
     /// A closed value: no free parameter occurs in it, its type, or below it.
     /// A placeholder ([`ParamContext::placeholder`]) is the exception: a
-    /// deferred slot, or a function symbol over a binder, held as a constant.
+    /// removed argument, or a function symbol over a binder, held as a
+    /// constant.
     Constant(CtValue),
     /// A declared parameter of an enclosing declaration.
     DeclRef(ParamRef),
@@ -5352,11 +5363,8 @@ impl MetaTy {
                 .into(),
             ),
             CtValue::Generator(generator) => Self::value(generator.ty()),
-            // A deferred slot has no value yet, so no domain either; a
-            // function symbol does not carry its signature.
-            CtValue::FuncSymbol(_) | CtValue::Deferred(_) | CtValue::RemovedArg => {
-                Self::value(Ty::infer())
-            }
+            // A function symbol does not carry its signature.
+            CtValue::FuncSymbol(_) | CtValue::RemovedArg => Self::value(Ty::infer()),
         }
     }
 
@@ -7399,7 +7407,7 @@ impl crate::types::TyRewrite for Answering<'_> {
 /// these and closed values.
 fn is_placeholder(value: &CtValue) -> bool {
     match value {
-        CtValue::Deferred(_) | CtValue::RemovedArg | CtValue::FuncSymbol(_) => true,
+        CtValue::RemovedArg | CtValue::FuncSymbol(_) => true,
         CtValue::Tuple(values) => values
             .iter()
             .all(|value| is_placeholder(value) || !crate::types::ct_value_is_symbolic(value)),

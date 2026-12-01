@@ -699,8 +699,7 @@ pub(super) fn verify_param_arguments(
             && !infer_only
             && !variadic
             && declaration.is_argument_binder(declarations)
-            && !instantiated_at(index)
-                .is_some_and(|argument| argument.is_value() && argument.as_deferred().is_none())
+            && !instantiated_at(index).is_some_and(TyArg::is_value)
         {
             errors.push(format!(
                 "{prefix}: required compile-time value parameter '{name}' is missing"

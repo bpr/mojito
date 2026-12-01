@@ -217,7 +217,7 @@ pub(super) fn generic_argument_maps(
             // A value the call leaves to the elaborated instance (an
             // origin's `mut=` the caller's binders decide) binds nothing
             // here.
-            (_, argument) if argument.as_deferred().is_some() => {}
+            (_, argument) if argument.leaves_open(declaration) => {}
             // An argument with no binding (an aggregate holding a deferred
             // slot) binds nothing, so its references stay.
             (

@@ -1891,8 +1891,15 @@ CtValue::Tuple
 CtValue::List
 CtValue::Type
 CtValue::FuncSymbol // a thin function's symbol, `#kgen.func.symbol`; part of identity
-CtValue::Deferred  // a slot whose value arrives later; not part of identity
 ```
+
+A binder no argument decides yet is its own declaration reference
+(`ParamKind::DeclRef`, `TyArg::deferred`), as upstream's undecided
+parameter is its `#kgen.param.decl.ref`: the same node the declaration's
+own `Self` holds at the slot, never a constant. `TyArg::defers` asks
+whether an argument is its slot's own reference, and `TyArg::leaves_open`
+(`ParamExpr::leaves_open`) adds a caller's `$origin_mut` read, which the
+origin beside it decides.
 
 A residual parameter expression is never a `CtValue`: a type's value
 argument (`TyArg::Val`) holds a `ParamExpr`, a closed value as its constant
@@ -2048,8 +2055,9 @@ second expression tree.
   `comptime` member's clause (a struct's witness or a trait's requirement)
   compiles with the member's own binders open (`Checker::member_clauses`),
   and a conformance check restates the requirement's clause over the
-  witness's binders slot by slot (`rebind_slots`). A deferred slot (`CtValue::Deferred`)
-  carries the `ParamRef` of the binder whose slot it fills, taken from the
+  witness's binders slot by slot (`rebind_slots`). A deferred slot (the
+  binder's own declaration reference, `TyArg::deferred`) carries the
+  `ParamRef` of the binder whose slot it fills, taken from the
   declaration at each site the checker builds one, so the Tuple closedness
   check (`ClosingBinders`) counts it as bound only by that binder. A pack query
   (`ParamKind::PackQuery`) takes its pack as an operand, as upstream's
@@ -2444,14 +2452,19 @@ a checker-instantiated `call.indirect`, and a subscript's
 carries one argument per declared binder, an empty application included,
 and a call naming an instance, which declares none, carries none. Each
 top-level argument is closed or open only over the caller's own binders:
-the rule rejects an `origin_unbound` slot, and a `ct_deferred` one other
-than the caller-open `$origin_mut` read (`Mutability::of_mut_argument`),
-since the elaborator substitutes neither, a `__copyinit__` or
-`__moveinit__` call's application included. A placeholder nested in an
-argument's own type (`types::nested_placeholder`, `T = Span[mut, Int, _]`)
-is rejected the same way, one finding per argument with its own message
-("leaves a placeholder (kind) nested in its compile-time argument `T`"),
-since the substitution closes it no more than a top-level one. An argument
+the rule rejects an `origin_unbound` slot, since the elaborator
+substitutes none, a `__copyinit__` or `__moveinit__` call's application
+included. An unbound origin nested in an argument's own type
+(`types::nested_placeholder`, `T = Span[False, Int, _]`) is rejected the
+same way, one finding per argument with its own message ("leaves a
+placeholder (kind) nested in its compile-time argument `T`"), since the
+substitution closes it no more than a top-level one. A binder the
+application leaves undecided is the callee's own declaration reference,
+which names no binder of the caller's, so the scope rule
+(`verify::scope`) reports it, top-level or nested; outside an
+application the scope rule admits a struct's or associated member's own
+binder at its own `mut=` slot beside an unbound origin
+(`TyArg::leaves_open_in`). An argument
 whose view conversion the solve's type binders decide (`List[Int]` at
 `elems: Span[T, _]`) and a compile-time argument a conversion builds (a
 list display at `Span[Scalar[dtype], _]`, over compile-time memory's
@@ -3750,8 +3763,8 @@ mutability where the checker decides it (a place's owner's, a cast's or a
 static origin's `False`, an explicit `mut=` keyword's value), and
 the read of the enclosing `mut=` binder that decides it (`Span[m, Int, o]`
 in `def f[m: Bool, //, o: Origin[mut=m]](s: Span[Int, o])`, whose signature
-scope holds `m`), and `CtValue::Deferred` naming the struct's own binder
-where neither does, which is to the `mut=` value what `Origin::Unbound` is
+scope holds `m`), and the struct's own binder's reference
+(`TyArg::deferred`) where neither does, which is to the `mut=` value what `Origin::Unbound` is
 to the origin: an unbound origin's, a `ref` parameter's, and `Self`'s own
 in a struct body. A call binds its callee's `mut=` binders over the whole
 declared list (`Checker::call_values`, from `declared_call_arguments`) in

@@ -1756,7 +1756,7 @@ impl Checker {
                     to_out.push(TyArg::Ty(b));
                 }
                 (TyArg::Val(_), TyArg::Val(_))
-                    if from_deferred[index].as_deferred().is_some()
+                    if from_deferred[index].as_decl_ref().is_some()
                         && from_deferred[index] != *a
                         && to_deferred[index] != *b
                         && !matches!(
@@ -2184,7 +2184,7 @@ impl Checker {
             .chain(&selected.own_decls)
             .zip(&mut instantiated)
         {
-            if argument.as_deferred().is_some()
+            if argument.leaves_open(decl)
                 && let Some((_, value)) = selected
                     .own_mutabilities
                     .iter()
@@ -3794,7 +3794,7 @@ fn instance_with_origin(
                 ParamDecl::Origin { origin: slot, .. },
                 TyArg::Origin(mojito_types::origin::Origin::Unbound),
             ) if *slot == id => TyArg::Origin(origin.clone()),
-            (_, argument) if argument.as_deferred().is_some() && governing == Some(decl.id()) => {
+            (_, argument) if argument.leaves_open(decl) && governing == Some(decl.id()) => {
                 TyArg::expr(mutability(decl))
             }
             _ => argument.clone(),

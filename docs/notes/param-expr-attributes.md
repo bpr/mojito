@@ -42,11 +42,12 @@ runtime `Ty`, so it has no place in that lattice.
 - A residual is never a `CtValue`. A type's value argument holds a
   `ParamExpr` (`TyArg::Val`), a closed one as its constant node, so a type
   argument has one representation of each constant.
-- `CtValue::Deferred(ParamRef)` is a slot whose value arrives later and takes
-  no part in generic identity: a callable-value parameter the VM reifies, or a
-  value argument only the elaborator can fold under source validation. It
-  names the binder whose slot it fills by identity, is not a reference to a
-  parameter in scope, and never enters a specialization key.
+- A slot whose value arrives later (a callable-value parameter the VM
+  reifies, an origin's undecided `mut=`, a struct's own unbound argument)
+  is no `CtValue`: it is the binder's own declaration reference
+  (`ParamKind::DeclRef`, `TyArg::deferred`), as upstream's undecided
+  parameter is its `#kgen.param.decl.ref`. Since schema 1.247 it is
+  written as any residual is.
 - `CtValue::Marker(CtMarker)` is an elaborator-private classification of a
   name (a runtime local, a declared struct name, an origin parameter of the
   struct being walked). It stands for no parameter and no value.
@@ -341,7 +342,8 @@ The writer prints schema 1.1; the reader accepts 1.0 and 1.1
 
 ```text
 ct_expr(<param-expr>)          a residual value argument
-ct_deferred(name)              a deferred slot (a `binder` record from 1.5)
+ct_deferred(name)              before 1.247, a deferred slot (a `binder`
+                               record from 1.5); read as its reference
 dependent_parameter(<param-expr>)
 
 param_constant(<ct-value>)
@@ -369,7 +371,7 @@ Parsing re-enters the constructors, so a parsed expression is canonical
 whatever order the text spelled it in, and a `param_expr`'s recorded type must
 be the type it builds to. A 1.0 artifact's `ct_param(name)` translates through
 the value parameters the artifact declares: exactly one declared type gives a
-typed reference, none gives a deferred slot in value position and an error in
+typed reference, none gives an unbound reference in value position and an error in
 expression position, and several are an error — a 1.0 reference carries
 nothing that chooses. 1.0 forms in a 1.1 artifact are errors.
 

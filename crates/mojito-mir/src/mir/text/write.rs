@@ -3151,7 +3151,6 @@ fn ct_value(value: &CtValue) -> String {
                 ("body", param_expr(&generator.body)),
             ],
         ),
-        CtValue::Deferred(v) => positional("ct_deferred", &binder_ref(v)),
         CtValue::RemovedArg => "ct_removed_arg".into(),
         CtValue::None => "ct_none".into(),
     }

@@ -532,8 +532,9 @@ stored it, through `ParamExpr::into_held_value`, which D7 deleted
       node (R2767).
   - **G, second half (landed, 2026-12-01, R2768).** The payload is a
     `ParamExpr`. A closed argument is a constant node, a placeholder a
-    constant node built by `ParamContext::placeholder` (a deferred slot
-    is R2776's, a function symbol over a binder R2152's), and
+    constant node built by `ParamContext::placeholder` (a function symbol
+    over a binder is R2152's; a deferred slot is its binder's reference
+    since R2776), and
     `CtValue::Expr` and `ParamExpr::into_value` are deleted. A type member
     oracle answers a `ParamExpr`. Output, instance names, and MIR text are
     unchanged; `PACKAGE_FORMAT` 298. A closed argument's attribute type is
@@ -561,11 +562,9 @@ stored it, through `ParamExpr::into_held_value`, which D7 deleted
 
 ## Out of scope
 
-- **`CtValue::Deferred`** (35 constructions in 31 files). It is the
-  declared-slot placeholder, used for `mut` binders, a struct's own unbound
-  arguments, and origins in type views. It is not an evaluator, and it
-  belongs with the binder representation, not with D. D4 removes its
-  callable-binder use.
+- **The deferred slot.** `CtValue::Deferred` is gone (R2776): a binder no
+  argument decides is its own declaration reference, as upstream's is.
+  D4 removes its callable-binder use.
 - **Lifted thunks** (`$comptime$<owner>$c<k>`, `lifted_application`). MIR
   lifts a body's compile-time expression that is not a bare call into a
   function the elaborator runs. Upstream composes the attribute instead.

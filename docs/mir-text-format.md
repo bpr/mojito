@@ -25,10 +25,10 @@ which may be generic; it is always elaborated before it runs.
 Every artifact begins with exactly:
 
 ```text
-mojito-mir 1.246
+mojito-mir 1.247
 ```
 
-The writer emits 1.246. The reader accepts 1.0 through 1.246; *Schema 1.0*
+The writer emits 1.247. The reader accepts 1.0 through 1.247; *Schema 1.0*
 below says how a 1.0 artifact is read, and *Binder identity* under *Types*
 how a binder without an identity is.
 
@@ -1475,6 +1475,16 @@ closure-origin upgrade and the 1.232, 1.233, and 1.235 `ref`-field
 upgrades are gone with it. The checked field and interface records drop
 their `ref`-field facts, so the package format moves to
 `mojito-package 288` (R2668).
+
+Schema 1.247 writes a binder no argument decides as its declaration
+reference, `ct_expr(param_decl_ref { … })`, as upstream's undecided
+parameter is its `#kgen.param.decl.ref`, where it was a `ct_deferred`
+slot; an origin binder's implicit `$origin_mut` read is the reference's
+`Bool`-typed form. A reader reads an older artifact's `ct_deferred` in a
+value argument as that reference (of an unrecorded kind, but for an
+`$origin_mut` read), and rejects one anywhere else, where no constant can
+hold it. `CtValue::Deferred` is gone, so the package format moves to
+`mojito-package 299` (R2776).
 
 A value argument is held as its parameter expression, a constant node
 when closed, where it was a compile-time value wrapping a residual. The

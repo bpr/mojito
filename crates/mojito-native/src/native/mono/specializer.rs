@@ -3036,7 +3036,7 @@ impl<'a> Specializer<'a> {
                 }
                 // A deferred slot binds nothing, so a read of the binder
                 // fails as unresolved.
-                (ParamDecl::Value { .. }, argument) if argument.as_deferred().is_some() => {}
+                (ParamDecl::Value { .. }, argument) if argument.leaves_open(decl) => {}
                 (ParamDecl::Value { .. }, argument)
                     if let Some(value) = argument_binding(argument) =>
                 {

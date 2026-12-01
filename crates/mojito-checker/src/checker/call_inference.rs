@@ -2495,7 +2495,7 @@ impl Checker {
                 (ParamDecl::Type { variadic: true, .. }, _) => return None,
                 // A deferred callable-value slot is not part of the key; a
                 // residual value names no clone at all (`mangle` refuses it).
-                (_, argument) if argument.as_deferred().is_some() => continue,
+                (_, argument) if argument.leaves_open(decl) => continue,
                 (ParamDecl::Type { .. }, TyArg::Ty(ty)) => {
                     values.push(CtValue::Type(ty.clone()));
                 }
@@ -3436,7 +3436,7 @@ impl Checker {
                             if open.contains(decl.id())
                                 && !matches!(argument.as_value(), Some(CtValue::Bool(_))) =>
                         {
-                            TyArg::deferred(decl.binder())
+                            TyArg::deferred(decl)
                         }
                         argument => argument.clone(),
                     })

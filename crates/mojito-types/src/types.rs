@@ -1658,7 +1658,7 @@ impl Ty {
         Self::new(TyKind::Struct(
             SymbolRef::from(LangItem::Pointer),
             vec![
-                TyArg::value(mutability.mut_argument()),
+                TyArg::expr(mutability.mut_argument()),
                 TyArg::Ty(element),
                 TyArg::Origin(origin),
                 address_space.into_argument(),
@@ -4225,7 +4225,7 @@ impl ParamDecl {
     /// whose arguments are `instance`: the instance's, one per struct
     /// parameter, then a value for each own parameter the instance does not
     /// spell, an origin binder's [`Origin::Unbound`](crate::origin::Origin::Unbound)
-    /// and any other's [`CtValue::Deferred`], arriving with the elaborated
+    /// and any other's own reference ([`TyArg::deferred`]), arriving with the elaborated
     /// call. `instance` as it stands when it spells more than `decls`.
     pub fn constructor_call_arguments(decls: &[Self], instance: &[TyArg]) -> Vec<TyArg> {
         if instance.len() >= decls.len() {
@@ -4236,7 +4236,7 @@ impl ParamDecl {
             .cloned()
             .chain(decls[instance.len()..].iter().map(|decl| match decl {
                 Self::Origin { .. } => TyArg::Origin(crate::origin::Origin::Unbound),
-                _ => TyArg::deferred(decl.binder()),
+                _ => TyArg::deferred(decl),
             }))
             .collect()
     }
@@ -4269,10 +4269,9 @@ impl ParamDecl {
                 if decl.is_origin() {
                     TyArg::Origin(origins.next().unwrap_or(crate::origin::Origin::Unbound))
                 } else if decl.is_origin_mutability_binder(decls) {
-                    TyArg::deferred(decl.binder())
+                    TyArg::deferred(decl)
                 } else {
-                    view.next()
-                        .unwrap_or_else(|| TyArg::deferred(decl.binder()))
+                    view.next().unwrap_or_else(|| TyArg::deferred(decl))
                 }
             })
             .collect();
@@ -4312,10 +4311,10 @@ impl ParamDecl {
     /// The value an origin's `mut=` binder `decl` holds in an instance whose
     /// origin argument is `origin`, where the origin alone decides it
     /// ([`crate::origin::Origin::static_mutability`]), and
-    /// [`CtValue::Deferred`] otherwise.
+    /// the binder's own reference ([`TyArg::deferred`]) otherwise.
     pub fn static_mutability_slot(decl: &Self, origin: &crate::origin::Origin) -> TyArg {
         origin.static_mutability().map_or_else(
-            || TyArg::deferred(decl.binder()),
+            || TyArg::deferred(decl),
             |mutable| TyArg::value(CtValue::Bool(mutable)),
         )
     }
@@ -4882,6 +4881,18 @@ impl ParamDecl {
         )
     }
 
+    /// A reference to this binder (`#kgen.param.decl.ref`), of the kind
+    /// [`Self::binder_meta`] declares: a read of it in its scope, and the
+    /// value its own slot holds while no argument decides it
+    /// ([`TyArg::deferred`]).
+    pub fn reference(&self) -> ParamExpr {
+        ParamContext::detached().decl_ref(
+            self.id().clone(),
+            self.name().trim_start_matches('*'),
+            self.binder_meta(),
+        )
+    }
+
     /// This binder spelled `name` instead, as a diagnostic about a pack's
     /// list binder names the pack.
     #[must_use]
@@ -5056,7 +5067,7 @@ impl std::hash::Hash for TyArg {
 /// residual ([`Self::type_list`]).
 impl TyArg {
     /// A value argument holding the closed value or placeholder
-    /// ([`CtValue::Deferred`], [`CtValue::RemovedArg`]) `value`.
+    /// ([`CtValue::RemovedArg`], a function symbol over a binder) `value`.
     pub fn value(value: CtValue) -> Self {
         debug_assert!(
             !is_open_type_tuple(&value),
@@ -5114,9 +5125,12 @@ impl TyArg {
             .map(|elements| elements.into_iter().map(Self::Val).collect())
     }
 
-    /// The value argument a binder no argument decides yet holds.
-    pub fn deferred(binder: ParamRef) -> Self {
-        Self::held(CtValue::Deferred(binder))
+    /// The value argument a binder no argument decides yet holds: its own
+    /// declaration reference, as upstream's undecided parameter is its
+    /// `#kgen.param.decl.ref`, the argument the declaration's own `Self`
+    /// holds at the slot ([`ParamDecl::own_argument`]).
+    pub fn deferred(decl: &ParamDecl) -> Self {
+        Self::expr(decl.reference())
     }
 
     /// The parameter expression this value argument holds, a placeholder's
@@ -5166,12 +5180,44 @@ impl TyArg {
         self.as_expr()?.spelled_value()
     }
 
-    /// The binder whose deferred slot this value argument is.
-    pub fn as_deferred(&self) -> Option<&ParamRef> {
-        match self.as_value() {
-            Some(CtValue::Deferred(binder)) => Some(binder),
-            _ => None,
-        }
+    /// The binder this value argument is exactly a reference to
+    /// (`#kgen.param.decl.ref`): a binder of an enclosing declaration, or
+    /// the slot's own binder no argument decides yet ([`Self::defers`]).
+    pub fn as_decl_ref(&self) -> Option<&ParamRef> {
+        self.as_expr()?.as_decl_ref()
+    }
+
+    /// Whether this value argument leaves `decl`, the binder whose slot it
+    /// fills, undecided: it is that binder's own reference
+    /// ([`Self::deferred`]), as upstream binds an undecided parameter to
+    /// itself.
+    pub fn defers(&self, decl: &ParamDecl) -> bool {
+        self.as_decl_ref()
+            .is_some_and(|binder| binder.id == *decl.id())
+    }
+
+    /// Whether this value argument leaves `decl` open ([`ParamExpr::leaves_open`]).
+    pub fn leaves_open(&self, decl: &ParamDecl) -> bool {
+        self.as_expr()
+            .is_some_and(|expr| expr.leaves_open(decl.id()))
+    }
+
+    /// [`Self::leaves_open`] of an argument of an application of the
+    /// declaration `owner` (a struct, or an associated member, whose
+    /// binders a struct's declaration owns as `Struct.Member`) whose
+    /// slot's declaration is not at hand: a reference to any of `owner`'s
+    /// own binders, or a caller's `$origin_mut` read.
+    pub fn leaves_open_in(&self, owner: &str) -> bool {
+        let owner = struct_template(owner);
+        self.as_decl_ref().is_some_and(|binder| {
+            *binder.id.owner == *owner
+                || binder
+                    .id
+                    .owner
+                    .strip_suffix(owner)
+                    .is_some_and(|base| base.ends_with('.'))
+                || crate::origin::Mutability::of_mut_argument(binder).is_some()
+        })
     }
 
     /// The closed `Bool` this value argument holds.
@@ -5189,13 +5235,17 @@ impl TyArg {
 
     /// The parameter expression this value argument denotes, the one a
     /// value binder bound to it takes: a residual itself, a closed value its
-    /// constant, a type its shape. `None` for a placeholder or a type or
-    /// origin argument.
+    /// constant, a type its shape. `None` for a placeholder, a caller's
+    /// `$origin_mut` read (an implicit binder no declaration in scope
+    /// declares, so no binding environment binds it), or a type or origin
+    /// argument.
     pub fn value_expr(&self) -> Option<ParamExpr> {
         match self {
             Self::Val(expr)
                 if expr.as_constant().is_some_and(|value| {
                     !matches!(value, CtValue::Type(_)) && ct_value_is_symbolic(value)
+                }) || expr.as_decl_ref().is_some_and(|binder| {
+                    crate::origin::Mutability::of_mut_argument(binder).is_some()
                 }) =>
             {
                 None
@@ -5301,7 +5351,8 @@ impl TyArg {
     /// The value argument holding `value` in its one form: a type with a
     /// free parameter is its type node ([`ParamContext::type_shape`]), as
     /// upstream's attribute over a parameter is, and any other value its
-    /// constant node, a placeholder's built by [`ParamContext::placeholder`].
+    /// constant node, a placeholder's built by [`ParamContext::placeholder`]
+    /// (a removed argument, or a function symbol over a binder).
     fn held(value: CtValue) -> Self {
         Self::Val(ParamContext::detached().value_argument(value))
     }
@@ -6032,7 +6083,7 @@ pub fn defer_mutability_reads<'a>(
         let Some(params) = decls_of(name) else {
             return arguments;
         };
-        let deferred: Vec<Option<ParamRef>> = ParamDecl::aligned_pairs(params, &arguments)
+        let deferred: Vec<Option<&ParamDecl>> = ParamDecl::aligned_pairs(params, &arguments)
             .map(|(decl, argument)| match argument.as_residual() {
                 Some(read)
                     if decl.is_origin_mutability_binder(params)
@@ -6041,7 +6092,7 @@ pub fn defer_mutability_reads<'a>(
                             .iter()
                             .any(|reference| open.contains(&reference.id)) =>
                 {
-                    Some(decl.binder())
+                    Some(decl)
                 }
                 _ => None,
             })
@@ -6121,7 +6172,8 @@ pub fn bind_instance_mutabilities<'a>(
             .map(|index| &arguments[index]);
         match argument {
             Some(argument @ TyArg::Val(_))
-                if argument.as_residual().is_some() || !argument.is_symbolic() =>
+                if !argument.leaves_open(decl)
+                    && (argument.as_residual().is_some() || !argument.is_symbolic()) =>
             {
                 bindings.bind(decl.id().clone(), context.intern(&argument.value_expr()?));
             }
@@ -6191,7 +6243,7 @@ pub fn defer_mutability_arguments(decls: &[ParamDecl], arguments: Vec<TyArg>) ->
         .zip(arguments)
         .map(|(decl, argument)| {
             if decl.is_origin_mutability_binder(decls) {
-                TyArg::deferred(decl.binder())
+                TyArg::deferred(decl)
             } else {
                 argument
             }
@@ -6233,7 +6285,7 @@ pub fn defer_origin_decided_mutability(decls: &[ParamDecl], arguments: Vec<TyArg
         .zip(decided)
         .map(|((decl, argument), decided)| {
             if decided {
-                TyArg::deferred(decl.binder())
+                TyArg::deferred(decl)
             } else {
                 argument
             }
@@ -6530,12 +6582,13 @@ fn canonical_pointer_application(kind: &TyKind) -> Option<Ty> {
     };
     let mutability = match (mutable.as_value(), mutable.as_residual()) {
         (Some(CtValue::Bool(mutable)), _) => crate::origin::Mutability::of(*mutable),
-        (Some(CtValue::Deferred(binder)), _)
-            if let Some(mutability) = crate::origin::Mutability::of_mut_argument(binder) =>
+        (_, Some(expr))
+            if let Some(mutability) = expr
+                .as_decl_ref()
+                .and_then(crate::origin::Mutability::of_mut_argument) =>
         {
             mutability
         }
-        (Some(CtValue::Deferred(_)), _) => symbolic()?,
         (_, Some(expr)) => match expr.as_constant() {
             Some(CtValue::Bool(mutable)) => crate::origin::Mutability::of(*mutable),
             Some(_) => return None,
@@ -6564,7 +6617,7 @@ fn raw_pointer(
     Ty(Arc::new(TyNode::new(TyKind::Struct(
         SymbolRef::from(LangItem::Pointer),
         vec![
-            TyArg::value(mutability.mut_argument()),
+            TyArg::expr(mutability.mut_argument()),
             TyArg::Ty(element),
             TyArg::Origin(origin),
             address_space.into_argument(),
@@ -6610,10 +6663,9 @@ fn pointer_arguments(kind: &TyKind) -> Option<PointerArguments<'_>> {
     if name != LangItem::Pointer.linked() {
         return None;
     }
-    let mutability = match mutable.as_value()? {
-        CtValue::Bool(mutable) => crate::origin::Mutability::of(*mutable),
-        CtValue::Deferred(binder) => crate::origin::Mutability::of_mut_argument(binder)?,
-        _ => return None,
+    let mutability = match mutable.as_bool() {
+        Some(mutable) => crate::origin::Mutability::of(mutable),
+        None => crate::origin::Mutability::of_mut_argument(mutable.as_decl_ref()?)?,
     };
     Some(PointerArguments {
         mutability,
@@ -6849,7 +6901,7 @@ pub fn coerces(from: &Ty, to: &Ty) -> bool {
         (TyKind::Struct(an, aargs), TyKind::Struct(bn, bargs))
             if !from.is_pointer() && !to.is_pointer() =>
         {
-            an == bn && arguments_coerce(aargs, bargs, &crate::origin::Origin::coerces_to)
+            an == bn && arguments_coerce(aargs, bargs, &crate::origin::Origin::coerces_to, an)
         }
         // An associated application compares its whole list as a struct
         // application does, its origins exactly: an associated
@@ -6868,7 +6920,18 @@ pub fn coerces(from: &Ty, to: &Ty) -> bool {
         ) => {
             from_name == to_name
                 && coerces(from_base, to_base)
-                && arguments_coerce(from_args, to_args, &PartialEq::eq)
+                && arguments_coerce(
+                    from_args,
+                    to_args,
+                    &PartialEq::eq,
+                    &format!(
+                        "{}.{from_name}",
+                        match from_base.kind() {
+                            TyKind::Struct(base, _) => struct_template(base),
+                            _ => "",
+                        }
+                    ),
+                )
         }
         (TyKind::ComptimeList(a), TyKind::ComptimeList(b)) => coerces(a, b),
         // A generator value converts as a generator argument does, but its
@@ -7021,21 +7084,21 @@ fn coerces_to_simd(from: &TyKind, to_dtype: &SimdDtype, to_width: &SimdWidth) ->
 
 /// Whether the application arguments `from` agree with `to`, position by
 /// position, as [`coerces`] compares two applications of one struct or
-/// associated member, an origin by `origins`.
+/// associated member, declared by `owner`, an origin by `origins`.
 fn arguments_coerce(
     from: &[TyArg],
     to: &[TyArg],
     origins: &dyn Fn(&crate::origin::Origin, &crate::origin::Origin) -> bool,
+    owner: &str,
 ) -> bool {
+    // An origin's `mut=` slot the origin beside it decides.
+    let undecided = |argument: &TyArg| argument.leaves_open_in(owner);
     from.len() == to.len()
         && from.iter().zip(to).all(|(a, b)| match (a, b) {
             (TyArg::Ty(a), TyArg::Ty(b)) => coerces(a, b),
-            // A deferred value (an origin's `mut=` slot no binder decides
-            // yet) agrees with any, the origin beside it deciding, as an
-            // unbound origin infers.
-            (TyArg::Val(_), TyArg::Val(_)) => {
-                a == b || a.as_deferred().is_some() || b.as_deferred().is_some()
-            }
+            // An undecided `mut=` slot agrees with any, the origin beside
+            // it deciding, as an unbound origin infers.
+            (TyArg::Val(_), TyArg::Val(_)) => a == b || undecided(a) || undecided(b),
             // The origin tail is part of the application's identity: for a
             // struct, an unbound slot infers and a bound one must match.
             (TyArg::Origin(a), TyArg::Origin(b)) => origins(a, b),
@@ -8397,7 +8460,6 @@ pub fn rewrite_value(value: &CtValue, rewrite: &mut dyn TyRewrite) -> Result<CtV
         | CtValue::KgenTarget(_)
         | CtValue::Generator(_)
         | CtValue::Simd { .. }
-        | CtValue::Deferred(_)
         | CtValue::RemovedArg => value.clone(),
         CtValue::FuncSymbol(function) => CtValue::FuncSymbol(rewrite_func_ref(function, rewrite)?),
     })
@@ -8673,12 +8735,11 @@ pub fn referenced_binders(ty: &Ty) -> Vec<ParamId> {
 /// argument, or `None`.
 ///
 /// A placeholder is an unbound origin (`origin_unbound`) in a struct's or
-/// reference's origin slot, or a deferred slot (`ct_deferred`) other than
-/// a caller-open `$origin_mut` read
-/// ([`crate::origin::Mutability::of_mut_argument`]), anywhere below the
-/// argument's own top level: in struct arguments, bound packs, tuples,
-/// variants, references and the types a value embeds. A closed level is
-/// walked too, since an unbound origin counts as closed.
+/// reference's origin slot anywhere below the argument's own top level: in
+/// struct arguments, bound packs, tuples, variants, references and the
+/// types a value embeds. A closed level is walked too, since an unbound
+/// origin counts as closed. A binder no argument decides is its own
+/// declaration reference, which the scope rule judges.
 pub fn nested_placeholder(argument: &TyArg) -> Option<&'static str> {
     struct Finder(Option<&'static str>);
     impl Finder {
@@ -8711,15 +8772,6 @@ pub fn nested_placeholder(argument: &TyArg) -> Option<&'static str> {
             Ok(expr.clone())
         }
 
-        fn value(&mut self, value: &CtValue) {
-            if self.0.is_none()
-                && let CtValue::Deferred(binder) = value
-                && crate::origin::Mutability::of_mut_argument(binder).is_none()
-            {
-                self.0 = Some("ct_deferred");
-            }
-        }
-
         fn visits_closed(&self) -> bool {
             true
         }
@@ -8732,7 +8784,6 @@ pub fn nested_placeholder(argument: &TyArg) -> Option<&'static str> {
             let _ = rewrite_ty(ty, &mut finder);
         }
         TyArg::Origin(crate::origin::Origin::Unbound) => {}
-        TyArg::Val(_) if argument.as_deferred().is_some() => {}
         TyArg::Val(_) => {
             let _ = rewrite_tyargs(std::slice::from_ref(argument), &mut finder);
         }
@@ -8750,25 +8801,6 @@ fn origin_nests_unbound(origin: &crate::origin::Origin) -> bool {
         Origin::MutCast(base, _) | Origin::Projected(base, _) => origin_nests_unbound(base),
         _ => false,
     }
-}
-
-/// Whether a deferred slot ([`CtValue::Deferred`]) occurs in a value
-/// argument anywhere in `ty`.
-pub fn mentions_deferred_value(ty: &Ty) -> bool {
-    struct Finder(bool);
-    impl TyRewrite for Finder {
-        fn expr(&mut self, expr: &ParamExpr) -> Result<ParamExpr, ParamError> {
-            Ok(expr.clone())
-        }
-
-        fn value(&mut self, value: &CtValue) {
-            self.0 |= matches!(value, CtValue::Deferred(_));
-        }
-    }
-    let mut finder = Finder(false);
-    // The finder never fails; the rebuilt type is discarded.
-    let _ = rewrite_ty(ty, &mut finder);
-    finder.0
 }
 
 /// Apply `f` to each type argument of a struct's parameter list, passing value
@@ -9049,13 +9081,18 @@ fn ty_arg_symbolic_in(argument: &TyArg, keyed: bool) -> bool {
 
 /// [`is_symbolic`], a closed application concrete when `keyed`
 /// ([`is_elaborated_symbolic`]).
-/// Whether `argument`, an argument of an instance of the struct `name`, is
-/// one of the struct's own binders left deferred: an origin's `mut=` value
-/// no binder decides ([`ParamDecl::place_origins_with`]).
-fn is_own_deferred_argument(name: &str, argument: &TyArg) -> bool {
+/// Whether `argument`, among `arguments` of an instance of the struct
+/// `name`, is one of the struct's own binders left undecided beside an
+/// unbound origin: an origin's `mut=` value no binder decides
+/// ([`ParamDecl::place_origins_with`]). The struct's own `Self` reads the
+/// same binders, but binds its origins.
+fn is_own_deferred_argument(name: &str, arguments: &[TyArg], argument: &TyArg) -> bool {
     argument
-        .as_deferred()
+        .as_decl_ref()
         .is_some_and(|binder| *binder.id.owner == *struct_template(name))
+        && arguments
+            .iter()
+            .any(|argument| matches!(argument, TyArg::Origin(crate::origin::Origin::Unbound)))
 }
 
 fn symbolic_in(ty: &Ty, keyed: bool) -> bool {
@@ -9072,7 +9109,8 @@ fn symbolic_in(ty: &Ty, keyed: bool) -> bool {
         // An instance's own `mut=` binder left deferred (an unbound
         // origin's) is erased with that origin.
         TyKind::Struct(name, arguments) => arguments.iter().any(|argument| {
-            !is_own_deferred_argument(name, argument) && ty_arg_symbolic_in(argument, keyed)
+            !is_own_deferred_argument(name, arguments, argument)
+                && ty_arg_symbolic_in(argument, keyed)
         }),
         TyKind::Func(_) => ty
             .callable()
@@ -9179,7 +9217,6 @@ fn ct_value_symbolic_in(value: &CtValue, keyed: bool) -> bool {
             .flatten()
             .any(|value| ct_value_symbolic_in(value, keyed)),
         CtValue::StoreToMem(referent) => ct_value_symbolic_in(referent, keyed),
-        CtValue::Deferred(_) => true,
         CtValue::Tuple(values)
         | CtValue::List(values)
         | CtValue::Set {
@@ -10607,17 +10644,10 @@ fn is_identity_application(decls: &[ParamDecl], arguments: &[TyArg]) -> bool {
                 (ParamDecl::Type { id, .. }, TyArg::Ty(ty)) => {
                     matches!(ty.kind(), TyKind::Param { binder, .. } if binder.id == *id)
                 }
-                (ParamDecl::Value { id, .. }, TyArg::Val(_))
-                    if let Some(expr) = argument.as_residual() =>
-                {
-                    matches!(expr.kind(), ParamKind::DeclRef(reference) if reference.id == *id)
-                }
-                // An origin's `mut=` binder deferred to itself, and a pack's
-                // visible list binder at its own list.
-                (ParamDecl::Value { id, .. }, TyArg::Val(_))
-                    if let Some(binder) = argument.as_deferred() =>
-                {
-                    binder.id == *id
+                // A value binder's own reference, and a pack's visible list
+                // binder at its own list.
+                (ParamDecl::Value { .. }, TyArg::Val(_)) if argument.as_residual().is_some() => {
+                    argument.defers(decl)
                 }
                 (decl @ ParamDecl::Value { .. }, TyArg::Val(_)) => {
                     decl.pack_value().as_ref() == argument.as_value()
@@ -11540,18 +11570,47 @@ mod string_literal_application_tests {
     }
 }
 
+/// A test's value argument written as a value or as a node.
+#[cfg(test)]
+mod test_arguments {
+    use super::{CtValue, ParamExpr, TyArg};
+
+    pub trait IntoArgument {
+        fn into_argument(self) -> TyArg;
+    }
+
+    impl IntoArgument for CtValue {
+        fn into_argument(self) -> TyArg {
+            TyArg::value(self)
+        }
+    }
+
+    impl IntoArgument for ParamExpr {
+        fn into_argument(self) -> TyArg {
+            TyArg::expr(self)
+        }
+    }
+
+    impl IntoArgument for TyArg {
+        fn into_argument(self) -> TyArg {
+            self
+        }
+    }
+}
+
 #[cfg(test)]
 mod pointer_application_tests {
     use super::*;
     use crate::origin::{Mutability, Origin, OriginParamId, OriginPlace, OriginSeg, OwnerId};
+    use test_arguments::IntoArgument;
 
     fn application(args: Vec<TyArg>) -> Ty {
         Ty::new(TyKind::Struct(SymbolRef::from(LangItem::Pointer), args))
     }
 
-    fn pointer_args(mutable: CtValue, origin: Origin, space: TyArg) -> Vec<TyArg> {
+    fn pointer_args(mutable: impl IntoArgument, origin: Origin, space: TyArg) -> Vec<TyArg> {
         vec![
-            TyArg::value(mutable),
+            mutable.into_argument(),
             TyArg::Ty(Ty::int()),
             TyArg::Origin(origin),
             space,
@@ -11563,11 +11622,13 @@ mod pointer_application_tests {
     }
 
     /// The declaration's own `mut` binder, which its `Self` spells.
-    fn declared_mut() -> ParamRef {
-        ParamRef {
-            id: ParamId::new(LangItem::Pointer.linked(), 0),
-            name: Arc::from("mut"),
-        }
+    /// `Pointer`'s own `mut` binder, which no argument decides.
+    fn declared_mut() -> TyArg {
+        TyArg::expr(ParamContext::detached().decl_ref(
+            ParamId::new(LangItem::Pointer.linked(), 0),
+            "mut",
+            MetaTy::value(Ty::bool()),
+        ))
     }
 
     fn symbolic_space() -> AddressSpaceSlot {
@@ -11635,7 +11696,7 @@ mod pointer_application_tests {
         let id = OriginParamId(2);
         assert_eq!(
             application(pointer_args(
-                CtValue::Deferred(declared_mut()),
+                declared_mut(),
                 Origin::Param(id),
                 space.argument(),
             )),
@@ -11645,7 +11706,7 @@ mod pointer_application_tests {
 
     #[test]
     fn a_pointer_application_no_pointer_denotes_stays_the_struct() {
-        let deferred = CtValue::Deferred(declared_mut());
+        let deferred = declared_mut();
         for unfolded in [
             application(Vec::new()),
             application(pointer_args(
@@ -12039,12 +12100,13 @@ mod generic_callable_identity_tests {
 mod nested_placeholder_tests {
     use super::*;
     use crate::origin::{Mutability, Origin, OriginParamId};
+    use test_arguments::IntoArgument;
 
-    fn span(mutability: CtValue, origin: Origin) -> Ty {
+    fn span(mutability: impl IntoArgument, origin: Origin) -> Ty {
         TyKind::Struct(
             SymbolRef::new("Span"),
             vec![
-                TyArg::value(mutability),
+                mutability.into_argument(),
                 TyArg::Ty(Ty::int()),
                 TyArg::Origin(origin),
             ],
@@ -12061,17 +12123,6 @@ mod nested_placeholder_tests {
     fn nested_unbound_origin_is_a_placeholder() {
         let ty = list(span(CtValue::Bool(false), Origin::Unbound));
         assert_eq!(nested_placeholder(&TyArg::Ty(ty)), Some("origin_unbound"));
-    }
-
-    /// `Span[mut, Int, origin_of(x)]` nests the struct's own deferred binder.
-    #[test]
-    fn nested_deferred_own_binder_is_a_placeholder() {
-        let deferred = CtValue::Deferred(ParamRef {
-            id: ParamId::new("Span", 0),
-            name: "mut".into(),
-        });
-        let ty = list(span(deferred, Origin::Static));
-        assert_eq!(nested_placeholder(&TyArg::Ty(ty)), Some("ct_deferred"));
     }
 
     /// A caller-open `$origin_mut` read is open over the caller's binders.
@@ -12105,11 +12156,6 @@ mod nested_placeholder_tests {
     #[test]
     fn top_level_placeholders_are_not_nested() {
         assert_eq!(nested_placeholder(&TyArg::Origin(Origin::Unbound)), None);
-        let deferred = CtValue::Deferred(ParamRef {
-            id: ParamId::new("S", 0),
-            name: "n".into(),
-        });
-        assert_eq!(nested_placeholder(&TyArg::value(deferred)), None);
     }
 }
 
@@ -12185,10 +12231,7 @@ mod instance_layout_tests {
             placed
         );
         let unbound = ParamDecl::place_origins(&decls, [TyArg::Ty(Ty::int())], []);
-        assert_eq!(
-            unbound[0],
-            TyArg::value(CtValue::Deferred(decls[0].binder()))
-        );
+        assert_eq!(unbound[0], TyArg::deferred(&decls[0]));
     }
 
     #[test]

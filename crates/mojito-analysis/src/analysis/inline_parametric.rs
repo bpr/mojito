@@ -4749,7 +4749,7 @@ impl Arguments<'_> {
                     .iter()
                     .zip(self.compile_time.iter())
                     .filter(move |(decl, argument)| {
-                        decl.is_origin_mutability_binder(decls) && argument.as_deferred().is_none()
+                        decl.is_origin_mutability_binder(decls) && !argument.leaves_open(decl)
                     })
             })
             .into_iter()
@@ -4854,7 +4854,7 @@ impl<'d> Instantiation<'d> {
                     continue;
                 }
                 let decided = match argument {
-                    argument if argument.as_deferred().is_some() => {
+                    argument if argument.leaves_open(decl) => {
                         governed_origin(owner.declared, decl, &instance)
                             .and_then(Origin::static_mutability)
                             .map(|mutable| TyArg::value(CtValue::Bool(mutable)))
@@ -4972,7 +4972,7 @@ impl<'d> Instantiation<'d> {
                     ..
                 },
                 argument,
-            ) if decl.binds_callables() && argument.as_deferred().is_some() => match callable? {
+            ) if decl.binds_callables() && argument.leaves_open(decl) => match callable? {
                 CallableArgument::Function(function) => {
                     let value = self
                         .context
@@ -5018,10 +5018,7 @@ impl<'d> Instantiation<'d> {
                     ..
                 },
                 argument,
-            ) if argument.is_value()
-                && !decl.binds_callables()
-                && argument.as_deferred().is_none() =>
-            {
+            ) if argument.is_value() && !decl.binds_callables() && !argument.leaves_open(decl) => {
                 let value = self.context.intern(&argument.value_expr()?);
                 self.bindings.bind(id.clone(), value.clone());
                 Some(Bound::Value(value))

@@ -112,7 +112,7 @@ impl OriginBindings {
         argument
             .as_bool()
             .map(Mutability::of)
-            .or_else(|| argument.as_deferred().and_then(Mutability::of_mut_argument))
+            .or_else(|| argument.as_decl_ref().and_then(Mutability::of_mut_argument))
     }
 
     /// `origin` with each bound binder but those `held` substituted.
@@ -155,7 +155,7 @@ impl OriginBindings {
     /// the `$origin_mut` read of a bound binder, or the read of the `mut=`
     /// binder governing one ([`Self::govern`]).
     fn bind_mut_argument(&self, value: &TyArg) -> TyArg {
-        let deferred = value.as_deferred().and_then(|binder| {
+        let deferred = value.as_decl_ref().and_then(|binder| {
             match mojito_types::origin::Mutability::of_mut_argument(binder)? {
                 mojito_types::origin::Mutability::Param(id) => Some(id),
                 _ => None,
@@ -187,7 +187,7 @@ impl OriginBindings {
         arguments
             .iter()
             .filter_map(|argument| {
-                match mojito_types::origin::Mutability::of_mut_argument(argument.as_deferred()?)? {
+                match mojito_types::origin::Mutability::of_mut_argument(argument.as_decl_ref()?)? {
                     mojito_types::origin::Mutability::Param(id)
                         if !self.mutabilities.contains_key(&id) =>
                     {
@@ -1249,7 +1249,7 @@ fn inferred_mut_argument(
         Some(mutability) => mutability,
         None => symbolic.or_else(|| origin.static_mutability().map(Mutability::of))?,
     };
-    Some(context.value_argument(mutability.mut_argument()))
+    Some(mutability.mut_argument())
 }
 
 /// Whether `ty` is an application with a symbolic-cast origin argument

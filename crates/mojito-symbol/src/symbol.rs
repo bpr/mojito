@@ -2320,14 +2320,13 @@ pub fn mangle_parts(
     Ok(s)
 }
 
-/// Whether no residual parameter expression or deferred slot occurs in `value`.
+/// Whether no residual parameter expression occurs in `value`.
 ///
 /// The search covers an aggregate child, a struct field, and a value argument
 /// of a type payload. A type parameter inside a type payload keeps its
 /// spelling; a callable type is closed relative to its own binders.
 pub fn specialization_value_is_closed(value: &CtValue) -> bool {
     match value {
-        CtValue::Deferred(_) => false,
         CtValue::Tuple(values)
         | CtValue::List(values)
         | CtValue::Set {
@@ -2355,7 +2354,7 @@ pub fn specialization_value_is_closed(value: &CtValue) -> bool {
         CtValue::Type(ty) => {
             let mut open = std::collections::HashSet::new();
             mojito_types::types::referenced_parameters(ty, &mut open);
-            open.is_empty() && !mojito_types::types::mentions_deferred_value(ty)
+            open.is_empty()
         }
         CtValue::Int(_)
         | CtValue::UInt(_)
@@ -2544,8 +2543,6 @@ fn encode_specialization_value(value: &CtValue, out: &mut String) {
             let rendered = value.to_string();
             out.push_str(&format!("g{}:{rendered}", rendered.len()));
         }
-        // `mangle_parts` validated the whole key before encoding began.
-        CtValue::Deferred(_) => {}
     }
 }
 

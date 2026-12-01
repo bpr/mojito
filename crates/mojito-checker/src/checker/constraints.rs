@@ -7114,11 +7114,12 @@ impl Checker {
         if !argument.is_value() {
             return None;
         }
-        let value = match argument.as_deferred() {
-            Some(_) if decl.is_origin_mutability_binder(&info.params) => self
-                .deferred_mutability_value(&info.params, arguments, decl)
-                .map_or_else(|| argument.clone(), TyArg::expr),
-            _ => argument.clone(),
+        let value = if argument.leaves_open(decl) && decl.is_origin_mutability_binder(&info.params)
+        {
+            self.deferred_mutability_value(&info.params, arguments, decl)
+                .map_or_else(|| argument.clone(), TyArg::expr)
+        } else {
+            argument.clone()
         };
         let context = &self.param_context;
         // A function symbol holds no signature: it is a value of the

@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A binder no argument decides yet is now its own declaration reference,
+  as upstream's undecided parameter is its `#kgen.param.decl.ref`,
+  instead of a constant `CtValue::Deferred` slot, which is gone: no
+  constant node names a binder. MIR text 1.247 writes it as any residual
+  (`ct_expr(param_decl_ref { … })`) and reads an older `ct_deferred` as
+  that reference; the package format is `mojito-package 299`. The
+  verifier's scope rule now reports an undecided binder in a call's
+  application. Output is unchanged (R2776).
+
 - A demanded struct shell, `comptime` member, field list, module `def`,
   or module `comptime` whose registration fails is now the error, as
   upstream's emission on demand is a declaration's only one, and a

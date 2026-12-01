@@ -147,6 +147,7 @@ pub(super) fn verify_scope(
         callee_removed_params: &function.callee_removed_params,
         family: Family::Other,
         callee: None,
+        application: false,
     };
     let signature = function
         .param_types
@@ -327,6 +328,10 @@ struct ScopeCx<'a> {
     /// The callee the instruction names, whose scope its contract's
     /// declarations are spelled in.
     callee: Option<SymbolRef>,
+    /// Whether the walk is inside a call's compile-time application, which
+    /// decides every binder it applies: an application's struct type
+    /// leaves none of its own undecided either.
+    application: bool,
 }
 
 impl ScopeCx<'_> {
@@ -349,9 +354,9 @@ impl ScopeCx<'_> {
                     self.walk_in(role, callable, nested);
                 }
             }
-            TyKind::Assoc { base, args, .. } => {
+            TyKind::Assoc { base, name, args } => {
                 self.walk_in(role, base, nested);
-                self.arguments(role, None, args, nested);
+                self.arguments(role, (Some(name.as_str()), None), args, nested);
             }
             TyKind::Dependent(DependentType::Parameter(expr)) => {
                 self.expr(role, "dependent type", expr, &MetaTy::Type, nested);
@@ -388,7 +393,7 @@ impl ScopeCx<'_> {
                     ));
                 }
                 self.erasable += 1;
-                self.arguments(role, declared, args, nested);
+                self.arguments(role, (Some(name.as_str()), declared), args, nested);
                 self.erasable -= 1;
             }
             TyKind::GenericFunc(generic) => {
@@ -588,13 +593,13 @@ impl ScopeCx<'_> {
         }
     }
 
-    /// A struct's or projection's arguments; a value argument at slot `i`
-    /// has the kind the declared value parameter `i` gives it, a value
-    /// pack's the list of its element.
+    /// A struct's or projection's arguments, of the declaration `owner`;
+    /// a value argument at slot `i` has the kind the declared value
+    /// parameter `i` gives it, a value pack's the list of its element.
     fn arguments(
         &mut self,
         role: &str,
-        declared: Option<&[ParamDecl]>,
+        (owner, declared): (Option<&str>, Option<&[ParamDecl]>),
         args: &[TyArg],
         nested: &mut Vec<(ParamId, MetaTy)>,
     ) {
@@ -616,7 +621,7 @@ impl ScopeCx<'_> {
                 .map(|(_, argument)| argument.clone())
                 .collect();
             if !rest.is_empty() {
-                self.arguments(role, None, &rest, nested);
+                self.arguments(role, (owner, None), &rest, nested);
             }
             return;
         }
@@ -641,6 +646,12 @@ impl ScopeCx<'_> {
             })
             .collect();
         for (slot, argument) in args.iter().enumerate() {
+            // A binder of the declaration's own left undecided beside an
+            // unbound origin (a struct's or associated member's `mut=`) is
+            // its own reference, which the instance's origin decides.
+            if !self.application && owner.is_some_and(|owner| argument.leaves_open_in(owner)) {
+                continue;
+            }
             match argument {
                 TyArg::Ty(ty) => self.walk_in(role, ty, nested),
                 TyArg::Val(_) => {
@@ -902,11 +913,13 @@ impl TypeVisitor for ScopeCx<'_> {
 
     fn visit_ty_arg(&mut self, arg: &TyArg) -> Result<(), Self::Error> {
         let role = self.family.argument_role();
+        self.application = true;
         match arg {
             TyArg::Ty(ty) => self.walk(role, ty),
             argument @ TyArg::Val(_) => self.argument(role, argument, None, &mut Vec::new()),
             TyArg::Origin(_) => {}
         }
+        self.application = false;
         Ok(())
     }
 

@@ -3298,7 +3298,7 @@ fn receiver_and_origin_rooted_mut_slots_record_the_callers_read() {
             .unwrap_or_else(|| panic!("{method} constructs a View"))
     };
     let view = mut_slot("Box.view");
-    match view.as_deferred() {
+    match view.as_decl_ref() {
         Some(binder) => assert_eq!(
             Mutability::of_mut_argument(binder),
             Some(Mutability::Param(OriginParamId::reference_binder(0)))

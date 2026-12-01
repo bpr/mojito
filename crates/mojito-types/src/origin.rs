@@ -979,24 +979,26 @@ impl Mutability {
         }
     }
 
-    /// This mutability as a `Pointer`'s `mut` argument: a `Bool`, or the
-    /// implicit `mut` value binder of the origin binder that decides it
-    /// (upstream's `o: Origin[mut=m]` ties a pointer's `mut` to `m`).
+    /// This mutability as a `Pointer`'s `mut` argument: a `Bool`, or a
+    /// reference to the implicit `mut` value binder of the origin binder
+    /// that decides it (upstream's `o: Origin[mut=m]` ties a pointer's
+    /// `mut` to `m`).
     #[must_use]
-    pub fn mut_argument(self) -> crate::ct::CtValue {
+    pub fn mut_argument(self) -> crate::param_expr::ParamExpr {
+        let context = crate::param_expr::ParamContext::detached();
         match self {
-            Self::Mutable => crate::ct::CtValue::Bool(true),
-            Self::Immutable => crate::ct::CtValue::Bool(false),
-            Self::Param(id) => crate::ct::CtValue::Deferred(crate::param_expr::ParamRef {
-                id: crate::param_expr::ParamId::new(ORIGIN_MUT_BINDER_OWNER, id.0 as usize),
-                name: std::sync::Arc::from("mut"),
-            }),
+            Self::Mutable => context.value_argument(crate::ct::CtValue::Bool(true)),
+            Self::Immutable => context.value_argument(crate::ct::CtValue::Bool(false)),
+            Self::Param(id) => context.decl_ref(
+                crate::param_expr::ParamId::new(ORIGIN_MUT_BINDER_OWNER, id.0 as usize),
+                "mut",
+                crate::param_expr::MetaTy::value(crate::types::Ty::bool()),
+            ),
         }
     }
 
-    /// The origin binder's mutability a `Pointer`'s deferred `mut`
-    /// argument names ([`Mutability::mut_argument`]), or `None` for any
-    /// other binder.
+    /// The origin binder's mutability a `Pointer`'s `mut` argument reads
+    /// ([`Mutability::mut_argument`]), or `None` for any other binder.
     #[must_use]
     pub fn of_mut_argument(binder: &crate::param_expr::ParamRef) -> Option<Self> {
         (&*binder.id.owner == ORIGIN_MUT_BINDER_OWNER)

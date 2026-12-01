@@ -466,7 +466,9 @@ impl Decoder {
     /// constant. A tuple is a list of its elements' arguments, so an
     /// artifact older than schema 1.245, which wrote an open list of types
     /// as a tuple, reads as the tabulation, and one older than 1.246, which
-    /// wrote a list holding a residual as a tuple, as the list's node.
+    /// wrote a list holding a residual as a tuple, as the list's node. One
+    /// older than 1.247, which wrote a binder no argument decides as
+    /// `ct_deferred`, reads as that binder's declaration reference.
     fn value_argument(&mut self, value: &Value) -> Option<TyArg> {
         let ValueKind::Positional(tag, inner) = &value.kind else {
             return self.ct_value(value).map(TyArg::value);
@@ -479,9 +481,14 @@ impl Decoder {
                 self.legacy_reference(value, &name)
                     .map(|binder| match binder {
                         LegacyBinder::Typed(reference) => TyArg::expr(reference),
-                        LegacyBinder::Undeclared => TyArg::deferred(ParamRef::unbound(&name)),
+                        LegacyBinder::Undeclared => {
+                            TyArg::expr(undecided_reference(&ParamRef::unbound(&name)))
+                        }
                     })
             }
+            "ct_deferred" => self
+                .deferred_slot(inner)
+                .map(|binder| TyArg::expr(undecided_reference(&binder))),
             "ct_tuple" => {
                 let elements = self
                     .list(inner)
@@ -1573,14 +1580,14 @@ impl Decoder {
             .unwrap_or_default()
     }
 
-    /// A deferred slot: the `binder` record of the parameter whose slot it
-    /// fills. An artifact older than schema 1.5 spells it as a bare symbol,
-    /// which reads as an unbound reference of that spelling; a symbol that
-    /// spelled an elaborator marker, withdrawn by schema 1.185, no longer
-    /// loads.
-    fn deferred_slot(&mut self, value: &Value) -> Option<CtValue> {
+    /// The binder of an older artifact's deferred slot: the `binder`
+    /// record of the parameter whose slot it fills. An artifact older than
+    /// schema 1.5 spells it as a bare symbol, which reads as an unbound
+    /// reference of that spelling; a symbol that spelled an elaborator
+    /// marker, withdrawn by schema 1.185, no longer loads.
+    fn deferred_slot(&mut self, value: &Value) -> Option<ParamRef> {
         if matches!(&value.kind, ValueKind::Record(tag, _) if tag == "binder") {
-            return self.binder_ref(value).map(CtValue::Deferred);
+            return self.binder_ref(value);
         }
         let name = self.symbol(value)?;
         if is_withdrawn_marker(&name) {
@@ -1590,7 +1597,7 @@ impl Decoder {
             );
             return None;
         }
-        Some(CtValue::Deferred(ParamRef::unbound(&name)))
+        Some(ParamRef::unbound(&name))
     }
 
     pub(super) fn ct_value(&mut self, value: &Value) -> Option<CtValue> {
@@ -1625,7 +1632,14 @@ impl Decoder {
                     .and_then(|text| text.strip_prefix("#kgen.target<")?.strip_suffix('>'))
                     .and_then(mojito_types::ct::KgenTarget::parse)
                     .map(|target| CtValue::KgenTarget(Box::new(target))),
-                "ct_deferred" => self.deferred_slot(inner),
+                "ct_deferred" => {
+                    self.error(
+                        value.span,
+                        "a binder no argument decides is its `param_decl_ref` (schema 1.247), \
+                         which only a value argument holds",
+                    );
+                    None
+                }
                 "ct_marker" => {
                     self.error(
                         value.span,
@@ -1634,24 +1648,17 @@ impl Decoder {
                     None
                 }
                 // Schema 1.0 spelled both a parameter reference and a
-                // deferred callable-value slot this way; a declared scalar
-                // value parameter is the reference, which only a value
-                // argument holds ([`Self::value_argument`]).
+                // deferred callable-value slot this way; either is a
+                // reference, which only a value argument holds
+                // ([`Self::value_argument`]).
                 "ct_param" => {
                     self.require_legacy(value, tag)?;
                     let name = self.symbol(inner)?;
-                    match self.legacy_reference(value, &name)? {
-                        LegacyBinder::Typed(_) => {
-                            self.error(
-                                value.span,
-                                format!("parameter `{name}` is not a compile-time value"),
-                            );
-                            None
-                        }
-                        LegacyBinder::Undeclared => {
-                            Some(CtValue::Deferred(ParamRef::unbound(&name)))
-                        }
-                    }
+                    self.error(
+                        value.span,
+                        format!("parameter `{name}` is not a compile-time value"),
+                    );
+                    None
                 }
                 other => {
                     self.error(value.span, format!("unknown compile-time value `{other}`"));
@@ -1849,5 +1856,22 @@ fn legacy_lane_count_length(
         context,
         LangMethod::SimdLengthFromInt.symbol(),
         lanes,
+    )
+}
+
+/// The declaration reference an older artifact's binder no argument
+/// decides reads as: an origin binder's `$origin_mut` read as
+/// [`mojito_types::origin::Mutability::mut_argument`] builds it, and any
+/// other of a kind the artifact did not record.
+fn undecided_reference(binder: &ParamRef) -> mojito_types::param_expr::ParamExpr {
+    mojito_types::origin::Mutability::of_mut_argument(binder).map_or_else(
+        || {
+            mojito_types::param_expr::ParamContext::detached().decl_ref(
+                binder.id.clone(),
+                &binder.name,
+                mojito_types::param_expr::MetaTy::value(mojito_types::types::Ty::infer()),
+            )
+        },
+        mojito_types::origin::Mutability::mut_argument,
     )
 }

@@ -3951,8 +3951,8 @@ impl Checker {
         if instance.len() != decls.len() || derived.len() < decls.len() {
             return derived;
         }
-        for (slot, argument) in derived.iter_mut().zip(instance.iter()) {
-            if argument.as_deferred().is_none()
+        for ((slot, argument), decl) in derived.iter_mut().zip(instance.iter()).zip(decls) {
+            if !argument.leaves_open(decl)
                 && !matches!(
                     argument,
                     TyArg::Origin(mojito_types::origin::Origin::Unbound)
@@ -6617,7 +6617,7 @@ impl Checker {
             self.declared_call_arguments(&declared, &arguments, &bracket, origins.as_ref());
         if declared_arguments.len() == declared.len() {
             for (argument, decl) in declared_arguments.iter_mut().zip(&declared) {
-                if argument.as_deferred().is_some()
+                if argument.leaves_open(decl)
                     && decl.is_origin_mutability_binder(&declared)
                     && let Some(value) = solved.get(decl.name())
                 {
@@ -6948,7 +6948,10 @@ pub(super) fn refinement_admits(
                     argument,
                     TyArg::Origin(mojito_types::origin::Origin::Unbound)
                 )
-                || argument.as_deferred().is_some()
+                || argument == binder
+                || argument.as_decl_ref().is_some_and(|binder| {
+                    mojito_types::origin::Mutability::of_mut_argument(binder).is_some()
+                })
                 || mentioned_binder(defined, own).is_some()
                 || matches!(defined, TyArg::Origin(origin)
                     if names_own_origin_binder(origin, own_origins))
@@ -7275,7 +7278,7 @@ fn omitted_callable_value(
         } => callable_default_value(params, generic, decls, (default, ty), bound),
         _ => None,
     }
-    .unwrap_or_else(|| TyArg::deferred(decl.binder()))
+    .unwrap_or_else(|| TyArg::deferred(decl))
 }
 
 /// The bindings of each of `decls` `environment` holds an argument for,
