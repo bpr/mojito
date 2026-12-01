@@ -220,12 +220,18 @@ impl super::StructInfo {
     /// declares any, its fields.
     pub(super) fn begin_types_pending(&mut self) {
         let names = self.declared_member_names.clone();
-        self.associated.begin_pending(&names);
-        self.associated_value_types.begin_pending(&names);
-        self.associated_spellings.begin_pending(&names);
-        self.associated_constraints.begin_pending(&names);
-        self.parameterized_associated.begin_pending(&names);
+        self.begin_members_pending(&names);
         self.fields.pending = !self.declared_field_names.is_empty();
+    }
+
+    /// Marks members `names` pending: a lookup that misses one records a
+    /// demand for it ([`super::demand::Demand::Member`]).
+    pub(super) fn begin_members_pending(&mut self, names: &[String]) {
+        self.associated.begin_pending(names);
+        self.associated_value_types.begin_pending(names);
+        self.associated_spellings.begin_pending(names);
+        self.associated_constraints.begin_pending(names);
+        self.parameterized_associated.begin_pending(names);
     }
 
     /// Whether member `name` has registered: a value or a template, and no

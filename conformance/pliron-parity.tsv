@@ -1754,6 +1754,7 @@ assets/ok/trait_requirement_own_origin_binder_parametric_owner.mojo	main	exe-dif
 assets/ok/trait_requirement_own_parameter_through_bound.mojo	main	exe-differential	sanitized
 assets/ok/trait_requirement_parameter_default.mojo	main	exe-differential	sanitized
 assets/ok/trait_requirement_variadic_collector.mojo	main	exe-differential	sanitized
+assets/ok/trait_signature_reads_conformer_member.mojo	main	exe-differential	sanitized
 assets/ok/trait_signature_reads_struct_value_member.mojo	main	exe-differential	sanitized
 assets/ok/trait_value_member_comptime_position.mojo	main	exe-differential	sanitized
 assets/ok/trait_value_member_through_type_param.mojo	main	exe-differential	sanitized

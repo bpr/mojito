@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1381
+# swept-count	1382
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/address_space_unknown_name.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/assoc_result_concrete_base_param_origin.mojo	runs	subset	the pin runs it; Mojito rejects: a result type that is a concrete base's associated member over a parameter's origin
@@ -1280,6 +1280,7 @@ assets/type_error/trait_comptime_member.mojo	compile-reject	agree	error: 'Box[T]
 assets/type_error/trait_comptime_non_trait_operand.mojo	compile-reject	agree	error: 'AnyTrait[Copyable]' does not implement the '__and__' method
 assets/type_error/trait_default_checked_without_conformer.mojo	compile-reject	agree	error: cannot implicitly convert 'StringLiteral["oops"]' value to 'Int'
 assets/type_error/trait_default_conflicting_implementations.mojo	compile-reject	agree	error: trait method requirement 'name' has conflicting default implementations in 'Left' and 'Right'; you must implement it manually
+assets/type_error/trait_default_member_recursive_reference.mojo	compile-reject	agree	error: attempt to resolve a recursive reference to declaration 'A.K'
 assets/type_error/trait_default_parameter_conflicts_struct_parameter.mojo	compile-reject	agree	error: name conflict between parameter 'x' in the default trait method and a parameter in the struct
 assets/type_error/trait_default_uses_conformer_method.mojo	compile-reject	agree	error: '_Self' value has no attribute 'extra'
 assets/type_error/trait_member_direct_access.mojo	compile-reject	agree	error: Direct access of trait members is not supported.

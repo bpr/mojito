@@ -1753,6 +1753,7 @@ assets/ok/trait_requirement_own_origin_binder_parametric_owner.mojo	-	ineligible
 assets/ok/trait_requirement_own_parameter_through_bound.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/trait_requirement_parameter_default.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/trait_requirement_variadic_collector.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/trait_signature_reads_conformer_member.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/trait_signature_reads_struct_value_member.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/trait_value_member_comptime_position.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/trait_value_member_through_type_param.mojo	-	ineligible	no-scalar-entry-shape

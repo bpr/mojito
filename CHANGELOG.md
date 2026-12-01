@@ -8,6 +8,18 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A struct's demanded member or fields now register without the traits the
+  struct conforms to, as upstream emits a member the struct declares, and
+  a default the struct takes from a trait registers that trait first. A
+  trait's signature may read a member of its own conformer (`Tag[Kind.B]`
+  in `Show`, `Kind(Show)`), which failed "'Kind' value has no attribute
+  'B'" (`assets/ok/trait_signature_reads_conformer_member.mojo`), and
+  `SIMD`'s comparison builtins fold where `always_inline_builtin_comparison_fold`
+  and `simd_operator_dunder_application` failed "type mismatch for
+  variable 'lt'". A builtin body is pending from the start of the shells
+  phase, and no trait or conformer waits for the signatures phase any
+  longer (R2763).
+
 - A struct's `comptime` members now register one by one when a use first
   needs each, as upstream emits a member, and its fields are their own
   demand. A member chain across two structs (`A.x` reading `B.y` reading

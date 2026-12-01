@@ -3433,22 +3433,35 @@ It is responsible for:
   struct's scope after its header (its conformance conditions and `where`
   clauses, `check_struct_header_demanded`, registered once), and a struct's
   own types pass registers the members no demand has, in `read_order`,
-  then the fields. So a member chain across two structs (`A.x` reading
+  then the fields. A member or the fields register without the traits the
+  struct conforms to, as upstream emits a member the struct declares; a
+  default the struct takes from a trait is pending from the shell on too
+  (`inherited_member_names`), and serving it registers the trait first,
+  whose declaration holds the default. So a trait's signature reading its
+  conformer's member (`Tag[Kind.B]` in `Show`, `Kind(Show)`) registers
+  the member on demand, and nothing waits for a conformer or a trait. So
+  a member chain across two structs (`A.x` reading
   `B.y` reading `A.w`) resolves member by member, and a cycle is the
   recursive reference to the member (`'A.x'`). A read of the fields while
   they register is not a recursive reference. Every run of
   `classify_applicable_signatures` and
   `compile_application_constraints` is an item too, and so is each fold
-  of an `@always_inline("builtin")` body (`fold_builtin_bodies`). In the
-  builtin-folds phase a builtin body is a demand as well
+  of an `@always_inline("builtin")` body (`fold_builtin_bodies`). From the
+  start of the shells phase on, with struct types, a builtin body is a
+  demand as well
   (`Demand::Fold`, keyed by its applicable entry's binder owner, which an
-  entry has before its signature classifies): `prepare_builtin_folds`
+  entry has before its signature classifies): `open_builtin_folds`
   makes every builtin body of the module pending, a call that applies a
   pending one (`folded_builtin_call`, `builtin_application_value`)
   records the demand, and `Checker::serve_fold` classifies the callable
   when it has not and folds it, as upstream folds a builtin when a call
-  of it is built; the phase's fold loop folds what no call demanded and
-  retries a body waiting on a cycle. Each fold attempt is typed inside a
+  of it is built, whatever declaration builds the call. A fold demanded
+  before the builtin-folds phase first scans its own body for calls of an
+  ordinary callable in its struct's scope (`scan_demanded_fold`); that
+  phase's `prepare_builtin_folds` rejects builtin receivers, scans the
+  bodies no fold scanned, and marks the asserting builtins, and its fold
+  loop folds what no call demanded and retries a body waiting on a
+  cycle. Each fold attempt is typed inside a
   probe (`Checker::probe_mut`), so the builtin's own body check reads no
   fact the fold typed, as upstream's fold clones the callee's emitted body
   and writes nothing to it; the probe sits inside the item, so a

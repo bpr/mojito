@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2771**.
+Next free ID: **R2772**.
 
 ## Ordered Work
 
@@ -163,35 +163,45 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2763 A demanded struct's types wait for the traits it conforms to**
+- [ ] **R2771 A module value constant whose construction or call fails
+  waits for the method signatures**
 
-  `serve_struct_part` (`checker/statements.rs`) gives a demanded member
-  or a struct's fields up while any trait the struct conforms to is still
-  registering
-  (`conforms_to_pending`). In the traits phase that trait is often the
-  item whose registration demanded the struct: `Writable` reads `Int`,
-  `Int` reads `DType.int`, and `DType` conforms to `Writable`. Upstream
-  emits a member the struct declares without its conformances. Only a
-  default the struct takes from a trait needs that trait.
-  - Since R2760 a member registers alone (`Demand::Member`), so a declared
-    member can register without the struct's conformances, and only a
-    member inherited as a trait default records `Demand::Trait`.
-  - Delete the `conforms_to_pending` give-up.
-  - Probe: the R2748 measurement shows no `typesearly` for `DType`,
-    `SIMD`, `DefaultPlugin`, `Optional`, `OptionalReg`, or
-    `assets/ok/generator_value_unapplied.mojo`'s `A` (waiting for
-    `HasGet`).
-  - Probe: the cascades `Member(CompilationTarget, …)` ("`DefaultPlugin` has
-    no `HookFor`") and `Function(bit_width_of)` ("`CompilationTarget[…]`
-    has no `current`") go with it.
-  - Probe: `settle_constructing_aliases` (`checker/statements.rs`) still
-    settles `CurrentPlugin` (`CompilationTarget.current().stdlib_plugin`,
-    `std/_plugin/_impl.mojo`) in the signatures phase, parked as
-    `AliasRegistration::AwaitsSignatures`. Delete that loop and
-    `AwaitsSignatures` once no alias waits there.
-  - Plan: `R2748-a-demanded-registration-that-fails-is-plan.md`, slice F.
-  - Depends on R2759 and R2760.
-  - Model: Opus, Planned.
+  `register_module_alias_when_declared` (`checker/statements.rs`) parks a
+  module `comptime` as `AliasRegistration::AwaitsSignatures` when its body
+  is still `Pending` with no struct pending, or fails constructing a
+  struct of the program (`constructs_unsigned_struct`).
+  `settle_constructing_aliases` settles it in the signatures phase.
+  Upstream emits the initializer or callee a constant's body applies on
+  demand, so nothing waits for a phase.
+  - Since R2763 every alias parked there is a value constant.
+    `CurrentPlugin`'s member-through-call park is gone.
+  - Delete `settle_constructing_aliases`, `signature_rounds`'
+    `awaiting_aliases`, and `AwaitsSignatures` once no alias parks.
+  - Probe: the library's `_DEFAULT_COMPARISON_ORDERING`
+    (`std/atomic/atomic.mojo`, R2770's probe) no longer reaches
+    `settle_constructing_aliases`.
+  - Probe: nor do these fixtures' constants (R2763's sweep,
+    `target/probes/R2763/sweep_c.txt`): `assets/ok/comptime_collections`
+    (`E`), `comptime_frozen_struct` (`S0`, `S1`),
+    `comptime_module_sized_scalar_constant` (`N`),
+    `comptime_module_constant_parameter_values` (`S`, `N`),
+    `comptime_struct_string_field` (`first`),
+    `comptime_local_display_applications` (`DN`, `EN`, `SN`),
+    `ctfe_display_binding_element_load` (`MR`, `CR`),
+    `ctfe_module_constant_requests` (`NEXT`), `comptime_slice_application`
+    (`S`), `ctfe_module_display_constant_requests` (`first`, `Y`, `N`,
+    `Z`, `A`, `C`, `K`), `generic_ctfe_value_param` (`W_IS_8`),
+    `generic_ctfe_associated_value` (`C_IS_8`),
+    `initializer_list_keyword_entries` (`MODULE_P`), `mlir_pop_array_ops`
+    (`FOLDED`), `simd_prefix_operator_runtime_fold` (`c`), and
+    `simd_comparison_dunders` (`any_below`, `all_equal`).
+  - Probe: `assets/type_error/comptime_struct_missing_field` (`BAD`),
+    `comptime_unread_constant_is_checked` (`W`),
+    `module_alias_bracket_arity` (`P`), and
+    `shell_default_alias_bad_construction` (`DefaultHolder`) keep their
+    messages.
+  - Depends on R2770.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2765 The module-constant folds before the shells serve no shell
   or struct-type demand**
@@ -221,6 +231,9 @@ slice.
     `ctfe_reference_result_load`, and `mlir_pop_array_ops` (`filled`).
   - Probe: `assets/type_error/comptime_module_struct_constant_crossing.mojo`
     keeps the pin's verdict, not "unknown type 'Q'".
+  - Since R2763 builtin bodies are pending (`open_builtin_folds`) from
+    the moment struct types open. Opening struct types in the pre-shells
+    span opens the builtin folds there too.
   - Plan: `R2748-a-demanded-registration-that-fails-is-plan.md`, slice E.
   - Depends on R2758 and R2759.
   - Model: Opus, Planned.

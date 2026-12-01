@@ -21,10 +21,11 @@ use mojito_types::param_expr::{MetaTy, ParamKind, ParamOp};
 use std::collections::BTreeSet;
 
 /// The builtin callables of the module being checked whose bodies have not
-/// folded, by [`ApplicableFunction::owner`], from the start of the
-/// builtin-folds phase until its fold loop ends: a call applying one
-/// demands its fold ([`super::demand::Demand::Fold`]), as upstream folds a
-/// builtin when a call of it is built.
+/// folded, by [`ApplicableFunction::owner`], from the start of the shells
+/// phase, when struct types open, until the builtin-folds phase's fold loop
+/// ends: a call applying one demands its fold
+/// ([`super::demand::Demand::Fold`]), as upstream folds a builtin when a
+/// call of it is built, whatever declaration builds the call.
 ///
 /// [`ApplicableFunction::owner`]: comptime_validation::ApplicableFunction::owner
 #[derive(Default)]
@@ -35,6 +36,9 @@ pub(super) struct BuiltinFolds {
     /// The pending callables whose bodies call an ordinary callable: they
     /// fold in no phase, and a call of one demands nothing.
     deferred: HashSet<String>,
+    /// The callables whose bodies were scanned for ordinary calls, by a
+    /// fold demanded before the builtin-folds phase or by that phase.
+    scanned: HashSet<String>,
     /// The folds demanded since the last [`Self::take_demands`].
     demanded: RefCell<BTreeSet<String>>,
 }
@@ -65,36 +69,46 @@ impl BuiltinFolds {
 }
 
 impl Checker {
+    /// Make every `@always_inline("builtin")` body `stmts` declare pending
+    /// ([`BuiltinFolds`]) as struct types open at the start of the shells
+    /// phase, so a call applying one demands its fold from the first
+    /// declaration that builds such a call on.
+    pub(super) fn open_builtin_folds(&mut self, stmts: &[Stmt]) {
+        self.builtin_procedures = builtin_procedures(stmts);
+        let pending = self
+            .foldable_declarations(stmts)
+            .into_iter()
+            .map(|declaration| (declaration.function.owner().to_string(), declaration.name))
+            .collect();
+        self.builtin_folds = BuiltinFolds {
+            pending,
+            ..BuiltinFolds::default()
+        };
+    }
+
     /// Open the builtin-folds phase over `stmts`: reject a builtin receiver
-    /// the pin rejects, mark the builtins whose fold drops a `comptime
-    /// assert`, and make every `@always_inline("builtin")` body `stmts`
-    /// declare pending ([`BuiltinFolds`]), so a call applying one demands
-    /// its fold before the signatures classify.
+    /// the pin rejects, judge each pending body no earlier fold scanned for
+    /// calls of an ordinary callable, and mark the builtins whose fold
+    /// drops a `comptime assert`, before the signatures classify.
     pub(super) fn prepare_builtin_folds(&mut self, stmts: &[Stmt]) -> Result<(), TypeError> {
         if let Some(error) = self.builtin_convention_rejection(stmts) {
             return Err(error);
         }
-        self.builtin_procedures = builtin_procedures(stmts);
         let declarations = self.foldable_declarations(stmts);
-        // A body calling a callable no overload of which is builtin is
-        // judged at its body check, over the calls it resolves
-        // ([`Self::builtin_call_rejection`]), and folds no body meanwhile.
-        let mut folds = BuiltinFolds::default();
         for declaration in &declarations {
-            let calls = self
-                .in_owner_scope(declaration, |checker| {
-                    checker.body_operations(declaration, declaration.body).1
-                })
-                .unwrap_or_else(|| self.body_operations(declaration, declaration.body).1);
-            let owner = declaration.function.owner().to_string();
-            if !calls.is_empty() {
-                folds.deferred.insert(owner.clone());
-                self.builtin_ordinary_calls.extend(calls);
+            let owner = declaration.function.owner();
+            if self.builtin_folds.pending.contains_key(owner)
+                && !self.builtin_folds.scanned.contains(owner)
+            {
+                let calls = self
+                    .in_owner_scope(declaration, |checker| {
+                        checker.body_operations(declaration, declaration.body).1
+                    })
+                    .unwrap_or_else(|| self.body_operations(declaration, declaration.body).1);
+                self.record_ordinary_calls(owner, calls);
             }
-            folds.pending.insert(owner, declaration.name.clone());
         }
         self.mark_asserting_builtins(&declarations);
-        self.builtin_folds = folds;
         Ok(())
     }
 
@@ -422,6 +436,11 @@ impl Checker {
         let Some(mut declaration) = listed(self) else {
             return Ok(false);
         };
+        if !self.builtin_folds.scanned.contains(owner)
+            && !self.scan_demanded_fold(driver, &declaration)?
+        {
+            return Ok(false);
+        }
         if !declaration.function.is_classified() {
             if !self.classify_declaration(driver, &declaration)? {
                 return Ok(false);
@@ -459,6 +478,45 @@ impl Checker {
             .pending
             .remove(declaration.function.owner());
         Ok(true)
+    }
+
+    /// Scan `declaration`'s body, whose fold a call demanded before the
+    /// builtin-folds phase scanned it, for calls of an ordinary callable in
+    /// its struct's scope, its shell served first, returning whether it
+    /// may fold: a body that calls one folds in no phase, and the
+    /// builtin-folds phase judges it. A struct whose shell does not register
+    /// yet leaves the body to that phase.
+    fn scan_demanded_fold(
+        &mut self,
+        driver: &mut DemandDriver<'_>,
+        declaration: &ApplicableDeclaration<'_>,
+    ) -> Result<bool, TypeError> {
+        if let Some(owner) = declaration
+            .owner
+            .and_then(overload_support::struct_declaration)
+        {
+            self.serve_shell(driver, owner.name)?;
+        }
+        let Some(calls) = self.in_owner_scope(declaration, |checker| {
+            checker.body_operations(declaration, declaration.body).1
+        }) else {
+            return Ok(false);
+        };
+        let owner = declaration.function.owner();
+        let foldable = calls.is_empty();
+        self.record_ordinary_calls(owner, calls);
+        Ok(foldable)
+    }
+
+    /// Record the calls of an ordinary callable the body of the builtin
+    /// `owner` names makes, scanned once: a body making any is deferred.
+    fn record_ordinary_calls(&mut self, owner: &str, calls: impl IntoIterator<Item = SourceSpan>) {
+        let mut calls = calls.into_iter().peekable();
+        if calls.peek().is_some() {
+            self.builtin_folds.deferred.insert(owner.to_string());
+            self.builtin_ordinary_calls.extend(calls);
+        }
+        self.builtin_folds.scanned.insert(owner.to_string());
     }
 
     /// The symbols of the pending builtin callables ([`BuiltinFolds`]) that

@@ -155,10 +155,10 @@ impl Checker {
 
     /// Registers `comptime` member `member` of module struct `owner`, which
     /// a declaration item demanded, in the struct's scope after its header,
-    /// as upstream emits a member alone when a use first needs it. A
-    /// struct whose shell has not registered, or that conforms to a trait
-    /// of the module still registering, waits for its own phase, and so
-    /// does a member whose registration fails ([`DemandDriver`]).
+    /// as upstream emits a member alone when a use first needs it, without
+    /// the traits the struct conforms to. A struct whose shell has not
+    /// registered waits for its own phase, and so does a member whose
+    /// registration fails ([`DemandDriver`]).
     pub(super) fn serve_struct_member(
         &mut self,
         driver: &mut DemandDriver<'_>,
@@ -169,6 +169,19 @@ impl Checker {
             owner: owner.to_string(),
             name: member.to_string(),
         };
+        // A member the struct does not declare is a default it takes from a
+        // trait it conforms to, found in that trait's declaration, so
+        // finding it registers the trait first.
+        if let Some(declaration) = driver.struct_declaration(owner)
+            && !declaration
+                .associated
+                .iter()
+                .any(|declared| declared.name == member)
+        {
+            for name in trait_entry_names(declaration.conforms) {
+                self.serve_trait(driver, name)?;
+            }
+        }
         self.serve_struct_part(
             driver,
             owner,
@@ -311,8 +324,9 @@ impl Checker {
         let phase = timing::span("declarations.shells");
         driver.next_phase();
         // A struct's shell, members, and fields register on demand from
-        // here on.
+        // here on, and so does the fold of a builtin body a call applies.
         driver.open_struct_types();
+        self.open_builtin_folds(stmts);
         // Same-module declarations resolve order-independently: every
         // top-level struct registers its shell (name and parameters), then
         // every trait, then every struct's field/associated types, then every
@@ -406,12 +420,8 @@ impl Checker {
             self.predeclare_module_constant(&mut driver, statement)?;
         }
         // A trait whose signature reads a struct member (`_MLIR.
-        // KGENParamListType[AnyType]`) or constructs a struct (`TypeList[...]()`)
-        // waits for that struct's members or method signatures, and so does
-        // every struct conforming to it: a conformer takes the trait's
-        // `comptime` defaults.
-        let mut deferred_traits = Vec::new();
-        for (index, statement) in stmts.iter().enumerate() {
+        // KGENParamListType[AnyType]`) registers that member on demand.
+        for statement in stmts {
             // A trait a demand registered is done; a parent that has not
             // registered is a demand.
             let StmtKind::Trait { name, .. } = &statement.kind else {
@@ -420,13 +430,7 @@ impl Checker {
             if self.traits.registered(name) {
                 continue;
             }
-            match self.check_trait_demanded(&mut driver, statement) {
-                Ok(()) => {}
-                Err(error) if self.trait_awaits_declarations(stmts, &error) => {
-                    deferred_traits.push(index);
-                }
-                Err(error) => return Err(error),
-            }
+            self.check_trait_demanded(&mut driver, statement)?;
         }
         // A trait constant's set canonicalizes over the registered
         // refinements.
@@ -475,7 +479,6 @@ impl Checker {
         drop(phase);
         let phase = timing::span("declarations.types");
         driver.next_phase();
-        let mut waiting_conformers = Vec::new();
         let mut constructing_structs = Vec::new();
         let mut typed_structs = HashSet::new();
         for (index, statement) in stmts.iter().enumerate() {
@@ -487,11 +490,6 @@ impl Checker {
                 if !driver.shelled(index) {
                     self.check_struct_shell_demanded(&mut driver, &declaration)?;
                 }
-            }
-            self.drop_registered_traits(stmts, &mut deferred_traits);
-            if conforms_to_deferred(stmts, &deferred_traits, &declaration) {
-                waiting_conformers.push(index);
-                continue;
             }
             match self.check_struct_types_demanded(&mut driver, &declaration) {
                 Ok(()) => {
@@ -516,14 +514,6 @@ impl Checker {
         drop(phase);
         let phase = timing::span("declarations.signatures");
         driver.next_phase();
-        let parked_conformers = waiting_conformers.clone();
-        self.retry_deferred_traits(
-            stmts,
-            &mut driver,
-            &mut deferred_traits,
-            &mut waiting_conformers,
-            &mut constructing_structs,
-        )?;
         // A signature may read a method of any struct this loop registers,
         // declared before or after it. A struct whose method signatures
         // name an alias still waiting for initializers (`ImmPointer`, whose
@@ -531,7 +521,7 @@ impl Checker {
         // `.GENERIC`) registers them once the others' have let the alias
         // register.
         let (ready, awaiting_aliases) = signature_rounds(stmts, &constructing_aliases, |index| {
-            parked_conformers.contains(&index) || constructing_structs.contains(&index)
+            constructing_structs.contains(&index)
         });
         for (peers, after_aliases) in [(&ready, false), (&awaiting_aliases, true)] {
             if peers.is_empty() {
@@ -550,14 +540,7 @@ impl Checker {
             let outer =
                 driver.replace_hard(peers.iter().map(|peer| peer.name.to_string()).collect());
             let registered = peers.iter().try_for_each(|declaration| {
-                self.check_struct_method_signatures_among(declaration, &mut driver)?;
-                self.retry_deferred_traits(
-                    stmts,
-                    &mut driver,
-                    &mut deferred_traits,
-                    &mut waiting_conformers,
-                    &mut constructing_structs,
-                )
+                self.check_struct_method_signatures_among(declaration, &mut driver)
             });
             driver.replace_hard(outer);
             registered?;
@@ -575,22 +558,8 @@ impl Checker {
             };
             self.check_struct_types_demanded(&mut driver, &declaration)?;
             self.check_struct_method_signatures_among(&declaration, &mut driver)?;
-            self.retry_deferred_traits(
-                stmts,
-                &mut driver,
-                &mut deferred_traits,
-                &mut waiting_conformers,
-                &mut constructing_structs,
-            )?;
         }
         self.settle_constructing_aliases(stmts, &mut driver, &mut constructing_aliases, true)?;
-        // A trait still waiting reports its own rejection.
-        self.drop_registered_traits(stmts, &mut deferred_traits);
-        for index in deferred_traits {
-            if !self.trait_statement_registered(&stmts[index]) {
-                self.check_trait_demanded(&mut driver, &stmts[index])?;
-            }
-        }
         drop(phase);
         let phase = timing::span("declarations.functions");
         driver.next_phase();
@@ -862,19 +831,6 @@ impl Checker {
         constructions.1
     }
 
-    /// Whether the trait check that failed with `error` waits for
-    /// declarations of `stmts` yet to register: a struct's members or
-    /// signatures, a trait declared after it, or a module alias a member's
-    /// parameter is typed by (`name: StaticString`).
-    fn trait_awaits_declarations(&self, stmts: &[Stmt], error: &TypeError) -> bool {
-        awaits_struct_declarations(error)
-            || matches!(error, TypeError::UnknownType(name)
-                if self.declared_structs.contains(name))
-            || matches!(error, TypeError::UnknownType(name) | TypeError::UnknownTrait(name)
-                if (trait_declared(stmts, name) && !self.traits.registered(name))
-                    || (alias_declared(stmts, name) && !self.comptime_aliases.registered(name)))
-    }
-
     /// Whether the member types of `declaration`, which failed with
     /// `error`, wait for another struct's: a construction of one
     /// ([`Self::awaits_construction`]), a member reading a struct of this
@@ -910,67 +866,6 @@ impl Checker {
                 && !self.module_constant_shadowed(source))
     }
 
-    /// Check every deferred trait whose struct declarations have resolved,
-    /// then the conformers no deferred trait holds back any longer: their
-    /// member types, then their method signatures, which may in turn
-    /// resolve another deferred trait.
-    fn retry_deferred_traits(
-        &mut self,
-        stmts: &[Stmt],
-        driver: &mut DemandDriver<'_>,
-        deferred: &mut Vec<usize>,
-        waiting: &mut Vec<usize>,
-        constructing: &mut Vec<usize>,
-    ) -> Result<(), TypeError> {
-        loop {
-            let mut resolved = false;
-            let mut index = 0;
-            let before = deferred.len();
-            self.drop_registered_traits(stmts, deferred);
-            resolved |= deferred.len() < before;
-            while index < deferred.len() {
-                let statement = &stmts[deferred[index]];
-                let StmtKind::Trait { refines, .. } = &statement.kind else {
-                    deferred.remove(index);
-                    continue;
-                };
-                let parent_waits = trait_entry_names(refines)
-                    .any(|parent| trait_is_deferred(stmts, deferred, parent));
-                if !parent_waits
-                    && recoverable(self.check_trait_demanded(driver, statement))?.is_some()
-                {
-                    deferred.remove(index);
-                    resolved = true;
-                } else {
-                    index += 1;
-                }
-            }
-            if !resolved {
-                return Ok(());
-            }
-            let ready: Vec<usize> = waiting
-                .iter()
-                .copied()
-                .filter(|&conformer| {
-                    struct_declaration(&stmts[conformer]).is_some_and(|declaration| {
-                        !conforms_to_deferred(stmts, deferred, &declaration)
-                    })
-                })
-                .collect();
-            waiting.retain(|conformer| !ready.contains(conformer));
-            for conformer in ready {
-                let Some(declaration) = struct_declaration(&stmts[conformer]) else {
-                    continue;
-                };
-                match self.check_struct_types_demanded(driver, &declaration) {
-                    Ok(()) => self.check_struct_method_signatures_among(&declaration, driver)?,
-                    Err(error) if self.awaits_construction(&error) => constructing.push(conformer),
-                    Err(error) => return Err(error),
-                }
-            }
-        }
-    }
-
     /// Whether `error` is a member type's construction of a struct of this
     /// program (`TypeList[...]()[id]` over the bundled library linked from
     /// source) before that struct's signatures register: the declaration
@@ -1004,14 +899,6 @@ impl Checker {
         };
         if self.applies_unregistered_member(value) {
             return Ok(AliasRegistration::AwaitsTypes);
-        }
-        // A member read through a call (`Picker.make().Chosen`) is a type
-        // exactly when the call's result type has a type member of that
-        // name, which the call's signature answers once it registers.
-        if let ExprKind::Member { object, .. } = &value.kind
-            && self.constructs_unsigned_struct(object)
-        {
-            return Ok(AliasRegistration::AwaitsSignatures);
         }
         let unregistered_structs = self.structs.any_pending();
         match self.register_module_alias(statement) {
@@ -3519,17 +3406,6 @@ impl Checker {
         })
     }
 
-    /// Drops from `deferred` every trait that has registered since it
-    /// was deferred, on demand.
-    fn drop_registered_traits(&self, stmts: &[Stmt], deferred: &mut Vec<usize>) {
-        deferred.retain(|&index| !self.trait_statement_registered(&stmts[index]));
-    }
-
-    /// Whether trait `statement` has registered.
-    fn trait_statement_registered(&self, statement: &Stmt) -> bool {
-        matches!(&statement.kind, StmtKind::Trait { name, .. } if self.traits.registered(name))
-    }
-
     /// A struct shell registered: it is pending no more, and its methods and
     /// types are pending from here on ([`DemandDriver`]).
     fn shell_registered(&mut self, declaration: &StructDeclaration<'_>) {
@@ -3566,8 +3442,62 @@ impl Checker {
         driver.end();
         if checked.is_ok() {
             self.shell_registered(declaration);
+            let inherited = self.inherited_member_names(driver, declaration);
+            if let Some(info) = self.structs.get_mut(name) {
+                info.begin_members_pending(&inherited);
+            }
         }
         checked
+    }
+
+    /// The names of the `comptime` defaults `declaration` takes from the
+    /// traits it conforms to, their parents' included, which a use demands
+    /// as the struct's own members: a registered trait's from its entry, a
+    /// module trait's still registering from its declaration, whose default
+    /// a demand registers the trait to find.
+    fn inherited_member_names(
+        &self,
+        driver: &DemandDriver<'_>,
+        declaration: &StructDeclaration<'_>,
+    ) -> Vec<String> {
+        let mut traits: Vec<&str> = trait_entry_names(declaration.conforms).collect();
+        let mut visited = HashSet::new();
+        let mut names = Vec::new();
+        while let Some(trait_name) = traits.pop() {
+            if !visited.insert(trait_name.to_string()) {
+                continue;
+            }
+            match driver
+                .trait_statement(trait_name)
+                .map(|statement| &statement.kind)
+            {
+                Some(StmtKind::Trait {
+                    refines,
+                    comptime_members,
+                    ..
+                }) if !self.traits.registered(trait_name) => {
+                    traits.extend(trait_entry_names(refines));
+                    names.extend(
+                        comptime_members
+                            .iter()
+                            .filter(|member| member.default.is_some())
+                            .map(|member| member.name.clone()),
+                    );
+                }
+                _ => {
+                    let mut defaults = Vec::new();
+                    self.collect_comptime_defaults(trait_name, &mut defaults);
+                    names.extend(defaults.into_iter().map(|default| default.name));
+                }
+            }
+        }
+        names.retain(|name| {
+            declaration
+                .associated
+                .iter()
+                .all(|declared| declared.name != *name)
+        });
+        names
     }
 
     /// [`Self::check_struct_types`] serving the demands its typing records
@@ -3697,10 +3627,10 @@ impl Checker {
 
     /// Registers `part` of module struct `owner`, a demanded member or its
     /// fields, after its header, in the struct's scope, through
-    /// `register`. A struct whose shell has not registered, or that
-    /// conforms to a trait of the module still registering, waits for its
-    /// own phase, and so does a part whose registration fails, unless it
-    /// is the pin's recursive reference.
+    /// `register`, without the traits the struct conforms to. A struct
+    /// whose shell has not registered waits for its own phase, and so does
+    /// a part whose registration fails, unless it is the pin's recursive
+    /// reference.
     fn serve_struct_part(
         &mut self,
         driver: &mut DemandDriver<'_>,
@@ -3719,12 +3649,6 @@ impl Checker {
             driver.give_up(part);
             return Ok(());
         };
-        let conforms_to_pending = trait_entry_names(declaration.conforms)
-            .any(|name| self.traits.is_pending(name) && !self.traits.registered(name));
-        if conforms_to_pending {
-            driver.give_up(part);
-            return Ok(());
-        }
         let saved = self.leave_struct_scope();
         let generated = self.generated_declaration.replace(false);
         let checked = self
@@ -5574,68 +5498,6 @@ impl Checker {
             .bindings
             .remove(span);
     }
-}
-
-/// Whether `error` is a declaration reading a struct member or constructing
-/// a struct whose members or method signatures have not registered yet.
-fn awaits_struct_declarations(error: &TypeError) -> bool {
-    matches!(
-        error,
-        TypeError::NoSuchAssociatedType { .. } | TypeError::NoTypeAttribute { .. }
-    ) || matches!(error, TypeError::BadCall { reason, .. }
-            if reason == "no '__init__' overload takes no arguments")
-}
-
-/// Whether `stmts` declares the trait `name`.
-fn trait_declared(stmts: &[Stmt], name: &str) -> bool {
-    stmts
-        .iter()
-        .any(|statement| matches!(&statement.kind, StmtKind::Trait { name: declared, .. } if declared == name))
-}
-
-fn alias_declared(stmts: &[Stmt], name: &str) -> bool {
-    stmts.iter().any(
-        |statement| matches!(&statement.kind, StmtKind::Comptime { name: declared, .. } if declared == name),
-    )
-}
-
-/// A declaration item's `result`, `None` when it failed in a way a later
-/// phase may recover from; a recursive reference fails at once.
-fn recoverable<R>(result: Result<R, TypeError>) -> Result<Option<R>, TypeError> {
-    match result {
-        Ok(value) => Ok(Some(value)),
-        Err(error @ TypeError::RecursiveReference(_)) => Err(error),
-        Err(_) => Ok(None),
-    }
-}
-
-/// Whether `name` is a trait of `stmts` whose check waits in `deferred`.
-fn trait_is_deferred(stmts: &[Stmt], deferred: &[usize], name: &str) -> bool {
-    deferred.iter().any(|&index| {
-        matches!(&stmts[index].kind, StmtKind::Trait { name: deferred_name, .. }
-            if deferred_name == name)
-    })
-}
-
-/// Whether `declaration` declares a conformance, unconditional or
-/// conditional, to a trait whose check waits in `deferred`.
-fn conforms_to_deferred(
-    stmts: &[Stmt],
-    deferred: &[usize],
-    declaration: &StructDeclaration<'_>,
-) -> bool {
-    !deferred.is_empty()
-        && declaration
-            .conforms
-            .iter()
-            .chain(
-                declaration
-                    .conformance_conditions
-                    .iter()
-                    .map(|(entry, _)| entry),
-            )
-            .filter_map(Expr::identifier)
-            .any(|name| trait_is_deferred(stmts, deferred, name))
 }
 
 /// A function declaration's resolved signature: what binding its name and
