@@ -8,6 +8,20 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- An `@always_inline("builtin")` body now folds when a call first applies
+  it during the builtin-folds phase, as upstream folds a builtin where a
+  call of it is built, and that phase's signature classification, folds,
+  and `where`-clause emission register what they read on demand, struct
+  members and fields included. A module alias a signature reads first
+  (`comptime W3 = W[3]` over a builtin `@implicit` conversion) now folds
+  the conversion, and folding a builtin initializer that constructs
+  through another (`self = Self(from_int)`) no longer leaves facts on its
+  body, so a run-time `L(from_int=x)` reads its argument at run time
+  (`assets/ok/always_inline_builtin_alias_conversion_fold.mojo`,
+  `assets/ok/always_inline_builtin_keyword_initializer_fold.mojo`). The
+  library's `List[StaticString]` constants in `std/sys/info.mojo` are now
+  their literal constructor's application (R2759).
+
 - A compile-time operator (`"`" + name` over `name: StaticString`,
   `width == 1`, `~b`) now applies the dunder call its check bound at the
   occurrence, forward or reflected, instead of spelling a fresh call and

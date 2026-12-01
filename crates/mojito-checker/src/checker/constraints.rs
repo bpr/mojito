@@ -4779,24 +4779,13 @@ impl Checker {
             .and_then(|ty| ty.kind().as_non_pointer_struct())?;
         // The value's type arguments bind the field's declared type
         // (`_mlir_value` of a `StaticTuple[SIMDLength, n]`), as a run-time
-        // read does; a builtin body folds before the struct's fields
-        // register, over fields that name no binder.
-        let field_ty = self
-            .structs
-            .get(owner)
-            .and_then(|info| {
-                info.fields
-                    .iter()
-                    .find(|(name, _)| name == field)
-                    .map(|(_, ty)| self.substitute_at(ty, info, arguments))
-            })
-            .or_else(|| {
-                self.builtin_struct_fields
-                    .get(owner.as_str())?
-                    .iter()
-                    .find(|(name, _)| name == field)
-                    .map(|(_, ty)| ty.clone())
-            })?;
+        // read does.
+        let field_ty = self.structs.get(owner).and_then(|info| {
+            info.fields
+                .iter()
+                .find(|(name, _)| name == field)
+                .map(|(_, ty)| self.substitute_at(ty, info, arguments))
+        })?;
         Some(
             self.param_context
                 .field(

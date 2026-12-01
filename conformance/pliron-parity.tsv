@@ -16,9 +16,11 @@ assets/ok/access_beside_live_ref_binding.mojo	main	exe-differential	sanitized
 assets/ok/add.mojo	main	exe-differential	sanitized
 assets/ok/address_space_constants.mojo	main	exe-differential	sanitized
 assets/ok/allocation_tracked_unsafe_ptr.mojo	main	exe-differential	sanitized
+assets/ok/always_inline_builtin_alias_conversion_fold.mojo	main	exe-differential	sanitized
 assets/ok/always_inline_builtin_arithmetic_fold.mojo	main	exe-differential	sanitized
 assets/ok/always_inline_builtin_comparison_fold.mojo	main	exe-differential	sanitized
 assets/ok/always_inline_builtin_init_fold.mojo	main	exe-differential	sanitized
+assets/ok/always_inline_builtin_keyword_initializer_fold.mojo	main	exe-differential	sanitized
 assets/ok/always_inline_builtin_parameter_fold.mojo	main	exe-differential	sanitized
 assets/ok/always_inline_builtin_runtime_fold.mojo	main	exe-differential	sanitized
 assets/ok/always_inline_builtin_self_method_fold.mojo	main	exe-differential	sanitized

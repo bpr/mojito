@@ -36,6 +36,9 @@ pub(super) enum Demand {
     Trait(String),
     /// The `comptime` members and typed fields of struct `owner`.
     Types(String),
+    /// The folded body of the builtin callable whose binders this owner
+    /// names ([`super::builtin_fold::BuiltinFolds`]).
+    Fold(String),
 }
 
 impl Demand {
@@ -44,9 +47,11 @@ impl Demand {
     fn recursive_reference(&self) -> TypeError {
         TypeError::RecursiveReference(match self {
             Self::Methods { owner, group } => format!("{owner}.{group}"),
-            Self::Function(name) | Self::Alias(name) | Self::Trait(name) | Self::Types(name) => {
-                name.clone()
-            }
+            Self::Function(name)
+            | Self::Alias(name)
+            | Self::Trait(name)
+            | Self::Types(name)
+            | Self::Fold(name) => name.clone(),
         })
     }
 }
@@ -160,7 +165,9 @@ impl<'s> DemandDriver<'s> {
     }
 
     /// Lets an item demand a struct's types from here on: earlier, the
-    /// builtin bodies a member applies have not folded.
+    /// struct's shell may not have registered. A member applying a builtin
+    /// whose body has not folded demands the fold
+    /// ([`Demand::Fold`]).
     pub(super) const fn open_struct_types(&mut self) {
         self.types_open = true;
     }
@@ -265,6 +272,7 @@ impl Checker {
                     Demand::Alias(name) => self.serve_alias(driver, name),
                     Demand::Trait(name) => self.serve_trait(driver, name)?,
                     Demand::Types(owner) => self.serve_struct_types(driver, owner)?,
+                    Demand::Fold(owner) => self.serve_fold(driver, owner)?,
                 }
             }
         }
@@ -334,6 +342,12 @@ impl Checker {
                 .map(Demand::Alias),
         );
         demands.extend(self.traits.take_demands().into_iter().map(Demand::Trait));
+        demands.extend(
+            self.builtin_folds
+                .take_demands()
+                .into_iter()
+                .map(Demand::Fold),
+        );
         demands
     }
 }

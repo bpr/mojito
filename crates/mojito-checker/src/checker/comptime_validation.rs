@@ -277,6 +277,23 @@ impl ApplicableFunction {
         self.symbol.as_deref()
     }
 
+    /// The owner of its binders and argument slots: the key of its fold's
+    /// demand ([`super::demand::Demand::Fold`]), which an
+    /// entry has before its signature classifies, as its symbol may not.
+    pub(in crate::checker) fn owner(&self) -> &str {
+        &self.owner
+    }
+
+    /// Whether its signature has classified ([`Self::signature`]).
+    pub(in crate::checker) const fn is_classified(&self) -> bool {
+        self.signature.is_some()
+    }
+
+    /// Whether it lists a declaration of the module being checked.
+    pub(in crate::checker) const fn is_local(&self) -> bool {
+        self.site.is_some()
+    }
+
     /// How many of its [`Self::argument_slots`] are run-time arguments, the
     /// last ones: `self`, the runtime parameters, and the collector.
     pub(in crate::checker) fn runtime_slot_count(&self) -> usize {
@@ -2965,19 +2982,16 @@ impl Checker {
     pub(super) fn compile_application_constraints(
         &mut self,
         stmts: &[Stmt],
-        mut driver: Option<&mut DemandDriver<'_>>,
+        driver: &mut DemandDriver<'_>,
     ) -> Result<(), TypeError> {
         let declarations = self.listed_declarations(stmts);
         for declaration in declarations {
             if declaration.function.constraints.is_some() {
                 continue;
             }
-            let compiled = match driver.as_deref_mut() {
-                Some(driver) => self.with_demands(driver, None, |checker| {
-                    Ok(checker.compiled_application_constraints(&declaration))
-                })?,
-                None => self.compiled_application_constraints(&declaration),
-            };
+            let compiled = self.with_demands(driver, None, |checker| {
+                Ok(checker.compiled_application_constraints(&declaration))
+            })?;
             if let Some(entry) = self.applicable_entry(&declaration) {
                 entry.constraints = compiled;
             }
@@ -2996,7 +3010,7 @@ impl Checker {
     pub(super) fn classify_applicable_signatures(
         &mut self,
         stmts: &[Stmt],
-        mut driver: Option<&mut DemandDriver<'_>>,
+        driver: &mut DemandDriver<'_>,
     ) -> Result<(), TypeError> {
         let declarations = self.listed_declarations(stmts);
         let mut pending: Vec<_> = declarations
@@ -3007,20 +3021,13 @@ impl Checker {
             let before = pending.len();
             let mut waiting = Vec::with_capacity(pending.len());
             for declaration in pending {
-                let applied = match driver.as_deref_mut() {
-                    Some(driver) => self.with_demands(driver, None, |checker| {
-                        Ok(checker.owner_applied_signature(declaration))
-                    })?,
-                    None => self.owner_applied_signature(declaration),
-                };
-                let Some((signature, params)) = applied else {
+                // A fold served on demand classifies its callable first
+                // ([`Self::serve_fold`]).
+                let classified = self
+                    .applicable_entry(declaration)
+                    .is_some_and(|entry| entry.is_classified());
+                if !classified && !self.classify_declaration(driver, declaration)? {
                     waiting.push(declaration);
-                    continue;
-                };
-                let symbol = self.classified_symbol(declaration, &signature, &params);
-                if let Some(entry) = self.applicable_entry(declaration) {
-                    classify_entry(entry, signature, params);
-                    entry.symbol = entry.symbol.take().or(symbol);
                 }
             }
             pending = waiting;
@@ -3028,6 +3035,28 @@ impl Checker {
                 return Ok(());
             }
         }
+    }
+
+    /// Classify `declaration`'s signature
+    /// ([`Self::classify_applicable_signatures`]), serving what it demands,
+    /// returning whether it classified.
+    pub(super) fn classify_declaration(
+        &mut self,
+        driver: &mut DemandDriver<'_>,
+        declaration: &ApplicableDeclaration<'_>,
+    ) -> Result<bool, TypeError> {
+        let applied = self.with_demands(driver, None, |checker| {
+            Ok(checker.owner_applied_signature(declaration))
+        })?;
+        let Some((signature, params)) = applied else {
+            return Ok(false);
+        };
+        let symbol = self.classified_symbol(declaration, &signature, &params);
+        if let Some(entry) = self.applicable_entry(declaration) {
+            classify_entry(entry, signature, params);
+            entry.symbol = entry.symbol.take().or(symbol);
+        }
+        Ok(true)
     }
 
     /// Classify again each callable `stmts` declare whose classified
@@ -3039,6 +3068,7 @@ impl Checker {
     pub(super) fn reclassify_signatures_over_folded_builtins(
         &mut self,
         stmts: &[Stmt],
+        driver: &mut DemandDriver<'_>,
     ) -> Result<(), TypeError> {
         let declarations = self.listed_declarations(stmts);
         let folded: HashSet<String> = declarations
@@ -3061,7 +3091,7 @@ impl Checker {
                 entry.signature = None;
             }
         }
-        self.classify_applicable_signatures(stmts, None)
+        self.classify_applicable_signatures(stmts, driver)
     }
 
     /// [`applicable_declarations`] of `stmts`, each callable as
@@ -4423,7 +4453,9 @@ impl Checker {
     /// ([`Self::fold_builtin_bodies`]), as upstream's
     /// `foldInlineBuiltinFunction` folds the call where it is built: the
     /// body over the arguments, when that closes. `None` for a callee with
-    /// no folded body, or a fold that stays symbolic.
+    /// no folded body, whose fold the call demands
+    /// ([`super::builtin_fold::BuiltinFolds::record`]), or a fold that stays
+    /// symbolic.
     pub(super) fn builtin_application_value(
         &self,
         function: &str,
@@ -4436,9 +4468,11 @@ impl Checker {
             .applicable_functions
             .get(family)?
             .iter()
-            .find(|candidate| {
-                candidate.symbol() == Some(function) && candidate.folded_body.is_some()
-            })?;
+            .find(|candidate| candidate.symbol() == Some(function))?;
+        if function.folded_body.is_none() {
+            self.builtin_folds.record(function);
+            return None;
+        }
         let (instance, arguments) = if function.on_instance {
             let (instance, arguments) = args.split_first()?;
             let instance = match instance.kind() {
@@ -4545,7 +4579,9 @@ impl Checker {
     /// `function`'s folded builtin body over `arguments`, at `instance` for
     /// a method, as [`Self::selected_call`] substitutes a call's arguments
     /// into it. A struct value it builds is spelled as `application`, and
-    /// is no value without one.
+    /// is no value without one. A builtin of the module whose body has not
+    /// folded is applied, and the call demands its fold
+    /// ([`super::builtin_fold::BuiltinFolds::record`]).
     fn folded_builtin_call(
         &self,
         function: &ApplicableFunction,
@@ -4554,6 +4590,7 @@ impl Checker {
         application: Option<&ParamExpr>,
     ) -> BuiltinFold {
         let Some(body) = &function.folded_body else {
+            self.builtin_folds.record(function);
             return BuiltinFold::Applied;
         };
         let mut bindings = mojito_types::param_expr::ParamBindings::new();

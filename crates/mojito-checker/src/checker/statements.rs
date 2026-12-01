@@ -321,29 +321,28 @@ impl Checker {
         // A shell typed by such an alias (`struct Tag[s: StaticString]`).
         self.settle_deferred_shells(stmts, &mut deferred_shells);
         self.resolve_materialization_targets(stmts, false)?;
+        // A struct's members and fields register on demand from here on,
+        // once every shell has.
+        driver.open_struct_types();
         drop(phase);
         // A builtin body folds before any signature or field type calls it,
-        // and over the callable's classified parameters.
+        // and over the callable's classified parameters. A call applying
+        // one whose body has not folded demands the fold, as upstream folds
+        // a builtin when a call of it is built, so a declaration a demand
+        // registers here folds the builtins it applies
+        // (`comptime U8x16 = SIMD[.uint8, 16]` folding `SIMDLength(16)`).
         let phase = timing::span("declarations.builtin_folds");
         driver.next_phase();
-        // Its items serve no demand yet: a declaration a demand registered
-        // here would keep the application of a builtin whose body has not
-        // folded (`comptime U8x16 = SIMD[.uint8, 16]` keeping
-        // `SIMDLength(16)`), and a method signature would read struct
-        // members no demand registers before the traits phase, where
-        // upstream folds a builtin at its call.
+        self.prepare_builtin_folds(stmts)?;
         self.register_signature_type_members(stmts);
-        self.classify_applicable_signatures(stmts, None)?;
-        self.fold_builtin_bodies(stmts)?;
-        self.reclassify_signatures_over_folded_builtins(stmts)?;
-        self.compile_application_constraints(stmts, None)?;
+        self.classify_applicable_signatures(stmts, &mut driver)?;
+        self.fold_builtin_bodies(stmts, &mut driver)?;
+        self.reclassify_signatures_over_folded_builtins(stmts, &mut driver)?;
+        self.compile_application_constraints(stmts, &mut driver)?;
         self.complete_shell_defaults(stmts, false)?;
         drop(phase);
         let phase = timing::span("declarations.traits");
         driver.next_phase();
-        // A struct's members and fields register on demand from here on,
-        // once every builtin body a member may apply has folded.
-        driver.open_struct_types();
         // A trait requirement's default folds against the module's constants,
         // which a trait may name wherever they are declared. A constant
         // whose initializer applies a callable is its application (decision
@@ -416,8 +415,8 @@ impl Checker {
         // Hasher = default_hasher`) completes before the struct types read
         // it.
         self.complete_shell_defaults(stmts, false)?;
-        self.classify_applicable_signatures(stmts, Some(&mut driver))?;
-        self.compile_application_constraints(stmts, Some(&mut driver))?;
+        self.classify_applicable_signatures(stmts, &mut driver)?;
+        self.compile_application_constraints(stmts, &mut driver)?;
         self.compile_pending_header_conditions(stmts);
         self.resolve_materialization_targets(stmts, true)?;
         drop(phase);
@@ -1095,7 +1094,7 @@ impl Checker {
             }
         }
         self.complete_shell_defaults(stmts, report)?;
-        self.classify_applicable_signatures(stmts, Some(driver))
+        self.classify_applicable_signatures(stmts, driver)
     }
 
     /// Register each alias that waited for the struct types, and classify
@@ -1124,7 +1123,7 @@ impl Checker {
                 constructing.push(index);
             }
         }
-        self.classify_applicable_signatures(stmts, Some(driver))
+        self.classify_applicable_signatures(stmts, driver)
     }
 
     /// Bind each parameter-free module `comptime` whose value is a trait

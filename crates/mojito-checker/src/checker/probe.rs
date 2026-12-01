@@ -12,15 +12,43 @@ impl Checker {
     /// Run `check`, then undo every fact it recorded, whether it succeeded
     /// or not. Probes nest.
     pub(super) fn probe<R>(&self, check: impl FnOnce() -> R) -> R {
-        let marks = self.open_probe_marks();
-        let memo = self.argument_memo_mark();
-        let objects = self.member_object_mark();
+        let marks = self.open_probe();
         let result = check();
-        self.roll_back_to(marks);
-        self.roll_back_argument_memo(memo);
-        self.roll_back_member_objects(objects);
+        self.close_probe(marks);
         result
     }
+
+    /// [`Self::probe`] for a check that needs the checker mutably.
+    pub(super) fn probe_mut<R>(&mut self, check: impl FnOnce(&mut Self) -> R) -> R {
+        let marks = self.open_probe();
+        let result = check(self);
+        self.close_probe(marks);
+        result
+    }
+
+    /// Every position a probe rolls back to.
+    fn open_probe(&self) -> OpenProbe {
+        OpenProbe {
+            marks: self.open_probe_marks(),
+            memo: self.argument_memo_mark(),
+            objects: self.member_object_mark(),
+        }
+    }
+
+    /// Undo every fact recorded since `probe` opened.
+    fn close_probe(&self, probe: OpenProbe) {
+        self.roll_back_to(probe.marks);
+        self.roll_back_argument_memo(probe.memo);
+        self.roll_back_member_objects(probe.objects);
+    }
+}
+
+/// A probe's positions: the stores', the argument memo's, and the member
+/// object memo's.
+struct OpenProbe {
+    marks: ProbeMarks,
+    memo: usize,
+    objects: usize,
 }
 
 macro_rules! define_probe {

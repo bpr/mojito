@@ -644,11 +644,9 @@ pub struct Checker {
     /// callable folds to, by the call's span, or `None` for one that stays
     /// a call ([`Checker::record_folded_builtin_call`]).
     folded_builtin_calls: RefCell<HashMap<SourceSpan, Option<ParamExpr>>>,
-    /// The field types of each non-generic struct declaring a builtin
-    /// member, resolved when builtin bodies fold, before the structs'
-    /// fields register: a folded body reads a field of a struct-typed
-    /// argument (`value._mlir_value` over `value: SIMDLength`) by them.
-    builtin_struct_fields: HashMap<String, Vec<(String, Ty)>>,
+    /// The module's builtin callables whose bodies have not folded, which
+    /// a call applying one demands while builtin bodies fold.
+    builtin_folds: builtin_fold::BuiltinFolds,
     /// The declared result of each non-generic module `def` that declares
     /// one, the first declaration's under an overloaded name: what a module
     /// constant applying it denotes ([`Self::applied_constant_expr`]).
@@ -1180,7 +1178,7 @@ impl Checker {
             builtin_ordinary_calls: HashSet::new(),
             asserting_builtin_spellings: RefCell::new(HashMap::new()),
             folded_builtin_calls: RefCell::new(HashMap::new()),
-            builtin_struct_fields: HashMap::new(),
+            builtin_folds: builtin_fold::BuiltinFolds::default(),
             module_def_results: declaration_table::DeclarationTable::default(),
             lifted_applications: RefCell::new(Vec::new()),
             temporary_owners: RefCell::new(HashMap::new()),

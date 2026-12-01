@@ -270,8 +270,15 @@ signature registers. What remains is chained in this order:
   are a demand from the traits phase on (`Demand::Types`), and the
   applicable-signature classification and `where`-clause emission after
   the builtin folds serve their reads on demand.
-- R2759: the builtin-folds phase serves its reads too, with a `Fold`
-  demand and members demandable from the shells phase on.
+- R2759 (landed 2026-11-30): the builtin-folds phase serves its reads
+  too, with members demandable from the end of the shells phase on and a
+  `Fold` demand, keyed by the applicable entry's binder owner since an
+  entry has no symbol before it classifies, which `serve_fold` answers by
+  classifying the callable when it has not and folding it. Each fold
+  attempt runs under a probe, so a fold leaves no fact on the builtin's
+  own body. `register_signature_type_members` stays until R2760, since
+  `Types(SIMD)` registers the struct whole and fails in that phase on
+  members its signatures do not read (`_Mask`'s readers then miss it).
 - R2758: struct shells, their defaults, and the shells-phase alias rounds
   become items served on demand, once a member read is a demand there
   (R2759).

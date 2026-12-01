@@ -11,93 +11,165 @@
 //! expression.
 
 use super::comptime_validation::{ApplicableDeclaration, BuiltinAssertions, FoldedBody};
+use super::demand::{Demand, DemandDriver};
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::ast::{InfixOp, PrefixOp};
 use mojito_checked::declaration::InlineLevel;
 use mojito_types::mlir::{MlirLowering, MlirOp};
 use mojito_types::param_expr::{MetaTy, ParamKind, ParamOp};
+use std::collections::BTreeSet;
+
+/// The builtin callables of the module being checked whose bodies have not
+/// folded, by [`ApplicableFunction::owner`], from the start of the
+/// builtin-folds phase until its fold loop ends: a call applying one
+/// demands its fold ([`super::demand::Demand::Fold`]), as upstream folds a
+/// builtin when a call of it is built.
+///
+/// [`ApplicableFunction::owner`]: comptime_validation::ApplicableFunction::owner
+#[derive(Default)]
+pub(super) struct BuiltinFolds {
+    /// Each pending callable's owner, with the family name it is listed
+    /// under.
+    pending: HashMap<String, String>,
+    /// The pending callables whose bodies call an ordinary callable: they
+    /// fold in no phase, and a call of one demands nothing.
+    deferred: HashSet<String>,
+    /// The folds demanded since the last [`Self::take_demands`].
+    demanded: RefCell<BTreeSet<String>>,
+}
+
+impl BuiltinFolds {
+    /// Records a demand for `function`'s fold when it is a pending builtin
+    /// of the module: a call applied it before its body folded.
+    pub(super) fn record(&self, function: &comptime_validation::ApplicableFunction) {
+        let owner = function.owner();
+        if function.inline == InlineLevel::Builtin
+            && function.is_local()
+            && self.pending.contains_key(owner)
+            && !self.deferred.contains(owner)
+        {
+            self.demanded.borrow_mut().insert(owner.to_string());
+        }
+    }
+
+    /// The folds demanded since the last call.
+    pub(super) fn take_demands(&self) -> BTreeSet<String> {
+        std::mem::take(&mut *self.demanded.borrow_mut())
+    }
+
+    /// Whether the callable `owner` names is pending and may fold.
+    fn foldable(&self, owner: &str) -> bool {
+        self.pending.contains_key(owner) && !self.deferred.contains(owner)
+    }
+}
 
 impl Checker {
-    /// Fold every `@always_inline("builtin")` body `stmts` declare into its
-    /// callable's [`ApplicableFunction`] entry, callee first: a body that
-    /// calls a builtin still unfolded waits for it, and one in a cycle, or
-    /// one over a construct outside the fold (a host-implemented callee),
-    /// keeps the application a call denotes. A static method's body is
-    /// folded and judged in its struct's scope. The first body the pin
-    /// rejects is the error.
-    ///
-    /// [`ApplicableFunction`]: comptime_validation::ApplicableFunction
-    pub(super) fn fold_builtin_bodies(&mut self, stmts: &[Stmt]) -> Result<(), TypeError> {
+    /// Open the builtin-folds phase over `stmts`: reject a builtin receiver
+    /// the pin rejects, mark the builtins whose fold drops a `comptime
+    /// assert`, and make every `@always_inline("builtin")` body `stmts`
+    /// declare pending ([`BuiltinFolds`]), so a call applying one demands
+    /// its fold before the signatures classify.
+    pub(super) fn prepare_builtin_folds(&mut self, stmts: &[Stmt]) -> Result<(), TypeError> {
         if let Some(error) = self.builtin_convention_rejection(stmts) {
             return Err(error);
         }
         self.builtin_procedures = builtin_procedures(stmts);
-        self.builtin_struct_fields = self.resolved_builtin_struct_fields(stmts);
-        let declarations: Vec<_> = self
-            .listed_declarations(stmts)
-            .into_iter()
-            .filter(|declaration| declaration.function.inline == InlineLevel::Builtin)
-            // A callable with a collector folds no body: a call stays its
-            // application, which the elaborator runs.
-            .filter(|declaration| !declaration.function.has_collector())
-            .collect();
+        let declarations = self.foldable_declarations(stmts);
         // A body calling a callable no overload of which is builtin is
         // judged at its body check, over the calls it resolves
         // ([`Self::builtin_call_rejection`]), and folds no body meanwhile.
-        let mut deferred = HashSet::new();
+        let mut folds = BuiltinFolds::default();
+        for declaration in &declarations {
+            let calls = self
+                .in_owner_scope(declaration, |checker| {
+                    checker.body_operations(declaration, declaration.body).1
+                })
+                .unwrap_or_else(|| self.body_operations(declaration, declaration.body).1);
+            let owner = declaration.function.owner().to_string();
+            if !calls.is_empty() {
+                folds.deferred.insert(owner.clone());
+                self.builtin_ordinary_calls.extend(calls);
+            }
+            folds.pending.insert(owner, declaration.name.clone());
+        }
+        self.mark_asserting_builtins(&declarations);
+        self.builtin_folds = folds;
+        Ok(())
+    }
+
+    /// Fold every `@always_inline("builtin")` body `stmts` declare that no
+    /// call demanded into its callable's [`ApplicableFunction`] entry,
+    /// callee first: a body that calls a builtin still unfolded waits for
+    /// it, and one in a cycle, or one over a construct outside the fold (a
+    /// host-implemented callee), keeps the application a call denotes. A
+    /// static method's body is folded and judged in its struct's scope.
+    /// The first body the pin rejects is the error. No call demands a fold
+    /// afterwards.
+    ///
+    /// [`ApplicableFunction`]: comptime_validation::ApplicableFunction
+    pub(super) fn fold_builtin_bodies(
+        &mut self,
+        stmts: &[Stmt],
+        driver: &mut DemandDriver<'_>,
+    ) -> Result<(), TypeError> {
+        let declarations = self.foldable_declarations(stmts);
         for declaration in &declarations {
             let judge = |checker: &Self| {
-                let rejection = checker
+                checker
                     .applicable_signature_rejection(declaration)
-                    .or_else(|| checker.builtin_body_rejection(declaration));
-                (
-                    rejection,
-                    checker.body_operations(declaration, declaration.body).1,
-                )
+                    .or_else(|| checker.builtin_body_rejection(declaration))
             };
-            let (rejection, calls) = self
+            let rejection = self
                 .in_owner_scope(declaration, |checker| judge(checker))
                 .unwrap_or_else(|| judge(self));
             if let Some(error) = rejection {
                 return Err(error);
             }
-            if !calls.is_empty() {
-                deferred.extend(declaration.function.symbol().map(str::to_string));
-                self.builtin_ordinary_calls.extend(calls);
-            }
         }
-        self.mark_asserting_builtins(&declarations);
         let mut pending: Vec<&ApplicableDeclaration<'_>> = declarations.iter().collect();
         loop {
-            let unfolded: HashSet<String> = pending
-                .iter()
-                .filter_map(|declaration| declaration.function.symbol().map(str::to_string))
-                .collect();
-            let before = pending.len();
-            pending.retain(|declaration| {
-                if declaration
-                    .function
-                    .symbol()
-                    .is_some_and(|symbol| deferred.contains(symbol))
-                {
-                    return true;
+            let mut progressed = false;
+            let mut waiting = Vec::with_capacity(pending.len());
+            for declaration in pending {
+                let owner = declaration.function.owner();
+                if !self.builtin_folds.pending.contains_key(owner) {
+                    progressed = true;
+                } else if !self.builtin_folds.foldable(owner) {
+                    waiting.push(declaration);
+                } else if self.fold_declaration(driver, declaration)? {
+                    progressed = true;
+                } else {
+                    waiting.push(declaration);
                 }
-                let Some(body) = self
-                    .folded_builtin_body(declaration)
-                    .filter(|body| !applies_any(body, &unfolded))
-                else {
-                    return true;
-                };
-                if let Some(entry) = self.applicable_entry(declaration) {
-                    entry.folded_body = Some(body);
-                }
-                false
-            });
-            if pending.len() == before {
+            }
+            pending = waiting;
+            if !progressed {
+                self.builtin_folds = BuiltinFolds::default();
                 return Ok(());
             }
         }
+    }
+
+    /// Fold the builtin body a call demanded, the callable `owner` names,
+    /// its signature classified first, as upstream folds a builtin when a
+    /// call of it is built. A fold already under way, or one that does not
+    /// fold yet, is left to [`Self::fold_builtin_bodies`]' loop.
+    pub(super) fn serve_fold(
+        &mut self,
+        driver: &mut DemandDriver<'_>,
+        owner: &str,
+    ) -> Result<(), TypeError> {
+        let demand = Demand::Fold(owner.to_string());
+        if !self.builtin_folds.foldable(owner) || !driver.begin(demand.clone()) {
+            return Ok(());
+        }
+        let folded = self.serve_demanded_fold(driver, owner);
+        driver.end();
+        if !folded? {
+            driver.give_up(demand);
+        }
+        Ok(())
     }
 
     /// Register each `comptime` type member its struct's signature reads
@@ -107,7 +179,10 @@ impl Checker {
     /// Self.length]`) — before the methods' signatures classify and their
     /// bodies fold, as the pin resolves a member on demand; the struct's
     /// other members register with its member types. A member whose body
-    /// does not resolve yet waits for them.
+    /// does not resolve yet waits for them. It stands in for a demand of
+    /// the one member: a demand registers a struct's types whole
+    /// ([`super::demand::Demand::Types`]), and `SIMD`'s fail in this phase
+    /// on members its signatures do not read.
     pub(super) fn register_signature_type_members(&mut self, stmts: &[Stmt]) {
         for statement in stmts {
             let StmtKind::Struct {
@@ -383,6 +458,91 @@ impl Checker {
         .flatten()
     }
 
+    /// The `@always_inline("builtin")` callables `stmts` declare that fold
+    /// a body: a callable with a collector folds none, and a call stays its
+    /// application, which the elaborator runs.
+    fn foldable_declarations<'a>(&self, stmts: &'a [Stmt]) -> Vec<ApplicableDeclaration<'a>> {
+        self.listed_declarations(stmts)
+            .into_iter()
+            .filter(|declaration| declaration.function.inline == InlineLevel::Builtin)
+            .filter(|declaration| !declaration.function.has_collector())
+            .collect()
+    }
+
+    /// [`Self::serve_fold`] once its fold has begun: classify the callable
+    /// `owner` names when it has not, then fold it, returning whether it
+    /// folded.
+    fn serve_demanded_fold(
+        &mut self,
+        driver: &mut DemandDriver<'_>,
+        owner: &str,
+    ) -> Result<bool, TypeError> {
+        let stmts = driver.stmts();
+        let listed = |checker: &Self| {
+            checker
+                .listed_declarations(stmts)
+                .into_iter()
+                .find(|declaration| declaration.function.owner() == owner)
+        };
+        let Some(mut declaration) = listed(self) else {
+            return Ok(false);
+        };
+        if !declaration.function.is_classified() {
+            if !self.classify_declaration(driver, &declaration)? {
+                return Ok(false);
+            }
+            let Some(classified) = listed(self) else {
+                return Ok(false);
+            };
+            declaration = classified;
+        }
+        self.fold_declaration(driver, &declaration)
+    }
+
+    /// Fold `declaration`'s body into its entry, serving what the fold
+    /// demands, returning whether it folded: a body applying a builtin
+    /// still unfolded waits. Each attempt is typed inside a probe, as
+    /// upstream's fold clones the callee's emitted body and writes nothing
+    /// to it, so the body's own check reads no fact the fold typed; a
+    /// declaration a demand registers is registered outside it.
+    fn fold_declaration(
+        &mut self,
+        driver: &mut DemandDriver<'_>,
+        declaration: &ApplicableDeclaration<'_>,
+    ) -> Result<bool, TypeError> {
+        let folded = self.with_demands(driver, None, |checker| {
+            Ok(checker.probe_mut(|checker| checker.folded_builtin_body(declaration)))
+        })?;
+        let unfolded = self.unfolded_builtin_symbols();
+        let Some(body) = folded.filter(|body| !applies_any(body, &unfolded)) else {
+            return Ok(false);
+        };
+        if let Some(entry) = self.applicable_entry(declaration) {
+            entry.folded_body = Some(body);
+        }
+        self.builtin_folds
+            .pending
+            .remove(declaration.function.owner());
+        Ok(true)
+    }
+
+    /// The symbols of the pending builtin callables ([`BuiltinFolds`]) that
+    /// have one: a body applying one keeps its application.
+    fn unfolded_builtin_symbols(&self) -> HashSet<String> {
+        self.builtin_folds
+            .pending
+            .iter()
+            .filter_map(|(owner, family)| {
+                self.applicable_functions
+                    .get(family)?
+                    .iter()
+                    .find(|function| function.is_local() && function.owner() == owner)?
+                    .symbol()
+                    .map(str::to_string)
+            })
+            .collect()
+    }
+
     /// Mark each of `declarations` whose body holds a `comptime assert`,
     /// or calls a builtin callable so marked, as the pin's fold of a call
     /// drops the assertion of every builtin it inlines
@@ -413,47 +573,6 @@ impl Checker {
                 return;
             }
         }
-    }
-
-    /// The field types of each non-generic struct `stmts` declare with a
-    /// builtin member, each resolved in its member scope
-    /// ([`Checker::builtin_struct_fields`]). A struct a field of which does
-    /// not resolve yet is left out.
-    fn resolved_builtin_struct_fields(
-        &mut self,
-        stmts: &[Stmt],
-    ) -> HashMap<String, Vec<(String, Ty)>> {
-        let mut resolved = HashMap::new();
-        for statement in stmts {
-            let StmtKind::Struct {
-                name,
-                type_params,
-                fields,
-                methods,
-                ..
-            } = &statement.kind
-            else {
-                continue;
-            };
-            let builtin = methods.iter().any(|method| {
-                matches!(
-                    InlineLevel::of(&method.decorators),
-                    Ok(InlineLevel::Builtin)
-                )
-            });
-            if !builtin || !type_params.is_empty() {
-                continue;
-            }
-            if let Some(Some(types)) = self.in_struct_scope(statement, |checker| {
-                fields
-                    .iter()
-                    .map(|field| Some((field.name.clone(), checker.ty_from_anno(&field.ty).ok()?)))
-                    .collect::<Option<Vec<_>>>()
-            }) {
-                resolved.insert(name.clone(), types);
-            }
-        }
-        resolved
     }
 
     /// The pin's rejection of a builtin method's receiver, judged for every

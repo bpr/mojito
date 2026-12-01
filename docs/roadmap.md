@@ -221,63 +221,6 @@ slice.
     struct's members are demandable from the shells phase on).
   - Model: Opus, Not Planned.
 
-- [ ] **R2759 The builtin-folds phase serves no demand, so its items
-  read the table where upstream folds a builtin at its call**
-
-  A struct's `comptime` members and fields are a demand
-  (`Demand::Types`, `checker/struct_types.rs`) from the traits phase on,
-  and the aliases-, types-, and signatures-phase runs of
-  `classify_applicable_signatures` and `compile_application_constraints`
-  serve what they read. The builtin-folds phase runs its items
-  (`classify_applicable_signatures`, `fold_builtin_bodies`,
-  `reclassify_signatures_over_folded_builtins`,
-  `compile_application_constraints`) with no driver. Upstream's
-  `foldInlineBuiltinFunction` folds a builtin when a call of it is built.
-  - Serving there is unsound in two ways, both reproduced by passing the
-    driver (`target/probes/R2747/session.patch`).
-  - An alias the pre-fold classify serves keeps the application of a
-    builtin not yet folded: `comptime U8x16 = SIMD[.uint8, 16]` keeps
-    `SIMDLength(16)`, and the library fails to package ("expected
-    `SIMD[DType.uint8, SIMDLength(16, 16)]`").
-  - `SIMD.__init__`'s group served inside the fold registers before
-    `SIMD`'s members can be demanded, gains an applicable `from_int`
-    slot, and `assets/ok/always_inline_builtin_runtime_fold.mojo` and
-    `comptime_simd_initializer_applications.mojo` fail ("keeps the
-    parameter constant `from_int`").
-  - Add `Demand::Fold(symbol)`, recorded by `folded_builtin_call`
-    (`checker/comptime_validation.rs`) for a builtin of this module whose
-    body is still pending, and served by folding that body.
-  - Then call `DemandDriver::open_struct_types` at the end of the shells
-    phase, pass the driver to the four items, and delete
-    `register_signature_type_members` and `resolved_builtin_struct_fields`
-    (`checker/builtin_fold.rs`).
-  - Typing a fold-body call at run time writes the span's
-    `folded_builtin_calls` entry, which the body check later reads: keep
-    such typing in a compile-time position.
-  - Probe: the folds' method groups of `SIMD`, `SIMDLength`, `Bool`,
-    `IntLiteral`, `FloatLiteral`, `DType`, `Origin`, and `StringLiteral`,
-    the `def`s `_uint_type_of_width`, `bit_width_of`, and
-    `_integral_type_of`, and the field reads `SIMD._mlir_value`,
-    `AddressSpace._value`, and `Ordering._value`.
-  - Probe: the ranked selections `SIMDLength(1)` in a `comptime assert`,
-    `SIMD.__bool__`'s `Self(0)`, and `SIMD.__init__`'s `comptime res`
-    (`std/simd.mojo`), and `SIMD.to_bits`' default.
-  - Probe: the library's package matches the one built before the change
-    (`target/probes/R2747/c_base.strings`), apart from newly folded
-    entries each explained, and the two fixtures above and
-    `always_inline_builtin_arithmetic_fold.mojo` keep their output.
-  - Probe: the pre-fold classify reads a slot typed by a struct member
-    before it registers. Since `Optional`'s raw-`None` initializer takes
-    upstream's `NoneType._mlir_type`, the applicable entry
-    `CompilationTarget.unsupported_target_error@applicable0` records no
-    `Optional.__init__$ov$None` conversion for its `operation` and `note`
-    defaults (the function's own defaults still do). No program observes
-    it yet. The package should list those two references again.
-  - Plan: `R2747-builtin-bodies-fold-and-applicable-signatures-plan.md`,
-    the folds entry.
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R2761 A demanded module `comptime` whose value is no type waits
   for the functions phase instead of settling as a value**
 
@@ -471,12 +414,13 @@ slice.
   - Probe: the library packages, and
     `assets/ok/always_inline_builtin_arithmetic_fold.mojo` and
     `simd_operator_dunder_application.mojo` keep their output.
-  - Blocked at `23b108b4d`: demanding the callee's own method group in
-    the fold (`target/probes/R2742/fold-demand-prototype.patch`) packages
-    the library, but `always_inline_builtin_runtime_fold.mojo` and
-    `comptime_simd_initializer_applications.mojo` then keep the parameter
-    constant `from_int`. That is R2759's early `SIMD.__init__` serve,
-    which its `Demand::Fold` fixes.
+  - Retry the fold-demand prototype
+    (`target/probes/R2742/fold-demand-prototype.patch`). It once failed
+    with `always_inline_builtin_runtime_fold.mojo` and
+    `comptime_simd_initializer_applications.mojo` keeping the parameter
+    constant `from_int`. That was the fold's typing leaving facts on the
+    builtin's own body, which each fold attempt now undoes
+    (`Checker::probe_mut` in `fold_declaration`).
   - Plan: `docs/comptime-evaluator-plan.md` §D4.
   - Depends on R2747 and R2759 (builtin bodies fold with the signatures
     they read registered on demand).
@@ -503,6 +447,13 @@ slice.
     `compile_application_constraints`, `in_signature_clause_scope`, and
     the `emitted_*_constraints` / `publish_*_constraints` pairs: a
     registered signature compiles its clauses once, at its emission.
+  - `reclassify_signatures_over_folded_builtins` still reclassifies 14
+    library signatures (the `SIMD.reduce_*` family, `slice`, `join`,
+    `interleave`, `split`, `deinterleave`, `_shuffle_variadic`,
+    `_frexp_mask1/2`, and `iota`): a fold over a symbolic argument is
+    respelled as the call (`respelled_struct_value`), so the signature
+    still applies `SIMDLength.__init__$ov$Int`. Skipping it changes
+    `SIMD._shuffle_variadic`'s entry, so it goes only with this deletion.
   - `list_nested_application`'s entries become the nested `def`'s
     registered signature (`declare_nested_signature`), and
     `list_default_wrapper`'s record changes type only.
@@ -5963,6 +5914,12 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     fallback.
   - Probe: `assets/type_error/comptime_member_recursive_reference.mojo`
     keeps its verdict, naming `A.x` as the pin does.
+  - Then delete `register_signature_type_members`
+    (`checker/builtin_fold.rs`), the per-member stand-in. Deleting it
+    today fails "'SIMD[dtype, length]' value has no attribute '_Mask'":
+    the pre-fold classify demands `Types(SIMD)`, which registers `SIMD`'s
+    members whole and fails in the builtin-folds phase on members no
+    signature reads ("expected length, found SIMDLength(1)").
   - Depends on R2759 (members demandable from the shells phase on).
   - Model: Opus, Not Planned.
 
