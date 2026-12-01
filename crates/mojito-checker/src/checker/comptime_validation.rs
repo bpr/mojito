@@ -5403,6 +5403,7 @@ impl Checker {
         };
         let mut record = self.record_at(index.source_span());
         if record.adjustment.is_none()
+            && record.operation.is_none()
             && record.implicit_operation.is_none()
             && record.materialized_temporary.is_none()
             && value.as_constant().is_none()

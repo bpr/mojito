@@ -1513,6 +1513,12 @@ A reference result's read is a checked node of its own,
 step }`, where both were checked adjustments. The text is unchanged; the
 package format moves to `mojito-package 305` (R2714).
 
+A builtin MLIR op is the checked op `CheckedOp::Mlir { op: MlirOpKind,
+operands, result }`, which the seal installs in place of the call or
+member read that spells it, where sixteen checked adjustments named it.
+The text is unchanged; the package format moves to `mojito-package 306`
+(R2717).
+
 Schema 1.247 writes a binder no argument decides as its declaration
 reference, `ct_expr(param_decl_ref { … })`, as upstream's undecided
 parameter is its `#kgen.param.decl.ref`, where it was a `ct_deferred`

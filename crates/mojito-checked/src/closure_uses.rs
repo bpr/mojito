@@ -1018,6 +1018,9 @@ fn binder_uses(tables: &CheckedTables, def: &CheckedDef, in_scope: &BinderScope)
                         exprs.push(value.clone());
                     }
                 }
+                if let CheckedOp::Mlir { op, .. } = &expression.op {
+                    exprs.extend(op.attributes().into_iter().cloned());
+                }
             }
         }
         WalkResult::Advance

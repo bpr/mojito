@@ -168,7 +168,7 @@ impl Checker {
     }
 
     /// Type ``__mlir_op.`kgen.struct.load_indirect`(p)``, recording it as
-    /// `SemanticAdjustment::KgenStructLoadIndirect`: the literal struct of
+    /// `MlirOpKind::StructLoadIndirect`: the literal struct of
     /// the values the literal struct of `!kgen.pointer`s `p` addresses, as
     /// upstream's `VariadicPack` spells its elements' load over
     /// `get_as_kgen_pack()`. A struct whose list of pointers is still open
@@ -226,14 +226,15 @@ impl Checker {
             )
             .into(),
         };
-        self.record_at(span.clone()).adjustment = Some(Box::new(
-            mojito_checked::checked::SemanticAdjustment::KgenStructLoadIndirect,
-        ));
+        self.record_mlir_op(
+            span.clone(),
+            mojito_checked::checked::MlirOpKind::StructLoadIndirect,
+        );
         Ok(loaded)
     }
 
     /// Type ``__mlir_op.`kgen.struct.extract`[index=i.__mlir_index__()](s)``,
-    /// recording it as `SemanticAdjustment::KgenStructExtract`: element `i`
+    /// recording it as `MlirOpKind::StructExtract`: element `i`
     /// of the literal struct `s` (`!kgen.struct<…>`, a `TyKind::Tuple`),
     /// typed as a compile-time subscript of that storage types it. The
     /// `index` attribute is a compile-time `Int`'s `__mlir_index__()`, as
@@ -361,15 +362,16 @@ impl Checker {
             }),
             None => element,
         };
-        self.record_at(span.clone()).adjustment = Some(Box::new(
-            mojito_checked::checked::SemanticAdjustment::KgenStructExtract { index: built },
-        ));
+        self.record_mlir_op(
+            span.clone(),
+            mojito_checked::checked::MlirOpKind::StructExtract { index: built },
+        );
         Ok(result)
     }
 
     /// Type ``__mlir_op.`kgen.source_loc`[inlineCount=n.__mlir_index__(),
     /// _type=Tuple[index, index, !kgen.string]]()``, recording it as
-    /// `SemanticAdjustment::KgenSourceLoc`: the line, column, and file of
+    /// `MlirOpKind::SourceLoc`: the line, column, and file of
     /// the call site `n` inlined frames out from the op, as upstream's
     /// `source_location` and `call_location` spell it. `inlineCount` is a
     /// compile-time `Int`'s `__mlir_index__()`, and `_type` must name that
@@ -464,11 +466,12 @@ impl Checker {
                 "attribute 'inlineCount' takes a compile-time 'Int'",
             ));
         }
-        self.record_at(span.clone()).adjustment = Some(Box::new(
-            mojito_checked::checked::SemanticAdjustment::KgenSourceLoc {
+        self.record_mlir_op(
+            span.clone(),
+            mojito_checked::checked::MlirOpKind::SourceLoc {
                 inline_count: built,
             },
-        ));
+        );
         Ok(result)
     }
 
@@ -564,24 +567,31 @@ impl Checker {
                 mojito_types::types::KGEN_STRING_TYPE_SPELLING
             )));
         }
-        let adjustment = match self.compile_dependent_ct_expr(operand) {
-            Ok(string) => mojito_checked::checked::SemanticAdjustment::ParamValue {
-                value: self
+        match self.compile_dependent_ct_expr(operand) {
+            Ok(string) => {
+                let value = self
                     .param_context
                     .op(op, &[string])
-                    .map_err(|error| TypeError::Unsupported(error.to_string()))?,
-                literal_target: None,
-            },
-            Err(_) => mojito_checked::checked::SemanticAdjustment::MlirOp {
-                op: if op == ParamOp::StringSize {
-                    mojito_types::mlir::MlirOp::PopStringSize
-                } else {
-                    mojito_types::mlir::MlirOp::PopStringAddress
+                    .map_err(|error| TypeError::Unsupported(error.to_string()))?;
+                self.record_at(span.clone()).adjustment = Some(Box::new(
+                    mojito_checked::checked::SemanticAdjustment::ParamValue {
+                        value,
+                        literal_target: None,
+                    },
+                ));
+            }
+            Err(_) => self.record_mlir_op(
+                span.clone(),
+                mojito_checked::checked::MlirOpKind::Pop {
+                    op: if op == ParamOp::StringSize {
+                        mojito_types::mlir::MlirOp::PopStringSize
+                    } else {
+                        mojito_types::mlir::MlirOp::PopStringAddress
+                    },
+                    fastmath: None,
                 },
-                fastmath: None,
-            },
-        };
-        self.record_at(span.clone()).adjustment = Some(Box::new(adjustment));
+            ),
+        }
         Ok(if op == ParamOp::StringSize {
             TyKind::Index.into()
         } else {

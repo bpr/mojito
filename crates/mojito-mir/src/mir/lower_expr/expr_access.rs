@@ -107,53 +107,6 @@ impl<'a> Flatten<'a> {
         if e.is_pointer_mlir_value_read() {
             return self.pointer_convert(e, object);
         }
-        // `v.length` on a SIMD value is its `SIMDLength` parameter, after
-        // a value receiver (`f().length`) runs.
-        if let Some(length) = e.simd_length() {
-            if !object.is_name() && object.ty().is_some() {
-                self.expr(object);
-            }
-            return self.param_value_register(e, length);
-        }
-        // `v.dtype` on a SIMD value (or `DType.<name>`) is the lane slot: a
-        // known one is a constant, and one a generator names is the
-        // evaluation of its parameter expression.
-        let folded = node
-            .adjustments
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                SemanticAdjustment::DtypeConstant { dtype } => Some(match dtype.clone() {
-                    mojito_types::types::SimdDtype::Known(dtype) => {
-                        Ok(Const::Value(mojito_types::types::dtype_value(dtype)))
-                    }
-                    mojito_types::types::SimdDtype::Expr(expr) => Err(expr),
-                }),
-                _ => None,
-            });
-        if let Some(folded) = folded {
-            // A value receiver (`f().dtype`) still runs; a type operand
-            // or `DType` itself was never typed as a value.
-            if !object.is_name() && object.ty().is_some() {
-                self.expr(object);
-            }
-            return match folded {
-                Ok(constant) => self.constant(e, constant),
-                Err(expr) => {
-                    if let Some(value) = self.dtype_slot_register(&expr, &e.location()) {
-                        return value;
-                    }
-                    let dest = self.fresh(e.location(), None);
-                    self.emit(MirInstr::Unsupported(format!(
-                        "lane slot `{expr}` has no runtime form"
-                    )));
-                    self.emit(MirInstr::Const {
-                        dest,
-                        k: Const::None,
-                    });
-                    dest
-                }
-            };
-        }
         // A pure field chain rooted at a variable (`p.a`, `p.a.b`) lowers to
         // a `LoadPlace` (a place read) so the ownership analysis sees *which*
         // field is read — enabling field-sensitive partial-move checking

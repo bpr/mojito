@@ -8,7 +8,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_checked::checked::SemanticAdjustment;
+use mojito_checked::checked::MlirOpKind;
 
 pub(super) const POP_ARRAY_REPEAT: &str = "pop.array.repeat";
 pub(super) const POP_ARRAY_GET: &str = "pop.array.get";
@@ -17,8 +17,8 @@ pub(super) const POP_ARRAY_GEP: &str = "pop.array.gep";
 
 impl Checker {
     /// Type ``__mlir_op.`pop.array.<op>`[_type=T, index=i.__mlir_index__()](…)``
-    /// as upstream's verifiers do, recording `SemanticAdjustment::PopArrayRepeat`,
-    /// `PopArrayGet`, or `PopArrayReplace`:
+    /// as upstream's verifiers do, recording `MlirOpKind::ArrayRepeat`,
+    /// `ArrayGet`, or `ArrayReplace`:
     ///
     /// - `repeat(v)` is the `_type` array holding `v` in every element;
     /// - `get(a)` is element `index` of `a`, of the `_type` element type;
@@ -120,17 +120,17 @@ impl Checker {
         {
             return Err(invalid(&format!("op array index out of bounds: {index}")));
         }
-        let adjustment = match (name, index) {
-            (POP_ARRAY_GET, Some(index)) => SemanticAdjustment::PopArrayGet { index },
-            (POP_ARRAY_REPLACE, Some(index)) => SemanticAdjustment::PopArrayReplace { index },
-            _ => SemanticAdjustment::PopArrayRepeat,
+        let op = match (name, index) {
+            (POP_ARRAY_GET, Some(index)) => MlirOpKind::ArrayGet { index },
+            (POP_ARRAY_REPLACE, Some(index)) => MlirOpKind::ArrayReplace { index },
+            _ => MlirOpKind::ArrayRepeat,
         };
-        self.record_at(span.clone()).adjustment = Some(Box::new(adjustment));
+        self.record_mlir_op(span.clone(), op);
         Ok(result)
     }
 
     /// Type ``__mlir_op.`pop.array.gep`(p, i)`` as upstream's verifier
-    /// does, recording `SemanticAdjustment::PopArrayGep`: the
+    /// does, recording `MlirOpKind::ArrayGep`: the
     /// `!kgen.pointer<T>` to element `i` of the `!pop.array<n, T>` that the
     /// `!kgen.pointer` `p` addresses. The index is a run-time `index`
     /// operand, which the pin does not bound-check; an optional `_type`
@@ -213,7 +213,7 @@ impl Checker {
                 "op failed to verify that pointer to array element type".to_string(),
             ));
         }
-        self.record_at(span.clone()).adjustment = Some(Box::new(SemanticAdjustment::PopArrayGep));
+        self.record_mlir_op(span.clone(), MlirOpKind::ArrayGep);
         Ok(result)
     }
 

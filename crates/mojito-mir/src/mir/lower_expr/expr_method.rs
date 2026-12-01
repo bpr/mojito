@@ -24,27 +24,6 @@ impl<'a> Flatten<'a> {
         } else {
             (object, args.as_slice())
         };
-        if let Some(op) = Self::checked_mlir_op(call) {
-            return self.lower_mlir_op(call, op, args);
-        }
-        if let Some(atomic) = Self::checked_atomic_op(call) {
-            return self.lower_atomic_op(call, atomic, args);
-        }
-        if let Some(op) = Self::checked_pointer_op(call) {
-            return self.lower_pointer_op(call, op, args);
-        }
-        if let Some(called) = Self::checked_llvm_intrinsic(call) {
-            return self.lower_llvm_intrinsic(call, called, args);
-        }
-        if let Some(op) = Self::checked_pop_array(call) {
-            return self.lower_pop_array_op(call, op, args);
-        }
-        if Self::checked_kgen_load_indirect(call) {
-            return self.lower_kgen_load_indirect(call, args);
-        }
-        if let Some(count) = Self::checked_kgen_source_loc(call) {
-            return self.lower_kgen_source_loc(call, count);
-        }
         if let Some(dest) = self.method_call_value_form(call, object, method, args, kwargs) {
             return dest;
         }

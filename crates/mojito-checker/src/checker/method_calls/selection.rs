@@ -367,6 +367,7 @@ impl Checker {
                     implicit_conversion: facts.implicit_conversion.clone(),
                     index_normalization: facts.index_normalization.clone(),
                     operation: facts.adjustment.clone(),
+                    decided: facts.operation.clone(),
                     reference_result: facts.reference_result.clone(),
                 }
             })
@@ -386,6 +387,7 @@ impl Checker {
                 || snapshot.implicit_conversion.is_some()
                 || snapshot.index_normalization.is_some()
                 || snapshot.operation.is_some()
+                || snapshot.decided.is_some()
                 || snapshot.reference_result.is_some();
             let facts = if restores_any {
                 Some(records.record(snapshot.source.clone()))
@@ -401,6 +403,7 @@ impl Checker {
                     .index_normalization
                     .clone_from(&snapshot.index_normalization);
                 facts.adjustment.clone_from(&snapshot.operation);
+                facts.operation.clone_from(&snapshot.decided);
                 facts
                     .reference_result
                     .clone_from(&snapshot.reference_result);

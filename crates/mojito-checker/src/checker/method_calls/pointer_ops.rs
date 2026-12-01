@@ -14,7 +14,7 @@ use mojito_types::mlir::PointerOp;
 
 impl Checker {
     /// Type ``__mlir_op.`name`[attributes](operands)`` for the pointer op
-    /// `op`, recording it as `SemanticAdjustment::MlirPointerOp`.
+    /// `op`, recording it as `MlirOpKind::Pointer`.
     /// `lit.ref.to_pointer` takes a `!lit.ref<T, o>` to the
     /// `!kgen.pointer<T>` it addresses; `lit.ref.from_pointer` takes a
     /// `!kgen.pointer<T>` back to the `!lit.ref<T, o>` its `_type` names,
@@ -204,9 +204,10 @@ impl Checker {
                 "'{name}' op cannot specify syncscope without an atomic {kind}"
             )));
         }
-        self.record_at(span.clone()).adjustment = Some(Box::new(
-            mojito_checked::checked::SemanticAdjustment::MlirPointerOp { op },
-        ));
+        self.record_mlir_op(
+            span.clone(),
+            mojito_checked::checked::MlirOpKind::Pointer(op),
+        );
         Ok(result)
     }
 

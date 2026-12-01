@@ -2499,11 +2499,7 @@ impl<'a> Flatten<'a> {
         let (CheckedOp::Member { field, .. }, Some(object)) = (e.op(), e.member_object()) else {
             return None;
         };
-        if e.is_dtype_constant()
-            || e.simd_length().is_some()
-            || e.recorded_value().is_some()
-            || e.is_pointer_mlir_value_read()
-        {
+        if e.recorded_value().is_some() || e.is_pointer_mlir_value_read() {
             return None;
         }
         let mut place = if object.is_fresh_temporary() {

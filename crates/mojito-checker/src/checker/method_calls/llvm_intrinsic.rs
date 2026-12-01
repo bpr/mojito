@@ -10,7 +10,7 @@ use mojito_types::llvm_intrinsic::LlvmIntrinsic;
 impl Checker {
     /// Type ``__mlir_op.`pop.call_llvm_intrinsic`[intrin=…, _type=…,
     /// hasSideEffects=…](operands)``, recording it as
-    /// `SemanticAdjustment::LlvmIntrinsic`. All three attributes are
+    /// `MlirOpKind::LlvmIntrinsic`. All three attributes are
     /// required: `intrin` a compile-time `!kgen.string` (a string literal's
     /// `value`, or `_get_kgen_string[s]()` over a `StaticString`), `_type`
     /// the result type (`None` for `NoneType`), and
@@ -114,20 +114,21 @@ impl Checker {
         {
             return Err(invalid(reason));
         }
-        self.record_at(span.clone()).adjustment = Some(Box::new(
-            mojito_checked::checked::SemanticAdjustment::LlvmIntrinsic {
+        self.record_mlir_op(
+            span.clone(),
+            mojito_checked::checked::MlirOpKind::LlvmIntrinsic {
                 intrinsic,
                 has_side_effect,
                 spread,
             },
-        ));
+        );
         Ok(result)
     }
 
     /// Type ``__mlir_op.`llvm.intr.trap`()``, the LLVM dialect's op for
     /// `llvm.trap`, which upstream's `_abort_base` spells: no attributes,
     /// operands, or results. It records the intrinsic call
-    /// `SemanticAdjustment::LlvmIntrinsic` of `llvm.trap` with side
+    /// `MlirOpKind::LlvmIntrinsic` of `llvm.trap` with side
     /// effects, which every backend lowers as `pop.call_llvm_intrinsic`'s.
     /// The op does not end its block, so a `-> Never` caller follows it
     /// with a loop, as upstream's does.
@@ -164,13 +165,14 @@ impl Checker {
                 .constant(value)
                 .map_err(|error| TypeError::Unsupported(error.to_string()))
         };
-        self.record_at(span.clone()).adjustment = Some(Box::new(
-            mojito_checked::checked::SemanticAdjustment::LlvmIntrinsic {
+        self.record_mlir_op(
+            span.clone(),
+            mojito_checked::checked::MlirOpKind::LlvmIntrinsic {
                 intrinsic: constant(CtValue::KgenString(LlvmIntrinsic::Trap.name().to_string()))?,
                 has_side_effect: constant(CtValue::Bool(true))?,
                 spread: None,
             },
-        ));
+        );
         Ok(Ty::none())
     }
 

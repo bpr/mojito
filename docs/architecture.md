@@ -1731,8 +1731,8 @@ trait bound: every dtype-gated operator and method is licensed through
 `SimdDtype::licenses` (the constraint is the instantiation's to check, as
 upstream defers `constrained[...]`), an integer or float literal splats into
 it where a concrete scalar does not (`types::splats_to`), and a lane fact the
-checker records for lowering (a construction's dimensions, `SimdLength`,
-`DtypeConstant`, a cast adjustment) carries the slots
+checker records for lowering (a construction's dimensions, `MlirOpKind::SimdLength`,
+`MlirOpKind::DtypeConstant`, a cast adjustment) carries the slots
 themselves, known or symbolic; a slice's mask is known where the width and
 its arguments are, and otherwise keeps the method's form, which each
 instance closes. Applying a `DType`-keyed struct
@@ -3176,7 +3176,14 @@ final: the seal composes each node's op with its facts and its
 declaration's sites (a call's parameters as its binder laid them out, a
 subscript's key, a type value's type, a symbol and signature, a match's
 and a `case`'s plan), puts each spelled sugar's construction in its place,
-wraps each node in a node per implicit operation the check applied to its
+installs the op the check decided an occurrence is in place of its syntax
+op (`NodeFacts::operation`, a `DecidedOp`, over the syntax op's operands:
+a builtin MLIR op, `CheckedOp::Mlir { op: MlirOpKind, operands, result }`,
+recorded by `Checker::record_mlir_op` for an `__mlir_op` call, a
+`pop.array` or `kgen.struct` builtin, an LLVM intrinsic call,
+`__param_list_address`, or a SIMD type's `dtype` or `length` read, as
+upstream's `__mlir_op.X(…)` emits op `X`; `Seal::shape_expression`,
+`DecidedOp::install`), wraps each node in a node per implicit operation the check applied to its
 value (`CheckedOp::Implicit` over an `ImplicitOp`: an `@implicit`
 constructor's conversion, `ImplicitOp::Construct` over one
 `ImplicitConstruct` holding its constructor, result type, arguments,

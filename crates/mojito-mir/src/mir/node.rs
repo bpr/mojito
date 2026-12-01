@@ -218,12 +218,14 @@ impl<'a> Node<'a> {
         }
     }
 
-    /// The positional arguments of a call, invocation, or method call.
+    /// The positional arguments of a call, invocation, or method call, or
+    /// the operands of a builtin MLIR op.
     pub(super) fn args(self) -> Vec<Self> {
         match self.op() {
             CheckedOp::Call { args, .. }
             | CheckedOp::Invoke { args, .. }
-            | CheckedOp::MethodCall { args, .. } => args
+            | CheckedOp::MethodCall { args, .. }
+            | CheckedOp::Mlir { operands: args, .. } => args
                 .iter()
                 .filter_map(|argument| self.operand_of(*argument))
                 .collect(),

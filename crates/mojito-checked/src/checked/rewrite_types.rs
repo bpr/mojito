@@ -22,8 +22,8 @@ use super::{
     CheckedStmtOp, CheckedStorageField, CheckedStruct, CheckedSubscriptWriteBack, CheckedTables,
     CheckedTarget, CheckedTargetKind, CheckedTruthinessCall, CheckedTupleUnpackElement,
     ComptimeIteration, ConformanceFacts, ConversionMaterialization, DeclarationEffect, EffectFacts,
-    ImplicitConstruct, ImplicitOp, IterationProtocol, OmittedSliceOperand, ReflectedFieldStep,
-    SemanticAdjustment,
+    ImplicitConstruct, ImplicitOp, IterationProtocol, MlirOpKind, OmittedSliceOperand,
+    ReflectedFieldStep, SemanticAdjustment,
 };
 use crate::declaration::{
     ParameterizedAssociatedType, ParameterizedAssociatedValue, TraitDeclaration, TraitRequirement,
@@ -552,12 +552,6 @@ impl RewriteTypes for SemanticAdjustment {
             Self::Iterate(f0) => {
                 f0.rewrite_types(rewrite);
             }
-            Self::ParamListAddress { values } => {
-                values.rewrite_types(rewrite);
-            }
-            Self::SimdLength { length } => {
-                length.rewrite_types(rewrite);
-            }
             Self::ParamValue {
                 value,
                 literal_target,
@@ -630,39 +624,6 @@ impl RewriteTypes for SemanticAdjustment {
             } => {
                 alternatives.rewrite_types(rewrite);
             }
-            Self::LlvmIntrinsic {
-                intrinsic,
-                has_side_effect,
-                spread: _,
-            } => {
-                intrinsic.rewrite_types(rewrite);
-                has_side_effect.rewrite_types(rewrite);
-            }
-            Self::KgenStructExtract { index } => {
-                index.rewrite_types(rewrite);
-            }
-            Self::KgenSourceLoc { inline_count } => {
-                inline_count.rewrite_types(rewrite);
-            }
-            Self::MlirOp { op: _, fastmath } => {
-                fastmath.rewrite_types(rewrite);
-            }
-            Self::MlirAtomicOp {
-                op: _,
-                ordering,
-                failure_ordering,
-                syncscope,
-            } => {
-                ordering.rewrite_types(rewrite);
-                failure_ordering.rewrite_types(rewrite);
-                syncscope.rewrite_types(rewrite);
-            }
-            Self::PopArrayGet { index } => {
-                index.rewrite_types(rewrite);
-            }
-            Self::PopArrayReplace { index } => {
-                index.rewrite_types(rewrite);
-            }
             Self::PointerStorageTake { element } => {
                 element.rewrite_types(rewrite);
             }
@@ -701,15 +662,8 @@ impl RewriteTypes for SemanticAdjustment {
             | Self::ReceiverFromFirstArgument { inner: _ }
             | Self::ComptimeConditional
             | Self::LitRefPlace
-            | Self::DtypeConstant { dtype: _ }
-            | Self::SimdShuffle { mask: _ }
             | Self::MarkInitialized
             | Self::MarkDestroyed
-            | Self::MlirPointerOp { .. }
-            | Self::PopSimdShuffle { mask: _ }
-            | Self::PopArrayRepeat
-            | Self::KgenStructLoadIndirect
-            | Self::PopArrayGep
             | Self::SpelledConstruction { construction: _ }
             | Self::PointerToPlace { mutable: _ }
             | Self::InteriorReference { origin: _ }
@@ -825,6 +779,11 @@ impl RewriteTypes for CheckedOp {
             }
             Self::Implicit { op, operand: _ } => op.rewrite_types(rewrite),
             Self::FieldRef { base: _, step } => step.rewrite_types(rewrite),
+            Self::Mlir {
+                op,
+                operands: _,
+                result: _,
+            } => op.rewrite_types(rewrite),
             Self::Int(_)
             | Self::Float(_)
             | Self::Bool(_)
@@ -890,6 +849,44 @@ impl RewriteTypes for CheckedOp {
                 result: _,
             }
             | Self::TString { parts: _, raw: _ } => {}
+        }
+    }
+}
+
+impl RewriteTypes for MlirOpKind {
+    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+        match self {
+            Self::Pop { op: _, fastmath } => fastmath.rewrite_types(rewrite),
+            Self::Atomic {
+                op: _,
+                ordering,
+                failure_ordering,
+                syncscope,
+            } => {
+                ordering.rewrite_types(rewrite);
+                failure_ordering.rewrite_types(rewrite);
+                syncscope.rewrite_types(rewrite);
+            }
+            Self::LlvmIntrinsic {
+                intrinsic,
+                has_side_effect,
+                spread: _,
+            } => {
+                intrinsic.rewrite_types(rewrite);
+                has_side_effect.rewrite_types(rewrite);
+            }
+            Self::StructExtract { index }
+            | Self::ArrayGet { index }
+            | Self::ArrayReplace { index } => index.rewrite_types(rewrite),
+            Self::SourceLoc { inline_count } => inline_count.rewrite_types(rewrite),
+            Self::ParamListAddress { values } => values.rewrite_types(rewrite),
+            Self::SimdLength { length } => length.rewrite_types(rewrite),
+            Self::Pointer(_)
+            | Self::StructLoadIndirect
+            | Self::SimdShuffle { mask: _ }
+            | Self::ArrayRepeat
+            | Self::ArrayGep
+            | Self::DtypeConstant { dtype: _ } => {}
         }
     }
 }

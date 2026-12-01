@@ -10575,35 +10575,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on R2717, which builds the replacing mechanism.
   - Model: Opus, Not Planned.
 
-- [ ] **R2717 A builtin MLIR op is an adjustment on the call that spells
-  it**
-
-  `__mlir_op.X(…)`, `llvm_intrinsic`, and the `kgen`/`pop` builtins check
-  as calls carrying one of 16 adjustments (`MlirOp`, `PopArrayGet`, …),
-  where upstream emits the op itself.
-  - The lever: the replacing mechanism of the plan (C2i). The check
-    records `NodeFacts::operation`, the op it decided the occurrence is,
-    and the seal installs it as the node's op with the syntax op's
-    operands, as it already does for spelled constructions.
-  - Adds `Mlir(MlirOpKind, operands)`.
-  - Deletes `MlirOp`, `MlirPointerOp`, `MlirAtomicOp`, `LlvmIntrinsic`,
-    `KgenStructExtract`, `KgenStructLoadIndirect`, `KgenSourceLoc`,
-    `PopSimdShuffle`, `SimdShuffle`, `PopArrayRepeat`, `PopArrayGet`,
-    `PopArrayReplace`, `PopArrayGep`, `DtypeConstant`, `SimdLength`, and
-    `ParamListAddress`.
-  - Sites:
-    - `checker/method_calls/{mlir_op,pop_ops,pop_array_ops,llvm_intrinsic,pointer_ops,atomic_ops}.rs`
-      (25);
-    - `mir/lower_expr/mlir_op.rs` (16);
-    - `expr_call.rs` (3);
-    - `facts.rs` (`is_dtype_constant`, `simd_length`);
-    - `checker/indexing.rs`.
-  - Done when the sixteen variants are gone, and `emit-mir` of a sample
-    of the 41 `__mlir_op` fixtures and the SIMD shuffle fixtures is
-    unchanged.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2718 A call's selected callee and application are adjustments
   beside its op**
 

@@ -22,7 +22,7 @@ impl Checker {
     /// _type=T](p, v)``, ``__mlir_op.`pop.atomic.cmpxchg`[weak=…,
     /// success_ordering=…, failure_ordering=…, syncscope=…](p, e, d)``, or
     /// ``__mlir_op.`pop.fence`[ordering=…, syncscope=…, _type=None]()``,
-    /// recording it as `SemanticAdjustment::MlirAtomicOp`. An rmw or
+    /// recording it as `MlirOpKind::Atomic`. An rmw or
     /// cmpxchg addresses one-lane `!kgen.simd` storage through its
     /// `!kgen.pointer`; the rmw yields the value it replaced, and the
     /// cmpxchg the literal struct of that value and whether it stored.
@@ -211,14 +211,15 @@ impl Checker {
                 reason,
             });
         }
-        self.record_at(span.clone()).adjustment = Some(Box::new(
-            mojito_checked::checked::SemanticAdjustment::MlirAtomicOp {
+        self.record_mlir_op(
+            span.clone(),
+            mojito_checked::checked::MlirOpKind::Atomic {
                 op,
                 ordering,
                 failure_ordering,
                 syncscope,
             },
-        ));
+        );
         Ok(())
     }
 

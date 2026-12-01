@@ -3150,9 +3150,10 @@ impl Checker {
                 "the value pack `{values}` is not a parameter list of values"
             ))
         })?;
-        self.record_at(span).adjustment = Some(Box::new(
-            mojito_checked::checked::SemanticAdjustment::ParamListAddress { values },
-        ));
+        self.record_mlir_op(
+            span,
+            mojito_checked::checked::MlirOpKind::ParamListAddress { values },
+        );
         Ok(Ty::pointer(
             element,
             mojito_types::origin::Origin::Static,

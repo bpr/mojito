@@ -4528,6 +4528,7 @@ struct ValueAdjustmentSnapshot {
     implicit_conversion: Option<Box<mojito_checked::checked::ImplicitConstruct>>,
     index_normalization: Option<String>,
     operation: Option<Box<mojito_checked::checked::SemanticAdjustment>>,
+    decided: Option<Box<mojito_checked::checked::DecidedOp>>,
     reference_result: Option<mojito_types::origin::RefTy>,
 }
 

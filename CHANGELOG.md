@@ -8,6 +8,25 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A builtin MLIR op is now the op of the node that spells it: the check
+  records the op it decided an occurrence is (`NodeFacts::operation`, a
+  `DecidedOp`), and the seal installs it in place of the syntax op over
+  that op's operands, as upstream's `__mlir_op.X(…)` emits op `X`. The
+  new `CheckedOp::Mlir { op: MlirOpKind, operands, result }` covers the
+  `pop`, `index`, pointer, atomic, `pop.array`, `kgen.struct`,
+  `kgen.source_loc`, and `pop.simd.shuffle` ops, the LLVM intrinsic call,
+  `__param_list_address`, and a SIMD type's `dtype` and `length` reads.
+  The sixteen adjustments that named them on a call (`MlirOp`,
+  `MlirPointerOp`, `MlirAtomicOp`, `LlvmIntrinsic`, `KgenStructExtract`,
+  `KgenStructLoadIndirect`, `KgenSourceLoc`, `PopSimdShuffle`,
+  `SimdShuffle`, `PopArrayRepeat`, `PopArrayGet`, `PopArrayReplace`,
+  `PopArrayGep`, `DtypeConstant`, `SimdLength`, `ParamListAddress`) are
+  gone. A `dtype` or `length` read passed to a `read` argument is a
+  temporary now, as any parameter constant read is, so four fixtures'
+  MIR materializes it in a slot; every other fixture's MIR is unchanged,
+  and output is unchanged. The package format is `mojito-package 306`
+  (R2717).
+
 - A call returning a reference is now read through by an operation of its
   own: the seal wraps the call in an `ImplicitOp::ReadReference
   { reference }` node, as upstream's call hands back the `!lit.ref` its

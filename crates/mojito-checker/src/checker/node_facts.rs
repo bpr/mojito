@@ -10,7 +10,7 @@
 
 use super::Checker;
 use super::emit::EvaluationMark;
-use mojito_checked::checked::NodeFacts;
+use mojito_checked::checked::{DecidedOp, MlirOpKind, NodeFacts};
 use mojito_common::token::SourceSpan;
 use std::cell::RefMut;
 
@@ -62,6 +62,15 @@ impl Checker {
     /// The record at `span`, created if absent: the write path.
     pub(super) fn record_at(&self, span: SourceSpan) -> RefMut<'_, NodeFacts> {
         RefMut::map(self.emitter.borrow_mut(), |emitter| emitter.record(span))
+    }
+
+    /// Record that the occurrence at `span` is the builtin MLIR op `op`,
+    /// which the seal installs in place of its syntax op
+    /// ([`DecidedOp::Mlir`]). It is the occurrence's one operation record.
+    pub(super) fn record_mlir_op(&self, span: SourceSpan, op: MlirOpKind) {
+        let mut record = self.record_at(span);
+        record.adjustment = None;
+        record.operation = Some(Box::new(DecidedOp::Mlir(op)));
     }
 
     /// One fact recorded at `span`, copied out.

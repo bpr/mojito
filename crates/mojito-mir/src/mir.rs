@@ -6130,6 +6130,10 @@ impl EnclosingBinders {
                     attributes_mention(&mut mojito_checked::checked::bracket_arguments(param_args))
                 }
                 CheckedOp::Index { index, .. } => attributes_mention(&mut std::iter::once(index)),
+                CheckedOp::Mlir { op, .. } => op
+                    .attributes()
+                    .into_iter()
+                    .any(|value| self.mentioned_in_argument(&TyArg::expr(value.clone()))),
                 _ => false,
             };
             WalkResult::Advance

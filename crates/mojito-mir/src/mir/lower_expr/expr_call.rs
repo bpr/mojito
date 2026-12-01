@@ -175,19 +175,6 @@ impl<'a> Flatten<'a> {
             self.emit(MirInstr::ConstructType { dest, ty });
             return Some(dest);
         }
-        if let Some(mojito_checked::checked::SemanticAdjustment::ParamListAddress { values }) = node
-            .adjustments
-            .iter()
-            .find(|adjustment| {
-                matches!(
-                    adjustment,
-                    mojito_checked::checked::SemanticAdjustment::ParamListAddress { .. }
-                )
-            })
-            .cloned()
-        {
-            return Some(self.param_list_address(call.location(), values));
-        }
         // `__get_mvalue_as_litref(place)` is the `!lit.ref` of its source
         // place; the checked type keeps the origin while the runtime value
         // erases it.
@@ -357,55 +344,6 @@ impl<'a> Flatten<'a> {
         let kwargs = call.kwargs();
         let kwargs = kwargs.as_slice();
         if let Some(dest) = self.pack_element_construction(call) {
-            return dest;
-        }
-        if let Some(op) = Self::checked_mlir_op(call) {
-            return self.lower_mlir_op(call, op, args);
-        }
-        if let Some(atomic) = Self::checked_atomic_op(call) {
-            return self.lower_atomic_op(call, atomic, args);
-        }
-        if let Some(op) = Self::checked_pointer_op(call) {
-            return self.lower_pointer_op(call, op, args);
-        }
-        if let Some(called) = Self::checked_llvm_intrinsic(call) {
-            return self.lower_llvm_intrinsic(call, called, args);
-        }
-        if let Some(index) = Self::checked_kgen_struct_extract(call) {
-            return self.lower_kgen_struct_extract(call, index, args);
-        }
-        if Self::checked_kgen_load_indirect(call) {
-            return self.lower_kgen_load_indirect(call, args);
-        }
-        if let Some(mask) = Self::checked_pop_simd_shuffle(call) {
-            return self.lower_pop_simd_shuffle(call, mask, args);
-        }
-        if let Some(op) = Self::checked_pop_array(call) {
-            return self.lower_pop_array_op(call, op, args);
-        }
-        if let Some(count) = Self::checked_kgen_source_loc(call) {
-            return self.lower_kgen_source_loc(call, count);
-        }
-        let simd_shuffle = node
-            .adjustments
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::SimdShuffle { mask } => {
-                    Some(mask.clone())
-                }
-                _ => None,
-            });
-        if let Some(mask) = simd_shuffle
-            && let Some(object) = callee.member_object()
-        {
-            let value = self.expr(object);
-            let dest = self.fresh(call.location(), None);
-            self.emit(MirInstr::SimdShuffle {
-                dest,
-                value,
-                other: None,
-                mask,
-            });
             return dest;
         }
         if let Some(operation) = node
@@ -925,45 +863,6 @@ impl<'a> Flatten<'a> {
             element,
         });
         Some(dest)
-    }
-
-    /// `__param_list_address[*values]()`: the static address of the
-    /// parameter list `values`' elements, a `Pointer[E, ImmStaticOrigin]`.
-    fn param_list_address(
-        &mut self,
-        location: SourceSpan,
-        values: mojito_types::param_expr::ParamExpr,
-    ) -> Reg {
-        let element = match values.meta() {
-            mojito_types::param_expr::MetaTy::ParamList(element) => element.as_value().cloned(),
-            _ => None,
-        };
-        let Some(element) = element else {
-            let dest = self.fresh(location, None);
-            self.emit(MirInstr::Unsupported(format!(
-                "the parameter list `{values}` is no list of values"
-            )));
-            self.emit(MirInstr::Const {
-                dest,
-                k: Const::None,
-            });
-            return dest;
-        };
-        let dest = self.fresh_typed(
-            location,
-            None,
-            Ty::pointer(
-                element,
-                mojito_types::origin::Origin::Static,
-                mojito_types::origin::Mutability::Immutable,
-                mojito_types::types::AddressSpaceSlot::GENERIC,
-            ),
-        );
-        self.emit(MirInstr::ParamListAddress {
-            dest,
-            values: Const::Param(values),
-        });
-        dest
     }
 }
 

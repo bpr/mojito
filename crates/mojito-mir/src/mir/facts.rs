@@ -39,7 +39,8 @@ impl<'a> Node<'a> {
     }
 
     /// Whether this node's value is a fresh owned temporary: a call's
-    /// result, a dispatched operator's, which is its dunder's owned return,
+    /// result, a builtin MLIR op's that replaced one, a dispatched
+    /// operator's, which is its dunder's owned return,
     /// a conditional expression's, a subscript's whose selected getter
     /// returns by value, or a display's or comprehension's, which is its
     /// construction's, as upstream emits a collection literal as a
@@ -60,6 +61,10 @@ impl<'a> Node<'a> {
                     | CheckedOp::BraceLit(..)
                     | CheckedOp::TupleLit(..)
                     | CheckedOp::Comprehension { .. }
+                    | CheckedOp::Mlir {
+                        result: Some(_),
+                        ..
+                    }
             )
             || (matches!(
                 self.op(),
@@ -231,28 +236,6 @@ impl<'a> Node<'a> {
             (ImplicitOp::Rebind { dest, .. }, operand) => Some((dest, operand)),
             _ => None,
         }
-    }
-
-    /// Whether this is a checker-resolved `DType.<name>` value, which is a
-    /// constant rather than a field of a `DType` binding.
-    pub(super) fn is_dtype_constant(self) -> bool {
-        self.adjustments().iter().any(|adjustment| {
-            matches!(
-                adjustment,
-                mojito_checked::checked::SemanticAdjustment::DtypeConstant { .. }
-            )
-        })
-    }
-
-    /// The `SIMDLength` parameter `v.length` on a SIMD value reads.
-    pub(super) fn simd_length(self) -> Option<mojito_types::param_expr::ParamExpr> {
-        self.adjustments()
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::SimdLength { length } => Some(length),
-                _ => None,
-            })
-            .cloned()
     }
 
     /// Project `place`, the place of this member node's object, to the

@@ -1700,9 +1700,10 @@ impl Checker {
             return self.read_attribute(span, value, ty);
         }
         if let Some(dtype) = self.dtype_constant(object, field) {
-            self.record_at(span).adjustment = Some(Box::new(
-                mojito_checked::checked::SemanticAdjustment::DtypeConstant { dtype: dtype? },
-            ));
+            self.record_mlir_op(
+                span,
+                mojito_checked::checked::MlirOpKind::DtypeConstant { dtype: dtype? },
+            );
             return Ok(Ty::dtype());
         }
         if field == "length"
@@ -1802,9 +1803,10 @@ impl Checker {
         if field == "dtype"
             && let Some(dtype) = simd_dtype(&obj_ty)
         {
-            self.record_at(span).adjustment = Some(Box::new(
-                mojito_checked::checked::SemanticAdjustment::DtypeConstant { dtype: dtype? },
-            ));
+            self.record_mlir_op(
+                span,
+                mojito_checked::checked::MlirOpKind::DtypeConstant { dtype: dtype? },
+            );
             return Ok(Ty::dtype());
         }
         // A `SIMD` application is the declared struct, whose `_mlir_value`
@@ -2041,9 +2043,10 @@ impl Checker {
         let (_, width) = simd_slots(ty)?;
         let length = self.simd_length_parameter(&width)?;
         let read = length.meta().as_value().cloned()?;
-        self.record_at(span).adjustment = Some(Box::new(
-            mojito_checked::checked::SemanticAdjustment::SimdLength { length },
-        ));
+        self.record_mlir_op(
+            span,
+            mojito_checked::checked::MlirOpKind::SimdLength { length },
+        );
         Some(read)
     }
 

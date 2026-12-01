@@ -1,6 +1,7 @@
-//! The `pop` and `index` `__mlir_op` expressions, and the `SIMD` methods
-//! whose upstream bodies are one `pop.simd` lane op, lowered to the
-//! instruction that computes each (`mojito_types::mlir::MlirOp::lowering`),
+//! The builtin MLIR ops ([`CheckedOp::Mlir`]), each lowered to the
+//! instruction that computes it: the `pop` and `index` ops and the `SIMD`
+//! methods whose upstream bodies are one `pop.simd` lane op, lowered to
+//! the instruction `mojito_types::mlir::MlirOp::lowering` names,
 //! `pop.call_llvm_intrinsic`, lowered to `llvm.intrinsic`,
 //! `kgen.struct.extract`, lowered to a tuple-storage element read,
 //! `kgen.struct.load_indirect`, kept as `kgen.struct.load_indirect`,
@@ -8,86 +9,166 @@
 //! `pop.simd.shuffle`, lowered to a two-operand `simd.shuffle`,
 //! `pop.array.repeat`, `pop.array.get`, `pop.array.replace`, and
 //! `pop.array.gep`, lowered to `array.repeat`, `array.get`,
-//! `array.replace`, and `array.gep`, and the
+//! `array.replace`, and `array.gep`, the
 //! `pop.cast_from_builtin` and `pop.cast_to_builtin` casts between `index`
 //! and `Int`, lowered to `builtin.cast`, the pointer ops over a
 //! `!kgen.pointer` or a `!lit.ref`, lowered onto the address instructions,
-//! and the atomic ops, lowered to `atomic` through the address.
+//! the atomic ops, lowered to `atomic` through the address, a parameter
+//! list's address, kept as `param_list.address`, and a SIMD type's `dtype`
+//! and `length` parameter reads, lowered to their parameter values.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_types::mlir::{MlirLowering, MlirOp, PointerOp};
+use mojito_checked::checked::MlirOpKind;
+use mojito_types::mlir::{AtomicOp, MlirLowering, MlirOp, PointerOp};
 use mojito_types::types::LaneMask;
 
 impl<'a> Flatten<'a> {
-    /// The op the checker recorded on `call`, if it is a `pop` or `index`
-    /// `__mlir_op`, with its `fastmathFlags` attribute.
-    pub(super) fn checked_mlir_op(call: Node<'a>) -> Option<(MlirOp, Option<&'a ParamExpr>)> {
-        call.adjustments()
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::MlirOp { op, fastmath } => {
-                    Some((*op, fastmath.as_ref()))
+    /// Lower the builtin MLIR op `op` that node `node` is over its
+    /// operands.
+    pub(super) fn mlir_expr(&mut self, node: Node<'a>, op: &'a MlirOpKind) -> Reg {
+        let args = node.args();
+        let args = args.as_slice();
+        match op {
+            MlirOpKind::Pop { op, fastmath } => {
+                self.lower_mlir_op(node, (*op, fastmath.as_ref()), args)
+            }
+            MlirOpKind::Pointer(op) => self.lower_pointer_op(node, *op, args),
+            MlirOpKind::Atomic {
+                op,
+                ordering,
+                failure_ordering,
+                syncscope,
+            } => self.lower_atomic_op(
+                node,
+                CheckedAtomicOp {
+                    op: *op,
+                    ordering,
+                    failure_ordering: failure_ordering.as_ref(),
+                    syncscope: syncscope.as_ref(),
+                },
+                args,
+            ),
+            MlirOpKind::LlvmIntrinsic {
+                intrinsic,
+                has_side_effect,
+                spread,
+            } => self.lower_llvm_intrinsic(node, (intrinsic, has_side_effect, *spread), args),
+            MlirOpKind::StructExtract { index } => {
+                self.lower_kgen_struct_extract(node, index.clone(), args)
+            }
+            MlirOpKind::StructLoadIndirect => self.lower_kgen_load_indirect(node, args),
+            MlirOpKind::SourceLoc { inline_count } => {
+                self.lower_kgen_source_loc(node, inline_count)
+            }
+            MlirOpKind::SimdShuffle { mask } => {
+                self.lower_pop_simd_shuffle(node, mask.clone(), args)
+            }
+            MlirOpKind::ArrayRepeat
+            | MlirOpKind::ArrayGet { .. }
+            | MlirOpKind::ArrayReplace { .. }
+            | MlirOpKind::ArrayGep => self.lower_pop_array_op(node, op, args),
+            MlirOpKind::ParamListAddress { values } => {
+                self.param_list_address(node.location(), values.clone())
+            }
+            MlirOpKind::DtypeConstant { dtype } => self.lower_dtype_constant(node, dtype, args),
+            MlirOpKind::SimdLength { length } => {
+                self.lower_parameter_receiver(args);
+                self.param_value_register(node, length.clone())
+            }
+        }
+    }
+
+    /// Retype `value` as `ty` with upstream's `pop.cast_to_builtin` (an
+    /// `Int` to its `index`) or `pop.cast_from_builtin` (back), whichever
+    /// `ty` names.
+    pub(in crate::mir) fn builtin_cast(&mut self, location: SourceSpan, value: Reg, ty: Ty) -> Reg {
+        let dest = self.fresh_typed(location, None, ty);
+        self.emit(MirInstr::BuiltinCast { dest, value });
+        dest
+    }
+
+    /// Lower the receiver of a SIMD type's parameter read, `args`'s one
+    /// operand, for its effects: a value receiver (`f().dtype`) still
+    /// runs, while a name, a type operand, or `DType` itself, never typed
+    /// as a value, has none.
+    fn lower_parameter_receiver(&mut self, args: &[Node<'a>]) {
+        for object in args {
+            if !object.is_name() && object.ty().is_some() {
+                self.expr(*object);
+            }
+        }
+    }
+
+    /// Lower `node`, a SIMD type's `dtype` read (or `DType.<name>`), to
+    /// its lane slot after the read's receiver: a known one is a constant,
+    /// and one a generator names is the evaluation of its parameter
+    /// expression.
+    fn lower_dtype_constant(
+        &mut self,
+        node: Node<'a>,
+        dtype: &mojito_types::types::SimdDtype,
+        args: &[Node<'a>],
+    ) -> Reg {
+        self.lower_parameter_receiver(args);
+        match dtype {
+            mojito_types::types::SimdDtype::Known(dtype) => {
+                self.constant(node, Const::Value(mojito_types::types::dtype_value(*dtype)))
+            }
+            mojito_types::types::SimdDtype::Expr(expr) => {
+                if let Some(value) = self.dtype_slot_register(expr, &node.location()) {
+                    return value;
                 }
-                _ => None,
-            })
+                let dest = self.fresh(node.location(), None);
+                self.emit(MirInstr::Unsupported(format!(
+                    "lane slot `{expr}` has no runtime form"
+                )));
+                self.emit(MirInstr::Const {
+                    dest,
+                    k: Const::None,
+                });
+                dest
+            }
+        }
     }
 
-    /// The LLVM intrinsic call the checker recorded on `call`, if it is a
-    /// `pop.call_llvm_intrinsic` `__mlir_op`: the intrinsic's name, its
-    /// side-effect flag, and the position of a spread collector.
-    pub(super) fn checked_llvm_intrinsic(call: Node<'a>) -> Option<CheckedLlvmIntrinsic> {
-        call.adjustments()
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::LlvmIntrinsic {
-                    intrinsic,
-                    has_side_effect,
-                    spread,
-                } => Some(CheckedLlvmIntrinsic {
-                    intrinsic: intrinsic.clone(),
-                    has_side_effect: has_side_effect.clone(),
-                    spread: *spread,
-                }),
-                _ => None,
-            })
-    }
-
-    /// The element index the checker recorded on `call`, if it is a
-    /// `kgen.struct.extract` `__mlir_op`.
-    pub(super) fn checked_kgen_struct_extract(call: Node<'a>) -> Option<ParamExpr> {
-        call.adjustments()
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::KgenStructExtract { index } => {
-                    Some(index.clone())
-                }
-                _ => None,
-            })
-    }
-
-    /// The inline count the checker recorded on `call`, if it is a
-    /// `kgen.source_loc` `__mlir_op`.
-    pub(super) fn checked_kgen_source_loc(call: Node<'a>) -> Option<&'a ParamExpr> {
-        call.adjustments()
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::KgenSourceLoc { inline_count } => {
-                    Some(inline_count)
-                }
-                _ => None,
-            })
-    }
-
-    /// The pointer op the checker recorded on `call`, if it is an
-    /// `__mlir_op` over a `!kgen.pointer` or a `!lit.ref`.
-    pub(super) fn checked_pointer_op(call: Node<'a>) -> Option<PointerOp> {
-        call.adjustments()
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::MlirPointerOp { op } => Some(*op),
-                _ => None,
-            })
+    /// `__param_list_address[*values]()`: the static address of the
+    /// parameter list `values`' elements, a `Pointer[E, ImmStaticOrigin]`.
+    fn param_list_address(
+        &mut self,
+        location: SourceSpan,
+        values: mojito_types::param_expr::ParamExpr,
+    ) -> Reg {
+        let element = match values.meta() {
+            mojito_types::param_expr::MetaTy::ParamList(element) => element.as_value().cloned(),
+            _ => None,
+        };
+        let Some(element) = element else {
+            let dest = self.fresh(location, None);
+            self.emit(MirInstr::Unsupported(format!(
+                "the parameter list `{values}` is no list of values"
+            )));
+            self.emit(MirInstr::Const {
+                dest,
+                k: Const::None,
+            });
+            return dest;
+        };
+        let dest = self.fresh_typed(
+            location,
+            None,
+            Ty::pointer(
+                element,
+                mojito_types::origin::Origin::Static,
+                mojito_types::origin::Mutability::Immutable,
+                mojito_types::types::AddressSpaceSlot::GENERIC,
+            ),
+        );
+        self.emit(MirInstr::ParamListAddress {
+            dest,
+            values: Const::Param(values),
+        });
+        dest
     }
 
     /// Lower the checked pointer op `op` over `args` onto the address
@@ -101,12 +182,7 @@ impl<'a> Flatten<'a> {
     /// bound to a temporary slot drop elaboration destroys after the op:
     /// upstream's store neither consumes its operand nor destroys the
     /// element it overwrites.
-    pub(super) fn lower_pointer_op(
-        &mut self,
-        call: Node<'a>,
-        op: PointerOp,
-        args: &[Node<'a>],
-    ) -> Reg {
+    fn lower_pointer_op(&mut self, call: Node<'a>, op: PointerOp, args: &[Node<'a>]) -> Reg {
         use mojito_types::origin::{Mutability, Origin, RefTy};
         let ty = call.ty().expect("a checked `__mlir_op` has a type");
         let location = call.location();
@@ -231,40 +307,18 @@ impl<'a> Flatten<'a> {
         }
     }
 
-    /// The atomic op the checker recorded on `call`, if it is an atomic
-    /// `__mlir_op`, with its ordering and scope attributes.
-    pub(super) fn checked_atomic_op(call: Node<'a>) -> Option<CheckedAtomicOp<'a>> {
-        call.adjustments()
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::MlirAtomicOp {
-                    op,
-                    ordering,
-                    failure_ordering,
-                    syncscope,
-                } => Some(CheckedAtomicOp {
-                    op: *op,
-                    ordering,
-                    failure_ordering: failure_ordering.as_ref(),
-                    syncscope: syncscope.as_ref(),
-                }),
-                _ => None,
-            })
-    }
-
     /// Lower the checked atomic op `atomic` over `args` to `atomic`: its
     /// `!kgen.pointer` operand (a store's second, every other op's first)
     /// retyped to an untracked `!lit.ref` to the element, as `pop.load`'s
     /// `ref.read` reads it, beside the op's value operands. A closed
     /// attribute is a value constant; a template's stays a parameter
     /// constant the elaborator closes.
-    pub(super) fn lower_atomic_op(
+    fn lower_atomic_op(
         &mut self,
         call: Node<'a>,
         atomic: CheckedAtomicOp<'_>,
         args: &[Node<'a>],
     ) -> Reg {
-        use mojito_types::mlir::AtomicOp;
         use mojito_types::origin::{Mutability, Origin, RefTy};
         let ty = call.ty().expect("a checked `__mlir_op` has a type");
         let location = call.location();
@@ -323,7 +377,7 @@ impl<'a> Flatten<'a> {
     /// its call-site chain the op's own location. A closed count is a
     /// value constant; a template's stays a parameter constant the
     /// elaborator closes.
-    pub(super) fn lower_kgen_source_loc(&mut self, call: Node<'a>, count: &ParamExpr) -> Reg {
+    fn lower_kgen_source_loc(&mut self, call: Node<'a>, count: &ParamExpr) -> Reg {
         let ty = call.ty().expect("a checked `__mlir_op` has a type");
         let location = call.location().without_syntax();
         let dest = self.fresh_typed(location.clone(), None, ty);
@@ -339,45 +393,11 @@ impl<'a> Flatten<'a> {
         dest
     }
 
-    /// The lane mask the checker recorded on `call`, if it is a
-    /// `pop.simd.shuffle` `__mlir_op`.
-    pub(super) fn checked_pop_simd_shuffle(call: Node<'a>) -> Option<LaneMask> {
-        call.adjustments()
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::PopSimdShuffle { mask } => {
-                    Some(mask.clone())
-                }
-                _ => None,
-            })
-    }
-
-    /// The `pop.array` op the checker recorded on `call`, if it is one.
-    pub(super) fn checked_pop_array(
-        call: Node<'a>,
-    ) -> Option<&'a mojito_checked::checked::SemanticAdjustment> {
-        call.adjustments().iter().find(|adjustment| {
-            matches!(
-                adjustment,
-                mojito_checked::checked::SemanticAdjustment::PopArrayRepeat
-                    | mojito_checked::checked::SemanticAdjustment::PopArrayGet { .. }
-                    | mojito_checked::checked::SemanticAdjustment::PopArrayReplace { .. }
-                    | mojito_checked::checked::SemanticAdjustment::PopArrayGep
-            )
-        })
-    }
-
     /// Lower the checked `pop.array` op `call` to its `array.repeat`,
     /// `array.get`, `array.replace`, or `array.gep`, its destination typed
     /// by the call's result. A closed index is a value constant; a template's stays a
     /// parameter constant the elaborator closes.
-    pub(super) fn lower_pop_array_op(
-        &mut self,
-        call: Node<'a>,
-        op: &mojito_checked::checked::SemanticAdjustment,
-        args: &[Node<'a>],
-    ) -> Reg {
-        use mojito_checked::checked::SemanticAdjustment;
+    fn lower_pop_array_op(&mut self, call: Node<'a>, op: &MlirOpKind, args: &[Node<'a>]) -> Reg {
         let operands: Vec<Reg> = args.iter().map(|argument| self.expr(*argument)).collect();
         let ty = call.ty().expect("a checked `__mlir_op` has a type");
         let dest = self.fresh_typed(call.location(), None, ty);
@@ -386,24 +406,22 @@ impl<'a> Flatten<'a> {
             None => Const::Param(index.clone()),
         };
         self.emit(match (op, operands.as_slice()) {
-            (SemanticAdjustment::PopArrayRepeat, [value]) => MirInstr::ArrayRepeat {
+            (MlirOpKind::ArrayRepeat, [value]) => MirInstr::ArrayRepeat {
                 dest,
                 value: *value,
             },
-            (SemanticAdjustment::PopArrayGet { index }, [array]) => MirInstr::ArrayGet {
+            (MlirOpKind::ArrayGet { index }, [array]) => MirInstr::ArrayGet {
                 dest,
                 array: *array,
                 index: constant(index),
             },
-            (SemanticAdjustment::PopArrayReplace { index }, [value, array]) => {
-                MirInstr::ArrayReplace {
-                    dest,
-                    array: *array,
-                    value: *value,
-                    index: constant(index),
-                }
-            }
-            (SemanticAdjustment::PopArrayGep, [array, index]) => MirInstr::ArrayGep {
+            (MlirOpKind::ArrayReplace { index }, [value, array]) => MirInstr::ArrayReplace {
+                dest,
+                array: *array,
+                value: *value,
+                index: constant(index),
+            },
+            (MlirOpKind::ArrayGep, [array, index]) => MirInstr::ArrayGep {
                 dest,
                 array: *array,
                 index: *index,
@@ -416,12 +434,7 @@ impl<'a> Flatten<'a> {
     /// Lower the checked `pop.simd.shuffle` `call` over its two operands to
     /// a `simd.shuffle` gathering `mask`'s lanes of the first operand
     /// followed by the second, its destination typed by the call's `_type`.
-    pub(super) fn lower_pop_simd_shuffle(
-        &mut self,
-        call: Node<'a>,
-        mask: LaneMask,
-        args: &[Node<'a>],
-    ) -> Reg {
+    fn lower_pop_simd_shuffle(&mut self, call: Node<'a>, mask: LaneMask, args: &[Node<'a>]) -> Reg {
         let [value, other] = args else {
             unreachable!("a checked `pop.simd.shuffle` has two operands")
         };
@@ -442,7 +455,7 @@ impl<'a> Flatten<'a> {
     /// its one operand, a literal struct held as compiler-private tuple
     /// storage, to that storage's element read at the index's constant (a
     /// template's parameter constant, which the elaborator closes).
-    pub(super) fn lower_kgen_struct_extract(
+    fn lower_kgen_struct_extract(
         &mut self,
         call: Node<'a>,
         index: ParamExpr,
@@ -465,20 +478,9 @@ impl<'a> Flatten<'a> {
         dest
     }
 
-    /// Whether the checker recorded `call` as a `kgen.struct.load_indirect`
-    /// `__mlir_op`.
-    pub(super) fn checked_kgen_load_indirect(call: Node<'a>) -> bool {
-        call.adjustments().iter().any(|adjustment| {
-            matches!(
-                adjustment,
-                mojito_checked::checked::SemanticAdjustment::KgenStructLoadIndirect
-            )
-        })
-    }
-
     /// Lower the checked `kgen.struct.load_indirect` `call` over its one
     /// operand, a literal struct of pointers, to `kgen.struct.load_indirect`.
-    pub(super) fn lower_kgen_load_indirect(&mut self, call: Node<'a>, args: &[Node<'a>]) -> Reg {
+    fn lower_kgen_load_indirect(&mut self, call: Node<'a>, args: &[Node<'a>]) -> Reg {
         let [operand] = args else {
             unreachable!("a checked `kgen.struct.load_indirect` has one operand")
         };
@@ -493,25 +495,25 @@ impl<'a> Flatten<'a> {
     /// `llvm.intrinsic`, its destination typed by the call's `_type`. A
     /// closed name or flag is a value constant; a template's stays a
     /// parameter constant the elaborator closes.
-    pub(super) fn lower_llvm_intrinsic(
+    fn lower_llvm_intrinsic(
         &mut self,
         call: Node<'a>,
-        called: CheckedLlvmIntrinsic,
+        (intrinsic, has_side_effect, spread): (&ParamExpr, &ParamExpr, Option<usize>),
         args: &[Node<'a>],
     ) -> Reg {
         let operands: Vec<Reg> = args.iter().map(|argument| self.expr(*argument)).collect();
         let ty = call.ty().expect("a checked `__mlir_op` has a type");
         let dest = self.fresh_typed(call.location(), None, ty);
-        let constant = |value: ParamExpr| match value.as_constant() {
+        let constant = |value: &ParamExpr| match value.as_constant() {
             Some(closed) => Const::Value(closed.clone()),
-            None => Const::Param(value),
+            None => Const::Param(value.clone()),
         };
         self.emit(MirInstr::CallLlvmIntrinsic {
             dest,
-            intrinsic: constant(called.intrinsic),
-            has_side_effect: constant(called.has_side_effect),
+            intrinsic: constant(intrinsic),
+            has_side_effect: constant(has_side_effect),
             args: operands,
-            spread: called.spread,
+            spread,
         });
         dest
     }
@@ -524,7 +526,7 @@ impl<'a> Flatten<'a> {
     /// carries its `fastmathFlags` attribute: a closed one as a value
     /// constant, a template's as a parameter constant the elaborator
     /// closes.
-    pub(super) fn lower_mlir_op(
+    fn lower_mlir_op(
         &mut self,
         call: Node<'a>,
         (op, fastmath): (MlirOp, Option<&ParamExpr>),
@@ -537,15 +539,6 @@ impl<'a> Flatten<'a> {
             None => Const::Param(flag.clone()),
         });
         self.emit_mlir_op(call.location(), op, fastmath, operands, &ty)
-    }
-
-    /// Retype `value` as `ty` with upstream's `pop.cast_to_builtin` (an
-    /// `Int` to its `index`) or `pop.cast_from_builtin` (back), whichever
-    /// `ty` names.
-    pub(in crate::mir) fn builtin_cast(&mut self, location: SourceSpan, value: Reg, ty: Ty) -> Reg {
-        let dest = self.fresh_typed(location, None, ty);
-        self.emit(MirInstr::BuiltinCast { dest, value });
-        dest
     }
 
     /// Emit the instruction computing `op` over `operands` at `location`,
@@ -652,20 +645,11 @@ impl<'a> Flatten<'a> {
     }
 }
 
-/// A `pop.call_llvm_intrinsic` the checker recorded: the name and
-/// side-effect flag, closed or parameter expressions, and the position of
-/// the collector whose elements the call passes.
-pub(super) struct CheckedLlvmIntrinsic {
-    intrinsic: ParamExpr,
-    has_side_effect: ParamExpr,
-    spread: Option<usize>,
-}
-
 /// An atomic op the checker recorded: the op and its ordering, failure
 /// ordering, and scope attributes, closed or parameter expressions.
 #[derive(Clone, Copy)]
-pub(super) struct CheckedAtomicOp<'a> {
-    op: mojito_types::mlir::AtomicOp,
+struct CheckedAtomicOp<'a> {
+    op: AtomicOp,
     ordering: &'a ParamExpr,
     failure_ordering: Option<&'a ParamExpr>,
     syncscope: Option<&'a ParamExpr>,

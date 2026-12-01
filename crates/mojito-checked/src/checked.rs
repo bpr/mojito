@@ -881,6 +881,197 @@ pub enum ReflectedFieldStep {
     At(mojito_types::param_expr::ParamExpr),
 }
 
+/// The op the check decided an occurrence is, without its operands.
+///
+/// The seal installs it as the node's op in place of the op its syntax
+/// gave it, over the syntax op's operands, as upstream's emitter emits the
+/// op it resolved the occurrence to.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum DecidedOp {
+    /// A builtin MLIR op ([`CheckedOp::Mlir`]) over the call's arguments,
+    /// or over a member read's object.
+    Mlir(MlirOpKind),
+}
+
+impl DecidedOp {
+    /// The op over `operands`, the syntax op's operands it takes,
+    /// returning its fresh value by the syntax op's `result` convention.
+    pub fn install(
+        &self,
+        operands: Vec<CheckedNodeId>,
+        result: Option<ResultConvention>,
+    ) -> CheckedOp {
+        match self {
+            Self::Mlir(op) => CheckedOp::Mlir {
+                op: op.clone(),
+                operands,
+                result,
+            },
+        }
+    }
+}
+
+/// A builtin MLIR op with the attributes the check decided for it, as
+/// upstream's `__mlir_op.X[attributes](operands)` emits op `X`.
+///
+/// An attribute is a closed value or a template's parameter expression,
+/// which the elaborator closes per instance.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum MlirOpKind {
+    /// A `pop` or `index` op over `!kgen.simd` storage or `index` values
+    /// (``__mlir_op.`pop.add`(a, b)``). MIR lowers it to the instruction
+    /// [`mojito_types::mlir::MlirOp::lowering`] names. `fastmath` is its
+    /// `fastmathFlags` attribute, which only
+    /// [`mojito_types::mlir::MlirOp::takes_fastmath_flags`] ops carry.
+    Pop {
+        op: mojito_types::mlir::MlirOp,
+        fastmath: Option<mojito_types::param_expr::ParamExpr>,
+    },
+    /// An op over a `!kgen.pointer` or a `!lit.ref`
+    /// (``__mlir_op.`lit.ref.to_pointer`(r)``, ``__mlir_op.`pop.load`[…](p)``),
+    /// as upstream's `Pointer` bodies spell them. MIR lowers the
+    /// conversions to `pointer.convert`, the bitcast to `pointer.bitcast`,
+    /// the offset to the pointer `+`, the address to `pop.pointer_to_index`,
+    /// and the load and store to a `ref.read` and `ref.write` through the
+    /// address.
+    Pointer(mojito_types::mlir::PointerOp),
+    /// An atomic op (``__mlir_op.`pop.atomic.rmw`[…](p, v)``, or a
+    /// `pop.load` or `pop.store` carrying an `ordering`), as `std.atomic`
+    /// spells them. `ordering` is the op's `ordering` (a cmpxchg's
+    /// `success_ordering`), `failure_ordering` a cmpxchg's, and `syncscope`
+    /// the `!kgen.string` scope. MIR keeps it as `MirInstr::Atomic`
+    /// through the address.
+    Atomic {
+        op: mojito_types::mlir::AtomicOp,
+        ordering: mojito_types::param_expr::ParamExpr,
+        failure_ordering: Option<mojito_types::param_expr::ParamExpr>,
+        syncscope: Option<mojito_types::param_expr::ParamExpr>,
+    },
+    /// ``__mlir_op.`pop.call_llvm_intrinsic`[intrin=…, _type=…,
+    /// hasSideEffects=…](operands)``: a call of the LLVM intrinsic
+    /// `intrinsic` names (a `!kgen.string`), with the `Bool` side-effect
+    /// flag. `spread` is the position of an operand that is a
+    /// heterogeneous collector (upstream's loaded `!kgen.pack`), whose
+    /// elements the instance passes in its place. MIR keeps it as
+    /// `MirInstr::CallLlvmIntrinsic`.
+    LlvmIntrinsic {
+        intrinsic: mojito_types::param_expr::ParamExpr,
+        has_side_effect: mojito_types::param_expr::ParamExpr,
+        spread: Option<usize>,
+    },
+    /// ``__mlir_op.`kgen.struct.extract`[index=i.__mlir_index__()](s)``:
+    /// element `index` (the compile-time `Int` the attribute casts) of the
+    /// literal struct `s`, upstream's `!kgen.struct`, which Mojito holds as
+    /// compiler-private tuple storage. MIR reads it as that storage's
+    /// element. ``__mlir_op.`lit.ref.pack.extract`[index=…](p)`` is one
+    /// too: element reference `index` of the reference pack `p`,
+    /// upstream's `!lit.ref.pack`, read the same way.
+    StructExtract {
+        index: mojito_types::param_expr::ParamExpr,
+    },
+    /// ``__mlir_op.`kgen.struct.load_indirect`(p)``: the literal struct of
+    /// the values the `!kgen.struct` of `!kgen.pointer`s `p` addresses, as
+    /// the bundled `VariadicPack` loads its elements. MIR keeps it as
+    /// `MirInstr::LoadIndirect`.
+    StructLoadIndirect,
+    /// ``__mlir_op.`kgen.source_loc`[inlineCount=n.__mlir_index__(), _type=…]()``:
+    /// the `(line, column, file)` of the call site `inline_count` (the
+    /// compile-time `Int` the attribute casts) inlined frames out from the
+    /// op. MIR keeps it as `MirInstr::SourceLoc`.
+    SourceLoc {
+        inline_count: mojito_types::param_expr::ParamExpr,
+    },
+    /// ``__mlir_op.`pop.simd.shuffle`[mask=…, _type=…](a, b)``: the lanes
+    /// of `a` followed by those of `b`, gathered by the `mask` attribute's
+    /// indices into the `_type` vector. MIR keeps it as a two-operand
+    /// `MirInstr::SimdShuffle`.
+    SimdShuffle { mask: mojito_types::types::LaneMask },
+    /// ``__mlir_op.`pop.array.repeat`[_type=…](v)``: the `_type`
+    /// `!pop.array` holding `v` in every element. MIR keeps it as
+    /// `MirInstr::ArrayRepeat`.
+    ArrayRepeat,
+    /// ``__mlir_op.`pop.array.get`[_type=…, index=i.__mlir_index__()](a)``:
+    /// element `index` (an `index`-valued expression) of the `!pop.array`
+    /// `a`. MIR keeps it as `MirInstr::ArrayGet`.
+    ArrayGet {
+        index: mojito_types::param_expr::ParamExpr,
+    },
+    /// ``__mlir_op.`pop.array.replace`[_type=…, index=…](v, a)``: the
+    /// `!pop.array` `a` with element `index` replaced by `v`. MIR keeps it
+    /// as `MirInstr::ArrayReplace`.
+    ArrayReplace {
+        index: mojito_types::param_expr::ParamExpr,
+    },
+    /// ``__mlir_op.`pop.array.gep`(p, i)``: the `!kgen.pointer` to element
+    /// `i` (a run-time `index` operand) of the `!pop.array` the
+    /// `!kgen.pointer` `p` addresses. MIR keeps it as `MirInstr::ArrayGep`.
+    ArrayGep,
+    /// `__param_list_address[*values]()` in the bundled `ParameterList`:
+    /// the static address of the parameter list `values`' elements, which
+    /// MIR keeps as `MirInstr::ParamListAddress` for the elaborator to
+    /// close.
+    ParamListAddress {
+        values: mojito_types::param_expr::ParamExpr,
+    },
+    /// `DType.<name>` read as a runtime value, or the `dtype` of a `SIMD`
+    /// type or value (`Int32.dtype`, `v.dtype`): upstream's
+    /// `kgen.param.constant` of the lane-dtype parameter, lowered as a
+    /// dtype constant when known and as a read of its binder in a
+    /// generator. Its operand is the member's object, a value receiver of
+    /// which still lowers for its effects.
+    DtypeConstant { dtype: SimdDtype },
+    /// `v.length` on a SIMD value or type: upstream's `kgen.param.constant`
+    /// of its `length` parameter, the `SIMDLength`, lowered as that
+    /// parameter value. Its operand is the member's object, a value
+    /// receiver of which still lowers for its effects.
+    SimdLength {
+        length: mojito_types::param_expr::ParamExpr,
+    },
+}
+
+impl MlirOpKind {
+    /// The parameter expressions among the op's attributes, which a
+    /// template's instance closes: what the op reads of its enclosing
+    /// declaration's binders.
+    pub fn attributes(&self) -> Vec<&mojito_types::param_expr::ParamExpr> {
+        match self {
+            Self::Pop { fastmath, .. } => fastmath.iter().collect(),
+            Self::Atomic {
+                ordering,
+                failure_ordering,
+                syncscope,
+                ..
+            } => std::iter::once(ordering)
+                .chain(failure_ordering)
+                .chain(syncscope)
+                .collect(),
+            Self::LlvmIntrinsic {
+                intrinsic,
+                has_side_effect,
+                ..
+            } => vec![intrinsic, has_side_effect],
+            Self::StructExtract { index }
+            | Self::ArrayGet { index }
+            | Self::ArrayReplace { index } => vec![index],
+            Self::SourceLoc { inline_count } => vec![inline_count],
+            Self::ParamListAddress { values } => vec![values],
+            Self::SimdLength { length } => vec![length],
+            Self::SimdShuffle {
+                mask: mojito_types::types::LaneMask::Attribute(mask),
+            } => vec![mask],
+            Self::DtypeConstant {
+                dtype: SimdDtype::Expr(dtype),
+            } => vec![dtype],
+            Self::Pointer(_)
+            | Self::StructLoadIndirect
+            | Self::ArrayRepeat
+            | Self::ArrayGep
+            | Self::SimdShuffle { .. }
+            | Self::DtypeConstant { .. } => Vec::new(),
+        }
+    }
+}
+
 /// A conversion through one `@implicit` constructor.
 ///
 /// It is the materialization an implicit conversion applies to its
@@ -1118,25 +1309,6 @@ pub enum SemanticAdjustment {
         application: mojito_types::param_expr::ParamExpr,
     },
     Iterate(IterationProtocol),
-    /// `__param_list_address[*values]()` in the bundled `ParameterList`: the
-    /// static address of the parameter list `values`' elements, which MIR
-    /// keeps as `MirInstr::ParamListAddress` for the elaborator to close.
-    ParamListAddress {
-        values: mojito_types::param_expr::ParamExpr,
-    },
-    /// `v.length` on a SIMD value — its `length` parameter, the
-    /// `SIMDLength` `length`, lowered as that parameter value after a value
-    /// receiver runs.
-    SimdLength {
-        length: mojito_types::param_expr::ParamExpr,
-    },
-    /// `DType.<name>` read as a runtime value, or the `dtype` of a `SIMD` type
-    /// or value (`Int32.dtype`, `v.dtype`) — the dtype, lowered as a dtype
-    /// constant when known and as a read of its binder in a generator. A
-    /// value receiver still lowers for its effects.
-    DtypeConstant {
-        dtype: SimdDtype,
-    },
     /// A compile-time query read as a runtime value — `Ts.length`,
     /// `len(Ts)`, or `Ts.contains[X]()` of a `def`'s own pack — lowered as a
     /// constant of the parameter expression, which the elaborator folds per
@@ -1149,13 +1321,6 @@ pub enum SemanticAdjustment {
         /// is used (`SIMD[dt, w](1) * K`): upstream's implicit literal
         /// conversion applies at the use, and the alias stays the literal.
         literal_target: Option<Ty>,
-    },
-    /// `v.slice[width, offset=o]()`: a lane gather by a compile-time mask,
-    /// the result taking the mask's (power-of-two) width. The mask is known
-    /// where the receiver width and the gather's arguments are; a
-    /// template's keeps the method's form, which each instance closes.
-    SimdShuffle {
-        mask: mojito_types::types::LaneMask,
     },
     /// Construct the selected alternative of a checked `Variant` type.
     ConstructVariant {
@@ -1250,40 +1415,6 @@ pub enum SemanticAdjustment {
     /// (`Tuple.consume_elements`). MIR carries it as `MarkDestroyed` over
     /// the place.
     MarkDestroyed,
-    /// An `__mlir_op` `pop` or `index` op over `!kgen.simd` storage or
-    /// `index` values (`__mlir_op.`pop.add`(a, b)`). MIR lowers it to the
-    /// instruction [`mojito_types::mlir::MlirOp::lowering`] names.
-    /// `fastmath` is its `fastmathFlags` attribute, which only
-    /// [`mojito_types::mlir::MlirOp::takes_fastmath_flags`] ops carry: a
-    /// closed `#pop.fmf<flag>` attribute, or a template's parameter
-    /// expression its instance closes.
-    MlirOp {
-        op: mojito_types::mlir::MlirOp,
-        fastmath: Option<mojito_types::param_expr::ParamExpr>,
-    },
-    /// An `__mlir_op` over a `!kgen.pointer` or a `!lit.ref`
-    /// (``__mlir_op.`lit.ref.to_pointer`(r)``, ``__mlir_op.`pop.load`[…](p)``),
-    /// as upstream's `Pointer` bodies spell them. MIR lowers the
-    /// conversions to `pointer.convert`, the bitcast to `pointer.bitcast`,
-    /// the offset to the pointer `+`, the address to `pop.pointer_to_index`,
-    /// and the load and store to a `ref.read` and `ref.write` through the
-    /// address.
-    MlirPointerOp {
-        op: mojito_types::mlir::PointerOp,
-    },
-    /// An atomic `__mlir_op` (``__mlir_op.`pop.atomic.rmw`[…](p, v)``, or a
-    /// `pop.load` or `pop.store` carrying an `ordering`), as `std.atomic`
-    /// spells them. `ordering` is the op's `ordering` (a cmpxchg's
-    /// `success_ordering`), `failure_ordering` a cmpxchg's, and `syncscope`
-    /// the `!kgen.string` scope: each a closed attribute or a template's
-    /// parameter expression the elaborator closes per instance. MIR keeps
-    /// it as `MirInstr::Atomic` through the address.
-    MlirAtomicOp {
-        op: mojito_types::mlir::AtomicOp,
-        ordering: mojito_types::param_expr::ParamExpr,
-        failure_ordering: Option<mojito_types::param_expr::ParamExpr>,
-        syncscope: Option<mojito_types::param_expr::ParamExpr>,
-    },
     /// The `comptime assert` of the builtin `SIMD` dunder or constructor
     /// this node applies (`__lt__`'s `Self.length == 1`, or the implicit
     /// `Bool` to `SIMD[DType.bool, n]` conversion's), judged per reached
@@ -1295,69 +1426,6 @@ pub enum SemanticAdjustment {
         value: mojito_types::param_expr::ParamExpr,
         message: String,
     },
-    /// ``__mlir_op.`pop.call_llvm_intrinsic`[intrin=…, _type=…,
-    /// hasSideEffects=…](operands)``: a call of the LLVM intrinsic
-    /// `intrinsic` names (a `!kgen.string`), with the `Bool` side-effect
-    /// flag. Either may be a template's parameter expression, which the
-    /// elaborator closes per instance. `spread` is the position of an
-    /// operand that is a heterogeneous collector (upstream's loaded
-    /// `!kgen.pack`), whose elements the instance passes in its place.
-    /// MIR keeps it as `MirInstr::CallLlvmIntrinsic`.
-    LlvmIntrinsic {
-        intrinsic: mojito_types::param_expr::ParamExpr,
-        has_side_effect: mojito_types::param_expr::ParamExpr,
-        spread: Option<usize>,
-    },
-    /// ``__mlir_op.`kgen.struct.extract`[index=i.__mlir_index__()](s)``:
-    /// element `index` (the compile-time `Int` the attribute casts) of the
-    /// literal struct `s`, upstream's `!kgen.struct`, which Mojito holds as
-    /// compiler-private tuple storage. MIR reads it as that storage's
-    /// element. ``__mlir_op.`lit.ref.pack.extract`[index=…](p)`` records
-    /// it too: element reference `index` of the reference pack `p`,
-    /// upstream's `!lit.ref.pack`, read the same way.
-    KgenStructExtract {
-        index: mojito_types::param_expr::ParamExpr,
-    },
-    /// ``__mlir_op.`kgen.struct.load_indirect`(p)``: the literal struct of
-    /// the values the `!kgen.struct` of `!kgen.pointer`s `p` addresses,
-    /// as the bundled `VariadicPack` loads its elements. MIR keeps
-    /// it as `MirInstr::LoadIndirect`.
-    KgenStructLoadIndirect,
-    /// ``__mlir_op.`kgen.source_loc`[inlineCount=n.__mlir_index__(), _type=…]()``:
-    /// the `(line, column, file)` of the call site `inline_count` (the
-    /// compile-time `Int` the attribute casts) inlined frames out from the
-    /// op. MIR keeps it as `MirInstr::SourceLoc`.
-    KgenSourceLoc {
-        inline_count: mojito_types::param_expr::ParamExpr,
-    },
-    /// ``__mlir_op.`pop.simd.shuffle`[mask=…, _type=…](a, b)``: the lanes
-    /// of `a` followed by those of `b`, gathered by the `mask` attribute's
-    /// indices into the `_type` vector: known, or a template's attribute
-    /// expression its instance closes. MIR keeps it as a two-operand
-    /// `MirInstr::SimdShuffle`.
-    PopSimdShuffle {
-        mask: mojito_types::types::LaneMask,
-    },
-    /// ``__mlir_op.`pop.array.repeat`[_type=…](v)``: the `_type`
-    /// `!pop.array` holding `v` in every element. MIR keeps it as
-    /// `MirInstr::ArrayRepeat`.
-    PopArrayRepeat,
-    /// ``__mlir_op.`pop.array.get`[_type=…, index=i.__mlir_index__()](a)``:
-    /// element `index` (an `index`-valued expression) of the `!pop.array`
-    /// `a`. MIR keeps it as `MirInstr::ArrayGet`.
-    PopArrayGet {
-        index: mojito_types::param_expr::ParamExpr,
-    },
-    /// ``__mlir_op.`pop.array.replace`[_type=…, index=…](v, a)``: the
-    /// `!pop.array` `a` with element `index` replaced by `v`. MIR keeps it
-    /// as `MirInstr::ArrayReplace`.
-    PopArrayReplace {
-        index: mojito_types::param_expr::ParamExpr,
-    },
-    /// ``__mlir_op.`pop.array.gep`(p, i)``: the `!kgen.pointer` to element
-    /// `i` (a run-time `index` operand) of the `!pop.array` the
-    /// `!kgen.pointer` `p` addresses. MIR keeps it as `MirInstr::ArrayGep`.
-    PopArrayGep,
     /// A sugar written as the construction it stands for: an initializer
     /// list `{}` / `{a, b}` at the type its context expects (upstream's
     /// set-initializer literal, emitted as the construction `T(a, b)` of that
@@ -1745,6 +1813,18 @@ pub enum CheckedOp {
         base: CheckedNodeId,
         step: ReflectedFieldStep,
     },
+    /// A builtin MLIR op over `operands`, as upstream's `__mlir_op.X(…)`
+    /// emits op `X`: the op an `__mlir_op` call, a `pop.array` or
+    /// `kgen.struct` builtin, an LLVM intrinsic call, or a SIMD type's
+    /// parameter read resolved to ([`DecidedOp::Mlir`]). Its operands are
+    /// the call's arguments, or the member read's object. `result` is how
+    /// the call returns its fresh value ([`ResultConvention`]); a
+    /// parameter read has none.
+    Mlir {
+        op: MlirOpKind,
+        operands: Vec<CheckedNodeId>,
+        result: Option<ResultConvention>,
+    },
     /// An implicit operation the check applied to `operand`'s value, as
     /// upstream's emitter emits an op on the operand's value. The seal
     /// allocates it after its operand, at its operand's location, typed by
@@ -1774,6 +1854,7 @@ impl CheckedOp {
             | Self::InitializerList { result, .. }
             | Self::Comprehension { result, .. }
             | Self::IfExpr { result, .. } => Some(*result),
+            Self::Mlir { result, .. } => *result,
             _ => None,
         }
     }
@@ -1796,7 +1877,11 @@ impl CheckedOp {
             | Self::MultiIndex { result, .. }
             | Self::InitializerList { result, .. }
             | Self::Comprehension { result, .. }
-            | Self::IfExpr { result, .. } => *result = convention,
+            | Self::IfExpr { result, .. }
+            | Self::Mlir {
+                result: Some(result),
+                ..
+            } => *result = convention,
             _ => {}
         }
         self
@@ -1828,6 +1913,9 @@ impl CheckedOp {
             | Self::Member { object: value, .. }
             | Self::FieldRef { base: value, .. }
             | Self::Implicit { operand: value, .. } => operands.push(*value),
+            Self::Mlir {
+                operands: values, ..
+            } => operands.extend(values),
             Self::Infix(_, left, right, _)
             | Self::Named {
                 target: left,
@@ -2050,6 +2138,18 @@ impl CheckedOp {
             Self::FieldRef { base, step } => Self::FieldRef {
                 base: map.expression(*base),
                 step: step.clone(),
+            },
+            Self::Mlir {
+                op,
+                operands,
+                result,
+            } => Self::Mlir {
+                op: op.clone(),
+                operands: operands
+                    .iter()
+                    .map(|operand| map.expression(*operand))
+                    .collect(),
+                result: *result,
             },
             Self::Named { target, value } => {
                 let target = map.expression(*target);
@@ -6576,6 +6676,9 @@ node_facts! {
         subscript_write_back: Box<CheckedSubscriptWriteBack>,
         /// The one operation record of the occurrence.
         adjustment: Box<SemanticAdjustment>,
+        /// The op the check decided the occurrence is, which the seal
+        /// installs in place of its syntax op ([`DecidedOp`]).
+        operation: Box<DecidedOp>,
         /// The implicit operation the check decided on the occurrence's
         /// value as an operation of its own: a literal's materialization
         /// or a function's inflation ([`implicit_ops`]).

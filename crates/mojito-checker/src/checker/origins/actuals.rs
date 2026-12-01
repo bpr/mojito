@@ -340,6 +340,8 @@ impl Checker {
     ) {
         let mut record = self.record_at(span);
         record.materialized_temporary = None;
+        // The parameter read is the occurrence's one operation record.
+        record.operation = None;
         record.adjustment = Some(Box::new(
             mojito_checked::checked::SemanticAdjustment::ParamValue {
                 value,

@@ -2574,11 +2574,7 @@ impl<'a> Flatten<'a> {
             }
             (CheckedOp::Member { field, .. }, Some(object)) => {
                 // A compile-time member read (`T.K`, `A.K`) is a value.
-                if e.is_dtype_constant()
-                    || e.simd_length().is_some()
-                    || e.recorded_value().is_some()
-                    || e.is_pointer_mlir_value_read()
-                {
+                if e.recorded_value().is_some() || e.is_pointer_mlir_value_read() {
                     return None;
                 }
                 let mut p = self.simple_place(object)?;
@@ -2617,11 +2613,7 @@ impl<'a> Flatten<'a> {
         match (e.op(), e.object()) {
             (CheckedOp::Member { field, .. }, Some(object)) => {
                 // A compile-time member read (`T.K`, `A.K`) is a value.
-                if e.is_dtype_constant()
-                    || e.simd_length().is_some()
-                    || e.recorded_value().is_some()
-                    || e.is_pointer_mlir_value_read()
-                {
+                if e.recorded_value().is_some() || e.is_pointer_mlir_value_read() {
                     return None;
                 }
                 let mut p = self.pure_field_place(object)?;
@@ -2653,11 +2645,7 @@ impl<'a> Flatten<'a> {
         match (e.op(), e.object()) {
             (CheckedOp::Member { field, .. }, Some(object)) => {
                 // A compile-time member read (`T.K`, `A.K`) is a value.
-                if e.is_dtype_constant()
-                    || e.simd_length().is_some()
-                    || e.recorded_value().is_some()
-                    || e.is_pointer_mlir_value_read()
-                {
+                if e.recorded_value().is_some() || e.is_pointer_mlir_value_read() {
                     return None;
                 }
                 let mut p = self.try_place(object)?;

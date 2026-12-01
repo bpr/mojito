@@ -72,7 +72,14 @@ field (`ResultConvention::{Direct, Slot}`), a conditional's and an
 through by an `ImplicitOp::ReadReference` node over the call, as upstream's
 call hands back the `!lit.ref` its expression reads, and
 `reflect[T].field_ref[idx](s)` is a `CheckedOp::FieldRef` op on `s`, as
-upstream's body applies `lit.ref.struct.ger` (R2714). No program's behavior depends on
+upstream's body applies `lit.ref.struct.ger` (R2714). A builtin MLIR op
+(an `__mlir_op` call, a `pop.array` or `kgen.struct` op, an LLVM
+intrinsic call, `__param_list_address`, and a SIMD type's `dtype` or
+`length` read) is the node's own op, `CheckedOp::Mlir` with its
+attributes, which the seal installs in place of the call or member read
+that spells it, as upstream's `__mlir_op.X(…)` emits op `X`; a `dtype` or
+`length` read passed to a `read` argument is now a temporary, as every
+other parameter constant read is (R2717). No program's behavior depends on
 where the facts are kept. The supported CPU surface includes
 exact numeric literals, type/value/origin generics and heterogeneous packs,
 scope-stable and lexical nested-pack specialization, refined and conditional

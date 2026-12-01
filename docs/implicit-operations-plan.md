@@ -2,8 +2,8 @@
 
 **Status:** plan recorded 2026-11-29 at `403f3f4a9`, after Redesign C's
 first half (R764–R769, R2567–R2579) and Redesign B (B1–B3) landed. C2a
-(R2709), C2b (R2710), C2c (R2711), C2d (R2712), C2e (R2713), and C2f
-(R2714) landed 2026-12-01; no other slice has. The scheduled tasks are on
+(R2709), C2b (R2710), C2c (R2711), C2d (R2712), C2e (R2713), C2f
+(R2714), and C2i (R2717) landed 2026-12-01; no other slice has. The scheduled tasks are on
 [`docs/roadmap.md`](roadmap.md)'s `mojo-shape` track, R2709–R2723, one
 entry per slice below, chained by their Depends bullets. This document is
 their design record. Update it as slices land.
@@ -539,6 +539,38 @@ byte-identical. As built:
 - Fixtures: the 14 `Variant[` fixtures, and `variant_owning_api.mojo`.
 
 ### C2i. Builtin MLIR ops, and the replacing mechanism (R2717)
+
+Landed 2026-12-01. `emit-mir` of 3457 of the 3461 corpus fixtures is
+byte-identical. As built:
+
+- `NodeFacts::operation: Box<DecidedOp>` holds the op the check decided
+  an occurrence is, without its operands; `DecidedOp::Mlir(MlirOpKind)`
+  is its one variant so far, which C2g and C2h extend.
+  `Checker::record_mlir_op` records it as the occurrence's one operation
+  record (it clears `adjustment`), and a later parameter read
+  (`record_param_read`) replaces it, as the single slot's overwrite did.
+- `Seal::shape_expression` installs it over the syntax op's operands
+  (`decided_operands`: a call's arguments, a member read's object) and the
+  syntax op's result convention (`DecidedOp::install`). An unexpected
+  syntax op is unsealed.
+- `CheckedOp::Mlir { op, operands, result }`. MIR lowers it in
+  `Flatten::mlir_expr`; `Node::args` answers its operands, and an op with a
+  result convention is a fresh temporary as the call was.
+  `MlirOpKind::attributes` gives `closure_uses` and MIR's `named_by` the
+  binders its attributes read, which the call's bracket arguments gave
+  before.
+- The call's callee and bracket arguments are no longer sealed, since the
+  op holds its attributes.
+- `SemanticAdjustment::SimdShuffle` had no builder (`v.slice` is library
+  code) and went with its dead MIR reader.
+- The MIR difference: a `v.dtype` or `v.length` read was a `Member`, a
+  place category that did not bind a temporary. As the op, it binds one
+  where a `read` argument takes it (`binds_temporary`), as a recorded
+  parameter constant read does, so `scalar_uint_dtype`,
+  `simd_dtype_alias`, `type_of_receiver`, and `type_of_receiver_instance`
+  store it in a call-result slot. Their output on both backends is
+  unchanged.
+- The package format is `mojito-package 306`.
 
 - Builds `NodeFacts::operation`.
 - Deletes `MlirOp`, `MlirPointerOp`, `MlirAtomicOp`, `LlvmIntrinsic`,

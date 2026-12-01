@@ -17,7 +17,7 @@ use mojito_types::mlir::{
 
 impl Checker {
     /// Type `__mlir_op.`name`[attributes](operands)` for an admitted `pop`
-    /// or `index` op, recording it as `SemanticAdjustment::MlirOp` with its
+    /// or `index` op, recording it as `MlirOpKind::Pop` with its
     /// `fastmathFlags` attribute, which only the five ops
     /// [`MlirOp::takes_fastmath_flags`] names take. A `pop`
     /// op takes `!kgen.simd` storage operands of one type
@@ -150,9 +150,10 @@ impl Checker {
         } else {
             pop_op_result(op, &operands, result_type).map_err(subset_error)?
         };
-        self.record_at(span.clone()).adjustment = Some(Box::new(
-            mojito_checked::checked::SemanticAdjustment::MlirOp { op, fastmath },
-        ));
+        self.record_mlir_op(
+            span.clone(),
+            mojito_checked::checked::MlirOpKind::Pop { op, fastmath },
+        );
         self.record_symbolic_lane_rule(span, name, op, &operands)?;
         Ok(result)
     }
@@ -163,7 +164,7 @@ impl Checker {
     /// twice their width, and `T` storage of their dtype at width `n`. A
     /// width a template leaves open, and a mask it computes from its
     /// parameters, are checked by each instance (`native::mono` closes the
-    /// gather). Records `SemanticAdjustment::PopSimdShuffle` with the
+    /// gather). Records `MlirOpKind::SimdShuffle` with the
     /// mask: known, or a template's attribute expression its instance
     /// closes.
     pub(super) fn infer_simd_shuffle_op(
@@ -226,9 +227,10 @@ impl Checker {
         let result = self.mlir_result_type(result_type)?;
         shuffle_result(&operands, &result, mask.known().unwrap_or_default(), count)
             .map_err(invalid)?;
-        self.record_at(span.clone()).adjustment = Some(Box::new(
-            mojito_checked::checked::SemanticAdjustment::PopSimdShuffle { mask },
-        ));
+        self.record_mlir_op(
+            span.clone(),
+            mojito_checked::checked::MlirOpKind::SimdShuffle { mask },
+        );
         Ok(result)
     }
 
