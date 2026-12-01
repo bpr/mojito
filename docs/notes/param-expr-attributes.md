@@ -39,9 +39,9 @@ runtime `Ty`, so it has no place in that lattice.
 
 `CtValue` stays the concrete transport. `CtValue::Param(String)` is gone:
 
-- `CtValue::Expr(ParamExpr)` is a **residual** — never a constant. A folded
-  expression is its ordinary concrete variant (`ParamExpr::into_value`), so a
-  type argument has one representation of each constant.
+- A residual is never a `CtValue`. A type's value argument holds a
+  `ParamExpr` (`TyArg::Val`), a closed one as its constant node, so a type
+  argument has one representation of each constant.
 - `CtValue::Deferred(ParamRef)` is a slot whose value arrives later and takes
   no part in generic identity: a callable-value parameter the VM reifies, or a
   value argument only the elaborator can fold under source validation. It
@@ -611,7 +611,7 @@ parametric verifier's rule is `crates/mojito-mir/src/mir/verify/scope.rs`):
 | A dependent type | `Ty::Dependent(DependentType::Parameter(expr))`: a finite `Select`, a pack element `ListGet`, a reflected field `Reflect` | `Type` |
 | A vector lane | `Ty::Simd { dtype: SimdDtype::Expr(expr), .. }` | `Value(DType)` |
 | A vector width | `Ty::Simd { width: SimdWidth::Expr(expr), .. }` | `Value(SIMDLength)`: the length the slot holds (MIR 1.126; an `Int` before) |
-| A struct's value argument | `TyArg::Val(CtValue::Expr(expr))` at slot *i* | `Value(T)` for the struct's declared value parameter *i* of type `T` |
+| A struct's value argument | `TyArg::Val(expr)`, a residual, at slot *i* | `Value(T)` for the struct's declared value parameter *i* of type `T` |
 | An associated projection | `Ty::Assoc { base, .. }` | the base is one of the above |
 | A compile-time application | `ParamKind::Apply { function, args, evaluated }`, in any of the slots | a `Value` kind: the callee's declared result |
 

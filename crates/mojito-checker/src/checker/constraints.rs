@@ -6954,11 +6954,9 @@ impl Checker {
                 self.checker
                     .param_context
                     .answer_type_members(expr, &mut |shape, name, args| {
-                        Ok((self.subject_of)(shape)
-                            .and_then(|subject| {
-                                self.checker.subject_value_member(&subject, name, args)
-                            })
-                            .map(ParamExpr::into_value))
+                        Ok((self.subject_of)(shape).and_then(|subject| {
+                            self.checker.subject_value_member(&subject, name, args)
+                        }))
                     })
             }
         }
@@ -7447,7 +7445,7 @@ fn bound_pack_types(environment: &ConstraintEnvironment<'_>, param: &ParamRef) -
 
 /// Whether two compared operands are value arguments, one of them a
 /// residual, which the comparison folds into a proposition.
-const fn residual_values(left: &TyArg, right: &TyArg) -> bool {
+fn residual_values(left: &TyArg, right: &TyArg) -> bool {
     left.is_value()
         && right.is_value()
         && (left.as_residual().is_some() || right.as_residual().is_some())

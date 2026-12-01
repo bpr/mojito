@@ -731,12 +731,21 @@ fn an_older_open_type_list_reads_as_the_tabulation() {
     let text = write::program(&program(current.clone()));
     assert!(text.contains("param_list_tabulate"), "{text}");
     assert_reprints(&program(current.clone()));
-    let older = holder(TyArg::Val(CtValue::Tuple(vec![
-        CtValue::Type(t),
+    let written = |argument: TyArg| write::program(&program(holder(argument)));
+    let int = tagged(&written(TyArg::Ty(Ty::int())), "type_arg");
+    let closed = written(TyArg::value(CtValue::Tuple(vec![
+        CtValue::Type(Ty::int()),
         CtValue::Type(Ty::int()),
     ])));
-    let older_text = write::program(&program(older));
-    assert!(older_text.contains("ct_tuple"), "{older_text}");
+    let older_text = closed.replacen(
+        &format!("ct_tuple([ct_type({int})"),
+        &format!(
+            "ct_tuple([ct_type({})",
+            tagged(&written(TyArg::Ty(t)), "type_arg")
+        ),
+        1,
+    );
+    assert_ne!(older_text, closed);
     let parsed = artifact(older_text.as_bytes(), "unit.mir".to_string()).expect("the text reads");
     let (_, function) = parsed.program.functions.into_iter().next().expect("main");
     assert_eq!(function.reg_types.get(&0), Some(&current));
@@ -761,15 +770,42 @@ fn an_older_value_list_reads_as_the_list_node() {
     let text = write::program(&program(current.clone()));
     assert!(text.contains("param_list"), "{text}");
     assert_reprints(&program(current.clone()));
-    let older = holder(TyArg::Val(CtValue::Tuple(vec![
-        CtValue::Expr(int_parameter("Holder", 1, "N")),
+    let written = |argument: TyArg| write::program(&program(holder(argument)));
+    let closed = written(TyArg::value(CtValue::Tuple(vec![
+        CtValue::Int(4),
         CtValue::Int(4),
     ])));
-    let older_text = write::program(&program(older));
-    assert!(older_text.contains("ct_tuple"), "{older_text}");
+    let residual = tagged(
+        &written(TyArg::expr(int_parameter("Holder", 1, "N"))),
+        "value_arg",
+    );
+    let older_text = closed.replacen("ct_tuple([ct_int(4)", &format!("ct_tuple([{residual}"), 1);
+    assert_ne!(older_text, closed);
     let parsed = artifact(older_text.as_bytes(), "unit.mir".to_string()).expect("the text reads");
     let (_, function) = parsed.program.functions.into_iter().next().expect("main");
     assert_eq!(function.reg_types.get(&0), Some(&current));
+}
+
+/// The text inside the first `tag(…)` form of `text`.
+fn tagged(text: &str, tag: &str) -> String {
+    let start = text.find(&format!("{tag}(")).expect("the form is written") + tag.len() + 1;
+    let mut depth = 0usize;
+    let end = text[start..]
+        .char_indices()
+        .find_map(|(index, ch)| match ch {
+            '(' => {
+                depth += 1;
+                None
+            }
+            ')' if depth == 0 => Some(start + index),
+            ')' => {
+                depth -= 1;
+                None
+            }
+            _ => None,
+        })
+        .expect("the form is closed");
+    text[start..end].to_string()
 }
 
 /// A program whose one register has the type `Tuple[*list]`, asserting the

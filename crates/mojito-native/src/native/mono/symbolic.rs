@@ -601,7 +601,9 @@ fn fold_ct(
         })
         .and_then(|answered| {
             context.answer_type_members(&answered, &mut |subject, name, args| {
-                type_member_answer(subject, name, args, bindings)
+                type_member_answer(subject, name, args, bindings)?
+                    .map(|value| context.constant(value))
+                    .transpose()
             })
         })
         .and_then(|answered| match applications {

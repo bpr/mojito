@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A type's value argument is a parameter expression, as upstream's type
+  parameter is one typed attribute, closed or not: a closed value is its
+  constant node and a residual the expression itself, where a residual
+  was a compile-time value wrapping the expression. `CtValue::Expr` is
+  deleted, a placeholder (a deferred slot, a removed argument, a function
+  symbol over a binder) is a constant node built by
+  `ParamContext::placeholder`, and a type member oracle answers an
+  expression. MIR text is unchanged; the package format moves to
+  `mojito-package 298`, and output is unchanged (R2768).
+
 - A value pack's list holding an element that is still a parameter
   (`Scalar[dtype](…)` coefficients, `StringSpan` message packs, a
   forwarded `SIMDLength` mask) is one list node, upstream's

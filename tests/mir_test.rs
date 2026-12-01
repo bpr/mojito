@@ -3094,10 +3094,10 @@ fn calls_solve_a_value_for_every_declared_parameter() {
         matches!(
             flag.as_slice(),
             [
-                mojito::types::TyArg::Val(mojito::ct::CtValue::Bool(true)),
+                flag,
                 mojito::types::TyArg::Origin(_),
                 mojito::types::TyArg::Val(_),
-            ]
+            ] if flag.as_bool() == Some(true)
         ),
         "{flag:?}"
     );
@@ -3119,11 +3119,7 @@ fn calls_solve_a_value_for_every_declared_parameter() {
             && func.0.starts_with("flag")
         {
             instantiated_args.retain(|argument| {
-                !matches!(
-                    argument,
-                    mojito::types::TyArg::Origin(_)
-                        | mojito::types::TyArg::Val(mojito::ct::CtValue::Bool(_))
-                )
+                !matches!(argument, mojito::types::TyArg::Origin(_)) && argument.as_bool().is_none()
             });
         }
     }
@@ -3195,11 +3191,11 @@ fn construction_records_its_constructed_instance_mutability() {
     };
     assert_eq!(
         mutability("_mlir_value"),
-        mojito::types::TyArg::Val(mojito::ct::CtValue::Bool(false))
+        mojito::types::TyArg::value(mojito::ct::CtValue::Bool(false))
     );
     assert_eq!(
         mutability("$kw$to"),
-        mojito::types::TyArg::Val(mojito::ct::CtValue::Bool(true))
+        mojito::types::TyArg::value(mojito::ct::CtValue::Bool(true))
     );
     assert_eq!(compiler.execute(&compiled).unwrap().output, "7\n");
 }
@@ -3242,9 +3238,9 @@ fn conversions_and_converted_defaults_record_the_constructed_instance() {
     use mojito::types::TyArg;
     let literal = |text: &str| {
         vec![
-            TyArg::Val(CtValue::Bool(false)),
+            TyArg::value(CtValue::Bool(false)),
             TyArg::Origin(Origin::Static),
-            TyArg::Val(CtValue::KgenString(text.to_string())),
+            TyArg::value(CtValue::KgenString(text.to_string())),
         ]
     };
     let literals = applications("StringSpan.__init__$ov$StringLiteral$V$value$lit");
@@ -3258,10 +3254,7 @@ fn conversions_and_converted_defaults_record_the_constructed_instance() {
                 .map(Vec::as_slice)
                 .collect::<Vec<_>>()
                 .as_slice(),
-            [[
-                TyArg::Val(CtValue::Bool(true)),
-                TyArg::Origin(Origin::Place(_))
-            ]]
+            [[mutable, TyArg::Origin(Origin::Place(_))]] if mutable.as_bool() == Some(true)
         ),
         "{views:?}"
     );
@@ -3304,15 +3297,19 @@ fn receiver_and_origin_rooted_mut_slots_record_the_callers_read() {
             })
             .unwrap_or_else(|| panic!("{method} constructs a View"))
     };
-    match mut_slot("Box.view") {
-        TyArg::Val(CtValue::Deferred(binder)) => assert_eq!(
-            Mutability::of_mut_argument(&binder),
+    let view = mut_slot("Box.view");
+    match view.as_deferred() {
+        Some(binder) => assert_eq!(
+            Mutability::of_mut_argument(binder),
             Some(Mutability::Param(OriginParamId::reference_binder(0)))
         ),
-        other => panic!("ref self records {other:?}"),
+        None => panic!("ref self records {view:?}"),
     }
-    assert_eq!(mut_slot("Box.view_mut"), TyArg::Val(CtValue::Bool(true)));
-    assert_eq!(mut_slot("Box.view_read"), TyArg::Val(CtValue::Bool(false)));
+    assert_eq!(mut_slot("Box.view_mut"), TyArg::value(CtValue::Bool(true)));
+    assert_eq!(
+        mut_slot("Box.view_read"),
+        TyArg::value(CtValue::Bool(false))
+    );
     assert_eq!(compiler.execute(&compiled).unwrap().output, "7 7 7\n");
 }
 
@@ -3405,8 +3402,8 @@ fn callable_default_over_earlier_binders_records_its_symbol_at_the_call() {
             })
             .collect()
     };
-    let symbol = |argument: &TyArg| match argument {
-        TyArg::Val(CtValue::FuncSymbol(symbol)) => Some(symbol.to_string()),
+    let symbol = |argument: &TyArg| match argument.as_value() {
+        Some(CtValue::FuncSymbol(symbol)) => Some(symbol.to_string()),
         _ => None,
     };
     let earlier = applications("main", "run_earlier");
@@ -3415,9 +3412,9 @@ fn callable_default_over_earlier_binders_records_its_symbol_at_the_call() {
     let forwarded = applications("mid", "run_earlier");
     assert_eq!(forwarded.len(), 1, "{forwarded:?}");
     assert!(
-        matches!(&forwarded[0][1], TyArg::Val(CtValue::FuncSymbol(symbol))
+        matches!(forwarded[0][1].as_value(), Some(CtValue::FuncSymbol(symbol))
             if symbol.symbol == "twice"
-                && matches!(symbol.arguments.as_slice(), [TyArg::Val(CtValue::Expr(_))])),
+                && matches!(symbol.arguments.as_slice(), [argument] if argument.as_residual().is_some())),
         "{forwarded:?}"
     );
     let decided = applications("main", "conditional");
@@ -3431,10 +3428,7 @@ fn callable_default_over_earlier_binders_records_its_symbol_at_the_call() {
     );
     let open = applications("open_choice", "conditional");
     assert_eq!(open.len(), 1, "{open:?}");
-    assert!(
-        matches!(&open[0][1], TyArg::Val(CtValue::Expr(_))),
-        "{open:?}"
-    );
+    assert!(open[0][1].as_residual().is_some(), "{open:?}");
 }
 
 #[test]
@@ -3472,7 +3466,7 @@ fn open_conditional_default_specializing_over_caller_binders_records_bind_params
         })
         .collect();
     assert_eq!(applications.len(), 1, "{applications:?}");
-    let TyArg::Val(CtValue::Expr(cond)) = &applications[0][2] else {
+    let Some(cond) = applications[0][2].as_residual() else {
         panic!("expected a cond over `b`: {applications:?}");
     };
     let ParamKind::Op {
@@ -3547,8 +3541,8 @@ fn alias_bracket_hole_records_the_inferred_origin() {
         );
         let values = arguments[1..]
             .iter()
-            .map(|argument| match argument {
-                TyArg::Val(CtValue::Int(value)) => Some(*value),
+            .map(|argument| match argument.as_value() {
+                Some(CtValue::Int(value)) => Some(*value),
                 _ => None,
             })
             .collect::<Vec<_>>();
@@ -3567,7 +3561,7 @@ fn alias_bracket_hole_records_the_inferred_origin() {
         assert!(
             matches!(
                 applications[0].1.as_slice(),
-                [TyArg::Origin(Origin::Place(_)), TyArg::Val(CtValue::Int(6))]
+                [TyArg::Origin(Origin::Place(_)), six] if six.as_value() == Some(&CtValue::Int(6))
             ),
             "{name}: {applications:?}"
         );
@@ -3581,7 +3575,6 @@ fn raw_origin_binder_takes_its_naming_siblings_origin() {
     // `o: Origin[mut=m, _mlir_origin=r]`) records the link, and its call
     // binds the raw binder and the `mut=` binder from the origin it binds
     // `o` to, as upstream infers both from `o`'s type.
-    use mojito::CtValue;
     use mojito::origin::{Origin, OriginParamId};
     use mojito::types::{ParamDecl, TyArg};
     let source = include_str!("../assets/ok/origin_alias_binder_mutability.mojo");
@@ -3637,11 +3630,13 @@ fn raw_origin_binder_takes_its_naming_siblings_origin() {
     let mutabilities = applications
         .iter()
         .map(|(callee, arguments)| match arguments.as_slice() {
-            [
-                TyArg::Val(CtValue::Bool(mutable)),
-                TyArg::Origin(raw),
-                TyArg::Origin(origin),
-            ] if raw == origin && !matches!(origin, Origin::Unbound) => *mutable,
+            [mutable, TyArg::Origin(raw), TyArg::Origin(origin)]
+                if raw == origin
+                    && !matches!(origin, Origin::Unbound)
+                    && mutable.as_bool().is_some() =>
+            {
+                mutable.as_bool() == Some(true)
+            }
             _ => panic!("{callee} records {arguments:?}"),
         })
         .collect::<Vec<_>>();
@@ -6910,11 +6905,11 @@ fn closure_storage_carries_the_binders_its_body_names() {
     };
     let mut references: Vec<_> = arguments
         .iter()
-        .filter_map(|argument| match argument {
-            mojito::TyArg::Val(mojito::CtValue::Expr(expr)) => {
-                expr.as_decl_ref().map(|reference| reference.id.clone())
-            }
-            _ => None,
+        .filter_map(|argument| {
+            argument
+                .as_residual()
+                .and_then(|expr| expr.as_decl_ref())
+                .map(|reference| reference.id.clone())
         })
         .collect();
     references.extend(

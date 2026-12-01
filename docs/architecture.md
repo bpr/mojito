@@ -1890,10 +1890,13 @@ CtValue::Str
 CtValue::Tuple
 CtValue::List
 CtValue::Type
-CtValue::Expr      // a residual parameter expression, never a constant
 CtValue::FuncSymbol // a thin function's symbol, `#kgen.func.symbol`; part of identity
 CtValue::Deferred  // a slot whose value arrives later; not part of identity
 ```
+
+A residual parameter expression is never a `CtValue`: a type's value
+argument (`TyArg::Val`) holds a `ParamExpr`, a closed value as its constant
+node, as upstream's type parameter is one typed attribute.
 
 ### Types
 

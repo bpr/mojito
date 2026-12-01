@@ -912,18 +912,19 @@ fn param_expr_closed_specialization_keys() {
         Ok("Holder$y3:Int$p6:origin".to_string())
     );
 
-    // A residual: direct, nested in an aggregate, and inside a type payload.
+    // A deferred slot, and a residual inside a type payload: direct and
+    // nested in an aggregate.
     let context = ParamContext::new();
-    let n = CtValue::Expr(context.decl_ref(ParamId::new("f", 0), "n", MetaTy::int()));
+    let n = context.decl_ref(ParamId::new("f", 0), "n", MetaTy::int());
+    let buf = CtValue::Type(TyKind::Struct(SymbolRef::new("Buf"), vec![TyArg::expr(n)]).into());
     let open = [
-        n.clone(),
+        buf.clone(),
         CtValue::Deferred(mojito::param_expr::ParamRef::unbound("callback")),
-        CtValue::Tuple(vec![CtValue::Int(1), n.clone()]),
+        CtValue::Tuple(vec![CtValue::Int(1), buf.clone()]),
         CtValue::Struct {
             name: SymbolRef::new("Extent"),
-            fields: vec![("w".into(), n.clone())],
+            fields: vec![("w".into(), buf)],
         },
-        CtValue::Type(TyKind::Struct(SymbolRef::new("Buf"), vec![TyArg::Val(n)]).into()),
     ];
     for value in &open {
         let error = mangle("f", &[CtValue::Int(1), value.clone()]).expect_err("a residual key");

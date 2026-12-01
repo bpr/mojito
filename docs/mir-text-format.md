@@ -1476,6 +1476,13 @@ upgrades are gone with it. The checked field and interface records drop
 their `ref`-field facts, so the package format moves to
 `mojito-package 288` (R2668).
 
+A value argument is held as its parameter expression, a constant node
+when closed, where it was a compile-time value wrapping a residual. The
+text is unchanged, so the schema stays: a constant is written as its
+value, a type node as `ct_type`, and any other residual as `ct_expr`, which
+only a value argument reads. The package format, which serializes the
+node, moves to `mojito-package 298` (R2768).
+
 Schema 1.246 writes a value pack's list holding an element that is still a
 parameter (`Scalar[dtype](…)` coefficients, `StringSpan` message packs, a
 forwarded `SIMDLength` mask) as the list node, `ct_expr(param_list {

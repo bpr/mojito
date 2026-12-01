@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2776**.
+Next free ID: **R2777**.
 
 ## Ordered Work
 
@@ -326,44 +326,26 @@ slice.
   - Depends on R2742, R2743, R2770, R2771, and R2773.
   - Model: Opus, Planned.
 
-- [ ] **R2768 A type's value argument is a `CtValue`, so a symbolic one is
-  a parameter expression wrapped as a value**
+- [ ] **R2776 A deferred slot is a constant parameter expression, where
+  `ParamKind::Constant` is closed**
 
-  `TyArg::Val(CtValue)` holds a symbolic argument as
-  `CtValue::Expr(ParamExpr)`, where upstream's type parameter is one
-  `TypedAttr`, closed or not. An open type is already its type node
-  (`TypeShape`), so the swap changes no reader's answer.
-  - `TyArg::Val` holds a `ParamExpr`, and `CtValue::Expr` and
-    `ParamExpr::into_value` are deleted.
-  - Only the payload's owners change, as `impl TyArg`'s doc lists them,
-    with `TyArg::held` (the normalizer every owner builds through) and
-    `spelled_value`.
-  - A placeholder (`Deferred`, `RemovedArg`) is a constant node built by
-    a new `ParamContext::placeholder`, which absorbs
-    `ParamContext::removed_argument` (callers: `unify.rs`, `infer.rs`). A
-    function symbol over a binder is held the same way until R2152 gives
-    it a node.
-  - `ParamContext::constant` and `elaborated_constant` lose their
-    `CtValue::Expr` arms, and so do `specialization_value_is_closed`,
-    `encode_specialization_value`, `MetaTy::of_value`,
-    `ct_value_symbolic_in`, `value_decorated`, the `CtValue` display, and
-    the VM's `vm.rs` and `crossing.rs`.
-  - `deferred`, `as_value`, `as_residual`, `as_deferred`, `as_bool`, and
-    `is_removed` stop being `const fn`, and so does `residual_values`
-    (`constraints.rs`).
-  - Bump `PACKAGE_FORMAT`: the encoding of a value argument changes. MIR
-    text keeps writing a type node as `ct_type`, so its schema stays.
-  - The tests that name the payload move to the API: `mojito-types`'
-    own (`types.rs` tests, `param_expr/tests.rs`), 34 `TyArg::Val` and 7
-    `CtValue::Expr` in `tests/`, `mojito-symbol`'s list test, and
-    `native-core`'s layout test.
-  - Probe: the common probes print as before on both backends, and the
-    MIR text of `application_type_pack` and `application_value_pack` is
-    unchanged.
-  - Plan: `docs/comptime-evaluator-plan.md` §D7, step G.
-  - Depends on R2767 (a value list still nests `CtValue::Expr` elements
-    in a tuple).
-  - Model: Opus, Planned.
+  A value argument no binder decides yet holds `CtValue::Deferred` as a
+  constant node, built by `ParamContext::placeholder`, so a `Constant`
+  node can name a binder. Upstream has no such attribute: an undecided
+  parameter is its declaration reference (`#kgen.param.decl.ref`).
+  - Sites: `TyArg::deferred` and `TyArg::held` (`mojito-types`
+    `types.rs`), which build the node, and every reader of
+    `TyArg::as_deferred`.
+  - `ParamKind::Constant`'s doc names the exception, and
+    `TyArg::value_expr` and `TyArg::binding` answer `None` for it.
+  - The slot belongs with the binder representation
+    (`docs/comptime-evaluator-plan.md` §Out of scope): a `mut=` binder,
+    a struct's own unbound argument, and an origin in a type view.
+  - Probe: §D7's common probes print as before, and no `Constant` node
+    holds a `Deferred`.
+  - Found while landing R2768 (2026-12-01).
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
 
 - [ ] **R2766 The checker's solved value maps hold a value argument where
   upstream's unifier binds a parameter expression**
@@ -6769,6 +6751,9 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     (`substitute_func_ref`).
   - Probe: `var h = twice[m]` then `h()` runs; only the `comptime`
     binding fails.
+  - A value argument holds such a symbol as a constant node until then
+    (`ParamContext::placeholder`, R2768), which this entry replaces with
+    the symbol's own node.
   - Found while landing R452 (2026-11-12).
   - Depends on R2768 (a symbolic symbol becomes a parameter-expression
     argument).
@@ -10627,9 +10612,9 @@ retained on purpose and re-probed rather than fixed; they are listed in
   are remade from the value alone, typed by `MetaTy::of_value`, where
   upstream's typed attribute keeps its declared type (`#kgen.int<4> :
   Int` against `: IntLiteral`).
-  - Sites: `TyArg::expr`'s constant arm (`types.rs`, through
-    `ParamExpr::into_value`) and `associated_member` (`constraints.rs`,
-    through `ParamContext::constant`).
+  - Sites: `TyArg::held_expr`'s constant arm (`types.rs`, which remakes
+    the node from its value through `TyArg::held`) and `associated_member`
+    (`constraints.rs`, through `ParamContext::constant`).
   - Keeping the type would split argument identity by meta, so equality
     must first be decided by the declared type, as the pin decides it.
   - Probe: no common probe builds a constant whose meta differs from its

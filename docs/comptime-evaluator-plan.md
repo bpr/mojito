@@ -151,6 +151,8 @@ These facts were measured at `403f3f4a9`.
      `eval_associated_ct` (19 calls in 8 files).
    - A type's value argument is `TyArg::Val(CtValue)` (483 references in
      59 files), so a symbolic argument is always the wrapped form.
+   - Both are gone since D7 landed (R2768, 2026-12-01): a value argument
+     is a `ParamExpr`, and `CtValue::Expr` is deleted.
 
 The probes for this plan are under `target/probes/plans/D/`. At the pin,
 `callable.mojo` prints `5`, `alias.mojo` prints `5`, and `conv.mojo` prints
@@ -376,16 +378,13 @@ open, through `ParamExpr::as_type`. `slot_value`, `declared_member_value`,
 and `check_raw_list_member` take the expression too. The wrapped form is
 made only where a `TyArg::Val` or an associated member (`info.associated`)
 stored it, through `ParamExpr::into_held_value`, which D7 deleted
-(2026-11-30, R2755), and only `TyArg::Val` stores the wrapped form now,
-until D7 deletes `CtValue::Expr`. The checker's other `CtValue::Expr` constructions build
-those same two stores, or a `CtValue`-typed helper's argument, and are D7's
-sites.
+(2026-11-30, R2755). D7 deleted `CtValue::Expr` (2026-12-01, R2768):
+`TyArg::Val` holds the expression itself.
 
 - Delete `ct_value`, `ct_transport`, and `eval_associated_ct`. Their 19
   callers in 8 checker files take the folded `ParamExpr` and read a
   constant through `as_constant`.
-- The checker constructs no `CtValue::Expr`. The wrapped form stays only
-  where `TyArg::Val` needs it, until D7.
+- The checker constructs no `CtValue::Expr`, which D7 deleted.
 
 ### D7. A type's value argument is a parameter expression (R2750–R2755)
 
@@ -528,10 +527,13 @@ sites.
       still spells a type node `ct_type`). `PACKAGE_FORMAT` 295.
     - A value list's open type element is its type node inside the list
       node (R2767).
-  - **G, second half (R2768).** The payload becomes `ParamExpr`. A closed
-    argument is a constant node, a placeholder a constant node built by
-    `ParamContext::placeholder`, and `CtValue::Expr` is deleted.
-    `PACKAGE_FORMAT` is bumped. A closed argument's attribute type is
+  - **G, second half (landed, 2026-12-01, R2768).** The payload is a
+    `ParamExpr`. A closed argument is a constant node, a placeholder a
+    constant node built by `ParamContext::placeholder` (a deferred slot
+    is R2776's, a function symbol over a binder R2152's), and
+    `CtValue::Expr` and `ParamExpr::into_value` are deleted. A type member
+    oracle answers a `ParamExpr`. Output, instance names, and MIR text are
+    unchanged; `PACKAGE_FORMAT` 298. A closed argument's attribute type is
     R2769's divergence.
 - Common probes for every step, each printing as before: the
   `assets/ok` fixtures `application_type_pack`, `application_value_pack`,

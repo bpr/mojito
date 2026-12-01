@@ -124,13 +124,11 @@ pub fn ct_to_vm(value: &CtValue) -> Result<Value, RuntimeError> {
         | CtValue::PopFloatLiteral(_)
         | CtValue::KgenTarget(_)
         | CtValue::Generator(_) => Ok(Value::Attribute(value.clone())),
-        CtValue::Type(_)
-        | CtValue::Trait(_)
-        | CtValue::Expr(_)
-        | CtValue::Deferred(_)
-        | CtValue::RemovedArg => Err(RuntimeError::Unsupported(
-            "type-valued or symbolic values cannot cross into VM CTFE".to_string(),
-        )),
+        CtValue::Type(_) | CtValue::Trait(_) | CtValue::Deferred(_) | CtValue::RemovedArg => {
+            Err(RuntimeError::Unsupported(
+                "type-valued or symbolic values cannot cross into VM CTFE".to_string(),
+            ))
+        }
         // A collection crosses into VM CTFE only as its materialized display
         // in a synthesized entry, never as a runtime value.
         CtValue::Dict { .. } | CtValue::Set { .. } => Err(RuntimeError::Unsupported(

@@ -33,7 +33,7 @@ pub(super) fn owner_argument(
 ) -> Result<InstanceArg, MonoError> {
     if decl.is_origin_mutability_binder(decls) && !bindings.values.contains_key(&decl.binder()) {
         return Ok(InstanceArg::Value(
-            ParamContext::detached().removed_argument(),
+            ParamContext::detached().placeholder(CtValue::RemovedArg),
         ));
     }
     bound_argument(decl, bindings, target)

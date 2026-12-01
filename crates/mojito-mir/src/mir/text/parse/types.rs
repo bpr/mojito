@@ -452,31 +452,52 @@ impl Decoder {
         let (tag, inner) = self.positional_value(value)?;
         match tag {
             "type_arg" => self.ty(inner).map(TyArg::Ty),
-            // A tuple is a list of its elements' arguments, so an artifact
-            // older than schema 1.245, which wrote an open list of types as
-            // a tuple, reads as the tabulation, and one older than 1.246,
-            // which wrote a list holding a residual as a tuple, as the
-            // list's node.
-            "value_arg" => match self.ct_value(inner)? {
-                CtValue::Expr(expr) => Some(TyArg::expr(expr)),
-                CtValue::Tuple(values) => {
-                    TyArg::value_list(values.into_iter().map(|value| match value {
-                        CtValue::Expr(expr) => TyArg::expr(expr),
-                        CtValue::Type(ty) => TyArg::Ty(ty),
-                        value => TyArg::value(value),
-                    }))
-                    .or_else(|| {
-                        self.error(value.span, "a value list holds an unlisted element");
-                        None
-                    })
-                }
-                closed => Some(TyArg::value(closed)),
-            },
+            "value_arg" => self.value_argument(inner),
             "origin_arg" => self.origin(inner).map(TyArg::Origin),
             other => {
                 self.error(value.span, format!("unknown type argument `{other}`"));
                 None
             }
+        }
+    }
+
+    /// A value argument: a residual written as its expression (`ct_expr`,
+    /// or schema 1.0's typed `ct_param`), and any other value as its
+    /// constant. A tuple is a list of its elements' arguments, so an
+    /// artifact older than schema 1.245, which wrote an open list of types
+    /// as a tuple, reads as the tabulation, and one older than 1.246, which
+    /// wrote a list holding a residual as a tuple, as the list's node.
+    fn value_argument(&mut self, value: &Value) -> Option<TyArg> {
+        let ValueKind::Positional(tag, inner) = &value.kind else {
+            return self.ct_value(value).map(TyArg::value);
+        };
+        match tag.as_str() {
+            "ct_expr" => self.param_expr(inner).map(TyArg::expr),
+            "ct_param" => {
+                self.require_legacy(value, tag)?;
+                let name = self.symbol(inner)?;
+                self.legacy_reference(value, &name)
+                    .map(|binder| match binder {
+                        LegacyBinder::Typed(reference) => TyArg::expr(reference),
+                        LegacyBinder::Undeclared => TyArg::deferred(ParamRef::unbound(&name)),
+                    })
+            }
+            "ct_tuple" => {
+                let elements = self
+                    .list(inner)
+                    .map(|values| {
+                        values
+                            .iter()
+                            .filter_map(|element| self.value_argument(element))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                TyArg::value_list(elements).or_else(|| {
+                    self.error(value.span, "a value list holds an unlisted element");
+                    None
+                })
+            }
+            _ => self.ct_value(value).map(TyArg::value),
         }
     }
 
@@ -1604,7 +1625,6 @@ impl Decoder {
                     .and_then(|text| text.strip_prefix("#kgen.target<")?.strip_suffix('>'))
                     .and_then(mojito_types::ct::KgenTarget::parse)
                     .map(|target| CtValue::KgenTarget(Box::new(target))),
-                "ct_expr" => self.param_expr(inner).map(ParamExpr::into_value),
                 "ct_deferred" => self.deferred_slot(inner),
                 "ct_marker" => {
                     self.error(
@@ -1615,15 +1635,23 @@ impl Decoder {
                 }
                 // Schema 1.0 spelled both a parameter reference and a
                 // deferred callable-value slot this way; a declared scalar
-                // value parameter is the reference.
+                // value parameter is the reference, which only a value
+                // argument holds ([`Self::value_argument`]).
                 "ct_param" => {
                     self.require_legacy(value, tag)?;
                     let name = self.symbol(inner)?;
-                    self.legacy_reference(value, &name)
-                        .map(|binder| match binder {
-                            LegacyBinder::Typed(reference) => reference.into_value(),
-                            LegacyBinder::Undeclared => CtValue::Deferred(ParamRef::unbound(&name)),
-                        })
+                    match self.legacy_reference(value, &name)? {
+                        LegacyBinder::Typed(_) => {
+                            self.error(
+                                value.span,
+                                format!("parameter `{name}` is not a compile-time value"),
+                            );
+                            None
+                        }
+                        LegacyBinder::Undeclared => {
+                            Some(CtValue::Deferred(ParamRef::unbound(&name)))
+                        }
+                    }
                 }
                 other => {
                     self.error(value.span, format!("unknown compile-time value `{other}`"));

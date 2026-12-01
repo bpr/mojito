@@ -10,8 +10,8 @@
 //! type-valued compile-time members.
 //!
 //! Scalar values and recursively materializable tuples/lists/dicts/sets have a
-//! runtime literal form; `Type`, `Trait`, `Expr`, `Deferred`, and
-//! `RemovedArg` are compile-time-only.
+//! runtime literal form; `Type`, `Trait`, `Deferred`, and `RemovedArg` are
+//! compile-time-only.
 
 use crate::param_expr::{ParamExpr, ParamRef};
 use crate::symbol_ref::SymbolRef;
@@ -515,8 +515,9 @@ pub fn convert_lane(lane: &CtLane, target: ScalarConversion) -> CtValue {
 ///
 /// Scalar values drive folding; `Tuple`/`List` are compile-time
 /// collections; `Type` carries a semantic type for associated
-/// comptime members; `Expr` is a symbolic parameter expression while a generic
-/// body is being checked.
+/// comptime members. A value is closed but for the placeholders
+/// (`Deferred`, `RemovedArg`, a function symbol over a binder); a residual
+/// is a [`ParamExpr`], never a `CtValue`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum CtValue {
     /// An already-materialized machine `Int` compile-time value. Compiler
@@ -661,11 +662,6 @@ pub enum CtValue {
     /// (`S[seven]`) or to a specialization of one (`S[twice[4]]`). It joins
     /// generic identity, and it displays as the source spells it.
     FuncSymbol(FuncSymbolRef),
-    /// A residual parameter expression: a declared parameter, or an operator
-    /// over one, while a generic declaration is checked. Never a constant — a
-    /// folded expression is its ordinary concrete variant
-    /// ([`ParamExpr::into_value`]).
-    Expr(ParamExpr),
     /// The slot of a declared value parameter whose value arrives later and
     /// takes no part in generic identity: a callable-value parameter the VM
     /// reifies under the binder's spelling, or a value argument only the
@@ -1198,52 +1194,33 @@ impl CtValue {
 
     /// Whether a bracket argument solved to this value has no run-time form
     /// at its call, which carries it as a parameter attribute alone, as
-    /// Mojo's call does: a string, a function symbol, a
-    /// [function-valued](Self::is_function_valued) parameter expression,
+    /// Mojo's call does: a string, a function symbol,
     /// [compile-time-only](Self::is_compile_time_only) data, or any value
     /// [`Self::is_folded_parameter_argument`] accepts.
     pub fn is_parameter_attribute(&self) -> bool {
         matches!(self, Self::Str(_) | Self::FuncSymbol(_))
-            || self.is_function_valued()
             || self.is_compile_time_only()
             || self.is_folded_parameter_argument()
     }
 
-    /// Whether this value is a trait, or a parameter expression over a
-    /// trait-valued binder: compile-time data with no run-time form.
-    pub fn is_trait_valued(&self) -> bool {
-        match self {
-            Self::Trait(_) => true,
-            Self::Expr(expr) => expr.is_trait_valued(),
-            _ => false,
-        }
-    }
-
-    /// Whether this value is a parameter expression of a function type: a
-    /// callable binder's reference, or a `#kgen.bind_params` over a generic
-    /// one, which Mojo's call carries as an attribute. A `GenericFunc`-typed
-    /// expression is not one.
-    pub fn is_function_valued(&self) -> bool {
-        matches!(self, Self::Expr(expr) if expr.is_function_valued())
+    /// Whether this value is a trait: compile-time data with no run-time
+    /// form.
+    pub const fn is_trait_valued(&self) -> bool {
+        matches!(self, Self::Trait(_))
     }
 
     /// Whether this value is compile-time data whose elements are types or
     /// traits, which no run-time value holds: a
-    /// [trait](Self::is_trait_valued), or a parameter expression over a
-    /// list of types (a type pack's `Ts.values`).
-    pub fn is_metatype_valued(&self) -> bool {
-        match self {
-            Self::Expr(expr) => expr.is_metatype_valued(),
-            _ => self.is_trait_valued(),
-        }
+    /// [trait](Self::is_trait_valued).
+    pub const fn is_metatype_valued(&self) -> bool {
+        self.is_trait_valued()
     }
 
     /// Whether this value is compile-time data no run-time value holds, so a
     /// bracket argument of it is an attribute like a type: a
     /// [metatype-valued](Self::is_metatype_valued) value, a KGEN string or
-    /// POP literal attribute, a
-    /// raw list or pack of them or of types (`TypeList.of[Trait=AnyType,
-    /// Int].values`), or a parameter expression of such a type.
+    /// POP literal attribute, or a raw list or pack of them or of types
+    /// (`TypeList.of[Trait=AnyType, Int].values`).
     pub fn is_compile_time_only(&self) -> bool {
         self.is_metatype_valued()
             || match self {
@@ -1256,7 +1233,6 @@ impl CtValue {
                 Self::List(values) | Self::Tuple(values) => values
                     .iter()
                     .any(|value| matches!(value, Self::Type(_)) || value.is_compile_time_only()),
-                Self::Expr(expr) => expr.is_compile_time_only(),
                 _ => false,
             }
     }
@@ -1372,7 +1348,6 @@ impl CtValue {
             | Self::KgenTarget(_)
             | Self::Generator(_)
             | Self::FuncSymbol(_)
-            | Self::Expr(_)
             | Self::Deferred(_)
             | Self::RemovedArg => return None,
         })
@@ -1612,7 +1587,7 @@ impl CtValue {
     }
 
     /// Materialize this value as a literal expression, or `None` when it has no
-    /// runtime form (a symbolic `Expr`, or a collection containing one).
+    /// runtime form (a placeholder, or a collection containing one).
     pub fn materialize(&self, span: Span) -> Option<Expr> {
         let kind = match self {
             Self::Int(n) => ExprKind::Int(IntLiteral::from(*n)),
@@ -1829,7 +1804,6 @@ impl CtValue {
             | Self::Trait(_)
             | Self::Generator(_)
             | Self::FuncSymbol(_)
-            | Self::Expr(_)
             | Self::Deferred(_)
             | Self::RemovedArg => return None,
         };
@@ -2134,7 +2108,6 @@ impl fmt::Display for CtValue {
                 crate::types::write_param_decls(f, &generator.params)?;
                 write!(f, " {}", generator.body)
             }
-            Self::Expr(expr) => write!(f, "{expr}"),
             Self::FuncSymbol(symbol) => write!(f, "{symbol}"),
             Self::Deferred(binder) => write!(f, "{binder}"),
             Self::RemovedArg => f.write_str("_REMOVED_ARG"),

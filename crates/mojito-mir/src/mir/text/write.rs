@@ -2511,12 +2511,15 @@ fn transfer_set(value: &mojito_checked::checked::TransferSet) -> String {
 fn ty_arg(value: &TyArg) -> String {
     match value {
         TyArg::Ty(v) => positional("type_arg", &ty_value(v)),
-        // A type node is written as its type, closed or not.
+        // A type node is written as its type, closed or not, a constant as
+        // its value, and any other residual as its expression.
         TyArg::Val(v) => positional(
             "value_arg",
-            &value
-                .as_type_value()
-                .map_or_else(|| ct_value(v), |ty| positional("ct_type", &ty_value(ty))),
+            &match (v.as_type(), v.as_constant()) {
+                (Some(ty), _) => positional("ct_type", &ty_value(ty)),
+                (None, Some(constant)) => ct_value(constant),
+                (None, None) => positional("ct_expr", &param_expr(v)),
+            },
         ),
         TyArg::Origin(v) => positional("origin_arg", &origin(v)),
     }
@@ -3148,7 +3151,6 @@ fn ct_value(value: &CtValue) -> String {
                 ("body", param_expr(&generator.body)),
             ],
         ),
-        CtValue::Expr(v) => positional("ct_expr", &param_expr(v)),
         CtValue::Deferred(v) => positional("ct_deferred", &binder_ref(v)),
         CtValue::RemovedArg => "ct_removed_arg".into(),
         CtValue::None => "ct_none".into(),

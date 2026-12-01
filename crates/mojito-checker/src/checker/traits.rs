@@ -2917,7 +2917,6 @@ impl Checker {
             CtValue::Pointer { .. }
             | CtValue::StoreToMem(_)
             | CtValue::Type(_)
-            | CtValue::Expr(_)
             | CtValue::RemovedArg => {
                 let _ = self_ty;
                 None
@@ -3452,7 +3451,7 @@ impl Checker {
             Some(_) => (name, args),
             None => match mojito_symbol::symbol::demangle_specialization(name) {
                 Some((template, values)) if self.structs.contains_key(template) => {
-                    demangled = values.into_iter().map(TyArg::Val).collect::<Vec<_>>();
+                    demangled = values.into_iter().map(TyArg::value).collect::<Vec<_>>();
                     (template, demangled.as_slice())
                 }
                 _ => return Conformance::Refuted,

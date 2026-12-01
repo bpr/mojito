@@ -1858,7 +1858,6 @@ fn ct_value_as_runtime(value: CtValue) -> Option<Value> {
         // No unresolved expression, deferred slot, or unnamed
         // specialization becomes a runtime value.
         | CtValue::FuncSymbol(_)
-        | CtValue::Expr(_)
         | CtValue::Deferred(_) | CtValue::RemovedArg => return None,
     })
 }

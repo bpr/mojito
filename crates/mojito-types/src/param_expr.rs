@@ -16,8 +16,11 @@
 //! — is an opaque atom of that polynomial. Different nodes mean *not
 //! established equal*, never *proved unequal*.
 //!
-//! Concrete values stay [`CtValue`]s: the interner is for symbolic, type, and
-//! constraint boundaries, and the shared concrete folder is [`fold`].
+//! Concrete values stay [`CtValue`]s, which a [`ParamKind::Constant`] node
+//! wraps: the interner is for symbolic, type, and constraint boundaries, and
+//! the shared concrete folder is [`fold`]. A residual is always a node, never
+//! a `CtValue`, as a type's value argument holds it
+//! ([`crate::types::TyArg::Val`]).
 //! `docs/notes/param-expr-attributes.md` records the design and the pin
 //! evidence behind each rule.
 
@@ -99,13 +102,9 @@ impl ParamContext {
         })
     }
 
-    /// A closed constant. A top-level residual [`CtValue::Expr`] is returned
-    /// as its expression; a residual nested inside an aggregate is rejected,
+    /// A closed constant. A symbolic value (a placeholder) is rejected,
     /// because a constant has no free parameter anywhere below it.
     pub fn constant(&self, value: CtValue) -> Result<ParamExpr, ParamError> {
-        if let CtValue::Expr(expr) = value {
-            return Ok(self.intern(&expr));
-        }
         if crate::types::ct_value_is_symbolic(&value) {
             return Err(ParamError::NotConstant(value.to_string()));
         }
@@ -118,9 +117,6 @@ impl ParamContext {
     /// arguments), as an instance's binding and key do; [`Self::constant`]
     /// otherwise.
     pub fn elaborated_constant(&self, value: CtValue) -> Result<ParamExpr, ParamError> {
-        if let CtValue::Expr(expr) = value {
-            return Ok(self.intern(&expr));
-        }
         if crate::types::ct_value_is_elaborated_symbolic(&value) {
             return Err(ParamError::NotConstant(value.to_string()));
         }
@@ -128,13 +124,18 @@ impl ParamContext {
         Ok(self.make(meta, ParamKind::Constant(value)))
     }
 
-    /// The constant a removed argument's slot holds (upstream's
-    /// `_REMOVED_ARG`); R2755's placeholder absorbs it.
-    pub fn removed_argument(&self) -> ParamExpr {
-        self.make(
-            MetaTy::of_value(&CtValue::RemovedArg),
-            ParamKind::Constant(CtValue::RemovedArg),
-        )
+    /// The constant node a value argument holds for `value`, a closed value
+    /// or a placeholder: a removed argument's slot (upstream's
+    /// `_REMOVED_ARG`), a binder's deferred slot (R2776), a function symbol
+    /// whose arguments name a binder (R2152), or a tuple of these.
+    /// [`Self::constant`] rejects the last three as symbolic; a value
+    /// argument holds them as constants until each has its own node.
+    pub fn placeholder(&self, value: CtValue) -> ParamExpr {
+        debug_assert!(
+            is_placeholder(&value) || !crate::types::ct_value_is_symbolic(&value),
+            "a placeholder is a deferred slot, a removed argument, or a function symbol: {value}"
+        );
+        self.make(MetaTy::of_value(&value), ParamKind::Constant(value))
     }
 
     /// A closed constant typed by `meta`, which the value alone may not
@@ -1928,12 +1929,17 @@ impl ParamContext {
                 subject,
                 name,
                 args,
-            } => self.constant_answer(oracle(subject, name, args)?.map(|value| {
-                node.meta()
-                    .as_value()
-                    .and_then(|ty| value.clone().materialize_as(ty))
-                    .unwrap_or(value)
-            })),
+            } => oracle(subject, name, args)?
+                .map(|answer| match answer.as_constant() {
+                    Some(value) => self.constant(
+                        node.meta()
+                            .as_value()
+                            .and_then(|ty| value.clone().materialize_as(ty))
+                            .unwrap_or_else(|| value.clone()),
+                    ),
+                    None => Ok(self.intern(&answer)),
+                })
+                .transpose(),
             _ => Ok(None),
         })
     }
@@ -4092,15 +4098,6 @@ impl ParamExpr {
         context.evaluate(self, &bindings)?.require_constant()
     }
 
-    /// The compatibility transport form: a folded constant is its ordinary
-    /// concrete [`CtValue`], and only a residual is [`CtValue::Expr`].
-    pub fn into_value(self) -> CtValue {
-        match self.as_constant() {
-            Some(value) => value.clone(),
-            None => CtValue::Expr(self),
-        }
-    }
-
     /// Whether this residual is over a trait-valued binder: compile-time
     /// data with no run-time form.
     pub fn is_trait_valued(&self) -> bool {
@@ -4442,6 +4439,8 @@ impl From<ParamExpr> for ParamEval {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum ParamKind {
     /// A closed value: no free parameter occurs in it, its type, or below it.
+    /// A placeholder ([`ParamContext::placeholder`]) is the exception: a
+    /// deferred slot, or a function symbol over a binder, held as a constant.
     Constant(CtValue),
     /// A declared parameter of an enclosing declaration.
     DeclRef(ParamRef),
@@ -5247,7 +5246,6 @@ impl MetaTy {
                 .into(),
             ),
             CtValue::Generator(generator) => Self::value(generator.ty()),
-            CtValue::Expr(expr) => expr.meta().clone(),
             // A deferred slot has no value yet, so no domain either; a
             // function symbol does not carry its signature.
             CtValue::FuncSymbol(_) | CtValue::Deferred(_) | CtValue::RemovedArg => {
@@ -5559,11 +5557,14 @@ pub type ReflectOracle<'a> =
 /// query as it is.
 pub type ConformsOracle<'a> = dyn FnMut(&ParamExpr, &str) -> Option<bool> + 'a;
 
-/// What answers a type member read over a subject at an instance: the
-/// subject, the member's name, and a parameterized member's bound
-/// arguments, to its value, or `None` to leave the read as it is.
+/// What answers a type member read over a subject at an instance.
+///
+/// It maps the subject, the member's name, and a parameterized member's
+/// bound arguments to the member's value at the instance (a constant node
+/// when closed, as upstream substitutes the witness attribute), or `None`
+/// to leave the read as it is.
 pub type TypeMemberOracle<'a> =
-    dyn FnMut(&ParamExpr, &str, &[ParamExpr]) -> Result<Option<CtValue>, ParamError> + 'a;
+    dyn FnMut(&ParamExpr, &str, &[ParamExpr]) -> Result<Option<ParamExpr>, ParamError> + 'a;
 
 /// What answers a type member read with the member's expression.
 ///
@@ -7297,6 +7298,19 @@ struct Answering<'a> {
 impl crate::types::TyRewrite for Answering<'_> {
     fn expr(&mut self, expr: &ParamExpr) -> Result<ParamExpr, ParamError> {
         self.context.answer_queries(expr, self.answer)
+    }
+}
+
+/// Whether `value` is a placeholder [`ParamContext::placeholder`] holds: a
+/// deferred slot, a removed argument, a function symbol, or a tuple of
+/// these and closed values.
+fn is_placeholder(value: &CtValue) -> bool {
+    match value {
+        CtValue::Deferred(_) | CtValue::RemovedArg | CtValue::FuncSymbol(_) => true,
+        CtValue::Tuple(values) => values
+            .iter()
+            .all(|value| is_placeholder(value) || !crate::types::ct_value_is_symbolic(value)),
+        _ => false,
     }
 }
 

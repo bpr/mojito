@@ -634,9 +634,7 @@ mod tests {
             ),
             Ty::new(TyKind::Struct(
                 SymbolRef::new("Buf"),
-                vec![mojito_types::types::TyArg::Val(
-                    mojito_types::ct::CtValue::Expr(width),
-                )],
+                vec![mojito_types::types::TyArg::expr(width)],
             )),
         ] {
             assert!(

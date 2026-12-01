@@ -403,7 +403,7 @@ impl Specializer<'_> {
                 .map(|decl| {
                     if erased.iter().any(|erased| erased.id() == decl.id()) {
                         Ok(InstanceArg::Value(
-                            ParamContext::detached().removed_argument(),
+                            ParamContext::detached().placeholder(CtValue::RemovedArg),
                         ))
                     } else {
                         owner_argument(decl, decls, bindings, template)

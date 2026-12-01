@@ -1450,9 +1450,9 @@ fn closed_bracket_arguments_are_the_calls_parameter_attributes() {
         matches!(
             arguments,
             [mojito::checked::CheckedParamArg::Attribute {
-                value: Some(mojito::types::TyArg::Val(mojito::CtValue::Expr(_))),
+                value: Some(argument),
                 ..
-            }]
+            }] if argument.as_residual().is_some()
         )
     };
     let tup = bracket_arguments(&checked, "tup");
@@ -1472,9 +1472,9 @@ fn closed_bracket_arguments_are_the_calls_parameter_attributes() {
         scalar.iter().any(|arguments| matches!(
             arguments.as_slice(),
             [mojito::checked::CheckedParamArg::Attribute {
-                value: Some(mojito::types::TyArg::Val(mojito::CtValue::Int(3))),
+                value: Some(argument),
                 ..
-            }]
+            }] if argument.as_value() == Some(&mojito::CtValue::Int(3))
         )),
         "{scalar:#?}"
     );
@@ -1498,9 +1498,9 @@ fn forwarded_callable_binder_is_the_calls_parameter_attribute() {
             [arguments] if matches!(
                 arguments.as_slice(),
                 [mojito::checked::CheckedParamArg::Attribute {
-                    value: Some(mojito::types::TyArg::Val(mojito::CtValue::Expr(_))),
+                    value: Some(argument),
                     ..
-                }]
+                }] if argument.as_residual().is_some()
             )
         ),
         "{forwarded:#?}"
@@ -11152,7 +11152,7 @@ fn struct_callable_parameter_instance_carries_function_symbol() {
     // `S[#kgen.func.symbol<@seven>]`, so it is not `S[eight]`.
     let source = format!("{CALLABLE_STRUCT}def main():\n    var s = S[seven](1)\n");
     let checked = checked_with_std(&source).expect("check");
-    let symbol = mojito::types::TyArg::Val(mojito::ct::CtValue::FuncSymbol(
+    let symbol = mojito::types::TyArg::value(mojito::ct::CtValue::FuncSymbol(
         mojito::ct::FuncSymbolRef::bare("seven"),
     ));
     assert!(own_expressions(&checked).any(|expression| {

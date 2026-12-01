@@ -1,6 +1,5 @@
 use mojito::ct::CtValue;
 use mojito::mir::{MirInstr, lower_checked_program, nested_instructions};
-use mojito::types::TyArg;
 use mojito::{BackendKind, Compiler, LinkOptions, elaborate};
 
 const PARAMETRIC_CAPTURE: &str = r"
@@ -119,8 +118,8 @@ fn nested_callable_symbol_is_named_wherever_declared() {
             // Every nested body at a callable slot is its lifted symbol,
             // never the deferred marker read back from a register.
             for argument in instantiated_args {
-                match argument {
-                    TyArg::Val(CtValue::FuncSymbol(function)) => {
+                match argument.as_value() {
+                    Some(CtValue::FuncSymbol(function)) => {
                         assert!(
                             mir.functions
                                 .iter()
@@ -130,7 +129,7 @@ fn nested_callable_symbol_is_named_wherever_declared() {
                         );
                         named += 1;
                     }
-                    TyArg::Val(CtValue::Deferred(_)) => {
+                    Some(CtValue::Deferred(_)) => {
                         panic!("a nested body at `{}` stays deferred", func.0)
                     }
                     _ => {}
@@ -176,8 +175,8 @@ fn nested_callable_symbol_carries_pack_and_callable_binders() {
             // A body over a pack or callable binder is its generator
             // applied to them, never the deferred marker.
             for argument in instantiated_args {
-                match argument {
-                    TyArg::Val(CtValue::FuncSymbol(function)) => {
+                match argument.as_value() {
+                    Some(CtValue::FuncSymbol(function)) => {
                         assert!(
                             mir.functions
                                 .iter()
@@ -187,7 +186,7 @@ fn nested_callable_symbol_carries_pack_and_callable_binders() {
                         );
                         named += 1;
                     }
-                    TyArg::Val(CtValue::Deferred(_)) => {
+                    Some(CtValue::Deferred(_)) => {
                         panic!("a nested body at `{}` stays deferred", func.0)
                     }
                     _ => {}

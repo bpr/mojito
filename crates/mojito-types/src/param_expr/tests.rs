@@ -419,10 +419,10 @@ fn constants_keep_bits_order_and_field_identity() {
     );
     assert!(identity_eq(&bare, &spelled));
     assert_eq!(
-        hash_of(&TyArg::Val(bare.clone())),
-        hash_of(&TyArg::Val(spelled.clone()))
+        hash_of(&TyArg::value(bare.clone())),
+        hash_of(&TyArg::value(spelled.clone()))
     );
-    assert_eq!(TyArg::Val(bare), TyArg::Val(spelled));
+    assert_eq!(TyArg::value(bare), TyArg::value(spelled));
 }
 
 #[test]
@@ -473,7 +473,10 @@ fn invalid_nodes_are_rejected() {
         Err(ParamError::TypeMismatch { .. })
     ));
     assert!(matches!(
-        context.constant(CtValue::Tuple(vec![CtValue::Expr(n)])),
+        context.constant(CtValue::FuncSymbol(crate::ct::FuncSymbolRef {
+            symbol: SymbolRef::new("twice"),
+            arguments: vec![TyArg::expr(n)],
+        })),
         Err(ParamError::NotConstant(_))
     ));
 }
@@ -917,20 +920,19 @@ fn param_apply_is_structural_and_unfolded() {
     // Replacement reaches the declared result too: `S[n](n)` at `n = 3` is
     // an `S[3]`.
     let n = int_param(&context, "g", 0, "n");
-    let over = |argument: CtValue| {
-        MetaTy::value(TyKind::Struct(SymbolRef::new("S"), vec![TyArg::Val(argument)]).into())
-    };
+    let over =
+        |argument: TyArg| MetaTy::value(TyKind::Struct(SymbolRef::new("S"), vec![argument]).into());
     let construction = context.apply(
         "S.__init__",
         std::slice::from_ref(&n),
-        over(CtValue::Expr(n.clone())),
+        over(TyArg::expr(n.clone())),
     );
     assert_eq!(
         *context
             .replace(&construction, &bindings)
             .expect("replacement")
             .meta(),
-        over(CtValue::Int(3))
+        over(TyArg::value(CtValue::Int(3)))
     );
     // KGEN's layout read is an `index` application over a type and a
     // target, which only the elaborator answers.
@@ -1343,7 +1345,11 @@ fn answered_type_member_closes_its_enclosing_expression() {
     let answered = context
         .answer_type_members(&sum, &mut |_, name, _| {
             assert_eq!(name, "K");
-            Ok(Some(CtValue::IntLiteral(IntLiteral::from(7))))
+            Ok(Some(
+                context
+                    .constant(CtValue::IntLiteral(IntLiteral::from(7)))
+                    .expect("a literal is a constant"),
+            ))
         })
         .expect("answers");
     assert_eq!(answered.as_constant(), Some(&CtValue::Int(10)));
@@ -1556,7 +1562,7 @@ fn bind_params_folds_a_function_symbol_to_its_specialization() {
         applied.as_constant(),
         Some(&CtValue::FuncSymbol(crate::ct::FuncSymbolRef {
             symbol: SymbolRef::new("twice"),
-            arguments: vec![TyArg::Val(CtValue::Int(4))],
+            arguments: vec![TyArg::value(CtValue::Int(4))],
         }))
     );
     assert!(
@@ -1594,7 +1600,7 @@ fn bind_params_keeps_a_generic_callable_binder_symbolic() {
         folded.as_constant(),
         Some(&CtValue::FuncSymbol(crate::ct::FuncSymbolRef {
             symbol: SymbolRef::new("twice"),
-            arguments: vec![TyArg::Val(CtValue::Int(4))],
+            arguments: vec![TyArg::value(CtValue::Int(4))],
         }))
     );
 }

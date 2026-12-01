@@ -2331,7 +2331,7 @@ pub fn mangle_parts(
 /// spelling; a callable type is closed relative to its own binders.
 pub fn specialization_value_is_closed(value: &CtValue) -> bool {
     match value {
-        CtValue::Expr(_) | CtValue::Deferred(_) => false,
+        CtValue::Deferred(_) => false,
         CtValue::Tuple(values)
         | CtValue::List(values)
         | CtValue::Set {
@@ -2549,7 +2549,7 @@ fn encode_specialization_value(value: &CtValue, out: &mut String) {
             out.push_str(&format!("g{}:{rendered}", rendered.len()));
         }
         // `mangle_parts` validated the whole key before encoding began.
-        CtValue::Expr(_) | CtValue::Deferred(_) => {}
+        CtValue::Deferred(_) => {}
     }
 }
 
@@ -2956,13 +2956,14 @@ mod tests {
         let holder = |argument| Ty::new(TyKind::Struct(SymbolRef::new("Pack"), vec![argument]));
         let open = TyArg::type_list(vec![t.clone(), Ty::int()]);
         assert!(open.as_residual().is_some());
-        let tuple = TyArg::Val(CtValue::Tuple(vec![
-            CtValue::Type(t),
+        let closed = TyArg::value(CtValue::Tuple(vec![
+            CtValue::Type(Ty::int()),
             CtValue::Type(Ty::int()),
         ]));
+        assert_eq!(TypeKey::from_ty(&holder(open)).as_str(), "Pack$V$T$$Int$");
         assert_eq!(
-            TypeKey::from_ty(&holder(open)).as_str(),
-            TypeKey::from_ty(&holder(tuple)).as_str()
+            TypeKey::from_ty(&holder(closed)).as_str(),
+            "Pack$V$Int$$Int$"
         );
     }
 
