@@ -544,23 +544,19 @@ impl Specializer<'_> {
                     bindings.bind_constant(decl.binder(), value);
                 }
                 // A value pack's list is the list of values the checker
-                // recorded, each closed under the caller's bindings.
+                // recorded, closed under the caller's bindings.
                 (ParamDecl::Value { .. }, argument)
-                    if decl.is_pack_list()
-                        && let Some(elements) = argument.value_list_elements() =>
+                    if decl.is_pack_list() && argument.value_list_elements().is_some() =>
                 {
-                    let elements = elements
-                        .iter()
-                        .map(
-                            |element| match (element.as_residual(), element.as_deferred()) {
-                                (Some(expr), _) => eval_ct(expr, &self.enclosing).ok(),
-                                (_, Some(_)) => None,
-                                _ => element.as_value().cloned(),
-                            },
-                        )
-                        .collect::<Option<Vec<CtValue>>>();
-                    if let Some(elements) = elements {
-                        bindings.bind_constant(decl.binder(), CtValue::Tuple(elements));
+                    let list = match argument.as_residual() {
+                        Some(expr) => eval_ct(expr, &self.enclosing).ok(),
+                        None => argument
+                            .as_value()
+                            .filter(|list| !mojito_types::types::ct_value_is_symbolic(list))
+                            .cloned(),
+                    };
+                    if let Some(list) = list {
+                        bindings.bind_constant(decl.binder(), list);
                     }
                 }
                 // A value the checker solved from an argument's type (`dt`

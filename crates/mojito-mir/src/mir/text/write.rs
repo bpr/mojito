@@ -2905,6 +2905,10 @@ fn param_expr(value: &ParamExpr) -> String {
             "param_list_concat",
             &[("lists", list(lists.iter().map(param_expr)))],
         ),
+        ParamKind::ListLiteral { elements } => record(
+            "param_list",
+            &[("elements", list(elements.iter().map(param_expr)))],
+        ),
         ParamKind::Reflect { subject, query } => record(
             "param_reflect",
             &[

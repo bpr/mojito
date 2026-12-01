@@ -326,34 +326,6 @@ slice.
   - Depends on R2742, R2743, R2770, R2771, and R2773.
   - Model: Opus, Planned.
 
-- [ ] **R2767 An open list of values holds its residual elements inside a
-  closed tuple**
-
-  `TyArg::value_list` builds a value pack's list whose elements are not
-  all types (`Scalar[dtype](…)` coefficients, `String("gfx…")` targets,
-  heterogeneous `StringSpan` message packs) as a `CtValue::Tuple` holding
-  a `CtValue::Expr` element, where upstream holds one list attribute.
-  - No parameter-list node lists values: `Select` chooses among types
-    only. Plan the Mojo-shaped node and the meta the verifier's
-    `ScopeWalk::argument` reads for a heterogeneous collector's list.
-  - Then the matches on a residual element of a closed aggregate go:
-    `tyarg_is_symbolic` (`type_resolution.rs`), `value_is_closed` and
-    `aggregate_application`'s element (`comptime_validation.rs`),
-    `ct_value_ty`'s `Expr` arm (`traits.rs`), and `ScopeWalk::value`'s
-    `Expr` arm (`mojito-mir` `verify/scope.rs`).
-  - So do `DependentValues`' list side table (`type_resolution.rs`),
-    which holds only a list no binding covers, `substitute_arg`'s
-    mixed-list arm (`substitute.rs`), and `infer.rs`' value-pack walk's
-    residual element.
-  - The MIR text reader test value holding one (`text/parse/tests.rs`, a
-    `CtValue::List` with a `CtValue::Expr` element) moves with them.
-  - Probe: `application_value_pack`, `comptime_application_argument`, and
-    the bundled library's package print and build as before on both
-    backends.
-  - Plan: `docs/comptime-evaluator-plan.md` §D7, step F.
-  - Depends on R2751.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2768 A type's value argument is a `CtValue`, so a symbolic one is
   a parameter expression wrapped as a value**
 

@@ -712,6 +712,21 @@ impl ParamContext {
                 });
         }
         match list.kind() {
+            ParamKind::ListLiteral { elements }
+                if let Some(position) = index.as_constant().and_then(fold::integer_value) =>
+            {
+                let count = elements.len();
+                return position
+                    .to_i64()
+                    .and_then(|position| usize::try_from(position).ok())
+                    .and_then(|position| elements.get(position))
+                    .cloned()
+                    .ok_or_else(|| {
+                        ParamError::Arithmetic(format!(
+                            "parameter list index {position} is out of range for {count} element(s)"
+                        ))
+                    });
+            }
             ParamKind::ListTabulate { count, element } => {
                 if let (Some(position), Some(count)) = (
                     index.as_constant().and_then(fold::integer_value),
@@ -866,7 +881,9 @@ impl ParamContext {
                         flat.push(list);
                     }
                 }
-                ParamKind::DeclRef(_) | ParamKind::ListTabulate { .. } => flat.push(list),
+                ParamKind::DeclRef(_)
+                | ParamKind::ListTabulate { .. }
+                | ParamKind::ListLiteral { .. } => flat.push(list),
                 _ => {
                     return Err(ParamError::TypeMismatch {
                         operation: "parameter list concatenation".to_string(),
@@ -986,6 +1003,12 @@ impl ParamContext {
                 Ok(self.pack_query(list, PackQuery::Length))
             }
             ParamKind::ListTabulate { count, .. } => Ok(count.clone()),
+            ParamKind::ListLiteral { elements } => {
+                let length = i64::try_from(elements.len()).map_err(|_| {
+                    ParamError::Arithmetic("parameter list is too long to count".to_string())
+                })?;
+                self.constant(CtValue::Int(length))
+            }
             ParamKind::ListConcat { lists } => {
                 let lengths: Vec<ParamExpr> = lists
                     .iter()
@@ -1042,6 +1065,7 @@ impl ParamContext {
                     .collect::<Result<_, _>>()
                     .map(Some)
             }
+            ParamKind::ListLiteral { elements } => Ok(Some(elements.clone())),
             ParamKind::ListConcat { lists } => {
                 let mut elements = Vec::new();
                 for list in lists {
@@ -1074,6 +1098,52 @@ impl ParamContext {
             MetaTy::ParamList(Box::new(element.meta().clone())),
             ParamKind::ListTabulate { count, element },
         )
+    }
+
+    /// The parameter list of a value pack's `elements`, upstream's one
+    /// `#kgen.param_list<[…]>` attribute: the constant tuple when every
+    /// element is a constant, [`Self::type_list`]'s list when every element
+    /// is a type, and otherwise the [`ParamKind::ListLiteral`] listing them.
+    /// Its kind is the list of its elements' one kind, as a pack's elements
+    /// each bind its one element type; a list whose elements differ in kind
+    /// has the tuple of their kinds, as a constant list of them does, which
+    /// a list binder accepts as it accepts that constant.
+    pub fn value_list(&self, elements: &[ParamExpr]) -> ParamExpr {
+        let elements: Vec<ParamExpr> = elements
+            .iter()
+            .map(|element| self.intern(element))
+            .collect();
+        if let Some(values) = elements
+            .iter()
+            .map(|element| element.as_constant().cloned())
+            .collect::<Option<Vec<_>>>()
+        {
+            let tuple = CtValue::Tuple(values);
+            return self.make(MetaTy::of_value(&tuple), ParamKind::Constant(tuple));
+        }
+        if elements
+            .iter()
+            .all(|element| *element.meta() == MetaTy::Type)
+        {
+            return self.type_list(
+                elements
+                    .into_iter()
+                    .map(crate::types::DependentType::resolve)
+                    .collect(),
+            );
+        }
+        let meta = match elements.split_first() {
+            Some((first, rest)) if rest.iter().all(|element| element.meta() == first.meta()) => {
+                MetaTy::ParamList(Box::new(first.meta().clone()))
+            }
+            _ => MetaTy::Tuple(
+                elements
+                    .iter()
+                    .map(|element| element.meta().clone())
+                    .collect(),
+            ),
+        };
+        self.make(meta, ParamKind::ListLiteral { elements })
     }
 
     /// A field of a struct-typed parameter value (`Self.e.rows`): upstream's
@@ -1725,6 +1795,12 @@ impl ParamContext {
                     .collect::<Result<_, _>>()?;
                 self.list_concat(&lists)?
             }
+            ParamKind::ListLiteral { elements } => self.value_list(
+                &elements
+                    .iter()
+                    .map(|element| self.fold(element))
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
             ParamKind::Reflect { subject, query } => {
                 self.reflect_query(&self.fold(subject)?, query.clone())
             }
@@ -2054,6 +2130,14 @@ impl ParamContext {
                     .map(|list| self.answer_queries(list, answer))
                     .collect::<Result<_, _>>()?;
                 return self.list_concat(&lists);
+            }
+            ParamKind::ListLiteral { elements } => {
+                return Ok(self.value_list(
+                    &elements
+                        .iter()
+                        .map(|element| self.answer_queries(element, answer))
+                        .collect::<Result<Vec<_>, _>>()?,
+                ));
             }
             ParamKind::Apply { function, args } => {
                 let args: Vec<ParamExpr> = args
@@ -3565,6 +3649,12 @@ impl ParamContext {
                     .collect::<Result<_, _>>()?;
                 self.list_concat(&lists)?
             }
+            ParamKind::ListLiteral { elements } => self.value_list(
+                &elements
+                    .iter()
+                    .map(|element| self.replace_at(element, bindings, depth, memo))
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
             // A bound pack's length is its list's; any other query is over
             // the bound list.
             ParamKind::PackQuery {
@@ -3767,6 +3857,12 @@ impl ParamContext {
                     .collect::<Result<_, _>>()?;
                 self.list_concat(&lists)?
             }
+            ParamKind::ListLiteral { elements } => self.value_list(
+                &elements
+                    .iter()
+                    .map(|element| self.shift(element, cutoff, by))
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
             ParamKind::Reflect { subject, query } => {
                 self.reflect_query(&self.shift(subject, cutoff, by)?, query.clone())
             }
@@ -4157,6 +4253,7 @@ impl ParamExpr {
             ParamKind::ListGet { list, index } => vec![list, index],
             ParamKind::ListTabulate { count, element } => vec![count, element],
             ParamKind::ListConcat { lists } => lists.iter().collect(),
+            ParamKind::ListLiteral { elements } => elements.iter().collect(),
             ParamKind::PackQuery {
                 pack,
                 query: PackQuery::Contains(element) | PackQuery::IndexOf(element),
@@ -4221,6 +4318,7 @@ impl ParamExpr {
             ParamKind::BindParams { .. } => 18,
             ParamKind::StructValue { .. } => 19,
             ParamKind::Origin(_) => 20,
+            ParamKind::ListLiteral { .. } => 21,
         }
     }
 }
@@ -4426,6 +4524,12 @@ pub enum ParamKind {
     /// `param_list.concat`: the lists' elements in order. It holds at least
     /// two lists, none of them a concatenation or an empty constant.
     ListConcat { lists: Vec<ParamExpr> },
+    /// A parameter list attribute listing its elements, upstream's
+    /// `#kgen.param_list<[…]>`: a value pack's elements, at least one of
+    /// which is still a parameter. A list of constants is the constant
+    /// tuple and a list of types [`ParamContext::type_list`]'s, so this
+    /// node lists values only ([`ParamContext::value_list`]).
+    ListLiteral { elements: Vec<ParamExpr> },
     /// `#kgen.bind_params`: `generator` with `args` bound to its parameters
     /// in declaration order, `None` (upstream's `?`) leaving a slot unbound.
     /// A constant generator, or a type's member read unapplied, folds when
@@ -5164,9 +5268,11 @@ impl MetaTy {
                 .is_some_and(|ty| ty.kind().is_int() || ty.kind().is_uint())
     }
 
-    /// A constant aggregate bound to a parameter list: every member has the
-    /// list's element meta-type, a frozen struct by its bare name.
-    fn is_list_of(&self, declared: &Self) -> bool {
+    /// An aggregate bound to a parameter list, a constant one or a list
+    /// whose elements differ in kind ([`ParamContext::value_list`]): every
+    /// member has the list's element meta-type, a frozen struct by its bare
+    /// name.
+    pub fn is_list_of(&self, declared: &Self) -> bool {
         matches!(
             (self, declared),
             (Self::Tuple(members), Self::ParamList(element))
@@ -6837,6 +6943,12 @@ fn write_expr(f: &mut fmt::Formatter<'_>, expr: &ParamExpr, parent: u8) -> fmt::
         ParamKind::ListConcat { lists } => {
             write!(f, "param_list.concat(")?;
             write_operands(f, &lists.iter().collect::<Vec<_>>())?;
+            write!(f, ")")
+        }
+        // A list shows as the tuple of its elements, as a constant one does.
+        ParamKind::ListLiteral { elements } => {
+            write!(f, "(")?;
+            write_operands(f, &elements.iter().collect::<Vec<_>>())?;
             write!(f, ")")
         }
         ParamKind::BindParams { generator, args } => {

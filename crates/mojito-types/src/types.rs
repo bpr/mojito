@@ -5065,33 +5065,30 @@ impl TyArg {
     }
 
     /// A value pack's list of the arguments its elements bound, closed or
-    /// not: each a type, a value, or a residual. `None` when an element is
-    /// an origin. A list of types is [`Self::type_list`]; a list holding a
-    /// residual value is still a tuple of its elements, an open type among
-    /// them held as its type (R2767).
+    /// not: each a type, a value, or a residual, as upstream's one
+    /// `#kgen.param_list<[…]>` attribute lists them
+    /// ([`ParamContext::value_list`]). A list of closed values or
+    /// placeholders is their tuple, and a list of types
+    /// [`Self::type_list`]'s. `None` when an element is an origin, or a
+    /// placeholder beside a residual, which no list attribute holds.
     pub fn value_list(elements: impl IntoIterator<Item = Self>) -> Option<Self> {
+        let elements: Vec<Self> = elements.into_iter().collect();
+        if let Some(values) = elements
+            .iter()
+            .map(|element| element.as_value().cloned())
+            .collect::<Option<Vec<_>>>()
+        {
+            return Some(Self::value(CtValue::Tuple(values)));
+        }
         let elements = elements
-            .into_iter()
+            .iter()
             .map(|element| match element {
-                Self::Ty(ty) => Some(CtValue::Type(ty)),
-                Self::Val(CtValue::Expr(ref expr)) if let Some(ty) = expr.as_type() => {
-                    Some(CtValue::Type(ty.clone()))
-                }
-                Self::Val(value) => Some(value),
+                Self::Ty(ty) => Some(ParamContext::detached().type_shape(ty.clone())),
+                Self::Val(_) => element.value_expr(),
                 Self::Origin(_) => None,
             })
             .collect::<Option<Vec<_>>>()?;
-        let types = elements
-            .iter()
-            .map(|element| match element {
-                CtValue::Type(ty) => Some(ty.clone()),
-                CtValue::Expr(expr) if *expr.meta() == MetaTy::Type => {
-                    Some(DependentType::resolve(expr.clone()))
-                }
-                _ => None,
-            })
-            .collect::<Option<Vec<_>>>();
-        Some(types.map_or_else(|| Self::Val(CtValue::Tuple(elements)), Self::type_list))
+        Some(Self::expr(ParamContext::detached().value_list(&elements)))
     }
 
     /// The elements of a list of values ([`Self::value_list`]) whose length
@@ -5102,24 +5099,22 @@ impl TyArg {
             Self::Val(CtValue::Tuple(values)) => {
                 Some(values.iter().cloned().map(Self::held).collect())
             }
-            Self::Val(CtValue::Expr(expr)) if matches!(expr.meta(), MetaTy::ParamList(_)) => {
-                ParamContext::detached()
-                    .list_elements(expr)
-                    .ok()
-                    .flatten()
-                    .map(|elements| {
-                        elements
-                            .into_iter()
-                            .map(|element| {
-                                if *element.meta() == MetaTy::Type {
-                                    Self::held(CtValue::Type(DependentType::resolve(element)))
-                                } else {
-                                    Self::expr(element)
-                                }
-                            })
-                            .collect()
-                    })
-            }
+            Self::Val(CtValue::Expr(expr)) if is_list_expr(expr) => ParamContext::detached()
+                .list_elements(expr)
+                .ok()
+                .flatten()
+                .map(|elements| {
+                    elements
+                        .into_iter()
+                        .map(|element| {
+                            if *element.meta() == MetaTy::Type {
+                                Self::held(CtValue::Type(DependentType::resolve(element)))
+                            } else {
+                                Self::expr(element)
+                            }
+                        })
+                        .collect()
+                }),
             _ => None,
         }
     }
@@ -5241,7 +5236,7 @@ impl TyArg {
     pub fn is_parameter_list(&self) -> bool {
         match self {
             Self::Val(CtValue::Tuple(_)) => true,
-            Self::Val(CtValue::Expr(expr)) => matches!(expr.meta(), MetaTy::ParamList(_)),
+            Self::Val(CtValue::Expr(expr)) => is_list_expr(expr),
             _ => false,
         }
     }
@@ -5314,6 +5309,10 @@ impl TyArg {
     /// upstream's attribute over a parameter is, and a closed type node is
     /// its constant type.
     fn held(value: CtValue) -> Self {
+        debug_assert!(
+            !nests_residual(&value),
+            "a list holding a residual is built by ParamContext::value_list"
+        );
         match value {
             CtValue::Type(ty) if has_free_parameters(&ty) => {
                 Self::Val(CtValue::Expr(ParamContext::detached().type_shape(ty)))
@@ -9158,6 +9157,24 @@ fn residual_type_list(expr: &ParamExpr) -> Option<Vec<Ty>> {
         .collect()
 }
 
+/// Whether `expr` is a parameter list: one typed as a list, or a list
+/// literal, whose elements may differ in kind ([`ParamContext::value_list`]).
+fn is_list_expr(expr: &ParamExpr) -> bool {
+    matches!(expr.meta(), MetaTy::ParamList(_))
+        || matches!(expr.kind(), ParamKind::ListLiteral { .. })
+}
+
+/// Whether a closed tuple or list in `value` holds a residual element,
+/// which no value argument does: a list holding one is its list node.
+fn nests_residual(value: &CtValue) -> bool {
+    match value {
+        CtValue::Tuple(values) | CtValue::List(values) => values
+            .iter()
+            .any(|value| matches!(value, CtValue::Expr(_)) || nests_residual(value)),
+        _ => false,
+    }
+}
+
 /// Whether `value` is a non-empty tuple of types one of which has a free
 /// parameter: an open type list in the form [`TyArg::type_list`] replaces.
 fn is_open_type_tuple(value: &CtValue) -> bool {
@@ -12284,6 +12301,52 @@ mod type_list_tests {
         assert_eq!(
             list.value_list_elements().map(|elements| elements.len()),
             Some(2)
+        );
+    }
+
+    #[test]
+    fn an_open_value_list_is_the_list_node() {
+        let context = ParamContext::detached();
+        let n = context.decl_ref(ParamId::new("f", 0), "n", MetaTy::int());
+        let list = TyArg::value_list([TyArg::expr(n.clone()), TyArg::value(CtValue::Int(4))])
+            .expect("no origin");
+        let residual = list.as_residual().expect("an open list is a residual");
+        assert!(matches!(residual.kind(), ParamKind::ListLiteral { .. }));
+        assert_eq!(residual.meta(), &MetaTy::ParamList(Box::new(MetaTy::int())));
+        assert!(list.is_parameter_list());
+        assert_eq!(list.to_string(), "(n, 4)");
+        let elements = list.value_list_elements().expect("a known length");
+        assert_eq!(elements[0], TyArg::expr(n.clone()));
+        assert_eq!(elements[1], TyArg::value(CtValue::Int(4)));
+        let length = context.list_length(residual).expect("a list");
+        assert_eq!(length.as_constant(), Some(&CtValue::Int(2)));
+        let first = context
+            .list_get(
+                residual,
+                &context.constant(CtValue::Int(0)).expect("an index"),
+            )
+            .expect("in range");
+        assert_eq!(first, n);
+        let mut bindings = ParamBindings::new();
+        bindings.bind(
+            ParamId::new("f", 0),
+            context.constant(CtValue::Int(3)).expect("a value"),
+        );
+        let closed = context.replace(residual, &bindings).expect("replaced");
+        assert_eq!(
+            closed.as_constant(),
+            Some(&CtValue::Tuple(vec![CtValue::Int(3), CtValue::Int(4)]))
+        );
+    }
+
+    #[test]
+    fn a_closed_value_list_is_the_constant_tuple() {
+        let list =
+            TyArg::value_list([TyArg::value(CtValue::Int(3)), TyArg::value(CtValue::Int(4))])
+                .expect("no origin");
+        assert_eq!(
+            list.as_value(),
+            Some(&CtValue::Tuple(vec![CtValue::Int(3), CtValue::Int(4)]))
         );
     }
 

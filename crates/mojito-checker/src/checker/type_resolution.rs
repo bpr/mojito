@@ -195,17 +195,14 @@ impl From<TyArg> for BoundArgument {
 }
 
 /// The value parameters a use binds, for [`Checker::resolve_dependent_ty`]:
-/// replacement bindings, plus the elements of each bound list no binding
-/// holds (a tuple with a residual element, until R2767), which a pack
-/// element selects from. A callee's own
-/// arguments ([`Self::own`]) bind its declarations by identity, as upstream
-/// substitutes a signature's own parameter declarations, so a caller binder
-/// of the same spelling an argument mentions is never rebound.
+/// replacement bindings, a pack's list among them, open or not. A callee's
+/// own arguments ([`Self::own`]) bind its declarations by identity, as
+/// upstream substitutes a signature's own parameter declarations, so a
+/// caller binder of the same spelling an argument mentions is never
+/// rebound.
 #[derive(Debug, Default)]
 pub(super) struct DependentValues {
     bindings: mojito_types::param_expr::ParamBindings,
-    lists_by_id: HashMap<mojito_types::param_expr::ParamId, Vec<TyArg>>,
-    lists_by_name: HashMap<String, Vec<TyArg>>,
 }
 
 impl DependentValues {
@@ -222,8 +219,6 @@ impl DependentValues {
             }
             if let Some(bound) = argument.binding(context) {
                 values.bindings.bind(decl.id().clone(), bound);
-            } else if let Some(elements) = argument.value_list_elements() {
-                values.lists_by_id.insert(decl.id().clone(), elements);
             }
         }
         values
@@ -239,32 +234,11 @@ impl DependentValues {
             bindings: mojito_types::param_expr::ParamBindings::from_named_arguments(
                 context, values,
             ),
-            lists_by_id: HashMap::new(),
-            lists_by_name: values
-                .iter()
-                .filter(|(_, value)| value.binding(context).is_none())
-                .filter_map(|(name, value)| {
-                    Some((
-                        name.trim_start_matches('*').to_string(),
-                        value.value_list_elements()?,
-                    ))
-                })
-                .collect(),
         }
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.bindings.is_empty() && self.lists_by_id.is_empty() && self.lists_by_name.is_empty()
-    }
-
-    fn list(&self, reference: &mojito_types::param_expr::ParamRef) -> Option<&[TyArg]> {
-        self.lists_by_id
-            .get(&reference.id)
-            .or_else(|| {
-                self.lists_by_name
-                    .get(reference.name.trim_start_matches('*'))
-            })
-            .map(Vec::as_slice)
+        self.bindings.is_empty()
     }
 }
 
@@ -278,7 +252,7 @@ pub(super) fn tyarg_is_symbolic(argument: &TyArg) -> bool {
         TyArg::Val(_) => match argument.as_value() {
             Some(CtValue::Tuple(values) | CtValue::List(values)) => values
                 .iter()
-                .any(|value| matches!(value, CtValue::Expr(_) | CtValue::Deferred(_))),
+                .any(|value| matches!(value, CtValue::Deferred(_))),
             _ => false,
         },
         TyArg::Origin(origin) => matches!(
@@ -2753,23 +2727,6 @@ impl Checker {
                 None if !values.is_empty() => {
                     let context = &self.param_context;
                     let bindings = &values.bindings;
-                    // A pack bound to a list no binding holds selects the
-                    // indexed type.
-                    if let Some((list, index)) = dependent.pack_element()
-                        && let Some(elements) =
-                            list.as_decl_ref().and_then(|pack| values.list(pack))
-                        && let Some(position) = context
-                            .replace(index, bindings)
-                            .ok()
-                            .as_ref()
-                            .and_then(ParamExpr::as_constant)
-                            .and_then(mojito_types::param_expr::fold::integer_value)
-                            .and_then(|position| position.to_i64())
-                            .and_then(|position| usize::try_from(position).ok())
-                        && let Some(element) = elements.get(position).and_then(TyArg::as_type_value)
-                    {
-                        return Ok(element.clone());
-                    }
                     context
                         .replace(dependent.expr(), bindings)
                         .map(DependentType::resolve)

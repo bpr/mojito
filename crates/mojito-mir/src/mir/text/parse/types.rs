@@ -452,25 +452,26 @@ impl Decoder {
         let (tag, inner) = self.positional_value(value)?;
         match tag {
             "type_arg" => self.ty(inner).map(TyArg::Ty),
-            // A list of types is `TyArg::type_list`'s, so an artifact older
-            // than schema 1.245, which wrote an open one as a tuple, reads
-            // as the tabulation.
-            "value_arg" => self.ct_value(inner).map(|value| {
-                let types = match &value {
-                    CtValue::Tuple(values) => values
-                        .iter()
-                        .map(|value| match value {
-                            CtValue::Type(ty) => Some(ty.clone()),
-                            _ => None,
-                        })
-                        .collect::<Option<Vec<_>>>(),
-                    _ => None,
-                };
-                match value {
-                    CtValue::Expr(expr) => TyArg::expr(expr),
-                    value => types.map_or_else(|| TyArg::value(value), TyArg::type_list),
+            // A tuple is a list of its elements' arguments, so an artifact
+            // older than schema 1.245, which wrote an open list of types as
+            // a tuple, reads as the tabulation, and one older than 1.246,
+            // which wrote a list holding a residual as a tuple, as the
+            // list's node.
+            "value_arg" => match self.ct_value(inner)? {
+                CtValue::Expr(expr) => Some(TyArg::expr(expr)),
+                CtValue::Tuple(values) => {
+                    TyArg::value_list(values.into_iter().map(|value| match value {
+                        CtValue::Expr(expr) => TyArg::expr(expr),
+                        CtValue::Type(ty) => TyArg::Ty(ty),
+                        value => TyArg::value(value),
+                    }))
+                    .or_else(|| {
+                        self.error(value.span, "a value list holds an unlisted element");
+                        None
+                    })
                 }
-            }),
+                closed => Some(TyArg::value(closed)),
+            },
             "origin_arg" => self.origin(inner).map(TyArg::Origin),
             other => {
                 self.error(value.span, format!("unknown type argument `{other}`"));
@@ -1045,6 +1046,15 @@ impl Decoder {
         }
     }
 
+    /// A list of parameter expressions.
+    pub(super) fn param_exprs(&mut self, value: &Value) -> Option<Vec<ParamExpr>> {
+        self.list(value)
+            .ok()?
+            .iter()
+            .map(|element| self.param_expr(element))
+            .collect()
+    }
+
     pub(super) fn param_expr(&mut self, value: &Value) -> Option<ParamExpr> {
         match &value.kind {
             ValueKind::Positional(tag, inner) => match tag.as_str() {
@@ -1124,13 +1134,7 @@ impl Decoder {
                         return None;
                     };
                     let meta = self.req(value, fields, "type", Self::meta_ty)?;
-                    let operands_value = self.required(value, fields, "operands")?;
-                    let operands: Vec<ParamExpr> = self
-                        .list(operands_value)
-                        .ok()?
-                        .iter()
-                        .map(|operand| self.param_expr(operand))
-                        .collect::<Option<_>>()?;
+                    let operands = self.req(value, fields, "operands", Self::param_exprs)?;
                     self.unknown(fields, &["op", "type", "operands"]);
                     // Below 1.169 a `cast_from_builtin` gave the `Int`, where
                     // it gives the `Int`'s `!kgen.scalar<index>` storage, so
@@ -1239,16 +1243,15 @@ impl Decoder {
                     Some(self.context.struct_value(&entries, &spelling))
                 }
                 "param_list_concat" => {
-                    let lists_value = self.required(value, fields, "lists")?;
-                    let lists: Vec<ParamExpr> = self
-                        .list(lists_value)
-                        .ok()?
-                        .iter()
-                        .map(|list| self.param_expr(list))
-                        .collect::<Option<_>>()?;
+                    let lists = self.req(value, fields, "lists", Self::param_exprs)?;
                     self.unknown(fields, &["lists"]);
                     let built = self.context.list_concat(&lists);
                     self.built(value, built)
+                }
+                "param_list" => {
+                    let elements = self.req(value, fields, "elements", Self::param_exprs)?;
+                    self.unknown(fields, &["elements"]);
+                    Some(self.context.value_list(&elements))
                 }
                 "param_field" => {
                     let base = self.req(value, fields, "base", Self::param_expr)?;
@@ -1295,13 +1298,7 @@ impl Decoder {
                 "param_apply" => {
                     let function = self.req(value, fields, "function", Self::string)?;
                     let meta = self.req(value, fields, "type", Self::meta_ty)?;
-                    let args_value = self.required(value, fields, "args")?;
-                    let args: Vec<ParamExpr> = self
-                        .list(args_value)
-                        .ok()?
-                        .iter()
-                        .map(|arg| self.param_expr(arg))
-                        .collect::<Option<_>>()?;
+                    let args = self.req(value, fields, "args", Self::param_exprs)?;
                     // Schema 1.37 and earlier wrote the value a compile-time
                     // route had established for the application; the
                     // application's identity never carried it.

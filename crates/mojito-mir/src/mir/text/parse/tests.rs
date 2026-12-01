@@ -529,7 +529,6 @@ fn fancy_struct_ty() -> TyKind {
                 CtValue::Dtype(Dtype::Float32),
                 CtValue::Dtype(Dtype::Float16),
                 CtValue::Type(Ty::int()),
-                CtValue::Expr(int_parameter("Holder", 1, "N")),
                 CtValue::Deferred(test_binder("callback")),
                 CtValue::Dict {
                     spelling: Some(mojito_types::types::dict_type(Ty::int(), Ty::bool())),
@@ -540,6 +539,12 @@ fn fancy_struct_ty() -> TyKind {
                     elements: vec![CtValue::Str("a".into()), CtValue::Str("b".into())],
                 },
             ])),
+            // Schema 1.246's list of values holding a residual.
+            TyArg::value_list([
+                TyArg::expr(int_parameter("Holder", 1, "N")),
+                TyArg::value(CtValue::Int(4)),
+            ])
+            .expect("a list of values"),
             TyArg::Origin(Origin::union([
                 Origin::Param(OriginParamId(0)),
                 Origin::SelfParam,
@@ -729,6 +734,36 @@ fn an_older_open_type_list_reads_as_the_tabulation() {
     let older = holder(TyArg::Val(CtValue::Tuple(vec![
         CtValue::Type(t),
         CtValue::Type(Ty::int()),
+    ])));
+    let older_text = write::program(&program(older));
+    assert!(older_text.contains("ct_tuple"), "{older_text}");
+    let parsed = artifact(older_text.as_bytes(), "unit.mir".to_string()).expect("the text reads");
+    let (_, function) = parsed.program.functions.into_iter().next().expect("main");
+    assert_eq!(function.reg_types.get(&0), Some(&current));
+}
+
+/// A list of values holding a residual is its list node, which writes as
+/// `ct_expr(param_list …)` and reprints; an artifact older than schema
+/// 1.246, which wrote it as a `ct_tuple` holding a `ct_expr`, reads as the
+/// node too.
+#[test]
+fn an_older_value_list_reads_as_the_list_node() {
+    let holder =
+        |argument: TyArg| -> Ty { TyKind::Struct(SymbolRef::new("Holder"), vec![argument]).into() };
+    let current = holder(
+        TyArg::value_list([
+            TyArg::expr(int_parameter("Holder", 1, "N")),
+            TyArg::value(CtValue::Int(4)),
+        ])
+        .expect("a list of values"),
+    );
+    let program = |ty: Ty| program_with(vec![("main".into(), function_with(vec![ty], vec![]))]);
+    let text = write::program(&program(current.clone()));
+    assert!(text.contains("param_list"), "{text}");
+    assert_reprints(&program(current.clone()));
+    let older = holder(TyArg::Val(CtValue::Tuple(vec![
+        CtValue::Expr(int_parameter("Holder", 1, "N")),
+        CtValue::Int(4),
     ])));
     let older_text = write::program(&program(older));
     assert!(older_text.contains("ct_tuple"), "{older_text}");

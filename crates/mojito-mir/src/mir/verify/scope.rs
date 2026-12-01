@@ -698,11 +698,9 @@ impl ScopeCx<'_> {
         }
     }
 
-    /// A closed value's parts. Its `Expr` arm reads a residual element of
-    /// a closed aggregate, which R2754's one open-list form removes.
+    /// A closed value's parts.
     fn value(&mut self, role: &str, value: &CtValue, nested: &mut Vec<(ParamId, MetaTy)>) {
         match value {
-            CtValue::Expr(expr) => self.expr_nodes(role, "value argument", expr, nested),
             CtValue::Type(ty) => self.walk_in(role, ty, nested),
             CtValue::Tuple(values)
             | CtValue::List(values)
@@ -727,7 +725,10 @@ impl ScopeCx<'_> {
         expected: &MetaTy,
         nested: &mut Vec<(ParamId, MetaTy)>,
     ) {
-        if expr.meta() != expected && !expr.meta().is_trait_metatype_of(expected) {
+        if expr.meta() != expected
+            && !expr.meta().is_trait_metatype_of(expected)
+            && !expr.meta().is_list_of(expected)
+        {
             self.errors.push(format!(
                 "{} {role} has {slot} `{expr}` of kind `{}`, not `{expected}`",
                 self.head,

@@ -2621,12 +2621,7 @@ impl Checker {
         let element = |index: usize, ty: &Ty| {
             let element = &elements[index];
             self.aggregate_application(element, ty).map_or_else(
-                || {
-                    Ok(match element {
-                        CtValue::Expr(residual) => self.applied_value(residual.clone(), ty),
-                        closed => self.applied_closed(closed.clone(), ty),
-                    })
-                },
+                || Ok(self.applied_closed(element.clone(), ty)),
                 |applied| applied.map(Some),
             )
         };
@@ -6584,7 +6579,6 @@ fn constraint_is_closed(constraint: &GenericConstraint) -> bool {
 fn value_is_closed(value: &mojito_types::ct::CtValue) -> bool {
     use mojito_types::ct::CtValue;
     match value {
-        CtValue::Expr(_) => false,
         CtValue::Type(ty) => !mojito_types::types::is_symbolic(ty),
         CtValue::Tuple(elements) => elements.iter().all(value_is_closed),
         _ => true,

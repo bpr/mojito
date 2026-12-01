@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A value pack's list holding an element that is still a parameter
+  (`Scalar[dtype](…)` coefficients, `StringSpan` message packs, a
+  forwarded `SIMDLength` mask) is one list node, upstream's
+  `#kgen.param_list<[…]>` attribute, where it was a closed tuple holding
+  residual elements. It binds like any other list, so the checker's side
+  table of unbound lists and every match on a residual element of a
+  closed aggregate are gone. MIR text moves to 1.246, whose reader reads
+  an older tuple holding a residual as the node, and the package format to
+  `mojito-package 297`; output is unchanged (R2767).
+
 - A library package no longer serializes the checker's whole
   compile-time call table: it keeps each `@always_inline("builtin")`
   callable's folded body and dropped-assertion flag under the callable's

@@ -1,4 +1,4 @@
-# Mojito Textual MIR Format, Version 1.245
+# Mojito Textual MIR Format, Version 1.246
 
 This document is the normative specification of Mojito's textual verified-MIR
 artifact. The Rust data model in `crates/mojito-mir/src/mir.rs` and
@@ -7,7 +7,7 @@ is its stable inspection and interchange boundary. `docs/vm-instruction-set.md`
 explains execution semantics, while this document defines syntax and
 serialized data.
 
-Version 1.245 is implemented end to end for inspection and loading: canonical
+Version 1.246 is implemented end to end for inspection and loading: canonical
 in-memory disassembly, full-grammar assembly parsing, and artifact-loading
 verification (`mir::text::load_artifact`, which reports canonical-verifier
 findings at artifact source spans). Lossless print → parse → print round trips
@@ -25,10 +25,10 @@ which may be generic; it is always elaborated before it runs.
 Every artifact begins with exactly:
 
 ```text
-mojito-mir 1.245
+mojito-mir 1.246
 ```
 
-The writer emits 1.245. The reader accepts 1.0 through 1.245; *Schema 1.0*
+The writer emits 1.246. The reader accepts 1.0 through 1.246; *Schema 1.0*
 below says how a 1.0 artifact is read, and *Binder identity* under *Types*
 how a binder without an identity is.
 
@@ -1476,6 +1476,14 @@ upgrades are gone with it. The checked field and interface records drop
 their `ref`-field facts, so the package format moves to
 `mojito-package 288` (R2668).
 
+Schema 1.246 writes a value pack's list holding an element that is still a
+parameter (`Scalar[dtype](…)` coefficients, `StringSpan` message packs, a
+forwarded `SIMDLength` mask) as the list node, `ct_expr(param_list {
+elements })`, where it was a `ct_tuple` holding `ct_expr` elements. A
+reader reads an older artifact's tuple as the list it denotes, so one
+holding a residual becomes the node. The package format moves to
+`mojito-package 297` (R2767).
+
 Schema 1.245 writes an open type list in a value argument, a pack bound
 to types one of which is still a parameter, as the tabulation selecting
 among them,
@@ -2626,6 +2634,7 @@ param_select    { elements: [type...], index }
 param_list_get  { list, index }
 param_list_tabulate { count, element }
 param_list_concat { lists: [param-expr...] }
+param_list      { elements: [param-expr...] }
 param_field     { base, name: symbol, type: meta }
 param_reflect   { subject, query }
 param_type_member { subject, name: symbol, args: [param-expr...], type: meta }
@@ -2647,7 +2656,12 @@ are lists computed from packs still open, upstream's `param_list.tabulate`
 and `param_list.concat`: the list of `count` elements whose element `i` is
 `element` with its index bound to `i`, which `element` names as
 `param_index_ref { depth: 0, index: 0 }` of the tabulation's own binder, and
-the elements of `lists` in order. `TypeList.reverse()` is a tabulation and
+the elements of `lists` in order. `param_list` (schema 1.246) is a value
+pack's list of its elements, upstream's `#kgen.param_list<[…]>` attribute,
+when one of them is still a parameter: a list of constants is the
+`param_constant` tuple and a list of types the tabulation. Its meta-type is
+`meta_param_list` of its elements' one meta-type, or the tuple of theirs
+when they differ. `TypeList.reverse()` is a tabulation and
 `TypeList._concat[...]()` a concatenation. Such a list is the one argument
 of a struct type that spreads it (`Tuple[*Ts.reverse()]`), a
 `dependent_parameter` whose expression has the meta-type

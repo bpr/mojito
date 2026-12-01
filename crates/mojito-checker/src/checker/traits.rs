@@ -2802,10 +2802,6 @@ impl Checker {
     pub(super) fn ct_value_ty(&self, value: &CtValue, self_ty: &Ty) -> Option<Ty> {
         match value {
             CtValue::Int(_) | CtValue::Deferred(_) => Some(Ty::int()),
-            CtValue::Expr(expr) => expr
-                .meta()
-                .value_ty()
-                .or_else(|| self.type_pack_list_ty(expr)),
             // A closed raw parameter list holds its elements as a tuple.
             CtValue::Tuple(values) if let TyKind::ParamList(element) = self_ty.kind() => {
                 let first = values.first().map_or_else(
@@ -2917,9 +2913,11 @@ impl Checker {
                         .then(|| self.nominal_set(element))
                 }
             }
+            // A residual is typed by [`Self::param_expr_ty`].
             CtValue::Pointer { .. }
             | CtValue::StoreToMem(_)
             | CtValue::Type(_)
+            | CtValue::Expr(_)
             | CtValue::RemovedArg => {
                 let _ = self_ty;
                 None

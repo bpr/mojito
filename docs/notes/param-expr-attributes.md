@@ -459,7 +459,10 @@ included, because the pin types `self.storage[0]` over an unbound pack as
 index's binder, owned by its loop. A pack bound to types one of which is
 still open is one value argument, the tabulation of its count over a
 `Select` among them (`ParamContext::type_list`, `TyArg::type_list`), never a
-tuple of types. The node is a register type a generator may
+tuple of types. A value pack bound to values one of which is still a
+parameter is the list node listing them (`ParamKind::ListLiteral`,
+`ParamContext::value_list`), upstream's `#kgen.param_list<[…]>` attribute,
+never a tuple holding a residual; a constant index reads its element. The node is a register type a generator may
 carry (*Register types*); no body carries one into MIR before the type-pack
 stage of `docs/roadmap.md` (R2).
 

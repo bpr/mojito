@@ -498,9 +498,16 @@ sites.
       symbolic.
     - MIR text 1.245 writes the list as `ct_expr(param_list_tabulate …)`,
       and reads an older `ct_tuple` of types as it. `PACKAGE_FORMAT` 294.
-    - The value half, an open list of values whose elements are not all
-      types, still holds residual elements in a tuple: R2767 plans its
-      node.
+    - The value half landed with R2767 (2026-12-01): a value pack's list
+      holding a residual is one `ParamKind::ListLiteral` node, upstream's
+      `#kgen.param_list<[…]>` attribute (`ParamContext::value_list`), typed
+      as the list of its elements' one kind. It binds, so `DependentValues`'
+      side table is gone, and the matches on a residual element of a
+      closed aggregate (`tyarg_is_symbolic`, `value_is_closed`,
+      `aggregate_application`, `ct_value_ty`, `ScopeWalk::value`,
+      `substitute_arg`'s mixed list, `infer.rs`' element walk) with it.
+      MIR text 1.246 writes it as `ct_expr(param_list …)`.
+      `PACKAGE_FORMAT` 297.
   - **G, first half (landed, 2026-11-30, R2755).** An open type in a
     value argument is its type node, `TypeShape`, as `type_shape` builds
     it, where it was a closed `CtValue::Type`.
@@ -519,8 +526,8 @@ sites.
       `listed_type`, `mentioned_binder`, and type `eq` constraints.
     - Output, instance names, and MIR text are unchanged (the writer
       still spells a type node `ct_type`). `PACKAGE_FORMAT` 295.
-    - A value list keeps an open type element as `CtValue::Type` inside
-      its tuple until R2767.
+    - A value list's open type element is its type node inside the list
+      node (R2767).
   - **G, second half (R2768).** The payload becomes `ParamExpr`. A closed
     argument is a constant node, a placeholder a constant node built by
     `ParamContext::placeholder`, and `CtValue::Expr` is deleted.

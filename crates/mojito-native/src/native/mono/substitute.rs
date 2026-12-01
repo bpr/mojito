@@ -741,28 +741,6 @@ pub(super) fn substitute_arg(arg: &TyArg, bindings: &Bindings) -> Result<TyArg, 
         value @ TyArg::Val(_) if let Some(expr) = value.as_residual() => {
             TyArg::expr(closed_argument(expr, bindings)?)
         }
-        // A list mixing types and values closes its types the same way.
-        value @ TyArg::Val(_)
-            if let Some(elements) = value.value_list_elements()
-                && elements
-                    .iter()
-                    .any(|element| element.as_type_value().is_some()) =>
-        {
-            let elements = elements
-                .into_iter()
-                .map(|element| match element.as_type_value() {
-                    Some(ty) => substitute_ty(ty, bindings).map(|ty| {
-                        TyArg::value(CtValue::Type(mojito_types::types::default_literal(&ty)))
-                    }),
-                    None => Ok(element),
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            TyArg::value_list(elements).ok_or_else(|| MonoError {
-                kind: MonoErrorKind::Unsupported,
-                function: None,
-                construct: format!("parameter list `{value}` holds an origin"),
-            })?
-        }
         // A specialization's arguments close under the instance too
         // (`twice[k]`).
         value @ TyArg::Val(_) if let Some(CtValue::FuncSymbol(function)) = value.as_value() => {
