@@ -2294,7 +2294,7 @@ impl Checker {
                 if query == mojito_types::param_expr::ReflectQuery::FieldTypes {
                     return Ok(context.type_shape(self.reflection_list_get(&list, &build(index)?)?));
                 }
-                let list = self.argument_param(&list)?;
+                let list = self.expr_param(&list)?;
                 let element = context
                     .list_get(&list, &build(index)?)
                     .map_err(param_error)?;
@@ -3510,7 +3510,7 @@ impl Checker {
                 .ok_or_else(|| TypeError::NotIndexable(value_ty.to_string()));
         }
         if let Some(value) = self.eval_reflection_expr(expr)? {
-            return self.argument_param(&value);
+            return self.expr_param(&value);
         }
         // A reflected field handle's `.T` (`reflect[P].field_at[1].T`,
         // `s.field["x"].T`, `f.T` over a bound handle) is the field's type.
@@ -4052,20 +4052,18 @@ impl Checker {
         }
     }
 
-    /// `value` as a parameter expression: a type as its shape, closed or
-    /// not, and any other value as its constant.
-    /// The parameter expression the value argument `argument` denotes: a
-    /// residual interned, a closed value as [`Self::ct_param`] builds it.
-    pub(super) fn argument_param(&self, argument: &TyArg) -> Result<ParamExpr, TypeError> {
-        match (argument.as_value(), argument.as_residual()) {
-            (Some(value), _) => self.ct_param(value.clone()),
-            (_, Some(expr)) => Ok(self.param_context.intern(expr)),
-            _ => Err(TypeError::InvariantViolation(format!(
-                "'{argument}' is no compile-time value"
-            ))),
+    /// The parameter expression a value argument's node `expr` denotes in
+    /// this context: a residual interned, a closed value as
+    /// [`Self::ct_param`] builds it.
+    pub(super) fn expr_param(&self, expr: &ParamExpr) -> Result<ParamExpr, TypeError> {
+        match expr.as_constant() {
+            Some(value) => self.ct_param(value.clone()),
+            None => Ok(self.param_context.intern(expr)),
         }
     }
 
+    /// `value` as a parameter expression: a type as its shape, closed or
+    /// not, and any other value as its constant.
     fn ct_param(&self, value: CtValue) -> Result<ParamExpr, TypeError> {
         match value {
             CtValue::Type(ty) => Ok(self.param_context.type_shape(ty)),
@@ -4690,7 +4688,7 @@ impl Checker {
         let (_, argument) = ParamDecl::aligned_pairs(&info.params, &arguments)
             .find(|(decl, _)| decl.name() == field)?;
         match argument {
-            TyArg::Val(_) => argument.binding(&self.param_context),
+            TyArg::Val(_) => argument.value_expr(),
             TyArg::Ty(ty) => Some(self.param_context.type_shape(ty.clone())),
             TyArg::Origin(_) => None,
         }
@@ -6733,7 +6731,8 @@ impl Checker {
         for (id, argument) in &environment.bound {
             match argument {
                 TyArg::Val(_) => {
-                    if let Some(value) = argument.binding(&self.param_context) {
+                    if let Some(value) = argument.value_expr() {
+                        let value = self.param_context.intern(&value);
                         match id.owner.strip_prefix(UNBOUND_BINDER_PREFIX) {
                             Some(erased) => bindings.bind_name(erased, value),
                             None => bindings.bind(id.clone(), value),
@@ -7118,7 +7117,7 @@ impl Checker {
         let value = match argument.as_deferred() {
             Some(_) if decl.is_origin_mutability_binder(&info.params) => self
                 .deferred_mutability_value(&info.params, arguments, decl)
-                .unwrap_or_else(|| argument.clone()),
+                .map_or_else(|| argument.clone(), TyArg::expr),
             _ => argument.clone(),
         };
         let context = &self.param_context;
@@ -7469,7 +7468,8 @@ fn argument_binding(
     operand: &TyArg,
 ) -> Result<ParamExpr, ParamError> {
     operand
-        .binding(context)
+        .value_expr()
+        .map(|value| context.intern(&value))
         .ok_or_else(|| ParamError::NotConstant(operand.to_string()))
 }
 

@@ -5022,7 +5022,7 @@ impl<'d> Instantiation<'d> {
                 && !decl.binds_callables()
                 && argument.as_deferred().is_none() =>
             {
-                let value = argument.binding(&self.context)?;
+                let value = self.context.intern(&argument.value_expr()?);
                 self.bindings.bind(id.clone(), value.clone());
                 Some(Bound::Value(value))
             }

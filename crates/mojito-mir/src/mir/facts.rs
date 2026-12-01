@@ -1376,7 +1376,7 @@ impl<'a> Flatten<'a> {
                         .expression(index.id())
                         .is_some_and(|index| !matches!(index.op, CheckedOp::Int(_))) =>
             {
-                argument.binding(&ParamContext::detached())
+                argument.value_expr()
             }
             _ => self
                 .value_binder_node(index.id())

@@ -2190,7 +2190,7 @@ impl Checker {
                     .iter()
                     .find(|(id, _)| id == decl.id())
             {
-                *argument = value.clone();
+                *argument = TyArg::expr(value.clone());
             }
         }
         instantiated
@@ -3527,7 +3527,7 @@ impl StructInfo {
         let values: Vec<_> = ParamDecl::aligned_pairs(&self.params, arguments)
             .filter_map(|(decl, argument)| match decl {
                 ParamDecl::Value { .. } if argument.as_bool().is_some() => {
-                    Some((decl.binder().id, argument.clone()))
+                    Some((decl.binder().id, argument.as_expr()?.clone()))
                 }
                 _ => None,
             })
@@ -3771,7 +3771,7 @@ fn instance_with_origin(
     instance: &Ty,
     id: mojito_types::origin::OriginParamId,
     origin: &mojito_types::origin::Origin,
-    mutability: impl Fn(&ParamDecl) -> TyArg,
+    mutability: impl Fn(&ParamDecl) -> ParamExpr,
 ) -> Ty {
     let Some((name, arguments)) = mojito_types::types::nominal_parts(instance) else {
         return instance.clone();
@@ -3795,7 +3795,7 @@ fn instance_with_origin(
                 TyArg::Origin(mojito_types::origin::Origin::Unbound),
             ) if *slot == id => TyArg::Origin(origin.clone()),
             (_, argument) if argument.as_deferred().is_some() && governing == Some(decl.id()) => {
-                mutability(decl)
+                TyArg::expr(mutability(decl))
             }
             _ => argument.clone(),
         })
@@ -3889,7 +3889,7 @@ struct SelectedConversion {
     own_decls: Vec<ParamDecl>,
     /// The value each of the constructor's own origin `mut=` binders takes
     /// from the origin the source binds it to.
-    own_mutabilities: Vec<(ParamId, TyArg)>,
+    own_mutabilities: Vec<(ParamId, ParamExpr)>,
     /// The origin each of the constructor's own origin binders takes from
     /// the source (`other: StringSpan[other_origin]`).
     own_origins: HashMap<mojito_types::origin::OriginParamId, mojito_types::origin::Origin>,

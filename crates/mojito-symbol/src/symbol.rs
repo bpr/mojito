@@ -271,11 +271,7 @@ pub fn member_table_name(ty: &Ty) -> Option<Cow<'_, str>> {
             let (_, arguments) = mojito_types::types::nominal_parts(&canonical)?;
             let arguments = arguments
                 .iter()
-                .map(|argument| {
-                    argument
-                        .binding(&ParamContext::detached())
-                        .map(InstanceArg::Value)
-                })
+                .map(|argument| argument.value_expr().map(InstanceArg::Value))
                 .collect::<Option<Vec<_>>>()?;
             Some(Cow::Owned(instance_symbol(
                 LangItem::Simd.linked(),

@@ -142,7 +142,7 @@ pub struct ParameterizedAssociatedType {
 pub struct AssociatedMember {
     pub template: Ty,
     pub types: Vec<(ParamRef, Ty)>,
-    pub values: Vec<(ParamRef, TyArg)>,
+    pub values: Vec<(ParamRef, ParamExpr)>,
 }
 
 /// Why [`StructDeclaration::associated_member`] cannot apply a member.
@@ -351,7 +351,7 @@ impl StructDeclaration {
                     (AssociatedParameter::Type(binder), TyArg::Ty(ty)) => {
                         types.push((binder.clone(), ty.clone()));
                     }
-                    (AssociatedParameter::Value(binder), argument) if argument.is_value() => {
+                    (AssociatedParameter::Value(binder), TyArg::Val(argument)) => {
                         values.push((binder.clone(), argument.clone()));
                     }
                     _ => return Some(Err(AssociatedLookupError::Mismatch)),
@@ -439,7 +439,7 @@ impl StructDeclaration {
                     && !decl.binds_callables()
                     && argument.as_deferred().is_none() =>
                 {
-                    bindings.bind(id.clone(), argument.binding(&context)?);
+                    bindings.bind(id.clone(), argument.value_expr()?);
                 }
                 _ => return None,
             }
@@ -453,8 +453,10 @@ impl StructDeclaration {
         for (binder, argument) in member.values {
             if argument.as_deferred().is_some() {
                 deferred.push((binder.id, argument));
+            } else if argument.is_placeholder() {
+                return None;
             } else {
-                bindings.bind(binder.id, argument.binding(&context)?);
+                bindings.bind(binder.id, argument);
             }
         }
         let template =
@@ -1434,7 +1436,12 @@ mod tests {
             Some(Ok(AssociatedMember {
                 template: over("BagIter", Origin::Param(OriginParamId(1))),
                 types: Vec::new(),
-                values: vec![(member_mut(), TyArg::value(CtValue::Bool(false)))],
+                values: vec![(
+                    member_mut(),
+                    ParamContext::detached()
+                        .constant(CtValue::Bool(false))
+                        .unwrap()
+                )],
             })),
         );
     }

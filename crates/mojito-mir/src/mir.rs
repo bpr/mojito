@@ -4562,7 +4562,7 @@ impl<'a> Flatten<'a> {
             return None;
         }
         let Some(expr) = argument.as_residual() else {
-            let constant = argument.binding(&ParamContext::detached())?;
+            let constant = argument.value_expr()?;
             return Some(self.param_value_register_at(site.clone(), None, constant));
         };
         if !matches!(expr.kind(), mojito_types::param_expr::ParamKind::DeclRef(_)) {

@@ -2964,7 +2964,7 @@ impl Checker {
             explicit
                 .mutabilities()
                 .iter()
-                .map(|bound| (&bound.id, &bound.value)),
+                .filter_map(|bound| Some((&bound.id, bound.value.as_expr()?))),
             explicit.origins(),
         );
         let immutable: Vec<_> = fixed

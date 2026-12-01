@@ -23,7 +23,7 @@ pub(in crate::checker) type BinderMutability<'a> =
 pub(in crate::checker) struct OriginBindings {
     pub(in crate::checker) origins:
         HashMap<mojito_types::origin::OriginParamId, mojito_types::origin::Origin>,
-    pub(in crate::checker) mutabilities: HashMap<mojito_types::origin::OriginParamId, TyArg>,
+    pub(in crate::checker) mutabilities: HashMap<mojito_types::origin::OriginParamId, ParamExpr>,
     /// The `mut=` binder of the bound list that governs each origin binder
     /// (`m` in `o: Origin[mut=m]`), whose read in a type binds with its
     /// origin ([`Self::govern`]).
@@ -32,7 +32,7 @@ pub(in crate::checker) struct OriginBindings {
     /// binder its parameter's slot reads (`Span[m, T, o]` against
     /// `Span[True, Int, origin_of(xs)]` binds `m` to `True`), by binder,
     /// until [`Self::govern`] learns which origin each governs.
-    pub(in crate::checker) read_mutabilities: HashMap<mojito_types::param_expr::ParamId, TyArg>,
+    pub(in crate::checker) read_mutabilities: HashMap<mojito_types::param_expr::ParamId, ParamExpr>,
 }
 
 impl OriginBindings {
@@ -141,7 +141,7 @@ impl OriginBindings {
         use mojito_types::origin::Origin;
         match origin {
             Origin::Param(id)
-                if self.mutabilities.get(id).and_then(TyArg::as_bool) == Some(false) =>
+                if self.mutabilities.get(id).and_then(ParamExpr::as_bool) == Some(false) =>
             {
                 self.origins
                     .get(id)
@@ -172,8 +172,7 @@ impl OriginBindings {
             |id| {
                 self.mutabilities
                     .get(&id)
-                    .cloned()
-                    .unwrap_or_else(|| value.clone())
+                    .map_or_else(|| value.clone(), |bound| TyArg::expr(bound.clone()))
             },
         )
     }
@@ -1229,13 +1228,14 @@ fn inferred_mut_argument(
     id: mojito_types::origin::OriginParamId,
     origin: &mojito_types::origin::Origin,
     binder_mutability: BinderMutability<'_>,
-) -> Option<TyArg> {
+) -> Option<ParamExpr> {
     use mojito_types::origin::{Mutability, Origin};
+    let context = mojito_types::param_expr::ParamContext::detached();
     if matches!(origin, Origin::Unbound) {
         return None;
     }
     if let Some(expression) = origin.symbolic_cast_mutability() {
-        return Some(TyArg::expr(expression.clone()));
+        return Some(context.argument_node(expression.clone()));
     }
     let symbolic = origin.uncast().binder_mutability().or_else(|| {
         matches!(origin.uncast().projection_base(), Origin::SelfParam)
@@ -1249,7 +1249,7 @@ fn inferred_mut_argument(
         Some(mutability) => mutability,
         None => symbolic.or_else(|| origin.static_mutability().map(Mutability::of))?,
     };
-    Some(TyArg::value(mutability.mut_argument()))
+    Some(context.value_argument(mutability.mut_argument()))
 }
 
 /// Whether `ty` is an application with a symbolic-cast origin argument

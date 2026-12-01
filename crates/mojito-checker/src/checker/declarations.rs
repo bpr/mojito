@@ -5490,11 +5490,9 @@ impl Checker {
                             pack.and_then(|pack| value_solutions.get(pack.trim_start_matches('*')))
                         })
                     {
-                        if let Some(held) = environment_value(value) {
-                            value_environment
-                                .insert(pname.trim_start_matches('*').to_string(), held);
-                        }
-                        tyargs.push(value.clone());
+                        value_environment
+                            .insert(pname.trim_start_matches('*').to_string(), value.clone());
+                        tyargs.push(TyArg::expr(value.clone()));
                     } else if let Some(value) = default {
                         let value = default_argument(
                             &self.param_context,
@@ -5504,8 +5502,10 @@ impl Checker {
                             ty,
                             pname,
                         )?;
-                        value_environment
-                            .insert(pname.trim_start_matches('*').to_string(), value.clone());
+                        if let Some(expr) = value.as_expr() {
+                            value_environment
+                                .insert(pname.trim_start_matches('*').to_string(), expr.clone());
+                        }
                         tyargs.push(value);
                     } else if callable_default.is_some() {
                         // A later default repeating this binder
@@ -5516,8 +5516,10 @@ impl Checker {
                             (decls, decl),
                             (&value_environment, &subst),
                         );
-                        value_environment
-                            .insert(pname.trim_start_matches('*').to_string(), value.clone());
+                        if let Some(expr) = value.as_expr() {
+                            value_environment
+                                .insert(pname.trim_start_matches('*').to_string(), expr.clone());
+                        }
                         tyargs.push(value);
                     } else {
                         let unsolved = decl.list_pack(decls).unwrap_or(decl);
@@ -5553,7 +5555,7 @@ impl Checker {
                             // elements materialize like collected ones.
                             _ => match value_solutions
                                 .get(pack_name)
-                                .and_then(TyArg::type_list_elements)
+                                .and_then(ParamExpr::type_list_elements)
                             {
                                 Some(elements) => TyArg::type_list(
                                     elements.iter().map(materialize_pack_element).collect(),
@@ -5688,7 +5690,9 @@ impl Checker {
                         } if binder.id == *decl.id() => bound_origin(id),
                         _ => None,
                     })?;
-                    Some(self.origin_mutability_slot(decl, &origin, None))
+                    Some(TyArg::expr(
+                        self.origin_mutability_slot(decl, &origin, None),
+                    ))
                 }
                 _ => view.next().flatten(),
             })
@@ -5893,7 +5897,7 @@ impl Checker {
         decls: &[ParamDecl],
         open: impl Fn(usize) -> bool,
         value_ty: impl Fn(usize, &Ty) -> Option<Ty>,
-    ) -> Result<HashMap<ParamId, TyArg>, TypeError> {
+    ) -> Result<HashMap<ParamId, ParamExpr>, TypeError> {
         let mut solutions = HashMap::new();
         for (index, decl) in decls.iter().enumerate() {
             let ParamDecl::Value {
@@ -5934,8 +5938,12 @@ impl Checker {
                 TyKind::ParamList(element) => mojito_types::types::trait_type_bound(element)
                     .filter(|available| self.traits_satisfy(available, bound))
                     .and_then(|_| match element.kind() {
-                        TyKind::Trait(traits) => Some(TyArg::value(CtValue::Trait(traits.clone()))),
-                        TyKind::Dependent(forwarded) => Some(TyArg::expr(forwarded.expr().clone())),
+                        TyKind::Trait(traits) => {
+                            Some(ParamExpr::of_value(CtValue::Trait(traits.clone())))
+                        }
+                        TyKind::Dependent(forwarded) => {
+                            Some(self.param_context.argument_node(forwarded.expr().clone()))
+                        }
                         _ => None,
                     }),
                 _ => None,
@@ -5963,7 +5971,7 @@ impl Checker {
         decls: &[ParamDecl],
         bound: &[Vec<(usize, &mojito_ast::ast::ParamArg)>],
         open: impl Fn(usize) -> bool,
-        solutions: &mut HashMap<ParamId, TyArg>,
+        solutions: &mut HashMap<ParamId, ParamExpr>,
     ) {
         let open_trait_binder = |binder: &ParamRef| {
             decls
@@ -6007,7 +6015,7 @@ impl Checker {
                 {
                     solutions
                         .entry(binder.id.clone())
-                        .or_insert_with(|| TyArg::value(CtValue::Trait(traits)));
+                        .or_insert_with(|| ParamExpr::of_value(CtValue::Trait(traits)));
                 }
             };
             for (expected, actual) in expected.params.iter().zip(&actual.params) {
@@ -6060,12 +6068,9 @@ impl Checker {
             .resolve_param_arg(&decls[position], argument)
             .ok()?
             .value;
-        if !value.is_value() {
-            return None;
-        }
         let context = &self.param_context;
         let mut bindings = mojito_types::param_expr::ParamBindings::new();
-        bindings.bind(binder.id.clone(), value.binding(context)?);
+        bindings.bind(binder.id.clone(), context.intern(&value.value_expr()?));
         mojito_types::types::replace_parameters(context, ty, &bindings, 0).ok()
     }
 
@@ -6097,7 +6102,7 @@ impl Checker {
         &self,
         decls: &[ParamDecl],
         bound: &[Vec<(usize, &mojito_ast::ast::ParamArg)>],
-        solutions: &mut HashMap<String, TyArg>,
+        solutions: &mut HashMap<String, ParamExpr>,
     ) {
         for (decl, arguments) in decls.iter().zip(bound) {
             if let (ParamDecl::Value { .. }, Some(declared)) = (decl, decl.value_element_ty())
@@ -6456,7 +6461,7 @@ impl Checker {
         &self,
         pty: &Ty,
         subst: &TySubst,
-        values: &HashMap<String, TyArg>,
+        values: &HashMap<String, ParamExpr>,
     ) -> Result<Ty, TypeError> {
         let expected = self.resolve_assoc_ty(&substitute(pty, subst));
         if values.is_empty() {
@@ -6616,7 +6621,7 @@ impl Checker {
                     && decl.is_origin_mutability_binder(&declared)
                     && let Some(value) = solved.get(decl.name())
                 {
-                    *argument = value.clone();
+                    *argument = TyArg::expr(value.clone());
                 }
             }
         }
@@ -6681,8 +6686,8 @@ impl Checker {
             values: ParamDecl::aligned_pairs(decls, arguments)
                 .zip(&defined)
                 .filter_map(|((decl, argument), defined)| match (decl, argument) {
-                    (ParamDecl::Value { name, .. }, TyArg::Val(_)) if *defined => {
-                        Some((name.clone(), argument.clone()))
+                    (ParamDecl::Value { name, .. }, TyArg::Val(value)) if *defined => {
+                        Some((name.clone(), value.clone()))
                     }
                     _ => None,
                 })
@@ -7101,14 +7106,14 @@ fn bind_pack(
     decl: &ParamDecl,
     value: TyArg,
     tyargs: &mut Vec<TyArg>,
-    environment: &mut HashMap<String, TyArg>,
+    environment: &mut HashMap<String, ParamExpr>,
 ) {
     let (Some(list), Some(pack_value)) = (ParamDecl::pack_list(decls, decl), decl.pack_value())
     else {
-        if value.is_value() {
+        if let Some(expr) = value.as_expr() {
             environment.insert(
                 decl.name().trim_start_matches('*').to_string(),
-                value.clone(),
+                expr.clone(),
             );
         }
         tyargs.push(value);
@@ -7119,9 +7124,12 @@ fn bind_pack(
     {
         *placeholder = value.clone();
     }
-    if value.is_value() {
-        environment.insert(list.name().to_string(), value.clone());
-        environment.insert(decl.name().trim_start_matches('*').to_string(), value);
+    if let Some(expr) = value.as_expr() {
+        environment.insert(list.name().to_string(), expr.clone());
+        environment.insert(
+            decl.name().trim_start_matches('*').to_string(),
+            expr.clone(),
+        );
     }
     tyargs.push(TyArg::value(pack_value));
 }
@@ -7135,22 +7143,11 @@ fn listed_type(argument: &TyArg) -> Option<&Ty> {
     }
 }
 
-/// The value a solved argument binds in a declaration's environment of
-/// earlier arguments: a type as the type value it is, a value itself, and
-/// an origin none.
-fn environment_value(argument: &TyArg) -> Option<TyArg> {
-    match argument {
-        TyArg::Ty(ty) => Some(TyArg::value(CtValue::Type(ty.clone()))),
-        TyArg::Val(_) => Some(argument.clone()),
-        TyArg::Origin(_) => None,
-    }
-}
-
 /// Solve each value binder a default's type determines (`def g[t: T =
 /// T[n=4]()]` over an infer-only `n`) into `solutions`.
 fn solve_value_binders_from_defaults<'a>(
     decls: impl IntoIterator<Item = &'a ParamDecl>,
-    solutions: &mut HashMap<String, TyArg>,
+    solutions: &mut HashMap<String, ParamExpr>,
 ) {
     for decl in decls {
         if let ParamDecl::Value {
@@ -7193,7 +7190,7 @@ fn default_argument(
     params: &mojito_types::param_expr::ParamContext,
     decls: &[ParamDecl],
     value: &ParamExpr,
-    environment: &HashMap<String, TyArg>,
+    environment: &HashMap<String, ParamExpr>,
     ty: &Ty,
     name: &str,
 ) -> Result<TyArg, TypeError> {
@@ -7268,7 +7265,7 @@ fn omitted_callable_value(
     params: &mojito_types::param_expr::ParamContext,
     generic: &dyn Fn(&str) -> Option<Ty>,
     (decls, decl): (&[ParamDecl], &ParamDecl),
-    bound: (&HashMap<String, TyArg>, &TySubst),
+    bound: (&HashMap<String, ParamExpr>, &TySubst),
 ) -> TyArg {
     match decl {
         ParamDecl::Value {
@@ -7287,15 +7284,15 @@ fn omitted_callable_value(
 fn environment_bindings(
     params: &mojito_types::param_expr::ParamContext,
     decls: &[ParamDecl],
-    environment: &HashMap<String, TyArg>,
+    environment: &HashMap<String, ParamExpr>,
 ) -> mojito_types::param_expr::ParamBindings {
     let mut bindings = mojito_types::param_expr::ParamBindings::new();
     for decl in decls {
         if let Some(argument) = environment
             .get(decl.spelling())
-            .and_then(|argument| argument.binding(params))
+            .filter(|argument| !argument.is_placeholder())
         {
-            bindings.bind(decl.id().clone(), argument);
+            bindings.bind(decl.id().clone(), params.intern(argument));
         }
     }
     bindings
@@ -7308,7 +7305,7 @@ fn callable_default_value(
     generic: &dyn Fn(&str) -> Option<Ty>,
     decls: &[ParamDecl],
     (default, ty): (&CallableDefault, &Ty),
-    (environment, subst): (&HashMap<String, TyArg>, &TySubst),
+    (environment, subst): (&HashMap<String, ParamExpr>, &TySubst),
 ) -> Option<TyArg> {
     match default {
         CallableDefault::Symbol(symbol) => {
@@ -7317,7 +7314,7 @@ fn callable_default_value(
             for (id, ty) in subst {
                 bindings.bind_type(id.clone(), ty.clone());
             }
-            binds_every_read(params, decls, &value, (environment, subst))
+            binds_every_read(decls, &value, (environment, subst))
                 .then(|| {
                     mojito_types::types::replace_argument_parameters(params, &value, &bindings)
                 })
@@ -7326,13 +7323,11 @@ fn callable_default_value(
         CallableDefault::Parameter(earlier) => environment
             .get(&*earlier.name)
             .filter(|value| {
-                matches!(value.as_value(), Some(CtValue::FuncSymbol(_)))
-                    || value
-                        .as_residual()
-                        .and_then(ParamExpr::as_decl_ref)
-                        .is_some()
+                matches!(value.as_constant(), Some(CtValue::FuncSymbol(_)))
+                    || value.as_decl_ref().is_some()
             })
-            .cloned(),
+            .cloned()
+            .map(TyArg::expr),
         CallableDefault::If {
             condition,
             then_value,
@@ -7348,7 +7343,7 @@ fn callable_default_value(
                 // lazily, upstream's `POC::Cond` over the two arms.
                 _ => {
                     let read = TyArg::expr(condition.clone());
-                    if !binds_every_read(params, decls, &read, (environment, subst)) {
+                    if !binds_every_read(decls, &read, (environment, subst)) {
                         return None;
                     }
                     let bindings = environment_bindings(params, decls, environment);
@@ -7409,16 +7404,15 @@ fn open_specialization(
 /// in `subst`, a value binder in `environment`, as a constant or a residual
 /// over the caller's binders.
 fn binds_every_read(
-    params: &mojito_types::param_expr::ParamContext,
     decls: &[ParamDecl],
     value: &TyArg,
-    (environment, subst): (&HashMap<String, TyArg>, &TySubst),
+    (environment, subst): (&HashMap<String, ParamExpr>, &TySubst),
 ) -> bool {
     let bound = |earlier: &ParamDecl| match earlier {
         ParamDecl::Type { id, .. } => subst.contains_key(id),
         _ => environment
             .get(earlier.spelling())
-            .is_some_and(|argument| argument.binding(params).is_some()),
+            .is_some_and(|argument| !argument.is_placeholder()),
     };
     decls
         .iter()
@@ -7679,11 +7673,11 @@ impl Checker {
                 );
                 resolved.value
             } else if let Some(solved) = trait_solutions.get(decl.id()) {
-                solved.clone()
+                TyArg::expr(solved.clone())
             } else if let ParamDecl::Value { name: pname, .. } = decl
                 && let Some(solved) = value_solutions.get(pname)
             {
-                solved.clone()
+                TyArg::expr(solved.clone())
             } else if open(index)
                 && let ParamDecl::Value { .. } = decl
             {
@@ -7747,13 +7741,13 @@ impl Checker {
             if let (ParamDecl::Type { id, .. }, TyArg::Ty(t)) = (decl, &tyarg) {
                 subst.insert(id.clone(), t.clone());
             }
-            tyargs.push(tyarg);
-            if let Some(value) = tyargs.last().filter(|value| value.is_value()) {
+            if let Some(value) = tyarg.as_expr() {
                 value_environment.insert(
                     decl.name().trim_start_matches('*').to_string(),
                     value.clone(),
                 );
             }
+            tyargs.push(tyarg);
         }
         // A `_` the arguments solved is the attribute of what it binds.
         if solve_open && let Some(unbound) = unbound {

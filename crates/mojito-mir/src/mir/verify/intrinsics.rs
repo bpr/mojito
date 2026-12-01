@@ -206,7 +206,6 @@ pub(super) fn generic_argument_maps(
     declarations: &[ParamDecl],
     arguments: &[TyArg],
 ) -> Result<GenericArgumentMaps, String> {
-    let context = mojito_types::param_expr::ParamContext::detached();
     let mut types = HashMap::new();
     let mut values = HashMap::new();
     for (declaration, argument) in declarations.iter().zip(arguments) {
@@ -225,7 +224,7 @@ pub(super) fn generic_argument_maps(
                 ParamDecl::Value { .. } | ParamDecl::Type { variadic: true, .. },
                 argument @ TyArg::Val(_),
             ) => {
-                if let Some(value) = argument.binding(&context) {
+                if let Some(value) = argument.value_expr() {
                     values.insert(name, value);
                 }
             }

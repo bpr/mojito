@@ -157,7 +157,8 @@ impl Checker {
                         .position(|candidate| candidate.id() == binder.id())
                     && arguments[slot].as_deferred().is_some()
                 {
-                    arguments[slot] = self.origin_mutability_slot(binder, &bound, None);
+                    arguments[slot] =
+                        TyArg::expr(self.origin_mutability_slot(binder, &bound, None));
                 }
                 if rebase_origins {
                     arguments[index] = TyArg::Origin(bound);

@@ -3770,7 +3770,7 @@ impl Checker {
                     (ParamDecl::Type { variadic: true, .. }, TyArg::Val(_))
                         if argument.is_parameter_list() =>
                     {
-                        argument.binding(&self.param_context)?
+                        argument.value_expr()?
                     }
                     // A pack's visible binder is its zero-sized
                     // `ParameterList` or `TypeList`.
@@ -5570,10 +5570,7 @@ impl Checker {
             .flatten()
         {
             None => Some(trait_value.clone()),
-            Some(value)
-                if value.as_residual().is_some()
-                    || value.binding(&self.param_context).is_some() =>
-            {
+            Some(value) if value.as_residual().is_some() || value.value_expr().is_some() => {
                 Some(value)
             }
             Some(_) => None,
@@ -6248,24 +6245,24 @@ impl Checker {
         if !mojito_types::types::mentions(&ty, &names_element) {
             return ty;
         }
-        let values: HashMap<String, TyArg> = scopes
+        let values: HashMap<String, ParamExpr> = scopes
             .iter()
             .flat_map(|(decls, arguments)| decls.iter().zip(arguments.iter()))
             .filter(|(decl, _)| !decl.is_type_pack())
             .filter_map(|(decl, argument)| {
                 let name = decl.spelling().to_string();
                 match argument {
-                    TyArg::Val(_) => Some((name, argument.clone())),
+                    TyArg::Val(value) => Some((name, value.clone())),
                     TyArg::Ty(ty)
                         if let TyKind::Param { binder, .. } = ty.kind()
                             && binder.name.starts_with('*') =>
                     {
                         self.pack_reference(&binder.name)
-                            .map(|reference| (name, TyArg::expr(reference)))
+                            .map(|reference| (name, self.param_context.argument_node(reference)))
                     }
                     // A pack bound to a list computed from other packs.
                     TyArg::Ty(ty) if let Some(list) = mojito_types::types::list_spread(ty) => {
-                        Some((name, TyArg::expr(list.clone())))
+                        Some((name, self.param_context.argument_node(list.clone())))
                     }
                     TyArg::Ty(_) | TyArg::Origin(_) => None,
                 }

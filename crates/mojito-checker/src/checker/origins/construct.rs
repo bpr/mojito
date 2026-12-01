@@ -64,7 +64,7 @@ impl CalleeBinders {
 #[derive(Clone, Copy)]
 pub(in crate::checker) struct StructApplication<'a> {
     pub(in crate::checker) origins: &'a [super::super::BoundOrigin],
-    pub(in crate::checker) mutabilities: &'a [(mojito_types::param_expr::ParamId, TyArg)],
+    pub(in crate::checker) mutabilities: &'a [(mojito_types::param_expr::ParamId, ParamExpr)],
     pub(in crate::checker) own: &'a [(OriginParamId, Origin)],
 }
 
@@ -122,7 +122,7 @@ pub(in crate::checker) fn declared_origin_binders(
 /// Origin[mut=m]`).
 pub(in crate::checker) fn bracket_mutable_binders<'a>(
     decls: &[ParamDecl],
-    mutabilities: impl IntoIterator<Item = (&'a mojito_types::param_expr::ParamId, &'a TyArg)>,
+    mutabilities: impl IntoIterator<Item = (&'a mojito_types::param_expr::ParamId, &'a ParamExpr)>,
     origins: &[super::super::BoundOrigin],
 ) -> Vec<OriginParamId> {
     let governor = |decl: &ParamDecl| match decl {
@@ -258,7 +258,7 @@ impl ConstructorOriginBindings {
             {
                 self.bound
                     .mutabilities
-                    .insert(*origin, TyArg::value(CtValue::Bool(false)));
+                    .insert(*origin, ParamExpr::of_value(CtValue::Bool(false)));
             }
         }
     }
@@ -344,7 +344,12 @@ impl ConstructorOriginBindings {
         id: OriginParamId,
         owner_mutability: &dyn Fn(mojito_types::origin::OwnerId) -> Mutability,
     ) -> Option<Mutability> {
-        if let Some(mutable) = self.bound.mutabilities.get(&id).and_then(TyArg::as_bool) {
+        if let Some(mutable) = self
+            .bound
+            .mutabilities
+            .get(&id)
+            .and_then(ParamExpr::as_bool)
+        {
             return Some(Mutability::of(mutable));
         }
         if let Some((origin, mutability)) = self.pointer_binding(id) {
@@ -411,7 +416,7 @@ impl ConstructorOriginBindings {
                 self.bound.origins.insert(id, origin);
                 self.bound
                     .mutabilities
-                    .insert(id, TyArg::value(mutability.mut_argument()));
+                    .insert(id, ParamExpr::of_value(mutability.mut_argument()));
                 Ok(())
             }
             Some(existing) if existing == (origin, mutability) => Ok(()),
@@ -509,13 +514,15 @@ impl Checker {
                     });
                     governed.map_or_else(
                         || TyArg::deferred(decl.binder()),
-                        |id| match bracket.get(&source(id)) {
-                            Some(origin) => self.call_mutability_slot(decl, origin, None),
-                            None => self.call_mutability_slot(
-                                decl,
-                                &origin(id).unwrap_or(Origin::Unbound),
-                                bound(id),
-                            ),
+                        |id| {
+                            TyArg::expr(match bracket.get(&source(id)) {
+                                Some(origin) => self.call_mutability_slot(decl, origin, None),
+                                None => self.call_mutability_slot(
+                                    decl,
+                                    &origin(id).unwrap_or(Origin::Unbound),
+                                    bound(id),
+                                ),
+                            })
                         },
                     )
                 }
@@ -543,14 +550,15 @@ impl Checker {
         decl: &ParamDecl,
         origin: &Origin,
         bound: Option<Mutability>,
-    ) -> TyArg {
+    ) -> ParamExpr {
+        let context = mojito_types::param_expr::ParamContext::detached();
         match self.decided_slot_mutability(origin, bound) {
-            Some(Mutability::Mutable) => TyArg::value(CtValue::Bool(true)),
-            Some(Mutability::Immutable) => TyArg::value(CtValue::Bool(false)),
+            Some(Mutability::Mutable) => context.value_argument(CtValue::Bool(true)),
+            Some(Mutability::Immutable) => context.value_argument(CtValue::Bool(false)),
             Some(Mutability::Param(id))
                 if let Some(read) = self.origin_mutability_binder_read(id) =>
             {
-                TyArg::expr(read)
+                context.argument_node(read)
             }
             // A bare `ref` argument's implicit binder, which no `mut=`
             // binder in scope names, holds as its own read, as upstream's
@@ -560,11 +568,11 @@ impl Checker {
             Some(Mutability::Param(id))
                 if id.is_reference_binder() || self.is_bare_origin_binder(id) =>
             {
-                TyArg::value(Mutability::Param(id).mut_argument())
+                context.value_argument(Mutability::Param(id).mut_argument())
             }
             Some(Mutability::Param(_)) | None => origin.symbolic_cast_mutability().map_or_else(
-                || TyArg::deferred(decl.binder()),
-                |read| TyArg::expr(read.clone()),
+                || context.placeholder(CtValue::Deferred(decl.binder())),
+                |read| context.argument_node(read.clone()),
             ),
         }
     }
@@ -638,7 +646,7 @@ impl Checker {
         decls: &[ParamDecl],
         arguments: &[TyArg],
         decl: &ParamDecl,
-    ) -> Option<TyArg> {
+    ) -> Option<ParamExpr> {
         let (_, TyArg::Origin(origin)) =
             ParamDecl::aligned_pairs(decls, arguments).find(|(candidate, _)| {
                 matches!(candidate, ParamDecl::Origin {
@@ -659,7 +667,7 @@ impl Checker {
         &self,
         decls: &[ParamDecl],
         bindings: &ConstructorOriginBindings,
-    ) -> Vec<(mojito_types::param_expr::ParamId, TyArg)> {
+    ) -> Vec<(mojito_types::param_expr::ParamId, ParamExpr)> {
         ParamDecl::mutability_binders(decls)
             .filter_map(|decl| {
                 let governed = decls.iter().find_map(|candidate| match candidate {
@@ -698,7 +706,7 @@ impl Checker {
         &self,
         decls: &[ParamDecl],
         bindings: &ConstructorOriginBindings,
-    ) -> Vec<(String, TyArg)> {
+    ) -> Vec<(String, ParamExpr)> {
         self.own_origin_mutabilities(decls, bindings)
             .into_iter()
             .filter(|(_, value)| value.as_deferred().is_none())
@@ -720,13 +728,13 @@ impl Checker {
         decls: &[ParamDecl],
         view: impl IntoIterator<Item = TyArg>,
         origins: impl IntoIterator<Item = Origin>,
-        explicit: &[(mojito_types::param_expr::ParamId, TyArg)],
+        explicit: &[(mojito_types::param_expr::ParamId, ParamExpr)],
     ) -> Vec<TyArg> {
         ParamDecl::place_origins_with(decls, view, origins, |decl, origin| {
-            explicit.iter().find(|(id, _)| id == decl.id()).map_or_else(
+            TyArg::expr(explicit.iter().find(|(id, _)| id == decl.id()).map_or_else(
                 || self.origin_mutability_slot(decl, origin, None),
                 |(_, value)| value.clone(),
-            )
+            ))
         })
     }
 
@@ -790,7 +798,7 @@ impl Checker {
                         if let Some((_, value)) =
                             bracket.mutabilities.iter().find(|(id, _)| id == decl.id())
                         {
-                            return value.clone();
+                            return TyArg::expr(value.clone());
                         }
                         let bound = info
                             .origin_decls()
@@ -807,7 +815,7 @@ impl Checker {
                                     self.owner_reference_mutability(owner)
                                 })
                             });
-                        self.origin_mutability_slot(decl, origin, bound)
+                        TyArg::expr(self.origin_mutability_slot(decl, origin, bound))
                     },
                 )
             }
@@ -1091,7 +1099,7 @@ impl Checker {
             bindings
                 .bound
                 .mutabilities
-                .insert(id, TyArg::value(mutability.mut_argument()));
+                .insert(id, ParamExpr::of_value(mutability.mut_argument()));
         }
         for (index, actual) in bound {
             let Some(pattern) = params.get(*index) else {
@@ -1313,14 +1321,14 @@ impl Checker {
         decl: &ParamDecl,
         origin: &Origin,
         bound: Option<Mutability>,
-    ) -> TyArg {
+    ) -> ParamExpr {
         match self.origin_mutability_slot(decl, origin, bound) {
             value
                 if value.as_deferred().is_some()
                     && let Some(Mutability::Param(id)) =
                         self.decided_slot_mutability(origin, bound) =>
             {
-                TyArg::value(Mutability::Param(id).mut_argument())
+                ParamExpr::of_value(Mutability::Param(id).mut_argument())
             }
             value => value,
         }
@@ -1577,7 +1585,7 @@ fn bind_callable_tail_pattern(
                                 .bound
                                 .read_mutabilities
                                 .entry(reference.id.clone())
-                                .or_insert_with(|| TyArg::value(CtValue::Bool(mutable)));
+                                .or_insert_with(|| ParamExpr::of_value(CtValue::Bool(mutable)));
                         }
                     }
                     _ => {}

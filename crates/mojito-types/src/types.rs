@@ -497,9 +497,22 @@ impl AddressSpaceSlot {
 
     /// [`AddressSpaceSlot::argument`], consuming the slot.
     pub fn into_argument(self) -> TyArg {
+        TyArg::expr(self.into_parameter())
+    }
+
+    /// The parameter expression a binder bound to this slot takes: a known
+    /// space's `AddressSpace` constant, or a symbolic slot's expression.
+    pub fn parameter(&self) -> ParamExpr {
+        self.clone().into_parameter()
+    }
+
+    /// [`AddressSpaceSlot::parameter`], consuming the slot.
+    pub fn into_parameter(self) -> ParamExpr {
         match self {
-            Self::Known(space) => TyArg::value(address_space_value(space)),
-            Self::Expr(space) => TyArg::expr(space),
+            Self::Known(space) => {
+                ParamContext::detached().value_argument(address_space_value(space))
+            }
+            Self::Expr(space) => ParamContext::detached().argument_node(space),
         }
     }
 
@@ -4999,13 +5012,7 @@ impl PartialEq for TyArg {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Ty(left), Self::Ty(right)) => left == right,
-            (Self::Val(left), Self::Val(right)) => {
-                match (left.as_constant(), right.as_constant()) {
-                    (Some(left), Some(right)) => crate::param_expr::identity_eq(left, right),
-                    (None, None) => left == right,
-                    _ => false,
-                }
-            }
+            (Self::Val(left), Self::Val(right)) => crate::param_expr::same_parameter(left, right),
             (Self::Origin(left), Self::Origin(right)) => left == right,
             _ => false,
         }
@@ -5102,34 +5109,24 @@ impl TyArg {
     /// is known, each a value argument (a type element as its type);
     /// `None` for any other argument.
     pub fn value_list_elements(&self) -> Option<Vec<Self>> {
-        let Self::Val(expr) = self else {
-            return None;
-        };
-        match expr.as_constant() {
-            Some(CtValue::Tuple(values)) => Some(values.iter().cloned().map(Self::held).collect()),
-            None if is_list_expr(expr) => ParamContext::detached()
-                .list_elements(expr)
-                .ok()
-                .flatten()
-                .map(|elements| {
-                    elements
-                        .into_iter()
-                        .map(|element| {
-                            if *element.meta() == MetaTy::Type {
-                                Self::held(CtValue::Type(DependentType::resolve(element)))
-                            } else {
-                                Self::expr(element)
-                            }
-                        })
-                        .collect()
-                }),
-            _ => None,
-        }
+        self.as_expr()?
+            .value_list_elements()
+            .map(|elements| elements.into_iter().map(Self::Val).collect())
     }
 
     /// The value argument a binder no argument decides yet holds.
     pub fn deferred(binder: ParamRef) -> Self {
         Self::held(CtValue::Deferred(binder))
+    }
+
+    /// The parameter expression this value argument holds, a placeholder's
+    /// constant node included, as upstream binds a parameter to one typed
+    /// attribute; `None` for a type or origin argument.
+    pub const fn as_expr(&self) -> Option<&ParamExpr> {
+        match self {
+            Self::Val(expr) => Some(expr),
+            Self::Ty(_) | Self::Origin(_) => None,
+        }
     }
 
     /// Whether this is a value argument.
@@ -5166,10 +5163,7 @@ impl TyArg {
     /// closed value or placeholder it holds, or the type of a type node,
     /// closed or not. `None` for any other residual.
     pub fn spelled_value(&self) -> Option<std::borrow::Cow<'_, CtValue>> {
-        self.as_value().map(std::borrow::Cow::Borrowed).or_else(|| {
-            self.as_type_value()
-                .map(|ty| std::borrow::Cow::Owned(CtValue::Type(ty.clone())))
-        })
+        self.as_expr()?.spelled_value()
     }
 
     /// The binder whose deferred slot this value argument is.
@@ -5193,9 +5187,10 @@ impl TyArg {
         matches!(self.as_value(), Some(CtValue::RemovedArg))
     }
 
-    /// The parameter expression this value argument denotes: a residual
-    /// itself, a closed value its constant, a type its shape. `None` for a
-    /// placeholder, an open list of values, or a type or origin argument.
+    /// The parameter expression this value argument denotes, the one a
+    /// value binder bound to it takes: a residual itself, a closed value its
+    /// constant, a type its shape. `None` for a placeholder or a type or
+    /// origin argument.
     pub fn value_expr(&self) -> Option<ParamExpr> {
         match self {
             Self::Val(expr)
@@ -5210,34 +5205,9 @@ impl TyArg {
         }
     }
 
-    /// The expression a value binder bound to this argument takes, interned
-    /// in `context`: a residual itself, a closed value its constant. `None`
-    /// for a placeholder, an open type or aggregate, or a type or origin
-    /// argument.
-    pub fn binding(&self, context: &ParamContext) -> Option<ParamExpr> {
-        match self {
-            Self::Val(expr) if expr.as_constant().is_some_and(ct_value_is_symbolic) => None,
-            Self::Val(expr) => Some(context.intern(expr)),
-            Self::Ty(_) | Self::Origin(_) => None,
-        }
-    }
-
     /// The element types of a type pack's element list, closed or not.
     pub fn type_list_elements(&self) -> Option<Vec<Ty>> {
-        let Self::Val(expr) = self else {
-            return None;
-        };
-        match expr.as_constant() {
-            Some(CtValue::Tuple(values)) => values
-                .iter()
-                .map(|value| match value {
-                    CtValue::Type(ty) => Some(ty.clone()),
-                    _ => None,
-                })
-                .collect(),
-            Some(_) => None,
-            None => residual_type_list(expr),
-        }
+        self.as_expr()?.type_list_elements()
     }
 
     /// Whether this value argument is a pack's visible binder's value
@@ -5333,22 +5303,13 @@ impl TyArg {
     /// upstream's attribute over a parameter is, and any other value its
     /// constant node, a placeholder's built by [`ParamContext::placeholder`].
     fn held(value: CtValue) -> Self {
-        let context = ParamContext::detached();
-        Self::Val(match value {
-            CtValue::Type(ty) => context.type_shape(ty),
-            value => context.placeholder(value),
-        })
+        Self::Val(ParamContext::detached().value_argument(value))
     }
 
-    /// The value argument holding the node `expr`: a constant or a type node
-    /// remade by [`Self::held`], so a closed one has its value's meta and a
-    /// closed type node is its constant type; any other residual as it is.
+    /// The value argument holding the node `expr`, as
+    /// [`ParamContext::argument_node`] remakes it.
     fn held_expr(expr: ParamExpr) -> Self {
-        match expr.kind() {
-            ParamKind::Constant(value) => Self::held(value.clone()),
-            ParamKind::TypeShape(ty) => Self::held(CtValue::Type(ty.clone())),
-            _ => Self::Val(expr),
-        }
+        Self::Val(ParamContext::detached().argument_node(expr))
     }
 }
 
@@ -6102,7 +6063,7 @@ pub fn defer_mutability_reads<'a>(
 /// binder read ([`crate::origin::Mutability::mut_argument`]) is.
 pub fn bind_mutability_reads<'a>(
     ty: &Ty,
-    bound: &[(crate::param_expr::ParamId, TyArg)],
+    bound: &[(crate::param_expr::ParamId, ParamExpr)],
     decls_of: &impl Fn(&str) -> Option<&'a [ParamDecl]>,
 ) -> Ty {
     if bound.is_empty() {
@@ -6119,7 +6080,7 @@ pub fn bind_mutability_reads<'a>(
                     bound
                         .iter()
                         .find(|(id, _)| *id == read.id)
-                        .map(|(_, value)| value.clone())
+                        .map(|(_, value)| TyArg::expr(value.clone()))
                 }
                 _ => None,
             })
@@ -9176,7 +9137,7 @@ fn symbolic_in(ty: &Ty, keyed: bool) -> bool {
 
 /// The element types of the open type list `expr` is
 /// ([`ParamContext::type_list`]'s tabulation), when its length is known.
-fn residual_type_list(expr: &ParamExpr) -> Option<Vec<Ty>> {
+pub(crate) fn residual_type_list(expr: &ParamExpr) -> Option<Vec<Ty>> {
     if *expr.meta() != MetaTy::type_list() {
         return None;
     }
@@ -9191,7 +9152,7 @@ fn residual_type_list(expr: &ParamExpr) -> Option<Vec<Ty>> {
 
 /// Whether `expr` is a parameter list: one typed as a list, or a list
 /// literal, whose elements may differ in kind ([`ParamContext::value_list`]).
-fn is_list_expr(expr: &ParamExpr) -> bool {
+pub(crate) fn is_list_expr(expr: &ParamExpr) -> bool {
     matches!(expr.meta(), MetaTy::ParamList(_))
         || matches!(expr.kind(), ParamKind::ListLiteral { .. })
 }

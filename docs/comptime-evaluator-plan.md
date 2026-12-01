@@ -437,7 +437,8 @@ stored it, through `ParamExpr::into_held_value`, which D7 deleted
       the constant its value alone types (`PACKAGE_FORMAT` 293). R2755's
       divergence covers the declared attribute type it keeps none of.
     - Declarations' environment maps, `trait_solutions`, and reflection's
-      answers hold a `TyArg`, as the solved maps do, until R2766.
+      answers hold a `TyArg`, as the solved maps do; R2766 (2026-12-01)
+      makes them `ParamExpr`.
     - `TyArg::value_list` builds a value pack's list of its elements'
       arguments, which R2754 retargets to the tabulation.
     - Four matches read a residual element of a closed aggregate and are
@@ -478,7 +479,8 @@ stored it, through `ParamExpr::into_held_value`, which D7 deleted
     - `ct_bindings` still leaves out a constant holding an application
       unevaluated, as `ParamContext::constant` rejects it, until R2152.
     - `AssociatedMember::values` and `bind_mutability_reads`' bound list
-      hold a `TyArg`, as the checker's maps do, until R2766.
+      hold a `TyArg`, as the checker's maps do; R2766 (2026-12-01) makes
+      them `ParamExpr`.
   - **F (landed, 2026-11-30, R2754).** An open type list has one form,
     the tabulation `ParamContext::type_list` builds
     (`param_list.tabulate(n, [idx] type_sequence[…][idx])`), displayed
@@ -535,6 +537,17 @@ stored it, through `ParamExpr::into_held_value`, which D7 deleted
     oracle answers a `ParamExpr`. Output, instance names, and MIR text are
     unchanged; `PACKAGE_FORMAT` 298. A closed argument's attribute type is
     R2769's divergence.
+  - **B's maps (landed, 2026-12-01, R2766).** A solution is one
+    `ParamExpr`, as upstream's unifier binds a parameter to one typed
+    attribute: the solved maps B kept as `TyArg`, the maps C and E kept
+    for the same reason (the declarations' environment and
+    `trait_solutions`, reflection's answers, an origin's `mut=` slot,
+    `AssociatedMember::values`, `bind_mutability_reads`' bound list),
+    hold the node. `ParamContext::value_argument` and `argument_node`
+    build it as `TyArg::value` and `TyArg::expr` hold it.
+    `ParamBindings::from_named_arguments` and `TyArg::binding` are gone:
+    `from_named_values` binds no placeholder, and a binder bound to an
+    argument takes its `value_expr`. Output is unchanged.
 - Common probes for every step, each printing as before: the
   `assets/ok` fixtures `application_type_pack`, `application_value_pack`,
   `application_struct_parameter`, `dependent_struct_value_parameter`,

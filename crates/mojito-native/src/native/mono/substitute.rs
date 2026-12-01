@@ -1339,7 +1339,7 @@ fn declared_associated_type(
     for (binder, argument) in member.values {
         if argument.as_deferred().is_some() {
             deferred.push((binder.id, argument));
-        } else if let Some(binding) = argument_binding(&argument) {
+        } else if let Some(binding) = expr_binding(&argument) {
             member_bindings.values.insert(binder, binding);
         }
     }

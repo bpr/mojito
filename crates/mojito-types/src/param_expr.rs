@@ -138,6 +138,29 @@ impl ParamContext {
         self.make(MetaTy::of_value(&value), ParamKind::Constant(value))
     }
 
+    /// The node a value argument holding `value` holds, a solution's as
+    /// upstream's unifier binds one typed attribute: a type with a free
+    /// parameter its type node ([`Self::type_shape`]), and any other value,
+    /// a placeholder included, its constant node ([`Self::placeholder`]).
+    pub fn value_argument(&self, value: CtValue) -> ParamExpr {
+        match value {
+            CtValue::Type(ty) => self.type_shape(ty),
+            value => self.placeholder(value),
+        }
+    }
+
+    /// The node a value argument holds for the parameter expression
+    /// `expr`: a constant or a type node remade by [`Self::value_argument`],
+    /// so a closed one has its value's meta and a closed type node is its
+    /// constant type; any other residual as it is.
+    pub fn argument_node(&self, expr: ParamExpr) -> ParamExpr {
+        match expr.kind() {
+            ParamKind::Constant(value) => self.value_argument(value.clone()),
+            ParamKind::TypeShape(ty) => self.value_argument(CtValue::Type(ty.clone())),
+            _ => expr,
+        }
+    }
+
     /// A closed constant typed by `meta`, which the value alone may not
     /// spell, as a typed attribute carries its type: a struct constant
     /// bound to a `ParameterList[Int, values]` binder keeps that type.
@@ -4023,6 +4046,89 @@ impl ParamExpr {
         }
     }
 
+    /// The node a value argument holding `value` holds, built detached
+    /// ([`ParamContext::value_argument`]).
+    pub fn of_value(value: CtValue) -> Self {
+        ParamContext::detached().value_argument(value)
+    }
+
+    /// The value a key or a spelling of this node reads: the closed value
+    /// or placeholder it is, or the type of a type node, closed or not.
+    /// `None` for any other residual.
+    pub fn spelled_value(&self) -> Option<Cow<'_, CtValue>> {
+        self.as_constant().map(Cow::Borrowed).or_else(|| {
+            self.as_type()
+                .map(|ty| Cow::Owned(CtValue::Type(ty.clone())))
+        })
+    }
+
+    /// The element types of a type pack's element list, closed or not.
+    pub fn type_list_elements(&self) -> Option<Vec<Ty>> {
+        match self.as_constant() {
+            Some(CtValue::Tuple(values)) => values
+                .iter()
+                .map(|value| match value {
+                    CtValue::Type(ty) => Some(ty.clone()),
+                    _ => None,
+                })
+                .collect(),
+            Some(_) => None,
+            None => crate::types::residual_type_list(self),
+        }
+    }
+
+    /// The elements of a list of values whose length is known, each the
+    /// node a value argument holds ([`ParamContext::argument_node`]), a
+    /// type element as its type; `None` for any other expression.
+    pub fn value_list_elements(&self) -> Option<Vec<Self>> {
+        let context = ParamContext::detached();
+        match self.as_constant() {
+            Some(CtValue::Tuple(values)) => Some(
+                values
+                    .iter()
+                    .map(|value| context.value_argument(value.clone()))
+                    .collect(),
+            ),
+            None if crate::types::is_list_expr(self) => {
+                context.list_elements(self).ok().flatten().map(|elements| {
+                    elements
+                        .into_iter()
+                        .map(|element| {
+                            if *element.meta() == MetaTy::Type {
+                                context.value_argument(CtValue::Type(
+                                    crate::types::DependentType::resolve(element),
+                                ))
+                            } else {
+                                context.argument_node(element)
+                            }
+                        })
+                        .collect()
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// The binder whose deferred slot this placeholder is.
+    pub fn as_deferred(&self) -> Option<&ParamRef> {
+        match self.as_constant() {
+            Some(CtValue::Deferred(binder)) => Some(binder),
+            _ => None,
+        }
+    }
+
+    /// Whether this is a removed argument's placeholder.
+    pub fn is_removed(&self) -> bool {
+        matches!(self.as_constant(), Some(CtValue::RemovedArg))
+    }
+
+    /// Whether this is a placeholder's constant node
+    /// ([`ParamContext::placeholder`]), which no binder bound to it takes.
+    pub fn is_placeholder(&self) -> bool {
+        self.as_constant()
+            .is_some_and(crate::types::ct_value_is_symbolic)
+    }
+
     /// The declared parameter this node references, when it is exactly one.
     pub fn as_decl_ref(&self) -> Option<&ParamRef> {
         match self.kind() {
@@ -4086,15 +4192,15 @@ impl ParamExpr {
             .and_then(|value| value.to_i64())
     }
 
-    /// The value under a declaration's own name → value argument map:
-    /// replacement through the shared engine, then the constant a required
-    /// use needs.
+    /// The value under a declaration's own name → parameter expression
+    /// map: replacement through the shared engine, then the constant a
+    /// required use needs.
     pub fn evaluate_named<S: std::hash::BuildHasher>(
         &self,
-        parameters: &HashMap<String, crate::types::TyArg, S>,
+        parameters: &HashMap<String, Self, S>,
     ) -> Result<CtValue, ParamError> {
         let context = ParamContext::detached();
-        let bindings = ParamBindings::from_named_arguments(&context, parameters);
+        let bindings = ParamBindings::from_named_values(&context, parameters);
         context.evaluate(self, &bindings)?.require_constant()
     }
 
@@ -5637,6 +5743,7 @@ impl ParamBindings {
 
     /// Bindings from a declaration's own name → parameter expression map,
     /// the form upstream's binder takes, each entry interned in `context`.
+    /// A placeholder binds nothing, so its references stay.
     pub fn from_named_values<'a>(
         context: &ParamContext,
         values: impl IntoIterator<Item = (&'a String, &'a ParamExpr)>,
@@ -5654,32 +5761,8 @@ impl ParamBindings {
         values: impl IntoIterator<Item = (&'a String, &'a ParamExpr)>,
     ) {
         for (name, value) in values {
-            self.bind_name(name, context.intern(value));
-        }
-    }
-
-    /// Bindings from a site's solved name → value argument map, each
-    /// through [`crate::types::TyArg::binding`]; an argument with no binding
-    /// binds nothing, so its references stay.
-    pub fn from_named_arguments<'a>(
-        context: &ParamContext,
-        arguments: impl IntoIterator<Item = (&'a String, &'a crate::types::TyArg)>,
-    ) -> Self {
-        let mut bindings = Self::new();
-        bindings.bind_named_arguments(context, arguments);
-        bindings
-    }
-
-    /// Add a site's solved name → value argument map beneath the identity
-    /// entries, as [`Self::from_named_arguments`] builds it.
-    pub fn bind_named_arguments<'a>(
-        &mut self,
-        context: &ParamContext,
-        arguments: impl IntoIterator<Item = (&'a String, &'a crate::types::TyArg)>,
-    ) {
-        for (name, argument) in arguments {
-            if let Some(value) = argument.binding(context) {
-                self.bind_name(name, value);
+            if !value.is_placeholder() {
+                self.bind_name(name, context.intern(value));
             }
         }
     }
@@ -5902,6 +5985,16 @@ pub struct ParamStats {
     pub constant_folds: u64,
     pub replacements: u64,
     pub contexts: u64,
+}
+
+/// Whether two parameter expressions bind one parameter identity: two
+/// constants by [`identity_eq`], two residuals by their canonical node.
+pub fn same_parameter(left: &ParamExpr, right: &ParamExpr) -> bool {
+    match (left.as_constant(), right.as_constant()) {
+        (Some(left), Some(right)) => identity_eq(left, right),
+        (None, None) => left == right,
+        _ => false,
+    }
 }
 
 /// Whether two concrete values are the same parameter identity.

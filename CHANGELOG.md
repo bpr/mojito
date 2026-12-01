@@ -8,6 +8,21 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The checker's solutions are parameter expressions, as upstream's
+  unifier binds each parameter to one typed attribute: its solved value
+  maps, declaration environments, trait solutions, reflection answers,
+  and origin `mut=` slots hold the expression, a placeholder its
+  constant node, where they held a whole type argument.
+  `ParamBindings::from_named_arguments` and `TyArg::binding` are gone;
+  output is unchanged (R2766).
+
+- `reflect[Self].field_types()` in a generic struct's method, whose field
+  types still hold the struct's parameter (`Self.T`), is one type list, as
+  upstream's list over a parameter is one attribute, where it was a closed
+  tuple holding open types and failed a debug assertion
+  (`assets/ok/reflection_field_ref_generic.mojo` runs on both backends,
+  R2774).
+
 - A type's value argument is a parameter expression, as upstream's type
   parameter is one typed attribute, closed or not: a closed value is its
   constant node and a residual the expression itself, where a residual

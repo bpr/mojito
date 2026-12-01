@@ -217,23 +217,23 @@ impl DependentValues {
             if !argument.is_value() || decl.is_type_pack() {
                 continue;
             }
-            if let Some(bound) = argument.binding(context) {
-                values.bindings.bind(decl.id().clone(), bound);
+            if let Some(bound) = argument.value_expr() {
+                values
+                    .bindings
+                    .bind(decl.id().clone(), context.intern(&bound));
             }
         }
         values
     }
 
-    /// A name → value argument map's bindings, each reference bound by its
-    /// spelling.
+    /// A name → parameter expression map's bindings, each reference bound
+    /// by its spelling.
     pub(super) fn named(
         context: &mojito_types::param_expr::ParamContext,
-        values: &HashMap<String, TyArg>,
+        values: &HashMap<String, ParamExpr>,
     ) -> Self {
         Self {
-            bindings: mojito_types::param_expr::ParamBindings::from_named_arguments(
-                context, values,
-            ),
+            bindings: mojito_types::param_expr::ParamBindings::from_named_values(context, values),
         }
     }
 
@@ -555,7 +555,7 @@ pub(super) struct StructBracket {
     /// arguments are checked against.
     pub(super) bound: Vec<BoundOrigin>,
     /// The value each `mut=` argument gives its binder, by identity.
-    pub(super) mutabilities: Vec<(mojito_types::param_expr::ParamId, TyArg)>,
+    pub(super) mutabilities: Vec<(mojito_types::param_expr::ParamId, ParamExpr)>,
 }
 
 impl StructBracket {
@@ -1278,7 +1278,7 @@ impl Checker {
                 variadic: false,
                 constraints: Vec::new(),
             };
-            let value = self.origin_mutability_slot(&decl, &origin, None);
+            let value = TyArg::expr(self.origin_mutability_slot(&decl, &origin, None));
             let undecided = value.as_deferred().is_some_and(|binder| {
                 mojito_types::origin::Mutability::of_mut_argument(binder).is_none()
             });
@@ -2373,8 +2373,7 @@ impl Checker {
         let mutabilities = explicit
             .mutabilities()
             .iter()
-            .filter(|bound| bound.value.is_value())
-            .map(|bound| (bound.id.clone(), bound.value.clone()))
+            .filter_map(|bound| Some((bound.id.clone(), bound.value.as_expr()?.clone())))
             .chain(argument_mutabilities)
             .collect();
         Ok(StructBracket {
@@ -3133,12 +3132,12 @@ impl Checker {
                     types.insert(id.clone(), ty.clone());
                 }
                 // A type pack binds its element list: `Ts.values` reads it.
-                (ParamDecl::Type { id, .. } | ParamDecl::Value { id, .. }, TyArg::Val(_)) => {
-                    if let Some(bound) = argument.binding(&self.param_context) {
+                (ParamDecl::Type { id, .. } | ParamDecl::Value { id, .. }, TyArg::Val(value)) => {
+                    if let Some(bound) = argument.value_expr() {
                         ids.bind(id.clone(), bound);
                     }
                     if let ParamDecl::Value { name, .. } = decl {
-                        values.insert(name.clone(), argument.clone());
+                        values.insert(name.clone(), value.clone());
                     }
                 }
                 _ => {}
@@ -3259,12 +3258,11 @@ impl Checker {
         let mut types = struct_subst(struct_decls, struct_targs);
         let mut values = HashMap::new();
         for (index, decl) in struct_decls.iter().enumerate() {
-            if let (ParamDecl::Value { name, .. }, Some(argument)) = (
+            if let (ParamDecl::Value { name, .. }, Some(TyArg::Val(value))) = (
                 decl,
                 ParamDecl::source_argument(struct_decls, struct_targs, index),
-            ) && argument.is_value()
-            {
-                values.insert(name.clone(), argument.clone());
+            ) {
+                values.insert(name.clone(), value.clone());
             }
         }
         let mut ids = mojito_types::param_expr::ParamBindings::new();
@@ -3302,13 +3300,15 @@ impl Checker {
                         _ => argument.clone(),
                     };
                     if let Some(decl) = decl
-                        && let Some(bound) = value.binding(&self.param_context)
+                        && let Some(bound) = value.value_expr()
                     {
                         // A pack's arguments are its list binder's.
                         let id = ParamDecl::pack_list(declared, decl).unwrap_or(decl).id();
                         ids.bind(id.clone(), bound);
                     }
-                    values.insert(param.name.clone(), value);
+                    if let Some(value) = value.as_expr() {
+                        values.insert(param.name.clone(), value.clone());
+                    }
                 }
                 TyArg::Origin(origin) => {
                     origins.insert(
@@ -3366,11 +3366,14 @@ impl Checker {
                     Some(binder)
                         if mojito_types::origin::Mutability::of_mut_argument(binder).is_some() =>
                     {
-                        argument_reads.push((decl.id().clone(), TyArg::deferred(binder.clone())));
+                        argument_reads.push((
+                            decl.id().clone(),
+                            ParamExpr::of_value(CtValue::Deferred(binder.clone())),
+                        ));
                         None
                     }
                     Some(_) => None,
-                    None => value.binding(&self.param_context),
+                    None => (!value.is_placeholder()).then(|| value.clone()),
                 });
             match read {
                 Some(read) => ids.bind(decl.id().clone(), read),
@@ -3410,10 +3413,7 @@ impl Checker {
     /// upstream's implicit `SIMDLength.__init__(Int)` converts it, so `1` is
     /// `SIMDLength(1)`, and any other value converted at the binder's type.
     fn simd_length_argument(&self, value: &TyArg, ty: &Ty) -> Result<TyArg, TypeError> {
-        let Some(lanes) = value
-            .binding(&self.param_context)
-            .filter(|lanes| lanes.meta().is_integer())
-        else {
+        let Some(lanes) = value.value_expr().filter(|lanes| lanes.meta().is_integer()) else {
             return Ok(materialized_argument(value, ty));
         };
         let length = self.simd_length_of_lanes(&lanes).ok_or_else(|| {
@@ -3805,7 +3805,11 @@ impl Checker {
                     }
                     let actual = self
                         .member_value_type(expr)
-                        .or_else(|| self.argument_value_ty(&value, ty))
+                        .or_else(|| {
+                            value
+                                .as_expr()
+                                .and_then(|value| self.argument_value_ty(value, ty))
+                        })
                         .ok_or_else(|| TypeError::TypeMismatch {
                             expected: ty.to_string(),
                             found: "a non-materializable compile-time value".to_string(),
@@ -3825,7 +3829,7 @@ impl Checker {
                     } else if let Some(lanes) = self.simd_length_lanes(
                         &actual,
                         ty,
-                        &value.binding(&self.param_context).ok_or_else(|| {
+                        &value.value_expr().ok_or_else(|| {
                             param_error(mojito_types::param_expr::ParamError::NotConstant(
                                 value.to_string(),
                             ))
@@ -5366,13 +5370,12 @@ impl Checker {
             })
     }
 
-    /// The type of the value argument `argument` bound at a parameter of
-    /// type `ty`.
-    pub(super) fn argument_value_ty(&self, argument: &TyArg, ty: &Ty) -> Option<Ty> {
-        match (argument.spelled_value(), argument.as_residual()) {
-            (Some(value), _) => self.ct_value_ty(&value, ty),
-            (_, Some(expr)) => self.param_expr_ty(expr, ty),
-            _ => None,
+    /// The type of the parameter expression `argument` bound at a
+    /// parameter of type `ty`.
+    pub(super) fn argument_value_ty(&self, argument: &ParamExpr, ty: &Ty) -> Option<Ty> {
+        match argument.spelled_value() {
+            Some(value) => self.ct_value_ty(&value, ty),
+            None => self.param_expr_ty(argument, ty),
         }
     }
 
@@ -5630,7 +5633,7 @@ fn bind_alias_origin_placeholders(
                 .insert(*origin, Origin::UnsafeAny { mutable });
             pointers.mutabilities.insert(
                 *origin,
-                TyArg::value(Mutability::of(mutable).mut_argument()),
+                ParamExpr::of_value(Mutability::of(mutable).mut_argument()),
             );
         }
     }

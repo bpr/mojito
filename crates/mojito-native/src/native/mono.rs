@@ -533,18 +533,21 @@ fn value_binding(value: CtValue) -> Option<ParamExpr> {
     ParamContext::detached().elaborated_constant(value).ok()
 }
 
-/// The attribute a value binder takes of the value argument `argument`: a
-/// residual itself, a closed value or placeholder its
-/// [`value_binding`]. `None` for a deferred slot or a type or origin
-/// argument.
+/// The attribute a value binder takes of the value argument `argument`
+/// ([`expr_binding`]). `None` for a type or origin argument.
 fn argument_binding(argument: &TyArg) -> Option<ParamExpr> {
-    argument.as_residual().cloned().or_else(|| {
-        argument
-            .as_value()
-            .filter(|_| argument.as_deferred().is_none())
-            .cloned()
-            .and_then(value_binding)
-    })
+    argument.as_expr().and_then(expr_binding)
+}
+
+/// The attribute a value binder takes of the parameter expression `expr`
+/// an argument holds: a residual itself, a closed value or placeholder its
+/// [`value_binding`]. `None` for a deferred slot.
+fn expr_binding(expr: &ParamExpr) -> Option<ParamExpr> {
+    match expr.as_constant() {
+        None => Some(expr.clone()),
+        Some(_) if expr.as_deferred().is_some() => None,
+        Some(value) => value_binding(value.clone()),
+    }
 }
 
 /// Whether `binding` is a removed argument's placeholder

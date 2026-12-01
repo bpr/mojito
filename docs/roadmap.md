@@ -243,27 +243,6 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2774 Reflection's `field_types()` over a struct whose field types
-  are open builds the open list as a closed value**
-
-  `assets/ok/reflection_field_ref_generic.mojo` panics under `check` and
-  `run` with "an open type list is built by TyArg::type_list"
-  (`TyArg::value`'s debug assertion, `mojito-types/src/types.rs`).
-  Upstream's type list over a parameter is one attribute, which
-  `ParamContext::type_list` builds.
-  - `eval_reflection_expr` (`checker/reflection.rs`) wraps
-    `ReflectQuery::answer`'s `FieldTypes` tuple in `TyArg::value` whenever
-    the subject itself is closed, but a closed subject's substituted
-    field types may still hold a parameter (`Self.T`).
-  - Such an answer is a type list: build it through `TyArg::type_list`,
-    as every other open type list is (R2754).
-  - The assertion came with R2754 (`a063a3b28`); the fixture panics at
-    `ee3140a75` too. Found while landing R2764.
-  - Probe: `assets/ok/reflection_field_ref_generic.mojo` runs and prints
-    its expected output on both backends.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2773 A module `comptime` waits for the struct types while a
   struct shell is pending**
 
@@ -337,7 +316,9 @@ slice.
     `types.rs`), which build the node, and every reader of
     `TyArg::as_deferred`.
   - `ParamKind::Constant`'s doc names the exception, and
-    `TyArg::value_expr` and `TyArg::binding` answer `None` for it.
+    `TyArg::value_expr` answers `None` for it, and
+    `ParamBindings::from_named_values` binds no such node
+    (`ParamExpr::is_placeholder`).
   - The slot belongs with the binder representation
     (`docs/comptime-evaluator-plan.md` §Out of scope): a `mut=` binder,
     a struct's own unbound argument, and an origin in a type view.
@@ -346,34 +327,6 @@ slice.
   - Found while landing R2768 (2026-12-01).
   - Depends on nothing.
   - Model: Fable, Not Planned.
-
-- [ ] **R2766 The checker's solved value maps hold a value argument where
-  upstream's unifier binds a parameter expression**
-
-  `solve_value_args` and the maps built beside it hold a `TyArg`, because
-  a placeholder solution (`Deferred`, `RemovedArg`) has no `ParamExpr`
-  form until R2768 gives it one; upstream binds each parameter to one
-  typed attribute.
-  - `solve_value_args`' and `solve_applied_args`' maps,
-    `AssocBindings::values`, `DependentValues::named`, and the
-    `declarations.rs` solution maps hold a `ParamExpr`.
-  - So do the maps that hold a `TyArg` for the same reason:
-    `declarations.rs`' environment of earlier arguments
-    (`value_environment`, `default_argument`, `omitted_callable_value`,
-    `callable_default_value`) and `trait_solutions`; reflection's
-    answers (`eval_reflection`, `reflection_list`, `record_param_value`);
-    and an origin's `mut=` slot (`origin_mutability_slot`,
-    `OriginBindings::{mutabilities, read_mutabilities}`,
-    `StructBracket::mutabilities`).
-  - So do `AssociatedMember::values` (`mojito-checked`
-    `declaration.rs`) and `bind_mutability_reads`' bound list
-    (`mojito-types`), which hold a deferred `mut=` slot.
-  - `ParamBindings::from_named_arguments` folds back into
-    `from_named_values`, and `TyArg::binding` into the payload read.
-  - Probe: §D7's common probes print as before.
-  - Plan: `docs/comptime-evaluator-plan.md` §D7, step B.
-  - Depends on R2768 (a placeholder is then a parameter expression).
-  - Model: Opus, Not Planned.
 
 - [ ] **R2724 Concrete MIR has no list of the ops a backend must implement**
 
