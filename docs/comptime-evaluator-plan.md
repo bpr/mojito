@@ -303,8 +303,9 @@ signature registers. What remains is chained in this order:
   demanded method group or trait's failure is the error.
 - R2773 (landed 2026-12-01): a module `comptime` no longer waits for the struct types
   (`AliasRegistration::AwaitsTypes`).
-- R2772: every other demanded registration's failure is the error
-  (`give_up`, `unservable`, `next_phase` go).
+- R2772 (landed 2026-12-01): every other demanded registration's
+  failure is the error (`give_up`, `unservable`, `next_phase` go), and
+  so is a shell's in the shells phase (`deferred_shells` goes).
 - R2742 (landed 2026-12-01): builtin bodies fold, and are judged and
   scanned, over the registered signature (`registered_slots`), which
   each demands, and a `return {…}` is typed against the declared result.

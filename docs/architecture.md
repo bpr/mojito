@@ -3431,10 +3431,11 @@ It is responsible for:
   overwrites it. A demand for a declaration whose registration is under
   way that leaves the item untyped is the pin's "attempt to resolve a
   recursive reference to declaration 'W.a'"; a trait refinement cycle
-  reports it at once. A demanded method group or trait whose registration
-  fails is the error, as at the pin. Any other demanded registration that
-  fails is still forgotten and waits for its own pass (each declaration
-  pass may serve it again, `DemandDriver::next_phase`, R2772). The span before
+  reports it at once. A demanded registration that fails is the error, as at
+  the pin, where a declaration's emission on demand is its only one, and
+  a struct's member or fields demanded before its shell registers the
+  shell first. A demanded builtin fold that does not fold settles
+  unfolded (`BuiltinFolds::deferred`): its call stays a call. The span before
   the shells fills every syntactic declaration set (the pending structs
   and aliases, the applicable callables, the applied constants) before
   its module constants fold, so from those folds on, each `comptime` member a struct declares is a
@@ -3483,13 +3484,9 @@ It is responsible for:
   probe (`Checker::probe_mut`), so the builtin's own body check reads no
   fact the fold typed, as upstream's fold clones the callee's emitted body
   and writes nothing to it; the probe sits inside the item, so a
-  declaration a demand registered stays registered. A shell that does not
-  register in the shells phase waits for the types pass, which reports
-  one that still fails: a parameter converted by a builtin initializer
-  (`key: SIMD[DType.uint64, 4]`) reads the table entry only the
-  builtin-folds pass classifies (`implicit_parameter_application` takes
-  the pre-registration conversion while that entry is unclassified,
-  R2743). Since a struct's members register only on demand or in its
+  declaration a demand registered stays registered. A shell's registration
+  error is reported where it registers, in the shells phase as on
+  demand. Since a struct's members register only on demand or in its
   types pass, the attribute fallback
   (`__getattr_param__`) never answers a member a struct declares
   (`StructInfo::declared_member_names`)

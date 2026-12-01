@@ -72,10 +72,9 @@ impl Demand {
 /// The module's declarations a demand may register, and the registrations
 /// under way.
 ///
-/// A demanded method group or trait whose registration fails is the
-/// error, as at the pin. Any other demanded registration that fails is
-/// *unservable*: it is forgotten, stays pending for its own phase, and the
-/// demanding item keeps its attempt (R2772).
+/// A demanded registration that fails is the error, as at the pin, where a
+/// declaration's emission on demand is its only emission. Every serve ends
+/// with its declaration registered, settled, or the error.
 pub(super) struct DemandDriver<'s> {
     stmts: &'s [Stmt],
     structs: HashMap<&'s str, usize>,
@@ -83,7 +82,6 @@ pub(super) struct DemandDriver<'s> {
     aliases: HashMap<&'s str, usize>,
     traits: HashMap<&'s str, usize>,
     in_progress: Vec<Demand>,
-    unservable: HashSet<Demand>,
     typed: HashSet<String>,
     headed: HashSet<String>,
     fielded: HashSet<String>,
@@ -120,7 +118,6 @@ impl<'s> DemandDriver<'s> {
             aliases,
             traits,
             in_progress: Vec::new(),
-            unservable: HashSet::new(),
             typed: HashSet::new(),
             headed: HashSet::new(),
             fielded: HashSet::new(),
@@ -141,18 +138,6 @@ impl<'s> DemandDriver<'s> {
     /// Ends the innermost registration [`Self::begin`] started.
     pub(super) fn end(&mut self) {
         self.in_progress.pop();
-    }
-
-    /// Records that `demand`'s registration failed: it waits for its own
-    /// phase, and no item of this phase demands it again.
-    pub(super) fn give_up(&mut self, demand: Demand) {
-        self.unservable.insert(demand);
-    }
-
-    /// Starts a declaration phase, in which a registration an earlier one
-    /// gave up on may succeed.
-    pub(super) fn next_phase(&mut self) {
-        self.unservable.clear();
     }
 
     /// Records that struct `owner`'s types registered: its header, every
@@ -226,12 +211,6 @@ impl<'s> DemandDriver<'s> {
         let stmts = self.stmts;
         self.traits.get(name).map(|&index| &stmts[index])
     }
-
-    /// Whether an item's `demand` is left unserved: its registration failed
-    /// this phase.
-    fn skips(&self, demand: &Demand) -> bool {
-        self.unservable.contains(demand)
-    }
 }
 
 /// The lifted applications an attempt may add, restored before it is typed
@@ -254,6 +233,7 @@ impl Checker {
         mut item: impl FnMut(&mut Self) -> Result<R, TypeError>,
     ) -> Result<R, TypeError> {
         self.take_demands(driver, current);
+        let mut served = HashSet::new();
         loop {
             let snapshot = self.lift_snapshot();
             let attempt = item(self);
@@ -262,7 +242,6 @@ impl Checker {
             let (recursive, demanded): (Vec<_>, Vec<_>) = self
                 .take_demands(driver, current)
                 .into_iter()
-                .filter(|demand| !driver.skips(demand))
                 .filter(|demand| {
                     !matches!(demand, Demand::Fields(_))
                         || driver.in_progress.last() != Some(demand)
@@ -278,13 +257,20 @@ impl Checker {
                 });
             }
             self.restore_lifts(snapshot);
-            for demand in &demanded {
-                match demand {
+            for demand in demanded {
+                // A serve ends registered, settled, or with the error, so a
+                // demand served once is never recorded again.
+                if !served.insert(demand.clone()) {
+                    return Err(TypeError::InvariantViolation(format!(
+                        "demand {demand:?} recorded again after it was served"
+                    )));
+                }
+                match &demand {
                     Demand::Methods { owner, group } => {
                         self.serve_method_group(driver, current, owner, group)?;
                     }
-                    Demand::Function(name) => self.serve_module_function(driver, name),
-                    Demand::Alias(name) => self.serve_alias(driver, name),
+                    Demand::Function(name) => self.serve_module_function(driver, name)?,
+                    Demand::Alias(name) => self.serve_alias(driver, name)?,
                     Demand::Trait(name) => self.serve_trait(driver, name)?,
                     Demand::Shell(name) => self.serve_shell(driver, name)?,
                     Demand::Member { owner, name } => {

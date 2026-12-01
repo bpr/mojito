@@ -185,8 +185,8 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   (`value_initializer_mismatch`); each struct shell is a declaration item
   that registers the shells, aliases, traits, members, and `def`s it reads
   on demand (`check_struct_shell_demanded`, `Checker::serve_shell`,
-  `Demand::Shell`), and one that still fails in the shells phase waits
-  for the types pass, which reports it; a trait whose signature reads a
+  `Demand::Shell`), and its registration's error is the error, in the shells phase as on
+  demand; a trait whose signature reads a
   same-module struct's member registers that member on demand, and a
   member the struct inherits as a trait default registers the trait first,
   `Checker::serve_struct_member`, its name pending from the shell on,

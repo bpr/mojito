@@ -33,8 +33,10 @@ pub(super) struct BuiltinFolds {
     /// Each pending callable's owner, with the family name it is listed
     /// under.
     pending: HashMap<String, String>,
-    /// The pending callables whose bodies call an ordinary callable: they
-    /// fold in no phase, and a call of one demands nothing.
+    /// The pending callables that fold in no phase, and a call of which
+    /// demands nothing: a body that calls an ordinary callable, and one
+    /// whose demanded fold did not fold, whose call stays a call, as at the
+    /// pin.
     deferred: HashSet<String>,
     /// The callables whose bodies were scanned for ordinary calls, by a
     /// fold demanded before the builtin-folds phase or by that phase.
@@ -171,21 +173,21 @@ impl Checker {
 
     /// Fold the builtin body a call demanded, the callable `owner` names,
     /// over its registered signature, as upstream folds a builtin when a
-    /// call of it is built. A fold already under way, or one that does not
-    /// fold yet, is left to [`Self::fold_builtin_bodies`]' loop.
+    /// call of it is built. A fold already under way is left to its own
+    /// attempt, and one that does not fold settles unfolded
+    /// ([`BuiltinFolds::deferred`]): its call stays a call.
     pub(super) fn serve_fold(
         &mut self,
         driver: &mut DemandDriver<'_>,
         owner: &str,
     ) -> Result<(), TypeError> {
-        let demand = Demand::Fold(owner.to_string());
-        if !self.builtin_folds.foldable(owner) || !driver.begin(demand.clone()) {
+        if !self.builtin_folds.foldable(owner) || !driver.begin(Demand::Fold(owner.to_string())) {
             return Ok(());
         }
         let folded = self.serve_demanded_fold(driver, owner);
         driver.end();
         if !folded? {
-            driver.give_up(demand);
+            self.builtin_folds.deferred.insert(owner.to_string());
         }
         Ok(())
     }

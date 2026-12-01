@@ -24,53 +24,62 @@ impl Checker {
     }
 
     /// Registers every overload of module `def` `name`, which a
-    /// declaration item demanded, in source order, at module scope. A
-    /// signature that does not resolve yet waits, with every later overload
-    /// of its name, for the function pass, keeping the candidates in source
-    /// order ([`DemandDriver`]).
-    pub(super) fn serve_module_function(&mut self, driver: &mut DemandDriver<'_>, name: &str) {
+    /// declaration item demanded, in source order, at module scope. The
+    /// first signature that fails is the error, as at the pin.
+    pub(super) fn serve_module_function(
+        &mut self,
+        driver: &mut DemandDriver<'_>,
+        name: &str,
+    ) -> Result<(), TypeError> {
         if !self.pending_functions.contains(name) {
-            return;
+            return Ok(());
         }
         let demand = Demand::Function(name.to_string());
         let overloads = driver.function_overloads(name);
-        if overloads.is_empty() || !driver.begin(demand.clone()) {
-            driver.give_up(demand);
-            return;
+        if overloads.is_empty() {
+            return Err(TypeError::InvariantViolation(format!(
+                "pending function '{name}' has no declaration"
+            )));
+        }
+        if !driver.begin(demand.clone()) {
+            return Err(demand.recursive_reference());
         }
         let stmts = driver.stmts();
         let saved = self.leave_struct_scope();
         let generated = self.generated_declaration.replace(false);
-        let complete = overloads.into_iter().all(|index| {
+        let registered = overloads.into_iter().try_for_each(|index| {
             let stmt = &stmts[index];
-            self.predeclared_functions.contains(&stmt.source_span())
-                || self
-                    .with_demands(driver, None, |this| {
-                        this.in_def_context(stmt, |this| this.def_signature(stmt, false))
-                    })
-                    .and_then(|signature| self.bind_declared_def(stmt, &signature))
-                    .is_ok()
+            if self.predeclared_functions.contains(&stmt.source_span()) {
+                return Ok(());
+            }
+            self.with_demands(driver, None, |this| {
+                this.in_def_context(stmt, |this| this.def_signature(stmt, false))
+            })
+            .and_then(|signature| self.bind_declared_def(stmt, &signature))
         });
         self.generated_declaration.set(generated);
         self.exit_struct_scope(saved);
         driver.end();
-        if complete {
-            self.pending_functions.remove(name);
-        } else {
-            driver.give_up(demand);
-        }
+        registered?;
+        self.pending_functions.remove(name);
+        Ok(())
     }
 
     /// Registers the module `comptime` `name`, which a declaration item
-    /// demanded, at module scope. One that does not settle yet waits for its
-    /// own phase ([`DemandDriver`]).
-    pub(super) fn serve_alias(&mut self, driver: &mut DemandDriver<'_>, name: &str) {
+    /// demanded, at module scope. Its registration's error is the error, as
+    /// at the pin.
+    pub(super) fn serve_alias(
+        &mut self,
+        driver: &mut DemandDriver<'_>,
+        name: &str,
+    ) -> Result<(), TypeError> {
         if !self.comptime_aliases.is_pending(name) {
-            return;
+            return Ok(());
         }
         let Some(statement) = driver.alias_statement(name) else {
-            driver.give_up(Demand::Alias(name.to_string()));
-            return;
+            return Err(TypeError::InvariantViolation(format!(
+                "pending alias '{name}' has no declaration"
+            )));
         };
         let saved = self.leave_struct_scope();
         let generated = self.generated_declaration.replace(false);
@@ -78,9 +87,7 @@ impl Checker {
             self.register_alias_demanded(driver, statement, Self::register_module_alias, |()| true);
         self.generated_declaration.set(generated);
         self.exit_struct_scope(saved);
-        if registered.is_err() {
-            driver.give_up(Demand::Alias(name.to_string()));
-        }
+        registered
     }
 
     /// Registers module trait `name`, which a declaration item demanded, at
@@ -110,9 +117,7 @@ impl Checker {
 
     /// Registers the shell of module struct `name`, which a declaration item
     /// demanded, at module scope, as upstream emits a struct's declaration
-    /// when a use first needs it. One that does not register yet waits for
-    /// its own phase, unless it reached a registration under way, which is
-    /// the pin's recursive reference.
+    /// when a use first needs it. Its registration's error is the error.
     pub(super) fn serve_shell(
         &mut self,
         driver: &mut DemandDriver<'_>,
@@ -122,43 +127,32 @@ impl Checker {
             return Ok(());
         }
         let Some(declaration) = driver.struct_declaration(name) else {
-            driver.give_up(Demand::Shell(name.to_string()));
-            return Ok(());
+            return Err(TypeError::InvariantViolation(format!(
+                "pending struct '{name}' has no declaration"
+            )));
         };
         let saved = self.leave_struct_scope();
         let generated = self.generated_declaration.replace(false);
         let checked = self.check_struct_shell_demanded(driver, &declaration);
         self.generated_declaration.set(generated);
         self.exit_struct_scope(saved);
-        match checked {
-            Err(error @ TypeError::RecursiveReference(_)) => Err(error),
-            Err(_) => {
-                driver.give_up(Demand::Shell(name.to_string()));
-                Ok(())
-            }
-            Ok(()) => {
-                driver.shell_served(name);
-                Ok(())
-            }
-        }
+        checked?;
+        driver.shell_served(name);
+        Ok(())
     }
 
     /// Registers `comptime` member `member` of module struct `owner`, which
     /// a declaration item demanded, in the struct's scope after its header,
     /// as upstream emits a member alone when a use first needs it, without
-    /// the traits the struct conforms to. A struct whose shell has not
-    /// registered waits for its own phase, and so does a member whose
-    /// registration fails ([`DemandDriver`]).
+    /// the traits the struct conforms to. Its registration's error is the
+    /// error, and a member the struct turns out not to have settles absent,
+    /// so the read reports its own error.
     pub(super) fn serve_struct_member(
         &mut self,
         driver: &mut DemandDriver<'_>,
         owner: &str,
         member: &str,
     ) -> Result<(), TypeError> {
-        let demand = Demand::Member {
-            owner: owner.to_string(),
-            name: member.to_string(),
-        };
         // A member the struct does not declare is a default it takes from a
         // trait it conforms to, found in that trait's declaration, so
         // finding it registers the trait first.
@@ -172,26 +166,19 @@ impl Checker {
                 self.serve_trait(driver, name)?;
             }
         }
-        self.serve_struct_part(
-            driver,
-            owner,
-            demand.clone(),
-            |this, driver, declaration| {
-                let found = this
-                    .struct_members_of(declaration)
-                    .into_iter()
-                    .find(|(declared, _)| declared.name == member);
-                found.map_or(Ok(()), |(declared, default)| {
-                    this.check_struct_member_demanded(driver, declaration, &declared, default)
-                })
-            },
-        )?;
-        if !self
-            .structs
-            .get(owner)
-            .is_some_and(|info| info.member_registered(member))
+        self.serve_struct_part(driver, owner, |this, driver, declaration| {
+            let found = this
+                .struct_members_of(declaration)
+                .into_iter()
+                .find(|(declared, _)| declared.name == member);
+            found.map_or(Ok(()), |(declared, default)| {
+                this.check_struct_member_demanded(driver, declaration, &declared, default)
+            })
+        })?;
+        if let Some(info) = self.structs.get_mut(owner)
+            && !info.member_registered(member)
         {
-            driver.give_up(demand);
+            info.settle_member(member);
         }
         Ok(())
     }
@@ -204,17 +191,7 @@ impl Checker {
         driver: &mut DemandDriver<'_>,
         owner: &str,
     ) -> Result<(), TypeError> {
-        let demand = Demand::Fields(owner.to_string());
-        self.serve_struct_part(
-            driver,
-            owner,
-            demand.clone(),
-            Self::check_struct_fields_demanded,
-        )?;
-        if !driver.fielded(owner) {
-            driver.give_up(demand);
-        }
-        Ok(())
+        self.serve_struct_part(driver, owner, Self::check_struct_fields_demanded)
     }
 
     fn check_module(&mut self, stmts: &[Stmt]) -> Result<(), TypeError> {
@@ -320,7 +297,6 @@ impl Checker {
         self.fold_module_constants(stmts, &mut driver)?;
         drop(phase);
         let phase = timing::span("declarations.shells");
-        driver.next_phase();
         // Same-module declarations resolve order-independently: every
         // top-level struct registers its shell (name and parameters), then
         // every trait, then every struct's field/associated types, then every
@@ -331,7 +307,6 @@ impl Checker {
         // Each shell and alias here is a declaration item: a struct, alias,
         // trait, member, or function it reads before that registers is
         // registered first (`struct H[w: W]` above `W`).
-        let mut deferred_shells = Vec::new();
         let module_constants: HashSet<&str> = stmts
             .iter()
             .filter_map(|statement| match &statement.kind {
@@ -371,16 +346,7 @@ impl Checker {
             if driver.shelled(index) {
                 continue;
             }
-            // A shell that does not register yet waits, and the types
-            // loop reports one that never does: a parameter typed by a
-            // struct whose members have yet to register, or converted by a
-            // builtin initializer (`key: SIMD[DType.uint64, 4]`), whose
-            // compile-time call classifies only with the builtin folds.
-            match self.check_struct_shell_demanded(&mut driver, &declaration) {
-                Ok(()) => {}
-                Err(error @ TypeError::RecursiveReference(_)) => return Err(error),
-                Err(_) => deferred_shells.push(index),
-            }
+            self.check_struct_shell_demanded(&mut driver, &declaration)?;
         }
         self.resolve_materialization_targets(stmts, false)?;
         drop(phase);
@@ -391,13 +357,11 @@ impl Checker {
         // registers here folds the builtins it applies
         // (`comptime U8x16 = SIMD[.uint8, 16]` folding `SIMDLength(16)`).
         let phase = timing::span("declarations.builtin_folds");
-        driver.next_phase();
         self.prepare_builtin_folds(stmts, &mut driver)?;
         self.fold_builtin_bodies(stmts, &mut driver)?;
         self.complete_shell_defaults(stmts, &mut driver, false)?;
         drop(phase);
         let phase = timing::span("declarations.traits");
-        driver.next_phase();
         // A trait requirement's default folds against the module's constants,
         // which a trait may name wherever they are declared. A constant
         // whose initializer applies a callable is its application (decision
@@ -434,7 +398,6 @@ impl Checker {
         // `Int32`).
         drop(phase);
         let phase = timing::span("declarations.aliases");
-        driver.next_phase();
         for index in alias_dependency_order(stmts) {
             self.register_alias_demanded(
                 &mut driver,
@@ -451,19 +414,12 @@ impl Checker {
         self.resolve_materialization_targets(stmts, true)?;
         drop(phase);
         let phase = timing::span("declarations.types");
-        driver.next_phase();
         let mut constructing_structs = Vec::new();
         let mut typed_structs = HashSet::new();
         for (index, statement) in stmts.iter().enumerate() {
             let Some(declaration) = struct_declaration(statement) else {
                 continue;
             };
-            if deferred_shells.contains(&index) {
-                deferred_shells.retain(|deferred| *deferred != index);
-                if !driver.shelled(index) {
-                    self.check_struct_shell_demanded(&mut driver, &declaration)?;
-                }
-            }
             match self.check_struct_types_demanded(&mut driver, &declaration) {
                 Ok(()) => {
                     typed_structs.insert(declaration.name);
@@ -480,7 +436,6 @@ impl Checker {
         self.resolve_materialization_targets(stmts, true)?;
         drop(phase);
         let phase = timing::span("declarations.signatures");
-        driver.next_phase();
         // A signature may read a method of any struct this loop registers,
         // declared before or after it, which registers on demand.
         stmts
@@ -505,7 +460,6 @@ impl Checker {
         self.complete_shell_defaults(stmts, &mut driver, true)?;
         drop(phase);
         let phase = timing::span("declarations.functions");
-        driver.next_phase();
         self.settle_pending_declarations(stmts);
         self.declare_module_functions(stmts);
         drop(phase);
@@ -3458,30 +3412,32 @@ impl Checker {
         checked
     }
 
-    /// Registers `part` of module struct `owner`, a demanded member or its
-    /// fields, after its header, in the struct's scope, through
-    /// `register`, without the traits the struct conforms to. A struct
-    /// whose shell has not registered waits for its own phase, and so does
-    /// a part whose registration fails, unless it is the pin's recursive
-    /// reference.
+    /// Registers a demanded member or the fields of module struct `owner`
+    /// after its shell and header, in the struct's scope, through
+    /// `register`, without the traits the struct conforms to, as upstream
+    /// emits a struct before its member. Its registration's error is the
+    /// error.
     fn serve_struct_part(
         &mut self,
         driver: &mut DemandDriver<'_>,
         owner: &str,
-        part: Demand,
         register: impl FnOnce(
             &mut Self,
             &mut DemandDriver<'_>,
             &StructDeclaration<'_>,
         ) -> Result<(), TypeError>,
     ) -> Result<(), TypeError> {
-        let Some(declaration) = driver
-            .struct_declaration(owner)
-            .filter(|_| !driver.typed(owner) && self.predeclared_structs.contains(owner))
-        else {
-            driver.give_up(part);
+        if driver.typed(owner) {
             return Ok(());
+        }
+        let Some(declaration) = driver.struct_declaration(owner) else {
+            return Err(TypeError::InvariantViolation(format!(
+                "struct '{owner}' has no declaration"
+            )));
         };
+        if !self.predeclared_structs.contains(owner) {
+            self.serve_shell(driver, owner)?;
+        }
         let saved = self.leave_struct_scope();
         let generated = self.generated_declaration.replace(false);
         let checked = self
@@ -3494,14 +3450,7 @@ impl Checker {
             });
         self.generated_declaration.set(generated);
         self.exit_struct_scope(saved);
-        match checked {
-            Ok(()) => Ok(()),
-            Err(error @ TypeError::RecursiveReference(_)) => Err(error),
-            Err(_) => {
-                driver.give_up(part);
-                Ok(())
-            }
-        }
+        checked
     }
 
     #[allow(

@@ -197,40 +197,6 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2772 A demanded shell, member, fields, function, alias, or fold
-  whose registration fails is forgotten**
-
-  Every `serve_*` but `serve_method_group` and `serve_trait` in
-  `Checker::with_demands` (`checker/demand.rs`) treats a failed
-  registration as soft: `DemandDriver::give_up` forgets it, it waits for
-  its own phase (`next_phase`), and the demanding item keeps its attempt.
-  At the pin, a demanded emission's error is the error.
-  - First re-apply `target/probes/R2764/measure5.patch` (rebased by
-    hand), package the library with a fresh `MOJITO_CACHE_DIR`, and run
-    `target/probes/R2764/sweep.sh` over the corpus. Proceed only if no
-    `giveup` line remains in any phase, and no owner a `foldwhy` names
-    folds later in `fold_builtin_bodies`.
-  - Delete `unservable`, `give_up`, `next_phase`, `skips`, and the
-    `skips` filter, so every serve ends registered, settled, or `Err`.
-  - A demanded fold that does not fold settles the builtin unfolded: the
-    call stays a call, as at the pin.
-  - `serve_struct_part` serves the struct's shell first instead of giving
-    up, as upstream emits the struct before its member.
-  - Sites at `ee3140a75`: `AHasher`'s shell, `default_hasher`, `U256`,
-    and `StringDict.IteratorType` (R2743), the `DType`/`SIMD` comparison
-    folds (R2742), `comptime_applied_constant_in_signature` and
-    `comptime_call_callee_shapes` (R2770), and
-    `shell_default_alias_bad_construction` (R2771, R2773).
-  - Probe: the 47 programs `target/probes/R2764/base.sh` runs keep their
-    `head_out` output (re-baselined at this entry's base), and the
-    library's package strings are unchanged.
-  - Probe: `check` over the corpus (`target/probes/R2764/vsweep.sh`) is
-    unchanged, except `type_error` verdicts that move earlier with the
-    same message.
-  - Plan: `R2764-a-demanded-registration-that-fails-is-plan.md`, slice S2.
-  - Depends on R2742, R2743, R2770, R2771, and R2773.
-  - Model: Opus, Planned.
-
 - [ ] **R2778 A module alias over a module constant still to settle
   waits for the aliases phase**
 
@@ -250,7 +216,7 @@ slice.
   - Probe: `comptime V4 = SIMD[D, 4]` above `comptime D = DType.int16`
     runs, and the library's package strings are unchanged.
   - Found while planning R2773 (2026-12-01).
-  - Depends on R2772.
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R2779 A struct's member types wait for another struct's member
@@ -270,7 +236,7 @@ slice.
   - Probe: `comptime_member_recursive_reference` keeps its message, and
     the library's package strings are unchanged.
   - Found while planning R2773 (2026-12-01).
-  - Depends on R2772.
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R2776 A deferred slot is a constant parameter expression, where

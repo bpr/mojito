@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A demanded struct shell, `comptime` member, field list, module `def`,
+  or module `comptime` whose registration fails is now the error, as
+  upstream's emission on demand is a declaration's only one, and a
+  struct's member demanded before its shell registers the shell first. A
+  demanded builtin fold that does not fold settles unfolded, leaving its
+  call a call, and a shell failing in the shells phase is reported there
+  instead of waiting for the types phase. Output is unchanged (R2772).
+
 - A module `comptime` no longer waits for the struct types while a struct
   shell is pending: an alias registers, or reports its own error, where
   it registers, as upstream emits a declaration on demand.
