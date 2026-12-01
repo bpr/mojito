@@ -5,7 +5,6 @@
 //! would otherwise consume are bound here. Extracted from `checker.rs`; see
 //! `docs/symbol-map.md`.
 
-use super::demand::DemandDriver;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::ast::{CaptureList, ParamArg};
@@ -144,24 +143,20 @@ pub(in crate::checker) struct BuiltOperandKey {
 
 /// A callable a compile-time call applies by name
 /// ([`Checker::called_application`]): a module `def`, a static method of a
-/// struct, a struct's `__init__`, or an `@always_inline("builtin")` method
-/// taking `self`. Its own compile-time parameters are any but an origin or
-/// a callable, packs included; each runtime parameter is taken `read` or
-/// `var` at a type a parameter expression holds ([`parameter_value_type`])
-/// — a scalar, a `String` (the domain's `StringLiteral`), a `DType`, a
-/// struct, its struct's `Self` or own parameters, or one of its own type
-/// parameters — and so is each argument its positional collector takes,
-/// at its element or at its type pack's; it has no keyword collector; and
-/// it returns a scalar or a named type. A call binds its parameters as a
-/// runtime call's do ([`Checker::resolve_use_params`]), its `where` clauses
-/// included.
+/// struct, a struct's `__init__`, or a method taking `self` by value or by
+/// `ref`. A call applies it as its call check bound it
+/// ([`Checker::contract_selection`]): its signature is the one its
+/// registration emitted, and this record keeps only what an application
+/// reads beside the contract: where its binders and slots are owned, the
+/// symbol MIR names it by, the defaults a call omitting an argument
+/// applies, and its folded builtin body.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(in crate::checker) struct ApplicableFunction {
-    /// The owner of its own compile-time parameters' binders, and its
-    /// argument slots': declaration-relative, its listed name and its
-    /// position among that name's overloads
+    /// The owner of its builtin body's argument slots
+    /// ([`super::annotations::builtin_body_binder`]): declaration-relative,
+    /// its listed name and its position among that name's overloads
     /// ([`mojito_symbol::symbol::applicable_owner`]), and a nested `def`'s
-    /// name, as its check owns them.
+    /// name.
     owner: String,
     /// The declaration it lists: a module `def`'s statement, a method's
     /// index among its struct's, or the struct itself for the synthesized
@@ -171,10 +166,9 @@ pub(in crate::checker) struct ApplicableFunction {
     #[serde(skip)]
     site: Option<mojito_checked::checked::GenericSite>,
     /// The MIR declaration it names: its plain name, or, when its name is
-    /// overloaded, the symbol its typed signature spells, once its
-    /// signature classifies ([`Checker::classify_applicable_signatures`]),
-    /// which its registered signature then reads; `None` until it does,
-    /// and an unclassified callable is applied by no call.
+    /// overloaded, the symbol its registered signature spells, which its
+    /// registration publishes ([`Checker::publish_def_symbol`]); `None`
+    /// until it registers.
     symbol: Option<String>,
     /// The enclosing binders a nested `def`'s generator is applied to
     /// before its own arguments, in the elaborator's order
@@ -187,29 +181,17 @@ pub(in crate::checker) struct ApplicableFunction {
     on_instance: bool,
     /// What its `self` is, if it has one.
     self_slot: SelfSlot,
-    /// The names of the callable's own compile-time parameters, in
-    /// declared order: every declared binder until [`classify_entry`]
-    /// replaces them with its classified argument binders.
-    binders: Vec<String>,
-    /// Those parameters classified as the callable's own check classifies
-    /// them, and its result over them
-    /// ([`Checker::classify_applicable_signatures`]); `None` until they
-    /// classify, and a callable whose parameters do not is applied by no
-    /// call.
-    signature: Option<AppliedSignature>,
-    /// Its runtime parameters, in declared order, but its collector.
-    params: Vec<ApplicableParameter>,
-    /// Its positional collector, which a call passes the run of its
-    /// arguments at the collector's position, flat, as the pin's
-    /// application keeps them (`total(n, Int(1))`).
-    collector: Option<ApplicableCollector>,
-    positional_only: Option<usize>,
-    keyword_only: Option<usize>,
-    /// The declared result: a scalar, `None`, a `DType`, a named struct, one
-    /// of its own type parameters, or `Self`, which a call resolves at the instance
-    /// it constructs or is called on. For a reference result it is the
-    /// referent ([`Self::returns`]); for a named `out` result, the `out`
-    /// parameter's type.
+    /// The default each of its runtime parameters but its collector
+    /// declares, in declared order: a call omitting the argument applies
+    /// it at the parameter's type.
+    defaults: Vec<Option<Expr>>,
+    /// Its positional collector's position among its runtime parameters,
+    /// where a call passes the run of its collected arguments, flat, as
+    /// the pin's application keeps them (`total(n, Int(1))`).
+    collector: Option<usize>,
+    /// The declared result's annotation, the `None` expression when `->`
+    /// is omitted: for a reference result its referent, for a named `out`
+    /// result the `out` parameter's type. Its builtin body folds at it.
     result: Expr,
     /// How it returns its result.
     returns: ResultConvention,
@@ -217,12 +199,9 @@ pub(in crate::checker) struct ApplicableFunction {
     /// may call.
     raises: bool,
     /// A refined initializer's `out self` annotation (`out self:
-    /// Scalar[target_dtype]`): the type a construction's instance must
-    /// unify with, inferring the initializer's own parameters, as the pin
-    /// resolves the overload.
+    /// Scalar[target_dtype]`), the instance its builtin body's fields are
+    /// stored in.
     refined_self: Option<Expr>,
-    /// Whether it is an `@implicit` initializer.
-    implicit: bool,
     /// The inline level its decorators name.
     pub(in crate::checker) inline: mojito_checked::declaration::InlineLevel,
     /// An `@always_inline("builtin")` body folded over
@@ -235,19 +214,6 @@ pub(in crate::checker) struct ApplicableFunction {
     /// parameter operands folds it away
     /// ([`Checker::record_folded_builtin_call`]).
     pub(in crate::checker) assertions: BuiltinAssertions,
-    /// Its `where` clauses as the declaration spells them.
-    where_clauses: Vec<Expr>,
-    /// The conditional conformance gating a synthesized member
-    /// ([`mojito_ast::ast::MethodProvenance::SynthesizedDefault`]), whose
-    /// compiled header condition joins its constraints.
-    gate: Option<String>,
-    /// Those clauses as its signature emits them, over its own declared
-    /// binders and its struct's ([`Checker::compile_application_constraints`]):
-    /// the callable's one emission, which its registered signature reads
-    /// ([`Checker::emitted_def_constraints`]) or, when the early emission
-    /// could not compile them, fills. `None` until they compile, and a
-    /// callable whose clauses do not is applied by no call.
-    pub(in crate::checker) constraints: Option<Vec<GenericConstraint>>,
 }
 
 /// Whether a builtin callable's fold drops a `comptime assert`
@@ -278,8 +244,8 @@ impl ApplicableFunction {
     }
 
     /// The owner of its binders and argument slots: the key of its fold's
-    /// demand ([`super::demand::Demand::Fold`]), which an
-    /// entry has before its signature classifies, as its symbol may not.
+    /// demand ([`super::demand::Demand::Fold`]), which an entry has before
+    /// its signature registers, as its symbol may not.
     pub(in crate::checker) fn owner(&self) -> &str {
         &self.owner
     }
@@ -290,173 +256,9 @@ impl ApplicableFunction {
         self.site.as_ref()
     }
 
-    /// Whether its signature has classified ([`Self::signature`]).
-    pub(in crate::checker) const fn is_classified(&self) -> bool {
-        self.signature.is_some()
-    }
-
     /// Whether it lists a declaration of the module being checked.
     pub(in crate::checker) const fn is_local(&self) -> bool {
         self.site.is_some()
-    }
-
-    /// The compile-time parameters, then `self`, then the runtime
-    /// parameters, in [`Checker::called_application`]'s argument order, each
-    /// declared as its slot's own binder
-    /// ([`super::annotations::builtin_body_binder`]): a type parameter a type
-    /// binder, and every other slot a value binder typed over them, `self`
-    /// and a `Self` parameter typed `owner`: the struct template in its own
-    /// scope, the instance at a call. A parameter type reading a value
-    /// binder (`w: W[k]`, or an auto-parameterized `w: W`) reads its slot,
-    /// so `w.v` in the body folds to the call's argument. A method's struct
-    /// parameters are no slot: its body reads them as its struct's own
-    /// binders, which a call binds from the instance. `None` for a slot typed `Self` without an
-    /// `owner`, or a callable whose parameters have not classified.
-    pub(in crate::checker) fn argument_slots(&self, owner: Option<&Ty>) -> Option<Vec<ParamDecl>> {
-        let signature = self.signature.as_ref()?;
-        let receiver = if self.takes_self() {
-            Some(("self", owner?.clone()))
-        } else {
-            None
-        };
-        let params = self
-            .params
-            .iter()
-            .map(|param| Some((param.name.as_str(), param.ty.resolved(owner)?.clone())))
-            .collect::<Option<Vec<_>>>()?;
-        let collector = match &self.collector {
-            Some(collector) => Some((
-                collector.index,
-                collector.name.as_str(),
-                collector.element.resolved(owner)?.clone(),
-            )),
-            None => None,
-        };
-        Some(binder_slots(
-            &self.owner,
-            &signature.decls,
-            receiver,
-            params,
-            collector,
-        ))
-    }
-
-    /// Its own compile-time parameters as its signature declares them,
-    /// which its `where` clauses read; `None` until they classify.
-    pub(in crate::checker) fn declared_binders(&self) -> Option<&[ParamDecl]> {
-        self.signature
-            .as_ref()
-            .map(|signature| signature.decls.as_slice())
-    }
-
-    /// Whether its classified signature, its result, a value parameter's
-    /// type, or a runtime parameter's, holds an application of one of
-    /// `symbols`.
-    fn applies_any_of(&self, symbols: &HashSet<String>) -> bool {
-        let Some(signature) = &self.signature else {
-            return false;
-        };
-        let mut search = ApplicationSearch {
-            symbols,
-            found: false,
-        };
-        let declared = self
-            .params
-            .iter()
-            .map(|param| &param.ty)
-            .chain(self.collector.as_ref().map(|collector| &collector.element))
-            .filter_map(|slot| match slot {
-                SlotType::Declared(_, ty) => ty.as_ref(),
-                _ => None,
-            });
-        let decl_types = signature
-            .decls
-            .iter()
-            .filter_map(ParamDecl::value_element_ty);
-        for ty in signature
-            .result
-            .iter()
-            .chain(&signature.refined_self)
-            .chain(declared)
-            .chain(decl_types)
-        {
-            if search.found {
-                break;
-            }
-            let _ = mojito_types::types::rewrite_ty(ty, &mut search);
-        }
-        search.found
-    }
-
-    /// Its constraints re-owned from its own declared binders onto `decls`,
-    /// the binders of the same positions its registered signature declares:
-    /// an overloaded callable's signature owns them by its typed symbol, or
-    /// a provisional one, not its key. `None` until they compile, or when
-    /// they do not re-own.
-    fn emitted_constraints(
-        &self,
-        context: &mojito_types::param_expr::ParamContext,
-        decls: &[ParamDecl],
-    ) -> Option<Vec<GenericConstraint>> {
-        let constraints = self.constraints.as_ref()?;
-        reowned_constraints(context, self.declared_binders()?, decls, constraints)
-    }
-
-    /// Take `clauses`, emitted by its registered signature over its binders
-    /// `decls`, as its constraints when none has emitted yet, each binder
-    /// re-owned to the one its own declared binder at that position is.
-    /// Clauses that do not re-own leave it applied by no call.
-    fn publish_constraints(
-        &mut self,
-        context: &mojito_types::param_expr::ParamContext,
-        decls: &[ParamDecl],
-        clauses: Option<Vec<GenericConstraint>>,
-    ) {
-        if self.constraints.is_some() {
-            return;
-        }
-        let Some(own) = self.declared_binders() else {
-            return;
-        };
-        self.constraints =
-            clauses.and_then(|clauses| reowned_constraints(context, decls, own, &clauses));
-    }
-
-    /// The [`Self::argument_slots`] position of its collector, which takes
-    /// the run of a call's arguments from there: past its own compile-time
-    /// parameters, its `self`, and the runtime parameters before it.
-    fn collector_slot(&self) -> Option<usize> {
-        self.collector
-            .as_ref()
-            .map(|collector| self.binders.len() + usize::from(self.takes_self()) + collector.index)
-    }
-
-    /// A call's flat `arguments` ([`Checker::called_application`]'s order)
-    /// bound to its `slots` ([`Self::argument_slots`]): a type slot its
-    /// argument's type, and its collector's run grouped into the one tuple
-    /// a run-time call passes it. `None` when the arguments are not one
-    /// call's.
-    fn grouped_arguments(
-        &self,
-        slots: &[ParamDecl],
-        arguments: &[ParamExpr],
-    ) -> Option<Vec<TyArg>> {
-        let mut grouped: Vec<TyArg> = arguments.iter().cloned().map(TyArg::expr).collect();
-        if let Some(start) = self.collector_slot() {
-            let run = (arguments.len() + 1).checked_sub(slots.len())?;
-            let collected: Vec<TyArg> = grouped.drain(start..start.checked_add(run)?).collect();
-            grouped.insert(start, TyArg::value_list(collected)?);
-        }
-        (grouped.len() == slots.len()).then(|| {
-            slots
-                .iter()
-                .zip(grouped)
-                .map(|(slot, argument)| match (slot, argument.as_type_value()) {
-                    (ParamDecl::Type { .. }, Some(ty)) => TyArg::Ty(ty.clone()),
-                    _ => argument,
-                })
-                .collect()
-        })
     }
 
     /// Whether it is an `__init__`, whose result is the instance it
@@ -489,17 +291,6 @@ impl ApplicableFunction {
     pub(in crate::checker) const fn result(&self) -> &Expr {
         &self.result
     }
-
-    /// Its `where` clauses as the declaration spells them.
-    pub(in crate::checker) fn where_clauses(&self) -> &[Expr] {
-        &self.where_clauses
-    }
-
-    /// The conditional conformance gating it, when it is a synthesized
-    /// member.
-    pub(in crate::checker) fn gate(&self) -> Option<&str> {
-        self.gate.as_deref()
-    }
 }
 
 /// A callable [`applicable_functions`] lists, with the name a call spells
@@ -514,15 +305,13 @@ pub(super) struct ApplicableDeclaration<'a> {
     /// The method it is, `None` for a module `def` or a synthesized
     /// fieldwise `__init__`.
     pub(super) method: Option<&'a mojito_ast::ast::Method>,
-    /// Its own compile-time parameters as it declares them.
-    type_params: &'a [mojito_ast::ast::TypeParam],
     /// Its parameters as it declares them; empty for a synthesized
     /// fieldwise `__init__`.
     pub(super) params: &'a [mojito_ast::ast::FnParam],
 }
 
 /// The argument slots of a callable whose binders `owner` owns
-/// ([`ApplicableFunction::argument_slots`]): its own compile-time binders
+/// ([`Checker::registered_slots`]): its own compile-time binders
 /// `decls` (those a call binds by position), then `receiver`, then the
 /// runtime `params`, with `collector` (its position among them, its name,
 /// and its element type) at its position, each slot declared as its own
@@ -899,22 +688,6 @@ impl Checker {
                 ),
             })
             .collect();
-        let Some((signature, params)) = self.applied_signature(&declaration) else {
-            return;
-        };
-        classify_entry(&mut declaration.function, signature, params);
-        if declaration.function.constraints.is_none() {
-            declaration.function.constraints =
-                self.in_signature_clause_scope(&declaration, |checker, _| {
-                    declaration
-                        .function
-                        .where_clauses()
-                        .iter()
-                        .map(|clause| checker.compile_where_clause(clause))
-                        .collect::<Result<Vec<_>, _>>()
-                        .ok()
-                });
-        }
         self.nested_applications
             .insert(binding, vec![declaration.function]);
     }
@@ -937,9 +710,6 @@ impl Checker {
         params: &[mojito_checked::checked::SignatureParam],
         signature: &super::MethodSig,
     ) {
-        let Some(self_ty) = self.self_ty.clone() else {
-            return;
-        };
         let passed = |convention: Option<ArgConvention>| {
             matches!(
                 convention,
@@ -952,49 +722,16 @@ impl Checker {
             || !signature.has_self
             || !passed(signature.self_convention)
             || params.len() != signature.params.len()
+            || params.iter().any(|param| {
+                param.kind != mojito_ast::ast::ParamKind::Regular || !passed(param.convention)
+            })
         {
             return;
         }
-        let slot = |ty: &Ty| {
-            if *ty == self_ty {
-                Some(SlotType::Owner)
-            } else {
-                parameter_value_type(ty).then(|| SlotType::Declared(None, Some(ty.clone())))
-            }
-        };
-        // A defaulted parameter's default is the trait member's, which a
-        // call omitting it does not reach here: every argument is spelled.
-        let Some(applicable_params) = params
-            .iter()
-            .zip(&signature.params)
-            .map(|(param, ty)| {
-                (param.kind == mojito_ast::ast::ParamKind::Regular && passed(param.convention))
-                    .then_some(())?;
-                Some(ApplicableParameter {
-                    name: param.name.clone(),
-                    ty: slot(ty)?,
-                    default: None,
-                    by_reference: param.convention == Some(ArgConvention::Ref),
-                    convention: param.convention,
-                })
-            })
-            .collect::<Option<Vec<_>>>()
-        else {
-            return;
-        };
-        let decls = ParamDecl::argument_decls(&signature.declared);
-        // Its `where` clauses are its registered availability, over the
-        // binders its signature declares.
-        if decls.len() != signature.declared.len() && !signature.availability.is_empty() {
-            return;
-        }
-        let (result, applied_result) = if signature.ret == self_ty {
-            (Expr::from(ExprKind::Identifier("Self".to_string())), None)
-        } else {
-            (Expr::from(ExprKind::None), Some(signature.ret.clone()))
-        };
         let name = format!("{}.{method}", declaration.name);
         let ordinal = self.applicable_functions.get(&name).map_or(0, Vec::len);
+        // A defaulted parameter's default is the trait member's, which a
+        // call omitting it does not reach here: every argument is spelled.
         let function = ApplicableFunction {
             owner: mojito_symbol::symbol::applicable_owner(&name, ordinal),
             site: Some(mojito_checked::checked::GenericSite::Method {
@@ -1008,27 +745,15 @@ impl Checker {
             self_slot: SelfSlot::Receiver {
                 by_reference: signature.self_convention == Some(ArgConvention::Ref),
             },
-            binders: decls.iter().map(|decl| decl.name().to_string()).collect(),
-            signature: Some(AppliedSignature {
-                decls,
-                result: applied_result,
-                refined_self: None,
-            }),
-            params: applicable_params,
+            defaults: vec![None; params.len()],
             collector: None,
-            positional_only: signature.positional_only,
-            keyword_only: signature.keyword_only,
-            result,
+            result: Expr::from(ExprKind::None),
             returns: ResultConvention::Value,
             raises: signature.raises,
             refined_self: None,
-            implicit: false,
             inline: mojito_checked::declaration::InlineLevel::Automatic,
             folded_body: None,
             assertions: BuiltinAssertions::None,
-            where_clauses: Vec::new(),
-            gate: None,
-            constraints: Some(signature.availability.clone()),
         };
         match self.applicable_functions.get_mut(&name) {
             Some(overloads) => overloads.push(function),
@@ -1223,33 +948,24 @@ pub(super) fn applicable_declarations<'a>(
             StmtKind::Def {
                 name,
                 decorators,
-                type_params,
                 params,
-                positional_only,
-                keyword_only,
                 captures: None,
                 raises,
                 ret,
                 ret_reference,
-                where_clauses,
                 body,
                 ..
             } => {
                 // A `def` without `->` returns `None`, as `-> None` does.
-                let shape = ApplicableShape {
+                let shape = ListedCallable {
                     decorators,
-                    type_params,
                     params,
-                    positional_only: *positional_only,
-                    keyword_only: *keyword_only,
                     raises: *raises,
                     ret: ret
                         .clone()
                         .filter(|ret| !ret.is_sentinel())
                         .unwrap_or_else(|| Expr::from(ExprKind::None)),
                     reference: ret_reference.is_some(),
-                    where_clauses,
-                    gate: None,
                 };
                 let symbol =
                     (!overloads.function_is_overloaded(name, params.len())).then(|| name.clone());
@@ -1267,7 +983,6 @@ pub(super) fn applicable_declarations<'a>(
                             body,
                             owner: None,
                             method: None,
-                            type_params,
                             params,
                         }),
                 );
@@ -1294,7 +1009,6 @@ pub(super) fn applicable_declarations<'a>(
                             body: method.map_or(&[], |method| method.body.as_slice()),
                             owner: Some(statement),
                             method,
-                            type_params: method.map_or(&[], |method| method.type_params.as_slice()),
                             params: method.map_or(&[], |method| method.params.as_slice()),
                         }));
                     };
@@ -1313,17 +1027,12 @@ pub(super) fn applicable_declarations<'a>(
                             origin: None,
                         })
                         .collect();
-                    let shape = ApplicableShape {
+                    let shape = ListedCallable {
                         decorators: &[],
-                        type_params: &[],
                         params: &params,
-                        positional_only: None,
-                        keyword_only: None,
                         raises: false,
                         ret: constructed.clone(),
                         reference: false,
-                        where_clauses: &[],
-                        gate: None,
                     };
                     let site = mojito_checked::checked::GenericSite::Struct {
                         module: statement.module.clone(),
@@ -1362,17 +1071,12 @@ pub(super) fn applicable_declarations<'a>(
                     if method.name == "__init__"
                         && method.self_convention == Some(ArgConvention::Out)
                     {
-                        let shape = ApplicableShape {
+                        let shape = ListedCallable {
                             decorators: &method.decorators,
-                            type_params: &method.type_params,
                             params: &method.params,
-                            positional_only: method.positional_only,
-                            keyword_only: method.keyword_only,
                             raises: method.raises,
                             ret: constructed.clone(),
                             reference: false,
-                            where_clauses: &method.where_clauses,
-                            gate: synthesized_gate(method),
                         };
                         let function = shape
                             .applicable(
@@ -1413,17 +1117,12 @@ pub(super) fn applicable_declarations<'a>(
                     ) else {
                         continue;
                     };
-                    let shape = ApplicableShape {
+                    let shape = ListedCallable {
                         decorators: &method.decorators,
-                        type_params: &method.type_params,
                         params: &method.params,
-                        positional_only: method.positional_only,
-                        keyword_only: method.keyword_only,
                         raises: method.raises,
                         ret,
                         reference: method.ret_reference.is_some(),
-                        where_clauses: &method.where_clauses,
-                        gate: synthesized_gate(method),
                     };
                     let source = format!("{name}.{}", method.name);
                     let function_owner = owner(&source);
@@ -1489,30 +1188,6 @@ fn method_entry_site(
         method,
     };
     (listed, site)
-}
-
-/// `clauses` over the binders `from` with each binder re-owned to the one
-/// of the same position in `to`; `None` when one does not re-own.
-fn reowned_constraints(
-    context: &mojito_types::param_expr::ParamContext,
-    from: &[ParamDecl],
-    to: &[ParamDecl],
-    clauses: &[GenericConstraint],
-) -> Option<Vec<GenericConstraint>> {
-    if from
-        .iter()
-        .map(ParamDecl::id)
-        .eq(to.iter().map(ParamDecl::id))
-    {
-        return Some(clauses.to_vec());
-    }
-    let bindings = mojito_types::types::own_parameter_bindings(from, to);
-    clauses
-        .iter()
-        .map(|clause| {
-            mojito_types::types::replace_constraint_parameters(context, clause, &bindings).ok()
-        })
-        .collect()
 }
 
 impl Checker {
@@ -2546,17 +2221,12 @@ impl Checker {
         // constructs the instance the alias names, which no run-time typing
         // of the spelled call gives while a builtin body folds.
         if let Some(construction) = self.type_member_construction(expr) {
-            let spelled = self
-                .spelled_instances
-                .borrow()
-                .get(&construction.source_span())
-                .cloned();
-            return self.applied_call(&construction, spelled.as_ref());
+            return self.applied_call(&construction);
         }
         if let Some(construction) = self.type_of_construction(expr) {
             return self.called_application(&construction);
         }
-        self.applied_call(expr, None)
+        self.applied_call(expr)
     }
 
     /// Whether `expr` calls an `@always_inline("builtin")` callable, every
@@ -2574,11 +2244,7 @@ impl Checker {
     /// ([`Self::fold_builtin_bodies`]). `None` for a call no compile-time
     /// call applies.
     pub(super) fn operator_application(&self, expr: &Expr) -> Option<(ParamExpr, bool)> {
-        let selected = self.selected_application(expr)?;
-        if self.application_constraint_failure(&selected).is_some() {
-            return None;
-        }
-        self.selected_call_folding(selected)
+        self.selected_call_folding(self.selected_application(expr)?)
     }
 
     /// The dunder call the check binds the operator occurrence `expr` to,
@@ -2659,134 +2325,51 @@ impl Checker {
             _ => return Ok(None),
         };
         let name = template_name(owner).to_string();
-        let overloads = self.applicable_functions.get(&name);
-        let conversion = self.implicit_conversion_constructor(source, ty)?;
-        let classified = conversion.as_ref().and_then(|conversion| {
-            overloads?.iter().find(|function| {
-                function.constructs() && function.symbol() == Some(conversion.target.as_str())
-            })
-        });
-        let unclassified = overloads.is_some_and(|overloads| {
-            overloads
-                .iter()
-                .any(|function| function.constructs() && function.symbol().is_none())
-        });
-        let (function, own_arguments, borrowed) = match (conversion, classified) {
-            (Some(conversion), Some(function)) => (
-                function,
-                conversion.own_arguments,
-                conversion
-                    .borrowed_origin
-                    .map(|id| (id, conversion.constructed)),
-            ),
-            (Some(conversion), None) if !unclassified => {
-                return Err(TypeError::Unsupported(format!(
-                    "a parameter argument converted by '{}' is not supported yet: its \
-                     parameter type is not one a compile-time call applies",
-                    conversion.target
-                )));
-            }
-            (None, _)
-                if self
-                    .structs
-                    .get(owner)
-                    .is_some_and(|info| info.methods.contains_key("__init__")) =>
-            {
-                return Ok(None);
-            }
-            // A builtin body folds before the struct's initializers
-            // register, and a parameter typed before their table entries
-            // classify (a shell's `key: SIMD[DType.uint64, 4]`) converts
-            // before the entries do: the `@implicit` initializer taking
-            // `source` converts.
-            _ => {
-                // Its own parameters solve from `source` (`IntLiteral[4]`
-                // binds `value: IntLiteral`'s `$value_value`).
-                let converts = |function: &&ApplicableFunction| {
-                    let [param] = function.params.as_slice() else {
-                        return None;
-                    };
-                    let param = param.ty.resolved(Some(ty))?;
-                    if *param == *source {
-                        return Some(Vec::new());
-                    }
-                    let decls = &function.signature.as_ref()?.decls;
-                    let bound = self
-                        .resolve_use_params(
-                            &name,
-                            decls,
-                            &[],
-                            std::slice::from_ref(param),
-                            std::slice::from_ref(source),
-                        )
-                        .ok()?;
-                    let values = DependentValues::own(&self.param_context, decls, &bound.arguments);
-                    let solved = self
-                        .resolve_dependent_ty(&substitute(param, &bound.subst), &values)
-                        .ok()?;
-                    (solved == *source).then_some(bound.arguments)
-                };
-                let Some((function, own_arguments)) = overloads.and_then(|overloads| {
-                    overloads
-                        .iter()
-                        .filter(|function| {
-                            function.constructs()
-                                && function.implicit
-                                && function.refined_self.is_none()
-                                && function.collector.is_none()
-                        })
-                        .find_map(|function| Some((function, converts(&function)?)))
-                }) else {
-                    return Ok(None);
-                };
-                (function, own_arguments, None)
-            }
-        };
-        // A slot declared over the struct's parameters (`Optional`'s
-        // `Self.T`) takes the instance's arguments (`Int`).
-        let at_instance = |declared: &Ty| {
-            mojito_types::types::nominal_parts(ty)
-                .and_then(|(owner, args)| {
-                    let info = self.structs.get(template_name(owner))?;
-                    Some(self.substitute_at(declared, info, &args))
-                })
-                .unwrap_or_else(|| declared.clone())
-        };
-        let Some(param) = function.params.first() else {
+        let Some(conversion) = self.implicit_conversion_constructor(source, ty)? else {
             return Ok(None);
         };
+        let Some(function) = self.applicable_functions.get(&name).and_then(|overloads| {
+            overloads.iter().find(|function| {
+                function.constructs() && function.symbol() == Some(conversion.target.as_str())
+            })
+        }) else {
+            return Err(TypeError::Unsupported(format!(
+                "a parameter argument converted by '{}' is not supported yet: its \
+                 parameter type is not one a compile-time call applies",
+                conversion.target
+            )));
+        };
+        if conversion.error.is_some() {
+            return Err(TypeError::BadCall {
+                func: conversion.target,
+                reason: "cannot call raising function in type parameter".to_string(),
+            });
+        }
         // The constructor's own parameters lead, as the conversion solved
         // them from the source (`length` of `Array[Self.T, _]`), and the
         // argument builds at its parameter's type under them
         // (`IntLiteral[4]` for `value: IntLiteral`).
-        let own = function
-            .signature
-            .as_ref()
-            .filter(|_| !own_arguments.is_empty())
-            .map(|signature| {
-                (
-                    struct_subst(&signature.decls, &own_arguments),
-                    DependentValues::own(&self.param_context, &signature.decls, &own_arguments),
-                    &signature.decls,
-                )
-            });
+        let decls: Vec<ParamDecl> = ParamDecl::argument_binders(&conversion.own_decls)
+            .cloned()
+            .collect();
+        let own = (!conversion.own_arguments.is_empty()).then(|| {
+            (
+                struct_subst(&decls, &conversion.own_arguments),
+                DependentValues::own(&self.param_context, &decls, &conversion.own_arguments),
+            )
+        });
         let resolve = |declared: &Ty| match &own {
-            Some((subst, values, _)) => self
-                .resolve_dependent_ty(&substitute(&at_instance(declared), subst), values)
+            Some((subst, values)) => self
+                .resolve_dependent_ty(&substitute(declared, subst), values)
                 .ok(),
-            None => Some(at_instance(declared)),
+            None => Some(declared.clone()),
         };
-        let Some(argument) = param
-            .ty
-            .resolved(Some(ty))
-            .and_then(resolve)
-            .as_ref()
-            .and_then(argument)
-        else {
+        let Some(argument) = resolve(&conversion.parameter).as_ref().and_then(argument) else {
             return Ok(None);
         };
         // A `ref` source is passed as the compile-time memory holding it.
-        let argument = if param.by_reference {
+        let by_reference = conversion.source_borrow.is_some();
+        let argument = if by_reference {
             self.param_context
                 .store_to_mem(&argument)
                 .map_err(|error| TypeError::NotComptime(error.to_string()))?
@@ -2797,25 +2380,33 @@ impl Checker {
         // compile-time memory holding it, binds that origin to compile-time
         // memory's, immutable, as the pin types the converted value
         // (`Span[Float64, ComptimeOrigin]`).
-        let instance = match borrowed.filter(|_| param.by_reference) {
-            Some((id, constructed)) => self.structs.get(template_name(owner)).map_or_else(
+        let instance = match conversion.borrowed_origin.filter(|_| by_reference) {
+            Some(id) => self.structs.get(template_name(owner)).map_or_else(
                 || ty.clone(),
                 |info| {
                     let origin = mojito_types::origin::Origin::Static;
-                    super::instance_with_origin(&info.params, &constructed, id, &origin, |decl| {
-                        self.origin_mutability_slot(
-                            decl,
-                            &origin,
-                            Some(mojito_types::origin::Mutability::Immutable),
-                        )
-                    })
+                    super::instance_with_origin(
+                        &info.params,
+                        &conversion.constructed,
+                        id,
+                        &origin,
+                        |decl| {
+                            self.origin_mutability_slot(
+                                decl,
+                                &origin,
+                                Some(mojito_types::origin::Mutability::Immutable),
+                            )
+                        },
+                    )
                 },
             ),
             None => ty.clone(),
         };
         let mut arguments = match &own {
-            Some((_, _, decls)) => {
-                let Some(own) = self.own_parameter_arguments(decls, &own_arguments, resolve) else {
+            Some(_) => {
+                let Some(own) =
+                    self.own_parameter_arguments(&decls, &conversion.own_arguments, resolve)
+                else {
                     return Ok(None);
                 };
                 own
@@ -2823,27 +2414,13 @@ impl Checker {
             None => Vec::new(),
         };
         arguments.push(argument);
-        let selected = Selected {
-            name,
+        Ok(self.selected_call(Selected {
             function,
-            instance: function.on_instance.then_some(instance),
+            instance: Some(instance),
             arguments,
             result: None,
-            raises: function.raises,
-            checked: false,
-        };
-        if let Some(error) = self.application_constraint_failure(&selected) {
-            return Err(error);
-        }
-        if function.raises {
-            return Err(TypeError::BadCall {
-                func: function
-                    .symbol()
-                    .map_or_else(|| selected.name.clone(), str::to_string),
-                reason: "cannot call raising function in type parameter".to_string(),
-            });
-        }
-        Ok(self.selected_call(selected))
+            raises: false,
+        }))
     }
 
     /// The application of the literal constructor a tuple or list display
@@ -3001,142 +2578,12 @@ impl Checker {
             return (None, false);
         };
         let raising = selected.raises && selected.function.symbol().is_some();
-        let called = if self.application_constraint_failure(&selected).is_some() {
-            None
-        } else {
-            self.selected_call(selected)
-        };
-        (called, raising)
-    }
-
-    /// Emit the `where` clauses of each callable `stmts` declare that a
-    /// compile-time call applies, as its signature emits them: in its
-    /// signature's scope, over its own declared binders and its struct's
-    /// ([`Self::in_signature_clause_scope`]), joined by a synthesized
-    /// member's gating conformance condition, already compiled over its
-    /// struct's binders. A callable whose clauses do not compile yet keeps
-    /// none, and a later run, once the aliases and traits a clause names
-    /// have registered, emits them again; one already emitted is kept. The
-    /// emission is the callable's only one: its registered signature reads
-    /// it rather than compiling the clauses again.
-    pub(super) fn compile_application_constraints(
-        &mut self,
-        stmts: &[Stmt],
-        driver: &mut DemandDriver<'_>,
-    ) -> Result<(), TypeError> {
-        let declarations = self.listed_declarations(stmts);
-        for declaration in declarations {
-            if declaration.function.constraints.is_some() {
-                continue;
-            }
-            let compiled = self.with_demands(driver, None, |checker| {
-                Ok(checker.compiled_application_constraints(&declaration))
-            })?;
-            if let Some(entry) = self.applicable_entry(&declaration) {
-                entry.constraints = compiled;
-            }
-        }
-        Ok(())
-    }
-
-    /// Classify the own compile-time parameters of each callable `stmts`
-    /// declare that a compile-time call applies, as its own check does and
-    /// under the binder owner its check names them by, and resolve its
-    /// `DType`- or binder-typed runtime parameters and its result over them,
-    /// in its struct's member scope ([`ApplicableFunction::signature`]). A
-    /// callable whose parameter default applies another waits for that one
-    /// to classify; one that classifies in no round stays unclassified, and
-    /// a later run retries it.
-    pub(super) fn classify_applicable_signatures(
-        &mut self,
-        stmts: &[Stmt],
-        driver: &mut DemandDriver<'_>,
-    ) -> Result<(), TypeError> {
-        let declarations = self.listed_declarations(stmts);
-        let mut pending: Vec<_> = declarations
-            .iter()
-            .filter(|declaration| declaration.function.signature.is_none())
-            .collect();
-        loop {
-            let before = pending.len();
-            let mut waiting = Vec::with_capacity(pending.len());
-            for declaration in pending {
-                // A fold served on demand classifies its callable first
-                // ([`Self::serve_fold`]).
-                let classified = self
-                    .applicable_entry(declaration)
-                    .is_some_and(|entry| entry.is_classified());
-                if !classified && !self.classify_declaration(driver, declaration)? {
-                    waiting.push(declaration);
-                }
-            }
-            pending = waiting;
-            if pending.is_empty() || pending.len() == before {
-                return Ok(());
-            }
-        }
-    }
-
-    /// Classify `declaration`'s signature
-    /// ([`Self::classify_applicable_signatures`]), serving what it demands,
-    /// returning whether it classified.
-    pub(super) fn classify_declaration(
-        &mut self,
-        driver: &mut DemandDriver<'_>,
-        declaration: &ApplicableDeclaration<'_>,
-    ) -> Result<bool, TypeError> {
-        let applied = self.with_demands(driver, None, |checker| {
-            Ok(checker.owner_applied_signature(declaration))
-        })?;
-        let Some((signature, params)) = applied else {
-            return Ok(false);
-        };
-        let symbol = self.classified_symbol(declaration, &signature, &params);
-        if let Some(entry) = self.applicable_entry(declaration) {
-            classify_entry(entry, signature, params);
-            entry.symbol = entry.symbol.take().or(symbol);
-        }
-        Ok(true)
-    }
-
-    /// Classify again each callable `stmts` declare whose classified
-    /// signature applies a builtin `stmts` declare whose body has since folded, so the
-    /// application folds in it as the pin folds an `@always_inline("builtin")`
-    /// application wherever it is built: `SIMD.reduce_add`'s `SIMD[Self.dtype,
-    /// size_out]` width converts through `SIMDLength.__init__`, which folds
-    /// after the signatures it appears in first classify.
-    pub(super) fn reclassify_signatures_over_folded_builtins(
-        &mut self,
-        stmts: &[Stmt],
-        driver: &mut DemandDriver<'_>,
-    ) -> Result<(), TypeError> {
-        let declarations = self.listed_declarations(stmts);
-        let folded: HashSet<String> = declarations
-            .iter()
-            .filter(|declaration| declaration.function.folded_body.is_some())
-            .filter_map(|declaration| declaration.function.symbol().map(str::to_string))
-            .collect();
-        if folded.is_empty() {
-            return Ok(());
-        }
-        let stale: Vec<_> = declarations
-            .into_iter()
-            .filter(|declaration| declaration.function.applies_any_of(&folded))
-            .collect();
-        if stale.is_empty() {
-            return Ok(());
-        }
-        for declaration in &stale {
-            if let Some(entry) = self.applicable_entry(declaration) {
-                entry.signature = None;
-            }
-        }
-        self.classify_applicable_signatures(stmts, driver)
+        (self.selected_call(selected), raising)
     }
 
     /// [`applicable_declarations`] of `stmts`, each callable as
-    /// [`Self::applicable_functions`] holds it, its signature classified and
-    /// its body folded so far.
+    /// [`Self::applicable_functions`] holds it, its symbol published and its
+    /// body folded so far.
     pub(super) fn listed_declarations<'a>(
         &self,
         stmts: &'a [Stmt],
@@ -3158,74 +2605,19 @@ impl Checker {
         declarations
     }
 
-    /// The `where` clauses of module `def` `statement` as its one emission
-    /// holds them ([`ApplicableFunction::constraints`]), re-owned onto the
-    /// binders `decls` its registered signature declares, which reads them
-    /// rather than compiling them again, as upstream emits a signature
-    /// once. `None` when it lists no entry or its clauses have not
-    /// compiled.
-    pub(super) fn emitted_def_constraints(
-        &self,
-        statement: &Stmt,
-        decls: &[ParamDecl],
-    ) -> Option<Vec<GenericConstraint>> {
-        let (listed, site) = def_entry_site(statement)?;
-        self.applicable_functions
-            .get(listed)?
-            .iter()
-            .find(|function| function.site.as_ref() == Some(&site))?
-            .emitted_constraints(&self.param_context, decls)
-    }
-
-    /// [`Self::emitted_def_constraints`] for method `m`, the `method`-th of
-    /// struct `declaration`: its availability, its gate included.
-    pub(super) fn emitted_method_constraints(
-        &self,
-        declaration: &super::StructDeclaration<'_>,
-        method: usize,
-        m: &mojito_ast::ast::Method,
-        decls: &[ParamDecl],
-    ) -> Option<Vec<GenericConstraint>> {
-        let (listed, site) = method_entry_site(declaration, method, m);
-        self.applicable_functions
-            .get(&listed)?
-            .iter()
-            .find(|function| function.site.as_ref() == Some(&site))?
-            .emitted_constraints(&self.param_context, decls)
-    }
-
-    /// Fill the empty emission of module `def` `statement` with the `where`
-    /// clauses its registered signature compiled over its binders `decls`:
-    /// a callable whose clauses the early emission could not compile in
-    /// its rebuilt scope ([`Self::compile_application_constraints`]) is
-    /// emitted once, by its registered signature. `None` for clauses no
-    /// call can bind (an erased origin-mutability binder's).
-    pub(super) fn publish_def_constraints(
-        &mut self,
-        statement: &Stmt,
-        decls: &[ParamDecl],
-        clauses: Option<Vec<GenericConstraint>>,
-    ) {
-        let context = self.param_context.clone();
-        if let Some(entry) = self.listed_def_entry(statement) {
-            entry.publish_constraints(&context, decls, clauses);
-        }
-    }
-
-    /// [`Self::publish_def_constraints`] for method `m`, the `method`-th of
-    /// struct `declaration`: its availability, its gate included.
-    pub(super) fn publish_method_constraints(
-        &mut self,
-        declaration: &super::StructDeclaration<'_>,
-        method: usize,
-        m: &mojito_ast::ast::Method,
-        decls: &[ParamDecl],
-        availability: &[GenericConstraint],
-    ) {
-        let context = self.param_context.clone();
-        if let Some(entry) = self.listed_method_entry(declaration, method, m) {
-            entry.publish_constraints(&context, decls, Some(availability.to_vec()));
-        }
+    /// The symbol `declaration`'s entry names once its signature has
+    /// registered ([`Self::publish_def_symbol`]).
+    pub(super) fn listed_symbol(&self, declaration: &ApplicableDeclaration<'_>) -> Option<String> {
+        declaration.function.symbol.clone().or_else(|| {
+            self.applicable_functions
+                .get(&declaration.name)?
+                .iter()
+                .find(|function| {
+                    function.site.is_some() && function.site == declaration.function.site
+                })?
+                .symbol
+                .clone()
+        })
     }
 
     /// The entry [`applicable_functions`] lists for `declaration`.
@@ -3237,6 +2629,29 @@ impl Checker {
             .get_mut(&declaration.name)?
             .iter_mut()
             .find(|function| function.site.is_some() && function.site == declaration.function.site)
+    }
+
+    /// Name the entry listed for module `def` `statement` by `symbol`, the
+    /// one its registered signature spells, as upstream names a declaration
+    /// from its resolved signature.
+    pub(super) fn publish_def_symbol(&mut self, statement: &Stmt, symbol: &str) {
+        if let Some(entry) = self.listed_def_entry(statement) {
+            entry.symbol = Some(symbol.to_string());
+        }
+    }
+
+    /// [`Self::publish_def_symbol`] for method `m`, the `method`-th of
+    /// struct `declaration`.
+    pub(super) fn publish_method_symbol(
+        &mut self,
+        declaration: &super::StructDeclaration<'_>,
+        method: usize,
+        m: &mojito_ast::ast::Method,
+        symbol: &str,
+    ) {
+        if let Some(entry) = self.listed_method_entry(declaration, method, m) {
+            entry.symbol = Some(symbol.to_string());
+        }
     }
 
     /// The entry [`applicable_functions`] lists for module `def`
@@ -3264,357 +2679,42 @@ impl Checker {
             .find(|function| function.site.as_ref() == Some(&site))
     }
 
-    /// The `where` clauses of `declaration` compiled in its signature's
-    /// scope, joined by its gating conformance condition; `None` when a
-    /// clause or the gate's condition does not compile yet.
-    fn compiled_application_constraints(
-        &mut self,
-        declaration: &ApplicableDeclaration<'_>,
-    ) -> Option<Vec<GenericConstraint>> {
-        let gate = match declaration.function.gate() {
-            None => Some(None),
-            Some(gate) => declaration
-                .owner
-                .and_then(|owner| match &owner.kind {
-                    StmtKind::Struct { name, .. } => Some(name.clone()),
-                    _ => None,
-                })
-                .and_then(|owner| self.conformance_availability(&owner, gate).ok()),
-        };
-        self.in_signature_clause_scope(declaration, |checker, _| {
-            declaration
-                .function
-                .where_clauses()
-                .iter()
-                .map(|clause| checker.compile_where_clause(clause))
-                .collect::<Result<Vec<_>, _>>()
-                .ok()
-        })
-        .zip(gate)
-        .map(|(mut compiled, gate)| {
-            compiled.extend(gate);
-            compiled
-        })
-    }
-
-    /// The symbol an overloaded `declaration` lowers to, named once its
-    /// own compile-time parameters classify as `signature` and its declared
-    /// runtime parameters as `params`: the one its registration recorded,
-    /// or else the one the classified signature spells, recorded for its
-    /// registration to read, as upstream names a declaration from its
-    /// resolved signature. `None` for a callable named at listing.
-    fn classified_symbol(
-        &self,
-        declaration: &ApplicableDeclaration<'_>,
-        signature: &AppliedSignature,
-        params: &[Option<Ty>],
-    ) -> Option<String> {
-        let function = &declaration.function;
-        if function.symbol.is_some() {
-            return None;
-        }
-        let site = function.site.clone()?;
-        if let Some(recorded) = self.declaration_symbols.borrow().get(&site) {
-            return Some(recorded.clone());
-        }
-        let structure = declaration.owner.and_then(|owner| match &owner.kind {
-            StmtKind::Struct { name, .. } => Some(name.as_str()),
-            _ => None,
-        });
-        let instance: Option<Ty> = structure.and_then(|name| {
-            let info = self.structs.get(name)?;
-            Some(Self::struct_instance_type(name, info.self_arguments()))
-        });
-        let mut declared = params.iter();
-        let mut slot_ty = |slot: &SlotType| {
-            let declared = declared.next().cloned().flatten();
-            match slot {
-                SlotType::Scalar(ty) => Some(ty.clone()),
-                SlotType::Owner => instance.clone(),
-                SlotType::Declared(..) => declared,
-            }
-        };
-        let mut types = function
-            .params
-            .iter()
-            .map(|param| slot_ty(&param.ty))
-            .collect::<Option<Vec<_>>>()?;
-        if let Some(collector) = &function.collector {
-            types.insert(
-                collector.index.min(types.len()),
-                slot_ty(&collector.element)?,
-            );
-        }
-        let names: Vec<String> = function
-            .params
-            .iter()
-            .map(|param| param.name.clone())
-            .collect();
-        let symbol = match (structure, declaration.method) {
-            (Some(structure), Some(method)) => super::overload_support::method_parts_symbol(
-                structure,
-                mojito_symbol::symbol::lifecycle_method_name(method),
-                super::overload_support::SignatureParts {
-                    types: types.iter().collect(),
-                    kw_variadic: None,
-                    keyword_names: function
-                        .keyword_only
-                        .map(|index| names[index.min(names.len())..].to_vec())
-                        .unwrap_or_default(),
-                    decls: &signature.decls,
-                    custom_receiver: None,
-                },
-                self.self_instance_ty(structure).as_ref(),
-                method.has_self,
-                method.self_convention,
-            ),
-            (None, None) => super::overload_support::function_parts_symbol(
-                &declaration.name,
-                super::overload_support::SignatureParts {
-                    types: types.iter().collect(),
-                    kw_variadic: None,
-                    keyword_names: function
-                        .collector
-                        .as_ref()
-                        .map(|collector| names[collector.index.min(names.len())..].to_vec())
-                        .unwrap_or_default(),
-                    decls: &signature.decls,
-                    custom_receiver: None,
-                },
-                &function
-                    .params
-                    .iter()
-                    .map(|param| param.convention)
-                    .collect::<Vec<_>>(),
-            ),
-            _ => return None,
-        };
-        self.declaration_symbols
-            .borrow_mut()
-            .insert(site, symbol.clone());
-        Some(symbol)
-    }
-
-    /// [`Self::applied_signature`] in `declaration`'s struct's member
-    /// scope.
-    fn owner_applied_signature(
-        &mut self,
-        declaration: &ApplicableDeclaration<'_>,
-    ) -> Option<(AppliedSignature, Vec<Option<Ty>>)> {
-        self.in_owner_scope(declaration, |checker| {
-            checker.applied_signature(declaration)
-        })
-        .flatten()
-    }
-
-    /// `declaration`'s own compile-time parameters classified, its result
-    /// over them, and the type of each runtime parameter its signature
-    /// declares rather than spells ([`SlotType::Declared`]), its
-    /// collector's element last.
-    fn applied_signature(
-        &mut self,
-        declaration: &ApplicableDeclaration<'_>,
-    ) -> Option<(AppliedSignature, Vec<Option<Ty>>)> {
-        let function = &declaration.function;
-        let declared = self
-            .classify_param_list(&function.owner, declaration.type_params)
-            .ok()?;
-        if declared.iter().filter(|decl| !decl.is_pack_list()).count() != function.binders.len() {
-            return None;
-        }
-        // An origin binder, and the mutability that qualifies it, is no
-        // argument binder: the application binds compile-time memory's
-        // origin, as the pin binds `ComptimeOrigin`.
-        let decls = ParamDecl::argument_decls(&declared);
-        self.push_param_scope(&decls);
-        let params = function
-            .params
-            .iter()
-            .map(|param| &param.ty)
-            .chain(
-                function
-                    .collector
-                    .as_ref()
-                    .map(|collector| &collector.element),
-            )
-            .map(|slot| match slot {
-                SlotType::Declared(Some(source), _) => self.ty_from_anno(source).ok().map(Some),
-                SlotType::Declared(None, ty) => Some(ty.clone()),
-                SlotType::Scalar(_) | SlotType::Owner => Some(None),
-            })
-            .collect::<Option<Vec<_>>>();
-        // The result reads the receiver, the runtime parameters, and the
-        // collector as the signature's typed names (`StringLiteral.__add__`'s
-        // `StringLiteral[#pop.string_concat<self.value, rhs.value>]`,
-        // `Index`'s `IndexList[args.__len__(), element_type=dtype]`).
-        let receiver = self.self_ty.clone().filter(|_| function.takes_self());
-        let owner = self.self_ty.clone();
-        let result = match &function.result {
-            _ if function.constructs() => Some(None),
-            result if result.is_self_annotation() => Some(None),
-            result => self
-                .in_signature_scope(receiver.as_ref(), |checker| {
-                    for (param, declared) in function.params.iter().zip(params.iter().flatten()) {
-                        if let Some(ty) = declared
-                            .as_ref()
-                            .or_else(|| param.ty.resolved(owner.as_ref()))
-                        {
-                            checker.declare_signature_parameter(&param.name, ty.clone())?;
-                        }
-                    }
-                    if let Some(collector) = &function.collector
-                        && let Some(element) = params
-                            .iter()
-                            .flatten()
-                            .nth(function.params.len())
-                            .and_then(Option::as_ref)
-                            .or_else(|| collector.element.resolved(owner.as_ref()))
-                    {
-                        checker.declare_signature_parameter(
-                            &collector.name,
-                            mojito_types::types::variadic_collector_type(element.clone(), None),
-                        )?;
-                    }
-                    checker.ty_from_anno(result)
-                })
-                .ok()
-                .map(Some),
-        };
-        let refined_self = match &function.refined_self {
-            Some(refined) => self.ty_from_anno(refined).ok().map(Some),
-            None => Some(None),
-        };
-        self.pop_param_scope();
-        Some((
-            AppliedSignature {
-                decls,
-                result: result?,
-                refined_self: refined_self?,
-            },
-            params?,
-        ))
-    }
-
-    /// `f` run in `declaration`'s signature scope, as its own signature is
-    /// emitted ([`Self::in_signature_scope`]): within its struct's member
-    /// scope, its declared binders open, its `self` and runtime parameters
-    /// typed names, its collector the list of its element. `f` receives the
-    /// declared binders; `None` until its parameters classify.
-    fn in_signature_clause_scope<T>(
-        &mut self,
-        declaration: &ApplicableDeclaration<'_>,
-        f: impl FnOnce(&mut Self, &[ParamDecl]) -> Option<T>,
-    ) -> Option<T> {
-        let function = &declaration.function;
-        let decls = function.declared_binders()?;
-        self.in_owner_scope(declaration, |checker| {
-            let receiver = checker.self_ty.clone().filter(|_| function.takes_self());
-            checker.push_param_scope(decls);
-            let result = checker
-                .in_signature_scope(receiver.as_ref(), |checker| {
-                    let owner = checker.self_ty.clone();
-                    let params = function
-                        .params
-                        .iter()
-                        .map(|param| {
-                            Some((
-                                param.name.as_str(),
-                                param.ty.resolved(owner.as_ref())?.clone(),
-                            ))
-                        })
-                        .chain(function.collector.as_ref().map(|collector| {
-                            let element = collector.element.resolved(owner.as_ref())?.clone();
-                            Some((
-                                collector.name.as_str(),
-                                mojito_types::types::variadic_collector_type(element, None),
-                            ))
-                        }))
-                        .collect::<Option<Vec<_>>>();
-                    let Some(params) = params else {
-                        return Ok(None);
-                    };
-                    for (name, ty) in params {
-                        checker.declare_signature_parameter(name, ty)?;
-                    }
-                    Ok(f(checker, decls))
-                })
-                .ok()
-                .flatten();
-            checker.pop_param_scope();
-            result
-        })
-        .flatten()
-    }
-
-    /// The rejection of a compile-time call whose callee's `where` clause
-    /// its arguments violate, or which they leave unproven where the
-    /// enclosing declaration's own clauses do not prove it, as a runtime
-    /// call's are judged (`h[0](n)` over `where k > 0`).
-    pub(super) fn violated_application_constraint(&self, expr: &Expr) -> Option<TypeError> {
-        self.application_constraint_failure(&self.selected_application(expr)?)
-    }
-
     /// The callable a compile-time call applies, the struct instance a
     /// static method is called on, or a method's receiver and its type,
-    /// and the parameter expressions of its arguments: the one overload
-    /// under the spelled name the arguments bind and type, whose `where`
-    /// clauses have compiled. `Self(...)` in a struct's member is the
-    /// construction of the instance `Self` is bound to, the struct over its
-    /// own parameters, and a slice subscript
-    /// is its receiver's `__getitem__` of the slice literal's construction
-    /// ([`Self::slice_literal_spelling`]).
+    /// and the parameter expressions of its arguments: the call its check
+    /// bound ([`Self::contract_selection`]). `Self(...)` in a struct's
+    /// member is the construction of the instance `Self` is bound to, the
+    /// struct over its own parameters, and a slice subscript is its
+    /// receiver's `__getitem__` of the slice literal's construction
+    /// ([`Self::slice_literal_spelling`]), which is syntax no node holds,
+    /// so it is selected inside an evaluation.
     fn selected_application(&self, expr: &Expr) -> Option<Selected<'_>> {
-        self.selected_application_at(expr, None)
-    }
-
-    /// The application of `expr` ([`Self::called_application`]), a
-    /// construction of the instance `spelled` when it names one.
-    pub(super) fn applied_call(&self, expr: &Expr, spelled: Option<&Ty>) -> Option<ParamExpr> {
-        let selected = self.selected_application_at(expr, spelled)?;
-        if self.application_constraint_failure(&selected).is_some() {
-            return None;
-        }
-        self.selected_call(selected)
-    }
-
-    /// [`Self::selected_application`], a construction spelled without its
-    /// instance's bracket constructing `spelled` when it is given. A slice
-    /// subscript's selection builds the slice literal's construction the
-    /// check spelled for it as its argument, syntax no node holds, so it is
-    /// selected inside an evaluation.
-    fn selected_application_at(&self, expr: &Expr, spelled: Option<&Ty>) -> Option<Selected<'_>> {
         match expr.kind {
-            ExprKind::Slice { .. } => self.evaluating(|| self.selection_at(expr, spelled)),
-            _ => self.selection_at(expr, spelled),
+            ExprKind::Slice { .. } => self.evaluating(|| self.selection_at(expr)),
+            _ => self.selection_at(expr),
         }
     }
 
-    /// [`Self::selected_application_at`]'s selection.
-    fn selection_at(&self, expr: &Expr, spelled: Option<&Ty>) -> Option<Selected<'_>> {
-        // The construction bracket of an initializer called by name
-        // (`S[2].__init__[3, 0]()`), whose own bracket binds the
-        // initializer's own parameters, as its run-time call's does
-        // ([`Self::infer_initializer_call`]).
-        let mut explicit_initializer = None;
+    /// The application of `expr` ([`Self::called_application`]).
+    pub(super) fn applied_call(&self, expr: &Expr) -> Option<ParamExpr> {
+        self.selected_call(self.selected_application(expr)?)
+    }
+
+    /// [`Self::selected_application`]'s selection: the call's receiver and
+    /// instance and its arguments as it spells them, applied as its check
+    /// bound it.
+    fn selection_at(&self, expr: &Expr) -> Option<Selected<'_>> {
         let slice_spelling: Vec<Expr>;
-        let index_spelling: Vec<ParamArg>;
         let index_args: Vec<Expr>;
         let no_kwargs: Vec<mojito_ast::ast::KwArg> = Vec::new();
-        let (name, instance, receiver, param_args, args, kwargs) = match &expr.kind {
+        let (instance, receiver, args, kwargs) = match &expr.kind {
             // A slice subscript (`c[:2]`) is `c.__getitem__` of its slice
             // literal's construction, as upstream's parser desugars it.
             ExprKind::Slice { object, .. } => {
-                let (name, instance, receiver) = self.applied_receiver(object, "__getitem__")?;
+                let (_, instance, receiver) = self.applied_receiver(object, "__getitem__")?;
                 self.run_time_type(expr)?;
                 slice_spelling = vec![self.slice_literal_spelling(expr)?];
-                (
-                    name,
-                    Some(instance),
-                    receiver,
-                    [].as_slice(),
-                    &slice_spelling,
-                    &no_kwargs,
-                )
+                (Some(instance), receiver, &slice_spelling, &no_kwargs)
             }
             // A subscript (`l[0]`, `(2, 1)[0]`) is its getter's application
             // over the receiver, as upstream's `SubscriptNode` is: a
@@ -3627,7 +2727,7 @@ impl Checker {
                     super::indexing::SubscriptGetter::Param => "__getitem_param__",
                     super::indexing::SubscriptGetter::Call => "__getitem__",
                 };
-                let (name, instance, receiver) = self.applied_receiver(object, method)?;
+                let (_, instance, receiver) = self.applied_receiver(object, method)?;
                 // The pin's `Array` constant subscript is `__getitem_param__`,
                 // which the bundled `Array` lacks.
                 if instance
@@ -3637,79 +2737,43 @@ impl Checker {
                 {
                     return None;
                 }
-                let index = (**index).clone();
-                (index_spelling, index_args) = match getter {
-                    super::indexing::SubscriptGetter::Param => {
-                        (vec![ParamArg::Value(index)], Vec::new())
-                    }
-                    super::indexing::SubscriptGetter::Call => (Vec::new(), vec![index]),
+                index_args = match getter {
+                    super::indexing::SubscriptGetter::Param => Vec::new(),
+                    super::indexing::SubscriptGetter::Call => vec![(**index).clone()],
                 };
-                (
-                    name,
-                    Some(instance),
-                    receiver,
-                    index_spelling.as_slice(),
-                    &index_args,
-                    &no_kwargs,
-                )
+                (Some(instance), receiver, &index_args, &no_kwargs)
             }
+            // An initializer called by name (`S[2].__init__[3, 0]()`).
             ExprKind::Invoke {
                 callee,
-                param_args,
                 args,
                 kwargs,
+                ..
             } if let ExprKind::Member { object, field } = &callee.kind
                 && field == "__init__"
-                && let Some((name, struct_args)) = match &object.kind {
-                    ExprKind::Identifier(name) => Some((name.as_str(), Vec::new())),
-                    _ => object
-                        .bracket_application()
-                        .map(|(name, args)| (name, args.into_owned())),
+                && let Some(name) = match &object.kind {
+                    ExprKind::Identifier(name) => Some(name.as_str()),
+                    _ => object.bracket_application().map(|(name, _)| name),
                 }
                 && self.lookup(name).is_none()
                 && self.structs.contains_key(name) =>
             {
-                explicit_initializer = Some(struct_args);
-                (
-                    name.to_string(),
-                    None,
-                    None,
-                    param_args.as_slice(),
-                    args,
-                    kwargs,
-                )
+                (None, None, args, kwargs)
             }
             ExprKind::Call {
-                name,
-                param_args,
-                args,
-                kwargs,
-            } if name == "Self" && self.lookup("Self").is_none() => (
-                self.self_struct_owner()?,
-                Some(self.self_ty.clone()?),
-                None,
-                param_args.as_slice(),
-                args,
-                kwargs,
-            ),
+                name, args, kwargs, ..
+            } if name == "Self" && self.lookup("Self").is_none() => {
+                self.self_struct_owner()?;
+                (Some(self.self_ty.clone()?), None, args, kwargs)
+            }
             // A local of the name shadows the module function, but a
             // nested `def` that captures nothing is applied as its generator.
             ExprKind::Call {
-                name,
-                param_args,
-                args,
-                kwargs,
+                name, args, kwargs, ..
             } if self.binding_scope(name).is_none_or(|scope| scope == 0)
                 || self.nested_application(name).is_some() =>
             {
-                (
-                    name.clone(),
-                    None,
-                    None,
-                    param_args.as_slice(),
-                    args,
-                    kwargs,
-                )
+                (None, None, args, kwargs)
             }
             ExprKind::MethodCall {
                 object,
@@ -3717,245 +2781,35 @@ impl Checker {
                 args,
                 kwargs,
             } => {
-                let (name, instance, receiver) = self.applied_receiver(object, method)?;
-                (name, Some(instance), receiver, [].as_slice(), args, kwargs)
+                let (_, instance, receiver) = self.applied_receiver(object, method)?;
+                (Some(instance), receiver, args, kwargs)
             }
             // A method given its own compile-time arguments (`S.t[n]()`,
             // `l.scaled[2]()`).
             ExprKind::Invoke {
                 callee,
-                param_args,
                 args,
                 kwargs,
+                ..
             } => {
                 let ExprKind::Member { object, field } = &callee.kind else {
                     return None;
                 };
-                let (name, instance, receiver) = self.applied_receiver(object, field)?;
-                (
-                    name,
-                    Some(instance),
-                    receiver,
-                    param_args.as_slice(),
-                    args,
-                    kwargs,
-                )
+                let (_, instance, receiver) = self.applied_receiver(object, field)?;
+                (Some(instance), receiver, args, kwargs)
             }
             _ => return None,
         };
         // A call the check bound is the application of its contract, as
         // upstream wraps the call it already bound in `#pop.apply`.
-        if explicit_initializer.is_none()
-            && let Some(contract) = self.checked_contract(expr)
-            && let Some(selected) = self.contract_selection(
-                &contract,
-                instance.as_ref(),
-                receiver.as_ref(),
-                args,
-                kwargs,
-            )
-        {
-            return Some(selected);
-        }
-        self.table_selection(
-            expr,
-            spelled,
-            SpelledCall {
-                name,
-                instance,
-                receiver,
-                param_args,
-                args,
-                kwargs,
-                explicit_initializer,
-            },
-        )
-    }
-
-    /// [`Self::selection_at`]'s selection of a call the check bound no
-    /// contract for: the one overload of the applicable table the call's
-    /// spelled arguments bind ([`Self::applied_arguments`]).
-    fn table_selection(
-        &self,
-        expr: &Expr,
-        spelled: Option<&Ty>,
-        call: SpelledCall<'_>,
-    ) -> Option<Selected<'_>> {
-        let SpelledCall {
-            name,
-            instance,
-            receiver,
-            param_args,
+        let contract = self.checked_contract(expr)?;
+        self.contract_selection(
+            &contract,
+            instance.as_ref(),
+            receiver.as_ref(),
             args,
             kwargs,
-            explicit_initializer,
-        } = call;
-        // The construction's run-time type is the same for every candidate:
-        // typing it once keeps a nested construction's check linear in its
-        // depth.
-        let run_time_type = std::cell::OnceCell::new();
-        let run_time_type = || {
-            run_time_type
-                .get_or_init(|| self.run_time_type(expr))
-                .clone()
-        };
-        // The call applies the overload its check resolved, as upstream
-        // folds a call from its resolved callee: its arguments compile
-        // against that one candidate, so nested overloaded calls stay linear
-        // in their depth. The overload is found by its identity, so a callee
-        // spelled through an alias (`WW(5)` over `comptime WW = W`) applies
-        // the struct's initializer. Where the check has not typed the call,
-        // the spelled name's one candidate is the callee, and the run-time
-        // typing resolves a choice among several.
-        let spelled_name = name;
-        let named = match &expr.kind {
-            ExprKind::Call { .. } if let Some(nested) = self.nested_application(&spelled_name) => {
-                Some(nested)
-            }
-            _ => self
-                .applicable_functions
-                .get(&spelled_name)
-                .map(Vec::as_slice),
-        };
-        let mut resolved = self.resolved_overload(expr);
-        // A call through a type alias (`Scalar[dt](1)`, `V(5, 6)`, `Int(x)`)
-        // is the construction of the type the alias names, as upstream's
-        // name lookup reads an alias as its value: a struct, or a vector,
-        // which `SIMD` constructs.
-        let alias_instance = match &expr.kind {
-            ExprKind::Call { .. } if named.is_none() => self
-                .evaluating(|| self.applied_type(&spelled_name, param_args))
-                .ok()
-                .map(|(ty, _)| ty)
-                .filter(|ty| ty.is_simd() || ty.kind().is_non_pointer_struct()),
-            _ => None,
-        };
-        let aliased = alias_instance.as_ref().and_then(|instance| {
-            let owner = match instance.kind().as_non_pointer_struct() {
-                Some((owner, _)) => owner.as_str(),
-                None => LangItem::Simd.linked(),
-            };
-            let listed = template_name(owner).to_string();
-            let overloads = self.applicable_functions.get(&listed)?;
-            Some((listed, overloads.as_slice()))
-        });
-        if named.is_none() && resolved.is_none() && aliased.is_none() {
-            resolved = self.run_time_overload(expr);
-        }
-        let (name, overloads) = match (named, resolved.as_deref()) {
-            (Some(named), Some(target))
-                if !named
-                    .iter()
-                    .any(|function| function.symbol() == Some(target)) =>
-            {
-                self.overloads_of(target)?
-            }
-            (Some(named), _) => (spelled_name.clone(), named),
-            (None, Some(target)) => self.overloads_of(target)?,
-            (None, None) => aliased?,
-        };
-        // The instance a construction's bracket list applies is evaluated
-        // to its type alone, as upstream's parameter evaluator folds a type
-        // application into an attribute.
-        let instance_type = |param_args: &[ParamArg]| {
-            self.evaluating(|| self.applied_type(&spelled_name, param_args))
-                .ok()
-                .map(|(ty, _)| ty)
-        };
-        let candidates = |only: Option<&str>| -> Vec<_> {
-            overloads
-                .iter()
-                .filter(|function| only.is_none_or(|target| function.symbol() == Some(target)))
-                .filter(|function| function.takes_self() == receiver.is_some())
-                .filter(|function| explicit_initializer.is_none() || function.constructs())
-                .filter_map(|function| {
-                    // A generic struct's construction is bracketed by the
-                    // instance it constructs (`G[2](n)`), not by binders of its
-                    // `__init__`; spelled without them (`G(n)`), it constructs
-                    // the instance its run-time construction infers.
-                    let (instance, param_args) = match (function.constructs(), function.on_instance)
-                    {
-                        (true, true) if let Some(struct_args) = &explicit_initializer => (
-                            if struct_args.is_empty() {
-                                run_time_type()
-                            } else {
-                                instance_type(struct_args)
-                            },
-                            param_args,
-                        ),
-                        (true, true) if !param_args.is_empty() => {
-                            (instance_type(param_args), [].as_slice())
-                        }
-                        (true, true) => (
-                            spelled
-                                .or(instance.as_ref())
-                                .or(alias_instance.as_ref())
-                                .cloned()
-                                .or_else(|| {
-                                    self.spelled_instances
-                                        .borrow()
-                                        .get(&expr.source_span())
-                                        .cloned()
-                                })
-                                .or_else(run_time_type),
-                            param_args,
-                        ),
-                        _ => (instance.clone(), param_args),
-                    };
-                    if (function.on_instance && instance.is_none())
-                        || function.constraints.is_none()
-                    {
-                        return None;
-                    }
-                    // A `Self` slot takes the instance a call is made on, or the
-                    // struct a non-generic one constructs.
-                    let owner = instance
-                        .clone()
-                        .or_else(|| function.constructs().then(|| instance_type(&[])).flatten());
-                    let (mut arguments, result) = self.applied_arguments(
-                        &name,
-                        function,
-                        owner.as_ref(),
-                        param_args,
-                        args,
-                        kwargs,
-                    )?;
-                    if let Some(receiver) = &receiver {
-                        let receiver = match function.self_slot {
-                            SelfSlot::Receiver { by_reference: true } => {
-                                self.param_context.store_to_mem(receiver).ok()?
-                            }
-                            _ => receiver.clone(),
-                        };
-                        arguments.insert(function.binders.len(), receiver);
-                    }
-                    Some(Selected {
-                        name: name.clone(),
-                        function,
-                        instance,
-                        arguments,
-                        result,
-                        raises: function.raises,
-                        checked: false,
-                    })
-                })
-                .collect()
-        };
-        if resolved.is_some() {
-            let mut selected = candidates(resolved.as_deref());
-            return (selected.len() == 1).then(|| selected.remove(0));
-        }
-        let mut selected = candidates(None);
-        if selected.len() > 1 {
-            // Several overloads take the arguments' values (`W(3)` over
-            // `__init__(IntLiteral)` and `__init__(Int)`): overload
-            // resolution is the call check's, so the call applies the one
-            // its run-time typing resolves, and none when that typing
-            // resolves none, whose error `run_time_call_rejection` reports.
-            let target = self.run_time_overload(expr)?;
-            selected.retain(|selected| selected.function.symbol() == Some(target.as_str()));
-        }
-        (selected.len() == 1).then(|| selected.remove(0))
+        )
     }
 
     /// The contract the call check bound the call `expr` by: its node's
@@ -4017,12 +2871,7 @@ impl Checker {
         if contract.receiver_elided {
             return None;
         }
-        let (name, overloads) = self
-            .overloads_of(&contract.target)
-            .or_else(|| self.nested_overloads_of(&contract.target))?;
-        let function = overloads
-            .iter()
-            .find(|function| function.symbol() == Some(contract.target.as_str()))?;
+        let function = self.listed_callee(&contract.target)?;
         let constructed = function.constructs().then(|| contract.result_ty.clone());
         let instance = constructed.as_ref().or(instance);
         if function.takes_self() != receiver.is_some()
@@ -4069,9 +2918,11 @@ impl Checker {
             }
             CheckedCallArgumentSource::Default => None,
         };
-        let (slotted, run) = contract.arguments.split_at_checked(function.params.len())?;
+        let (slotted, run) = contract
+            .arguments
+            .split_at_checked(function.defaults.len())?;
         let mut applied_params = Vec::with_capacity(slotted.len());
-        for (argument, param) in slotted.iter().zip(&function.params) {
+        for (argument, default) in slotted.iter().zip(&function.defaults) {
             let ty = &argument.parameter_ty;
             let value = match supplied(argument.source) {
                 Some(expression) => {
@@ -4081,7 +2932,7 @@ impl Checker {
                         None => self.applied_value(compiled, ty)?,
                     }
                 }
-                None => self.applied_default(param.default.as_ref()?, ty)?,
+                None => self.applied_default(default.as_ref()?, ty)?,
             };
             applied_params.push(if argument.requires_place {
                 self.param_context.store_to_mem(&value).ok()?
@@ -4090,64 +2941,62 @@ impl Checker {
             });
         }
         // The collector's run sits at its position, flat, each argument at
-        // its own element's type.
+        // its own element's type: a collector typed by the callable's own
+        // type pack (`*args: *Ts`) takes each at its element of the pack
+        // the call bound.
         if !run.is_empty() && function.collector.is_none() {
             return None;
         }
         let applied_run = run
             .iter()
-            .map(|argument| match argument.source {
-                CheckedCallArgumentSource::Positional(index) => self.applied_value(
-                    self.compiled_call_argument(args.get(index)?)?,
-                    &argument.parameter_ty,
-                ),
+            .enumerate()
+            .map(|(position, argument)| match argument.source {
+                CheckedCallArgumentSource::Positional(index) => {
+                    let ty = match argument.parameter_ty.kind() {
+                        TyKind::RuntimePack(elements) => elements.get(position)?,
+                        _ => &argument.parameter_ty,
+                    };
+                    self.applied_value(self.compiled_call_argument(args.get(index)?)?, ty)
+                }
                 _ => None,
             })
             .collect::<Option<Vec<_>>>()?;
-        let run_at = function
-            .collector
-            .as_ref()
-            .map_or(applied_params.len(), |collector| collector.index);
+        let run_at = function.collector.unwrap_or(applied_params.len());
         let after = applied_params.split_off(run_at.min(applied_params.len()));
         arguments.extend(applied_params);
         arguments.extend(applied_run);
         arguments.extend(after);
-        let result = contract.reference_result.as_ref().map_or_else(
-            || contract.result_ty.clone(),
-            |reference| reference.referent.clone(),
+        // The application's arguments live in compile-time memory, so a
+        // result whose origin names a place of the call site (a slice's
+        // `Span` of its receiver) names that memory's instead, as the pin's
+        // application of a `store_to_mem` argument does.
+        let result = mojito_types::types::map_origins(
+            &contract.reference_result.as_ref().map_or_else(
+                || contract.result_ty.clone(),
+                |reference| reference.referent.clone(),
+            ),
+            &|origin| {
+                if names_place(origin) {
+                    mojito_types::origin::Origin::Static
+                } else {
+                    origin.clone()
+                }
+            },
         );
         Some(Selected {
-            name,
             function,
             instance: instance.cloned(),
             arguments,
             result: Some(result),
             raises: contract.raises.is_some(),
-            checked: true,
         })
     }
 
-    /// The overload the check resolved for the call `expr`: its node's
-    /// `overload_target` fact, or that of the construction the check spelled
-    /// in its place (`W(5)` for `WW(5)` over `comptime WW = W`).
-    fn resolved_overload(&self, expr: &Expr) -> Option<String> {
-        let mut spelled = Some(expr.clone());
-        while let Some(expression) = spelled {
-            if let Some(target) = self.fact(&expression.source_span(), |facts| {
-                facts.overload_target.as_ref()
-            }) {
-                return Some(target);
-            }
-            spelled = self.spelled_construction(&expression);
-        }
-        None
-    }
-
-    /// The name [`applicable_functions`] lists the overload whose symbol is
-    /// `target` under, and that name's overloads: a struct's initializer
-    /// under the struct, a method under `Struct.method`, and a function
-    /// under its own name.
-    fn overloads_of(&self, target: &str) -> Option<(String, &[ApplicableFunction])> {
+    /// The entry whose symbol is `target`: listed under its struct for an
+    /// initializer, under `Struct.method` for a method, and under its own
+    /// name for a function, or a capture-free nested `def` listed under
+    /// its binding ([`Self::list_nested_application`]).
+    fn listed_callee(&self, target: &str) -> Option<&ApplicableFunction> {
         let base = mojito_symbol::symbol::overload_qualifier(target).map_or(target, |qualifier| {
             &target[..target.len() - qualifier.len()]
         });
@@ -4158,45 +3007,12 @@ impl Checker {
                     (owner, method) => format!("{owner}.{method}"),
                 }
             });
+        let named = |function: &&ApplicableFunction| function.symbol() == Some(target);
         member
             .into_iter()
             .chain(std::iter::once(base.to_string()))
-            .find_map(|listed| {
-                let overloads = self.applicable_functions.get(&listed)?;
-                overloads
-                    .iter()
-                    .any(|function| function.symbol() == Some(target))
-                    .then_some((listed, overloads.as_slice()))
-            })
-    }
-
-    /// The capture-free nested `def` whose symbol is `target`, listed
-    /// under that symbol ([`Self::list_nested_application`]).
-    fn nested_overloads_of(&self, target: &str) -> Option<(String, &[ApplicableFunction])> {
-        self.nested_applications
-            .values()
-            .find(|listed| {
-                listed
-                    .iter()
-                    .any(|function| function.symbol() == Some(target))
-            })
-            .map(|listed| (target.to_string(), listed.as_slice()))
-    }
-
-    /// The callable `expr`'s run-time call resolves to: its node's
-    /// `overload_target` fact, else the callee its run-time typing
-    /// resolves. `None` while that typing is under way, as
-    /// [`Self::run_time_type`]'s.
-    fn run_time_overload(&self, expr: &Expr) -> Option<String> {
-        let span = expr.source_span();
-        self.resolved_overload(expr).or_else(|| {
-            if !self.instance_inferences.borrow_mut().insert(span.clone()) {
-                return None;
-            }
-            let typed = self.run_time_typing(expr);
-            self.instance_inferences.borrow_mut().remove(&span);
-            typed.ok()?.callee
-        })
+            .find_map(|listed| self.applicable_functions.get(&listed)?.iter().find(named))
+            .or_else(|| self.nested_applications.values().flatten().find(named))
     }
 
     /// Why the run-time check of the call `expr` rejects it, as a body's
@@ -4252,7 +3068,6 @@ impl Checker {
             self.lifting_positions.set(lifting);
             Ok(RunTimeTyping {
                 ty: typed?,
-                callee: self.resolved_overload(expr),
                 contract: self.recorded_contract(expr),
                 reflected: self.has_fact(&expr.source_span(), |facts| facts.reflected_operator),
             })
@@ -4294,15 +3109,24 @@ impl Checker {
                 "a display whose literal constructor '{symbol}' no compile-time call applies"
             ))));
         };
-        let (Some(signature), Some(collector)) = (&function.signature, &function.collector) else {
+        // The constructor's registered signature: its own parameters, its
+        // collector's element, and its marker parameters.
+        let self_ty = self.self_instance_ty(&name);
+        let signature = info.methods.get("__init__").and_then(|sigs| {
+            sigs.iter()
+                .find(|sig| method_lowered_name(&name, "__init__", sig, self_ty.as_ref()) == symbol)
+        });
+        let Some((signature, collected)) =
+            signature.and_then(|sig| Some((sig, sig.variadic.as_ref()?)))
+        else {
             return Some(Err(TypeError::Unsupported(format!(
                 "a display whose literal constructor '{symbol}' takes no positional collector"
             ))));
         };
-        if function
-            .params
+        if signature
+            .names
             .iter()
-            .any(|param| param.name != "__list_literal__")
+            .any(|param| param != "__list_literal__")
         {
             return Some(Err(TypeError::Unsupported(format!(
                 "a display whose literal constructor '{symbol}' is not the literal shape"
@@ -4322,15 +3146,7 @@ impl Checker {
         };
         // Each element at the collector's element, or at its own element
         // of the struct's type pack (`*args: *Self.Ts`).
-        let declared = match &collector.element {
-            SlotType::Declared(_, Some(declared)) => {
-                self.substitute_variadic_at(declared, info, instance_args)
-            }
-            slot => match slot.resolved(Some(ty)) {
-                Some(slot) => slot.clone(),
-                None => return Some(Ok(None)),
-            },
-        };
+        let declared = self.substitute_variadic_at(collected, info, instance_args);
         let element_types = match declared.kind() {
             TyKind::RuntimePack(elements) => elements.clone(),
             _ => vec![declared; count],
@@ -4349,33 +3165,24 @@ impl Checker {
                     None => return Ok(None),
                 }
             }
-            let mut arguments = Vec::with_capacity(own.len() + count + function.params.len());
-            for param in &function.params {
-                let Some(marker) = param
-                    .ty
-                    .resolved(Some(ty))
-                    .and_then(|marker| self.applied_closed(CtValue::None, marker))
-                else {
+            let mut arguments = Vec::with_capacity(own.len() + count + signature.params.len());
+            for marker in &signature.params {
+                let marker = self.substitute_at(marker, info, instance_args);
+                let Some(marker) = self.applied_closed(CtValue::None, &marker) else {
                     return Ok(None);
                 };
                 arguments.push(marker);
             }
-            let run_at = collector.index.min(arguments.len());
+            let run_at = function.collector.unwrap_or(0).min(arguments.len());
             arguments.splice(run_at..run_at, run);
             arguments.splice(0..0, own);
-            let selected = Selected {
-                name: name.clone(),
+            Ok(self.selected_call(Selected {
                 function,
                 instance: function.on_instance.then(|| ty.clone()),
                 arguments,
-                result: None,
+                result: Some(ty.clone()),
                 raises: function.raises,
-                checked: false,
-            };
-            if let Some(error) = self.application_constraint_failure(&selected) {
-                return Err(error);
-            }
-            Ok(self.selected_call(selected))
+            }))
         })();
         Some(applied)
     }
@@ -4390,15 +3197,15 @@ impl Checker {
     fn literal_own_arguments(
         &self,
         name: &str,
-        signature: &AppliedSignature,
+        signature: &super::MethodSig,
         ty: &Ty,
     ) -> Option<Result<Vec<ParamExpr>, ()>> {
-        if signature.decls.is_empty() {
-            return Some(Ok(Vec::new()));
-        }
-        let decls: Vec<ParamDecl> = ParamDecl::argument_binders(&signature.decls)
+        let decls: Vec<ParamDecl> = ParamDecl::argument_binders(&signature.declared)
             .cloned()
             .collect();
+        if decls.is_empty() {
+            return Some(Ok(Vec::new()));
+        }
         let Some(bound) =
             self.refined_self_binding(name, &decls, signature.refined_self.as_ref()?, ty)
         else {
@@ -4526,10 +3333,8 @@ impl Checker {
             ..
         } = selected;
         let result = match &instance {
-            Some(instance) if function.constructs() || function.result.is_self_annotation() => {
-                Some(instance.clone())
-            }
-            _ => result.or_else(|| self.ty_from_anno(&function.result).ok()),
+            Some(instance) if function.constructs() => Some(instance.clone()),
+            _ => result,
         }
         .filter(|ty| {
             ty.is_simd()
@@ -4733,55 +3538,6 @@ impl Checker {
         }
     }
 
-    /// The rejection of `selected`'s call by a `where` clause of its
-    /// callee, its own compile-time and runtime parameters bound to the
-    /// call's arguments and its struct's to the instance it is called on.
-    fn application_constraint_failure(&self, selected: &Selected<'_>) -> Option<TypeError> {
-        if selected.checked {
-            return None;
-        }
-        let constraints = selected.function.constraints.as_deref()?;
-        if constraints.is_empty() {
-            return None;
-        }
-        let slots = selected
-            .function
-            .argument_slots(selected.instance.as_ref())?;
-        let arguments = selected
-            .function
-            .grouped_arguments(&slots, &selected.arguments)?;
-        let instance = match selected.instance.as_ref().map(Ty::kind) {
-            Some(struct_ty)
-                if let Some((owner, instance_args)) = struct_ty.as_non_pointer_struct() =>
-            {
-                let info = self.structs.get(template_name(owner))?;
-                let decls = info.decls().into_owned();
-                let instance_args = info.view_arguments(instance_args);
-                let declared =
-                    mojito_types::types::declared_pack_arguments(owner, &decls, &instance_args)
-                        .into_owned();
-                Some((decls, declared))
-            }
-            _ => None,
-        };
-        let declared_binders = selected.function.declared_binders()?;
-        let mut environment = ConstraintEnvironment::declared(
-            declared_binders,
-            arguments.get(..declared_binders.len())?,
-        );
-        if let Some((decls, declared)) = &instance {
-            environment.bind_declared(decls, declared);
-        }
-        let callee = selected
-            .name
-            .rsplit_once('.')
-            .map_or(selected.name.as_str(), |(_, method)| method);
-        constraints.iter().find_map(|constraint| {
-            self.validate_constraint_in_environment(callee, constraint, &environment)
-                .err()
-        })
-    }
-
     /// The struct whose static method `method` a call on `object` names
     /// (`S.f(n)`, `G[n].f()`, `Self.f()`), with the instance `object`
     /// spells; `None` for a receiver that is a value, or a struct with no
@@ -4814,247 +3570,6 @@ impl Checker {
             }
             _ => None,
         }
-    }
-
-    /// The parameter expressions a call's arguments give `function`, its
-    /// compile-time parameters first, a `Self` parameter typed `owner`, and
-    /// its result under them. Its compile-time parameters bind as a runtime
-    /// call's do ([`Self::resolve_use_params`]): from the bracket arguments
-    /// the call spells, from the runtime arguments their declared types
-    /// read, or from their defaults. A type parameter is its type's shape.
-    /// `None` when they do not bind its parameters or one is not a
-    /// compile-time value of its parameter's type.
-    fn applied_arguments(
-        &self,
-        name: &str,
-        function: &ApplicableFunction,
-        owner: Option<&Ty>,
-        param_args: &[ParamArg],
-        args: &[Expr],
-        kwargs: &[mojito_ast::ast::KwArg],
-    ) -> Option<(Vec<ParamExpr>, Option<Ty>)> {
-        use mojito_ast::call::{ArgSlot, CallVariadics, match_call_slots};
-        let signature = function.signature.as_ref()?;
-        let names: Vec<String> = function
-            .params
-            .iter()
-            .map(|param| param.name.clone())
-            .collect();
-        let required: Vec<bool> = function
-            .params
-            .iter()
-            .map(|param| param.default.is_none())
-            .collect();
-        let keywords: Vec<&str> = kwargs.iter().map(|kwarg| kwarg.name.as_str()).collect();
-        let matched = match_call_slots(
-            &names,
-            &required,
-            function.positional_only,
-            function.keyword_only,
-            args.len(),
-            &keywords,
-            CallVariadics {
-                positional: function.collector.is_some(),
-                keyword: false,
-            },
-        )
-        .ok()?;
-        // Each argument the call supplies is a compile-time value, built
-        // once; one typed by a declared parameter binds that parameter.
-        let compiled = |argument: &Expr| self.compiled_call_argument(argument);
-        let supplied_expressions: Vec<Option<&Expr>> = matched
-            .slots
-            .iter()
-            .map(|slot| match slot {
-                ArgSlot::Positional(index) => Some(&args[*index]),
-                ArgSlot::Keyword(index) => Some(&kwargs[*index].value),
-                ArgSlot::Default => None,
-            })
-            .collect();
-        let supplied = supplied_expressions
-            .iter()
-            .map(|argument| argument.map_or(Some(None), |argument| compiled(argument).map(Some)))
-            .collect::<Option<Vec<_>>>()?;
-        // The collector's run, each argument at its element.
-        let collected = matched
-            .positional_overflow
-            .iter()
-            .map(|index| compiled(&args[*index]))
-            .collect::<Option<Vec<_>>>()?;
-        // A slot typed by its struct's parameters (`v: Self.T`) is typed at
-        // the instance.
-        let at_owner = |ty: &Ty| match owner.and_then(mojito_types::types::nominal_parts) {
-            Some((name, instance_args)) => self.structs.get(template_name(name)).map_or_else(
-                || ty.clone(),
-                |info| self.substitute_at(ty, info, &instance_args),
-            ),
-            None => ty.clone(),
-        };
-        let mut patterns = Vec::new();
-        let mut actuals = Vec::new();
-        // A refined initializer's `out self` is the instance it constructs.
-        if let (Some(refined), Some(owner)) = (&signature.refined_self, owner) {
-            patterns.push(at_owner(refined));
-            actuals.push(owner.clone());
-        }
-        let collector_element = function
-            .collector
-            .as_ref()
-            .map(|collector| &collector.element);
-        let typed_by_declaration = supplied
-            .iter()
-            .zip(&function.params)
-            .filter_map(|(argument, param)| Some((&param.ty, argument.as_ref()?)))
-            .chain(
-                collected
-                    .iter()
-                    .filter_map(|argument| Some((collector_element?, argument))),
-            );
-        for (slot, argument) in typed_by_declaration {
-            if let SlotType::Declared(_, declared) = slot {
-                patterns.push(at_owner(declared.as_ref()?));
-                // A literal constant is of the literal type carrying its
-                // value, which a bare `IntLiteral` parameter binds (R1780).
-                actuals.push(
-                    argument
-                        .as_constant()
-                        .and_then(Ty::of_literal_value)
-                        .or_else(|| {
-                            argument
-                                .meta()
-                                .as_value()
-                                .filter(|ty| parameter_value_type(ty))
-                                .cloned()
-                        })?,
-                );
-            }
-        }
-        // Its own value parameters typed by its struct's (`*values:
-        // Self.element_type`) are typed at the instance.
-        let decls: Vec<ParamDecl> = ParamDecl::argument_binders(&signature.decls)
-            .map(|decl| match decl {
-                ParamDecl::Value { ty, .. } => decl.with_value_type(at_owner(ty)),
-                ParamDecl::Type { .. } | ParamDecl::Origin { .. } => decl.clone(),
-            })
-            .collect();
-        let bound = self
-            .resolve_use_params(name, &decls, param_args, &patterns, &actuals)
-            .ok()?;
-        let values = DependentValues::own(&self.param_context, &decls, &bound.arguments);
-        let resolve = |ty: &Ty| {
-            self.resolve_dependent_ty(&substitute(ty, &bound.subst), &values)
-                .ok()
-        };
-        if let (Some(refined), Some(owner)) = (&signature.refined_self, owner)
-            && resolve(&at_owner(refined)).as_ref() != Some(owner)
-        {
-            return None;
-        }
-        let mut arguments =
-            Vec::with_capacity(decls.len() + function.params.len() + collected.len());
-        arguments.extend(self.own_parameter_arguments(&decls, &bound.arguments, resolve)?);
-        let declared_ty = |slot: &SlotType| match slot {
-            SlotType::Declared(_, declared) => {
-                resolve(&at_owner(declared.as_ref()?)).filter(parameter_value_type)
-            }
-            slot => slot.resolved(owner).cloned(),
-        };
-        let mut applied_params = Vec::with_capacity(function.params.len());
-        for ((argument, expression), param) in supplied
-            .into_iter()
-            .zip(supplied_expressions)
-            .zip(&function.params)
-        {
-            let ty = declared_ty(&param.ty)?;
-            let value = match argument {
-                // A display is its literal constructor's application at the
-                // slot's type, as the run-time call constructs it (`[1, 2]`
-                // at a `List[Int]` slot is a `List`).
-                Some(_)
-                    if let Some(applied) = expression
-                        .and_then(|expression| self.display_application(expression, Some(&ty))) =>
-                {
-                    applied.ok()?
-                }
-                Some(argument) => self.applied_value(argument, &ty)?,
-                None => self.applied_default(param.default.as_ref()?, &ty)?,
-            };
-            applied_params.push(if param.by_reference {
-                self.param_context.store_to_mem(&value).ok()?
-            } else {
-                value
-            });
-        }
-        // The run sits at the collector's position, flat, each argument at
-        // the collector's element, or at its own element of the type pack
-        // the collector is typed by: the callable's own pack as the call
-        // bound it, the struct's (`*args: *Self.Ts`) as the instance does.
-        let mut applied_run = Vec::with_capacity(collected.len());
-        if let Some(collector) = &function.collector {
-            let pack = match &collector.element {
-                SlotType::Declared(_, Some(declared))
-                    if let TyKind::Param { binder, .. } = declared.kind()
-                        && binder.name.starts_with('*') =>
-                {
-                    let own = decls.iter().position(|decl| *decl.id() == binder.id);
-                    Some(if let Some(position) = own {
-                        bound.arguments[position].type_list_elements()?
-                    } else {
-                        let (name, instance_args) =
-                            owner.and_then(mojito_types::types::nominal_parts)?;
-                        let info = self.structs.get(template_name(name))?;
-                        let elements = self.substitute_variadic_at(declared, info, &instance_args);
-                        let TyKind::RuntimePack(elements) = elements.kind() else {
-                            return None;
-                        };
-                        elements.clone()
-                    })
-                }
-                _ => None,
-            };
-            for (index, argument) in collected.into_iter().enumerate() {
-                let ty = match &pack {
-                    Some(elements) => elements.get(index)?.clone(),
-                    None => declared_ty(&collector.element)?,
-                };
-                applied_run.push(self.applied_value(argument, &ty)?);
-            }
-        }
-        let run_at = function
-            .collector
-            .as_ref()
-            .map_or(applied_params.len(), |collector| collector.index);
-        let after = applied_params.split_off(run_at.min(applied_params.len()));
-        arguments.extend(applied_params);
-        arguments.extend(applied_run);
-        arguments.extend(after);
-        // An element of its struct's pack (`Self.Ts[index]`) closes at the
-        // instance, as a run-time method call's result does.
-        let close = |ty: Ty| match owner.and_then(mojito_types::types::nominal_parts) {
-            Some((name, instance_args))
-                if let Some(info) = self.structs.get(template_name(name)) =>
-            {
-                self.close_pack_elements(
-                    ty,
-                    &[
-                        (&decls, &bound.arguments),
-                        (
-                            &info.decls(),
-                            &positional_pack_arguments(
-                                &info.decls(),
-                                &info.view_arguments(&instance_args),
-                            ),
-                        ),
-                    ],
-                )
-            }
-            _ => self.close_pack_elements(ty, &[(&decls, &bound.arguments)]),
-        };
-        let result = match &signature.result {
-            Some(result) => Some(close(resolve(&at_owner(result))?)),
-            None => None,
-        };
-        Some((arguments, result))
     }
 
     /// The compile-time value of a call's run-time argument `argument`: an
@@ -7976,8 +6491,6 @@ pub(super) fn comptime_for_owner(iter: &Expr) -> String {
 
 /// The overload a compile-time call selects ([`Checker::called_application`]).
 struct Selected<'a> {
-    /// The name the call spells (`h`, `G.plus`).
-    name: String,
     function: &'a ApplicableFunction,
     /// The struct instance a static method is called on (`G[1]` in
     /// `G[1].plus(n)`), or the type of a method's receiver.
@@ -7990,88 +6503,6 @@ struct Selected<'a> {
     result: Option<Ty>,
     /// Whether the call raises.
     raises: bool,
-    /// Whether the call check bound it ([`Checker::contract_selection`]),
-    /// which accepted its `where` clauses.
-    checked: bool,
-}
-
-/// A compile-time call as [`Checker::selection_at`] reads its spelling:
-/// the name it applies, the instance a method is called on and its
-/// receiver, and its arguments.
-struct SpelledCall<'e> {
-    name: String,
-    instance: Option<Ty>,
-    receiver: Option<ParamExpr>,
-    param_args: &'e [ParamArg],
-    args: &'e [Expr],
-    kwargs: &'e [mojito_ast::ast::KwArg],
-    /// The construction bracket of an initializer called by name
-    /// (`S[2].__init__[3, 0]()`).
-    explicit_initializer: Option<Vec<ParamArg>>,
-}
-
-/// An [`ApplicableFunction`]'s own compile-time parameters as its check
-/// classifies them, and its result over them.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-struct AppliedSignature {
-    decls: Vec<ParamDecl>,
-    /// The result, unless it is `Self` or the instance an `__init__`
-    /// constructs.
-    result: Option<Ty>,
-    /// A refined initializer's `out self` type
-    /// ([`ApplicableFunction::refined_self`]).
-    refined_self: Option<Ty>,
-}
-
-/// Whether a type holds an application of one of `symbols`
-/// ([`ApplicableFunction::applies_any_of`]).
-struct ApplicationSearch<'a> {
-    symbols: &'a HashSet<String>,
-    found: bool,
-}
-
-impl mojito_types::types::TyRewrite for ApplicationSearch<'_> {
-    fn expr(
-        &mut self,
-        expr: &ParamExpr,
-    ) -> Result<ParamExpr, mojito_types::param_expr::ParamError> {
-        let mut nested = Vec::new();
-        expr.visit(&mut |node| {
-            self.found |= matches!(node.kind(), ParamKind::Apply { function, .. } if self.symbols.contains(function.as_str()));
-            nested.extend(node.embedded_types().into_iter().cloned());
-        });
-        for ty in &nested {
-            mojito_types::types::rewrite_ty(ty, self)?;
-        }
-        Ok(expr.clone())
-    }
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-struct ApplicableParameter {
-    name: String,
-    ty: SlotType,
-    default: Option<Expr>,
-    /// Whether it is a `ref` parameter, whose argument the application
-    /// passes stored in compile-time memory, as the pin's does
-    /// (`apply(bc, store_to_mem(s))`).
-    by_reference: bool,
-    /// Its declared convention, which its overload symbol spells when it
-    /// is owned.
-    convention: Option<ArgConvention>,
-}
-
-/// An [`ApplicableFunction`]'s positional collector (`*xs: Int`, `*xs:
-/// *Ts`), which takes the run of positional arguments past the parameters
-/// before it.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-struct ApplicableCollector {
-    /// Its position among the runtime parameters.
-    index: usize,
-    name: String,
-    /// The type of each argument it takes: one type, or a type pack
-    /// (`*Ts`), which takes each argument at its own element.
-    element: SlotType,
 }
 
 /// What an [`ApplicableFunction`]'s `self` is.
@@ -8104,78 +6535,30 @@ enum ResultConvention {
     Reference,
 }
 
-/// The type of an [`ApplicableParameter`].
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-enum SlotType {
-    /// An `index`, an `i1`, an `IntLiteral`, or a `StringLiteral`,
-    /// a `String` parameter's included.
-    Scalar(Ty),
-    /// `Self`, the struct a call's instance or receiver resolves.
-    Owner,
-    /// Any other named type — a `DType`, a struct, a SIMD vector, its
-    /// struct's own parameters, or one of the callable's own type
-    /// parameters — as its signature classifies it
-    /// ([`Checker::classify_applicable_signatures`]); `None` until it does,
-    /// and one that resolves to no [`parameter_value_type`] takes no call.
-    /// A trait default's wrapper spells none: its slot is its registered
-    /// signature's type ([`Checker::list_default_wrapper`]).
-    Declared(Option<Expr>, Option<Ty>),
-}
-
-impl SlotType {
-    /// The type, `Self` resolved to `owner`.
-    const fn resolved<'a>(&'a self, owner: Option<&'a Ty>) -> Option<&'a Ty> {
-        match self {
-            Self::Scalar(ty) => Some(ty),
-            Self::Owner => owner,
-            Self::Declared(_, ty) => ty.as_ref(),
-        }
-    }
-}
-
-/// Whether `ty` is a value a [`SlotType::Declared`] parameter takes, the
-/// types a parameter expression holds: a scalar, a numeric literal, a
-/// `StringLiteral`, a `DType`, a struct, a SIMD vector, or a thin function,
-/// whose value is its symbol (`#kgen.func.symbol`). A reference, a pointer,
-/// or an origin is no such value.
-fn parameter_value_type(ty: &Ty) -> bool {
-    ty.is_simd()
-        || !ty.is_pointer()
-            && matches!(
-                ty.kind(),
-                TyKind::None
-                    | TyKind::Index
-                    | TyKind::I1
-                    | TyKind::Ui8
-                    | TyKind::KgenDtype
-                    | TyKind::KgenSimd { .. }
-                    | TyKind::Struct(..)
-                    | TyKind::Func(_)
-            )
-}
-
-/// The signature of a `def` or a static method, as its declaration spells
-/// it.
-struct ApplicableShape<'a> {
+/// A callable's declaration as a listing reads it
+/// ([`applicable_declarations`]): what its entry records beside its
+/// registered signature.
+struct ListedCallable<'a> {
     decorators: &'a [mojito_ast::ast::Decorator],
-    type_params: &'a [mojito_ast::ast::TypeParam],
     params: &'a [mojito_ast::ast::FnParam],
-    positional_only: Option<usize>,
-    keyword_only: Option<usize>,
     raises: bool,
     /// The `->` result's annotation, the `None` expression when `->` is
     /// omitted: a `ref` result's referent when `reference` is set.
     ret: Expr,
     /// Whether the result is a `ref` result ([`ResultConvention::Reference`]).
     reference: bool,
-    where_clauses: &'a [Expr],
-    gate: Option<&'a String>,
 }
 
-impl ApplicableShape<'_> {
-    /// The callable whose binders `owner` owns, named `symbol` unless its
-    /// name is overloaded, when a compile-time call can apply it, whose
-    /// `self` is `self_slot`.
+impl ListedCallable<'_> {
+    /// The entry of the callable whose binders `owner` owns, named `symbol`
+    /// unless its name is overloaded, whose `self` is `self_slot`, when a
+    /// compile-time call can pass it its arguments: each runtime parameter
+    /// and its positional collector taken by value or, for a parameter, by
+    /// `ref`, stored in compile-time memory as the pin's application passes
+    /// it (`apply(bc, store_to_mem(s))`). A `mut`, `out`, or `deinit`
+    /// parameter, or a keyword collector, takes no compile-time value, as
+    /// the pin rejects `**kwargs` in a type; a named result takes no
+    /// argument, its type the application's result.
     fn applicable(
         &self,
         owner: String,
@@ -8184,34 +6567,11 @@ impl ApplicableShape<'_> {
         on_instance: bool,
         self_slot: SelfSlot,
     ) -> Option<ApplicableFunction> {
-        let binders: Vec<String> = self
-            .type_params
-            .iter()
-            .map(|binder| binder.name.clone())
-            .collect();
-        let slot = |annotation: &Expr| match annotation {
-            _ if annotation.is_self_annotation() => Some(SlotType::Owner),
-            _ if is_mlir_index_source(annotation) => Some(SlotType::Scalar(Ty::index())),
-            _ if is_mlir_source(annotation, "i1") => Some(SlotType::Scalar(Ty::i1())),
-            _ if is_mlir_source(annotation, "!kgen.dtype") => {
-                Some(SlotType::Scalar(Ty::kgen_dtype()))
-            }
-            _ if declares_slot_type(annotation) => {
-                Some(SlotType::Declared(Some(annotation.clone()), None))
-            }
-            _ => None,
-        };
         let by_value = |param: &mojito_ast::ast::FnParam| {
             matches!(
                 param.convention,
                 None | Some(ArgConvention::Imm | ArgConvention::Var)
             )
-        };
-        // A `ref` parameter takes its argument stored in compile-time memory
-        // ([`ApplicableParameter::by_reference`]); a `mut`, `out`, or
-        // `deinit` one takes no compile-time value.
-        let applicable_convention = |param: &mojito_ast::ast::FnParam| {
-            by_value(param) || param.convention == Some(ArgConvention::Ref)
         };
         let variadic = self
             .params
@@ -8219,19 +6579,15 @@ impl ApplicableShape<'_> {
             .position(|param| param.kind == mojito_ast::ast::ParamKind::Variadic);
         let collector = match variadic {
             Some(position) => {
-                let param = &self.params[position];
-                Some(ApplicableCollector {
-                    index: mojito_ast::call::regular_marker_index(self.params, Some(position))?,
-                    name: param.name.clone(),
-                    element: slot(&param.ty).filter(|_| by_value(param))?,
-                })
+                by_value(&self.params[position]).then_some(())?;
+                Some(mojito_ast::call::regular_marker_index(
+                    self.params,
+                    Some(position),
+                )?)
             }
             None => None,
         };
-        // A keyword collector is no compile-time value, as the pin rejects
-        // `**kwargs` in a type. A named result takes no argument: its type
-        // is the application's result, as a `->` result's is.
-        let params = self
+        let defaults = self
             .params
             .iter()
             .filter(|param| {
@@ -8239,20 +6595,14 @@ impl ApplicableShape<'_> {
                     && !mojito_ast::ast::DeclaredParam::is_named_result(*param)
             })
             .map(|param| {
-                let passed = param.kind == mojito_ast::ast::ParamKind::Regular
-                    && applicable_convention(param);
-                Some(ApplicableParameter {
-                    name: param.name.clone(),
-                    ty: slot(&param.ty).filter(|_| passed)?,
-                    default: param.default.clone(),
-                    by_reference: param.convention == Some(ArgConvention::Ref),
-                    convention: param.convention,
-                })
+                (param.kind == mojito_ast::ast::ParamKind::Regular
+                    && (by_value(param) || param.convention == Some(ArgConvention::Ref)))
+                .then(|| param.default.clone())
             })
             .collect::<Option<Vec<_>>>()?;
-        let ret = match mojito_ast::ast::named_result(self.params) {
-            Some(result) => &result.ty,
-            None => &self.ret,
+        let result = match mojito_ast::ast::named_result(self.params) {
+            Some(result) => result.ty.clone(),
+            None => self.ret.clone(),
         };
         Some(ApplicableFunction {
             owner,
@@ -8261,41 +6611,9 @@ impl ApplicableShape<'_> {
             enclosing: Vec::new(),
             on_instance,
             self_slot,
-            binders,
-            signature: None,
-            params,
+            defaults,
             collector,
-            positional_only: mojito_ast::call::regular_marker_index(
-                self.params,
-                self.positional_only,
-            ),
-            keyword_only: mojito_ast::call::effective_keyword_only_index(
-                self.params,
-                self.keyword_only,
-                variadic,
-            ),
-            result: match &ret.kind {
-                // A reference result is its referent's application, which
-                // the call reads ([`ResultConvention::Reference`]).
-                _ if self.reference && names_result_type(ret) => ret.clone(),
-                _ if self.reference => return None,
-                // A `comptime` member type of `Self` (`SIMD.eq`'s
-                // `Self._Mask`), or a parametric one applied
-                // (`SIMD.reduce_max`'s `Self._T[size_out]`), resolved in its
-                // struct's member scope as the signature classifies, which
-                // registers the member on demand
-                // ([`super::demand::Demand::Member`]).
-                ExprKind::None => ret.clone(),
-                _ if names_result_type(ret) => ret.clone(),
-                _ if is_mlir_index_source(ret)
-                    || is_mlir_source(ret, "!kgen.deferred")
-                    || is_mlir_source(ret, "!kgen.string")
-                    || is_mlir_source(ret, "!kgen.target") =>
-                {
-                    ret.clone()
-                }
-                _ => return None,
-            },
+            result,
             returns: if self.reference {
                 ResultConvention::Reference
             } else {
@@ -8303,17 +6621,10 @@ impl ApplicableShape<'_> {
             },
             raises: self.raises,
             refined_self: None,
-            implicit: self
-                .decorators
-                .iter()
-                .any(|decorator| decorator.path.len() == 1 && decorator.path[0] == "implicit"),
             inline: mojito_checked::declaration::InlineLevel::of(self.decorators)
                 .unwrap_or_default(),
             folded_body: None,
             assertions: BuiltinAssertions::None,
-            where_clauses: self.where_clauses.to_vec(),
-            gate: self.gate.cloned(),
-            constraints: (self.where_clauses.is_empty() && self.gate.is_none()).then(Vec::new),
         })
     }
 }
@@ -8652,65 +6963,6 @@ pub(super) fn reads_comptime_interpreter_query(expr: &Expr) -> bool {
     query.0
 }
 
-/// Whether `ty` spells the MLIR builtin `__mlir_type.index`.
-fn is_mlir_index_source(ty: &Expr) -> bool {
-    is_mlir_source(ty, "index")
-}
-
-/// Whether `ty` spells `` __mlir_type.`name` ``.
-fn is_mlir_source(ty: &Expr, mlir_name: &str) -> bool {
-    mlir_type_name(ty) == Some(mlir_name)
-}
-
-/// The `name` of an `` __mlir_type.`name` `` spelling.
-fn mlir_type_name(ty: &Expr) -> Option<&str> {
-    match &ty.kind {
-        ExprKind::Member { object, field } if object.identifier() == Some("__mlir_type") => {
-            Some(field)
-        }
-        _ => None,
-    }
-}
-
-/// Whether a compile-time callable's parameter annotation declares the
-/// type its argument takes ([`SlotType::Declared`]): a name or its
-/// application (`Int`, `List[Int]`), a pack spread (`*Ts`, `*Self.Ts`), a
-/// member of `Self` or of another type (`Self.T`, `C.E`), a member's
-/// application (`M.A[1, 2]`), or a function type (`def(Int) thin -> Int`),
-/// whose argument is the function's symbol. An index into a sequence (`Self[0]`,
-/// `M.A[1]`), `type_of(x)`, and any value are no declared type.
-fn declares_slot_type(annotation: &Expr) -> bool {
-    match &annotation.kind {
-        ExprKind::Identifier(name) => name != "Self" && !annotation.is_sentinel(),
-        ExprKind::Spread(operand) => operand.spread_pack_name().is_some(),
-        ExprKind::Member { object, .. } => !object.is_sentinel(),
-        ExprKind::Index { .. } | ExprKind::MultiIndex { .. } => annotation
-            .bracket_operands()
-            .is_some_and(|(object, args)| applies_name_or_member(object, &args)),
-        ExprKind::FunctionType(_) => true,
-        _ => false,
-    }
-}
-
-/// Whether a compile-time callable's result annotation names the type its
-/// application returns: `Self` or a name or its application (`Int`,
-/// `List[Int]`), a pack spread, a member of `Self` (`Self._Mask`), or an
-/// index into a sequence (`Self[0]`, `Self._T[n]`). Another type's member
-/// (`C.E`) and its application are not resolved there.
-fn names_result_type(ret: &Expr) -> bool {
-    match &ret.kind {
-        ExprKind::Identifier(_) => !ret.is_sentinel(),
-        ExprKind::Spread(operand) => operand.spread_pack_name().is_some(),
-        ExprKind::Member { object, .. } => object.is_self_annotation(),
-        ExprKind::Index { .. } | ExprKind::MultiIndex { .. } => {
-            ret.bracket_operands().is_some_and(|(object, args)| {
-                applies_name(object) || matches!(args.as_slice(), [ParamArg::Value(_)])
-            })
-        }
-        _ => false,
-    }
-}
-
 /// Whether a bracket whose base is `object` applies a name other than
 /// `Self` (`List[Int]`).
 fn applies_name(object: &Expr) -> bool {
@@ -8726,6 +6978,16 @@ fn applies_name_or_member(object: &Expr, args: &[ParamArg]) -> bool {
         || !matches!(args, [ParamArg::Value(_)])
             && matches!(&object.kind, ExprKind::Member { object: base, .. }
                 if !base.is_self_annotation() && !base.is_sentinel())
+}
+
+/// Whether `origin` names a place of the frame it is written in, under a
+/// mutability cast or a projection, or as a member of a union.
+fn names_place(origin: &mojito_types::origin::Origin) -> bool {
+    match origin.uncast().projection_base() {
+        mojito_types::origin::Origin::Place(_) => true,
+        mojito_types::origin::Origin::Union(members) => members.iter().any(names_place),
+        _ => false,
+    }
 }
 
 /// Whether `value` is a scalar or a string attribute.
@@ -9026,7 +7288,6 @@ struct CompiledCondition {
 /// check bound it by ([`Checker::run_time_typing`]).
 struct RunTimeTyping {
     ty: Ty,
-    callee: Option<String>,
     contract: Option<mojito_checked::checked::CheckedCallContract>,
     /// The operator's call is its reflected dunder on the right operand.
     reflected: bool,
@@ -9045,34 +7306,6 @@ fn generator_result_traits(expr: &ParamExpr) -> Option<Vec<String>> {
     match ty.result.kind() {
         TyKind::Trait(traits) if args.iter().all(Option::is_some) => Some(traits.clone()),
         _ => None,
-    }
-}
-
-/// Record `signature` and the declared types `params` of its runtime
-/// parameters, its collector's element last, on `entry`
-/// ([`Checker::classify_applicable_signatures`]).
-fn classify_entry(
-    entry: &mut ApplicableFunction,
-    signature: AppliedSignature,
-    params: Vec<Option<Ty>>,
-) {
-    // A value pack's implicit list binder is a slot too.
-    entry.binders = signature
-        .decls
-        .iter()
-        .map(|decl| decl.name().to_string())
-        .collect();
-    entry.signature = Some(signature);
-    let slots = entry.params.iter_mut().map(|param| &mut param.ty).chain(
-        entry
-            .collector
-            .as_mut()
-            .map(|collector| &mut collector.element),
-    );
-    for (slot, ty) in slots.zip(params) {
-        if let SlotType::Declared(_, declared) = slot {
-            *declared = ty;
-        }
     }
 }
 
@@ -9113,69 +7346,4 @@ fn nested_def_spellings(body: &[Stmt]) -> HashMap<String, usize> {
     };
     mojito_ast::visit::walk_block(&mut spellings, body);
     spellings.counts
-}
-
-#[cfg(test)]
-mod signature_spelling_tests {
-    use super::super::expr_builders::{call, ident, index, int, member, multi_index, spread};
-    use super::{declares_slot_type, mlir_type_name, names_result_type};
-
-    #[test]
-    fn an_mlir_type_spelling_names_its_builtin() {
-        assert_eq!(
-            mlir_type_name(&member(ident("__mlir_type"), "index")),
-            Some("index")
-        );
-        assert_eq!(
-            mlir_type_name(&index(ident("__mlir_type"), ident("x"))),
-            None
-        );
-        assert_eq!(mlir_type_name(&member(ident("M"), "index")), None);
-    }
-
-    #[test]
-    fn a_parameter_declares_a_named_or_member_type() {
-        for annotation in [
-            ident("Int"),
-            index(ident("List"), ident("Int")),
-            member(ident("Self"), "T"),
-            member(ident("C"), "E"),
-            multi_index(member(ident("M"), "A"), vec![int(1), int(2)]),
-            spread(ident("Ts")),
-            spread(member(ident("Self"), "Ts")),
-        ] {
-            assert!(declares_slot_type(&annotation), "{annotation:?}");
-        }
-        for annotation in [
-            ident("Self"),
-            index(ident("Self"), int(0)),
-            index(member(ident("M"), "A"), int(1)),
-            multi_index(member(ident("Self"), "T"), vec![int(1), int(2)]),
-            call("type_of", vec![ident("x")]),
-            int(3),
-        ] {
-            assert!(!declares_slot_type(&annotation), "{annotation:?}");
-        }
-    }
-
-    #[test]
-    fn a_result_names_a_type_or_an_index_into_one() {
-        for ret in [
-            ident("Self"),
-            ident("Int"),
-            index(ident("List"), ident("Int")),
-            member(ident("Self"), "T"),
-            index(ident("Self"), int(0)),
-            index(member(ident("Self"), "_T"), ident("n")),
-        ] {
-            assert!(names_result_type(&ret), "{ret:?}");
-        }
-        for ret in [
-            member(ident("C"), "E"),
-            multi_index(member(ident("M"), "A"), vec![int(1), int(2)]),
-            call("f", vec![]),
-        ] {
-            assert!(!names_result_type(&ret), "{ret:?}");
-        }
-    }
 }

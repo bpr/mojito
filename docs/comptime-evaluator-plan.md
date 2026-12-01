@@ -214,9 +214,8 @@ overload's slot type, so `Span([4, 5, 6])` applies `Span`'s `List`
 initializer, as at the pin. A rejected call reports its run-time check's
 error (`run_time_call_rejection`). The compile-time ranking is deleted
 (R2764, 2026-12-01): a tie the call check does not resolve selects
-nothing. The every-overload table fallback for a call evaluated before
-its callee registers stays, as do `staged_simd_construction` and
-`literal_initializer_body`; R2743 owns their deletion.
+nothing. The table fallback, `staged_simd_construction`, and
+`literal_initializer_body` went with R2743 (2026-12-01).
 
 - `selection_at` takes the callee from the node's resolved overload
   (`overload_target`, `run_time_overload`) and looks the table up by that
@@ -310,11 +309,19 @@ signature registers. What remains is chained in this order:
   A construction whose contract does not apply still falls back to the
   table (R2743), and a module value constant is unbound in the folds
   (R2770).
-- R2743: the syntax-built reader and the staged vector-alias constructions
-  are deleted (closing R2075).
-- R2749: the package keeps only the folded bodies. A dependent module's
-  compile-time call binds an imported callee against the serialized
-  syntax-built slots until R2743 deletes that reader.
+- R2743 (landed 2026-12-01): the syntax-built reader and the staged
+  vector-alias constructions are deleted (closing R2075). A call applies
+  the contract its check bound and nothing else (`contract_selection`,
+  its callee found by symbol through `listed_callee`), a registration
+  publishes its overload symbol into the entry, a parameter conversion
+  reads the `SelectedConversion` the check selected, a display reads its
+  literal constructor's `MethodSig`, and a vector alias's construction
+  is its contract's application. The listing admits any parameter and
+  result type, so 19 more library builtins fold. Two contracts the table
+  used to stand in for are recorded now: a collector over the callee's own
+  type pack (`String(a, n)`) and a fieldwise construction by keyword
+  (`Extent(rows=2, cols=3)`).
+- R2749: the package keeps only the folded bodies.
 
 The end state, as first planned:
 

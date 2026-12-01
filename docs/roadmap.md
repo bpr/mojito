@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2775**.
+Next free ID: **R2776**.
 
 ## Ordered Work
 
@@ -326,99 +326,14 @@ slice.
   - Depends on R2742, R2743, R2770, R2771, and R2773.
   - Model: Opus, Planned.
 
-- [ ] **R2743 The checker keeps a second, syntax-built signature reader for
-  compile-time calls**
-
-  `applicable_declarations` and `ApplicableShape::applicable`
-  (`checker/comptime_validation.rs`) build `ApplicableFunction` slots from
-  AST parameters, beside the registered signature, with their own
-  classification (`classify_applicable_signatures`,
-  `reclassify_signatures_over_folded_builtins`) and a `where`-clause
-  emission from a rebuilt scope (`compile_application_constraints`,
-  `in_signature_clause_scope`). Once R2740–R2742 land, no call reads it.
-  - Delete `ApplicableShape`, `SlotType`, `declares_slot_type`,
-    `names_result_type`, `ApplicableParameter`, `ApplicableCollector`,
-    `AppliedSignature`, `classify_entry`, `classified_symbol`,
-    `applied_signature`, `applied_arguments`, and `grouped_arguments`.
-  - Delete `classify_applicable_signatures` (and its calls in
-    `checker/statements.rs`, `settle_constructing_aliases`, and
-    `settle_struct_type_dependents`),
-    `reclassify_signatures_over_folded_builtins`,
-    `compile_application_constraints`, `in_signature_clause_scope`, and
-    the `emitted_*_constraints` / `publish_*_constraints` pairs: a
-    registered signature compiles its clauses once, at its emission.
-  - `reclassify_signatures_over_folded_builtins` still reclassifies 14
-    library signatures (the `SIMD.reduce_*` family, `slice`, `join`,
-    `interleave`, `split`, `deinterleave`, `_shuffle_variadic`,
-    `_frexp_mask1/2`, and `iota`): a fold over a symbolic argument is
-    respelled as the call (`respelled_struct_value`), so the signature
-    still applies `SIMDLength.__init__$ov$Int`. Skipping it changes
-    `SIMD._shuffle_variadic`'s entry, so it goes only with this deletion.
-  - `list_nested_application`'s entries become the nested `def`'s
-    registered signature (`declare_nested_signature`), and
-    `list_default_wrapper`'s record changes type only.
-  - Delete `Checker::staged_simd_construction` and
-    `literal_initializer_body` (`checker/constraints.rs`): a vector-alias
-    construction (`U256(0)`, `Int32(n)`, `V(5, 6)`) is then the contract's
-    application of the resolved `SIMD` initializer.
-  - Rejections narrow to the pin's: raising, async, a dynamic argument,
-    and an origin that cannot be materialized. Anything else the
-    elaborator cannot run is rejected explicitly and listed in
-    `docs/non-goals.md` with a spelling that runs.
-  - Probe: `target/probes/plans/D/*.mojo`, the R2696 probes
-    (`target/probes/R2696/`: `sig`, `slotfn`, `typearg`, `twofn`, `dflt`,
-    `intres`, `method`, `closed4`, `closed8`, `closed9`, and `r396_*`),
-    `assets/ok/comptime_method_call_contract.mojo`, and the vector-alias
-    constructions above keep their output, and the library packages.
-  - `contract_selection` and `implicit_parameter_application` still find
-    the callee by its table entry (`overloads_of`). A contract whose
-    target the table lists unclassified or not at all falls back to the
-    table: `bit_width_of[dtype]()` (both overloads unclassified while
-    `SIMD`'s members evaluate), `next_pow2`, `List.__init__` over an
-    `Iterable`, and `max` over two `SIMD`s. Both read the registered
-    signature instead.
-  - Probe: a construction in a builtin body whose contract
-    `contract_selection` cannot apply falls back to the table, which
-    fails too, while the library packages: `Bool(mlir_value=…)` over a
-    `pop.cmp` in `DType.__eq__`, `__ne__`, and `_match`, `DType(…)` in
-    `_from_ui8`, `SIMD(…)` in `SIMD.__abs__`, `__ceil__`, `__floor__`,
-    `__round__`, and `__trunc__`, `SIMDLength(…)` in
-    `StringLiteral.byte_length`, and the `return {…}` of `Pointer`'s
-    `unsafe_mut_cast`, `unsafe_bitcast`, and `unsafe_address_space_cast`.
-    These bodies stay unfolded either way. Measure by logging each
-    `table_selection` a fold's last `with_demands` attempt reaches.
-  - Probe: `DefaultPlugin`'s `comptime name =
-    _get_kgen_string["default"]()` (`std/_plugin/_trait.mojo`) converts
-    `"default"` through `implicit_parameter_application`, whose run-time
-    typing fails "a parameter argument converted by
-    `StringSpan.__init__$ov$StringLiteral…` is not supported yet" while
-    the initializer's table entry is unclassified.
-  - Probe: from the module-constant folds before the shells on, before
-    any entry classifies, `implicit_parameter_application` takes the
-    pre-registration conversion for a registered initializer, which
-    cannot convert yet. So `ASSERT_MODE`'s
-    `get_defined_string["ASSERT", "safe"]()`
-    (`std/builtin/debug_assert.mojo`) fails to type in those folds and
-    the shells-phase alias rounds, and `AHasher`'s shell (`key: U256`,
-    `std/hash/_ahash.mojo`), which `default_hasher`'s fold demands, fails
-    "expected SIMDLength, found IntLiteral[4]" and waits for the types
-    pass. Measure with R2765's trace (`target/probes/R2765/exec/add_trace.py`,
-    then `../add_trace2.py`, `../tab.py`): no pre-shells or shells-phase span
-    should fail.
-  - Closes R2075.
-  - Plan: `docs/comptime-evaluator-plan.md` §D4.
-  - Depends on R2742, R2756 and R2757 (every call carries a contract once
-    the table goes), and R2764 (no selection ranks its candidates).
-  - Model: Opus, Not Planned.
-
 - [ ] **R2749 The package serializes the whole compile-time call table**
 
   The package stores every `ApplicableFunction` entry
-  (`Table::ApplicableFunctions`, `mojito-checked/src/package.rs`), because
-  a dependent module's compile-time call still binds an imported callee
-  against its syntax-built slots (`implicit_parameter_application`,
-  `table_selection`). Upstream's package keeps a builtin's folded body and
-  nothing of a second signature reader.
+  (`Table::ApplicableFunctions`, `mojito-checked/src/package.rs`), though
+  a dependent module's compile-time call applies its contract and reads
+  of an imported entry only its symbol, defaults, collector position, and
+  folded body (`contract_selection`). Upstream's package keeps a
+  builtin's folded body and nothing of a second signature reader.
   - The table shrinks to a per-symbol record of the folded body, its
     assertions, and its inline level, keyed by overload identity.
   - `Table::ApplicableFunctions` becomes that record's table,
@@ -431,7 +346,7 @@ slice.
     `std/builtin/simd_length.mojo`, `dtype != DType.float4_e2m1fn` in
     `_simd_dtype_checks`) types in place to no contract
     (`bound_operator`), since its struct's dunders are not registered
-    yet, so it picks its dunder itself and reaches `table_selection`.
+    yet, so it applies nothing.
   - Probe: the library packages, and
     `assets/ok/always_inline_builtin_arithmetic_fold.mojo` and
     `simd_operator_dunder_application.mojo` keep their output.
@@ -836,54 +751,6 @@ slice.
     R2733, R2734, R2735, R2736, and R2737, the slices that empty the list,
     and R2622, which removes the `uninit.*` ops.
   - Model: Opus, Not Planned.
-
-- [ ] **R2075 A callable's `where` clauses are emitted eagerly from a
-  rebuilt scope, not on first demand**
-
-  `compile_application_constraints` (`comptime_validation.rs`) emits every
-  listed callable's clauses before any use asks for them, in a scope
-  rebuilt from its classified entry (`in_signature_clause_scope`), where
-  upstream's `Signatures.cpp` emits one signature when a use first needs
-  it. The registered signature reads that emission, so each set compiles
-  once, but the emission is not the registered signature's own.
-  - The rebuilt scope fails for about ten library callables: the `ref
-    self` iterator methods (`List.__iter__`, `List.__reversed__`,
-    `Dict.keys`/`values`/`items`/`__iter__`, `Set`/`Array`/`StringDict`
-    `.__iter__`) and `IntLiteral.__pow__`, whose `IntLiteral[_]` parameter
-    is auto-parameterized. Their clauses wait for the registered signature
-    (`publish_def_constraints` / `publish_method_constraints` fill the
-    empty slot), so an application before then finds none.
-  - The parameter list is classified twice too:
-    `classify_applicable_signatures` beside `classify_params` in
-    `def_signature` / `method_signature_owned_by`.
-  - Probe: the two classifications own one declaration's binders under
-    two owners, the entry's `symbol::applicable_owner` (`f@applicable1`)
-    and the check's (`f`, or `symbol::declaration_owner`'s `f@decl1` for
-    an overload); after the entry's classification is deleted, one owner
-    remains.
-  - The obstacle: the demand chain is `&self` (`applied_type` →
-    `applied_call` / `violated_application_constraint` →
-    `selected_application_at`), and emitting a signature pushes onto the
-    `&mut self` scope stacks (`push_param_scope`, `in_owner_scope`,
-    `in_signature_scope`).
-  - The lever: make the registered signature's emitter reachable from type
-    resolution, then delete `in_signature_clause_scope`, both
-    `compile_application_constraints` calls, and the entry's separate
-    classification. R2052 needs the same on-demand resolver.
-  - Method signatures already register in demand order, but by restarting
-    the dependent signature (`register_method_signature`,
-    `checker/traits.rs`: a `MethodTable` miss records a demand, the
-    attempt is forgotten and retyped) rather than by suspending it, for the
-    same `&self` obstacle; the same emitter would let the lookup register
-    the demanded signature in place.
-  - Probe: `assets/ok/where_applied_field_type_clause.mojo` and its
-    `type_error` twin keep their output.
-  - Probe: a trace where `publish_constraints` fills an empty slot fires
-    for no callable while the bundled library packages.
-  - Found while landing R1948 (2026-11-09).
-  - Depends on R2743 (the syntax-built reader's deletion, which closes
-    this entry).
-  - Model: Fable, Not Planned.
 
 - [ ] **R2074 `stack-reuse` counts a `ref.make` of a slot as an escape**
 
@@ -6433,6 +6300,17 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     way at `Float64` ("return of FloatLiteral[1.5]"), where the pin prints
     `1.5`; so do `(7.5).__ceildiv__(2.0)`, `(7).__ceildiv__(2)`,
     `(7.5).__neg__()`, and the reflected `(2.5).__radd__(1.0)`.
+  - Probe: since R2743 lists `IntLiteral`'s dunders whose result is a
+    `type_of(…)` (`__neg__`, `__ceildiv__`, `__invert__`), `comptime a =
+    (7).__ceildiv__(2); print(a)` and `comptime b = (7).__neg__()` fail
+    elaboration ("keeps the parameter constant `$comptime$main$c0()`"):
+    the binding is their unfolded application, of the literal type. The
+    float ones, whose bodies fold, print as at the pin.
+  - Probe: a run-time call of such a builtin over compile-time operands
+    (`print((12).__neg__())`) is not folded to its value
+    (`Checker::record_folded_builtin_call` keeps a literal-typed one a
+    call), since MIR does not materialize a literal-typed parameter value
+    recorded at a call; the pin folds it and prints `-12` either way.
   - Found while landing R1855 (2026-11-06).
   - Depends on nothing.
   - Model: Opus, Not Planned.

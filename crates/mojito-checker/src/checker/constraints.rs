@@ -10,7 +10,6 @@ use mojito_ast::call::Unbound;
 use mojito_ast::lang_items::LangItem;
 use mojito_symbol::symbol::OverloadLookup;
 use mojito_types::conformance::Conformance;
-use mojito_types::ct::SimdConstructionError;
 use mojito_types::param_expr::fold::comparison_holds;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
@@ -1566,28 +1565,14 @@ impl Checker {
         })
     }
 
-    /// The `(dtype, width)` a call constructs when it names `SIMD[DType.d, w]`
-    /// explicitly or applies a registered vector-type alias (`U256(0)`).
-    fn simd_constructor_shape(
-        &self,
-        name: &str,
-        param_args: &[mojito_ast::ast::ParamArg],
-    ) -> Option<(Dtype, i64)> {
-        if name == LangItem::Simd.linked() {
-            if param_args.len() != 2 {
-                return None;
-            }
-            return mojito_types::types::simd_shape(
-                &self.simd_application(param_args).ok()?.0.into_kind(),
-            );
-        }
-        if !param_args.is_empty() {
-            return None;
-        }
-        match self.ty_value_from_name(name, &[]).ok().flatten()? {
-            CtValue::Type(ty) => ty.known_simd(),
-            _ => None,
-        }
+    /// Whether `name` is a vector-type alias naming a closed `SIMD`
+    /// instance (`U256`, `Int32`), whose construction is `SIMD`'s.
+    fn names_vector_alias(&self, name: &str) -> bool {
+        name != LangItem::Simd.linked()
+            && matches!(
+                self.ty_value_from_name(name, &[]),
+                Ok(Some(CtValue::Type(ty))) if ty.known_simd().is_some()
+            )
     }
 
     /// The scalar conversion `expr`, `name(operand)` to the scalar
@@ -1630,124 +1615,6 @@ impl Checker {
                 }
             }
         }
-    }
-
-    /// A construction of the closed vector `SIMD[dtype, width]` spelled
-    /// `name(args…)` that the checker builds itself, staged until Mojito
-    /// applies its upstream initializer. `None` for any other construction.
-    ///
-    /// - One literal is the application of its declared `IntLiteral` or
-    ///   `FloatLiteral` initializer. Through a vector alias (`U256(0)`),
-    ///   which a construction the bundled library evaluates before `SIMD`
-    ///   registers its initializers cannot apply, it is the attribute that
-    ///   body folds to ([`Self::literal_initializer_body`]).
-    /// - A vector alias's one argument (`Int32(n)`): its lane cast and
-    ///   splat.
-    /// - A vector alias's element list (`V(5, 6)` over `comptime V =
-    ///   SIMD[DType.int32, 2]`): the `SIMD[DType.int32, 2](5, 6)` it spells,
-    ///   the application of `SIMD`'s `*elems` initializer.
-    fn staged_simd_construction(
-        &self,
-        name: &str,
-        (dtype, width): (Dtype, i64),
-        args: &[Expr],
-        recording: Recording,
-    ) -> Option<Result<ParamExpr, TypeError>> {
-        let vector = |lanes: Result<Vec<CtValue>, TypeError>| {
-            lanes
-                .and_then(|lanes| simd_construction(dtype, width as usize, &lanes))
-                .and_then(|vector| self.ct_param(vector))
-        };
-        if name != LangItem::Simd.linked()
-            && let [first, _, ..] = args
-        {
-            let construction = (|| {
-                let param_args = [
-                    mojito_types::types::dtype_value(dtype).materialize(first.span)?,
-                    CtValue::Int(width).materialize(first.span)?,
-                ]
-                .map(mojito_ast::ast::ParamArg::Value)
-                .to_vec();
-                let mut call = Expr::new(
-                    ExprKind::Call {
-                        name: LangItem::Simd.linked().to_string(),
-                        param_args,
-                        args: args.to_vec(),
-                        kwargs: Vec::new(),
-                    },
-                    first.span,
-                );
-                call.source.clone_from(&first.source);
-                Some(call)
-            })()?;
-            // The spelled `SIMD[dtype, width](args)` is typed only to
-            // evaluate it.
-            return Some(self.evaluating(|| self.compile_dependent_ct_expr(&construction)));
-        }
-        let [argument] = args else {
-            return None;
-        };
-        let lane = self.fold_ct(argument, recording).and_then(|lane| {
-            lane.as_constant()
-                .cloned()
-                .ok_or_else(|| simd_lane_error(dtype, width))
-        });
-        if name == LangItem::Simd.linked() {
-            return None;
-        }
-        match lane {
-            Ok(literal @ (CtValue::IntLiteral(_) | CtValue::FloatLiteral(_))) => {
-                Some(self.literal_initializer_body(
-                    &mojito_types::types::canonical_simd_ty(dtype, width),
-                    literal,
-                ))
-            }
-            lane => Some(vector(lane.map(|lane| vec![lane]))),
-        }
-    }
-
-    /// What `SIMD.__init__(IntLiteral)` or `SIMD.__init__(FloatLiteral)`
-    /// folds to at the closed `vector`: the vector created from
-    /// `#pop.int_literal_convert` or `#pop<float_literal_convert>` of the
-    /// literal's value at its storage, the latter failing its `comptime
-    /// assert` at an integer dtype.
-    fn literal_initializer_body(
-        &self,
-        vector: &Ty,
-        literal: CtValue,
-    ) -> Result<ParamExpr, TypeError> {
-        let (op, value) = match literal {
-            CtValue::IntLiteral(value) => {
-                (ParamOp::IntLiteralConvert, CtValue::PopIntLiteral(value))
-            }
-            CtValue::FloatLiteral(value) => {
-                if !vector.as_simd().is_some_and(|(dtype, _)| {
-                    dtype.known().is_some_and(mojito_ast::ast::Dtype::is_float)
-                }) {
-                    return Err(super::builtins::float_literal_conversion_error(vector));
-                }
-                (
-                    ParamOp::FloatLiteralConvert,
-                    CtValue::PopFloatLiteral(value),
-                )
-            }
-            _ => {
-                return Err(TypeError::NotComptime(format!(
-                    "a {vector} lane needs a literal"
-                )));
-            }
-        };
-        let context = &self.param_context;
-        let storage = mojito_types::types::storage_ty(vector);
-        let converted = context
-            .op(op, &[context.type_shape(storage), self.ct_param(value)?])
-            .map_err(param_error)?;
-        // The body's `struct.create` of the converted storage: the vector
-        // holding its value.
-        let value = converted.as_constant().cloned().ok_or_else(|| {
-            TypeError::NotComptime(format!("a {vector} lane needs a closed literal"))
-        })?;
-        self.ct_param(value)
     }
 
     /// The application a local `comptime NAME = f(…)` binding denotes, or a
@@ -2382,21 +2249,20 @@ impl Checker {
                 let target = scalar_type_name(name).expect("guard established a scalar type");
                 self.scalar_conversion(expr, name, &target, &build(&args[0])?)
             }
-            // The constructions of a closed `SIMD[DType.d, w]`, or of a vector
-            // alias (`U256(0)`), whose initializer Mojito does not apply yet
-            // ([`Self::staged_simd_construction`]); every other one is the
-            // application of its declared initializer.
+            // A vector alias's construction (`U256(0)`, `Int32(n)`, `V(5, 6)`
+            // over `comptime V = SIMD[DType.int32, 2]`) is the application of
+            // the `SIMD` initializer its call check resolved.
             ExprKind::Call {
                 name,
                 param_args,
-                args,
                 kwargs,
-            } if kwargs.is_empty()
-                && let Some((dtype, width)) = self.simd_constructor_shape(name, param_args)
-                && let Some(staged) =
-                    self.staged_simd_construction(name, (dtype, width), args, recording) =>
+                ..
+            } if param_args.is_empty()
+                && kwargs.is_empty()
+                && self.names_vector_alias(name)
+                && let Some(applied) = self.called_application(expr) =>
             {
-                staged
+                Ok(applied)
             }
             _ if let Some(frozen) = self.frozen_enum_case(expr) => self.ct_param(frozen?),
             // A tuple or list display is its literal constructor's
@@ -3706,9 +3572,6 @@ impl Checker {
     fn ct_expression_rejection(&self, expr: &Expr) -> TypeError {
         if self.probing_literal.get() {
             return TypeError::NotComptime("not an exact literal".to_string());
-        }
-        if let Some(violated) = self.violated_application_constraint(expr) {
-            return violated;
         }
         match (self.calls_raising_application(expr), &expr.kind) {
             (Some(function), _) => TypeError::BadCall {
@@ -7912,39 +7775,6 @@ fn struct_valued_operand(operand: &ConstraintOperand) -> bool {
         }
         _ => false,
     }
-}
-
-/// The compile-time vector `SIMD[DType.d, w](values...)` builds: one lane per
-/// value, or one value splatted across the width.
-fn simd_construction(
-    dtype: mojito_ast::ast::Dtype,
-    width: usize,
-    values: &[CtValue],
-) -> Result<CtValue, TypeError> {
-    let lanes =
-        mojito_types::ct::simd_construction_lanes(dtype, width, values).map_err(|error| {
-            let name = dtype.name();
-            match error {
-                SimdConstructionError::Dtype => TypeError::Unsupported(format!(
-                    "{} are not supported yet",
-                    mojito_types::types::laneless_simd_message(dtype)
-                )),
-                SimdConstructionError::Arity => TypeError::NotComptime(format!(
-                    "SIMD[DType.{name}, {width}] construction expects one lane or {width} lanes"
-                )),
-                SimdConstructionError::Lane => simd_lane_error(dtype, width),
-            }
-        })?;
-    Ok(CtValue::Simd { dtype, lanes })
-}
-
-/// The rejection of a `SIMD[dtype, width]` lane that is no compile-time
-/// scalar.
-fn simd_lane_error(dtype: mojito_ast::ast::Dtype, width: impl std::fmt::Display) -> TypeError {
-    TypeError::NotComptime(format!(
-        "a SIMD[DType.{}, {width}] lane needs a compile-time scalar",
-        dtype.name()
-    ))
 }
 
 /// Whether a generator's body names no parameter but its own.

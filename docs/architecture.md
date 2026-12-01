@@ -3445,18 +3445,16 @@ It is responsible for:
   a member chain across two structs (`A.x` reading
   `B.y` reading `A.w`) resolves member by member, and a cycle is the
   recursive reference to the member (`'A.x'`). A read of the fields while
-  they register is not a recursive reference. Every run of
-  `classify_applicable_signatures` and
-  `compile_application_constraints` is an item too, and so is each fold
-  of an `@always_inline("builtin")` body (`fold_builtin_bodies`). From the
-  module-constant folds before the shells on, a builtin body is a
-  demand as well
+  they register is not a recursive reference. Each fold of an
+  `@always_inline("builtin")` body (`fold_builtin_bodies`) is an item
+  too. From the module-constant folds before the shells on, a builtin
+  body is a demand as well
   (`Demand::Fold`, keyed by its applicable entry's binder owner, which an
-  entry has before its signature classifies): `open_builtin_folds`
+  entry has before its signature registers): `open_builtin_folds`
   makes every builtin body of the module pending, a call that applies a
   pending one (`folded_builtin_call`, `builtin_application_value`)
-  records the demand, and `Checker::serve_fold` classifies the callable
-  when it has not and folds it, as upstream folds a builtin when a call
+  records the demand, and `Checker::serve_fold` folds it, as upstream
+  folds a builtin when a call
   of it is built, whatever declaration builds the call. A fold demanded
   before the builtin-folds phase first scans its own body for calls of an
   ordinary callable in its struct's scope (`scan_demanded_fold`); that

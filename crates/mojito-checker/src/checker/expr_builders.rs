@@ -41,10 +41,6 @@ pub(super) fn call(name: &str, args: Vec<Expr>) -> Expr {
     })
 }
 
-pub(super) fn spread(operand: Expr) -> Expr {
-    Expr::from(ExprKind::Spread(Box::new(operand)))
-}
-
 pub(super) fn add(left: Expr, right: Expr) -> Expr {
     Expr::from(ExprKind::Infix(
         InfixOp::Add,

@@ -1677,13 +1677,6 @@ impl Checker {
         let (all_types, sig) = self.with_demands(driver, Some(declaration), |this| {
             this.declared_method_signature(declaration, method_index, m)
         })?;
-        self.publish_method_constraints(
-            declaration,
-            method_index,
-            m,
-            &sig.decls(),
-            &sig.availability,
-        );
         self.record_method_sites(
             (declaration.module.as_ref(), name, method_index),
             &all_types,
@@ -1786,8 +1779,7 @@ impl Checker {
         let name = declaration.name;
         let method_name = lifecycle_method_name(m);
         let owner = self.method_binder_owner(name, method_index, m);
-        let (all_types, mut sig) =
-            self.method_signature_owned_by(declaration, method_index, m, &owner)?;
+        let (all_types, mut sig) = self.method_signature_owned_by(declaration, m, &owner)?;
         if !self
             .overload_sets
             .method_is_overloaded(&format!("{name}.{method_name}"), m.params.len())
@@ -1807,19 +1799,17 @@ impl Checker {
             self.self_instance_ty(name).as_ref(),
         );
         sig.overload = mojito_symbol::symbol::overload_qualifier(&symbol).map(str::to_string);
+        self.publish_method_symbol(declaration, method_index, m, &symbol);
         self.declaration_symbols.borrow_mut().insert(site, symbol);
         Ok((all_types, sig))
     }
 
-    /// Method `m`'s parameter types and signature, the `method_index`-th of
-    /// struct `declaration`, its own binders owned by `owner`. Its
-    /// availability is the one a compile-time application already emitted
-    /// ([`Self::emitted_method_constraints`]), as upstream emits a signature
-    /// once, or compiled here when none has.
+    /// Method `m`'s parameter types and signature, a method of struct
+    /// `declaration`, its own binders owned by `owner`, its availability
+    /// compiled once, at its emission.
     fn method_signature_owned_by(
         &mut self,
         declaration: &StructDeclaration<'_>,
-        method_index: usize,
         m: &Method,
         owner: &str,
     ) -> Result<(Vec<Ty>, MethodSig), TypeError> {
@@ -1842,35 +1832,7 @@ impl Checker {
         // The method's own `where` clause refines its signature exactly as
         // it refines its body: a conditionally available method may name
         // types its receiver's bare bounds do not admit.
-        let signature = match self.emitted_method_constraints(
-            declaration,
-            method_index,
-            m,
-            &ParamDecl::argument_view(&method_decls),
-        ) {
-            Some(availability) => {
-                self.push_assumptions(self.method_where_assumptions(m, &availability));
-                let receiver = self.signature_receiver(m)?;
-                let signature = self.in_signature_scope(receiver.as_ref(), |this| {
-                    this.declare_signature_arguments(
-                        m.has_self.then_some((
-                            m.self_convention,
-                            m.self_origin.is_some(),
-                            m.receiver_index,
-                        )),
-                        &m.params,
-                    );
-                    let mut method_decls = method_decls;
-                    let all_types = this.param_tys(&m.params, owner, &mut method_decls)?;
-                    let sig = this.method_sig(m, method_decls, &all_types, availability)?;
-                    this.check_method_result_origins(name, m, &all_types, receiver.as_ref())?;
-                    Ok((all_types, sig))
-                });
-                self.pop_assumptions();
-                signature
-            }
-            None => self.compiled_method_signature(name, m, (owner, method_decls)),
-        };
+        let signature = self.compiled_method_signature(name, m, (owner, method_decls));
         self.enclosing_type_params = saved_method_type_params;
         self.enclosing_param_decls = saved_method_decls;
         self.enclosing_struct_type_params.set(saved_struct_count);

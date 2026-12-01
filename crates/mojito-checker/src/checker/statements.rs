@@ -48,7 +48,7 @@ impl Checker {
                     .with_demands(driver, None, |this| {
                         this.in_def_context(stmt, |this| this.def_signature(stmt, false))
                     })
-                    .and_then(|signature| self.bind_declared_def(stmt, signature))
+                    .and_then(|signature| self.bind_declared_def(stmt, &signature))
                     .is_ok()
         });
         self.generated_declaration.set(generated);
@@ -394,18 +394,15 @@ impl Checker {
         self.resolve_materialization_targets(stmts, false)?;
         drop(phase);
         // A builtin body folds before any signature or field type calls it,
-        // and over the callable's classified parameters. A call applying
-        // one whose body has not folded demands the fold, as upstream folds
-        // a builtin when a call of it is built, so a declaration a demand
+        // over the callable's registered signature. A call applying one
+        // whose body has not folded demands the fold, as upstream folds a
+        // builtin when a call of it is built, so a declaration a demand
         // registers here folds the builtins it applies
         // (`comptime U8x16 = SIMD[.uint8, 16]` folding `SIMDLength(16)`).
         let phase = timing::span("declarations.builtin_folds");
         driver.next_phase();
         self.prepare_builtin_folds(stmts, &mut driver)?;
-        self.classify_applicable_signatures(stmts, &mut driver)?;
         self.fold_builtin_bodies(stmts, &mut driver)?;
-        self.reclassify_signatures_over_folded_builtins(stmts, &mut driver)?;
-        self.compile_application_constraints(stmts, &mut driver)?;
         self.complete_shell_defaults(stmts, &mut driver, false)?;
         drop(phase);
         let phase = timing::span("declarations.traits");
@@ -461,17 +458,10 @@ impl Checker {
                 AliasRegistration::AwaitsSignatures => constructing_aliases.push(index),
             }
         }
-        // A callable bounded by a trait or typed by an alias this module
-        // declares classifies once they have registered, and so does a
-        // trait whose member's parameter is typed by one (`name:
-        // StaticString`), and so do the `where` clauses of a callable
-        // naming one (`where IsN[n]`).
         // A shell's default naming an alias that registered here (`H:
         // Hasher = default_hasher`) completes before the struct types read
         // it.
         self.complete_shell_defaults(stmts, &mut driver, false)?;
-        self.classify_applicable_signatures(stmts, &mut driver)?;
-        self.compile_application_constraints(stmts, &mut driver)?;
         self.compile_pending_header_conditions(stmts);
         self.resolve_materialization_targets(stmts, true)?;
         drop(phase);
@@ -919,8 +909,7 @@ impl Checker {
 
     /// Register each alias of `waiting` that waited for the method
     /// signatures, in dependency order, then complete the shell defaults
-    /// and classify the callables that name it (`HasherType: Hasher =
-    /// default_hasher`). An alias still failing or pending stays in
+    /// that name it (`HasherType: Hasher = default_hasher`). An alias still failing or pending stays in
     /// `waiting`; when `report` holds, a failing one reports its rejection
     /// and a pending one leaves as a value.
     fn settle_constructing_aliases(
@@ -950,14 +939,10 @@ impl Checker {
                 Ok(AliasEvaluation::Pending) | Err(_) => {}
             }
         }
-        self.complete_shell_defaults(stmts, driver, report)?;
-        self.classify_applicable_signatures(stmts, driver)
+        self.complete_shell_defaults(stmts, driver, report)
     }
 
-    /// Register each alias that waited for the struct types, and classify
-    /// the callables a struct's `comptime` member defaults (`t: Tgt =
-    /// Tgt.current()`), which classify once the struct's members register.
-    /// An alias whose body still does not evaluate joins `constructing`,
+    /// Register each alias that waited for the struct types. An alias whose body still does not evaluate joins `constructing`,
     /// to wait for the method signatures.
     fn settle_struct_type_dependents(
         &mut self,
@@ -980,7 +965,7 @@ impl Checker {
                 constructing.push(index);
             }
         }
-        self.classify_applicable_signatures(stmts, driver)
+        Ok(())
     }
 
     /// Bind each parameter-free module `comptime` whose value is a trait
@@ -3263,7 +3248,7 @@ impl Checker {
             }
             let declared = self
                 .in_def_context(stmt, |this| this.def_signature(stmt, false))
-                .and_then(|signature| self.bind_declared_def(stmt, signature));
+                .and_then(|signature| self.bind_declared_def(stmt, &signature));
             if declared.is_err() {
                 deferred.insert(name.clone());
             }
@@ -3272,9 +3257,12 @@ impl Checker {
 
     /// Binds module `def` `stmt` ahead of its statement by its declared
     /// `signature`, which its statement does not bind again.
-    fn bind_declared_def(&mut self, stmt: &Stmt, signature: DefSignature) -> Result<(), TypeError> {
-        self.bind_def(stmt, false, &signature)?;
-        self.publish_def_constraints(stmt, &signature.decls, signature.clauses);
+    fn bind_declared_def(
+        &mut self,
+        stmt: &Stmt,
+        signature: &DefSignature,
+    ) -> Result<(), TypeError> {
+        self.bind_def(stmt, false, signature)?;
         self.predeclared_functions.insert(stmt.source_span());
         Ok(())
     }
@@ -4466,6 +4454,7 @@ impl Checker {
                 .borrow_mut()
                 .insert(site, signature.symbol.clone());
         }
+        self.publish_def_symbol(stmt, &signature.symbol);
         Ok(signature)
     }
 
@@ -4553,9 +4542,6 @@ impl Checker {
         super::origins::validate_origin_signature(&decls, params, None, self)?;
         let pos_only = regular_marker_index(params, *positional_only);
         let kw_only = effective_keyword_only_index(params, *keyword_only, *variadic_idx);
-        // The clauses a compile-time application already emitted are the
-        // signature's own, as upstream emits a signature once.
-        let emitted = self.emitted_def_constraints(stmt, &ParamDecl::argument_view(&decls));
         let ret = ret_anno.as_ref();
         let (param_tys, ret_ty, compiled) = self.in_signature_scope(None, |this| {
             this.declare_signature_arguments(None, params);
@@ -4589,17 +4575,13 @@ impl Checker {
             // arguments, so a clause reads them (`where base.dtype ==
             // DType.float32`) as the result annotation does, and the origins'
             // `mut=` binders.
-            let compiled = match emitted {
-                Some(emitted) => emitted,
-                None => where_clauses
-                    .iter()
-                    .map(|condition| this.compile_where_clause(condition))
-                    .collect::<Result<Vec<_>, _>>()?,
-            };
+            let compiled = where_clauses
+                .iter()
+                .map(|condition| this.compile_where_clause(condition))
+                .collect::<Result<Vec<_>, _>>()?;
             Ok((param_tys, ret_ty, compiled))
         })?;
         let mut function_assumptions = Vec::new();
-        let clauses = compiled.clone();
         for constraint in compiled {
             self.guaranteed_facts(&constraint, &mut function_assumptions);
             if let Some(constraints) = ParamDecl::generator_clause_constraints(&mut decls) {
@@ -4721,12 +4703,6 @@ impl Checker {
             ref_return: ref_return.map(Box::new),
             transfers: TransferSet::default(),
         };
-        // Upstream's function with any declared parameter, origins
-        // included, is a generator over its whole declared list. A
-        // compile-time application binds the argument view alone, so a
-        // clause of an origin's `mut=` binder is no application's.
-        let clauses_apply =
-            ParamDecl::mutability_binders(&decls).all(|binder| binder.constraints().is_empty());
         let view_return = self.view_return_origins(
             value_result(ret_anno.as_ref(), ret_reference.as_ref()),
             &decls,
@@ -4762,10 +4738,8 @@ impl Checker {
             },
             fn_ty.clone(),
         );
-        let clauses = clauses_apply.then_some(clauses);
         Ok(DefSignature {
             symbol: name.clone(),
-            clauses,
             decls: arguments,
             param_tys,
             ret_ty,
@@ -5498,10 +5472,6 @@ struct DefSignature {
     /// The symbol the declaration lowers to: its name, or an overload's
     /// signature-qualified symbol.
     symbol: String,
-    /// Its `where` clauses as emitted over `decls`, which a compile-time
-    /// call of it reads; `None` when one reads an erased origin-mutability
-    /// binder, which no call binds.
-    clauses: Option<Vec<GenericConstraint>>,
     /// The argument view of its declared list
     /// ([`ParamDecl::argument_binders`]), which its body and its calls bind.
     decls: Vec<ParamDecl>,

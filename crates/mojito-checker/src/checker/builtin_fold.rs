@@ -89,7 +89,7 @@ impl Checker {
     /// Open the builtin-folds phase over `stmts`: reject a builtin receiver
     /// the pin rejects, judge each pending body no earlier fold scanned for
     /// calls of an ordinary callable, and mark the builtins whose fold
-    /// drops a `comptime assert`, before the signatures classify.
+    /// drops a `comptime assert`.
     pub(super) fn prepare_builtin_folds(
         &mut self,
         stmts: &[Stmt],
@@ -170,7 +170,7 @@ impl Checker {
     }
 
     /// Fold the builtin body a call demanded, the callable `owner` names,
-    /// its signature classified first, as upstream folds a builtin when a
+    /// over its registered signature, as upstream folds a builtin when a
     /// call of it is built. A fold already under way, or one that does not
     /// fold yet, is left to [`Self::fold_builtin_bodies`]' loop.
     pub(super) fn serve_fold(
@@ -196,7 +196,9 @@ impl Checker {
     /// it builds it (`foldInlineBuiltinFunction`): the call is a constant,
     /// never instantiated, so the body's `comptime assert`, which the fold
     /// drops, is not judged (`checked[-1](1)`). A call with a run-time
-    /// argument (`checked[-1](x)`) stays a call, which the instance judges.
+    /// argument (`checked[-1](x)`) stays a call, which the instance judges,
+    /// and so does one whose value is of a numeric literal type
+    /// (`(12).__neg__()`), whose recorded value MIR does not materialize.
     pub(super) fn record_folded_builtin_call(&self, expr: &Expr) {
         if !self.crosses_to_runtime() {
             return;
@@ -221,7 +223,13 @@ impl Checker {
                 .applies_folded_builtin(expr)
                 .then(|| self.called_application(expr))
                 .flatten()
-                .filter(|value| !matches!(value.kind(), ParamKind::Apply { .. }));
+                .filter(|value| {
+                    !matches!(value.kind(), ParamKind::Apply { .. })
+                        && !value
+                            .meta()
+                            .as_value()
+                            .is_some_and(|ty| ty.kind().is_numeric_literal())
+                });
             self.folded_builtin_calls
                 .borrow_mut()
                 .insert(span.clone(), folded.clone());
@@ -497,9 +505,8 @@ impl Checker {
             .collect()
     }
 
-    /// [`Self::serve_fold`] once its fold has begun: classify the callable
-    /// `owner` names when it has not, then fold it, returning whether it
-    /// folded.
+    /// [`Self::serve_fold`] once its fold has begun: fold the callable
+    /// `owner` names, returning whether it folded.
     fn serve_demanded_fold(
         &mut self,
         driver: &mut DemandDriver<'_>,
@@ -512,22 +519,13 @@ impl Checker {
                 .into_iter()
                 .find(|declaration| declaration.function.owner() == owner)
         };
-        let Some(mut declaration) = listed(self) else {
+        let Some(declaration) = listed(self) else {
             return Ok(false);
         };
         if !self.builtin_folds.scanned.contains(owner)
             && !self.scan_demanded_fold(driver, &declaration)?
         {
             return Ok(false);
-        }
-        if !declaration.function.is_classified() {
-            if !self.classify_declaration(driver, &declaration)? {
-                return Ok(false);
-            }
-            let Some(classified) = listed(self) else {
-                return Ok(false);
-            };
-            declaration = classified;
         }
         self.fold_declaration(driver, &declaration)
     }
@@ -1240,7 +1238,7 @@ impl Checker {
                 let construction = self.display_construction(value, result)?.ok()?;
                 self.infer_initializer_list(value, construction.clone(), result, true)
                     .ok()?;
-                self.applied_call(&construction, Some(result))
+                self.applied_call(&construction)
                     .filter(|value| value.meta().as_value() == Some(result))
             }
             _ => self.builtin_value(value, result),
@@ -1262,7 +1260,7 @@ impl Checker {
     ) -> Option<Vec<(String, ParamExpr)>> {
         let self_ty = self.self_ty.clone()?;
         let (constructed, declared) = self.constructed_fields(declaration)?;
-        let symbol = declaration.function.symbol()?;
+        let symbol = self.listed_symbol(declaration)?;
         let mut slots: Vec<ParamExpr> = self
             .registered_slots(declaration, Some(&self_ty))?
             .iter()
@@ -1278,9 +1276,9 @@ impl Checker {
         if !self.enclosing_type_params.is_empty() {
             slots.insert(0, self.param_context.type_shape(self_ty));
         }
-        let spelling = self
-            .param_context
-            .apply(symbol, &slots, MetaTy::value(constructed.clone()));
+        let spelling =
+            self.param_context
+                .apply(&symbol, &slots, MetaTy::value(constructed.clone()));
         let mut stored: Vec<Option<ParamExpr>> = vec![None; declared.len()];
         for statement in declaration.body {
             let so_far: Vec<(String, ParamExpr)> = declared

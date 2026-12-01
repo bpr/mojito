@@ -8,6 +8,26 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A compile-time call is now only the application of the call its check
+  bound, as upstream's `emitCallInParamContext` wraps that call in
+  `#pop.apply`: the checker's second, syntax-built signature reader for
+  such calls, its signature classification, and its early `where`-clause
+  emission are gone, and a callable's clauses compile once, at its
+  registered signature's emission. A vector alias's construction
+  (`U256(0)`, `Int32(n)`) is the application of the `SIMD` initializer
+  its check resolved, a parameter conversion reads the conversion the
+  check selected, and a callable is no longer left out of compile-time
+  calls for a parameter or result type the old reader could not classify,
+  so 19 more library builtins fold. `String(a, n)` over a type-pack
+  collector and a fieldwise construction by keyword now record the
+  contract the old reader stood in for, a compile-time application's
+  result names compile-time memory's origin rather than a place of the
+  call site, and `assets/ok/forwarded_parameter_instances.mojo` runs
+  again. A local `comptime` binding of an `IntLiteral` dunder whose result
+  is a `type_of(…)` (`comptime a = (7).__ceildiv__(2)`) now fails
+  elaboration, as R1970 records; corpus output is otherwise unchanged
+  (R2743, closing R2075).
+
 - An `@always_inline("builtin")` body now folds over the parameters its
   registered signature declares, registering that signature on demand,
   as upstream's fold reads the resolved callee's own signature, instead

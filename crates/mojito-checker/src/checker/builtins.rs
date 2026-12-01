@@ -9,19 +9,6 @@ pub use mojito_types::types::{builtin_copy_is_value_read, callable_environment_c
 pub(super) use mojito_types::conformance::{is_numeric, is_scalar, simd_valued_ty};
 pub(super) use mojito_types::types::default_literal;
 
-/// The failed `comptime assert` of upstream's `@implicit
-/// SIMD.__init__(FloatLiteral)` at the integer `target` a float literal
-/// constructs (`Int(3.9)`, `Int8(3.9)`, `SIMD[DType.int, 4](3.9)`).
-pub(super) fn float_literal_conversion_error(target: &impl std::fmt::Display) -> TypeError {
-    TypeError::BadCall {
-        func: target.to_string(),
-        reason: format!(
-            "constraint failed: {}",
-            mojito_types::types::FLOAT_LITERAL_CONVERSION_MESSAGE
-        ),
-    }
-}
-
 /// Whether a call's linked callee is `len`: the library's lang item, or the
 /// checker's own builtin of a program linked without the prelude.
 pub(super) fn names_len(callee: &str) -> bool {

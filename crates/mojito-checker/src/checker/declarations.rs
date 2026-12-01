@@ -3248,7 +3248,7 @@ impl Checker {
         let contract = Self::bound_call_contract(
             target,
             super::method_calls::BoundCall {
-                slots: binding.slots,
+                slots: constructed.call_slots.unwrap_or(binding.slots),
                 param_types: &exclusivity.bound,
                 conventions: binding.conventions,
                 effective,
@@ -4239,6 +4239,7 @@ impl Checker {
                                 .as_deref()
                                 .or(selected.instantiation.as_deref())
                                 .unwrap_or_default(),
+                            call_slots: None,
                         }),
                     ),
                     args,
@@ -4480,6 +4481,7 @@ impl Checker {
                             instance: &constructed,
                             own: &sig.declared,
                             own_declared: &own.declared,
+                            call_slots: None,
                         }),
                     ),
                     args,
@@ -5010,6 +5012,7 @@ impl Checker {
                             instance: &constructed,
                             own: &sig.declared,
                             own_declared: &own_declared,
+                            call_slots: None,
                         }),
                     ),
                     args,
@@ -5044,11 +5047,13 @@ impl Checker {
         // keyword arguments bind by name, and the fieldwise tail below sees
         // the arguments in field order.
         let ordered: Vec<Expr>;
-        let spelled_in_order = kwargs.is_empty();
+        let mut call_slots = None;
         let args = if kwargs.is_empty() {
             args
         } else {
-            ordered = fieldwise_arguments(name, info, args, kwargs)?;
+            let slots;
+            (ordered, slots) = fieldwise_arguments(name, info, args, kwargs)?;
+            call_slots = Some(slots);
             ordered.as_slice()
         };
         let decls = info.decls().into_owned();
@@ -5183,12 +5188,13 @@ impl Checker {
             name,
             (
                 &ConstructorBinding::fieldwise(&slots, &conventions, exclusivity),
-                // Keyword arguments were put in field order, so no slot
-                // names the call's own argument.
-                spelled_in_order.then_some(ConstructedInstance {
+                // Keyword arguments were put in field order, so the
+                // contract's slots name the call's own arguments.
+                Some(ConstructedInstance {
                     instance: &constructed,
                     own: &[],
                     own_declared: &[],
+                    call_slots: call_slots.as_deref(),
                 }),
             ),
             args,
@@ -7034,19 +7040,20 @@ fn fieldwise_arguments(
     info: &StructInfo,
     args: &[Expr],
     kwargs: &[mojito_ast::ast::KwArg],
-) -> Result<Vec<Expr>, TypeError> {
+) -> Result<(Vec<Expr>, Vec<ArgSlot>), TypeError> {
     let field_names: Vec<String> = info.fields.iter().map(|(field, _)| field.clone()).collect();
     let keyword_names: Vec<&str> = kwargs.iter().map(|k| k.name.as_str()).collect();
     let slots = mojito_ast::call::match_fieldwise_slots(&field_names, args.len(), &keyword_names)
         .map_err(|error| error.into_type_error(name))?;
-    Ok(slots
-        .into_iter()
+    let ordered = slots
+        .iter()
         .filter_map(|slot| match slot {
-            ArgSlot::Positional(position) => Some(args[position].clone()),
-            ArgSlot::Keyword(position) => Some(kwargs[position].value.clone()),
+            ArgSlot::Positional(position) => Some(args[*position].clone()),
+            ArgSlot::Keyword(position) => Some(kwargs[*position].value.clone()),
             ArgSlot::Default => None,
         })
-        .collect())
+        .collect();
+    Ok((ordered, slots))
 }
 
 /// The `TyKind::Param` of the earlier, non-variadic type binder `name` names in a
@@ -7935,6 +7942,10 @@ struct ConstructedInstance<'a> {
     instance: &'a Ty,
     own: &'a [ParamDecl],
     own_declared: &'a [TyArg],
+    /// The slots of the call's own arguments, when the binding's slots
+    /// index arguments the check reordered (a fieldwise construction's
+    /// keywords, put in field order).
+    call_slots: Option<&'a [ArgSlot]>,
 }
 
 /// What a construction's within-call exclusivity is judged against, as

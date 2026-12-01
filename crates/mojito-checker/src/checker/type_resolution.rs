@@ -5268,28 +5268,6 @@ impl Checker {
         Ok((dtype, width, attributes))
     }
 
-    /// The type `SIMD[args]` names and its bracket attributes: the declared
-    /// struct's application, which binds positional, keyword, and default
-    /// brackets as any struct's do, or the positional reader
-    /// ([`Self::simd_type`]) where the declaration cannot answer yet.
-    pub(super) fn simd_application(
-        &self,
-        args: &[mojito_ast::ast::ParamArg],
-    ) -> Result<(Ty, DeclaredAttributes), TypeError> {
-        if !self.simd_declared_application(args) {
-            return self.simd_type(args);
-        }
-        let name = LangItem::Simd.linked();
-        let info = &self.structs[name];
-        let decls = info.decls().into_owned();
-        let BoundParameters {
-            arguments,
-            attributes,
-            ..
-        } = self.resolve_struct_use_args(name, &decls, args, &[], &[])?;
-        Ok((Self::struct_instance_type(name, arguments), attributes))
-    }
-
     /// The (canonicalized) `Ty` for `SIMD[DType.<dt>, width]` by the
     /// positional reader — a width-1 `float64` resolves to
     /// `Ty::float64()` (the unification).
