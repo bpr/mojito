@@ -301,7 +301,7 @@ signature registers. What remains is chained in this order:
   `NoneType` and `Optional` landed 2026-11-30).
 - R2764 (landed 2026-12-01): `selection_at`'s own ranking goes, and a
   demanded method group or trait's failure is the error.
-- R2773: a module `comptime` no longer waits for the struct types
+- R2773 (landed 2026-12-01): a module `comptime` no longer waits for the struct types
   (`AliasRegistration::AwaitsTypes`).
 - R2772: every other demanded registration's failure is the error
   (`give_up`, `unservable`, `next_phase` go).

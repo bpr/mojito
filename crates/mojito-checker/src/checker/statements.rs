@@ -20,7 +20,7 @@ impl Checker {
     pub fn check_program(&mut self, stmts: &[Stmt]) -> Result<(), TypeError> {
         let checked = self.check_module(stmts);
         self.settle_pending_declarations(stmts);
-        checked.map_err(|error| self.unevaluated_alias_read(stmts, error))
+        checked
     }
 
     /// Registers every overload of module `def` `name`, which a
@@ -74,15 +74,11 @@ impl Checker {
         };
         let saved = self.leave_struct_scope();
         let generated = self.generated_declaration.replace(false);
-        let registered = self.register_alias_demanded(
-            driver,
-            statement,
-            Self::register_module_alias_when_declared,
-            |registration| matches!(registration, AliasRegistration::Registered),
-        );
+        let registered =
+            self.register_alias_demanded(driver, statement, Self::register_module_alias, |()| true);
         self.generated_declaration.set(generated);
         self.exit_struct_scope(saved);
-        if !matches!(registered, Ok(AliasRegistration::Registered)) {
+        if registered.is_err() {
             driver.give_up(Demand::Alias(name.to_string()));
         }
     }
@@ -336,7 +332,6 @@ impl Checker {
         // trait, member, or function it reads before that registers is
         // registered first (`struct H[w: W]` above `W`).
         let mut deferred_shells = Vec::new();
-        let mut waiting_aliases = Vec::new();
         let module_constants: HashSet<&str> = stmts
             .iter()
             .filter_map(|statement| match &statement.kind {
@@ -363,15 +358,12 @@ impl Checker {
             // (`H: Hasher = default_hasher`): registering module-level
             // aliases in source order beside the shells lets a shell resolve
             // an earlier alias and an alias body an earlier shell.
-            match self.register_alias_demanded(
+            self.register_alias_demanded(
                 &mut driver,
                 statement,
-                Self::register_module_alias_when_declared,
-                |registration| matches!(registration, AliasRegistration::Registered),
-            )? {
-                AliasRegistration::Registered => {}
-                AliasRegistration::AwaitsTypes => waiting_aliases.push(index),
-            }
+                Self::register_module_alias,
+                |()| true,
+            )?;
             let Some(declaration) = struct_declaration(statement) else {
                 continue;
             };
@@ -444,16 +436,12 @@ impl Checker {
         let phase = timing::span("declarations.aliases");
         driver.next_phase();
         for index in alias_dependency_order(stmts) {
-            waiting_aliases.retain(|waiting| *waiting != index);
-            match self.register_alias_demanded(
+            self.register_alias_demanded(
                 &mut driver,
                 &stmts[index],
-                Self::register_module_alias_when_declared,
-                |registration| matches!(registration, AliasRegistration::Registered),
-            )? {
-                AliasRegistration::Registered => {}
-                AliasRegistration::AwaitsTypes => waiting_aliases.push(index),
-            }
+                Self::register_module_alias,
+                |()| true,
+            )?;
         }
         // A shell's default naming an alias that registered here (`H:
         // Hasher = default_hasher`) completes before the struct types read
@@ -488,7 +476,6 @@ impl Checker {
                 Err(error) => return Err(error),
             }
         }
-        self.settle_struct_type_dependents(stmts, &mut driver, waiting_aliases)?;
         // A shell deferred until the member types registers its target now.
         self.resolve_materialization_targets(stmts, true)?;
         drop(phase);
@@ -811,34 +798,6 @@ impl Checker {
         Some(ty)
     }
 
-    /// Whether `value` reads (`T.plugin`, `T[4].plugin`) or applies
-    /// (`TypeList.of[...]`) a member of a struct this program declares that
-    /// the struct has yet to register. The read demands the member, as the
-    /// pin resolves it on demand; one still missing after its demanded
-    /// registration waits for the struct's member types, which decide
-    /// whether it names a type.
-    fn applies_unregistered_member(&self, value: &Expr) -> bool {
-        let (member, applied) = match &value.kind {
-            ExprKind::Index { object, .. } | ExprKind::MultiIndex { object, .. } => {
-                (&**object, true)
-            }
-            _ => (value, false),
-        };
-        let ExprKind::Member { object, field } = &member.kind else {
-            return false;
-        };
-        let base = match &object.kind {
-            ExprKind::Identifier(base) => base.as_str(),
-            _ if !applied && let Some((name, _)) = object.bracket_application() => name,
-            _ => return false,
-        };
-        self.declared_structs.contains(base)
-            && !self.structs.get(base).is_some_and(|info| {
-                info.parameterized_associated.contains_key(field)
-                    || (!applied && info.associated.contains_key(field))
-            })
-    }
-
     /// Whether the member types of `declaration`, which failed with
     /// `error`, wait for another struct's: a construction of one
     /// ([`Self::awaits_construction`]), a member reading a struct of this
@@ -855,10 +814,8 @@ impl Checker {
         self.awaits_construction(error)
             || declaration.associated.iter().any(|member| {
                 names_read(&member.value).iter().any(|name| {
-                    ((self.structs.own().contains_key(name) || self.structs.is_pending(name))
-                        && !typed.contains(name.as_str()))
-                        || (self.declared_aliases.contains(name)
-                            && !self.comptime_aliases.registered(name))
+                    (self.structs.own().contains_key(name) || self.structs.is_pending(name))
+                        && !typed.contains(name.as_str())
                 })
             })
     }
@@ -882,46 +839,6 @@ impl Checker {
         matches!(error, TypeError::BadCall { func, reason }
             if reason == "no '__init__' overload takes no arguments"
                 && self.declared_structs.contains(func))
-    }
-
-    /// [`Self::register_module_alias`], or the pass the alias waits for.
-    /// It waits for the struct types when it applies a member a struct of
-    /// this program has yet to register (`TypeList.of[...]` over the
-    /// bundled library linked from source) and whose demanded registration
-    /// failed, or fails while some struct shell of this module has yet to
-    /// register (one waiting on another struct's member types), whose
-    /// declarations the body may need. Any other rejection is the alias's.
-    fn register_module_alias_when_declared(
-        &mut self,
-        statement: &Stmt,
-    ) -> Result<AliasRegistration, TypeError> {
-        let StmtKind::Comptime { value, .. } = &statement.kind else {
-            return Ok(AliasRegistration::Registered);
-        };
-        if self.applies_unregistered_member(value) {
-            return Ok(AliasRegistration::AwaitsTypes);
-        }
-        let unregistered_structs = self.structs.any_pending();
-        match self.register_module_alias(statement) {
-            Ok(()) => Ok(AliasRegistration::Registered),
-            Err(_) if unregistered_structs => Ok(AliasRegistration::AwaitsTypes),
-            Err(error) => Err(error),
-        }
-    }
-
-    /// Register each alias that waited for the struct types: an alias
-    /// still failing reports its rejection.
-    fn settle_struct_type_dependents(
-        &mut self,
-        stmts: &[Stmt],
-        driver: &mut DemandDriver<'_>,
-        waiting_aliases: Vec<usize>,
-    ) -> Result<(), TypeError> {
-        waiting_aliases.into_iter().try_for_each(|index| {
-            self.register_alias_demanded(driver, &stmts[index], Self::register_module_alias, |()| {
-                true
-            })
-        })
     }
 
     /// Bind each parameter-free module `comptime` whose value is a trait
@@ -1044,34 +961,6 @@ impl Checker {
         });
         self.restore_lifts(snapshot);
         typed.map(|ty| !mojito_types::types::is_metatype(&ty))
-    }
-
-    /// The error a reader of a module alias reports: a read of a
-    /// parameter-free module `comptime` that never registered (`unknown
-    /// type 'DefaultHolder'`) reports why the alias's own body does not
-    /// evaluate, as upstream resolves the alias on demand where it is read.
-    /// Any other error is unchanged.
-    fn unevaluated_alias_read(&self, stmts: &[Stmt], error: TypeError) -> TypeError {
-        let TypeError::UnknownType(read) = &error else {
-            return error;
-        };
-        if self.comptime_aliases.registered(read) {
-            return error;
-        }
-        stmts
-            .iter()
-            .find_map(|statement| match &statement.kind {
-                StmtKind::Comptime {
-                    name,
-                    type_params,
-                    value,
-                    ..
-                } if name == read && type_params.is_empty() => self
-                    .evaluating(|| self.compile_dependent_ct_expr(value))
-                    .err(),
-                _ => None,
-            })
-            .unwrap_or(error)
     }
 
     /// Check the statements of a block in the current scope. `ret` is the
@@ -5484,14 +5373,6 @@ fn def_shape(params: &[FnParam]) -> DefShape<'_> {
         out_results: regular.iter().filter(|p| is_out(p)).count(),
         regular,
     }
-}
-
-/// The pass a module alias registers in
-/// ([`Checker::register_module_alias_when_declared`]).
-enum AliasRegistration {
-    Registered,
-    /// After the struct types.
-    AwaitsTypes,
 }
 
 /// The indices of `stmts`' `comptime` declarations, each after the ones

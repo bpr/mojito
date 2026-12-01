@@ -174,12 +174,12 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   module-level aliases like struct shells, `register_module_alias` keeping
   a parameter-free body only when it evaluates to a type, hoisting a
   partially bound or unapplied parametric struct as a generic alias over
-  its unbound parameters, while a body that does not evaluate yet waits in
-  the alias rounds (`AliasEvaluation::Pending`), each registration a
-  declaration item that registers what it reads on demand
-  (`register_alias_demanded`, `Checker::serve_alias`);
-  `check_program` maps a reader's unknown-type error to an unregistered
-  alias's own evaluation failure (`unevaluated_alias_read`), and the
+  its unbound parameters; an alias registers in the shells phase at its
+  statement, or in the aliases phase in dependency order when its body
+  reads a module constant still to settle, and a registration that fails
+  reports its error there, no alias waiting for the struct types, each
+  registration a declaration item that registers what it reads on demand
+  (`register_alias_demanded`, `Checker::serve_alias`); the
   statement registers a trait-annotated
   one the pre-pass left, rejecting a value body
   (`value_initializer_mismatch`); each struct shell is a declaration item

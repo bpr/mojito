@@ -3403,7 +3403,9 @@ It is responsible for:
   compile-time position, at the declaration's annotation when it has one
   (`value_typing`), and a body that neither builds nor types as a value
   reports the typing's rejection where it registers: no module constant
-  waits for a later declaration pass. A lookup that misses a pending
+  waits for a later declaration pass. A module alias's registration
+  error is likewise reported where it registers, and no alias waits for
+  the struct types. A lookup that misses a pending
   name records a `Demand` (`Methods`, `Function`, `Alias`, `Trait`,
   `Shell`), a variable read of a pending module `comptime` included; a registrar's own "already registered?" check and a
   park asking whether a declaration has registered read `registered`,

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2778**.
+Next free ID: **R2780**.
 
 ## Ordered Work
 
@@ -197,36 +197,6 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2773 A module `comptime` waits for the struct types while a
-  struct shell is pending**
-
-  `register_module_alias_when_declared` (`checker/statements.rs`) returns
-  `AliasRegistration::AwaitsTypes` when the alias applies an unregistered
-  member (`applies_unregistered_member`), or evaluates `Pending` or fails
-  while any module shell is pending (`structs.any_pending()`), discarding
-  the error. The shells and aliases phases park it in `waiting_aliases`,
-  and `settle_struct_type_dependents` registers it after the struct
-  types. Upstream emits a shell, member, or field on demand, so nothing
-  waits for a phase.
-  - Delete the `applies_unregistered_member` branch, both
-    `unregistered_structs` branches, `AwaitsTypes`, `waiting_aliases`,
-    and the alias half of `settle_struct_type_dependents`.
-  - An alias's error, demanded or registered in its own phase, is its
-    error.
-  - First count the phase-level `AwaitsTypes` results too; R2764's
-    measurement logged only the served ones.
-  - Probe: `default_hasher` and `U256` (the library, cascades of R2743's
-    `SIMDLength` conversion) register with no wait, and the library's
-    package strings are unchanged.
-  - Probe: `type_error/shell_default_alias_bad_construction` keeps "type
-    mismatch for field 1 of 'Key': expected Int".
-  - Probe: `assets/ok/comptime_frozen_struct`,
-    `comptime_local_display_applications`, and
-    `ctfe_module_display_constant_requests` keep their output.
-  - Plan: `R2764-a-demanded-registration-that-fails-is-plan.md`, slice S3.
-  - Depends on R2743 and R2771.
-  - Model: Opus, Planned.
-
 - [ ] **R2772 A demanded shell, member, fields, function, alias, or fold
   whose registration fails is forgotten**
 
@@ -260,6 +230,48 @@ slice.
   - Plan: `R2764-a-demanded-registration-that-fails-is-plan.md`, slice S2.
   - Depends on R2742, R2743, R2770, R2771, and R2773.
   - Model: Opus, Planned.
+
+- [ ] **R2778 A module alias over a module constant still to settle
+  waits for the aliases phase**
+
+  The shells loop of `check_module` (`checker/statements.rs`) skips an
+  alias whose body reads a module constant still pending, and the
+  aliases phase registers it later in `alias_dependency_order`. Upstream
+  has no phases: a read of a pending constant emits it on demand, and a
+  read already records `Demand::Alias`.
+  - Delete the shells loop's `continue` over pending module constants,
+    then the aliases phase's second registration pass.
+  - Value constants are re-typed in the aliases phase today (`registered`
+    is false for a value); deleting the phase must keep each one's
+    binding.
+  - Removing the `continue` alone was measured in R2773's planning
+    (`target/probes/R2773/mojito-noskip`): the library's package strings
+    and the corpus `check` sweep were unchanged.
+  - Probe: `comptime V4 = SIMD[D, 4]` above `comptime D = DType.int16`
+    runs, and the library's package strings are unchanged.
+  - Found while planning R2773 (2026-12-01).
+  - Depends on R2772.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2779 A struct's member types wait for another struct's member
+  types**
+
+  `check_module`'s types phase defers a struct whose member types fail
+  while another module struct's are still being typed
+  (`constructing_structs`, `types_await_declarations`,
+  `awaits_construction` in `checker/statements.rs`). Upstream emits a
+  member's struct on demand, so nothing waits for a phase.
+  - Delete the wait: a member reading another struct's member demands
+    that struct's types.
+  - Its only site in the corpus and library is
+    `type_error/comptime_member_recursive_reference` (structs `A` and
+    `B`), where the wait delays a recursive-reference error that the
+    signatures phase reports unchanged.
+  - Probe: `comptime_member_recursive_reference` keeps its message, and
+    the library's package strings are unchanged.
+  - Found while planning R2773 (2026-12-01).
+  - Depends on R2772.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2776 A deferred slot is a constant parameter expression, where
   `ParamKind::Constant` is closed**

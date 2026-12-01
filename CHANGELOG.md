@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A module `comptime` no longer waits for the struct types while a struct
+  shell is pending: an alias registers, or reports its own error, where
+  it registers, as upstream emits a declaration on demand.
+  `AliasRegistration`, `settle_struct_type_dependents`, and
+  `unevaluated_alias_read` are gone; output is unchanged (R2773).
+
 - A module value constant no longer waits for the method signatures: a
   constant the check lifts (`comptime M = max(3, 4)`, a display) binds
   through its lifted application when it settles, a constant's body is
