@@ -386,7 +386,7 @@ impl<'a> Seal<'a> {
     /// still emitted slots.
     fn shape_expression(&self, node: &EmittedExpr, op: &CheckedOp, facts: &NodeFacts) -> CheckedOp {
         if let Some(decided) = &facts.operation {
-            let Some(operands) = decided_operands(op) else {
+            let Some(operands) = decided.operands(op) else {
                 self.unsealed.borrow_mut().miss(Some(&node.at));
                 return op.clone();
             };
@@ -939,19 +939,6 @@ impl<'a> Seal<'a> {
 /// A node's facts, or none recorded.
 fn held(facts: Option<&NodeFacts>) -> &NodeFacts {
     facts.unwrap_or(&NodeFacts::EMPTY)
-}
-
-/// The operands of syntax op `op` an op the check decided its occurrence
-/// is takes ([`crate::checked::DecidedOp`]): a call's arguments, or a
-/// member read's object. `None` for a syntax op no decided op replaces.
-fn decided_operands(op: &CheckedOp) -> Option<Vec<CheckedNodeId>> {
-    match op {
-        CheckedOp::Call { args, .. }
-        | CheckedOp::Invoke { args, .. }
-        | CheckedOp::MethodCall { args, .. } => Some(args.clone()),
-        CheckedOp::Member { object, .. } => Some(vec![*object]),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

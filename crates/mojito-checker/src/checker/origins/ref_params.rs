@@ -520,18 +520,10 @@ impl Checker {
                 // A checked `__get_mvalue_as_litref(place)` retains exactly
                 // its source place; the checker recorded the decision when it
                 // typed the call, so a shadowed name cannot match here.
-                if self
-                    .emitter
-                    .borrow()
-                    .get(&expression.source_span())
-                    .and_then(|facts| facts.adjustment.as_deref())
-                    .is_some_and(|operation| {
-                        matches!(
-                            operation,
-                            mojito_checked::checked::SemanticAdjustment::PointerToPlace { .. }
-                        )
-                    })
-                    && let Some(argument) = args.first()
+                if matches!(
+                    self.address_op(&expression.source_span()),
+                    Some(mojito_checked::checked::AddressOp::MvalueAsLitRef { .. })
+                ) && let Some(argument) = args.first()
                     && let Ok(place) = self.origin_place(argument)
                 {
                     return vec![Origin::Place(place)];

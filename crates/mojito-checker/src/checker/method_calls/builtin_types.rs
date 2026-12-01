@@ -110,11 +110,12 @@ impl Checker {
                         context: format!("argument to '{method}'"),
                     });
                 }
-                self.record_at(span.clone()).adjustment = Some(Box::new(
-                    mojito_checked::checked::SemanticAdjustment::UninitStorageWrite {
+                self.record_address_op(
+                    span.clone(),
+                    mojito_checked::checked::AddressOp::UninitStorageWrite {
                         element: element.clone(),
                     },
-                ));
+                );
                 Ok(Ty::none())
             }
             "take" | "destroy" => {
@@ -138,16 +139,15 @@ impl Checker {
                         reason: self.trait_failure_reason(element, "Deinitable"),
                     });
                 }
-                let adjustment = if method == "take" {
-                    mojito_checked::checked::SemanticAdjustment::UninitStorageTake {
-                        element: element.clone(),
-                    }
-                } else {
-                    mojito_checked::checked::SemanticAdjustment::UninitStorageDestroy {
-                        element: element.clone(),
-                    }
-                };
-                self.record_at(span.clone()).adjustment = Some(Box::new(adjustment));
+                let stored = element.clone();
+                self.record_address_op(
+                    span.clone(),
+                    if method == "take" {
+                        mojito_checked::checked::AddressOp::UninitStorageTake { element: stored }
+                    } else {
+                        mojito_checked::checked::AddressOp::UninitStorageDestroy { element: stored }
+                    },
+                );
                 Ok(if method == "take" {
                     element.clone()
                 } else {

@@ -2143,18 +2143,22 @@ fn named_operands(op: &CheckedOp) -> Vec<CheckedNodeId> {
     }
 }
 
-/// Whether the expression `id` is a type or a trait read as a value.
+/// Whether the expression `id` is the discarded take
+/// `_ = __get_address_as_owned_value(k)`, which destroys the pointee where
+/// it lies.
 fn is_pointee_destroy(checked: &CheckedTables, id: CheckedNodeId) -> bool {
     checked.expression(id).is_some_and(|node| {
-        node.adjustments.iter().any(|adjustment| {
-            matches!(
-                adjustment,
-                mojito_checked::checked::SemanticAdjustment::PointerStorageDestroy { .. }
-            )
-        })
+        matches!(
+            node.op,
+            CheckedOp::Address {
+                op: mojito_checked::checked::AddressOp::DestroyOwnedValue { .. },
+                ..
+            }
+        )
     })
 }
 
+/// Whether the expression `id` is a type or a trait read as a value.
 fn is_metatype_value(checked: &CheckedTables, id: CheckedNodeId) -> bool {
     checked
         .expression(id)

@@ -12,7 +12,7 @@
 //! declared signatures and package declarations, whose types are spelled.
 
 use super::{
-    CheckedAugmentedSubscript, CheckedCallArgument, CheckedCallArgumentBoundary,
+    AddressOp, CheckedAugmentedSubscript, CheckedCallArgument, CheckedCallArgumentBoundary,
     CheckedCallBoundary, CheckedCallContract, CheckedCallValueAdjustment, CheckedCapture,
     CheckedClosureStorage, CheckedClosureUses, CheckedCompareLink, CheckedComprehensionBinding,
     CheckedComprehensionClause, CheckedComprehensionUnpack, CheckedDef, CheckedDefaultWrapper,
@@ -624,27 +624,6 @@ impl RewriteTypes for SemanticAdjustment {
             } => {
                 alternatives.rewrite_types(rewrite);
             }
-            Self::PointerStorageTake { element } => {
-                element.rewrite_types(rewrite);
-            }
-            Self::PointerStorageDestroy { element } => {
-                element.rewrite_types(rewrite);
-            }
-            Self::UninitStorageMake { element, init: _ } => {
-                element.rewrite_types(rewrite);
-            }
-            Self::UninitStorageWrite { element } => {
-                element.rewrite_types(rewrite);
-            }
-            Self::UninitStorageTake { element } => {
-                element.rewrite_types(rewrite);
-            }
-            Self::UninitStorageDestroy { element } => {
-                element.rewrite_types(rewrite);
-            }
-            Self::PointerWrite { element } => {
-                element.rewrite_types(rewrite);
-            }
             Self::SliceDescriptors {
                 descriptors,
                 set_value_keyword: _,
@@ -661,11 +640,7 @@ impl RewriteTypes for SemanticAdjustment {
             | Self::ReflectedOperator
             | Self::ReceiverFromFirstArgument { inner: _ }
             | Self::ComptimeConditional
-            | Self::LitRefPlace
-            | Self::MarkInitialized
-            | Self::MarkDestroyed
             | Self::SpelledConstruction { construction: _ }
-            | Self::PointerToPlace { mutable: _ }
             | Self::InteriorReference { origin: _ }
             | Self::InvalidateInteriors { invalidations: _ } => {}
         }
@@ -784,6 +759,11 @@ impl RewriteTypes for CheckedOp {
                 operands: _,
                 result: _,
             } => op.rewrite_types(rewrite),
+            Self::Address {
+                op,
+                operands: _,
+                result: _,
+            } => op.rewrite_types(rewrite),
             Self::Int(_)
             | Self::Float(_)
             | Self::Bool(_)
@@ -886,7 +866,24 @@ impl RewriteTypes for MlirOpKind {
             | Self::SimdShuffle { mask: _ }
             | Self::ArrayRepeat
             | Self::ArrayGep
-            | Self::DtypeConstant { dtype: _ } => {}
+            | Self::DtypeConstant { dtype: _ }
+            | Self::MarkInitialized
+            | Self::MarkDestroyed => {}
+        }
+    }
+}
+
+impl RewriteTypes for AddressOp {
+    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+        match self {
+            Self::OwnedValue { element }
+            | Self::DestroyOwnedValue { element }
+            | Self::UninitLvalue { element }
+            | Self::UninitStorageMake { element, init: _ }
+            | Self::UninitStorageWrite { element }
+            | Self::UninitStorageTake { element }
+            | Self::UninitStorageDestroy { element } => element.rewrite_types(rewrite),
+            Self::MvalueAsLitRef { mutable: _ } | Self::LitRefAsMvalue => {}
         }
     }
 }

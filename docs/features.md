@@ -79,7 +79,16 @@ intrinsic call, `__param_list_address`, and a SIMD type's `dtype` or
 attributes, which the seal installs in place of the call or member read
 that spells it, as upstream's `__mlir_op.X(…)` emits op `X`; a `dtype` or
 `length` read passed to a `read` argument is now a temporary, as every
-other parameter constant read is (R2717). No program's behavior depends on
+other parameter constant read is (R2717). The address builtins
+(`__get_mvalue_as_litref`, `__get_litref_as_mvalue`,
+`__get_address_as_owned_value`, and `__get_address_as_uninit_lvalue` as an
+assignment's place) and the compiler-private `__UninitStorage[T]`
+construction and methods are the node's own op, `CheckedOp::Address`,
+installed in place of the call that spells them, as upstream's parser
+emits the builtins as builtin nodes: `__get_address_as_owned_value(k)` is
+no longer rewritten into a spelled `unsafe_take_pointee` call on a
+spelled pointer, and `lit.ownership.mark_initialized` and
+`mark_destroyed` are `CheckedOp::Mlir` ops (R2715). No program's behavior depends on
 where the facts are kept. The supported CPU surface includes
 exact numeric literals, type/value/origin generics and heterogeneous packs,
 scope-stable and lexical nested-pack specialization, refined and conditional

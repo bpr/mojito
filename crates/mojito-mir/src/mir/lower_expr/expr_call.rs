@@ -175,53 +175,6 @@ impl<'a> Flatten<'a> {
             self.emit(MirInstr::ConstructType { dest, ty });
             return Some(dest);
         }
-        // `__get_mvalue_as_litref(place)` is the `!lit.ref` of its source
-        // place; the checked type keeps the origin while the runtime value
-        // erases it.
-        if node.adjustments.iter().any(|adjustment| {
-            matches!(
-                adjustment,
-                mojito_checked::checked::SemanticAdjustment::PointerToPlace { .. }
-            )
-        }) {
-            let value = call
-                .place_address_operand()
-                .expect("a checked place address has a place argument");
-            let place = self.place(value);
-            let dest = self.fresh(call.location(), Some(place.root));
-            self.emit(MirInstr::MakeRef { dest, place });
-            return Some(dest);
-        }
-        // `__get_litref_as_mvalue(r)` is the reference `r` already is,
-        // retyped from the `!lit.ref` to the `ref` handle every reference
-        // result's consumer reads, stores, binds, and returns.
-        if let Some(operand) = call.litref_place_operand() {
-            let reference = call
-                .reference_result()
-                .expect("a checked `!lit.ref` place records its reference");
-            let value = self.expr(operand);
-            let dest = self.fresh_typed(call.location(), None, TyKind::Ref(reference).into());
-            self.emit(MirInstr::PointerConvert { dest, value });
-            return Some(dest);
-        }
-        // Compiler-private inline uninit-storage construction:
-        // uninitialized, or holding a moved initial payload.
-        if let Some(init) = node
-            .adjustments
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::UninitStorageMake { init, .. } => {
-                    Some(*init)
-                }
-                _ => None,
-            })
-        {
-            let init = init
-                .then(|| self.expr(*args.first().expect("checked storage construction payload")));
-            let dest = self.fresh(call.location(), None);
-            self.emit(MirInstr::UninitStorage { dest, init });
-            return Some(dest);
-        }
         if let Some(mojito_checked::checked::SemanticAdjustment::ConstructVariant {
             alternatives,
             index,

@@ -6,7 +6,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_checked::checked::{
-    CheckedOp, ConversionSource, ImplicitConstruct, ImplicitOp, ResultConvention,
+    AddressOp, CheckedOp, ConversionSource, ImplicitConstruct, ImplicitOp, ResultConvention,
 };
 use mojito_types::types::TyKind;
 
@@ -30,16 +30,21 @@ impl<'a> Node<'a> {
         matches!(self.op(), CheckedOp::Identifier(_))
     }
 
-    /// Whether this is a call, invocation, or method call node.
+    /// Whether this is a call, invocation, or method call node, or an
+    /// address builtin that replaced one.
     pub(super) const fn is_call(self) -> bool {
         matches!(
             self.op(),
-            CheckedOp::Call { .. } | CheckedOp::Invoke { .. } | CheckedOp::MethodCall { .. }
+            CheckedOp::Call { .. }
+                | CheckedOp::Invoke { .. }
+                | CheckedOp::MethodCall { .. }
+                | CheckedOp::Address { .. }
         )
     }
 
     /// Whether this node's value is a fresh owned temporary: a call's
-    /// result, a builtin MLIR op's that replaced one, a dispatched
+    /// result, a builtin MLIR op's or an address builtin's that replaced
+    /// one, a dispatched
     /// operator's, which is its dunder's owned return,
     /// a conditional expression's, a subscript's whose selected getter
     /// returns by value, or a display's or comprehension's, which is its
@@ -62,6 +67,10 @@ impl<'a> Node<'a> {
                     | CheckedOp::TupleLit(..)
                     | CheckedOp::Comprehension { .. }
                     | CheckedOp::Mlir {
+                        result: Some(_),
+                        ..
+                    }
+                    | CheckedOp::Address {
                         result: Some(_),
                         ..
                     }
@@ -97,19 +106,17 @@ impl<'a> Node<'a> {
         self.object().zip(self.index())
     }
 
-    /// The `!lit.ref` operand of `__get_litref_as_mvalue(r)`, when this node
-    /// is that call ([`mojito_checked::checked::SemanticAdjustment::LitRefPlace`]).
-    pub(super) fn litref_place_operand(self) -> Option<Self> {
-        self.adjustments()
-            .iter()
-            .any(|adjustment| {
-                matches!(
-                    adjustment,
-                    mojito_checked::checked::SemanticAdjustment::LitRefPlace
-                )
-            })
-            .then(|| self.args().first().copied())
-            .flatten()
+    /// The element and the `!kgen.pointer` operand of
+    /// `__get_address_as_uninit_lvalue(k)`, when this node is that
+    /// builtin, an assignment's place ([`AddressOp::UninitLvalue`]).
+    pub(super) fn uninit_lvalue(self) -> Option<(Ty, Self)> {
+        match self.op() {
+            CheckedOp::Address {
+                op: AddressOp::UninitLvalue { element },
+                ..
+            } => Some((element.clone(), *self.args().first()?)),
+            _ => None,
+        }
     }
 
     /// Whether this field/dereference chain roots at a fresh temporary the
@@ -1516,6 +1523,62 @@ impl<'a> Flatten<'a> {
                 .chain(node.kwargs().into_iter().map(|(_, value)| value))
         };
         match node.op() {
+            CheckedOp::Address {
+                op: AddressOp::MvalueAsLitRef { mutable },
+                ..
+            } => {
+                // `__get_mvalue_as_litref(place)` loans exactly its source
+                // place, with the mutability the checker inferred from the
+                // owner binding. One taken through a `ref` binding carries
+                // a subtree origin instead: its loan is the lazy generation
+                // domain rooted at the reference's owner.
+                let source = node
+                    .place_address_operand()
+                    .expect("a checked place address has a place operand");
+                if let Some(reference) = node
+                    .checked
+                    .ty
+                    .as_ref()
+                    .and_then(|ty| ty.kind().pointer_or_lit_ref())
+                    && let mojito_types::origin::Origin::Place(place) = reference.origin.uncast()
+                    && matches!(
+                        place.path.last(),
+                        Some(mojito_types::origin::OriginSeg::Subtree)
+                    )
+                {
+                    // The pointer reborrows through the `ref` binding it
+                    // was taken from, so its loan keeps that binding's
+                    // place and link instead of competing with the
+                    // binding's own loan.
+                    let source = self.place(source);
+                    return self.pointer_place_loan(place, *mutable, Some(source), true);
+                }
+                let place = self.place(source);
+                let root = place.root;
+                let mut loans = vec![MirLoan {
+                    place,
+                    mutable: *mutable,
+                    interior: None,
+                    shared: true,
+                    setup: false,
+                }];
+                // A union origin (`Pointer[T, origin_of(x, y)](to=x)`)
+                // also keeps its other members alive.
+                if let Some(reference) = node.checked.ty.as_ref().and_then(Ty::pointer_lit_ref)
+                    && matches!(
+                        reference.origin.uncast(),
+                        mojito_types::origin::Origin::Union(_)
+                    )
+                {
+                    loans.extend(
+                        self.pointer_origin_loans(&reference.origin, *mutable)
+                            .into_iter()
+                            .flatten()
+                            .filter(|loan| loan.place.root != root),
+                    );
+                }
+                loans
+            }
             CheckedOp::Call { .. } => {
                 // A construction lends the storage its result type's
                 // origins name, as upstream keeps an origin's memory live
@@ -1523,68 +1586,6 @@ impl<'a> Flatten<'a> {
                 if is_construction(node)
                     && let Some(loans) = self.construction_origin_loans(node)
                 {
-                    return loans;
-                }
-                // A checked pointer construction loans exactly its source
-                // place, with the mutability the checker inferred from the
-                // owner binding. A construction through a `ref` binding
-                // carries a subtree origin instead: its loan is the lazy
-                // generation domain rooted at the reference's owner.
-                if let Some(mojito_checked::checked::SemanticAdjustment::PointerToPlace {
-                    mutable,
-                    ..
-                }) = node.adjustments().iter().find(|adjustment| {
-                    matches!(
-                        adjustment,
-                        mojito_checked::checked::SemanticAdjustment::PointerToPlace { .. }
-                    )
-                }) {
-                    let source = node
-                        .place_address_operand()
-                        .expect("checked pointer construction has a place argument");
-                    if let Some(reference) = node
-                        .checked
-                        .ty
-                        .as_ref()
-                        .and_then(|ty| ty.kind().pointer_or_lit_ref())
-                        && let mojito_types::origin::Origin::Place(place) =
-                            reference.origin.uncast()
-                        && matches!(
-                            place.path.last(),
-                            Some(mojito_types::origin::OriginSeg::Subtree)
-                        )
-                    {
-                        // The pointer reborrows through the `ref` binding it
-                        // was taken from, so its loan keeps that binding's
-                        // place and link instead of competing with the
-                        // binding's own loan.
-                        let source = self.place(source);
-                        return self.pointer_place_loan(place, *mutable, Some(source), true);
-                    }
-                    let place = self.place(source);
-                    let root = place.root;
-                    let mut loans = vec![MirLoan {
-                        place,
-                        mutable: *mutable,
-                        interior: None,
-                        shared: true,
-                        setup: false,
-                    }];
-                    // A union origin (`Pointer[T, origin_of(x, y)](to=x)`)
-                    // also keeps its other members alive.
-                    if let Some(reference) = node.checked.ty.as_ref().and_then(Ty::pointer_lit_ref)
-                        && matches!(
-                            reference.origin.uncast(),
-                            mojito_types::origin::Origin::Union(_)
-                        )
-                    {
-                        loans.extend(
-                            self.pointer_origin_loans(&reference.origin, *mutable)
-                                .into_iter()
-                                .flatten()
-                                .filter(|loan| loan.place.root != root),
-                        );
-                    }
                     return loans;
                 }
                 // A free-function call returning a borrowing struct (a

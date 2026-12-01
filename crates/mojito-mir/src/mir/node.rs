@@ -219,13 +219,14 @@ impl<'a> Node<'a> {
     }
 
     /// The positional arguments of a call, invocation, or method call, or
-    /// the operands of a builtin MLIR op.
+    /// the operands of a builtin MLIR op or an address builtin.
     pub(super) fn args(self) -> Vec<Self> {
         match self.op() {
             CheckedOp::Call { args, .. }
             | CheckedOp::Invoke { args, .. }
             | CheckedOp::MethodCall { args, .. }
-            | CheckedOp::Mlir { operands: args, .. } => args
+            | CheckedOp::Mlir { operands: args, .. }
+            | CheckedOp::Address { operands: args, .. } => args
                 .iter()
                 .filter_map(|argument| self.operand_of(*argument))
                 .collect(),
@@ -267,14 +268,10 @@ impl<'a> Node<'a> {
         }
     }
 
-    /// The place whose address a `Pointer(to=place)` or
-    /// `__get_mvalue_as_litref(place)` takes: its `to=` keyword or its one
-    /// positional argument.
+    /// The place whose address `__get_mvalue_as_litref(place)` takes: its
+    /// one operand.
     pub(super) fn place_address_operand(self) -> Option<Self> {
-        self.kwargs()
-            .first()
-            .map(|(_, value)| *value)
-            .or_else(|| self.args().first().copied())
+        self.args().first().copied()
     }
 
     /// The compile-time arguments of a call or invocation, in the order

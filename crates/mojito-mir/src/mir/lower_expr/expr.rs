@@ -674,7 +674,8 @@ impl<'a> Flatten<'a> {
     }
 
     /// Lower `node` by its op when that op is a call, an invocation, a
-    /// method call, a builtin MLIR op, or a callable type application:
+    /// method call, a builtin MLIR op, an address builtin, or a callable
+    /// type application:
     /// `None` for any other op, which another family lowers.
     fn call_family(&mut self, node: Node<'a>) -> Option<Reg> {
         let checked = node.checked;
@@ -702,6 +703,9 @@ impl<'a> Flatten<'a> {
                 self.with_write_backs(|this| this.method_call_expr(node, method))
             }
             CheckedOp::Mlir { op, .. } => self.with_write_backs(|this| this.mlir_expr(node, op)),
+            CheckedOp::Address { op, .. } => {
+                self.with_write_backs(|this| this.address_expr(node, op))
+            }
             _ => return None,
         })
     }

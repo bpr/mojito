@@ -8,6 +8,25 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The address builtins and the inline-storage operations are now the op
+  of the node that spells them, `CheckedOp::Address { op: AddressOp,
+  operands, result }`, installed in place of the call as upstream's parser
+  emits `__get_mvalue_as_litref`, `__get_litref_as_mvalue`, and the
+  `__get_address_as_*` builtins as builtin nodes. The take
+  `__get_address_as_owned_value(k)` and the place
+  `__get_address_as_uninit_lvalue(k)` are no longer rewritten into a
+  spelled `unsafe_take_pointee` call and a spelled untracked `Pointer`.
+  `lit.ownership.mark_initialized` and `mark_destroyed` are
+  `CheckedOp::Mlir` ops. The eleven adjustments `PointerToPlace`,
+  `LitRefPlace`, `PointerStorageTake`, `PointerStorageDestroy`,
+  `UninitStorageMake`, `UninitStorageWrite`, `UninitStorageTake`,
+  `UninitStorageDestroy`, `PointerWrite`, `MarkInitialized`, and
+  `MarkDestroyed` are gone. In MIR, the untracked pointer the storage
+  instructions take is one `struct.create` of `k` rather than an inlined
+  constructor, so registers renumber in the library's pointee
+  operations. Output is unchanged. The package format is
+  `mojito-package 307` (R2715).
+
 - A builtin MLIR op is now the op of the node that spells it: the check
   records the op it decided an occurrence is (`NodeFacts::operation`, a
   `DecidedOp`), and the seal installs it in place of the syntax op over

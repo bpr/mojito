@@ -1519,6 +1519,12 @@ member read that spells it, where sixteen checked adjustments named it.
 The text is unchanged; the package format moves to `mojito-package 306`
 (R2717).
 
+An address builtin or an inline-storage operation is the checked op
+`CheckedOp::Address { op: AddressOp, operands, result }`, which the seal
+installs in place of the call that spells it, where eleven checked
+adjustments named it. The text is unchanged; the package format moves to
+`mojito-package 307` (R2715).
+
 Schema 1.247 writes a binder no argument decides as its declaration
 reference, `ct_expr(param_decl_ref { … })`, as upstream's undecided
 parameter is its `#kgen.param.decl.ref`, where it was a `ct_deferred`

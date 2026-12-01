@@ -525,7 +525,7 @@ impl<'a> Flatten<'a> {
         // (`pick[o: Origin](self, ref[o] x: T) -> ref[o] T`), and so does
         // every operand read at its call's setup, so the slot's setup loans
         // keep its owners live until the read.
-        if (matches!(e.op(), CheckedOp::Call { .. })
+        if (matches!(e.op(), CheckedOp::Call { .. } | CheckedOp::Address { .. })
             || self.reference_result_borrows_argument(e)
             || self.awaits_setup_read(e))
             && e.reference_result().is_some()

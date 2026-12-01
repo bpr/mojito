@@ -10,7 +10,7 @@
 
 use super::Checker;
 use super::emit::EvaluationMark;
-use mojito_checked::checked::{DecidedOp, MlirOpKind, NodeFacts};
+use mojito_checked::checked::{AddressOp, DecidedOp, MlirOpKind, NodeFacts};
 use mojito_common::token::SourceSpan;
 use std::cell::RefMut;
 
@@ -68,9 +68,23 @@ impl Checker {
     /// which the seal installs in place of its syntax op
     /// ([`DecidedOp::Mlir`]). It is the occurrence's one operation record.
     pub(super) fn record_mlir_op(&self, span: SourceSpan, op: MlirOpKind) {
-        let mut record = self.record_at(span);
-        record.adjustment = None;
-        record.operation = Some(Box::new(DecidedOp::Mlir(op)));
+        self.record_decided_op(span, DecidedOp::Mlir(op));
+    }
+
+    /// Record that the occurrence at `span` is the address or storage
+    /// builtin `op`, which the seal installs in place of its syntax op
+    /// ([`DecidedOp::Address`]). It is the occurrence's one operation
+    /// record.
+    pub(super) fn record_address_op(&self, span: SourceSpan, op: AddressOp) {
+        self.record_decided_op(span, DecidedOp::Address(op));
+    }
+
+    /// The address builtin the check decided the occurrence at `span` is.
+    pub(super) fn address_op(&self, span: &SourceSpan) -> Option<AddressOp> {
+        self.fact(span, |facts| match facts.operation.as_deref() {
+            Some(DecidedOp::Address(op)) => Some(op),
+            _ => None,
+        })
     }
 
     /// One fact recorded at `span`, copied out.
@@ -112,5 +126,13 @@ impl Checker {
             .borrow_mut()
             .get_mut(span)
             .is_some_and(|facts| std::mem::take(flag(facts)))
+    }
+
+    /// Record `op` as the op the occurrence at `span` is, its one
+    /// operation record, replacing any adjustment recorded before.
+    fn record_decided_op(&self, span: SourceSpan, op: DecidedOp) {
+        let mut record = self.record_at(span);
+        record.adjustment = None;
+        record.operation = Some(Box::new(op));
     }
 }

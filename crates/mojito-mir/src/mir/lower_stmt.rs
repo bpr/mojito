@@ -1808,23 +1808,13 @@ impl<'a> Flatten<'a> {
         place: Node<'a>,
         value: Node<'a>,
     ) -> Option<StoredDestination> {
-        // `__get_address_as_uninit_lvalue(k) = value`: the place is the
-        // pointer the check spelled for `k`, and the value initializes its
-        // pointee, destroying nothing first.
-        if let Some(element) = place
-            .adjustments()
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::PointerWrite { element } => {
-                    Some(element.clone())
-                }
-                _ => None,
-            })
-        {
+        // `__get_address_as_uninit_lvalue(k) = value`: the value
+        // initializes `k`'s pointee, destroying nothing first.
+        if let Some((element, address)) = place.uninit_lvalue() {
             let (src, _) = self.lower_call_argument(value);
             let src = self.materialize_register(src, &element, value.location());
             self.flush_argument_anchors();
-            self.write_pointee(place, place, element, src);
+            self.write_uninit_lvalue(place, address, element, src);
             return None;
         }
         if let Some(handle) = self.lower_subscript_reference_set(place, value) {
@@ -2995,7 +2985,9 @@ impl<'a> Flatten<'a> {
                         in_place: false,
                     });
                     let candidates: Vec<Node<'a>> = match value.op() {
-                        CheckedOp::Call { .. } | CheckedOp::MethodCall { .. } => value
+                        CheckedOp::Call { .. }
+                        | CheckedOp::MethodCall { .. }
+                        | CheckedOp::Address { .. } => value
                             .object()
                             .into_iter()
                             .chain(value.args())

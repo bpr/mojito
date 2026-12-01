@@ -3,6 +3,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_checked::checked::{AddressOp, DecidedOp};
 use mojito_types::types::TyKind;
 
 /// Whether a substituted origin still names a signature origin parameter.
@@ -541,6 +542,13 @@ impl Checker {
             record.adjustment.as_deref(),
             record.implicit_operation.as_deref(),
         ) {
+            _ if matches!(
+                record.operation.as_deref(),
+                Some(DecidedOp::Address(AddressOp::MvalueAsLitRef { .. }))
+            ) =>
+            {
+                Some(true)
+            }
             (None, Some(ImplicitOp::Materialize { .. })) => Some(true),
             (None, _) => None,
             (Some(SemanticAdjustment::BorrowRefArguments { arguments }), _) => {
@@ -551,7 +559,6 @@ impl Checker {
                     SemanticAdjustment::BorrowViewResult { .. }
                     | SemanticAdjustment::ConstructCollection { .. }
                     | SemanticAdjustment::ConstructArrayLiteral { .. }
-                    | SemanticAdjustment::PointerToPlace { .. }
                     | SemanticAdjustment::CallableCaptureAccesses { .. },
                 ),
                 _,
@@ -592,20 +599,20 @@ impl Checker {
         Ok(owner)
     }
 
-    /// Record a pointer-valued adjustment (`PointerToPlace`) at `span`. A
-    /// slot an earlier inference of the span held the pointer in for a
+    /// Record the call at `span` as `__get_mvalue_as_litref(place)`, the
+    /// `!lit.ref` of its place, `mutable` when the place's owner is
+    /// ([`mojito_checked::checked::AddressOp::MvalueAsLitRef`]). A slot an
+    /// earlier inference of the span held the reference in for a
     /// dereference of it is lent as a pointer's is
     /// ([`Self::materialize_borrow_owner`]).
-    pub(in crate::checker) fn record_pointer_adjustment(
-        &self,
-        span: SourceSpan,
-        adjustment: mojito_checked::checked::SemanticAdjustment,
-    ) {
-        let mut record = self.record_at(span);
-        if let Some(temporary) = &mut record.materialized_temporary {
+    pub(in crate::checker) fn record_place_address(&self, span: SourceSpan, mutable: bool) {
+        if let Some(temporary) = &mut self.record_at(span.clone()).materialized_temporary {
             temporary.mutable = true;
         }
-        record.adjustment = Some(Box::new(adjustment));
+        self.record_address_op(
+            span,
+            mojito_checked::checked::AddressOp::MvalueAsLitRef { mutable },
+        );
     }
 
     /// The abstract origin a returned reference stays within when it is carried by,
@@ -655,7 +662,9 @@ impl Checker {
         }
         // The place a `!lit.ref` refers to stays within the `!lit.ref`'s
         // own origin.
-        if self.has_fact(&expr.source_span(), |facts| facts.litref_place) {
+        if self.address_op(&expr.source_span())
+            == Some(mojito_checked::checked::AddressOp::LitRefAsMvalue)
+        {
             return self
                 .infer_reference_value(expr)
                 .map(|reference| reference.origin)

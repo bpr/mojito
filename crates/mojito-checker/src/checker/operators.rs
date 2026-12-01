@@ -4,7 +4,7 @@
 use super::traits::RegisterPassability;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_checked::checked::{CheckedCompareLink, SemanticAdjustment};
+use mojito_checked::checked::{AddressOp, CheckedCompareLink};
 use mojito_types::types::TyKind;
 
 /// The type two merging values share, as upstream's `findCommonType`
@@ -995,11 +995,10 @@ impl Checker {
     /// ([`Self::litref_reference`]); the owned value a
     /// `!kgen.pointer` holds is the pointee taken out of the address,
     /// leaving it uninitialized, and transferred as a `var` holding it
-    /// would be. The take is the primitive upstream's declared
-    /// `Pointer.unsafe_take_pointee` body calls, so it is recorded on the
-    /// receiver `Pointer[origin=MutUntrackedOrigin](_mlir_value=k)`
-    /// directly rather than dispatched to that member; as the address
-    /// carries no origin, it lends and ends no checked storage. An uninitialized lvalue is only assigned
+    /// would be: the call is the builtin node
+    /// [`mojito_checked::checked::AddressOp::OwnedValue`] over `k`, as
+    /// upstream's parser emits it. As the address carries no origin, it
+    /// lends and ends no checked storage. An uninitialized lvalue is only assigned
     /// ([`Self::check_uninit_lvalue_assignment`]): a read of one is the
     /// pin's use of an uninitialized value.
     pub(super) fn infer_address_builtin(
@@ -1038,41 +1037,26 @@ impl Checker {
     /// `__get_address_as_owned_value(k)` as the destruction of `k`'s
     /// pointee where it lies: the owned value a discard ends is destroyed
     /// in place, with no move out of the address, so the take becomes
-    /// [`mojito_checked::checked::SemanticAdjustment::PointerStorageDestroy`]
-    /// and the statement binds nothing. Any other `value` is left alone.
+    /// [`mojito_checked::checked::AddressOp::DestroyOwnedValue`] and the
+    /// statement binds nothing. Any other `value` is left alone.
     pub(super) fn record_discarded_owned_address_value(&self, value: &Expr) {
-        let Some(take) = self.spelled_construction(value) else {
+        let span = value.source_span();
+        let Some(AddressOp::OwnedValue { element }) = self.address_op(&span) else {
             return;
         };
-        let span = take.source_span();
-        let element = self.fact(&span, |facts| match facts.adjustment.as_deref() {
-            Some(mojito_checked::checked::SemanticAdjustment::PointerStorageTake { element }) => {
-                Some(element)
-            }
-            _ => None,
-        });
-        let Some(element) = element else {
-            return;
-        };
-        {
-            let mut facts = self.record_at(span);
-            facts.adjustment = Some(Box::new(
-                mojito_checked::checked::SemanticAdjustment::PointerStorageDestroy { element },
-            ));
-            facts.ty = Some(Ty::none());
-        }
-        self.record_at(value.source_span()).ty = Some(Ty::none());
+        self.record_address_op(span.clone(), AddressOp::DestroyOwnedValue { element });
+        self.record_at(span).ty = Some(Ty::none());
     }
 
     /// Check `place = value` when `place` is upstream's
     /// `__get_address_as_uninit_lvalue(k)` and no binding shadows the
     /// builtin, returning the element it initializes; `None` for any other
-    /// place. The place is spelled as the pointer
-    /// `Pointer[origin=MutUntrackedOrigin](_mlir_value=k)`, and the
-    /// assignment is that pointer's moved `unsafe_write(value)`: the
-    /// value, converted to `k`'s element, initializes the pointee without
-    /// destroying what the address held, and it is built for the slot
-    /// rather than moved into it, so the element need not be `Movable`.
+    /// place. The place is the builtin node
+    /// [`mojito_checked::checked::AddressOp::UninitLvalue`] over `k`, as
+    /// upstream's parser emits it: the value, converted to `k`'s element,
+    /// initializes the pointee without destroying what the address held,
+    /// and it is built for the slot rather than moved into it, so the
+    /// element need not be `Movable`.
     pub(super) fn check_uninit_lvalue_assignment(
         &self,
         place: &Expr,
@@ -1090,12 +1074,18 @@ impl Checker {
         if name != UNINIT_LVALUE || self.lookup(name).is_some() {
             return Ok(None);
         }
-        let (operand, found) = self.kgen_pointer_operand(name, param_args, args, kwargs)?;
+        let (_, found) = self.kgen_pointer_operand(name, param_args, args, kwargs)?;
         let element =
             found.kind().kgen_pointee().cloned().ok_or_else(|| {
                 TypeError::InvariantViolation(format!("'{found}' has no pointee"))
             })?;
-        self.infer_spelled(place, untracked_pointer_spelling(place, operand))?;
+        self.record_address_op(
+            place.source_span(),
+            AddressOp::UninitLvalue {
+                element: element.clone(),
+            },
+        );
+        self.record_at(place.source_span()).ty = Some(element.clone());
         let value_ty = self.infer_in_context(value, &element, true)?;
         if !self.record_implicit_conversion(value, &value_ty, &element)? {
             return Err(TypeError::TypeMismatch {
@@ -1109,7 +1099,6 @@ impl Checker {
         {
             self.check_consuming(value, &value_ty, "assignment target")?;
         }
-        self.record_at(place.source_span()).pointee_initialization = Some(element.clone());
         Ok(Some(element))
     }
 
@@ -1159,7 +1148,8 @@ impl Checker {
     }
 
     /// The reference `__get_mvalue_as_litref` takes of `value`, a place,
-    /// recording the `PointerToPlace` adjustment at `span`: a call's
+    /// recording the call at `span` as
+    /// [`mojito_checked::checked::AddressOp::MvalueAsLitRef`]: a call's
     /// reference result is that reference, and any other place's is the
     /// `!lit.ref` under the place's `origin` and `mut`.
     fn infer_place_address(
@@ -1169,12 +1159,7 @@ impl Checker {
     ) -> Result<mojito_types::origin::RefTy, TypeError> {
         use mojito_types::origin::{Mutability, Origin, OriginSeg, RefTy};
         let address = |referent: Ty, origin: Origin, mutability: Mutability| {
-            self.record_pointer_adjustment(
-                span.clone(),
-                SemanticAdjustment::PointerToPlace {
-                    mutable: mutability.known() == Some(true),
-                },
-            );
+            self.record_place_address(span.clone(), mutability.known() == Some(true));
             Ok(RefTy {
                 referent,
                 origin,
@@ -1259,12 +1244,7 @@ impl Checker {
         // `ref[o] T`), as upstream's builtin gives an mvalue that already
         // is a reference.
         if call && let Some(reference) = reference {
-            self.record_pointer_adjustment(
-                span,
-                SemanticAdjustment::PointerToPlace {
-                    mutable: mutability == Mutability::Mutable,
-                },
-            );
+            self.record_place_address(span, mutability == Mutability::Mutable);
             return Ok(RefTy {
                 referent: element,
                 ..reference
@@ -1274,9 +1254,10 @@ impl Checker {
     }
 
     /// Check the address builtin `name` at `call`: the place a `!lit.ref`
-    /// operand refers to when `litref`, else a `!kgen.pointer` operand's take,
-    /// the [`mojito_checked::checked::SemanticAdjustment::PointerStorageTake`]
-    /// primitive recorded without member dispatch.
+    /// operand refers to when `litref`, else a `!kgen.pointer` operand's
+    /// take, each the call's builtin node
+    /// ([`mojito_checked::checked::AddressOp::LitRefAsMvalue`],
+    /// [`mojito_checked::checked::AddressOp::OwnedValue`]).
     fn infer_spelled_address_builtin(
         &self,
         call: &Expr,
@@ -1286,32 +1267,17 @@ impl Checker {
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
     ) -> Result<Ty, TypeError> {
-        use super::initializer_list::spelled_node;
         if !litref {
-            let (operand, found) = self.kgen_pointer_operand(name, param_args, args, kwargs)?;
+            let (_, found) = self.kgen_pointer_operand(name, param_args, args, kwargs)?;
             let element = found.kind().kgen_pointee().cloned().ok_or_else(|| {
                 TypeError::InvariantViolation(format!("'{found}' has no pointee"))
             })?;
-            let receiver = untracked_pointer_spelling(call, operand);
-            self.infer(&receiver)?;
-            let take = spelled_node(
-                call,
-                0,
-                ExprKind::MethodCall {
-                    object: Box::new(receiver),
-                    method: "unsafe_take_pointee".to_string(),
-                    args: Vec::new(),
-                    kwargs: Vec::new(),
-                },
-                call.span,
-            );
-            self.record_at(take.source_span()).ty = Some(element.clone());
-            self.record_at(take.source_span()).adjustment = Some(Box::new(
-                mojito_checked::checked::SemanticAdjustment::PointerStorageTake {
+            self.record_address_op(
+                call.source_span(),
+                AddressOp::OwnedValue {
                     element: element.clone(),
                 },
-            ));
-            self.record_spelled_construction(call, take, &element)?;
+            );
             return Ok(element);
         }
         let operand = single_address_operand(name, param_args, args, kwargs)?;
@@ -1325,10 +1291,8 @@ impl Checker {
             TypeError::InvariantViolation(format!("'{found}' refers to no place"))
         })?;
         let element = reference.referent.clone();
-        let mut facts = self.record_at(call.source_span());
-        facts.reference_result = Some(reference);
-        facts.litref_place = true;
-        drop(facts);
+        self.record_address_op(call.source_span(), AddressOp::LitRefAsMvalue);
+        self.record_at(call.source_span()).reference_result = Some(reference);
         Ok(element)
     }
 
@@ -1494,34 +1458,4 @@ fn single_address_operand<'e>(
             reason: "expected exactly one positional argument".to_string(),
         }),
     }
-}
-
-/// `Pointer[origin=MutUntrackedOrigin](_mlir_value=operand)`, the pointer a
-/// `!kgen.pointer` address builtin at `call` is spelled over: the address
-/// carries no origin, so it lends and ends no checked storage.
-fn untracked_pointer_spelling(call: &Expr, operand: &Expr) -> Expr {
-    use super::initializer_list::spelled_node;
-    let origin = spelled_node(
-        call,
-        2,
-        ExprKind::Identifier(LangItem::MutUntrackedOrigin.linked().to_string()),
-        call.span,
-    );
-    spelled_node(
-        call,
-        1,
-        ExprKind::Call {
-            name: LangItem::Pointer.linked().to_string(),
-            param_args: vec![mojito_ast::ast::ParamArg::Named {
-                name: "origin".to_string(),
-                value: Box::new(mojito_ast::ast::ParamArg::Value(origin)),
-            }],
-            args: Vec::new(),
-            kwargs: vec![mojito_ast::ast::KwArg {
-                name: "_mlir_value".to_string(),
-                value: operand.clone(),
-            }],
-        },
-        call.span,
-    )
 }

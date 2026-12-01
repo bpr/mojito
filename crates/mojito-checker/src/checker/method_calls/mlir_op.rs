@@ -40,8 +40,8 @@ impl Checker {
     /// ([`Self::infer_atomic_op`]), a lane gather
     /// ([`Self::infer_simd_shuffle_op`]), or a
     /// `pop` or `index` op ([`Self::infer_pop_op`]). The
-    /// statement's checked record is `SemanticAdjustment::MarkInitialized`
-    /// or `SemanticAdjustment::MarkDestroyed`.
+    /// statement's op is `MlirOpKind::MarkInitialized` or
+    /// `MlirOpKind::MarkDestroyed`.
     pub(super) fn infer_mlir_op(
         &self,
         span: &SourceSpan,
@@ -159,11 +159,14 @@ impl Checker {
             _ => rejected(),
         })?;
         self.infer(place)?;
-        self.record_at(span.clone()).adjustment = Some(Box::new(if method == INITIALIZED {
-            mojito_checked::checked::SemanticAdjustment::MarkInitialized
-        } else {
-            mojito_checked::checked::SemanticAdjustment::MarkDestroyed
-        }));
+        self.record_mlir_op(
+            span.clone(),
+            if method == INITIALIZED {
+                mojito_checked::checked::MlirOpKind::MarkInitialized
+            } else {
+                mojito_checked::checked::MlirOpKind::MarkDestroyed
+            },
+        );
         Ok(Ty::none())
     }
 

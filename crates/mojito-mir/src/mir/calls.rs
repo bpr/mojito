@@ -2789,7 +2789,7 @@ impl<'a> Flatten<'a> {
         let call_temporary = self.allow_argument_anchors
             && matches!(
                 source.op(),
-                CheckedOp::Call { .. } | CheckedOp::MethodCall { .. }
+                CheckedOp::Call { .. } | CheckedOp::MethodCall { .. } | CheckedOp::Address { .. }
             );
         // A converted temporary's view is already bound to its
         // `$conv_view_r` slot by the conversion lowering; a second anchor

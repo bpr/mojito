@@ -3182,8 +3182,14 @@ a builtin MLIR op, `CheckedOp::Mlir { op: MlirOpKind, operands, result }`,
 recorded by `Checker::record_mlir_op` for an `__mlir_op` call, a
 `pop.array` or `kgen.struct` builtin, an LLVM intrinsic call,
 `__param_list_address`, or a SIMD type's `dtype` or `length` read, as
-upstream's `__mlir_op.X(…)` emits op `X`; `Seal::shape_expression`,
-`DecidedOp::install`), wraps each node in a node per implicit operation the check applied to its
+upstream's `__mlir_op.X(…)` emits op `X`, or an address builtin,
+`CheckedOp::Address { op: AddressOp, operands, result }`, recorded by
+`Checker::record_address_op` for `__get_mvalue_as_litref`,
+`__get_litref_as_mvalue`, `__get_address_as_owned_value` and its
+discard, `__get_address_as_uninit_lvalue` as an assignment's place, and
+the `__UninitStorage[T]` construction and methods, as upstream's parser
+emits the address builtins as builtin nodes; `Seal::shape_expression`,
+`DecidedOp::{operands, install}`), wraps each node in a node per implicit operation the check applied to its
 value (`CheckedOp::Implicit` over an `ImplicitOp`: an `@implicit`
 constructor's conversion, `ImplicitOp::Construct` over one
 `ImplicitConstruct` holding its constructor, result type, arguments,
@@ -4401,8 +4407,8 @@ liveness, and its write capability come from the selected getter's
 `ref[Self.origin, Self.address_space]` result. No pointer subscript is
 primitive: the getters' bodies end in `__get_litref_as_mvalue(r)`, the
 place the `!lit.ref` `r` refers to, which `infer_spelled_address_builtin`
-records as a call carrying the `LitRefPlace` adjustment and a
-reference result built from `r`'s type (`litref_reference`), and which
+records as the builtin node `CheckedOp::Address` (`AddressOp::LitRefAsMvalue`)
+with a reference result built from `r`'s type (`litref_reference`), and which
 MIR lowers to the `pointer.convert` of `r` to that `ref`, read, stored,
 bound, and returned as any reference result is.
 Every initializer, `to=` included, is the declaration's. Any other
@@ -6891,7 +6897,7 @@ origin, a pointer dereference the pointer's capability, and an rvalue the
 hidden slot it materializes into. The checked pointer type retains that
 provenance through HIR and MIR while the VM value stays an origin-free
 frame/slot handle; the body's `__get_mvalue_as_litref(to)` is the
-`ref.make` (`PointerToPlace`). The binding's `EstablishLoans` loans the bound
+`ref.make` (`AddressOp::MvalueAsLitRef`). The binding's `EstablishLoans` loans the bound
 place exactly (`aggregate_borrows`), and a pointer constructed as a call
 argument keeps that place live through the call by register-loan provenance
 (`origin_operands`, `analysis/register_loans.rs`). A pointer's loans are its

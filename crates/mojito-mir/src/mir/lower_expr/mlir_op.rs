@@ -76,7 +76,41 @@ impl<'a> Flatten<'a> {
                 self.lower_parameter_receiver(args);
                 self.param_value_register(node, length.clone())
             }
+            MlirOpKind::MarkInitialized | MlirOpKind::MarkDestroyed => {
+                self.lower_ownership_mark(node, matches!(op, MlirOpKind::MarkInitialized), args)
+            }
         }
+    }
+
+    /// Lower ``__mlir_op.`lit.ownership.mark_initialized`(__get_mvalue_as_litref(p))``
+    /// at `node`, when `initialized`: the place is defined from here, with
+    /// nothing written. ``lit.ownership.mark_destroyed`` over the same
+    /// operand ends the place's value, with nothing destroyed.
+    fn lower_ownership_mark(
+        &mut self,
+        node: Node<'a>,
+        initialized: bool,
+        args: &[Node<'a>],
+    ) -> Reg {
+        let operand = match args {
+            [argument] if matches!(argument.op(), CheckedOp::Call { .. }) => {
+                argument.args().first().copied()
+            }
+            _ => None,
+        }
+        .expect("a checked ownership mark names a place");
+        let place = self.place(operand);
+        self.emit(if initialized {
+            MirInstr::MarkInitialized { place }
+        } else {
+            MirInstr::MarkDestroyed { place }
+        });
+        let dest = self.fresh_typed(node.location(), None, Ty::none());
+        self.emit(MirInstr::Const {
+            dest,
+            k: Const::None,
+        });
+        dest
     }
 
     /// Retype `value` as `ty` with upstream's `pop.cast_to_builtin` (an

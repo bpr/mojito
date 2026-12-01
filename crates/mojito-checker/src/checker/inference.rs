@@ -2865,12 +2865,13 @@ impl Checker {
                 });
             }
         }
-        self.record_at(span).adjustment = Some(Box::new(
-            mojito_checked::checked::SemanticAdjustment::UninitStorageMake {
+        self.record_address_op(
+            span,
+            mojito_checked::checked::AddressOp::UninitStorageMake {
                 element: element.clone(),
                 init: !args.is_empty(),
             },
-        ));
+        );
         Ok(TyKind::Struct(
             SymbolRef::new(name),
             vec![mojito_types::types::TyArg::Ty(element)],

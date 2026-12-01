@@ -10525,34 +10525,6 @@ new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
-- [ ] **R2715 Pointer and uninitialized-storage operations are
-  adjustments on rewritten method calls**
-
-  The checker rewrites `__get_address_as_owned_value(p)` into a spelled
-  `unsafe_take_pointee` method call carrying `PointerStorageTake`
-  (`checker/operators.rs:1279`), and records the other pointee and
-  storage operations the same way. Upstream's parser emits the address
-  builtins as builtin nodes, and the storage marks are `__mlir_op` ops.
-  - The lever: an `Address(AddressOp, operands)` op that replaces the
-    syntax op, through R2717's mechanism (plan C2g).
-  - Deletes `PointerToPlace`, `LitRefPlace`, `PointerStorageTake`,
-    `PointerStorageDestroy`, `UninitStorageMake`, `UninitStorageWrite`,
-    `UninitStorageTake`, `UninitStorageDestroy`, `PointerWrite`,
-    `MarkInitialized`, and `MarkDestroyed`.
-  - Sites:
-    - `checker/operators.rs` (7), `method_calls/mlir_op.rs` (4), and
-      `method_calls/builtin_types.rs` (3);
-    - `mir/lower_expr/expr_method.rs` (7) and `expr_call.rs`;
-    - `hir.rs:2137`;
-    - `facts.rs` (`litref_place_operand`, the
-      `aggregate_borrows_unmaterialized` arm).
-  - Done when the eleven variants are gone, and `emit-mir` of
-    `variant_payload_moved_in.mojo` and the `MaybeUninit`/`UnsafePointer`
-    fixtures is unchanged.
-  - Depends on R2717, which builds the replacing mechanism, and R2711,
-    which removes `PointerToPlace`'s owner.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2716 Variant operations are adjustments on method calls**
 
   `Variant`'s tag read, `isa`, projection, set, take, replace, and

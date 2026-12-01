@@ -6,6 +6,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 
+mod address_op;
 mod calls;
 mod ctrl;
 mod entry;
@@ -16,10 +17,3 @@ mod expr_method;
 mod mlir_op;
 
 use ctrl::{CollectionPlan, array_literal_plan, collection_plan, dict_literal_plan};
-
-/// The checked inline uninit-storage method being lowered.
-enum UninitStorageOp {
-    Write,
-    Take,
-    Destroy,
-}

@@ -503,26 +503,42 @@ byte-identical. As built:
 
 ### C2g. Pointer and uninitialized storage (R2715)
 
-- Deletes `PointerToPlace`, `LitRefPlace`, `PointerStorageTake`,
-  `PointerStorageDestroy`, `UninitStorageMake`, `UninitStorageWrite`,
-  `UninitStorageTake`, `UninitStorageDestroy`, `PointerWrite`,
-  `MarkInitialized`, and `MarkDestroyed`.
-- Adds `Address(AddressOp, operands)`, replacing (C2i's mechanism).
-  - The address builtins `__get_address_as_owned_value` and
-    `__get_address_as_uninit_lvalue` stop being rewritten into a spelled
-    `unsafe_take_pointee` method call (`checker/operators.rs:1279`), as
-    upstream's parser emits them as builtin nodes.
-  - The ownership marks become the `__mlir_op` ops the library already
-    spells.
-- Sites:
-  - `checker/operators.rs` (7), `method_calls/mlir_op.rs` (4), and
-    `method_calls/builtin_types.rs` (3);
-  - `lower_expr/expr_method.rs` (7) and `lower_expr/expr_call.rs`;
-  - `hir.rs:2137`;
-  - `facts.rs` `litref_place_operand`, and the `PointerToPlace` arm of
-    `aggregate_borrows_unmaterialized`.
-- Fixtures: `variant_payload_moved_in.mojo`, and the `MaybeUninit`,
-  `UnsafePointer`, and `__get_address_as_*` library paths.
+Landed 2026-12-01. Run output of all 3461 corpus fixtures is unchanged.
+As built:
+
+- `DecidedOp::Address(AddressOp)`, recorded by
+  `Checker::record_address_op`, installs `CheckedOp::Address { op,
+  operands, result }`. `DecidedOp::operands` now owns the choice of
+  operands: a storage method's receiver comes first, before its
+  arguments, since the receiver is the storage the op works on.
+- `AddressOp::{MvalueAsLitRef { mutable }, LitRefAsMvalue}` are the two
+  `!lit.ref` builtins. `OwnedValue` and `DestroyOwnedValue` are
+  `__get_address_as_owned_value(k)` and its discard. `UninitLvalue` is
+  `__get_address_as_uninit_lvalue(k)` as an assignment's place. The four
+  `UninitStorage*` ops are `__UninitStorage[T]`'s construction and
+  methods. MIR lowers them in `Flatten::address_expr`
+  (`lower_expr/address_op.rs`); an assignment's uninit lvalue lowers in
+  `Flatten::write_uninit_lvalue`.
+- The address builtins are no longer spelled: neither the
+  `unsafe_take_pointee` take nor the
+  `Pointer[origin=MutUntrackedOrigin](_mlir_value=k)` receiver and place
+  is built. `untracked_pointer_spelling`, the `pointee_initialization`
+  fact, and the `litref_place` flag are gone.
+- The ownership marks are `MlirOpKind::{MarkInitialized,
+  MarkDestroyed}`, over the `__get_mvalue_as_litref(place)` call.
+- MIR treats an address builtin as a call where the builtin's call was
+  one: `Node::is_call`, a reference result's read, a call argument's
+  anchor, and a `ref` binding's candidates.
+- The MIR difference: the storage instructions take a `Pointer`, which
+  lowering now builds from `k` with one `struct.create`. The spelled
+  `Pointer.__init__(_mlir_value=k)` call inlined to a `pointer.convert`,
+  a `field.get` of `_mlir_value`, and the same `struct.create`.
+  Registers and inline-frame names renumber in every function that
+  takes, destroys, or initializes a pointee (2057 fixtures). In 61
+  functions, a temporary's `drop.var` also moves past the synthetic
+  pointer binding, since no call boundary ends it first. Output on
+  both backends is unchanged.
+- The package format is `mojito-package 307`.
 
 ### C2h. Variant ops (R2716)
 
@@ -545,7 +561,8 @@ byte-identical. As built:
 
 - `NodeFacts::operation: Box<DecidedOp>` holds the op the check decided
   an occurrence is, without its operands; `DecidedOp::Mlir(MlirOpKind)`
-  is its one variant so far, which C2g and C2h extend.
+  was its first variant, which C2g extended with `DecidedOp::Address`
+  and C2h extends.
   `Checker::record_mlir_op` records it as the occurrence's one operation
   record (it clears `adjustment`), and a later parameter read
   (`record_param_read`) replaces it, as the single slot's overwrite did.

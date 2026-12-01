@@ -891,11 +891,15 @@ pub enum DecidedOp {
     /// A builtin MLIR op ([`CheckedOp::Mlir`]) over the call's arguments,
     /// or over a member read's object.
     Mlir(MlirOpKind),
+    /// An address or storage builtin ([`CheckedOp::Address`]) over the
+    /// call's arguments, a method's receiver first.
+    Address(AddressOp),
 }
 
 impl DecidedOp {
-    /// The op over `operands`, the syntax op's operands it takes,
-    /// returning its fresh value by the syntax op's `result` convention.
+    /// The op over `operands`, the syntax op's operands it takes
+    /// ([`Self::operands`]), returning its fresh value by the syntax op's
+    /// `result` convention.
     pub fn install(
         &self,
         operands: Vec<CheckedNodeId>,
@@ -907,8 +911,79 @@ impl DecidedOp {
                 operands,
                 result,
             },
+            Self::Address(op) => CheckedOp::Address {
+                op: op.clone(),
+                operands,
+                result,
+            },
         }
     }
+
+    /// The operands of syntax op `syntax` the decided op takes: a call's
+    /// arguments, a member read's object, and a method call's arguments,
+    /// after its receiver for a storage builtin, whose receiver is the
+    /// storage it works on. `None` for a syntax op no decided op replaces.
+    pub fn operands(&self, syntax: &CheckedOp) -> Option<Vec<CheckedNodeId>> {
+        match syntax {
+            CheckedOp::MethodCall { object, args, .. } if matches!(self, Self::Address(_)) => Some(
+                std::iter::once(*object)
+                    .chain(args.iter().copied())
+                    .collect(),
+            ),
+            CheckedOp::Call { args, .. }
+            | CheckedOp::Invoke { args, .. }
+            | CheckedOp::MethodCall { args, .. } => Some(args.clone()),
+            CheckedOp::Member { object, .. } => Some(vec![*object]),
+            _ => None,
+        }
+    }
+}
+
+/// An address or storage builtin.
+///
+/// Upstream's parser emits `__get_mvalue_as_litref`,
+/// `__get_litref_as_mvalue`, and the `__get_address_as_*` builtins as
+/// builtin nodes. The storage ops are those of Mojito's compiler-private
+/// inline storage `__UninitStorage[T]`, the field `MaybeUninit` holds its
+/// payload in. An address builtin's operand is the place, `!lit.ref`, or
+/// `!kgen.pointer` it is spelled over; a storage operation's is its
+/// storage, then its payload.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum AddressOp {
+    /// `__get_mvalue_as_litref(place)`: the `!lit.ref` of the place, under
+    /// the origin the check inferred for it, `mutable` when the place's
+    /// owner is. MIR lowers it as a `ref.make` of the place, erasing the
+    /// origin the checked type keeps.
+    MvalueAsLitRef { mutable: bool },
+    /// `__get_litref_as_mvalue(r)`: the place the `!lit.ref` `r` refers
+    /// to, which is the reference `r` already is. The node's
+    /// [`ImplicitOp::ReadReference`] is built from `r`'s type; lowering
+    /// retypes `r`'s register to that `ref` handle.
+    LitRefAsMvalue,
+    /// `__get_address_as_owned_value(k)`: move the pointee out of the
+    /// `!kgen.pointer` `k`, leaving it uninitialized, and transfer it as a
+    /// `var` holding it would be.
+    OwnedValue { element: Ty },
+    /// `_ = __get_address_as_owned_value(k)`: the owned value a discard
+    /// ends is destroyed where it lies, with no move out of the address,
+    /// leaving the pointee uninitialized.
+    DestroyOwnedValue { element: Ty },
+    /// `__get_address_as_uninit_lvalue(k)`, the place of an assignment:
+    /// the assigned value initializes the pointee of the `!kgen.pointer`
+    /// `k`, destroying nothing first.
+    UninitLvalue { element: Ty },
+    /// `__UninitStorage[T]()` or `__UninitStorage[T](value^)`: inline
+    /// storage, uninitialized or holding its moved initial payload.
+    UninitStorageMake { element: Ty, init: bool },
+    /// `storage.unsafe_write(value)`: initialize-or-overwrite the inline
+    /// payload without destroying a previous value (it leaks by design).
+    UninitStorageWrite { element: Ty },
+    /// `storage^.take()`: move the payload out of consumed inline storage;
+    /// traps at the VM if the storage is uninitialized.
+    UninitStorageTake { element: Ty },
+    /// `storage^.destroy()`: run the payload's destructor and consume the
+    /// inline storage; traps at the VM if the storage is uninitialized.
+    UninitStorageDestroy { element: Ty },
 }
 
 /// A builtin MLIR op with the attributes the check decided for it, as
@@ -1027,6 +1102,18 @@ pub enum MlirOpKind {
     SimdLength {
         length: mojito_types::param_expr::ParamExpr,
     },
+    /// ``__mlir_op.`lit.ownership.mark_initialized`(__get_mvalue_as_litref(place))``:
+    /// the place is initialized from here, with nothing written, so a
+    /// constructor may write its storage through pointers
+    /// (`Tuple.__init__`). Its operand is the `__get_mvalue_as_litref`
+    /// call, whose argument is the place. MIR keeps it as
+    /// `MirInstr::MarkInitialized` over the place.
+    MarkInitialized,
+    /// ``__mlir_op.`lit.ownership.mark_destroyed`(__get_mvalue_as_litref(place))``:
+    /// the place's value ends with nothing destroyed, after its storage
+    /// was moved out through pointers (`Tuple.consume_elements`). MIR
+    /// keeps it as `MirInstr::MarkDestroyed` over the place.
+    MarkDestroyed,
 }
 
 impl MlirOpKind {
@@ -1067,7 +1154,9 @@ impl MlirOpKind {
             | Self::ArrayRepeat
             | Self::ArrayGep
             | Self::SimdShuffle { .. }
-            | Self::DtypeConstant { .. } => Vec::new(),
+            | Self::DtypeConstant { .. }
+            | Self::MarkInitialized
+            | Self::MarkDestroyed => Vec::new(),
         }
     }
 }
@@ -1404,17 +1493,6 @@ pub enum SemanticAdjustment {
         output_index: mojito_types::types::VariantIndex,
         checked: bool,
     },
-    /// The `__mlir_op` statement `lit.ownership.mark_initialized` over
-    /// `__get_mvalue_as_litref(place)`: it marks a place initialized, after
-    /// which its storage is written through pointers (`Tuple.__init__`). MIR
-    /// carries it as `MarkInitialized` over the place.
-    MarkInitialized,
-    /// The `__mlir_op` statement `lit.ownership.mark_destroyed` over
-    /// `__get_mvalue_as_litref(place)`: it ends a place's value without
-    /// destroying it, after its storage was moved out through pointers
-    /// (`Tuple.consume_elements`). MIR carries it as `MarkDestroyed` over
-    /// the place.
-    MarkDestroyed,
     /// The `comptime assert` of the builtin `SIMD` dunder or constructor
     /// this node applies (`__lt__`'s `Self.length == 1`, or the implicit
     /// `Bool` to `SIMD[DType.bool, n]` conversion's), judged per reached
@@ -1438,61 +1516,6 @@ pub enum SemanticAdjustment {
     /// node of the construction, as an op names its operand's value.
     SpelledConstruction {
         construction: CheckedNodeId,
-    },
-    /// Construct an origin-bearing pointer to existing checked storage
-    /// (`Pointer(to=place)`). The checked pointer type retains the
-    /// inferred place origin; execution represents the value as a frame/slot
-    /// handle and erases the origin.
-    PointerToPlace {
-        mutable: bool,
-    },
-    /// `__get_litref_as_mvalue(r)`: the place the `!lit.ref` `r` refers
-    /// to, which is the reference `r` already is. The call's
-    /// [`ImplicitOp::ReadReference`] is built from `r`'s type; lowering retypes
-    /// `r`'s register to that `ref` handle.
-    LitRefPlace,
-    /// `__get_address_as_owned_value(k)`: move the pointee out of the
-    /// address, leaving it uninitialized, and transfer it as a `var`
-    /// holding it would be. The node is the take the check spelled over
-    /// `Pointer[origin=MutUntrackedOrigin](_mlir_value=k)`.
-    PointerStorageTake {
-        element: Ty,
-    },
-    /// Destroy one initialized element in compiler-private raw collection
-    /// storage, leaving that heap slot uninitialized. Only bundled collection
-    /// sources may acquire this adjustment.
-    PointerStorageDestroy {
-        element: Ty,
-    },
-    /// Construct compiler-private inline uninit storage (`__UninitStorage[T]()`
-    /// or `__UninitStorage[T](value^)`). Only bundled standard-library sources
-    /// may acquire this adjustment.
-    UninitStorageMake {
-        element: Ty,
-        init: bool,
-    },
-    /// `storage.unsafe_write(value)`: initialize-or-overwrite the inline
-    /// payload without destroying a previous value (it leaks by design).
-    UninitStorageWrite {
-        element: Ty,
-    },
-    /// `storage^.take()`: move the payload out of consumed inline uninit
-    /// storage; traps at the VM if the storage is uninitialized.
-    UninitStorageTake {
-        element: Ty,
-    },
-    /// `storage^.destroy()`: run the payload's destructor and consume the
-    /// inline storage; traps at the VM if the storage is uninitialized.
-    UninitStorageDestroy {
-        element: Ty,
-    },
-    /// On the place of an assignment
-    /// `__get_address_as_uninit_lvalue(k) = value`, whose node is the
-    /// pointer the check spelled for `k`, it marks the assignment as that
-    /// pointer's moved write: the pointee is initialized at offset 0, never
-    /// destroyed first.
-    PointerWrite {
-        element: Ty,
     },
     /// How each of a subscript's arguments is built. `None` denotes an
     /// ordinary index; `Some` denotes a slice literal and the parameter it
@@ -1825,6 +1848,16 @@ pub enum CheckedOp {
         operands: Vec<CheckedNodeId>,
         result: Option<ResultConvention>,
     },
+    /// An address or storage builtin over `operands`, as upstream's parser
+    /// emits `__get_address_as_owned_value(k)` as a builtin node: the op a
+    /// builtin's call, or a storage method's call, resolved to
+    /// ([`DecidedOp::Address`]). `result` is how the call returns its
+    /// fresh value ([`ResultConvention`]).
+    Address {
+        op: AddressOp,
+        operands: Vec<CheckedNodeId>,
+        result: Option<ResultConvention>,
+    },
     /// An implicit operation the check applied to `operand`'s value, as
     /// upstream's emitter emits an op on the operand's value. The seal
     /// allocates it after its operand, at its operand's location, typed by
@@ -1854,7 +1887,7 @@ impl CheckedOp {
             | Self::InitializerList { result, .. }
             | Self::Comprehension { result, .. }
             | Self::IfExpr { result, .. } => Some(*result),
-            Self::Mlir { result, .. } => *result,
+            Self::Mlir { result, .. } | Self::Address { result, .. } => *result,
             _ => None,
         }
     }
@@ -1879,6 +1912,10 @@ impl CheckedOp {
             | Self::Comprehension { result, .. }
             | Self::IfExpr { result, .. }
             | Self::Mlir {
+                result: Some(result),
+                ..
+            }
+            | Self::Address {
                 result: Some(result),
                 ..
             } => *result = convention,
@@ -1914,6 +1951,9 @@ impl CheckedOp {
             | Self::FieldRef { base: value, .. }
             | Self::Implicit { operand: value, .. } => operands.push(*value),
             Self::Mlir {
+                operands: values, ..
+            }
+            | Self::Address {
                 operands: values, ..
             } => operands.extend(values),
             Self::Infix(_, left, right, _)
@@ -2144,6 +2184,18 @@ impl CheckedOp {
                 operands,
                 result,
             } => Self::Mlir {
+                op: op.clone(),
+                operands: operands
+                    .iter()
+                    .map(|operand| map.expression(*operand))
+                    .collect(),
+                result: *result,
+            },
+            Self::Address {
+                op,
+                operands,
+                result,
+            } => Self::Address {
                 op: op.clone(),
                 operands: operands
                     .iter()
@@ -6233,16 +6285,10 @@ pub(crate) fn apply_spelled(
                 .iter()
                 .map(|iteration| SemanticAdjustment::ComptimeIteration(iteration.clone())),
         );
-    let initialization = facts
-        .pointee_initialization
-        .clone()
-        .map(|element| SemanticAdjustment::PointerWrite { element });
     if constructed.binding_ty.is_none() {
         constructed.binding_ty.clone_from(&facts.binding_ty);
     }
-    constructed
-        .adjustments
-        .extend(loops.chain(lifted).chain(initialization));
+    constructed.adjustments.extend(loops.chain(lifted));
 }
 
 /// A call's compile-time parameters as the binder `binding` laid out its
@@ -6509,9 +6555,6 @@ fn node_adjustments(facts: &NodeFacts) -> Vec<SemanticAdjustment> {
     if let Some(conversion) = &facts.raise_conversion {
         adjustments.push(SemanticAdjustment::RaiseConversion(conversion.clone()));
     }
-    if facts.litref_place {
-        adjustments.push(SemanticAdjustment::LitRefPlace);
-    }
     if let Some(protocol) = &facts.iteration_protocol {
         adjustments.push(SemanticAdjustment::Iterate((**protocol).clone()));
     }
@@ -6738,17 +6781,11 @@ node_facts! {
         /// The `__bool__` call a truthiness test of this operand makes
         /// ([`ImplicitOp::Truthy`]).
         truthiness_call: Box<CheckedTruthinessCall>,
-        /// The element an assignment to `__get_address_as_uninit_lvalue(k)`
-        /// initializes through the pointer spelled for `k`
-        /// ([`SemanticAdjustment::PointerWrite`]).
-        pointee_initialization: Ty,
     }
     flags {
         /// A `^` receiver of an explicit destructor call
         /// ([`TransferVerdict::Destroy`]).
         destroyed_transfer,
-        /// See [`SemanticAdjustment::LitRefPlace`].
-        litref_place,
         /// A place copied into an owning context ([`ImplicitOp::Copy`]).
         copy_place_value_use,
         /// See [`ImplicitOp::LoadNoCopy`].
