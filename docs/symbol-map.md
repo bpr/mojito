@@ -3030,7 +3030,12 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   symbolic `SIMD` operand's infix operator is its dunder's call too
   (`dunder_call`, `Checker::operator_application`,
   `comptime_validation.rs`), the shared folder's node standing for a
-  builtin dunder whose body has not folded yet (R2052), and a
+  builtin dunder whose body has not folded yet (R2052). The spelled call
+  is the one the operator's check bound, forward or reflected
+  (`Checker::bound_operator`, `comptime_validation.rs`, which types an
+  unchecked occurrence in place), and keeps the occurrence's syntax id so
+  its application reads that contract; a
+  `where` comparison of struct values compiles through it
   `where` comparison of struct values compiles through it
   (`struct_comparison`); `param_expr::write_operator_application` shows
   such a call in operator form. `builtin_convention_rejection`

@@ -2560,6 +2560,7 @@ impl Checker {
                         expr,
                         PrefixOp::Pos.symbol(),
                         &[(operand, PrefixOp::Pos.dunder(), None)],
+                        self.bound_operator(expr).is_some(),
                     );
                 }
                 Ok(built)
@@ -2646,6 +2647,7 @@ impl Checker {
                 expr,
                 PrefixOp::Neg.symbol(),
                 &[(operand, PrefixOp::Neg.dunder(), None)],
+                self.bound_operator(expr).is_some(),
             );
         }
         match built.as_constant() {
@@ -2673,6 +2675,7 @@ impl Checker {
                 expr,
                 PrefixOp::Invert.symbol(),
                 &[(operand, PrefixOp::Invert.dunder(), None)],
+                self.bound_operator(expr).is_some(),
             );
         }
         if let Some(value) = built.as_constant() {
@@ -2688,6 +2691,7 @@ impl Checker {
                 operand,
                 PrefixOp::Invert.dunder(),
                 None,
+                self.bound_operator(expr).is_some(),
             )) {
                 Some((application, false)) => Ok(application),
                 _ => self.param_context.not(&built).map_err(param_error),
@@ -2748,13 +2752,20 @@ impl Checker {
             struct_operand(built) || (simd_dunder && (simd_valued(built) || bool_valued(built)))
         };
         if dunder_operand(&left_built) || dunder_operand(&right_built) {
+            // The operator applies the dunder its check bound, forward or
+            // reflected, as upstream's parser spells it as the call its
+            // check resolved; an occurrence with no bound call tries the
+            // forward dunder, then the reflected one.
+            let bound = self.bound_operator(expr);
             let mut candidates = Vec::new();
-            if dunder_operand(&left_built)
+            if bound.is_none_or(|reflected| !reflected)
+                && (bound.is_some() || dunder_operand(&left_built))
                 && let Some(dunder) = op.dunder()
             {
                 candidates.push((left, dunder, Some(right)));
             }
-            if dunder_operand(&right_built)
+            if bound.is_none_or(|reflected| reflected)
+                && (bound.is_some() || dunder_operand(&right_built))
                 && let Some(dunder) = op.reflected_dunder()
             {
                 candidates.push((right, dunder, Some(left)));
@@ -2778,7 +2789,13 @@ impl Checker {
                 let bools = bool_valued(&left_built) && bool_valued(&right_built);
                 let applied = self.with_built_operands(&built, || {
                     candidates.iter().find_map(|(receiver, dunder, operand)| {
-                        self.operator_application(&dunder_call(expr, receiver, dunder, *operand))
+                        self.operator_application(&dunder_call(
+                            expr,
+                            receiver,
+                            dunder,
+                            *operand,
+                            bound.is_some(),
+                        ))
                     })
                 });
                 return match applied {
@@ -2787,7 +2804,7 @@ impl Checker {
                 };
             }
             let applied = self.with_built_operands(&built, || {
-                self.struct_operator_value(expr, op.symbol(), &candidates)
+                self.struct_operator_value(expr, op.symbol(), &candidates, bound.is_some())
             });
             // A `SIMDLength` before a vector or a literal, under an operator
             // `SIMDLength` declares no dunder for, converts to the right
@@ -2995,17 +3012,19 @@ impl Checker {
     /// applies ([`Self::called_application`]): the operator `symbol` that
     /// `expr` spells over a struct value is its dunder's call. A struct
     /// operand no candidate applies to is no compile-time value, rather
-    /// than an arithmetic node over a struct.
+    /// than an arithmetic node over a struct. Each candidate is the call
+    /// the operator's check `bound` when it is one ([`dunder_call`]).
     fn struct_operator_value(
         &self,
         expr: &Expr,
         symbol: &str,
         candidates: &[(&Expr, &str, Option<&Expr>)],
+        bound: bool,
     ) -> Result<ParamExpr, TypeError> {
         candidates
             .iter()
             .find_map(|(receiver, dunder, operand)| {
-                self.called_application(&dunder_call(expr, receiver, dunder, *operand))
+                self.called_application(&dunder_call(expr, receiver, dunder, *operand, bound))
             })
             .ok_or_else(|| {
                 TypeError::NotComptime(format!(
@@ -7478,8 +7497,16 @@ fn literal_construction(value: &ParamExpr) -> bool {
 }
 
 /// The call `receiver.dunder(operand)` the operator `expr` spells, as
-/// Mojo's parser spells `a + b` as `a.__add__(b)`.
-fn dunder_call(expr: &Expr, receiver: &Expr, dunder: &str, operand: Option<&Expr>) -> Expr {
+/// Mojo's parser spells `a + b` as `a.__add__(b)`. The call the operator's
+/// check `bound` is the occurrence itself, so its application reads the
+/// contract recorded there; any other is a fresh node.
+fn dunder_call(
+    expr: &Expr,
+    receiver: &Expr,
+    dunder: &str,
+    operand: Option<&Expr>,
+    bound: bool,
+) -> Expr {
     let mut call = Expr::new(
         ExprKind::MethodCall {
             object: Box::new(receiver.clone()),
@@ -7490,6 +7517,9 @@ fn dunder_call(expr: &Expr, receiver: &Expr, dunder: &str, operand: Option<&Expr
         expr.span,
     );
     call.source.clone_from(&expr.source);
+    if bound {
+        call.syntax_id = expr.syntax_id;
+    }
     call
 }
 

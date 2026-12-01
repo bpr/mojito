@@ -253,8 +253,11 @@ signature registers. What remains is chained in this order:
   `record_construction_contract`), and their application applies it. One
   evaluated before its callee registers still binds against the table
   (R2764), as does one whose callee the table has not classified (R2743).
-- R2757: an operator applies the dunder its check bound, reflected or
-  not, instead of trying the forward dunder first.
+- R2757 (landed 2026-11-30): an operator applies the dunder call its
+  check bound at its occurrence (`bound_operator`), reflected or not,
+  typing an occurrence the check has not reached in place. One in a
+  builtin body the folds phase folds types to no contract, since its
+  struct's dunders are not registered yet (R2742).
 - R2741 (landed 2026-11-29): a struct's member types and method
   signatures are items `Checker::with_demands` retries after registering
   the method groups and module `def`s they read on demand

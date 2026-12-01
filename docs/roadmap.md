@@ -163,32 +163,6 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2757 A compile-time operator picks its dunder itself instead of
-  applying the one its check bound**
-
-  `infix_value` and `inverted_value` (`checker/constraints.rs`) spell
-  `a op b` as a fresh `a.__op__(b)` call (`dunder_call`) and try the
-  forward dunder before the reflected one. Upstream's parser spells the
-  operator as the call its check resolved, so the bound call is applied.
-  - The spelled call takes a fresh syntax id, so it never reads the
-    contract the operator's check recorded at its own occurrence.
-  - Keeping the occurrence's id is not enough. In `"`" + name` over
-    `name: StaticString`, the check bound the reflected
-    `StringSpan.__radd__`, while the forward `StringLiteral.__add__` is
-    tried first. That call then fails "binds 3 of its 2 parameters".
-  - The candidate order must follow the check's selection: forward or
-    reflected, by the contract's target.
-  - Probe: `target/probes/R2740/strlit.mojo`, and the library's `"`" +
-    name` in `std/math.mojo`, `std/sys/defines.mojo`, and
-    `std/memory/address_space.mojo`.
-  - Probe: `Bool` and `SIMD` operators over parameter operands in the
-    library (`~self & rhs` in `std/builtin/bool.mojo`, `width == 1` in
-    `std/builtin/dtype.mojo`), which reach `table_selection` with no
-    contract.
-  - Plan: `docs/comptime-evaluator-plan.md` §D4.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2758 Struct shells and the shells-phase alias rounds are typed
   before any struct member registers, so a demand they record is never
   served**
@@ -486,6 +460,14 @@ slice.
     in `std/builtin/float_literal.mojo` and `std/origin/__init__.mojo`,
     `select(…)` in `std/builtin/bool.mojo`) reaches `table_selection`
     with no contract, since no call check has typed the body.
+  - Probe: an operator in a builtin body the fold binds (`~self & rhs`
+    and `lhs & self` in `std/builtin/bool.mojo`, `self == DType.uint` in
+    `std/builtin/dtype.mojo`, `value + self` and `self ^ -1` in
+    `std/simd.mojo`, `self & (self - 1)` in
+    `std/builtin/simd_length.mojo`, `dtype != DType.float4_e2m1fn` in
+    `_simd_dtype_checks`) types in place to no contract
+    (`bound_operator`), since its struct's dunders are not registered
+    yet, so it picks its dunder itself and reaches `table_selection`.
   - Probe: the library packages, and
     `assets/ok/always_inline_builtin_arithmetic_fold.mojo` and
     `simd_operator_dunder_application.mojo` keep their output.
@@ -569,6 +551,14 @@ slice.
   - `Table::ApplicableFunctions` becomes that record's table,
     `checker/interface.rs`'s 8 uses move to it, and `PACKAGE_FORMAT` is
     bumped.
+  - Probe: an operator in a builtin body the fold binds (`~self & rhs`
+    and `lhs & self` in `std/builtin/bool.mojo`, `self == DType.uint` in
+    `std/builtin/dtype.mojo`, `value + self` and `self ^ -1` in
+    `std/simd.mojo`, `self & (self - 1)` in
+    `std/builtin/simd_length.mojo`, `dtype != DType.float4_e2m1fn` in
+    `_simd_dtype_checks`) types in place to no contract
+    (`bound_operator`), since its struct's dunders are not registered
+    yet, so it picks its dunder itself and reaches `table_selection`.
   - Probe: the library packages, and
     `assets/ok/always_inline_builtin_arithmetic_fold.mojo` and
     `simd_operator_dunder_application.mojo` keep their output.

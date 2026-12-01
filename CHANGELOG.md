@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A compile-time operator (`"`" + name` over `name: StaticString`,
+  `width == 1`, `~b`) now applies the dunder call its check bound at the
+  occurrence, forward or reflected, instead of spelling a fresh call and
+  trying the forward dunder before the reflected one; an occurrence the
+  check has not reached yet is typed in place first. An operator in a
+  builtin body the builtin-folds phase folds still picks its dunder
+  itself (R2742) (R2757).
+
 - A compile-time call of a module or capture-free nested `def`
   (`h[mk(4).v]()`, `h[sq(5)]()`, a local `comptime c = f(3)`) and a struct
   construction (`h[W(5)]()`, `Self(x)`, `UInt8(200)`, a construction over

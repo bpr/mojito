@@ -2532,6 +2532,28 @@ impl Checker {
         self.selected_call_folding(selected)
     }
 
+    /// The dunder call the check binds the operator occurrence `expr` to,
+    /// as upstream's parser spells the operator as the call it resolved:
+    /// `Some(true)` for the reflected dunder on the right operand
+    /// (`right.__radd__(left)`), `Some(false)` for the dunder on the left
+    /// one. An occurrence the check has not reached is typed in place, as
+    /// a call's contract is ([`Self::checked_contract`]). `None` when the
+    /// check binds no call, or while that typing is under way.
+    pub(super) fn bound_operator(&self, expr: &Expr) -> Option<bool> {
+        let span = expr.source_span();
+        if self.has_fact(&span, |facts| facts.selected_call.is_some()) {
+            return Some(self.has_fact(&span, |facts| facts.reflected_operator));
+        }
+        if !self.instance_inferences.borrow_mut().insert(span.clone()) {
+            return None;
+        }
+        let typed = self.run_time_typing(expr);
+        self.instance_inferences.borrow_mut().remove(&span);
+        typed
+            .ok()
+            .and_then(|typed| typed.contract.is_some().then_some(typed.reflected))
+    }
+
     /// Run `apply` with each of `operands` standing for the value already
     /// built for it, as upstream emits an operator's operands once and
     /// applies its dunder to the emitted values: the dunder's receiver and
@@ -4185,6 +4207,7 @@ impl Checker {
                 ty: typed?,
                 callee: self.resolved_overload(expr),
                 contract: self.recorded_contract(expr),
+                reflected: self.has_fact(&expr.source_span(), |facts| facts.reflected_operator),
             })
         })
     }
@@ -8970,6 +8993,8 @@ struct RunTimeTyping {
     ty: Ty,
     callee: Option<String>,
     contract: Option<mojito_checked::checked::CheckedCallContract>,
+    /// The operator's call is its reflected dunder on the right operand.
+    reflected: bool,
 }
 
 /// The traits a type generator's application that is still a parameter
