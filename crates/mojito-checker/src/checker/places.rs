@@ -509,17 +509,16 @@ impl Checker {
         }
     }
 
-    /// Whether `expr` is a subscript whose selected getter returns by value.
+    /// Whether `expr` reads a parameter constant no borrow holds in a
+    /// temporary's slot, a value rather than a place.
     fn is_param_value_read(&self, expr: &Expr) -> bool {
         matches!(expr.kind, ExprKind::Identifier(_) | ExprKind::Member { .. })
             && self.has_fact(&expr.source_span(), |facts| {
-                matches!(
-                    facts.adjustment.as_deref(),
-                    Some(mojito_checked::checked::SemanticAdjustment::ParamValue {
-                        materialized: None,
-                        ..
-                    })
-                )
+                facts.materialized_temporary.is_none()
+                    && matches!(
+                        facts.adjustment.as_deref(),
+                        Some(mojito_checked::checked::SemanticAdjustment::ParamValue { .. })
+                    )
             })
     }
 

@@ -1458,25 +1458,15 @@ impl Checker {
         captures
     }
 
-    /// Record a call's environment accesses at `span`, keeping the hidden
-    /// result owner an earlier inference materialized for a borrow of it.
+    /// Record a call's environment accesses at `span`.
     fn record_capture_accesses(
         &self,
         span: SourceSpan,
         captures: &[mojito_types::origin::CaptureOrigin],
     ) {
-        let mut record = self.record_at(span);
-        let materialized = match record.adjustment.as_deref() {
-            Some(mojito_checked::checked::SemanticAdjustment::CallableCaptureAccesses {
-                materialized,
-                ..
-            }) => *materialized,
-            _ => None,
-        };
-        record.adjustment = Some(Box::new(
+        self.record_at(span).adjustment = Some(Box::new(
             mojito_checked::checked::SemanticAdjustment::CallableCaptureAccesses {
                 captures: captures.to_vec(),
-                materialized,
             },
         ));
     }
@@ -2745,33 +2735,21 @@ impl Checker {
             {
                 return self.record_selected_conversion(expression, from, selected, to);
             }
-            // Re-inference keeps the owner a borrow already minted, the
-            // literal's own or the temporary's a `ref` argument lent.
+            // The materialization is the literal's one operation record. A
+            // slot a borrow already holds the literal in is lent as a
+            // literal's is ([`Self::materialize_borrow_owner`]); one held
+            // for the operation it replaces goes with it.
             let mut record = self.record_at(expression.source_span());
-            let materialized = match (
-                record.implicit_operation.as_deref(),
-                record.adjustment.as_deref(),
-            ) {
-                (
-                    _,
-                    Some(mojito_checked::checked::SemanticAdjustment::MaterializeBorrowSource {
-                        owner,
-                        ..
-                    }),
-                ) => Some(*owner),
-                (
-                    Some(mojito_checked::checked::ImplicitOp::Materialize { materialized, .. }),
-                    _,
-                ) => *materialized,
-                _ => None,
-            };
-            // The materialization is the literal's one operation record.
-            record.adjustment = None;
+            if record.adjustment.take().is_some() {
+                record.materialized_temporary = None;
+            }
             record.implicit_operation =
                 Some(Box::new(mojito_checked::checked::ImplicitOp::Materialize {
                     target: to.clone(),
-                    materialized,
                 }));
+            if let Some(temporary) = &mut record.materialized_temporary {
+                temporary.mutable = true;
+            }
             return Ok(());
         }
 

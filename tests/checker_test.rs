@@ -10367,28 +10367,35 @@ fn value_parameter_field_read_is_a_parameter_value() {
             .map(|expression| expression.op.clone())
             .collect::<Vec<_>>()
     };
-    let field_reads = reads(&|adjustment| {
-        matches!(
-            adjustment,
-            SemanticAdjustment::ParamValue {
-                materialized: None,
-                ..
-            }
-        )
-    });
+    let field_reads =
+        reads(&|adjustment| matches!(adjustment, SemanticAdjustment::ParamValue { .. }));
     assert!(
         field_reads.iter().any(
             |kind| matches!(kind, mojito::checked::CheckedOp::Member { field, .. } if field == "a")
         ),
         "{field_reads:#?}"
     );
-    let materialized = reads(&|adjustment| {
-        matches!(
-            adjustment,
-            SemanticAdjustment::MaterializeBorrowSource { .. }
-        )
-    });
+    let materialized = materialized_temporaries(&checked);
     assert!(materialized.is_empty(), "{materialized:#?}");
+}
+
+/// The ops of the nodes whose values the program's own code holds in a
+/// temporary's hidden slot ([`mojito::checked::ImplicitOp::MaterializeTemporary`]).
+fn materialized_temporaries(
+    checked: &mojito::checked::CheckedProgram,
+) -> Vec<mojito::checked::CheckedOp> {
+    own_expressions(checked)
+        .filter_map(|expression| match &expression.op {
+            mojito::checked::CheckedOp::Implicit {
+                op: mojito::checked::ImplicitOp::MaterializeTemporary(_),
+                operand,
+            } => checked
+                .expressions()
+                .get(operand.0 as usize)
+                .map(|operand| operand.op.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 #[test]
@@ -10400,17 +10407,7 @@ fn temporary_field_borrow_materializes_the_temporary() {
     let source = "@fieldwise_init\nstruct V(Copyable, Movable):\n    var xs: List[Int]\n\n@fieldwise_init\nstruct H(Copyable, Movable):\n    var v: V\n\ndef first(ref h: H) -> ref[h.v] V:\n    return h.v\n\n";
     let materialized = |body: &str| {
         let checked = checked_with_std(&format!("{source}def main():\n{body}")).expect("check");
-        own_expressions(&checked)
-            .filter(|expression| {
-                expression.adjustments.iter().any(|adjustment| {
-                    matches!(
-                        adjustment,
-                        SemanticAdjustment::MaterializeBorrowSource { .. }
-                    )
-                })
-            })
-            .map(|expression| expression.op.clone())
-            .collect::<Vec<_>>()
+        materialized_temporaries(&checked)
     };
     let temporary = materialized("    print(V([1]).xs[0])\n");
     assert!(
@@ -10432,16 +10429,26 @@ fn value_parameter_field_transfer_is_rejected() {
 
 const STRUCT_VALUE_FIELDS: &str = "@fieldwise_init\nstruct G[T: Copyable & Writable & Deinitable](Copyable, Movable):\n    var v: Self.T\n    var s: String\n\n@fieldwise_init\nstruct Outer(Copyable, Movable):\n    var g: G[Int]\n    var name: String\n\ncomptime MO = Outer(G[Int](12, \"inner\"), \"outer\")\n\ndef owns(var s: String):\n    print(s)\n\ndef r(x: G[Int]):\n    print(x.s)\n\n";
 
-/// The `ParamValue` adjustments on member reads of `field`, by whether each
-/// carries a materialized owner.
+/// The `ParamValue` adjustments on member reads of `field`, by whether a
+/// temporary's slot holds each read
+/// ([`mojito::checked::ImplicitOp::MaterializeTemporary`]).
 fn folded_field_reads(checked: &mojito::checked::CheckedProgram, field: &str) -> Vec<bool> {
+    let held: std::collections::HashSet<_> = own_expressions(checked)
+        .filter_map(|expression| match &expression.op {
+            mojito::checked::CheckedOp::Implicit {
+                op: mojito::checked::ImplicitOp::MaterializeTemporary(_),
+                operand,
+            } => Some(*operand),
+            _ => None,
+        })
+        .collect();
     own_expressions(checked)
         .filter(|expression| {
             matches!(&expression.op, mojito::checked::CheckedOp::Member { field: f, .. } if f == field)
         })
         .flat_map(|expression| {
             expression.adjustments.iter().filter_map(|adjustment| match adjustment {
-                SemanticAdjustment::ParamValue { materialized, .. } => Some(materialized.is_some()),
+                SemanticAdjustment::ParamValue { .. } => Some(held.contains(&expression.id)),
                 _ => None,
             })
         })

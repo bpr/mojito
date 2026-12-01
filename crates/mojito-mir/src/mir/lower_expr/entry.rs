@@ -55,13 +55,15 @@ impl<'a> Flatten<'a> {
         Node::new(expression, self.checked)
     }
 
-    /// The checked node of HIR expression `expression`.
+    /// The checked node of HIR expression `expression`: the node a
+    /// temporary's slot holds the value of, as its handle is
+    /// ([`Node::new`]).
     pub(in crate::mir) fn hir_node(
         &self,
         expression: &mojito_hir::hir::HirExpr,
     ) -> &mojito_checked::checked::CheckedExpr {
         self.checked
-            .expression(expression.node)
+            .expression(self.checked.held(expression.node))
             .expect("a HIR expression names a node of its tables")
     }
 
@@ -198,6 +200,9 @@ impl<'a> Flatten<'a> {
                 self.rebind_value(e, value, ty.clone(), dest.clone())
             }
             ImplicitOp::Truthy(_) => self.condition_value(e),
+            // A handle folds a temporary's slot onto its operand
+            // ([`Node::new`]), whose consumer stores the value there.
+            ImplicitOp::MaterializeTemporary(_) => self.expr_with_adjustments(operand),
             ImplicitOp::Construct(conversion) => self.construct_value(e, conversion, operand),
         }
     }
@@ -477,8 +482,11 @@ impl<'a> Flatten<'a> {
         let mut roots = Vec::new();
         origin_place_roots(&reference.origin, &mut roots);
         let owner = |node| {
-            self.place_root_binding(node)
-                .or_else(|| self.checked.materialized_borrow_owner(node))
+            self.place_root_binding(node).or_else(|| {
+                self.checked
+                    .materialized_temporary(node)
+                    .map(|temporary| temporary.owner)
+            })
         };
         let receiver = owner(*object);
         args.iter()
@@ -494,7 +502,7 @@ impl<'a> Flatten<'a> {
         &self,
         place: mojito_checked::checked::CheckedNodeId,
     ) -> Option<mojito_types::origin::OwnerId> {
-        let node = self.checked.expression(place)?;
+        let node = self.checked.expression(self.checked.held(place))?;
         match &node.op {
             CheckedOp::Member { object, .. } | CheckedOp::Index { object, .. } => {
                 self.place_root_binding(*object)

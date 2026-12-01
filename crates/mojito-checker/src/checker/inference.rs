@@ -1136,31 +1136,27 @@ impl Checker {
                 // A read of a value binder, a module constant, or a local
                 // binding of an application is the parameter value its
                 // declaration denotes, as upstream's parameter and alias
-                // references are. A re-inference keeps the temporary a
-                // borrow of the read already materialized it as, which the
-                // borrow's origin names, and the conversion its use already
-                // applied to the literal.
+                // references are. A re-inference of the same value keeps the
+                // temporary a borrow of the read already materialized it as,
+                // which the borrow's origin names, and the conversion its use
+                // already applied to the literal.
                 if let Some(value) = self
                     .value_binder_read(name)
                     .or_else(|| self.module_constant_value(name))
                     .or_else(|| self.local_comptime_application(name))
                 {
-                    let mut record = self.record_at(expr.source_span());
-                    let (materialized, literal_target) = match record.adjustment.as_deref() {
-                        Some(mojito_checked::checked::SemanticAdjustment::ParamValue {
-                            value: recorded,
-                            materialized,
-                            literal_target,
-                        }) if *recorded == value => (*materialized, literal_target.clone()),
-                        _ => (None, None),
-                    };
-                    record.adjustment = Some(Box::new(
-                        mojito_checked::checked::SemanticAdjustment::ParamValue {
-                            value,
-                            materialized,
-                            literal_target,
-                        },
-                    ));
+                    let recorded = self.has_fact(&expr.source_span(), |facts| {
+                        matches!(
+                            facts.adjustment.as_deref(),
+                            Some(mojito_checked::checked::SemanticAdjustment::ParamValue {
+                                value: recorded,
+                                ..
+                            }) if *recorded == value
+                        )
+                    });
+                    if !recorded {
+                        self.record_param_read(expr.source_span(), value, None);
+                    }
                 }
                 // A raw-list parameter (`raw: KGENParamList[T]`) has no
                 // runtime form: a compile-time position reads the binder.
@@ -1173,13 +1169,7 @@ impl Checker {
                         ));
                     }
                     if let Some(value) = self.value_parameter_in_scope(name) {
-                        self.record_at(expr.source_span()).adjustment = Some(Box::new(
-                            mojito_checked::checked::SemanticAdjustment::ParamValue {
-                                value,
-                                materialized: None,
-                                literal_target: None,
-                            },
-                        ));
+                        self.record_param_read(expr.source_span(), value, None);
                     }
                 }
                 // A function whose only unbound binders are origins reads as
@@ -2713,23 +2703,12 @@ impl Checker {
         constructor: Option<String>,
         marker: Option<String>,
     ) {
-        // A re-inference of the same display keeps the owner a
-        // temporary-receiver materialization already minted on it.
-        let mut record = self.record_at(span);
-        let materialized = match record.adjustment.as_deref() {
-            Some(mojito_checked::checked::SemanticAdjustment::ConstructCollection {
-                materialized,
-                ..
-            }) => *materialized,
-            _ => None,
-        };
-        record.adjustment = Some(Box::new(
+        self.record_at(span).adjustment = Some(Box::new(
             mojito_checked::checked::SemanticAdjustment::ConstructCollection {
                 target: target.clone(),
                 insert,
                 constructor,
                 marker,
-                materialized,
                 literal: None,
             },
         ));
@@ -2830,21 +2809,10 @@ impl Checker {
                 },
             );
         self.record_display_application(&span, target, &constructor);
-        // A re-inference of the same display keeps the owner a
-        // temporary-receiver materialization already minted on it.
-        let mut record = self.record_at(span);
-        let materialized = match record.adjustment.as_deref() {
-            Some(mojito_checked::checked::SemanticAdjustment::ConstructArrayLiteral {
-                materialized,
-                ..
-            }) => *materialized,
-            _ => None,
-        };
-        record.adjustment = Some(Box::new(
+        self.record_at(span).adjustment = Some(Box::new(
             mojito_checked::checked::SemanticAdjustment::ConstructArrayLiteral {
                 target: target.clone(),
                 constructor,
-                materialized,
             },
         ));
         Ok(())
@@ -3317,13 +3285,7 @@ impl Checker {
         }
         let value = self.value_parameter_in_scope(name)?;
         let ty = value.meta().value_ty()?;
-        self.record_at(expr.source_span()).adjustment = Some(Box::new(
-            mojito_checked::checked::SemanticAdjustment::ParamValue {
-                value,
-                materialized: None,
-                literal_target: None,
-            },
-        ));
+        self.record_param_read(expr.source_span(), value, None);
         Some(Ok(ty))
     }
 

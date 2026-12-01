@@ -3006,21 +3006,8 @@ impl Checker {
             ));
         }
         if !arguments.is_empty() {
-            // A re-inference of the same construction keeps the owner a
-            // temporary-receiver materialization already minted on it.
-            let mut record = self.record_at(span.clone());
-            let materialized = match record.adjustment.as_deref() {
-                Some(mojito_checked::checked::SemanticAdjustment::BorrowRefArguments {
-                    materialized,
-                    ..
-                }) => *materialized,
-                _ => None,
-            };
-            record.adjustment = Some(Box::new(
-                mojito_checked::checked::SemanticAdjustment::BorrowRefArguments {
-                    arguments,
-                    materialized,
-                },
+            self.record_at(span.clone()).adjustment = Some(Box::new(
+                mojito_checked::checked::SemanticAdjustment::BorrowRefArguments { arguments },
             ));
         }
     }

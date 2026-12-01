@@ -3427,17 +3427,13 @@ fn recorded_param_value(
     })
 }
 
-/// Whether an expression reads a parameter value the check recorded with no
-/// materialized borrow source of its own (a module constant), among the
-/// expression's `adjustments`.
-fn constant_param_value(adjustments: &[mojito_checked::checked::SemanticAdjustment]) -> bool {
+/// Whether an expression reads a parameter value the check recorded, among
+/// the expression's `adjustments`.
+fn param_value(adjustments: &[mojito_checked::checked::SemanticAdjustment]) -> bool {
     adjustments.iter().any(|adjustment| {
         matches!(
             adjustment,
-            mojito_checked::checked::SemanticAdjustment::ParamValue {
-                materialized: None,
-                ..
-            }
+            mojito_checked::checked::SemanticAdjustment::ParamValue { .. }
         )
     })
 }
@@ -3695,7 +3691,7 @@ fn comptime_iteration(
     iter: &hir::HirExpr,
 ) -> Option<mojito_checked::checked::ComptimeIteration> {
     checked
-        .expression(iter.node)?
+        .expression(checked.held(iter.node))?
         .adjustments
         .iter()
         .find_map(|adjustment| match adjustment {
@@ -4486,7 +4482,7 @@ impl<'a> Flatten<'a> {
         let binding = node.binding;
         // A module constant read where a place is needed (a method's
         // receiver) is materialized into a hidden slot of its own.
-        if constant_param_value(&node.adjustments)
+        if expression.constant_param_value()
             && let Some(value) = recorded_param_value(&node.adjustments)
             && let Some(owner) = binding
         {

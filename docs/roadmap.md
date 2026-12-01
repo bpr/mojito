@@ -10525,33 +10525,6 @@ new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
-- [ ] **R2711 A materialized temporary is an owner field on eight
-  adjustments, not a node**
-
-  A temporary held in a hidden slot so a borrow has a place is recorded
-  as `MaterializeBorrowSource`, or as a `materialized` field on seven
-  other variants. Upstream holds the temporary in a slot for as long as
-  its borrower lives.
-  - The lever: a `MaterializeTemporary { owner, mutable }` wrapper node
-    (plan C2c).
-  - Deletes `MaterializeBorrowSource`, and the `materialized` field of
-    `ImplicitOp::Materialize`, `BorrowRefArguments`, `BorrowViewResult`,
-    `ConstructCollection`, `ConstructArrayLiteral`, `ParamValue`,
-    `CallableCaptureAccesses`, and `PointerToPlace`.
-  - Deletes `materialized_borrow_owner` and
-    `materialized_borrow_mutability`.
-  - Sites:
-    - their 19 MIR call sites (`calls.rs` 8, `lower_stmt.rs`, `entry.rs`,
-      `facts.rs`, `call_results.rs`, `mir.rs`);
-    - `Flatten::materialize_borrow_slot`;
-    - the 21 `materialized:` sites in `checked.rs` and the 9 in
-      `checked/rewrite_types.rs`;
-    - the checker's 5 `MaterializeBorrowSource` builders.
-  - Done when no adjustment carries an owner, and `emit-mir` of the
-    `assign_*_view_temporary_*` fixtures is unchanged.
-  - Depends on R2709, which builds the wrapping mechanism.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2712 Copies, borrows, and transfers are adjustments, not ops**
 
   A place copied into an owning context, a borrowed reference, a

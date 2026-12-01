@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A temporary a borrow holds in a hidden slot is now an operation of its
+  own: the seal wraps the held value in an `ImplicitOp::MaterializeTemporary`
+  node naming the slot's owner and how it is lent, as upstream holds an
+  rvalue in a slot for as long as its borrower lives. The check records
+  the slot apart from the occurrence's other operation, so
+  `MaterializeBorrowSource` and the `materialized` owner field of seven
+  other adjustments and of a literal's materialization are gone. The
+  package format is `mojito-package 302`. Output is unchanged (R2711).
+
 - An `@implicit` constructor conversion is now one operation: the seal
   wraps the converted operand in an `ImplicitOp::Construct` node holding
   the constructor, the result type, its arguments, what it raises, the

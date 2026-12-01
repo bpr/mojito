@@ -1173,7 +1173,6 @@ impl Checker {
                 span.clone(),
                 SemanticAdjustment::PointerToPlace {
                     mutable: mutability.known() == Some(true),
-                    materialized: None,
                 },
             );
             Ok(RefTy {
@@ -1264,7 +1263,6 @@ impl Checker {
                 span,
                 SemanticAdjustment::PointerToPlace {
                     mutable: mutability == Mutability::Mutable,
-                    materialized: None,
                 },
             );
             return Ok(RefTy {

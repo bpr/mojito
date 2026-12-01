@@ -510,13 +510,7 @@ impl Checker {
             .param_context
             .constant(CtValue::Index(op.value()))
             .map_err(|error| TypeError::Unsupported(error.to_string()))?;
-        self.record_at(span.clone()).adjustment = Some(Box::new(
-            mojito_checked::checked::SemanticAdjustment::ParamValue {
-                value,
-                materialized: None,
-                literal_target: None,
-            },
-        ));
+        self.record_param_read(span.clone(), value, None);
         Ok(TyKind::Index.into())
     }
 
@@ -576,7 +570,6 @@ impl Checker {
                     .param_context
                     .op(op, &[string])
                     .map_err(|error| TypeError::Unsupported(error.to_string()))?,
-                materialized: None,
                 literal_target: None,
             },
             Err(_) => mojito_checked::checked::SemanticAdjustment::MlirOp {

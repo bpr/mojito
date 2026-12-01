@@ -682,13 +682,14 @@ pub enum ImplicitOp {
     IndexOf { method: String },
     /// An exact, compile-time-only numeric literal materialized into its
     /// runtime scalar type `target`. Literal arithmetic is unbounded; the
-    /// scalar has fixed-width semantics. A borrow of the materialized value
-    /// (a `ref` parameter, a pack origin a call's result names) holds it in
-    /// the hidden slot of the `materialized` owner.
-    Materialize {
-        target: Ty,
-        materialized: Option<mojito_types::origin::OwnerId>,
-    },
+    /// scalar has fixed-width semantics.
+    Materialize { target: Ty },
+    /// A temporary (non-place) value a borrow needs a place of, held in the
+    /// hidden slot of the anonymous owner `owner` for as long as its
+    /// borrower lives, as upstream's temporary lifetime extension holds an
+    /// rvalue in a stack slot. `mutable` is the capability the slot is lent
+    /// with. The value keeps its operand's type.
+    MaterializeTemporary(MaterializedTemporary),
     /// `rebind[dest](x)` over an operand of type `operand`, which only a
     /// generator holds, as upstream's `emitRebindOpIfNeeded`: MIR reads the
     /// operand as a value at `dest` through a value rebind, or retypes its
@@ -705,16 +706,31 @@ pub enum ImplicitOp {
 }
 
 impl ImplicitOp {
-    /// The type of the value the operation leaves.
-    pub fn result_ty(&self) -> Ty {
+    /// The type of the value the operation leaves: `None` when it is its
+    /// operand's.
+    pub fn result_ty(&self) -> Option<Ty> {
         match self {
-            Self::Construct(conversion) => conversion.ty.clone(),
-            Self::Inflate { ty, .. } | Self::Materialize { target: ty, .. } => ty.clone(),
-            Self::IndexOf { .. } => Ty::int(),
-            Self::Rebind { dest, .. } => dest.clone(),
-            Self::Truthy(_) => Ty::bool(),
+            Self::Construct(conversion) => Some(conversion.ty.clone()),
+            Self::Inflate { ty, .. } | Self::Materialize { target: ty } => Some(ty.clone()),
+            Self::IndexOf { .. } => Some(Ty::int()),
+            Self::Rebind { dest, .. } => Some(dest.clone()),
+            Self::Truthy(_) => Some(Ty::bool()),
+            Self::MaterializeTemporary(_) => None,
         }
     }
+}
+
+/// The hidden slot a temporary is held in ([`ImplicitOp::MaterializeTemporary`]):
+/// the anonymous owner the check minted for it, and the capability its
+/// borrowers need.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MaterializedTemporary {
+    pub owner: mojito_types::origin::OwnerId,
+    /// Whether the slot is lent mutably. Materializing does not change what
+    /// a loan permits: a read receiver (`String("a").codepoints()`) lends
+    /// the slot immutably, so a second view of the same temporary coexists
+    /// with the first as it would over a named local.
+    pub mutable: bool,
 }
 
 /// An `@implicit` constructor conversion ([`ImplicitOp::Construct`]).
@@ -918,36 +934,11 @@ pub enum SemanticAdjustment {
     /// keyword argument lending exactly as a positional one does.
     BorrowRefArguments {
         arguments: Vec<(CheckedCallArgumentSource, bool)>,
-        /// The same call as a temporary receiver of a `ref[self]`-returning
-        /// method (`FormatStruct(writer, "P").params(...)`): it is also a
-        /// materialized borrow source (see `MaterializeBorrowSource`), and
-        /// one span carries one adjustment.
-        materialized: Option<mojito_types::origin::OwnerId>,
-    },
-    /// A temporary (non-place) expression bound to a `ref [origin]` parameter
-    /// or `ref` binding: the checker materializes it as an anonymous owned
-    /// binding with this identity, and lowering stores the value in a hidden
-    /// frame slot registered under the same owner so the borrow has a real
-    /// place (upstream's temporary lifetime extension — the temporary lives as
-    /// long as its borrower).
-    MaterializeBorrowSource {
-        owner: mojito_types::origin::OwnerId,
-        /// The capability the borrow that forced the materialization needs.
-        /// Materializing must not change what the loan permits: a read
-        /// receiver (`String("a").codepoints()`) lends the hidden slot
-        /// immutably, so a second view of the same temporary coexists with
-        /// the first exactly as it would over a named local.
-        mutable: bool,
     },
     /// A call or subscript result that is itself a borrowed view (a Span
     /// sub-slice, a view-returning method): the result binding inherits its
     /// receiver's and lending arguments' loans.
     BorrowViewResult {
-        /// The same result as a temporary receiver of a `ref self` method
-        /// (`it.peek_next().value()`): it is also a materialized borrow
-        /// source (see `MaterializeBorrowSource`), and one span carries one
-        /// adjustment.
-        materialized: Option<mojito_types::origin::OwnerId>,
         /// The owned-interior tags the selected callee's return origin names
         /// below its receiver (`s.rstrip()` names `bytes`); empty when the
         /// result's origin is the receiver itself.
@@ -1007,11 +998,8 @@ pub enum SemanticAdjustment {
     /// call. The checker derives these from the selected callable and any
     /// non-escaping callable arguments; MIR translates stable owner identities
     /// to function-local slots and loan analysis treats them as call effects.
-    /// `materialized` is the hidden owner of the call's result when a borrow
-    /// of the temporary (a reference-returning method on it) needs a place.
     CallableCaptureAccesses {
         captures: Vec<mojito_types::origin::CaptureOrigin>,
-        materialized: Option<mojito_types::origin::OwnerId>,
     },
     /// Every compile-time argument a call of a generic `def` or a
     /// construction solved, in declaration order
@@ -1029,7 +1017,7 @@ pub enum SemanticAdjustment {
     /// `a OP b` answered by the right operand's reflected dunder (`1 + m`
     /// → `m.__radd__(1)`): MIR swaps the operands and `BinOp.resolved`
     /// names the reflected method. A node flag, so the result may also be
-    /// a materialized borrow source.
+    /// a materialized temporary.
     ReflectedOperator,
     /// The dunder each link of a chained comparison (`a < b < c`) selected,
     /// in link order: MIR lowers every link as its lone operator's call.
@@ -1153,10 +1141,6 @@ pub enum SemanticAdjustment {
     /// parameter attribute, never a read of the whole struct.
     ParamValue {
         value: mojito_types::param_expr::ParamExpr,
-        /// The same read as a borrowed temporary (`show(q.i)`): it is also a
-        /// materialized borrow source (see `MaterializeBorrowSource`), and
-        /// one span carries one adjustment.
-        materialized: Option<mojito_types::origin::OwnerId>,
         /// The type a literal value (`comptime K = 3`) converts to where it
         /// is used (`SIMD[dt, w](1) * K`): upstream's implicit literal
         /// conversion applies at the use, and the alias stays the literal.
@@ -1203,10 +1187,6 @@ pub enum SemanticAdjustment {
         /// to `None` after the display's elements (`__list_literal__`,
         /// `__set_literal__`); `None` for any other constructor.
         marker: Option<String>,
-        /// The same display as a temporary receiver of a `ref self` method
-        /// (`(1, 2)[0]`): it is also a materialized borrow source (see
-        /// `MaterializeBorrowSource`), and one span carries one adjustment.
-        materialized: Option<mojito_types::origin::OwnerId>,
         /// A dictionary display's literal constructor: the display is
         /// `Dict(keys=[k…], values=[v…], __dict_literal__=None)`, built
         /// from the key and value lists rather than by insertion.
@@ -1219,10 +1199,6 @@ pub enum SemanticAdjustment {
     ConstructArrayLiteral {
         target: Ty,
         constructor: String,
-        /// The same display as a temporary receiver of a `ref self` method
-        /// (`[1, 2][0]`): it is also a materialized borrow source (see
-        /// `MaterializeBorrowSource`), and one span carries one adjustment.
-        materialized: Option<mojito_types::origin::OwnerId>,
     },
     /// Read the index of an `enum` storage's active case
     /// (`storage.get_discriminant()`), as upstream reads its
@@ -1397,10 +1373,6 @@ pub enum SemanticAdjustment {
     /// handle and erases the origin.
     PointerToPlace {
         mutable: bool,
-        /// The pointer as the holder of a dereference place
-        /// (`Pointer(to=x)[]`): also a materialized borrow source (see
-        /// `MaterializeBorrowSource`), and one span carries one adjustment.
-        materialized: Option<mojito_types::origin::OwnerId>,
     },
     /// `__get_litref_as_mvalue(r)`: the place the `!lit.ref` `r` refers
     /// to, which is the reference `r` already is. The call's
@@ -4302,22 +4274,36 @@ impl CheckedTables {
         id
     }
 
-    /// The anonymous owner the temporary of node `id` materializes as: a
-    /// literal's materialization's, which a borrow holds in a slot, and
-    /// otherwise its adjustments' ([`adjusted_borrow_owner`]), those of
-    /// the node any other implicit operation applies to.
-    pub fn materialized_borrow_owner(
-        &self,
-        id: CheckedNodeId,
-    ) -> Option<mojito_types::origin::OwnerId> {
-        let node = self.expression(id)?;
-        match &node.op {
-            CheckedOp::Implicit {
-                op: ImplicitOp::Materialize { materialized, .. },
+    /// The node whose value a temporary's slot at `id` holds
+    /// ([`ImplicitOp::MaterializeTemporary`]): `id` itself when it is no
+    /// such slot.
+    pub fn held(&self, id: CheckedNodeId) -> CheckedNodeId {
+        match self.expression(id) {
+            Some(CheckedExpr {
+                op:
+                    CheckedOp::Implicit {
+                        op: ImplicitOp::MaterializeTemporary(_),
+                        operand,
+                    },
                 ..
-            } => *materialized,
-            CheckedOp::Implicit { operand, .. } => self.materialized_borrow_owner(*operand),
-            _ => adjusted_borrow_owner(&node.adjustments),
+            }) => *operand,
+            _ => id,
+        }
+    }
+
+    /// The hidden slot node `id`'s temporary is held in: the
+    /// [`ImplicitOp::MaterializeTemporary`] among `id` and the implicit
+    /// operations under it.
+    pub fn materialized_temporary(&self, mut id: CheckedNodeId) -> Option<MaterializedTemporary> {
+        loop {
+            match &self.expression(id)?.op {
+                CheckedOp::Implicit {
+                    op: ImplicitOp::MaterializeTemporary(temporary),
+                    ..
+                } => return Some(*temporary),
+                CheckedOp::Implicit { operand, .. } => id = *operand,
+                _ => return None,
+            }
         }
     }
 
@@ -5775,14 +5761,19 @@ pub(crate) fn expression_node(
 }
 
 /// The implicit operations the check's `facts` at a node apply to its
-/// value, innermost first: an `@implicit` constructor's conversion, a
-/// function's inflation, a literal's materialization, or an index
-/// normalization; then a `rebind`; then a truthiness test. A literal's
-/// materialization applies only to a node of literal type that nothing
-/// else converts or borrows.
+/// value, innermost first: a literal's materialization; then the hidden
+/// slot a borrowed temporary is held in; then an `@implicit` constructor's
+/// conversion, a function's inflation, or an index normalization; then a
+/// `rebind`; then a truthiness test. A literal's materialization applies
+/// only to a node of literal type that nothing else converts or borrows,
+/// and a literal not materialized at its own node holds no temporary.
 pub(crate) fn implicit_ops(facts: &NodeFacts) -> Vec<ImplicitOp> {
     let conversion = facts.implicit_conversion.clone().map(ImplicitOp::Construct);
     let index = facts.index_normalization.as_ref();
+    let literal = matches!(
+        facts.implicit_operation.as_deref(),
+        Some(ImplicitOp::Materialize { .. })
+    );
     let operation = facts
         .implicit_operation
         .as_deref()
@@ -5796,6 +5787,14 @@ pub(crate) fn implicit_ops(facts: &NodeFacts) -> Vec<ImplicitOp> {
             _ => true,
         })
         .cloned();
+    let (materialization, operation) = match operation {
+        Some(materialize @ ImplicitOp::Materialize { .. }) => (Some(materialize), None),
+        operation => (None, operation),
+    };
+    let temporary = facts
+        .materialized_temporary
+        .filter(|_| !literal || materialization.is_some())
+        .map(ImplicitOp::MaterializeTemporary);
     let rebind = facts
         .rebind_assertion
         .as_ref()
@@ -5807,8 +5806,10 @@ pub(crate) fn implicit_ops(facts: &NodeFacts) -> Vec<ImplicitOp> {
     let truthy = facts
         .truthiness_condition
         .then(|| ImplicitOp::Truthy(facts.truthiness_call.clone()));
-    conversion
+    materialization
         .into_iter()
+        .chain(temporary)
+        .chain(conversion)
         .chain(operation)
         .chain(index.map(|method| ImplicitOp::IndexOf {
             method: method.clone(),
@@ -5820,17 +5821,25 @@ pub(crate) fn implicit_ops(facts: &NodeFacts) -> Vec<ImplicitOp> {
 
 /// The node `id` of implicit operation `op` on `operand`'s value, at the
 /// operand's location ([`CheckedOp::Implicit`]). A `rebind` of a place is
-/// the place retyped. The binding a value initializes is the one its
-/// operations' value initializes.
+/// the place retyped, and a temporary's slot holds its operand's value at
+/// its type. The binding a value initializes is the one its operations'
+/// value initializes.
 pub(crate) fn implicit_node(
     id: CheckedNodeId,
     op: ImplicitOp,
     operand: &CheckedExpr,
 ) -> CheckedExpr {
-    let ty = op.result_ty();
+    let ty = op.result_ty().or_else(|| operand.ty.clone());
     let category = match (&op, operand.category) {
         (ImplicitOp::Rebind { .. }, ValueCategory::Place) => ValueCategory::Place,
+        (ImplicitOp::MaterializeTemporary(_), category) => category,
         _ => ValueCategory::Value,
+    };
+    let place_ty = match &op {
+        ImplicitOp::MaterializeTemporary(_) => operand.place_ty.clone(),
+        _ => (category == ValueCategory::Place)
+            .then(|| ty.clone())
+            .flatten(),
     };
     CheckedExpr {
         id,
@@ -5842,8 +5851,8 @@ pub(crate) fn implicit_node(
         source: operand.source.clone(),
         syntax_id: operand.syntax_id,
         category,
-        place_ty: (category == ValueCategory::Place).then(|| ty.clone()),
-        ty: Some(ty),
+        place_ty,
+        ty,
         binding_ty: operand.binding_ty.clone(),
         binding: None,
         effects: EffectFacts::default(),
@@ -6349,86 +6358,6 @@ fn node_adjustments(facts: &NodeFacts, op: &CheckedOp) -> Vec<SemanticAdjustment
     adjustments
 }
 
-/// The declarations of `statements`, then of each trait member's.
-/// The capability a materialized temporary's hidden slot is lent with.
-///
-/// For the adjustments [`materialized_borrow_owner`] accepts: a
-/// `MaterializeBorrowSource` records what its borrow needs; a view
-/// construction lends mutably when any `ref` argument does; a parameter
-/// read lends immutably; a view result keeps the conservative mutable loan.
-pub fn materialized_borrow_mutability(adjustments: &[SemanticAdjustment]) -> bool {
-    adjustments
-        .iter()
-        .find_map(|adjustment| match adjustment {
-            SemanticAdjustment::MaterializeBorrowSource { mutable, .. } => Some(*mutable),
-            SemanticAdjustment::BorrowRefArguments {
-                arguments,
-                materialized: Some(_),
-            } => Some(arguments.iter().any(|(_, mutable)| *mutable)),
-            SemanticAdjustment::BorrowViewResult {
-                materialized: Some(_),
-                ..
-            }
-            | SemanticAdjustment::ConstructCollection {
-                materialized: Some(_),
-                ..
-            }
-            | SemanticAdjustment::ConstructArrayLiteral {
-                materialized: Some(_),
-                ..
-            } => Some(true),
-            SemanticAdjustment::ParamValue {
-                materialized: Some(_),
-                ..
-            } => Some(false),
-            _ => None,
-        })
-        .unwrap_or(true)
-}
-
-/// The anonymous owner a temporary expression materializes as, among its
-/// `adjustments` ([`CheckedTables::materialized_borrow_owner`]).
-///
-/// A `MaterializeBorrowSource`, or a `BorrowRefArguments` construction or
-/// `BorrowViewResult` view that is also a borrow source; `None` when the
-/// expression is not materialized.
-pub fn adjusted_borrow_owner(
-    adjustments: &[SemanticAdjustment],
-) -> Option<mojito_types::origin::OwnerId> {
-    adjustments.iter().find_map(|adjustment| match adjustment {
-        SemanticAdjustment::MaterializeBorrowSource { owner, .. } => Some(*owner),
-        SemanticAdjustment::BorrowRefArguments {
-            materialized: Some(owner),
-            ..
-        }
-        | SemanticAdjustment::BorrowViewResult {
-            materialized: Some(owner),
-            ..
-        }
-        | SemanticAdjustment::ConstructCollection {
-            materialized: Some(owner),
-            ..
-        }
-        | SemanticAdjustment::ConstructArrayLiteral {
-            materialized: Some(owner),
-            ..
-        }
-        | SemanticAdjustment::ParamValue {
-            materialized: Some(owner),
-            ..
-        }
-        | SemanticAdjustment::PointerToPlace {
-            materialized: Some(owner),
-            ..
-        }
-        | SemanticAdjustment::CallableCaptureAccesses {
-            materialized: Some(owner),
-            ..
-        } => Some(*owner),
-        _ => None,
-    })
-}
-
 /// Write `map` sorted by key, so a record encodes the same bytes in every
 /// build.
 fn sorted<V: serde::Serialize, S: serde::Serializer>(
@@ -6525,6 +6454,9 @@ node_facts! {
         /// value as an operation of its own: a literal's materialization
         /// or a function's inflation ([`implicit_ops`]).
         implicit_operation: Box<ImplicitOp>,
+        /// The hidden slot the occurrence's temporary is held in for a
+        /// borrow of it ([`ImplicitOp::MaterializeTemporary`]).
+        materialized_temporary: MaterializedTemporary,
         parameterized_method_call: Vec<mojito_types::types::ParamDecl>,
         /// See [`SemanticAdjustment::ReflectedField`].
         reflected_field: ReflectedFieldStep,
@@ -6625,17 +6557,12 @@ node_facts! {
 }
 
 impl NodeFacts {
-    /// The anonymous owner the occurrence's temporary materializes as: its
-    /// operation record's ([`adjusted_borrow_owner`]), else its literal's
-    /// materialization's.
+    /// The anonymous owner the occurrence's temporary materializes as
+    /// ([`Self::materialized_temporary`]).
     pub fn materialized_owner(&self) -> Option<mojito_types::origin::OwnerId> {
-        self.adjustment
-            .as_deref()
-            .and_then(|adjustment| adjusted_borrow_owner(std::slice::from_ref(adjustment)))
-            .or(match self.implicit_operation.as_deref() {
-                Some(ImplicitOp::Materialize { materialized, .. }) => *materialized,
-                _ => None,
-            })
+        self.materialized_temporary
+            .as_ref()
+            .map(|temporary| temporary.owner)
     }
 
     /// The target the check materializes the occurrence's literal to.

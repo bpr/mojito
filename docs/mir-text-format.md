@@ -1488,6 +1488,12 @@ An `@implicit` constructor conversion is a checked node of its own too,
 checked adjustments on its operand. The text is unchanged; the package
 format moves to `mojito-package 301` (R2710).
 
+A temporary a borrow holds in a hidden slot is a checked node of its own,
+`ImplicitOp::MaterializeTemporary` over a `MaterializedTemporary` (the
+slot's owner and lend), where the owner was a field of eight checked
+adjustments. The text is unchanged; the package format moves to
+`mojito-package 302` (R2711).
+
 Schema 1.247 writes a binder no argument decides as its declaration
 reference, `ct_expr(param_decl_ref { … })`, as upstream's undecided
 parameter is its `#kgen.param.decl.ref`, where it was a `ct_deferred`

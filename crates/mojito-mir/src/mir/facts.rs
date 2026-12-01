@@ -614,11 +614,11 @@ impl<'a> Node<'a> {
             })
     }
 
-    /// Whether this node reads a parameter value the check recorded with no
-    /// materialized borrow source of its own (a module constant), which
-    /// lowers as a value wherever it stands.
+    /// Whether this node reads a parameter value the check recorded that no
+    /// temporary's slot holds (a module constant), which lowers as a value
+    /// wherever it stands.
     pub(super) fn constant_param_value(self) -> bool {
-        constant_param_value(self.adjustments())
+        param_value(self.adjustments()) && self.materialized().is_none()
     }
 
     /// The field step a `reflect[T].field_ref[idx](s)` reference takes into
@@ -991,13 +991,12 @@ impl<'a> Flatten<'a> {
         // as long as the borrower, upstream's temporary-lifetime rule. The
         // slot is lent with the capability the checker recorded, so the loan
         // permits what it would over a named local.
-        let adjustments = node.adjustments();
-        if let Some(owner) = node.materialized_owner()
-            && let Some(var) = self.owner_vars.get(&owner).copied()
+        if let Some(temporary) = node.materialized()
+            && let Some(var) = self.owner_vars.get(&temporary.owner).copied()
         {
             return vec![MirLoan {
                 place: MirPlace::root(var, self.var_types.get(&var).cloned()),
-                mutable: mojito_checked::checked::materialized_borrow_mutability(adjustments),
+                mutable: temporary.mutable,
                 interior: None,
                 shared: false,
                 setup: false,

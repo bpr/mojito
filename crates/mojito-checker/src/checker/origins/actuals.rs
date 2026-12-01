@@ -321,17 +321,33 @@ impl Checker {
         let Some(facts) = records.get_mut(&expr.source_span()) else {
             return;
         };
-        match facts.adjustment.as_deref_mut() {
-            Some(mojito_checked::checked::SemanticAdjustment::MaterializeBorrowSource {
-                ..
-            }) => {
-                facts.adjustment = None;
-            }
-            Some(mojito_checked::checked::SemanticAdjustment::ParamValue {
-                materialized, ..
-            }) => *materialized = None,
-            _ => {}
+        if matches!(
+            facts.adjustment.as_deref(),
+            None | Some(mojito_checked::checked::SemanticAdjustment::ParamValue { .. })
+        ) {
+            facts.materialized_temporary = None;
         }
+    }
+
+    /// Record `value` as the parameter constant read at `span`, converted
+    /// to `literal_target` where it is used. A read recorded anew is the
+    /// constant itself: a slot a borrow held an earlier record's read in
+    /// goes with that record, and the borrow materializes the read again
+    /// ([`Self::materialize_borrow_owner`]).
+    pub(in crate::checker) fn record_param_read(
+        &self,
+        span: SourceSpan,
+        value: mojito_types::param_expr::ParamExpr,
+        literal_target: Option<Ty>,
+    ) {
+        let mut record = self.record_at(span);
+        record.materialized_temporary = None;
+        record.adjustment = Some(Box::new(
+            mojito_checked::checked::SemanticAdjustment::ParamValue {
+                value,
+                literal_target,
+            },
+        ));
     }
 
     /// Whether the check compiled `expr` to its parameter value: a
@@ -496,92 +512,67 @@ impl Checker {
     }
 
     /// The anonymous owner a temporary expression materializes as when a
-    /// borrow needs a place: minted once per source span and recorded as a
-    /// `MaterializeBorrowSource` adjustment (or on a view construction's own
-    /// `BorrowRefArguments`, or a view result's `BorrowViewResult`, whose
-    /// owner rides on that adjustment). Idempotent
-    /// across re-inference. Rejects when another adjustment already owns the
-    /// span's lowering contract.
+    /// borrow needs a place: minted once per source span and recorded as
+    /// the slot the occurrence's value is held in
+    /// ([`mojito_checked::checked::ImplicitOp::MaterializeTemporary`]).
+    /// Idempotent across re-inference.
+    ///
+    /// The slot is lent with the capability the borrow needs, raised by a
+    /// second borrow rather than minting a rival owner. A view construction
+    /// lends it mutably when any `ref` argument does, a parameter constant
+    /// immutably, and a literal, a display, a view result, a pointer, or a
+    /// call with environment accesses mutably. An occurrence that is any
+    /// other operation (a resolved callable, a variant op) is not
+    /// materialized: the borrow is rejected, and a caller probing for a
+    /// place falls back from the rejection.
     pub(in crate::checker) fn materialize_borrow_owner(
         &self,
         expr: &Expr,
         mutable: bool,
     ) -> Result<mojito_types::origin::OwnerId, TypeError> {
+        use mojito_checked::checked::{ImplicitOp, MaterializedTemporary, SemanticAdjustment};
         // Sugar the checker spells as a construction (a value pack read as
         // its `ParameterList`) materializes that construction.
         if let Some(construction) = self.spelled_construction(expr) {
             return self.materialize_borrow_owner(&construction, mutable);
         }
         let mut record = self.record_at(expr.source_span());
-        if record.adjustment.is_none()
-            && let Some(mojito_checked::checked::ImplicitOp::Materialize { materialized, .. }) =
-                record.implicit_operation.as_deref_mut()
-        {
-            if let Some(owner) = materialized {
-                return Ok(*owner);
+        let lent = match (
+            record.adjustment.as_deref(),
+            record.implicit_operation.as_deref(),
+        ) {
+            (None, Some(ImplicitOp::Materialize { .. })) => Some(true),
+            (None, _) => None,
+            (Some(SemanticAdjustment::BorrowRefArguments { arguments }), _) => {
+                Some(arguments.iter().any(|(_, mutable)| *mutable))
             }
-            let owner = self.temporary_owner(expr)?;
-            *materialized = Some(owner);
-            return Ok(owner);
-        }
-        match record.adjustment.as_deref_mut() {
-            Some(mojito_checked::checked::SemanticAdjustment::MaterializeBorrowSource {
-                owner,
-                mutable: established,
-            }) => {
-                // One span, one hidden slot: a second borrow of the same
-                // temporary raises the slot's capability rather than minting
-                // a rival owner.
-                *established = *established || mutable;
-                Ok(*owner)
-            }
-            Some(
-                mojito_checked::checked::SemanticAdjustment::BorrowRefArguments {
-                    materialized,
-                    ..
-                }
-                | mojito_checked::checked::SemanticAdjustment::BorrowViewResult {
-                    materialized, ..
-                }
-                | mojito_checked::checked::SemanticAdjustment::ConstructCollection {
-                    materialized,
-                    ..
-                }
-                | mojito_checked::checked::SemanticAdjustment::ConstructArrayLiteral {
-                    materialized,
-                    ..
-                }
-                | mojito_checked::checked::SemanticAdjustment::ParamValue { materialized, .. }
-                | mojito_checked::checked::SemanticAdjustment::PointerToPlace {
-                    materialized, ..
-                }
-                | mojito_checked::checked::SemanticAdjustment::CallableCaptureAccesses {
-                    materialized,
-                    ..
-                },
-            ) => {
-                if let Some(owner) = materialized {
-                    Ok(*owner)
-                } else {
-                    let owner = self.temporary_owner(expr)?;
-                    *materialized = Some(owner);
-                    Ok(owner)
-                }
-            }
-            Some(_) => Err(TypeError::Unsupported(
-                "reference binding to a non-place expression".to_string(),
-            )),
-            None => {
-                let owner = self.temporary_owner(expr)?;
-                record.adjustment = Some(Box::new(
-                    mojito_checked::checked::SemanticAdjustment::MaterializeBorrowSource {
-                        owner,
-                        mutable,
-                    },
+            (
+                Some(
+                    SemanticAdjustment::BorrowViewResult { .. }
+                    | SemanticAdjustment::ConstructCollection { .. }
+                    | SemanticAdjustment::ConstructArrayLiteral { .. }
+                    | SemanticAdjustment::PointerToPlace { .. }
+                    | SemanticAdjustment::CallableCaptureAccesses { .. },
+                ),
+                _,
+            ) => Some(true),
+            (Some(SemanticAdjustment::ParamValue { .. }), _) => Some(false),
+            (Some(_), _) => {
+                return Err(TypeError::Unsupported(
+                    "reference binding to a non-place expression".to_string(),
                 ));
-                Ok(owner)
             }
+        };
+        if let Some(temporary) = &mut record.materialized_temporary {
+            temporary.mutable = lent.unwrap_or(temporary.mutable || mutable);
+            return Ok(temporary.owner);
         }
+        let owner = self.temporary_owner(expr)?;
+        record.materialized_temporary = Some(MaterializedTemporary {
+            owner,
+            mutable: lent.unwrap_or(mutable),
+        });
+        Ok(owner)
     }
 
     /// The hidden slot the temporary `expr` materializes as: minted once
@@ -601,20 +592,18 @@ impl Checker {
         Ok(owner)
     }
 
-    /// Record a pointer-valued adjustment (`PointerToPlace`) at `span`, keeping the hidden holder an earlier inference of the span
-    /// materialized for a dereference of it.
+    /// Record a pointer-valued adjustment (`PointerToPlace`) at `span`. A
+    /// slot an earlier inference of the span held the pointer in for a
+    /// dereference of it is lent as a pointer's is
+    /// ([`Self::materialize_borrow_owner`]).
     pub(in crate::checker) fn record_pointer_adjustment(
         &self,
         span: SourceSpan,
-        mut adjustment: mojito_checked::checked::SemanticAdjustment,
+        adjustment: mojito_checked::checked::SemanticAdjustment,
     ) {
-        use mojito_checked::checked::SemanticAdjustment;
         let mut record = self.record_at(span);
-        if let Some(owner) = record.adjustment.as_deref().and_then(|established| {
-            mojito_checked::checked::adjusted_borrow_owner(std::slice::from_ref(established))
-        }) && let SemanticAdjustment::PointerToPlace { materialized, .. } = &mut adjustment
-        {
-            *materialized = Some(owner);
+        if let Some(temporary) = &mut record.materialized_temporary {
+            temporary.mutable = true;
         }
         record.adjustment = Some(Box::new(adjustment));
     }

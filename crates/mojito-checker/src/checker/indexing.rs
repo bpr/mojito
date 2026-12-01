@@ -1729,13 +1729,7 @@ impl Checker {
             && let Some(list) = self.type_list_operand(object)?
         {
             let value = self.param_context.list_length(&list).map_err(param_error)?;
-            self.record_at(span).adjustment = Some(Box::new(
-                mojito_checked::checked::SemanticAdjustment::ParamValue {
-                    value,
-                    materialized: None,
-                    literal_target: None,
-                },
-            ));
+            self.record_param_read(span, value, None);
             return Ok(Ty::int());
         }
         if let Some(read) = self.read_type_member(span.clone(), object, field) {
@@ -1756,13 +1750,7 @@ impl Checker {
             let value = value?;
             if let Some(ty) = value.meta().as_value().cloned() {
                 self.consume_parameter_read(object);
-                self.record_at(span).adjustment = Some(Box::new(
-                    mojito_checked::checked::SemanticAdjustment::ParamValue {
-                        value,
-                        materialized: None,
-                        literal_target: None,
-                    },
-                ));
+                self.record_param_read(span, value, None);
                 return Ok(ty);
             }
         }
@@ -2040,22 +2028,14 @@ impl Checker {
     /// Record `value` as the member read at `span`. A read re-inferred
     /// keeps the conversion its use already applied to the literal.
     pub(super) fn record_member_value(&self, span: SourceSpan, value: ParamExpr) {
-        let mut record = self.record_at(span);
-        let literal_target = match record.adjustment.as_deref() {
+        let literal_target = self.fact(&span, |facts| match facts.adjustment.as_deref() {
             Some(mojito_checked::checked::SemanticAdjustment::ParamValue {
                 value: recorded,
                 literal_target,
-                ..
-            }) if *recorded == value => literal_target.clone(),
+            }) if *recorded == value => literal_target.as_ref(),
             _ => None,
-        };
-        record.adjustment = Some(Box::new(
-            mojito_checked::checked::SemanticAdjustment::ParamValue {
-                value,
-                materialized: None,
-                literal_target,
-            },
-        ));
+        });
+        self.record_param_read(span, value, literal_target);
     }
 
     /// A dtype constant read as a value: the `dtype` of a `SIMD` type operand
@@ -2300,9 +2280,7 @@ impl Checker {
 
     /// Record that the view-typed (`result`) subscript at `span` stays
     /// borrowed from its receiver's sources: its binding inherits the
-    /// receiver's loans instead of owning fresh storage. Re-inference keeps
-    /// an owner a `ref self` consumer already minted for this view
-    /// temporary.
+    /// receiver's loans instead of owning fresh storage.
     fn record_borrowed_view_result(&self, span: &SourceSpan, result: &Ty) {
         // A referent the getter returns by reference is no view, whatever
         // loans its type carries.
@@ -2312,17 +2290,8 @@ impl Checker {
         if returns_reference || !self.type_carries_loans(result) {
             return;
         }
-        let mut record = self.record_at(span.clone());
-        let materialized = match record.adjustment.as_deref() {
-            Some(mojito_checked::checked::SemanticAdjustment::BorrowViewResult {
-                materialized,
-                ..
-            }) => *materialized,
-            _ => None,
-        };
-        record.adjustment = Some(Box::new(
+        self.record_at(span.clone()).adjustment = Some(Box::new(
             mojito_checked::checked::SemanticAdjustment::BorrowViewResult {
-                materialized,
                 interior: Vec::new(),
             },
         ));

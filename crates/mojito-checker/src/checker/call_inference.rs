@@ -1485,7 +1485,6 @@ impl Checker {
                 .get_or_insert_with(|| {
                     Box::new(
                         mojito_checked::checked::SemanticAdjustment::BorrowViewResult {
-                            materialized: None,
                             interior: Vec::new(),
                         },
                     )

@@ -1223,6 +1223,10 @@ mod tests {
 
     #[test]
     fn an_operands_implicit_operations_wrap_it_innermost_first() {
+        let temporary = crate::checked::MaterializedTemporary {
+            owner: mojito_types::origin::OwnerId(7),
+            mutable: false,
+        };
         let mut syntax = Syntax::default();
         let literal = syntax.expr(ExprKind::Int(5u64.into()));
         let statement = syntax.stmt(StmtKind::Expr(literal.clone()));
@@ -1233,10 +1237,8 @@ mod tests {
             literal.source_span(),
             NodeFacts {
                 ty: Some(Ty::int_literal_of(&5u64.into())),
-                implicit_operation: Some(Box::new(ImplicitOp::Materialize {
-                    target: Ty::int(),
-                    materialized: None,
-                })),
+                implicit_operation: Some(Box::new(ImplicitOp::Materialize { target: Ty::int() })),
+                materialized_temporary: Some(temporary),
                 truthiness_condition: true,
                 ..NodeFacts::default()
             },
@@ -1261,22 +1263,34 @@ mod tests {
                 ),
                 (
                     CheckedOp::Implicit {
-                        op: ImplicitOp::Truthy(None),
+                        op: ImplicitOp::MaterializeTemporary(held),
                         operand: CheckedNodeId(1),
+                    },
+                    Some(slot),
+                    _,
+                ),
+                (
+                    CheckedOp::Implicit {
+                        op: ImplicitOp::Truthy(None),
+                        operand: CheckedNodeId(2),
                     },
                     Some(truth),
                     span,
                 ),
-            ] if *materialized == Ty::int() && *truth == Ty::bool() && *span == literal.span
+            ] if *materialized == Ty::int()
+                && *held == temporary
+                && *slot == Ty::int()
+                && *truth == Ty::bool()
+                && *span == literal.span
         ));
         assert!(matches!(
             sealed.statements.last().map(|statement| &statement.op),
-            Some(CheckedStmtOp::Expr(CheckedNodeId(2)))
+            Some(CheckedStmtOp::Expr(CheckedNodeId(3)))
         ));
     }
 
     #[test]
-    fn a_materialization_of_a_value_not_of_literal_type_is_no_operation() {
+    fn a_materialization_of_a_value_not_of_literal_type_is_no_operation_and_holds_nothing() {
         let mut syntax = Syntax::default();
         let name = syntax.expr(ExprKind::Identifier("n".to_string()));
         let statement = syntax.stmt(StmtKind::Expr(name.clone()));
@@ -1287,10 +1301,11 @@ mod tests {
             name.source_span(),
             NodeFacts {
                 ty: Some(Ty::int()),
-                implicit_operation: Some(Box::new(ImplicitOp::Materialize {
-                    target: Ty::int(),
-                    materialized: None,
-                })),
+                implicit_operation: Some(Box::new(ImplicitOp::Materialize { target: Ty::int() })),
+                materialized_temporary: Some(crate::checked::MaterializedTemporary {
+                    owner: mojito_types::origin::OwnerId(7),
+                    mutable: true,
+                }),
                 ..NodeFacts::default()
             },
         )]);

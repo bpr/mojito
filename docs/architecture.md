@@ -2174,10 +2174,13 @@ against its own element.
 
 Temporaries borrow for their statement through three anchors. A temporary
 receiver of a `ref[self]`-returning method is materialized like a temporary
-bound to a `ref` parameter (`materialized_reference_actual`; when the
-expression already carries `BorrowRefArguments` or a view result's
-`BorrowViewResult`, the owner rides on that adjustment's `materialized` slot,
-and `materialized_borrow_owner` is the one reader), and `lower_call_receiver`
+bound to a `ref` parameter (`materialized_reference_actual`, which records
+the slot as `NodeFacts::materialized_temporary` whatever other operation
+the occurrence carries; the seal wraps the occurrence's value, under any
+conversion of it, in an `ImplicitOp::MaterializeTemporary { owner, mutable }`
+node, upstream's temporary held in a slot for as long as its borrower lives,
+and MIR's handle of that node is its operand's holding the slot,
+`Node::materialized`), and `lower_call_receiver`
 stores it in its storage so the result handle roots at real frame
 storage. Every anchor binds the storage `Flatten::temporary_storage`
 (`mir/call_results.rs`) picks: a memory-only temporary's one call-result slot,
@@ -2192,7 +2195,7 @@ the slot (`it.peek_next().value()`). A conditional's result slot, which each arm
 into as upstream emits an arm into its destination buffer, holds each
 arm's loans, and the conditional lends their union. The slot is lent with the capability the
 borrow that forced the materialization needs, which
-`MaterializeBorrowSource` records and `materialized_borrow_mutability` reads:
+`MaterializedTemporary::mutable` records:
 materializing changes where the storage lives, never what the loan permits,
 so a read receiver's two views coexist exactly as they would over a named
 local. A borrow of a field chain over an owned temporary (`V(1).xs` at
@@ -3172,9 +3175,10 @@ value (`CheckedOp::Implicit` over an `ImplicitOp`: an `@implicit`
 constructor's conversion, `ImplicitOp::Construct` over one
 `ImplicitConstruct` holding its constructor, result type, arguments,
 error, literal parameter, materialization, source passing, and result
-convention; a literal's materialization, a function's inflation, an
+convention; a literal's materialization, the hidden slot a borrowed
+temporary is held in, a function's inflation, an
 index normalization, a `rebind`, and a truthiness test, innermost first, at the operand's
-location and typed by the operation's result), so the parent's operand
+location and typed by the operation's result, a slot by its operand's), so the parent's operand
 names the outermost, as upstream's emitter emits each such op on the
 operand's value, splices the check's desugars into every body, and
 numbers the nodes post-order, through the composition helpers in
@@ -3183,7 +3187,9 @@ numbers the nodes post-order, through the composition helpers in
 implicit operation by its op; until the facts left on its operand are
 ops of their own (`docs/implicit-operations-plan.md`), a wrapper's MIR
 handle reads its operand's remaining adjustments and checked type
-(`Node::core`). An occurrence the check emitted no node or op for is an
+(`Node::core`). A temporary's slot is no op MIR lowers on its own: its
+consumer stores the value there, so MIR's handle of the slot's node is its
+operand's carrying the slot (`Node::new`, `Node::materialized`). An occurrence the check emitted no node or op for is an
 `InvariantViolation` naming the first one, never a placeholder in the
 tables; a spelled-construction record on a sugar the seal does not
 replace is one too, so no emitted node reaches the tables as a record.
@@ -6893,7 +6899,7 @@ receiver's place), and a field of a reference-returning call's result is a
 place within the call's recorded result origin (`origin_place` reads its
 `ReferenceResult`). A `Pointer(...)` construction or a call whose pointer result has a
 tracked origin (a declared cast) is the holder of a dereference place
-through a `MaterializeBorrowSource` slot, which carries the call's loans.
+through an `ImplicitOp::MaterializeTemporary` slot, which carries the call's loans.
 A read of the bound pointer
 variable itself — a copy into another local, an annotated binding, or a call
 argument — is a plain `UseVar` value read of the stored handle, which both

@@ -821,20 +821,18 @@ impl Checker {
             return;
         }
         let value = self.param_context.intern(value);
-        let mut record = self.record_at(span);
-        let materialized = match record.adjustment.as_deref() {
-            Some(mojito_checked::checked::SemanticAdjustment::ParamValue {
-                materialized, ..
-            }) => *materialized,
-            _ => None,
-        };
-        record.adjustment = Some(Box::new(
-            mojito_checked::checked::SemanticAdjustment::ParamValue {
-                value,
-                materialized,
-                literal_target: None,
-            },
-        ));
+        let mut record = self.record_at(span.clone());
+        if let Some(mojito_checked::checked::SemanticAdjustment::ParamValue {
+            value: recorded,
+            literal_target,
+        }) = record.adjustment.as_deref_mut()
+        {
+            *recorded = value;
+            *literal_target = None;
+        } else {
+            drop(record);
+            self.record_param_read(span, value, None);
+        }
     }
 
     /// Element `index` of a reflected field-type list: a closed list selects

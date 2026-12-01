@@ -5404,12 +5404,12 @@ impl Checker {
         let mut record = self.record_at(index.source_span());
         if record.adjustment.is_none()
             && record.implicit_operation.is_none()
+            && record.materialized_temporary.is_none()
             && value.as_constant().is_none()
         {
             record.adjustment = Some(Box::new(
                 mojito_checked::checked::SemanticAdjustment::ParamValue {
                     value,
-                    materialized: None,
                     literal_target: None,
                 },
             ));
@@ -5909,13 +5909,7 @@ impl Checker {
         query: mojito_types::param_expr::PackQuery,
     ) {
         if pack.as_decl_ref().is_some() {
-            self.record_at(span).adjustment = Some(Box::new(
-                mojito_checked::checked::SemanticAdjustment::ParamValue {
-                    value: self.param_context.pack_query(pack, query),
-                    materialized: None,
-                    literal_target: None,
-                },
-            ));
+            self.record_param_read(span, self.param_context.pack_query(pack, query), None);
         }
     }
 
@@ -5930,13 +5924,7 @@ impl Checker {
     ) -> Result<(), TypeError> {
         if pack.as_decl_ref().is_some() {
             let value = self.pack_proposition_value(proposition)?;
-            self.record_at(span).adjustment = Some(Box::new(
-                mojito_checked::checked::SemanticAdjustment::ParamValue {
-                    value,
-                    materialized: None,
-                    literal_target: None,
-                },
-            ));
+            self.record_param_read(span, value, None);
         }
         Ok(())
     }

@@ -465,13 +465,10 @@ impl RewriteTypes for ImplicitOp {
                 ty.rewrite_types(rewrite);
                 signature.rewrite_types(rewrite);
             }
-            Self::Materialize {
-                target,
-                materialized: _,
-            } => target.rewrite_types(rewrite),
+            Self::Materialize { target } => target.rewrite_types(rewrite),
             Self::Truthy(call) => call.rewrite_types(rewrite),
             Self::Construct(conversion) => conversion.rewrite_types(rewrite),
-            Self::IndexOf { method: _ } => {}
+            Self::IndexOf { method: _ } | Self::MaterializeTemporary(_) => {}
         }
     }
 }
@@ -564,7 +561,6 @@ impl RewriteTypes for SemanticAdjustment {
             }
             Self::ParamValue {
                 value,
-                materialized: _,
                 literal_target,
             } => {
                 value.rewrite_types(rewrite);
@@ -589,7 +585,6 @@ impl RewriteTypes for SemanticAdjustment {
                 insert: _,
                 constructor: _,
                 marker: _,
-                materialized: _,
                 literal: _,
             } => {
                 target.rewrite_types(rewrite);
@@ -597,7 +592,6 @@ impl RewriteTypes for SemanticAdjustment {
             Self::ConstructArrayLiteral {
                 target,
                 constructor: _,
-                materialized: _,
             } => {
                 target.rewrite_types(rewrite);
             }
@@ -702,27 +696,14 @@ impl RewriteTypes for SemanticAdjustment {
             | Self::ConstructPackElement { pack: _ }
             | Self::BorrowShared
             | Self::BorrowMutable
-            | Self::BorrowRefArguments {
-                arguments: _,
-                materialized: _,
-            }
-            | Self::MaterializeBorrowSource {
-                owner: _,
-                mutable: _,
-            }
-            | Self::BorrowViewResult {
-                materialized: _,
-                interior: _,
-            }
+            | Self::BorrowRefArguments { arguments: _ }
+            | Self::BorrowViewResult { interior: _ }
             | Self::CopyPlaceValue
             | Self::CompileTimeLoad
             | Self::RetainCallPlace
             | Self::BorrowReadArgument
             | Self::CallConventions(_)
-            | Self::CallableCaptureAccesses {
-                captures: _,
-                materialized: _,
-            }
+            | Self::CallableCaptureAccesses { captures: _ }
             | Self::ImplicitlyCopyConsumingReceiver
             | Self::ReflectedOperator
             | Self::ReceiverFromFirstArgument { inner: _ }
@@ -744,10 +725,7 @@ impl RewriteTypes for SemanticAdjustment {
             | Self::KgenStructLoadIndirect
             | Self::PopArrayGep
             | Self::SpelledConstruction { construction: _ }
-            | Self::PointerToPlace {
-                mutable: _,
-                materialized: _,
-            }
+            | Self::PointerToPlace { mutable: _ }
             | Self::InteriorReference { origin: _ }
             | Self::InvalidateInteriors { invalidations: _ } => {}
         }
@@ -1445,10 +1423,7 @@ mod tests {
         let mut node = CheckedExpr {
             id: CheckedNodeId::default(),
             op: CheckedOp::Implicit {
-                op: ImplicitOp::Materialize {
-                    target: Ty::int(),
-                    materialized: None,
-                },
+                op: ImplicitOp::Materialize { target: Ty::int() },
                 operand: CheckedNodeId::default(),
             },
             span: (3, 7),

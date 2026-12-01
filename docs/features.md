@@ -53,7 +53,9 @@ the operand (R2709), and so is an `@implicit` constructor's conversion,
 one `ImplicitOp::Construct` holding its constructor, result type,
 arguments, error, and source passing, as upstream's
 `emitImplicitConversionToType` emits the constructor's call, where it was
-nine adjustments on the operand (R2710). No program's behavior depends on
+nine adjustments on the operand (R2710). A temporary a borrow holds in a
+hidden slot is a node too, `ImplicitOp::MaterializeTemporary` wrapping the
+held value, where its owner rode on eight adjustments (R2711). No program's behavior depends on
 where the facts are kept. The supported CPU surface includes
 exact numeric literals, type/value/origin generics and heterogeneous packs,
 scope-stable and lexical nested-pack specialization, refined and conditional

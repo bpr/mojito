@@ -1121,7 +1121,11 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `Seal::wrap`, an `@implicit` conversion as `ImplicitOp::Construct` over
   the `checked::ImplicitConstruct` the check records whole as
   `NodeFacts::implicit_conversion`, an index normalization from
-  `NodeFacts::index_normalization`; `Seal::core` finds the node a spelled
+  `NodeFacts::index_normalization`, a borrowed temporary's hidden slot as
+  `ImplicitOp::MaterializeTemporary` over the `checked::MaterializedTemporary`
+  `Checker::materialize_borrow_owner` records as
+  `NodeFacts::materialized_temporary`, which `CheckedTables::{held,
+  materialized_temporary}` and MIR's `Node::materialized` read; `Seal::core` finds the node a spelled
   construction's facts go on under its wrappers), `parameter_layout`,
   `subscript_attribute`, `lifted` and
   `Outermost`, `map_params`, and `Signatures`' `function`, `method`,

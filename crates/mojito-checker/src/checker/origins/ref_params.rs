@@ -753,21 +753,12 @@ impl Checker {
         }
         // A temporary source lends its materialized anonymous owner (a
         // frame-local slot), so the view cannot escape the frame.
-        if let Some(mojito_checked::checked::SemanticAdjustment::MaterializeBorrowSource {
-            owner,
-            ..
-        }) = self
-            .emitter
-            .borrow()
-            .get(&expression.source_span())
-            .and_then(|facts| facts.adjustment.as_deref())
-        {
-            return Some(vec![Origin::Place(mojito_types::origin::OriginPlace {
-                root: *owner,
+        self.materialized_temporary_owner(expression).map(|owner| {
+            vec![Origin::Place(mojito_types::origin::OriginPlace {
+                root: owner,
                 path: Vec::new(),
-            })]);
-        }
-        None
+            })]
+        })
     }
 
     /// The origins a view-returning call's result carries when its return

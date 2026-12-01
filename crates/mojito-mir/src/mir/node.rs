@@ -4,6 +4,7 @@
 
 use mojito_checked::checked::{
     CheckedExpr, CheckedNodeId, CheckedOp, CheckedParamArg, CheckedTables, ImplicitOp,
+    MaterializedTemporary,
 };
 use mojito_common::token::SourceSpan;
 use mojito_hir::hir::HirExpr;
@@ -11,11 +12,17 @@ use mojito_hir::hir::HirExpr;
 /// One checked expression as MIR lowers it: HIR's tree for it (its operands'
 /// trees and the storage it denotes) and its checked node. Operand `i` is
 /// `hir.children[i]`, in [`CheckedOp::operands`] order.
+///
+/// A temporary held in a slot ([`ImplicitOp::MaterializeTemporary`]) is its
+/// operand's handle holding the slot (`temporary`): the slot holds the
+/// operand's value at its type, and the borrow that needs it, its consumer,
+/// stores the value there ([`Node::materialized`]).
 #[derive(Clone, Copy)]
 pub(super) struct Node<'a> {
     pub(super) hir: &'a HirExpr,
     pub(super) checked: &'a CheckedExpr,
     tables: &'a CheckedTables,
+    temporary: Option<MaterializedTemporary>,
 }
 
 impl<'a> Node<'a> {
@@ -24,6 +31,17 @@ impl<'a> Node<'a> {
         let checked = tables
             .expression(hir.node)
             .expect("a HIR expression names a node of its tables");
+        if let CheckedOp::Implicit {
+            op: ImplicitOp::MaterializeTemporary(temporary),
+            ..
+        } = &checked.op
+            && let Some(operand) = hir.children.first()
+        {
+            return Self {
+                temporary: Some(*temporary),
+                ..Self::new(operand, tables)
+            };
+        }
         debug_assert_eq!(
             hir.children
                 .iter()
@@ -36,6 +54,7 @@ impl<'a> Node<'a> {
             hir,
             checked,
             tables,
+            temporary: None,
         }
     }
 
@@ -62,10 +81,19 @@ impl<'a> Node<'a> {
         }
     }
 
-    /// The anonymous owner this node's temporary materializes as
-    /// ([`CheckedTables::materialized_borrow_owner`]).
+    /// The slot this node's temporary is held in: its own, else that of
+    /// the value an implicit operation on it applies to.
+    pub(super) fn materialized(self) -> Option<MaterializedTemporary> {
+        self.temporary.or_else(|| {
+            self.implicit()
+                .and_then(|(_, operand)| operand.materialized())
+        })
+    }
+
+    /// The anonymous owner of the slot this node's temporary is held in
+    /// ([`Self::materialized`]).
     pub(super) fn materialized_owner(self) -> Option<mojito_types::origin::OwnerId> {
-        self.tables.materialized_borrow_owner(self.id())
+        self.materialized().map(|temporary| temporary.owner)
     }
 
     /// The node this node's implicit operations apply to: itself when it
@@ -216,6 +244,10 @@ impl<'a> Node<'a> {
 
     /// The handle of operand node `id` of this node.
     pub(super) fn operand_of(self, id: CheckedNodeId) -> Option<Self> {
-        self.operands().find(|operand| operand.id() == id)
+        self.hir
+            .children
+            .iter()
+            .find(|child| child.node == id)
+            .map(|child| Self::new(child, self.tables))
     }
 }

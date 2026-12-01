@@ -2,7 +2,8 @@
 
 **Status:** plan recorded 2026-11-29 at `403f3f4a9`, after Redesign C's
 first half (R764–R769, R2567–R2579) and Redesign B (B1–B3) landed. C2a
-(R2709) landed 2026-12-01; no other slice has. The scheduled tasks are on
+(R2709), C2b (R2710), and C2c (R2711) landed 2026-12-01; no other slice
+has. The scheduled tasks are on
 [`docs/roadmap.md`](roadmap.md)'s `mojo-shape` track, R2709–R2723, one
 entry per slice below, chained by their Depends bullets. This document is
 their design record. Update it as slices land.
@@ -309,6 +310,35 @@ byte-identical. As built:
   `StringSlice`/`StringSpan` view-conversion fixtures.
 
 ### C2c. Temporaries materialize as nodes (R2711)
+
+Landed 2026-12-01. `emit-mir` of all 3461 corpus fixtures is
+byte-identical. As built:
+
+- `ImplicitOp::MaterializeTemporary(MaterializedTemporary { owner,
+  mutable })`. The check records the slot as
+  `NodeFacts::materialized_temporary` (`Checker::materialize_borrow_owner`),
+  apart from the occurrence's operation record, so the record no longer
+  carries it and re-recording one no longer has to keep it. The lend is
+  decided there: what the borrow needs, raised by a second borrow, except
+  a view construction (mutable when any `ref` argument is), a parameter
+  constant (immutable), and a literal, a display, a view result, a
+  pointer, or a call with environment accesses (mutable).
+- The seal wraps it directly over the value it holds: the operand, or a
+  literal's materialization, under any conversion of it, as the
+  conversion's source is what the slot holds. A literal not materialized
+  at its own node holds nothing.
+- The slot is no op MIR lowers on its own: the consumer that needs the
+  place stores the value there. So MIR's handle of the slot's node is its
+  operand's carrying the slot (`Node::new`, `Node::materialized`), and HIR
+  gives the slot its operand's place; raw readers look through it
+  (`CheckedTables::held`).
+- A parameter constant's read recorded anew holds no slot until a borrow
+  materializes it again (`Checker::record_param_read`), as the owner
+  went with the `ParamValue` record that carried it, and a read a slot
+  holds is a place, not a value (`is_param_value_read`).
+- A borrow of an occurrence that is another operation (a resolved
+  callable, a variant op) is still rejected, as before: one library probe
+  relies on falling back from that rejection.
 
 - Deletes `MaterializeBorrowSource`, and the `materialized` field of
   every other variant and op that carries one: `MaterializeLiteral`'s op,
