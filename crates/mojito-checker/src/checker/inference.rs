@@ -1207,6 +1207,10 @@ impl Checker {
                                 .or_else(|| self.type_name_metatype(expr, name))
                                 .or_else(|| self.signature_binder_read(expr, name))
                                 .unwrap_or_else(|| {
+                                    // A module `comptime` still to settle is
+                                    // demanded where it is read, as upstream
+                                    // emits a declaration at its first use.
+                                    self.comptime_aliases.contains_key(name);
                                     // The enclosing struct's own parameter is
                                     // spelled `Self.<name>` inside the body.
                                     Err(

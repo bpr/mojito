@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2777**.
+Next free ID: **R2778**.
 
 ## Ordered Work
 
@@ -178,8 +178,11 @@ slice.
   - Delete `settle_constructing_aliases`, `signature_rounds`'
     `awaiting_aliases`, and `AwaitsSignatures` once no alias parks.
   - Probe: the library's `_DEFAULT_COMPARISON_ORDERING`
-    (`std/atomic/atomic.mojo`, R2770's probe) no longer reaches
-    `settle_constructing_aliases`.
+    (`std/atomic/atomic.mojo`) settles in the shells phase since R2770.
+  - Probe: the library's `tau = 2 * pi` (`std/math/constants.mojo`)
+    fails typing in the shells phase, "operator '*' is not defined for
+    Int and FloatLiteral[…]", and parks until the aliases phase: the
+    operator's method lookup records no demand.
   - Probe: nor do these fixtures' constants (R2763's sweep,
     `target/probes/R2763/sweep_c.txt`): `assets/ok/comptime_collections`
     (`E`), `comptime_frozen_struct` (`S0`, `S1`),
@@ -203,43 +206,38 @@ slice.
   - Depends on R2770.
   - Model: Opus, Not Planned.
 
-- [ ] **R2770 A module value constant settles with no binding, so a
-  reader typed before the traits phase does not see it**
+- [ ] **R2777 A module constant the check lifts is classified by its
+  spelling, not by the typing that binds it**
 
-  `comptime B = f(A)` over `comptime A = 3` fails "Undefined variable
-  'A'" when the builtin-folds phase types `B`, so `B` and `C = B * 2` are
-  given up there. Upstream emits a `comptime` declaration once, and the
-  typing that decides it is a value is its binding.
-  - Cause: `evaluate_module_alias` (`checker/statements.rs`) settles a
-    value constant, but only `predeclare_module_constant` binds it, in the
-    traits phase, through `declare_immutable`.
-  - `names_module_value_constant` knows only folded or applied constants,
-    so an alias over a settled value constant is neither.
-  - Settling a value should bind its typed type. First check
-    `check_module_block`'s lifted-constant ordering
-    (`lookup(name).is_none()`) and `predeclared_constants`, which assume
-    the bind happens in the traits phase.
-  - Probe: `assets/ok/comptime_applied_constant_in_signature.mojo` gives
-    up `B` neither in the module-constant folds before the shells nor,
-    with `C`, in the builtin-folds phase (the R2761 trace,
-    `target/probes/R2761/exp.patch`'s `P61GIVEUP` and `P61PHASE` lines).
-  - Probe: `DType`'s builtin bodies reading `_mIsFloat`, `_mIsSigned`,
-    and `_mIsInteger` (`self._match(_mIsFloat)` in `is_floating_point`,
-    `is_signed`, `is_unsigned`, and `_is_non_index_integral`) fold with
-    the constant undefined, so the call has no contract and binds against
-    the table.
-  - Probe: the library's `_DEFAULT_COMPARISON_ORDERING =
-    _DEFAULT_ARITHMETIC_ORDERING` (`std/atomic/atomic.mojo`) settles in
-    the shells phase, with its source, not in the functions phase.
-  - `applied_module_constants` (`check_module`) is a syntactic stand-in
-    for that typing: `lifts_comptime_value` asks `CalleeOracle::callee`,
-    which answers a struct only once it is registered. So the library's
-    `default_hasher = AHasher[SIMD[DType.uint64, 4](0)]` is not applied
-    (no own struct is registered when it classifies), but the same
-    spelling over package structs in an importer is. Typing that binds
-    the value retires the set, and `Dict`'s deferred default over
-    `default_hasher` must keep registering.
-  - Plan: `R2761-a-demanded-module-comptime-whose-value-plan.md`, slice E.
+  `check_module` fills `applied_module_constants` before any declaration
+  registers, from `lifts_comptime_value` (`checker/comptime_requests.rs`)
+  and the constants each initializer reads. Upstream's emission types a
+  `comptime` declaration once, and that typing decides both its value and
+  its binding.
+  - `lifts_comptime_value` asks `CalleeOracle::callee`, which answers a
+    struct only once it is registered. So the library's `default_hasher =
+    AHasher[SIMD[DType.uint64, 4](0)]` is not in the set, but the same
+    spelling over package structs in an importer is.
+  - A lifted constant (a display, a method call, a construction) is not
+    bound when it settles: `settled_value_type` (`checker/statements.rs`)
+    leaves set members to `predeclare_module_constant` and to
+    `check_module_block`'s `predeclare_lifted_constant`.
+  - The lift itself is decided by spelling too: `requested_binding`
+    (`checker/comptime_validation.rs`) calls `lifts_comptime_value`.
+  - The set's readers: `names_module_value_constant`, `deferred_defaults`
+    (`checker/traits.rs`), `check_module_block`'s pending list, and the
+    package's `Table::AppliedModuleConstants` (`checker/interface.rs`
+    export and attach).
+  - Fix: have `bind_settled_constant` bind a lifted constant through its
+    lifted application (`binderless_comptime_expression`) when it settles,
+    decide "lifted" from that typing, and delete the set, its
+    classification, and its package table (a package format bump).
+  - Probe: `Dict`'s deferred default over `default_hasher` keeps
+    registering.
+  - Probe: `assets/ok/comptime_local_display_applications.mojo` and
+    `ctfe_module_display_constant_requests.mojo` keep their output, and
+    their display constants bind in the declaration phases.
+  - Found while landing R2770 (2026-12-01).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

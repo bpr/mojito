@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A module value constant now binds when it settles, at the type its
+  typing decides, as upstream's emission of a `comptime` declaration is
+  its binding, instead of in the traits phase or the module walk. A
+  variable read of a module constant still to settle demands it, and a
+  struct value the builder builds (`comptime DEFAULT_MODE = Mode.SAFE`)
+  is the constant's parameter expression, so a struct parameter's default
+  naming it, or an alias of it, now runs as at the pin instead of failing
+  "unknown type" (R2770).
+
 - The checker's solutions are parameter expressions, as upstream's
   unifier binds each parameter to one typed attribute: its solved value
   maps, declaration environments, trait solutions, reflection answers,

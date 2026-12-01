@@ -3394,9 +3394,14 @@ It is responsible for:
   builder, or, for a body the builder cannot read (a call, a construction,
   a display), by typing it as an ordinary expression, as upstream's
   `emitExprType` decides
-  (`DeclarationTable::{begin_pending, settle, registered}`). A lookup that
-  misses a pending name records a `Demand` (`Methods`, `Function`,
-  `Alias`, `Trait`, `Shell`); a registrar's own "already registered?" check and a
+  (`DeclarationTable::{begin_pending, settle, registered}`). A value binds
+  when it settles, at the type that typing decides
+  (`bind_settled_constant`), as upstream's emission of a declaration is
+  its binding, so a reader typed in any later phase sees it; only a
+  constant the check lifts (`applied_module_constants`) still binds in
+  the traits phase or the module walk. A lookup that misses a pending
+  name records a `Demand` (`Methods`, `Function`, `Alias`, `Trait`,
+  `Shell`), a variable read of a pending module `comptime` included; a registrar's own "already registered?" check and a
   park asking whether a declaration has registered read `registered`,
   which records nothing. A struct's member types (`check_struct_types`),
   each method signature, each module constant's fold and predeclaration

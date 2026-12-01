@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1382
+# swept-count	1383
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/address_space_unknown_name.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/assoc_result_concrete_base_param_origin.mojo	runs	subset	the pin runs it; Mojito rejects: a result type that is a concrete base's associated member over a parameter's origin
@@ -506,6 +506,7 @@ assets/type_error/comptime_type_binder_value_annotation.mojo	compile-reject	agre
 assets/type_error/comptime_type_ordering_rejected.mojo	compile-reject	agree	error: 'Movable' does not implement the '__lt__' method
 assets/type_error/comptime_type_pack_annotation_mismatch.mojo	compile-reject	agree	error: cannot implicitly convert 'TypeList[Ts.values]' value to 'Int'
 assets/type_error/comptime_unread_constant_is_checked.mojo	compile-reject	agree	error: invalid call to 'f': value passed to 'x' cannot be converted from 'StringLiteral["x"]' to 'Int'
+assets/type_error/comptime_value_constant_as_type_default.mojo	compile-reject	agree	error: cannot implicitly convert 'Mode' value to 'AnyType' in default parameter
 assets/type_error/comptime_with_body_abandoned.mojo	compile-reject	agree	error: 'r' abandoned without being explicitly destroyed: close it
 assets/type_error/conditional_annotation_binder_value_arm.mojo	compile-reject	agree	error: value of type 'AnyStruct[Int]' is not compatible with value of type 'Int'
 assets/type_error/conditional_annotation_unknown_name.mojo	compile-reject	agree	error: use of unknown declaration 'Undeclared'

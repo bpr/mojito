@@ -312,6 +312,7 @@ assets/ok/comptime_string_annotated_constant.mojo	main	exe-differential	sanitize
 assets/ok/comptime_string_value.mojo	main	exe-differential	sanitized
 assets/ok/comptime_struct_member_self_typed_init.mojo	main	exe-differential	sanitized
 assets/ok/comptime_struct_string_field.mojo	main	exe-differential	sanitized
+assets/ok/comptime_struct_value_constant_default.mojo	main	exe-differential	sanitized
 assets/ok/comptime_struct_value_field_arguments.mojo	main	exe-differential	sanitized
 assets/ok/comptime_struct_values.mojo	main	exe-differential	sanitized
 assets/ok/comptime_subscript_application_in_signature.mojo	main	exe-differential	sanitized

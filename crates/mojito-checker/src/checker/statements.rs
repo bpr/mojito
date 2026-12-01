@@ -348,13 +348,14 @@ impl Checker {
             })
             .collect();
         for (index, statement) in stmts.iter().enumerate() {
-            // An alias over a module constant that is not itself an alias
-            // (`comptime V4 = SIMD[D, 4]` over `comptime D = DType.int16`)
-            // registers after the constants pass below folds it.
+            // An alias over a module constant that has yet to settle
+            // (`comptime V4 = SIMD[D, 4]` above `comptime D = DType.int16`)
+            // registers once the constant has: a settled value constant is
+            // bound, and reads as its binding.
             if let StmtKind::Comptime { value, .. } = &statement.kind
                 && names_read(value).iter().any(|read| {
                     module_constants.contains(read.as_str())
-                        && !self.comptime_aliases.registered(read)
+                        && self.comptime_aliases.is_pending(read)
                 })
             {
                 continue;
@@ -669,6 +670,46 @@ impl Checker {
         Ok(())
     }
 
+    /// Bind the parameter-free module constant `statement`, whose
+    /// declaration settled as a value, at the type its typing decides, as
+    /// upstream's emission of a `comptime` declaration is its binding: a
+    /// reader typed in any later phase sees it. Its type is a declaration
+    /// item serving the demands it records ([`Self::with_demands`]). A
+    /// constant already bound, a type alias, and a trait constant are left
+    /// alone.
+    fn bind_settled_constant(
+        &mut self,
+        driver: &mut DemandDriver<'_>,
+        statement: &Stmt,
+    ) -> Result<(), TypeError> {
+        let StmtKind::Comptime {
+            name, type_params, ..
+        } = &statement.kind
+        else {
+            return Ok(());
+        };
+        if !type_params.is_empty()
+            || self.scopes.len() != 1
+            || self.lookup(name).is_some()
+            || self.comptime_aliases.registered(name)
+            || self.module_trait_constants.contains(name)
+        {
+            return Ok(());
+        }
+        let settled = self.with_demands(driver, None, |this| {
+            Ok(this
+                .predeclared_constant_type(statement)
+                .or_else(|| this.settled_value_type(statement)))
+        })?;
+        if let Some(ty) = settled
+            && self.lookup(name).is_none()
+        {
+            self.declare_immutable(name, ty)?;
+            self.predeclared_constants.insert(name.clone());
+        }
+        Ok(())
+    }
+
     /// The type parameter-free module constant `statement` predeclares
     /// with, recording its folded value, literal, or application. Every
     /// table it writes is keyed by the constant, so an attempt typed again
@@ -748,6 +789,44 @@ impl Checker {
         } else {
             None
         }
+    }
+
+    /// The type a settled module value constant the folds do not record
+    /// binds at (`comptime O = Ordering.SEQUENTIAL`, a struct value the
+    /// builder builds as no closed attribute): its value's typing, as the
+    /// statement binds it. The value the builder builds is the constant's
+    /// parameter expression, which every read denotes (a struct
+    /// parameter's default `mode: Mode = O`). A constant the check lifts
+    /// binds where its initializer is lifted
+    /// ([`Self::predeclare_lifted_constant`]), and a closed value with no
+    /// run-time form (a generator) binds nowhere.
+    fn settled_value_type(&mut self, statement: &Stmt) -> Option<Ty> {
+        let StmtKind::Comptime { name, value, .. } = &statement.kind else {
+            return None;
+        };
+        if self.applied_module_constants.contains(name) {
+            return None;
+        }
+        let built = self.fold_ct_expr(value);
+        if built
+            .as_ref()
+            .is_ok_and(|folded| folded.as_constant().is_some())
+        {
+            return None;
+        }
+        let snapshot = self.lift_snapshot();
+        let typed = self.evaluating(|| self.infer_as_expression(value));
+        self.restore_lifts(snapshot);
+        let ty = typed
+            .ok()
+            .filter(|ty| !mojito_types::types::is_metatype(ty))
+            .and_then(|ty| self.comptime_binding_ty(&ty, name).ok())?;
+        if let Ok(built) = built
+            && built.meta().as_value().is_some()
+        {
+            self.comptime_applied.insert(name.clone(), built);
+        }
+        Some(ty)
     }
 
     /// Whether `value` reads (`T.plugin`, `T[4].plugin`) or applies
@@ -3314,6 +3393,7 @@ impl Checker {
         }
         if registered.as_ref().is_ok_and(settled) {
             self.comptime_aliases.settle(name);
+            self.bind_settled_constant(driver, statement)?;
         }
         registered
     }
