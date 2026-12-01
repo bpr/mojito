@@ -331,8 +331,8 @@ impl<'a> Flatten<'a> {
                 binding_ty: None,
                 in_place: false,
             });
-            let loans = this.aggregate_borrows(operand.core());
-            this.establish_storage_loans(operand.core(), result, loans);
+            let loans = this.aggregate_borrows(operand.converted());
+            this.establish_storage_loans(operand.converted(), result, loans);
             MirTerm::Yield(Vec::new())
         };
         let rhs = self.region(|this| {
@@ -374,7 +374,7 @@ impl<'a> Flatten<'a> {
     fn tested_operand(&mut self, a: Node<'a>) -> Reg {
         let value = match a.literal_materialization() {
             Some((_, literal)) => self.expr_with_adjustments(literal),
-            None if a.implicit_conversion().is_some() => self.expr_unconverted(a),
+            None if a.conversion().is_some() => self.expr_unconverted(a),
             None => return self.expr(a),
         };
         if let Some(ty) = a.ty() {
@@ -390,10 +390,7 @@ impl<'a> Flatten<'a> {
         if let Some((target, _)) = a.literal_materialization() {
             return self.materialize_literal(value, target, a.location());
         }
-        match a.implicit_conversion() {
-            Some(target) => self.apply_conversion(a, &target, value, None, None),
-            None => value,
-        }
+        self.apply_conversion(a.converted(), value, None, None)
     }
 
     /// Hold `value`, the owned value of `a`'s operand of type `ty`, in a
@@ -1583,7 +1580,7 @@ fn is_field_chain(node: Node<'_>) -> bool {
 /// test, converts to the result's type, by a literal's materialization or
 /// a recorded implicit conversion.
 fn converts_left_operand(a: Node<'_>) -> bool {
-    a.literal_materialization().is_some() || a.implicit_conversion().is_some()
+    a.literal_materialization().is_some() || a.conversion().is_some()
 }
 
 /// The then and else arms of `a and b` / `a or b`, from the arm yielding

@@ -122,6 +122,20 @@ impl NodeMap for Seal<'_> {
             let id = self.expression(construction);
             let core = self.core(id);
             apply_spelled(&mut self.nodes[core.0 as usize], facts, lifted);
+            // The construction's own implicit operations (its conversion)
+            // leave the value the sugar's binding is initialized with.
+            let binding_ty = self.nodes[core.0 as usize].binding_ty.clone();
+            let mut wrapper = id;
+            while wrapper != core {
+                let node = &mut self.nodes[wrapper.0 as usize];
+                if node.binding_ty.is_none() {
+                    node.binding_ty.clone_from(&binding_ty);
+                }
+                let CheckedOp::Implicit { operand, .. } = node.op else {
+                    break;
+                };
+                wrapper = operand;
+            }
             return self.wrap(id, facts);
         }
         let bracket_base = self.bracket_base(op);
@@ -895,7 +909,8 @@ mod tests {
         BracketBinding, BracketBound, CheckedCommand, CheckedDefaultWrapper, CheckedMatchCase,
         CheckedNodeId, CheckedOp, CheckedParamArg, CheckedParameter, CheckedPathRead,
         CheckedPattern, CheckedPatternKind, CheckedStmtOp, CheckedTables, ConformanceFacts,
-        DeclarationSites, ImplicitOp, MatchEmission, MatchPlan, NodeFacts, SemanticAdjustment,
+        DeclarationSites, ImplicitConstruct, ImplicitOp, MatchEmission, MatchPlan, NodeFacts,
+        SemanticAdjustment,
     };
     use crate::emitted::Unsealed;
     use crate::emitted::{EmittedDesugar, EmittedExpr, EmittedNodes, EmittedSlot, EmittedStmt};
@@ -1177,7 +1192,7 @@ mod tests {
                     adjustment: Some(Box::new(SemanticAdjustment::SpelledConstruction {
                         construction: construction_slot,
                     })),
-                    implicit_conversion: Some("convert".to_string()),
+                    implicit_conversion: Some(Box::new(ImplicitConstruct::named("convert"))),
                     ..NodeFacts::default()
                 },
             ),
@@ -1190,19 +1205,20 @@ mod tests {
             ),
         ]);
         let sealed = sealed(&emitted.0, &[statement], &facts).expect("every node was emitted");
-        assert_eq!(sealed.expressions.len(), 1);
+        assert_eq!(sealed.expressions.len(), 2);
         assert!(matches!(&sealed.expressions[0].op, CheckedOp::Identifier(name) if name == "x"));
         assert_eq!(sealed.expressions[0].span, construction.span);
         assert!(matches!(
-            sealed.statements.last().map(|statement| &statement.op),
-            Some(CheckedStmtOp::Expr(crate::checked::CheckedNodeId(0)))
+            &sealed.expressions[1].op,
+            CheckedOp::Implicit {
+                op: ImplicitOp::Construct(_),
+                operand: crate::checked::CheckedNodeId(0),
+            }
         ));
-        assert!(
-            sealed.expressions[0]
-                .adjustments
-                .iter()
-                .any(|adjustment| matches!(adjustment, SemanticAdjustment::ImplicitConversion(_)))
-        );
+        assert!(matches!(
+            sealed.statements.last().map(|statement| &statement.op),
+            Some(CheckedStmtOp::Expr(crate::checked::CheckedNodeId(1)))
+        ));
     }
 
     #[test]

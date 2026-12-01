@@ -5,7 +5,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_checked::checked::{CheckedOp, ImplicitOp};
+use mojito_checked::checked::{CheckedOp, ConversionSource, ImplicitConstruct, ImplicitOp};
 use mojito_types::types::TyKind;
 
 /// One lowered subscript operand, with the source occurrence it was
@@ -197,8 +197,10 @@ impl<'a> Node<'a> {
         &self.core().checked.adjustments
     }
 
-    /// Whether a borrowing-view call lends this place argument to its result:
-    /// an aggregate place the callee could have borrowed into the view, or a
+    /// Whether a borrowing-view call lends this place argument to its result,
+    /// the place an argument's conversion converts
+    /// ([`Self::unconverted`]): an aggregate place the callee could have
+    /// borrowed into the view, or a
     /// place bound to a `mut`/`ref` parameter (the checker retained its call
     /// place), whatever its type — a `ref n: Int` source of a `Pointer[Int,
     /// o]` field is lent exactly like a `ref xs: List[Int]` source.
@@ -537,7 +539,7 @@ impl<'a> Node<'a> {
             _ => false,
         };
         self.transfer_operand().is_none()
-            && (self.implicit_conversion().is_some() || self.constant_param_value() || !place)
+            && (self.conversion().is_some() || self.constant_param_value() || !place)
     }
 
     /// Whether a callable-value (indirect) or method call's argument list
@@ -687,16 +689,30 @@ impl<'a> Node<'a> {
             .unwrap_or_default()
     }
 
-    pub(super) fn implicit_conversion(self) -> Option<String> {
-        self.adjustments()
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::ImplicitConversion(target) => {
-                    Some(target)
-                }
-                _ => None,
-            })
-            .cloned()
+    /// The `@implicit` conversion this node's value takes, under any other
+    /// implicit operation on it, and the node it converts
+    /// ([`ImplicitOp::Construct`]).
+    pub(super) fn conversion(self) -> Option<(&'a ImplicitConstruct, Self)> {
+        match self.implicit()? {
+            (ImplicitOp::Construct(conversion), source) => Some((conversion, source)),
+            (_, operand) => operand.conversion(),
+        }
+    }
+
+    /// The node this node's `@implicit` conversion converts, else itself
+    /// ([`Self::conversion`]).
+    pub(super) fn unconverted(self) -> Self {
+        self.conversion().map_or(self, |(_, source)| source)
+    }
+
+    /// This node under every implicit operation on its value but an
+    /// `@implicit` conversion: the conversion when it takes one, else its
+    /// core ([`Node::core`]).
+    pub(super) fn converted(self) -> Self {
+        match self.implicit() {
+            Some((ImplicitOp::Construct(_), _)) | None => self,
+            Some((_, operand)) => operand.converted(),
+        }
     }
 
     /// Whether this node is an index normalization
@@ -791,13 +807,8 @@ impl<'a> Node<'a> {
     /// when the checker found its selected callee's is
     /// (`IndirectResult`).
     pub(super) fn indirect_result(self) -> bool {
-        use mojito_checked::checked::SemanticAdjustment;
-        let recorded =
-            |wanted: fn(&SemanticAdjustment) -> bool| self.adjustments().iter().any(wanted);
-        if self.implicit_conversion().is_some() {
-            return recorded(|adjustment| {
-                matches!(adjustment, SemanticAdjustment::ConversionIndirectResult)
-            });
+        if let Some((conversion, _)) = self.conversion() {
+            return conversion.indirect_result;
         }
         if matches!(self.op(), CheckedOp::IfExpr { .. }) {
             return !self.register_passable_result();
@@ -819,20 +830,6 @@ impl<'a> Node<'a> {
             })
     }
 
-    /// The constructor parameter this node's implicit conversion
-    /// materializes its literal source at
-    /// ([`mojito_checked::checked::SemanticAdjustment::ConversionSourceLiteral`]).
-    pub(super) fn conversion_source_literal(self) -> Option<Ty> {
-        self.adjustments()
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::ConversionSourceLiteral(ty) => {
-                    Some(ty.clone())
-                }
-                _ => None,
-            })
-    }
-
     /// The conversion this raising call's error takes to the error type
     /// its context propagates
     /// ([`mojito_checked::checked::SemanticAdjustment::RaiseConversion`]).
@@ -847,34 +844,6 @@ impl<'a> Node<'a> {
                 }
                 _ => None,
             })
-    }
-
-    /// The materialization this node's implicit conversion applies to its
-    /// source before its constructor
-    /// ([`mojito_checked::checked::SemanticAdjustment::ConversionMaterializesSource`]).
-    pub(super) fn conversion_materialization(
-        self,
-    ) -> Option<mojito_checked::checked::ConversionMaterialization> {
-        self.adjustments()
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::ConversionMaterializesSource(
-                    materialization,
-                ) => Some((**materialization).clone()),
-                _ => None,
-            })
-    }
-
-    /// Whether this node's implicit conversion binds its memory-only
-    /// source to a `read` parameter
-    /// ([`mojito_checked::checked::SemanticAdjustment::ConversionReadsSource`]).
-    pub(super) fn conversion_reads_source(self) -> bool {
-        self.adjustments().iter().any(|adjustment| {
-            matches!(
-                adjustment,
-                mojito_checked::checked::SemanticAdjustment::ConversionReadsSource
-            )
-        })
     }
 
     /// Whether this conditional expression's condition is a parameter
@@ -989,25 +958,24 @@ impl<'a> Flatten<'a> {
     /// contain more than one reference-valued field, so this must remain plural:
     /// keeping only the first borrow makes later fields dangling-capable.
     pub(super) fn aggregate_borrows(&mut self, node: Node<'a>) -> Vec<MirLoan> {
+        let conversion = match node.implicit() {
+            Some((ImplicitOp::Construct(conversion), source)) => Some((conversion, source)),
+            _ => None,
+        };
         // A view-constructor implicit conversion borrows its source place:
         // the conversion result carries the same whole-place loan the
         // explicit construction's `BorrowRefArguments` records.
-        if let Some(mojito_checked::checked::SemanticAdjustment::BorrowConversionSource { mutable }) =
-            node.adjustments().iter().find(|adjustment| {
-                matches!(
-                    adjustment,
-                    mojito_checked::checked::SemanticAdjustment::BorrowConversionSource { .. }
-                )
-            })
+        if let Some((conversion, source)) = conversion
+            && let ConversionSource::Borrow { mutable } = conversion.source
             && matches!(
-                node.op(),
+                source.op(),
                 CheckedOp::Identifier(_) | CheckedOp::Member { .. }
             )
         {
-            let place = self.place(node);
+            let place = self.place(source);
             return vec![MirLoan {
                 place,
-                mutable: *mutable,
+                mutable,
                 interior: None,
                 shared: false,
                 setup: false,
@@ -1016,6 +984,8 @@ impl<'a> Flatten<'a> {
         if let Some(loans) = self.conversion_view_loans.get(&node.address()) {
             return loans.clone();
         }
+        // Any other conversion's value carries its source's loans.
+        let node = conversion.map_or(node, |(_, source)| source);
         // A materialized borrow-source temporary loans its hidden owned slot:
         // the consuming aggregate's binding keeps the temporary alive exactly
         // as long as the borrower, upstream's temporary-lifetime rule. The
@@ -1678,6 +1648,7 @@ impl<'a> Flatten<'a> {
                         return loans;
                     }
                     let loans: Vec<MirLoan> = arguments()
+                        .map(Node::unconverted)
                         .filter(|argument| argument.lends_to_view())
                         .map(|argument| MirLoan {
                             place: self.place(argument),
@@ -1804,6 +1775,7 @@ impl<'a> Flatten<'a> {
                 ) {
                     let mut loans = self.lent_to_view(object, named);
                     for argument in arguments() {
+                        let argument = argument.unconverted();
                         if argument.lends_to_view() {
                             loans.extend(self.lent_to_view(argument, &[]));
                         }

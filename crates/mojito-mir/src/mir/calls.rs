@@ -406,11 +406,13 @@ impl<'a> Flatten<'a> {
         lower: impl FnOnce(&mut Self) -> R,
     ) -> R {
         let start = self.f.body.instrs.len();
-        let read = self.setup_read(expression);
+        // A converted operand's source is what its setup reads.
+        let operand = expression.unconverted();
+        let read = self.setup_read(operand);
         let pending = (!read
-            && (bound && Self::setup_display(expression) || self.setup_reference(expression)))
+            && (bound && Self::setup_display(operand) || self.setup_reference(operand)))
         .then(|| SetupReference {
-            node: expression.address(),
+            node: operand.address(),
             read_start: None,
         });
         let enclosing = std::mem::replace(&mut self.setup_reference, pending);
@@ -536,10 +538,11 @@ impl<'a> Flatten<'a> {
     /// that are values rather than reads (callables, closures, pointer
     /// handles, folded constants, materialized borrow slots).
     fn setup_read(&mut self, expression: Node<'a>) -> bool {
-        // A literal's materialization is read where the literal lies.
+        // A literal's materialization is read where the literal lies, and
+        // a place's conversion where the place does.
         let expression = expression
             .literal_materialization()
-            .map_or(expression, |(_, literal)| literal);
+            .map_or_else(|| expression.unconverted(), |(_, literal)| literal);
         self.reads_value(expression)
             && self.simple_place(expression).is_some_and(|place| {
                 place.through.is_none()
@@ -1012,8 +1015,7 @@ impl<'a> Flatten<'a> {
         // parameter) materializes inside the conversion lowering instead: the
         // slot holds the unconverted source and the callee receives the view.
         // An `Indexer` normalized to `Int` likewise passes its result.
-        let converted =
-            expression.implicit_conversion().is_some() || expression.is_index_normalization();
+        let converted = expression.conversion().is_some() || expression.is_index_normalization();
         // A register-passable `read` operand passes by value with no
         // storage, as upstream passes it (a compile-time value as its
         // constant): nothing borrows a slot for it.
@@ -1076,7 +1078,7 @@ impl<'a> Flatten<'a> {
                     .defer_to_setup(expression, Some(source), true, |this| this.expr(expression));
                 let place = self
                     .read_by_address_binding(expression)
-                    .then(|| self.simple_place(expression))
+                    .then(|| self.simple_place(expression.unconverted()))
                     .flatten();
                 return (read, place);
             }
@@ -1628,7 +1630,7 @@ impl<'a> Flatten<'a> {
         let [("copy", value)] = arguments else {
             return None;
         };
-        if value.implicit_conversion().is_some() {
+        if value.conversion().is_some() {
             return None;
         }
         let place = self.simple_place(*value)?;
@@ -2824,13 +2826,15 @@ impl<'a> Flatten<'a> {
         converted: bool,
         reads: bool,
     ) -> Option<(Reg, Option<MirPlace>)> {
+        // A converted temporary is anchored as the temporary it converts.
+        let source = expression.unconverted();
         let subscript_view = matches!(
-            expression.op(),
+            source.op(),
             CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. } | CheckedOp::Slice { .. }
         );
         let call_temporary = self.allow_argument_anchors
             && matches!(
-                expression.op(),
+                source.op(),
                 CheckedOp::Call { .. } | CheckedOp::MethodCall { .. }
             );
         // A converted temporary's view is already bound to its

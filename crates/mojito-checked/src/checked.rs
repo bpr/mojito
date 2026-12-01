@@ -143,7 +143,7 @@ pub enum CheckedCallValueAdjustment {
         target: String,
         instantiated_args: Vec<mojito_types::types::TyArg>,
         /// Whether the constructor reads its source by address: it reads
-        /// it (`ConversionReadsSource`), and the source's type is not
+        /// it ([`ConversionSource::Read`]), and the source's type is not
         /// proven register-passable, as
         /// [`ConversionMaterialization::by_address`].
         #[serde(default)]
@@ -663,6 +663,10 @@ pub struct CheckedTruthinessCall {
 /// ([`CheckedOp::Implicit`]) naming the operand's node, innermost first.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ImplicitOp {
+    /// An `@implicit` constructor's conversion of the operand's value to
+    /// the constructed type, as upstream's `emitImplicitConversionToType`
+    /// emits the constructor's call on it.
+    Construct(Box<ImplicitConstruct>),
     /// A function's compile-time reference (`dbl`, `twice[4]`) binding a
     /// `def(...)` bound, inflated to `ty`: the struct its signature names,
     /// applied to the callee, as upstream binds `F` in `apply(dbl)` to
@@ -704,12 +708,75 @@ impl ImplicitOp {
     /// The type of the value the operation leaves.
     pub fn result_ty(&self) -> Ty {
         match self {
+            Self::Construct(conversion) => conversion.ty.clone(),
             Self::Inflate { ty, .. } | Self::Materialize { target: ty, .. } => ty.clone(),
             Self::IndexOf { .. } => Ty::int(),
             Self::Rebind { dest, .. } => dest.clone(),
             Self::Truthy(_) => Ty::bool(),
         }
     }
+}
+
+/// An `@implicit` constructor conversion ([`ImplicitOp::Construct`]).
+///
+/// Upstream's `emitImplicitConversionToType` calls the target's selected
+/// `@implicit` constructor on the source: its symbol, the constructed type
+/// `ty`, the struct and own arguments the constructor takes, the error it
+/// raises, and how it takes its source. A numeric-literal source is first
+/// materialized at the constructor's parameter `source_literal`
+/// (`#pop.int_literal_convert`), and a `@__nonmaterializable` source at
+/// its `materialization` target.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ImplicitConstruct {
+    pub constructor: SymbolRef,
+    pub ty: Ty,
+    pub instantiated_args: Vec<mojito_types::types::TyArg>,
+    pub raises: Option<Ty>,
+    pub source_literal: Option<Ty>,
+    pub materialization: Option<ConversionMaterialization>,
+    pub source: ConversionSource,
+    /// Whether the constructor returns the converted value through memory,
+    /// as [`SemanticAdjustment::IndirectResult`] answers for a call: its
+    /// type is memory-only or its constructor raises.
+    pub indirect_result: bool,
+}
+
+impl ImplicitConstruct {
+    /// The conversion through `constructor` to the struct it constructs,
+    /// named by the constructor's symbol, taking its source as an owned
+    /// value: a run-time materialization's conversion
+    /// (`Checker::materialize_at`), which records no type of its own.
+    pub fn named(constructor: &str) -> Self {
+        let constructed = constructor.split(".__init__").next().unwrap_or(constructor);
+        Self {
+            constructor: SymbolRef::new(constructor),
+            ty: mojito_types::types::TyKind::Struct(SymbolRef::new(constructed), Vec::new()).into(),
+            instantiated_args: Vec::new(),
+            raises: None,
+            source_literal: None,
+            materialization: None,
+            source: ConversionSource::Owned,
+            indirect_result: false,
+        }
+    }
+}
+
+/// How an `@implicit` constructor takes its source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ConversionSource {
+    /// Consumed, or read as a register-passable value.
+    Owned,
+    /// Bound to a `read` parameter neither consuming it nor borrowing it
+    /// through a `ref [origin]` parameter, its type memory-only, so
+    /// upstream passes the source's address: a place source is read where
+    /// it lies and a memory-only temporary in its call-result slot, which
+    /// the caller destroys once the constructor returns.
+    Read,
+    /// Bound to a `ref [origin]` parameter (a view construction): the
+    /// result borrows the source expression's place, refining the
+    /// temporary's origin to its source, as an explicit construction's
+    /// `BorrowRefArguments` loan does.
+    Borrow { mutable: bool },
 }
 
 /// The field a `reflect[T].field_ref[idx](s)` reference selects: named
@@ -837,24 +904,6 @@ pub enum SemanticAdjustment {
         /// the instructions which happened to materialize parameter registers.
         arguments: Vec<mojito_types::types::TyArg>,
     },
-    ImplicitConversion(String),
-    /// The converted-to checked type of the `ImplicitConversion` at the same
-    /// site (the constructed type with its arguments, e.g. `Optional[Int]`),
-    /// so the emit-site register is not typed by the constructor's bare name.
-    ConversionResultType(Ty),
-    /// The error type raised by the `@implicit` constructor of the
-    /// `ImplicitConversion` at the same site: the conversion is a raising call.
-    ConversionRaises(Ty),
-    /// The struct arguments the constructor of the `ImplicitConversion` at
-    /// the same site takes, which its declaration restates first.
-    ConversionInstantiatedArguments(Vec<mojito_types::types::TyArg>),
-    /// The constructor parameter the `ImplicitConversion` at the same site
-    /// materializes its numeric-literal source at, as upstream converts the
-    /// literal (`#pop.int_literal_convert`) before the `@implicit` call.
-    ConversionSourceLiteral(Ty),
-    /// The `ImplicitConversion` at the same site first materializes its
-    /// source to its `@__nonmaterializable` target, and converts that.
-    ConversionMaterializesSource(Box<ConversionMaterialization>),
     /// The error this raising call raises converts, in its error region,
     /// to the error type its context propagates, through that type's
     /// `@implicit` constructor, as upstream's `emitRaise` converts a raised
@@ -888,15 +937,6 @@ pub enum SemanticAdjustment {
         /// receiver (`String("a").codepoints()`) lends the hidden slot
         /// immutably, so a second view of the same temporary coexists with
         /// the first exactly as it would over a named local.
-        mutable: bool,
-    },
-    /// An `@implicit` conversion whose selected constructor borrows its single
-    /// argument through a `ref [origin]` parameter (a view construction): the
-    /// conversion result borrows the source expression's place, refining the
-    /// temporary's origin to its source (temporary-origin inference). Pairs
-    /// with the `ImplicitConversion` fact at the same site and mirrors the
-    /// explicit construction path's `BorrowRefArguments` loan.
-    BorrowConversionSource {
         mutable: bool,
     },
     /// A call or subscript result that is itself a borrowed view (a Span
@@ -1033,17 +1073,6 @@ pub enum SemanticAdjustment {
     /// flag. Lowering gives a result no destination takes one hidden slot
     /// at the call, upstream's `__call_result_tmp__`.
     IndirectResult,
-    /// An implicit conversion whose constructor returns the converted value
-    /// through memory, as [`Self::IndirectResult`] answers for a call: its
-    /// type is memory-only or its constructor raises.
-    ConversionIndirectResult,
-    /// An implicit conversion whose constructor binds its memory-only
-    /// source to a `read` parameter, neither consuming it nor borrowing it
-    /// through a `ref [origin]` parameter, so upstream passes the source's
-    /// address: a place source is read where it lies and
-    /// a memory-only temporary in its call-result slot, which the caller
-    /// destroys once the constructor returns.
-    ConversionReadsSource,
     /// A conditional expression whose condition is a parameter value:
     /// lowering builds upstream's `hlcf.comptime.if`, its condition the
     /// recorded `ComptimeCondition`'s value, so the elaborator keeps the
@@ -5152,11 +5181,11 @@ pub enum CheckedConst {
         arg: Box<Self>,
         /// The constructor parameter a numeric-literal `arg` materializes
         /// at before the call, as a written conversion's literal source
-        /// does ([`SemanticAdjustment::ConversionSourceLiteral`]).
+        /// does ([`ImplicitConstruct::source_literal`]).
         parameter: Option<Ty>,
         /// The compile-time application the checker recorded for the
         /// default's conversion call
-        /// ([`SemanticAdjustment::ConversionInstantiatedArguments`]), over
+        /// ([`ImplicitConstruct::instantiated_args`]), over
         /// the binders of the declaration holding the default, which each
         /// call that takes the slot substitutes, as upstream's default is an
         /// expression whose call carries its own parameter attributes. Empty
@@ -5746,15 +5775,14 @@ pub(crate) fn expression_node(
 }
 
 /// The implicit operations the check's `facts` at a node apply to its
-/// value, innermost first: a function's inflation, a literal's
-/// materialization, or an index normalization; then a `rebind`; then a
-/// truthiness test. A literal's materialization applies only to a node of
-/// literal type that nothing else converts or borrows.
+/// value, innermost first: an `@implicit` constructor's conversion, a
+/// function's inflation, a literal's materialization, or an index
+/// normalization; then a `rebind`; then a truthiness test. A literal's
+/// materialization applies only to a node of literal type that nothing
+/// else converts or borrows.
 pub(crate) fn implicit_ops(facts: &NodeFacts) -> Vec<ImplicitOp> {
-    let index = facts
-        .implicit_conversion
-        .as_ref()
-        .filter(|target| mojito_symbol::symbol::is_index_normalization_symbol(target));
+    let conversion = facts.implicit_conversion.clone().map(ImplicitOp::Construct);
+    let index = facts.index_normalization.as_ref();
     let operation = facts
         .implicit_operation
         .as_deref()
@@ -5762,6 +5790,7 @@ pub(crate) fn implicit_ops(facts: &NodeFacts) -> Vec<ImplicitOp> {
             ImplicitOp::Materialize { .. } => {
                 facts.ty.as_ref().is_some_and(Ty::is_numeric_literal)
                     && facts.implicit_conversion.is_none()
+                    && facts.index_normalization.is_none()
                     && facts.reference_value_use.is_none()
             }
             _ => true,
@@ -5778,8 +5807,9 @@ pub(crate) fn implicit_ops(facts: &NodeFacts) -> Vec<ImplicitOp> {
     let truthy = facts
         .truthiness_condition
         .then(|| ImplicitOp::Truthy(facts.truthiness_call.clone()));
-    operation
+    conversion
         .into_iter()
+        .chain(operation)
         .chain(index.map(|method| ImplicitOp::IndexOf {
             method: method.clone(),
         }))
@@ -5869,8 +5899,8 @@ pub(crate) fn spelled_construction(
 }
 
 /// Give the node of a spelled sugar's construction what the sugar's
-/// `facts` record of its use, and the sugar's `lifted` lift. A conversion
-/// the sugar takes converts its construction, a `for` loop iterates the
+/// `facts` record of its use, and the sugar's `lifted` lift. A `for` loop
+/// iterates the
 /// construction it spells, and a `comptime for` steps it. A place the sugar spells (an address builtin's dereference)
 /// is the place a `mut` or `ref` argument retains and a `ref` binding or
 /// result borrows. A binding the sugar initializes is initialized by its
@@ -5908,14 +5938,9 @@ pub(crate) fn apply_spelled(
     if constructed.binding_ty.is_none() {
         constructed.binding_ty.clone_from(&facts.binding_ty);
     }
-    constructed.adjustments.extend(
-        conversion_adjustments(facts)
-            .into_iter()
-            .chain(place_uses)
-            .chain(loops)
-            .chain(lifted)
-            .chain(initialization),
-    );
+    constructed
+        .adjustments
+        .extend(place_uses.chain(loops).chain(lifted).chain(initialization));
 }
 
 /// A call's compile-time parameters as the binder `binding` laid out its
@@ -6163,49 +6188,6 @@ pub(crate) fn map_params(map: &mut dyn NodeMap, params: &[CheckedFnParam]) -> Ve
         .collect()
 }
 
-/// The adjustments the implicit conversion `facts` record at a node
-/// compose to: a converting constructor's call with its result type,
-/// effects, and source borrow. An index normalization is an operation of
-/// its own ([`implicit_ops`]).
-fn conversion_adjustments(facts: &NodeFacts) -> Vec<SemanticAdjustment> {
-    let mut adjustments = Vec::new();
-    let Some(target) = &facts.implicit_conversion else {
-        return adjustments;
-    };
-    if !mojito_symbol::symbol::is_index_normalization_symbol(target) {
-        adjustments.push(SemanticAdjustment::ImplicitConversion(target.clone()));
-        if let Some(ty) = &facts.implicit_conversion_type {
-            adjustments.push(SemanticAdjustment::ConversionResultType(ty.clone()));
-        }
-        if let Some(error) = &facts.conversion_raises {
-            adjustments.push(SemanticAdjustment::ConversionRaises(error.clone()));
-        }
-        if facts.conversion_indirect_result {
-            adjustments.push(SemanticAdjustment::ConversionIndirectResult);
-        }
-        if facts.conversion_reads_source {
-            adjustments.push(SemanticAdjustment::ConversionReadsSource);
-        }
-        if let Some(arguments) = &facts.conversion_instantiation {
-            adjustments.push(SemanticAdjustment::ConversionInstantiatedArguments(
-                arguments.clone(),
-            ));
-        }
-        if let Some(ty) = &facts.conversion_source_literal {
-            adjustments.push(SemanticAdjustment::ConversionSourceLiteral(ty.clone()));
-        }
-        if let Some(materialization) = &facts.conversion_materialization {
-            adjustments.push(SemanticAdjustment::ConversionMaterializesSource(
-                materialization.clone(),
-            ));
-        }
-        if let Some(mutable) = &facts.conversion_source_borrow {
-            adjustments.push(SemanticAdjustment::BorrowConversionSource { mutable: *mutable });
-        }
-    }
-    adjustments
-}
-
 /// The adjustments the check's `facts` at a node whose op is `op` record,
 /// in the order lowering applies them.
 fn node_adjustments(facts: &NodeFacts, op: &CheckedOp) -> Vec<SemanticAdjustment> {
@@ -6222,7 +6204,6 @@ fn node_adjustments(facts: &NodeFacts, op: &CheckedOp) -> Vec<SemanticAdjustment
             set_value_keyword: set_value_keyword.clone(),
         });
     }
-    adjustments.extend(conversion_adjustments(facts));
     if let Some(conversion) = &facts.raise_conversion {
         adjustments.push(SemanticAdjustment::RaiseConversion(conversion.clone()));
     }
@@ -6503,19 +6484,12 @@ node_facts! {
         bound_instantiation: Vec<mojito_types::types::TyArg>,
         /// Caller-substituted loan transfers of a call.
         call_transfers: Vec<CheckedCallTransfer>,
-        implicit_conversion: String,
-        /// The converted-to type of an implicit conversion.
-        implicit_conversion_type: Ty,
-        conversion_source_borrow: bool,
-        conversion_raises: Ty,
-        /// The struct arguments an implicit conversion's constructor takes.
-        conversion_instantiation: Vec<mojito_types::types::TyArg>,
-        /// The constructor parameter an implicit conversion's literal
-        /// source materializes at.
-        conversion_source_literal: Ty,
-        /// The materialization an implicit conversion applies to its
-        /// source before its constructor.
-        conversion_materialization: Box<ConversionMaterialization>,
+        /// The `@implicit` constructor conversion of the occurrence's
+        /// value ([`ImplicitOp::Construct`]).
+        implicit_conversion: Box<ImplicitConstruct>,
+        /// The exact `__mlir_index__` method an `Indexer` occurrence is
+        /// normalized through ([`ImplicitOp::IndexOf`]).
+        index_normalization: String,
         /// The conversion a raising call's error takes to the error type
         /// its context propagates.
         raise_conversion: Box<ConversionMaterialization>,
@@ -6642,10 +6616,6 @@ node_facts! {
         register_passable_consume,
         /// See [`SemanticAdjustment::IndirectResult`].
         indirect_result,
-        /// See [`SemanticAdjustment::ConversionIndirectResult`].
-        conversion_indirect_result,
-        /// See [`SemanticAdjustment::ConversionReadsSource`].
-        conversion_reads_source,
         comptime_conditional,
         /// A `comptime assert` condition that folds to the constant
         /// `False`: no instance reaching the assertion completes past it,

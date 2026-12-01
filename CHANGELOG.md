@@ -8,6 +8,20 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- An `@implicit` constructor conversion is now one operation: the seal
+  wraps the converted operand in an `ImplicitOp::Construct` node holding
+  the constructor, the result type, its arguments, what it raises, the
+  literal parameter, the materialization, how it takes its source, and
+  whether its result is indirect, as upstream's
+  `emitImplicitConversionToType` emits the constructor's call, and the
+  nine `SemanticAdjustment`s `ImplicitConversion`, `ConversionResultType`,
+  `ConversionRaises`, `ConversionInstantiatedArguments`,
+  `ConversionSourceLiteral`, `ConversionMaterializesSource`,
+  `ConversionIndirectResult`, `ConversionReadsSource`, and
+  `BorrowConversionSource` are gone. An index normalization is recorded
+  apart from conversions. The package format is `mojito-package 301`.
+  Output is unchanged (R2710).
+
 - An operand's simple conversions are now operations of their own: a
   literal's materialization, a function's inflation at a `def(...)` bound,
   an index normalization, a `rebind`, and a truthiness test are each a

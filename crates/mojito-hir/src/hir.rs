@@ -1855,8 +1855,10 @@ impl Lower {
         };
         let checked = Arc::clone(&self.checked);
         let checked_iter = self.expr(*iter);
+        // An iterable's implicit operations (its materialization's
+        // conversion) wrap the node the check recorded the protocol at.
         let protocol = checked
-            .expression(*iter)
+            .expression(checked.core(*iter))
             .into_iter()
             .flat_map(|node| &node.adjustments)
             .find_map(|adjustment| match adjustment {

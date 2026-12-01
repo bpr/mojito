@@ -365,6 +365,7 @@ impl Checker {
                     source: source.clone(),
                     overload_target: facts.overload_target.clone(),
                     implicit_conversion: facts.implicit_conversion.clone(),
+                    index_normalization: facts.index_normalization.clone(),
                     operation: facts.adjustment.clone(),
                 }
             })
@@ -382,6 +383,7 @@ impl Checker {
         for snapshot in snapshots {
             let restores_any = snapshot.overload_target.is_some()
                 || snapshot.implicit_conversion.is_some()
+                || snapshot.index_normalization.is_some()
                 || snapshot.operation.is_some();
             let facts = if restores_any {
                 Some(records.record(snapshot.source.clone()))
@@ -393,6 +395,9 @@ impl Checker {
                 facts
                     .implicit_conversion
                     .clone_from(&snapshot.implicit_conversion);
+                facts
+                    .index_normalization
+                    .clone_from(&snapshot.index_normalization);
                 facts.adjustment.clone_from(&snapshot.operation);
             }
         }
@@ -641,7 +646,7 @@ impl Checker {
 /// The adaptations `facts` record at one source operand, as a call's
 /// boundary freezes them for that call alone. A conversion reads its
 /// source by address when its constructor's declared parameter does, the
-/// node's own `ConversionReadsSource`.
+/// node's own [`mojito_checked::checked::ConversionSource::Read`].
 pub(in crate::checker) fn call_value_adjustments(
     facts: &NodeFacts,
 ) -> Vec<mojito_checked::checked::CheckedCallValueAdjustment> {
@@ -652,24 +657,25 @@ pub(in crate::checker) fn call_value_adjustments(
         vec![CheckedCallValueAdjustment::ResolveCallable {
             target: target.clone(),
         }]
-    } else if let Some(target) = &facts.implicit_conversion {
-        if mojito_symbol::symbol::is_index_normalization_symbol(target) {
-            vec![CheckedCallValueAdjustment::IndexNormalization {
-                target: target.clone(),
-            }]
-        } else {
-            facts
-                .conversion_materialization
-                .clone()
-                .map(CheckedCallValueAdjustment::MaterializeSource)
-                .into_iter()
-                .chain([CheckedCallValueAdjustment::ImplicitConversion {
-                    target: target.clone(),
-                    instantiated_args: facts.conversion_instantiation.clone().unwrap_or_default(),
-                    source_by_address: facts.conversion_reads_source,
-                }])
-                .collect()
-        }
+    } else if let Some(target) = &facts.index_normalization {
+        vec![CheckedCallValueAdjustment::IndexNormalization {
+            target: target.clone(),
+        }]
+    } else if let Some(conversion) = &facts.implicit_conversion {
+        conversion
+            .materialization
+            .clone()
+            .map(|materialization| {
+                CheckedCallValueAdjustment::MaterializeSource(Box::new(materialization))
+            })
+            .into_iter()
+            .chain([CheckedCallValueAdjustment::ImplicitConversion {
+                target: conversion.constructor.as_str().to_string(),
+                instantiated_args: conversion.instantiated_args.clone(),
+                source_by_address: conversion.source
+                    == mojito_checked::checked::ConversionSource::Read,
+            }])
+            .collect()
     } else {
         facts
             .literal_materialization()

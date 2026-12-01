@@ -10757,9 +10757,13 @@ fn an_implicit_conversion_materializes_its_literal_source_at_the_parameter() {
                   def main():\n    g(5)\n";
     let checked = checked_with_std(source).expect("check");
     assert!(own_expressions(&checked).any(|expression| {
-        expression.adjustments.iter().any(|adjustment| {
-            matches!(adjustment, SemanticAdjustment::ConversionSourceLiteral(ty) if *ty == Ty::int())
-        })
+        matches!(
+            &expression.op,
+            CheckedOp::Implicit {
+                op: ImplicitOp::Construct(conversion),
+                ..
+            } if conversion.source_literal == Some(Ty::int())
+        )
     }));
 }
 
@@ -10772,13 +10776,16 @@ fn a_nonmaterializable_value_materializes_before_the_parameter_types_constructor
                   def main():\n    g(\"a\")\n    f[\"a\"]()\n";
     let checked = checked_with_std(source).expect("check");
     assert!(own_expressions(&checked).any(|expression| {
-        expression.adjustments.iter().any(|adjustment| {
-            matches!(
-                adjustment,
-                SemanticAdjustment::ConversionMaterializesSource(materialization)
-                    if materialization.ty.to_string() == "String"
-            )
-        })
+        matches!(
+            &expression.op,
+            CheckedOp::Implicit {
+                op: ImplicitOp::Construct(conversion),
+                ..
+            } if conversion
+                .materialization
+                .as_ref()
+                .is_some_and(|materialization| materialization.ty.to_string() == "String")
+        )
     }));
 }
 
@@ -10807,10 +10814,13 @@ fn an_implicit_conversion_of_a_run_time_value_materializes_no_literal() {
                   def main():\n    var n = 5\n    g(n)\n";
     let checked = checked_with_std(source).expect("check");
     assert!(!own_expressions(&checked).any(|expression| {
-        expression
-            .adjustments
-            .iter()
-            .any(|adjustment| matches!(adjustment, SemanticAdjustment::ConversionSourceLiteral(_)))
+        matches!(
+            &expression.op,
+            CheckedOp::Implicit {
+                op: ImplicitOp::Construct(conversion),
+                ..
+            } if conversion.source_literal.is_some()
+        )
     }));
 }
 

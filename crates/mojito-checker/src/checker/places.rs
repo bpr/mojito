@@ -50,7 +50,7 @@ impl Checker {
         let designates_place = |arg: &Expr| {
             self.designates_place(arg)
                 && !self.has_fact(&arg.source_span(), |facts| {
-                    facts.implicit_conversion.is_some()
+                    facts.implicit_conversion.is_some() || facts.index_normalization.is_some()
                 })
         };
         let read_place = |arg: &Expr| {

@@ -678,10 +678,10 @@ impl Checker {
             return Vec::new();
         };
         let adjustments = super::method_calls::call_value_adjustments(facts);
-        if facts.implicit_conversion.take().is_some() {
-            facts.implicit_conversion_type = None;
-            facts.conversion_materialization = None;
-        } else if facts.literal_materialization().is_some() {
+        if facts.implicit_conversion.take().is_none()
+            && facts.index_normalization.take().is_none()
+            && facts.literal_materialization().is_some()
+        {
             facts.implicit_operation = None;
         }
         adjustments

@@ -261,6 +261,27 @@ its output is unchanged. As built:
 
 ### C2b. `@implicit` constructor conversions (R2710)
 
+Landed 2026-12-01. `emit-mir` of all 3461 corpus fixtures is
+byte-identical. As built:
+
+- `ImplicitOp::Construct(Box<ImplicitConstruct>)`, the innermost of an
+  operand's wrappers. The check records the conversion whole as
+  `NodeFacts::implicit_conversion`, and an index normalization as its own
+  `NodeFacts::index_normalization`, which seals as `ImplicitOp::IndexOf`.
+  How the constructor takes its source is `ConversionSource::{Owned,
+  Read, Borrow { mutable }}`. A materialization's conversion
+  (`materialize_at`) records no type of its own and is typed by the
+  struct its constructor names (`ImplicitConstruct::named`).
+- MIR lowers the wrapper in `Flatten::construct_value`, reading its
+  source's facts off the operand. The wrapper's handle answers what the
+  converted node used to where a reader asks of its source: a setup read
+  or reference (`defer_to_setup`, `setup_read`), a view result's lent
+  arguments (`lends_to_view`'s callers), and an argument anchor
+  (`anchor_temporary_argument`) look through it (`Node::unconverted`);
+  an `and`/`or` arm's loans stop at it (`Node::converted`), and its own
+  loans are its source's unless it borrows (`aggregate_borrows`).
+- `is_index_normalization_symbol` had no reader left and went.
+
 - Deletes `ImplicitConversion`, `ConversionResultType`,
   `ConversionRaises`, `ConversionInstantiatedArguments`,
   `ConversionSourceLiteral`, `ConversionMaterializesSource`,

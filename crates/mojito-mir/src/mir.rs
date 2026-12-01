@@ -2223,49 +2223,26 @@ fn inflated_function_declarations(checked: &CheckedProgram) -> Vec<MirStructDecl
 fn mir_default(checked: &CheckedProgram, default: CheckedNodeId) -> Option<CheckedConst> {
     // An index normalization of the default is a construction through its
     // `__mlir_index__`, as a converting constructor's is.
-    let (default, normalization) = match &checked.expression(default)?.op {
+    match &checked.expression(default)?.op {
         CheckedOp::Implicit {
             op: mojito_checked::checked::ImplicitOp::IndexOf { method },
             operand,
-        } => (*operand, Some(method.clone())),
-        _ => (default, None),
-    };
-    let base = CheckedConst::from_node(checked.tables(), default)?;
-    let adjustments = &checked.expression(default)?.adjustments;
-    let conversion = normalization.or_else(|| {
-        adjustments
-            .iter()
-            .rev()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::ImplicitConversion(target) => {
-                    Some(target.clone())
-                }
-                _ => None,
-            })
-    });
-    match conversion {
-        Some(target) => Some(CheckedConst::Construct {
-            target: SymbolRef::new(target),
-            arg: Box::new(base),
-            parameter: adjustments.iter().find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::ConversionSourceLiteral(ty) => {
-                    Some(ty.clone())
-                }
-                _ => None,
-            }),
-            instantiated_args: adjustments
-                .iter()
-                .find_map(|adjustment| {
-                    match adjustment {
-                    mojito_checked::checked::SemanticAdjustment::ConversionInstantiatedArguments(
-                        arguments,
-                    ) => Some(arguments.clone()),
-                    _ => None,
-                }
-                })
-                .unwrap_or_default(),
+        } => Some(CheckedConst::Construct {
+            target: SymbolRef::new(method.as_str()),
+            arg: Box::new(CheckedConst::from_node(checked.tables(), *operand)?),
+            parameter: None,
+            instantiated_args: Vec::new(),
         }),
-        None => Some(base),
+        CheckedOp::Implicit {
+            op: mojito_checked::checked::ImplicitOp::Construct(conversion),
+            operand,
+        } => Some(CheckedConst::Construct {
+            target: conversion.constructor.clone(),
+            arg: Box::new(CheckedConst::from_node(checked.tables(), *operand)?),
+            parameter: conversion.source_literal.clone(),
+            instantiated_args: conversion.instantiated_args.clone(),
+        }),
+        _ => CheckedConst::from_node(checked.tables(), default),
     }
 }
 
@@ -4863,11 +4840,13 @@ impl<'a> Flatten<'a> {
             .ty
             .as_ref()
             .is_some_and(mojito_types::types::is_simd_length)
-            && expression.adjustments.iter().any(|adjustment| {
+            && self.checked.expression(id).is_some_and(|node| {
                 matches!(
-                    adjustment,
-                    mojito_checked::checked::SemanticAdjustment::ConversionResultType(ty)
-                        if ty.is_simd()
+                    &node.op,
+                    CheckedOp::Implicit {
+                        op: mojito_checked::checked::ImplicitOp::Construct(conversion),
+                        ..
+                    } if conversion.ty.is_simd()
                 )
             });
         if !converts {

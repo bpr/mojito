@@ -118,7 +118,7 @@ impl<'a> Flatten<'a> {
     }
 
     /// The source of an implicit conversion whose constructor reads it
-    /// (`ConversionReadsSource`), as upstream passes a memory-only `read`
+    /// ([`mojito_checked::checked::ConversionSource::Read`]), as upstream passes a memory-only `read`
     /// argument by address, with the place the read binds: a named place
     /// read where it lies, so no copy of it runs, and a temporary its
     /// producer returned through memory read in its call-result slot.
@@ -479,8 +479,7 @@ impl<'a> Flatten<'a> {
         else {
             return None;
         };
-        let adjusted = e.implicit_conversion().is_some() || e.borrow_mutability().is_some();
-        if adjusted || e.register_passable_result() {
+        if e.borrow_mutability().is_some() || e.register_passable_result() {
             return None;
         }
         let ty = e.ty()?;

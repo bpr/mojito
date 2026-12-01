@@ -22,7 +22,8 @@ use super::{
     CheckedStmtOp, CheckedStorageField, CheckedStruct, CheckedSubscriptWriteBack, CheckedTables,
     CheckedTarget, CheckedTargetKind, CheckedTruthinessCall, CheckedTupleUnpackElement,
     ComptimeIteration, ConformanceFacts, ConversionMaterialization, DeclarationEffect, EffectFacts,
-    ImplicitOp, IterationProtocol, OmittedSliceOperand, ReflectedFieldStep, SemanticAdjustment,
+    ImplicitConstruct, ImplicitOp, IterationProtocol, OmittedSliceOperand, ReflectedFieldStep,
+    SemanticAdjustment,
 };
 use crate::declaration::{
     ParameterizedAssociatedType, ParameterizedAssociatedValue, TraitDeclaration, TraitRequirement,
@@ -225,6 +226,26 @@ impl RewriteTypes for ConversionMaterialization {
         } = self;
         ty.rewrite_types(rewrite);
         instantiated_args.rewrite_types(rewrite);
+    }
+}
+
+impl RewriteTypes for ImplicitConstruct {
+    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+        let Self {
+            constructor: _,
+            ty,
+            instantiated_args,
+            raises,
+            source_literal,
+            materialization,
+            source: _,
+            indirect_result: _,
+        } = self;
+        ty.rewrite_types(rewrite);
+        instantiated_args.rewrite_types(rewrite);
+        raises.rewrite_types(rewrite);
+        source_literal.rewrite_types(rewrite);
+        materialization.rewrite_types(rewrite);
     }
 }
 
@@ -449,6 +470,7 @@ impl RewriteTypes for ImplicitOp {
                 materialized: _,
             } => target.rewrite_types(rewrite),
             Self::Truthy(call) => call.rewrite_types(rewrite),
+            Self::Construct(conversion) => conversion.rewrite_types(rewrite),
             Self::IndexOf { method: _ } => {}
         }
     }
@@ -495,19 +517,7 @@ impl RewriteTypes for SemanticAdjustment {
                 contract.rewrite_types(rewrite);
                 arguments.rewrite_types(rewrite);
             }
-            Self::ConversionResultType(f0) => {
-                f0.rewrite_types(rewrite);
-            }
-            Self::ConversionRaises(f0) => {
-                f0.rewrite_types(rewrite);
-            }
-            Self::ConversionInstantiatedArguments(f0) => {
-                f0.rewrite_types(rewrite);
-            }
-            Self::ConversionSourceLiteral(f0) => {
-                f0.rewrite_types(rewrite);
-            }
-            Self::ConversionMaterializesSource(f0) | Self::RaiseConversion(f0) => {
+            Self::RaiseConversion(f0) => {
                 f0.rewrite_types(rewrite);
             }
             Self::ReferenceResult { reference } => {
@@ -690,7 +700,6 @@ impl RewriteTypes for SemanticAdjustment {
             Self::ResolveCallable(_)
             | Self::ConstructTypeParam { param: _ }
             | Self::ConstructPackElement { pack: _ }
-            | Self::ImplicitConversion(_)
             | Self::BorrowShared
             | Self::BorrowMutable
             | Self::BorrowRefArguments {
@@ -701,7 +710,6 @@ impl RewriteTypes for SemanticAdjustment {
                 owner: _,
                 mutable: _,
             }
-            | Self::BorrowConversionSource { mutable: _ }
             | Self::BorrowViewResult {
                 materialized: _,
                 interior: _,
@@ -722,8 +730,6 @@ impl RewriteTypes for SemanticAdjustment {
             | Self::RegisterPassableRead
             | Self::RegisterPassableConsume
             | Self::IndirectResult
-            | Self::ConversionIndirectResult
-            | Self::ConversionReadsSource
             | Self::ComptimeConditional
             | Self::Transfer(_)
             | Self::ExplicitDestroy

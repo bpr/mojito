@@ -896,10 +896,7 @@ impl Checker {
     ) {
         let value_source = value.source_span();
         self.clear_fact(&value_source, |facts| facts.implicit_conversion.take());
-        self.clear_fact(&value_source, |facts| {
-            facts.conversion_materialization.take()
-        });
-        self.clear_fact(&value_source, |facts| facts.conversion_source_borrow.take());
+        self.clear_fact(&value_source, |facts| facts.index_normalization.take());
         self.clear_fact(&value_source, |facts| facts.ty.take());
         if self
             .emitter
@@ -1581,8 +1578,7 @@ impl Checker {
                 .emitter
                 .borrow()
                 .get(&expression.source_span())
-                .and_then(|facts| facts.implicit_conversion.as_ref())
-                .is_some_and(|target| mojito_symbol::symbol::is_index_normalization_symbol(target))
+                .is_some_and(|facts| facts.index_normalization.is_some())
     }
 
     /// Prepare a subscript argument for checked lowering. A nominal receiver
@@ -1610,7 +1606,7 @@ impl Checker {
         };
         let Some((name, arguments)) = receiver.kind().as_non_pointer_struct() else {
             if receiver.is_pointer() || matches!(receiver.kind(), TyKind::VariadicPack(_)) {
-                self.record_at(expression.source_span()).implicit_conversion = Some(target);
+                self.record_index_normalization(expression, target);
             }
             return Ok(());
         };
@@ -1639,9 +1635,18 @@ impl Checker {
             accepts_int |= expected.is_int();
         }
         if !accepts_source && accepts_int {
-            self.record_at(expression.source_span()).implicit_conversion = Some(target);
+            self.record_index_normalization(expression, target);
         }
         Ok(())
+    }
+
+    /// Record `expression`'s normalization through the `__mlir_index__`
+    /// method `method` ([`mojito_checked::checked::ImplicitOp::IndexOf`]),
+    /// which replaces any conversion recorded there.
+    fn record_index_normalization(&self, expression: &Expr, method: String) {
+        let mut record = self.record_at(expression.source_span());
+        record.implicit_conversion = None;
+        record.index_normalization = Some(method);
     }
 
     /// Type a field access `object.field`. On a generic struct value the field

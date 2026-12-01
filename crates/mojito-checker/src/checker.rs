@@ -2547,6 +2547,16 @@ impl Checker {
             ..
         } = selected;
         let span = expression.source_span();
+        let mut conversion = mojito_checked::checked::ImplicitConstruct {
+            constructor: SymbolRef::new(target.as_str()),
+            ty: to.clone(),
+            instantiated_args: instantiation,
+            raises: error.clone(),
+            source_literal: None,
+            materialization: None,
+            source: mojito_checked::checked::ConversionSource::Owned,
+            indirect_result: false,
+        };
         // Upstream converts a literal source to the constructor's parameter
         // (`#pop.int_literal_convert`) before the `@implicit` call.
         if from.kind().is_numeric_literal()
@@ -2566,37 +2576,34 @@ impl Checker {
                     context: format!("numeric literal materialization of '{value}'"),
                 });
             }
-            self.record_at(span.clone()).conversion_source_literal = Some(parameter);
+            conversion.source_literal = Some(parameter);
         }
         // A materialized source is the conversion's own temporary.
         if materialization.is_some() {
-            self.record_at(span.clone()).conversion_materialization = materialization.map(Box::new);
+            conversion.materialization = materialization;
         } else if !consumes_source
             && source_borrow.is_none()
             && declared_by_address.unwrap_or_else(|| self.memory_only(from))
         {
-            self.record_at(span.clone()).conversion_reads_source = true;
+            conversion.source = mojito_checked::checked::ConversionSource::Read;
         }
         if let Some(error) = error {
-            self.record_at(span.clone()).conversion_raises = Some(error.clone());
             self.require_error(
                 format!("implicit conversion through raising '{target}'"),
                 error,
             )?;
         }
         if let Some(mutable) = source_borrow {
-            self.record_at(span.clone()).conversion_source_borrow = Some(mutable);
+            conversion.source = mojito_checked::checked::ConversionSource::Borrow { mutable };
             if self.origin_place(expression).is_err()
                 && self.infer_reference_value(expression).is_none()
             {
                 self.materialize_borrow_place(expression, mutable)?;
             }
         }
-        if !instantiation.is_empty() {
-            self.record_at(span.clone()).conversion_instantiation = Some(instantiation);
-        }
-        self.record_at(span.clone()).implicit_conversion_type = Some(to.clone());
-        self.record_at(span).implicit_conversion = Some(target);
+        let mut record = self.record_at(span);
+        record.index_normalization = None;
+        record.implicit_conversion = Some(Box::new(conversion));
         Ok(())
     }
 
@@ -2837,7 +2844,7 @@ impl Checker {
     /// conversion's when its type is memory-only or its constructor raises.
     /// A conversion's `read` source stays passed by address only when it is
     /// memory-only
-    /// ([`mojito_checked::checked::SemanticAdjustment::ConversionReadsSource`]).
+    /// ([`mojito_checked::checked::ConversionSource::Read`]).
     /// A read argument, a borrowed place or a temporary,
     /// whose type is not memory-only is passed by value
     /// ([`mojito_checked::checked::SemanticAdjustment::RegisterPassableRead`]),
@@ -2861,11 +2868,10 @@ impl Checker {
             records
                 .iter()
                 .filter_map(|(span, facts)| {
-                    let conversion = facts
-                        .implicit_conversion
-                        .as_deref()
-                        .and_then(constructed)
-                        .or_else(|| facts.implicit_conversion_type.clone());
+                    let conversion = facts.implicit_conversion.as_deref().map(|conversion| {
+                        constructed(conversion.constructor.as_str())
+                            .unwrap_or_else(|| conversion.ty.clone())
+                    });
                     // A converted temporary is passed as the conversion's
                     // result.
                     let passed = match (facts.read_temporary_argument, &conversion) {
@@ -2891,9 +2897,13 @@ impl Checker {
                         memory_only(&ty)
                             || (raises && !ty.kind().is_none_type() && *ty != TyKind::Never)
                     });
-                    let converted = conversion
-                        .as_ref()
-                        .is_some_and(|ty| memory_only(ty) || facts.conversion_raises.is_some());
+                    let converted = conversion.as_ref().is_some_and(|ty| {
+                        memory_only(ty)
+                            || facts
+                                .implicit_conversion
+                                .as_ref()
+                                .is_some_and(|conversion| conversion.raises.is_some())
+                    });
                     let consumed_by_value = facts.consumed_receiver
                         && facts.ty.as_ref().is_some_and(|ty| !memory_only(ty));
                     (indirect || converted || by_value || consumed_by_value).then(|| {
@@ -2920,7 +2930,9 @@ impl Checker {
         for (span, indirect, converted, by_value, consumed_by_value) in judged {
             if let Some(facts) = records.get_mut(&span) {
                 facts.indirect_result = indirect;
-                facts.conversion_indirect_result = converted;
+                if let Some(conversion) = facts.implicit_conversion.as_deref_mut() {
+                    conversion.indirect_result = converted;
+                }
                 facts.register_passable_read = by_value;
                 facts.register_passable_consume = consumed_by_value;
             }
@@ -3691,7 +3703,10 @@ fn run_explicit_destroy(
                 .iter()
                 .filter(|(_, facts)| {
                     facts.effects.as_ref().is_some_and(|e| e.raises.is_some())
-                        || facts.conversion_raises.is_some()
+                        || facts
+                            .implicit_conversion
+                            .as_ref()
+                            .is_some_and(|conversion| conversion.raises.is_some())
                 })
                 .map(|(span, _)| span.clone())
                 .chain(checker.raising_iterations.borrow().iter().cloned())
@@ -4546,7 +4561,8 @@ struct CallBoundarySnapshot {
 struct ValueAdjustmentSnapshot {
     source: SourceSpan,
     overload_target: Option<String>,
-    implicit_conversion: Option<String>,
+    implicit_conversion: Option<Box<mojito_checked::checked::ImplicitConstruct>>,
+    index_normalization: Option<String>,
     operation: Option<Box<mojito_checked::checked::SemanticAdjustment>>,
 }
 

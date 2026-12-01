@@ -688,18 +688,6 @@ pub fn retarget_method_symbol(symbol: &str, type_name: &str) -> Option<String> {
     Some(format!("{type_name}.{method_and_signature}"))
 }
 
-/// Whether a resolved method symbol denotes the `Indexer` normalization hook.
-/// Keep this knowledge beside the overload encoding so checked/MIR consumers do
-/// not parse `$ov$` spellings independently.
-pub fn is_index_normalization_symbol(symbol: &str) -> bool {
-    split_method_symbol(symbol).is_some_and(|(_, method)| {
-        method == "__mlir_index__"
-            || method
-                .strip_prefix("__mlir_index__")
-                .is_some_and(|suffix| suffix.starts_with(OV_SEP))
-    })
-}
-
 /// The overload set a lowered function declaration belongs to, by the
 /// source name a lookup finds it under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

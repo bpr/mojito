@@ -10525,41 +10525,6 @@ new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
-- [ ] **R2710 An `@implicit` conversion is ten records on its operand, not
-  one op**
-
-  An `@implicit` constructor conversion spreads over `ImplicitConversion`
-  and nine companion adjustments at one span. `Flatten::expr_with_adjustments`
-  (`mir/lower_expr/entry.rs:190`) reassembles them, where upstream's
-  `emitImplicitConversionToType` emits the constructor's call.
-  - The lever: one `ImplicitConstruct` wrapper op whose fields are the
-    constructor's `SymbolRef`, the result type, the struct arguments, what
-    it raises, the source-literal parameter, the materialization, how it
-    takes its source, and whether its result is indirect (plan C2b).
-  - Deletes `ImplicitConversion`, `ConversionResultType`,
-    `ConversionRaises`, `ConversionInstantiatedArguments`,
-    `ConversionSourceLiteral`, `ConversionMaterializesSource`,
-    `ConversionIndirectResult`, `ConversionReadsSource`, and
-    `BorrowConversionSource`, and the `NodeFacts` fields that feed them.
-  - `RaiseConversion` stays for R2718.
-  - An index normalization still rides the `implicit_conversion` fact the
-    seal splits by symbol (`implicit_ops`): record it as its own
-    `ImplicitOp::IndexOf` beside the new op.
-  - Sites:
-    - `entry.rs` lines 222–476 (`apply_conversion`,
-      `borrowed_conversion_source`, `conversion_source_loans`);
-    - `facts.rs` (`implicit_conversion`, `conversion_source_literal`,
-      `conversion_materialization`, `conversion_reads_source`, the
-      `aggregate_borrows` arm);
-    - the checker's 14 `implicit_conversion` writes (`checker.rs`,
-      `method_calls/selection.rs`, `origins/actuals.rs`, `operators.rs`,
-      `indexing.rs`).
-  - Done when the nine variants are gone, and `emit-mir` of a sample of
-    the 68 `@implicit` fixtures and the `StringSlice` view-conversion
-    fixtures is unchanged.
-  - Depends on R2709, which builds the wrapping mechanism.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2711 A materialized temporary is an owner field on eight
   adjustments, not a node**
 

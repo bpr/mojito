@@ -732,7 +732,15 @@ impl Checker {
         // like the explicit construction's `ref [origin]` argument does, so
         // escape and staleness checks see through the implicit spelling.
         if !self.has_fact(&expression.source_span(), |facts| {
-            facts.conversion_source_borrow.is_some()
+            facts
+                .implicit_conversion
+                .as_ref()
+                .is_some_and(|conversion| {
+                    matches!(
+                        conversion.source,
+                        mojito_checked::checked::ConversionSource::Borrow { .. }
+                    )
+                })
         }) {
             return None;
         }

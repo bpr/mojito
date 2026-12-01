@@ -4,7 +4,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::{LangItem, LangMethod};
-use mojito_checked::checked::ImplicitOp;
+use mojito_checked::checked::{ConversionSource, ImplicitConstruct, ImplicitOp};
 use mojito_types::origin::Mutability;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
@@ -198,7 +198,64 @@ impl<'a> Flatten<'a> {
                 self.rebind_value(e, value, ty.clone(), dest.clone())
             }
             ImplicitOp::Truthy(_) => self.condition_value(e),
+            ImplicitOp::Construct(conversion) => self.construct_value(e, conversion, operand),
         }
+    }
+
+    /// The value of `e`, the `@implicit` conversion of `source`
+    /// ([`ImplicitOp::Construct`]): its constructor's call on the source,
+    /// which it reads here, a reference result included. A source the check
+    /// borrowed is its reference handle.
+    ///
+    /// A view-constructor conversion ([`ConversionSource::Borrow`]) binds
+    /// its `ref [origin]` parameter to the source's caller place, and the
+    /// result register keeps the source root's provenance so the borrowed
+    /// owner stays live across the consuming expression. A temporary
+    /// source (`f(String("abc"))` at a `StringSpan` parameter) has no
+    /// place: the checker minted an anonymous owner, and the unconverted
+    /// value is stored in that owner's hidden storage (its call-result
+    /// slot, or a `$mat_r` slot for a register-passable one) whose place
+    /// the constructor borrows.
+    fn construct_value(
+        &mut self,
+        e: Node<'a>,
+        conversion: &'a ImplicitConstruct,
+        source: Node<'a>,
+    ) -> Reg {
+        if source.borrow_mutability().is_some() {
+            return self.reference_handle(source);
+        }
+        let mut read_place = None;
+        let (argument, source_place) = if let Some(owner) = source.materialized_owner() {
+            let value = self.expr_unconverted(source);
+            // The slot holds the source at its own checked type (a
+            // constructor call's register is typed at its emit site).
+            if let Some(ty) = source.ty() {
+                self.f.reg_types.entry(value.0).or_insert(ty);
+            }
+            let value =
+                self.nominal_string_view_source(source, value, conversion.constructor.as_str());
+            let indirect = source.unconverted_indirect_result();
+            self.materialize_borrow_slot(source, owner, value, indirect)
+        } else if matches!(conversion.source, ConversionSource::Borrow { .. }) {
+            self.borrowed_conversion_source(source)
+        } else if conversion.source == ConversionSource::Read && source.reference_result().is_none()
+        {
+            let (value, place) = self.read_conversion_source(source);
+            read_place = place;
+            (value, None)
+        } else {
+            let value = self
+                .reference_result_value(source)
+                .unwrap_or_else(|| self.expr_unconverted(source));
+            // The source keeps its own checked type: a generic call's
+            // register is otherwise typed by its declared result.
+            if let Some(ty) = source.ty() {
+                self.f.reg_types.entry(value.0).or_insert(ty);
+            }
+            (value, None)
+        };
+        self.apply_conversion(e, argument, source_place, read_place)
     }
 
     /// `rebind[dest](e)` read as a value: `value` holds the operand at its
@@ -268,89 +325,45 @@ impl<'a> Flatten<'a> {
         }) {
             return self.reference_handle(e);
         }
-        // A conversion reads its source here, a reference result included.
-        if let Some(target) = e.implicit_conversion() {
-            // A view-constructor conversion (`BorrowConversionSource`) binds
-            // its `ref [origin]` parameter to the source's caller place, and
-            // the result register keeps the source root's provenance so the
-            // borrowed owner stays live across the consuming expression.
-            // A temporary source (`f(String("abc"))` at a `StringSpan`
-            // parameter) has no place: the checker minted an anonymous owner,
-            // and the unconverted value is stored in that owner's hidden
-            // storage (its call-result slot, or a `$mat_r` slot for a
-            // register-passable one) whose place the constructor borrows.
-            let adjustments = e.adjustments();
-            let mut read_place = None;
-            let (argument, source_place) = if let Some(owner) = e.materialized_owner() {
-                let value = self.expr_unconverted(e);
-                // The slot holds the source at its own checked type (a
-                // constructor call's register is typed at its emit site).
-                if let Some(ty) = e.ty() {
-                    self.f.reg_types.entry(value.0).or_insert(ty);
-                }
-                let value = self.nominal_string_view_source(e, value, &target);
-                let indirect = e.unconverted_indirect_result();
-                self.materialize_borrow_slot(e, owner, value, indirect)
-            } else {
-                let borrows_source = adjustments.iter().any(|adjustment| {
-                    matches!(
-                        adjustment,
-                        mojito_checked::checked::SemanticAdjustment::BorrowConversionSource { .. }
-                    )
-                });
-                if borrows_source {
-                    self.borrowed_conversion_source(e)
-                } else if e.conversion_reads_source() && e.reference_result().is_none() {
-                    let (value, place) = self.read_conversion_source(e);
-                    read_place = place;
-                    (value, None)
-                } else {
-                    let value = self
-                        .reference_result_value(e)
-                        .unwrap_or_else(|| self.expr_unconverted(e));
-                    // The source keeps its own checked type: a generic call's
-                    // register is otherwise typed by its declared result.
-                    if let Some(ty) = e.ty() {
-                        self.f.reg_types.entry(value.0).or_insert(ty);
-                    }
-                    (value, None)
-                }
-            };
-            return self.apply_conversion(e, &target, argument, source_place, read_place);
-        }
         if let Some(value) = self.reference_result_value(e) {
             return value;
         }
         self.expr_unconverted(e)
     }
 
-    /// Apply `e`'s recorded implicit conversion to `target` to `argument`,
-    /// its source's value: the source literal's or nonmaterializable
-    /// source's materialization, then the constructor call. `source_place`
-    /// is the place a view constructor borrows and `read_place` the one a
-    /// conversion reads its source in. Either is passed as its address where
-    /// the check bound it to the constructor's `ref [origin]` parameter
-    /// (`BorrowConversionSource`) or memory-only `read` one
-    /// (`ConversionReadsSource`), as upstream's `!lit.ref` of it.
+    /// Apply `e`, an `@implicit` conversion ([`ImplicitOp::Construct`]), to
+    /// `argument`, its source's value: the source literal's or
+    /// nonmaterializable source's materialization, then the constructor
+    /// call. `source_place` is the place a view constructor borrows and
+    /// `read_place` the one a conversion reads its source in. Either is
+    /// passed as its address where the check bound it to the constructor's
+    /// `ref [origin]` parameter ([`ConversionSource::Borrow`]) or
+    /// memory-only `read` one ([`ConversionSource::Read`]), as upstream's
+    /// `!lit.ref` of it.
     pub(in crate::mir) fn apply_conversion(
         &mut self,
         e: Node<'a>,
-        target: &str,
         argument: Reg,
         source_place: Option<MirPlace>,
         mut read_place: Option<MirPlace>,
     ) -> Reg {
-        let argument = match e.conversion_source_literal() {
-            Some(parameter) => self.materialize_literal(argument, &parameter, e.location()),
+        let Some((ImplicitOp::Construct(conversion), source)) = e.implicit() else {
+            return argument;
+        };
+        let argument = match &conversion.source_literal {
+            Some(parameter) => self.materialize_literal(argument, parameter, source.location()),
             None => argument,
         };
         // A materialized source is passed from its slot, by address when
         // the converting constructor reads it there.
         let mut materialized = None;
-        let argument = match e.conversion_materialization() {
+        let argument = match &conversion.materialization {
             Some(materialization) => {
-                let (read, place) =
-                    self.materialize_conversion_source(argument, &materialization, e.location());
+                let (read, place) = self.materialize_conversion_source(
+                    argument,
+                    materialization,
+                    source.location(),
+                );
                 read_place = read_place.or_else(|| place.clone());
                 materialized = materialization.by_address.then_some(place).flatten();
                 read
@@ -358,59 +371,17 @@ impl<'a> Flatten<'a> {
             None => argument,
         };
         // The conversion result is the constructed type, not the source
-        // expression's checked type; targets are concrete constructors.
-        // The checker records the converted-to type (with its arguments,
-        // `Optional[Int]`); the constructor's bare name is the fallback.
+        // expression's checked type.
         let provenance = source_place.as_ref().map(|place| place.root);
-        let recorded = e
-            .adjustments()
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::ConversionResultType(ty) => Some(ty),
-                _ => None,
-            })
-            .cloned();
-        let dest = match (recorded, target.split(".__init__").next()) {
-            (Some(ty), _) => self.fresh_typed(e.location(), provenance, ty),
-            (_, Some(constructed)) if !constructed.is_empty() => self.fresh_typed(
-                e.location(),
-                provenance,
-                TyKind::Struct(SymbolRef::new(constructed), Vec::new()).into(),
-            ),
-            _ => self.fresh(e.location(), provenance),
-        };
-        let raises = e
-            .adjustments()
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::ConversionRaises(error) => Some(error),
-                _ => None,
-            })
-            .cloned();
-        let raises = self.raises(raises, e.location());
-        let instantiated_args = e
-            .adjustments()
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::ConversionInstantiatedArguments(
-                    arguments,
-                ) => Some(arguments.clone()),
-                _ => None,
-            })
-            .unwrap_or_default();
+        let dest = self.fresh_typed(source.location(), provenance, conversion.ty.clone());
+        let raises = self.raises(conversion.raises.clone(), source.location());
         // A view constructor's `ref [origin]` parameter binds a mutable
         // address, narrowed to the place's own mutability, and a memory-only
         // `read` one an immutable address.
-        let borrows_source = e.adjustments().iter().any(|adjustment| {
-            matches!(
-                adjustment,
-                mojito_checked::checked::SemanticAdjustment::BorrowConversionSource { .. }
-            )
-        });
-        let wanted = if borrows_source {
-            Some(Mutability::Mutable)
-        } else {
-            (e.conversion_reads_source() || materialized.is_some()).then_some(Mutability::Immutable)
+        let wanted = match conversion.source {
+            ConversionSource::Borrow { .. } => Some(Mutability::Mutable),
+            ConversionSource::Read => Some(Mutability::Immutable),
+            ConversionSource::Owned => materialized.is_some().then_some(Mutability::Immutable),
         };
         let place = materialized.or_else(|| source_place.clone()).or(read_place);
         // A source with no storage to lend (a register-passable temporary
@@ -424,10 +395,10 @@ impl<'a> Flatten<'a> {
                     .reg_types
                     .get(&argument.0)
                     .cloned()
-                    .or_else(|| e.ty())
+                    .or_else(|| source.ty())
                 {
-                    Some(ty) if self.materializable(e, argument) => {
-                        self.materialize_operand_in_slot(e, argument, ty)
+                    Some(ty) if self.materializable(source, argument) => {
+                        self.materialize_operand_in_slot(source, argument, ty)
                     }
                     _ => (argument, None),
                 }
@@ -435,38 +406,43 @@ impl<'a> Flatten<'a> {
             (_, place) => (argument, place),
         };
         let argument = match wanted {
-            Some(wanted) => self.address_operand(e, (argument, place), wanted).0,
+            Some(wanted) => self.address_operand(source, (argument, place), wanted).0,
             None => argument,
         };
         self.emit(MirInstr::Call {
             dest,
-            func: FuncRef::named(target),
+            func: FuncRef(conversion.constructor.clone()),
             raises,
             args: vec![argument],
             capture_accesses: Vec::new(),
             param_arg_regs: Vec::new(),
             receiver: None,
-            instantiated_args,
+            instantiated_args: conversion.instantiated_args.clone(),
             spread: None,
         });
-        self.record_call(dest, Some(SymbolRef::new(target.to_string())), 0);
+        self.record_call(dest, Some(conversion.constructor.clone()), 0);
         if let Some(source_place) = source_place {
             // A view-constructor conversion result borrows its source: bind
             // the temporary into a hidden retained slot whose loan keeps
             // the source alive (and conflict-checked) until the consuming
             // expression's last use of the view — the same persistent
             // representation an explicit `var sp = Span(xs)` binding gets.
-            let loans = self.conversion_source_loans(e, source_place);
+            let loans = self.conversion_source_loans(e, conversion, source_place);
             if !loans.is_empty() {
-                let variable = self.temporary_storage(e, dest, e.indirect_result(), "$conv_view_r");
+                let variable = self.temporary_storage(
+                    source,
+                    dest,
+                    conversion.indirect_result,
+                    "$conv_view_r",
+                );
                 let view_ty = self.var_types.get(&variable).cloned();
-                self.establish_storage_loans(e, variable, loans.clone());
-                if self.simple_place(e).is_none() {
+                self.establish_storage_loans(source, variable, loans.clone());
+                if self.simple_place(source).is_none() {
                     self.conversion_view_loans.insert(e.address(), loans);
                 }
                 let read = match view_ty {
-                    Some(ty) => self.fresh_typed(e.location(), Some(variable), ty),
-                    None => self.fresh(e.location(), Some(variable)),
+                    Some(ty) => self.fresh_typed(source.location(), Some(variable), ty),
+                    None => self.fresh(source.location(), Some(variable)),
                 };
                 self.emit(MirInstr::UseVar {
                     dest: read,
@@ -592,8 +568,8 @@ impl<'a> Flatten<'a> {
         None
     }
 
-    /// The source of a view-constructor conversion (`BorrowConversionSource`)
-    /// with the caller place its `ref [origin]` parameter binds: a named place
+    /// The source of a view-constructor conversion
+    /// ([`ConversionSource::Borrow`]) with the caller place its `ref [origin]` parameter binds: a named place
     /// as written, read where it lies as a read argument is (no copy of the
     /// source runs), or the element place an accessor's reference result or
     /// an intrinsic subscript (`parts[i]` over a collector) names, evaluated
@@ -632,7 +608,12 @@ impl<'a> Flatten<'a> {
     /// source: the checked whole-place loan of a named place, the loans of
     /// the hidden handle an accessor's reference result lives in, or the
     /// element place an intrinsic subscript names.
-    fn conversion_source_loans(&mut self, e: Node<'a>, source: MirPlace) -> Vec<MirLoan> {
+    fn conversion_source_loans(
+        &mut self,
+        e: Node<'a>,
+        conversion: &ImplicitConstruct,
+        source: MirPlace,
+    ) -> Vec<MirLoan> {
         let loans = self.aggregate_borrows(e);
         if !loans.is_empty() {
             return loans;
@@ -651,14 +632,7 @@ impl<'a> Flatten<'a> {
                 })
                 .collect();
         }
-        let mutable = e.adjustments().iter().any(|adjustment| {
-            matches!(
-                adjustment,
-                mojito_checked::checked::SemanticAdjustment::BorrowConversionSource {
-                    mutable: true
-                }
-            )
-        });
+        let mutable = conversion.source == ConversionSource::Borrow { mutable: true };
         vec![MirLoan {
             place: source,
             mutable,

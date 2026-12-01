@@ -1483,6 +1483,11 @@ operand's node, where each was a checked adjustment on the operand. The
 text is unchanged, so the schema stays; the package format, which
 serializes the checked nodes, moves to `mojito-package 300` (R2709).
 
+An `@implicit` constructor conversion is a checked node of its own too,
+`ImplicitOp::Construct` over an `ImplicitConstruct`, where it was nine
+checked adjustments on its operand. The text is unchanged; the package
+format moves to `mojito-package 301` (R2710).
+
 Schema 1.247 writes a binder no argument decides as its declaration
 reference, `ct_expr(param_decl_ref { … })`, as upstream's undecided
 parameter is its `#kgen.param.decl.ref`, where it was a `ct_deferred`

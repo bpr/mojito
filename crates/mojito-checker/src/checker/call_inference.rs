@@ -558,13 +558,17 @@ impl Checker {
         // A view conversion already recorded at this span supersedes the
         // materialization; re-inferring the expression must not revert it.
         let mut facts = self.record_at(span);
-        if facts
-            .implicit_conversion
-            .get_or_insert_with(|| selected.target.clone())
-            == &selected.target
-            && !instantiation.is_empty()
-        {
-            facts.conversion_instantiation.get_or_insert(instantiation);
+        if facts.index_normalization.is_none() {
+            let conversion = facts.implicit_conversion.get_or_insert_with(|| {
+                Box::new(mojito_checked::checked::ImplicitConstruct::named(
+                    &selected.target,
+                ))
+            });
+            if conversion.constructor.as_str() == selected.target
+                && conversion.instantiated_args.is_empty()
+            {
+                conversion.instantiated_args = instantiation;
+            }
         }
         Ok(target)
     }

@@ -628,12 +628,18 @@ fn uniqued<K: Eq + Hash + Clone>(
 fn interned(checker: &Checker, mut records: Emitter) -> Emitter {
     let context = &checker.param_context;
     records.for_each_record_mut(|facts| {
+        let (conversion_ty, conversion_raises) = facts
+            .implicit_conversion
+            .as_deref_mut()
+            .map_or((None, None), |conversion| {
+                (Some(&mut conversion.ty), conversion.raises.as_mut())
+            });
         for ty in [
-            &mut facts.ty,
-            &mut facts.place_ty,
-            &mut facts.binding_ty,
-            &mut facts.implicit_conversion_type,
-            &mut facts.conversion_raises,
+            facts.ty.as_mut(),
+            facts.place_ty.as_mut(),
+            facts.binding_ty.as_mut(),
+            conversion_ty,
+            conversion_raises,
         ]
         .into_iter()
         .flatten()

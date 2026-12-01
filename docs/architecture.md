@@ -2659,8 +2659,8 @@ temporary's call-result slot, and a slice literal's slot
 (`Flatten::address_subscript_argument`) alike. An implicit conversion's
 source is addressed where `Flatten::apply_conversion` emits the
 constructor call (mutably for a view constructor's `ref [origin]`
-parameter, `BorrowConversionSource`, immutably for a memory-only `read`
-one, `ConversionReadsSource`), and a closure storage's reference capture
+parameter, `ConversionSource::Borrow`, immutably for a memory-only `read`
+one, `ConversionSource::Read`), and a closure storage's reference capture
 where `Flatten::build_closure_storage` emits its `__init__`, as is a
 `var` capture's value there when the check judged the `__init__`'s `read`
 parameter by address (`CheckedStorageField::by_address`). A builtin
@@ -3168,9 +3168,12 @@ declaration's sites (a call's parameters as its binder laid them out, a
 subscript's key, a type value's type, a symbol and signature, a match's
 and a `case`'s plan), puts each spelled sugar's construction in its place,
 wraps each node in a node per implicit operation the check applied to its
-value (`CheckedOp::Implicit` over an `ImplicitOp`: a literal's
-materialization, a function's inflation, an index normalization, a
-`rebind`, and a truthiness test, innermost first, at the operand's
+value (`CheckedOp::Implicit` over an `ImplicitOp`: an `@implicit`
+constructor's conversion, `ImplicitOp::Construct` over one
+`ImplicitConstruct` holding its constructor, result type, arguments,
+error, literal parameter, materialization, source passing, and result
+convention; a literal's materialization, a function's inflation, an
+index normalization, a `rebind`, and a truthiness test, innermost first, at the operand's
 location and typed by the operation's result), so the parent's operand
 names the outermost, as upstream's emitter emits each such op on the
 operand's value, splices the check's desugars into every body, and
@@ -7357,11 +7360,11 @@ current Mojo:
   dispatched operator, by-value subscript, or display, as is a raising
   callee's non-`None` result of any type, since upstream's throwing
   signature makes its ABI result the error flag; and
-  `ConversionIndirectResult` on an implicit conversion whose type is
-  memory-only or whose constructor raises, whose
-  constructor's memory-only `read` source is `ConversionReadsSource`, read
+  `ImplicitConstruct::indirect_result` on an implicit conversion whose
+  type is memory-only or whose constructor raises, whose
+  constructor's memory-only `read` source is `ConversionSource::Read`, read
   where it lies or in its own slot; a `@__nonmaterializable(T)` source the
-  conversion first materializes to `T` (`ConversionMaterializesSource`)
+  conversion first materializes to `T` (`ImplicitConstruct::materialization`)
   is that `T`'s constructor call, its memory-only result read from a
   call-result slot when the converting constructor reads it; a conditional
   expression not proven register-passable is one too
@@ -8921,7 +8924,7 @@ point where a slot declared in a loop is uninitialized again.
   `Box.__init__` with the struct's arguments as that constructor's, since
   its declaration restates the struct's parameters, so a constructor that
   removed `n` leaves a construction that passes none; an `@implicit`
-  conversion passes them the same way (`ConversionInstantiatedArguments`),
+  conversion passes them the same way (`ImplicitConstruct::instantiated_args`),
   at the instance the selected constructor builds,
   and `T(copy=x)` over an explicit copy constructor calls
   `T.__copyinit__` with the struct's arguments the same way, since a copy

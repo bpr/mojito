@@ -1887,7 +1887,7 @@ impl<'a> Flatten<'a> {
                 .iter()
                 .any(|argument| argument.source == source && !argument.adjustments.is_empty())
         });
-        if value_expression.implicit_conversion().is_none()
+        if value_expression.conversion().is_none()
             || (binding == Some(OperandBinding::Read { by_address: true }) && !adapted)
         {
             self.bind_operand(value_expression, binding);
@@ -3980,7 +3980,7 @@ impl<'a> Flatten<'a> {
         // materialized (`comptime k = A.K`) included.
         let literal = |ty: &Ty| mojito_types::types::default_literal(ty) != *ty;
         let converted = self.f.reg_types.get(&src.0).cloned().filter(|register| {
-            value.implicit_conversion().is_some()
+            value.conversion().is_some()
                 || (value.ty().is_some_and(|ty| literal(&ty)) && !literal(register))
         });
         let binding_ty = materialized
