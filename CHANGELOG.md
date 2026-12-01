@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A module `comptime` whose body the compile-time builder cannot read (a
+  construction, a display, an applied call) is now typed when a use first
+  demands it, as upstream's `emitExprType` decides, and settles as a value
+  when it types as one, instead of waiting for the functions phase. A
+  read of a struct's member or field list before it registers now demands
+  it, and only this module's own pending structs hold an alias back, so
+  the library's `_DEFAULT_ARITHMETIC_ORDERING` settles in the shells
+  phase (R2761).
+
 - A struct shell, its parameter defaults, and the module aliases
   registered beside the shells now register what they read on demand, as
   upstream emits a declaration at its first use: a struct's shell, a

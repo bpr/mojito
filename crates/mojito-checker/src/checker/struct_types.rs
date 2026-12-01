@@ -142,6 +142,14 @@ impl FieldList {
         &self.fields
     }
 
+    /// Records a read of the fields before they register, as a demand
+    /// for the struct's member types, without reading them.
+    pub(super) fn demand(&self) {
+        if self.pending {
+            self.demanded.store(true, Ordering::Relaxed);
+        }
+    }
+
     fn take_demand(&self) -> bool {
         self.demanded.swap(false, Ordering::Relaxed)
     }

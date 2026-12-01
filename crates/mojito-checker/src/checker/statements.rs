@@ -786,8 +786,10 @@ impl Checker {
 
     /// Whether `value` reads (`T.plugin`, `T[4].plugin`) or applies
     /// (`TypeList.of[...]`) a member of a struct this program declares that
-    /// the struct has yet to register: the read waits for the struct's
-    /// member types, which decide whether it names a type.
+    /// the struct has yet to register. The read demands the member, as the
+    /// pin resolves it on demand; one still missing after its demanded
+    /// registration waits for the struct's member types, which decide
+    /// whether it names a type.
     fn applies_unregistered_member(&self, value: &Expr) -> bool {
         let (member, applied) = match &value.kind {
             ExprKind::Index { object, .. } | ExprKind::MultiIndex { object, .. } => {
@@ -805,8 +807,8 @@ impl Checker {
         };
         self.declared_structs.contains(base)
             && !self.structs.get(base).is_some_and(|info| {
-                info.parameterized_associated.registered(field)
-                    || (!applied && info.associated.registered(field))
+                info.parameterized_associated.contains_key(field)
+                    || (!applied && info.associated.contains_key(field))
             })
     }
 
@@ -860,8 +862,8 @@ impl Checker {
 
     /// Whether the member types of `declaration`, which failed with
     /// `error`, wait for another struct's: a construction of one
-    /// ([`Self::awaits_construction`]), a member reading a struct whose
-    /// member types are not among `typed` (`comptime plugin =
+    /// ([`Self::awaits_construction`]), a member reading a struct of this
+    /// module whose member types are not among `typed` (`comptime plugin =
     /// P.HookFor[3]` above `P`), or a member reading a module alias that
     /// waits for the method signatures (`_DictKeyIter[String, Self.V,
     /// default_hasher, ...]`).
@@ -874,7 +876,8 @@ impl Checker {
         self.awaits_construction(error)
             || declaration.associated.iter().any(|member| {
                 names_read(&member.value).iter().any(|name| {
-                    (self.declared_structs.contains(name) && !typed.contains(name.as_str()))
+                    ((self.structs.own().contains_key(name) || self.structs.is_pending(name))
+                        && !typed.contains(name.as_str()))
                         || (self.declared_aliases.contains(name)
                             && !self.comptime_aliases.registered(name))
                 })
@@ -966,11 +969,12 @@ impl Checker {
     /// [`Self::register_module_alias`], or the pass the alias waits for.
     /// It waits for the struct types when it applies a member a struct of
     /// this program has yet to register (`TypeList.of[...]` over the
-    /// bundled library linked from source), or fails while some struct
-    /// shell of this program has yet to register (one waiting on another
-    /// struct's member types), whose declarations the body may need. It
-    /// waits for the method signatures when it fails constructing a struct
-    /// of this program whose initializers have yet to register
+    /// bundled library linked from source) and whose demanded registration
+    /// failed, or fails while some struct shell of this module has yet to
+    /// register (one waiting on another struct's member types), whose
+    /// declarations the body may need. It waits for the method signatures
+    /// when it fails constructing a struct of this program whose
+    /// initializers have yet to register
     /// (`AHasher[SIMD[DType.uint64, 4](0)]`), as the pin resolves the
     /// initializer on demand.
     fn register_module_alias_when_declared(
@@ -994,10 +998,7 @@ impl Checker {
         {
             return Ok(AliasRegistration::AwaitsSignatures);
         }
-        let unregistered_structs = self
-            .declared_structs
-            .iter()
-            .any(|name| !self.predeclared_structs.contains(name));
+        let unregistered_structs = self.structs.any_pending();
         match self.register_module_alias(statement) {
             Ok(AliasEvaluation::Settled) => Ok(AliasRegistration::Registered),
             Ok(AliasEvaluation::Pending) if unregistered_structs => {
@@ -1131,12 +1132,15 @@ impl Checker {
     /// parameter-free body over a partially bound or unapplied parametric
     /// struct (`SIMD[_, length=1]`, `comptime Q = Pair`) is a generic alias
     /// over the struct's unbound parameters, which upstream hoists. Any
-    /// other parameter-free body is evaluated: a type result registers, a
-    /// value result is left to the constant path, and a body that does not
-    /// evaluate yet (a struct still to register, a construction awaiting its
-    /// initializers) is [`AliasEvaluation::Pending`]. Any other statement,
-    /// and an alias already registered, is settled, and its name pending no
-    /// more ([`DemandDriver`]).
+    /// other parameter-free body is evaluated: a type result registers, and
+    /// a value result is left to the constant path. A body the compile-time
+    /// builder cannot read (`Grid(3)`, `{"a": 1}`, `f(2)`) is typed as an
+    /// ordinary expression, as upstream's `emitExprType` decides: a value
+    /// type settles it as a value. A body that neither evaluates nor types
+    /// as a value yet (a struct still to register, a construction awaiting
+    /// its initializers) is [`AliasEvaluation::Pending`]. Any other
+    /// statement, and an alias already registered, is settled, and its name
+    /// pending no more ([`DemandDriver`]).
     fn register_module_alias(&mut self, statement: &Stmt) -> Result<AliasEvaluation, TypeError> {
         let evaluation = self.evaluate_module_alias(statement);
         if let (Ok(AliasEvaluation::Settled), StmtKind::Comptime { name, .. }) =
@@ -1177,12 +1181,27 @@ impl Checker {
                 match self.evaluating(|| self.compile_dependent_ct_expr(value)) {
                     Ok(built) if *built.meta() == MetaTy::Type => {}
                     Ok(_) => return Ok(AliasEvaluation::Settled),
+                    Err(_) if self.types_as_value(value) => return Ok(AliasEvaluation::Settled),
                     Err(_) => return Ok(AliasEvaluation::Pending),
                 }
             }
         }
         self.check_generic_comptime_alias(name, type_params, ty.as_ref(), where_clauses, value)
             .map(|()| AliasEvaluation::Settled)
+    }
+
+    /// Whether the module `comptime` body `value`, which the compile-time
+    /// builder cannot read (an application: a call, a construction, a
+    /// display), types as an ordinary expression to a value, as upstream's
+    /// `emitExprType` decides a declaration is a value. Only the answer is
+    /// kept: the typing's facts and lifts belong to the constant path. A
+    /// declaration the typing reads that has yet to register is demanded
+    /// through the ordinary lookup.
+    fn types_as_value(&self, value: &Expr) -> bool {
+        let snapshot = self.lift_snapshot();
+        let typed = self.evaluating(|| self.infer_as_expression(value));
+        self.restore_lifts(snapshot);
+        typed.is_ok_and(|ty| !mojito_types::types::is_metatype(&ty))
     }
 
     /// The error a reader of a module alias reports: a read of a

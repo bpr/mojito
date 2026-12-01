@@ -287,8 +287,10 @@ signature registers. What remains is chained in this order:
   parameter conversion through a builtin initializer still waits for the
   folds, which classify its table entry (R2743).
 - R2760: a struct's members register one by one, as upstream emits each.
-- R2761, R2763, R2765: a demanded module `comptime` settles as a
-  value, a struct's types do not wait for its
+- R2761 (landed 2026-11-30): a demanded module `comptime` the builder
+  cannot read settles as a value when it types as one, as upstream's
+  `emitExprType` decides. R2770: such a value binds when it settles.
+- R2763, R2765: a struct's types do not wait for its
   conformed traits, and the folds before the shells serve shell and
   struct-type demands (filed from R2748, whose library spellings of
   `NoneType` and `Optional` landed 2026-11-30).

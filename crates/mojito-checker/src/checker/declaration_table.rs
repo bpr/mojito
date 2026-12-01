@@ -91,6 +91,11 @@ impl<V: 'static> DeclarationTable<V> {
         self.pending.contains(key)
     }
 
+    /// Whether some declared key has yet to register.
+    pub(super) fn any_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     /// Marks `key`'s declaration registered, or settled without an entry
     /// (a module constant whose value is no type).
     pub(super) fn settle(&mut self, key: &str) {

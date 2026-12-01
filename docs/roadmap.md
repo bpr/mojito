@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2770**.
+Next free ID: **R2771**.
 
 ## Ordered Work
 
@@ -163,47 +163,6 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2761 A demanded module `comptime` whose value is no type waits
-  for the functions phase instead of settling as a value**
-
-  A parameter-free module `comptime` whose value is a struct construction,
-  a display, or a lifted call stays pending until
-  `settle_pending_declarations` in the functions phase. Each read of it
-  before then records an `Alias` demand, which `serve_alias`
-  (`checker/statements.rs`) gives up as "awaits types". Upstream's
-  emission types the declaration once, and whether it is a type or a
-  value is a property of that typing.
-  - Cause: `register_module_alias_when_declared`'s
-    `unregistered_structs` ranges over `declared_structs`, which attaches
-    the package's set (`interface.rs`), so in any module importing the
-    library it is always true.
-  - Make it range over this module's own structs, and have `serve_alias`
-    settle the name when the registration decides the value is no type.
-  - An `AwaitsTypes` or `AwaitsSignatures` result caused by a struct
-    shell, member, or initializer not yet registered becomes a demand for
-    that declaration, never a park.
-  - Probe: the R2748 measurement (`target/probes/R2748/measure3.patch`,
-    `sweep.sh`) shows no `aliaserr … awaits-types` for
-    `comptime_frozen_struct` (`G`), `comptime_local_display_applications`,
-    `comptime_module_constant_parameter_values`,
-    `comptime_module_sized_scalar_constant`, `comptime_slice_application`,
-    `generic_ctfe_associated_value`, `comptime_struct_string_field`,
-    `ctfe_module_constant_requests`,
-    `ctfe_module_display_constant_requests`, `generic_ctfe_value_param`,
-    `mlir_pop_array_ops` (`FIVES`), `simd_comparison_dunders`,
-    `simd_prefix_operator_runtime_fold`, and
-    `comptime_applied_constant_in_signature` (`assets/ok`).
-  - Probe: `type_error/comptime_layout_constant_mismatch`,
-    `comptime_struct_missing_field`, and `ctfe_constant_cycle` keep their
-    verdicts.
-  - Probe: the library's `_DEFAULT_ARITHMETIC_ORDERING` and
-    `_DEFAULT_COMPARISON_ORDERING` (`std/atomic/atomic.mojo`) park as
-    `AwaitsTypes` in the shells loop and settle as values only in the
-    aliases phase, though their value is typed in the shells phase.
-  - Plan: `R2748-a-demanded-registration-that-fails-is-plan.md`, slice B.
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R2763 A demanded struct's types wait for the traits it conforms to**
 
   `serve_struct_types` (`checker/statements.rs`) gives a struct's types up
@@ -265,6 +224,32 @@ slice.
   - Depends on R2758 and R2759.
   - Model: Opus, Planned.
 
+- [ ] **R2770 A module value constant settles with no binding, so a
+  reader typed before the traits phase does not see it**
+
+  `comptime B = f(A)` over `comptime A = 3` fails "Undefined variable
+  'A'" when the builtin-folds phase types `B`, so `B` and `C = B * 2` are
+  given up there. Upstream emits a `comptime` declaration once, and the
+  typing that decides it is a value is its binding.
+  - Cause: `evaluate_module_alias` (`checker/statements.rs`) settles a
+    value constant, but only `predeclare_module_constant` binds it, in the
+    traits phase, through `declare_immutable`.
+  - `names_module_value_constant` knows only folded or applied constants,
+    so an alias over a settled value constant is neither.
+  - Settling a value should bind its typed type. First check
+    `check_module_block`'s lifted-constant ordering
+    (`lookup(name).is_none()`) and `predeclared_constants`, which assume
+    the bind happens in the traits phase.
+  - Probe: `assets/ok/comptime_applied_constant_in_signature.mojo` gives
+    up neither `B` nor `C` in the builtin-folds phase (the R2761 trace,
+    `target/probes/R2761/exp.patch`'s `P61GIVEUP` and `P61PHASE` lines).
+  - Probe: the library's `_DEFAULT_COMPARISON_ORDERING =
+    _DEFAULT_ARITHMETIC_ORDERING` (`std/atomic/atomic.mojo`) settles in
+    the shells phase, with its source, not in the functions phase.
+  - Plan: `R2761-a-demanded-module-comptime-whose-value-plan.md`, slice E.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 - [ ] **R2764 A demanded registration that fails is forgotten, and
   `selection_at` still ranks tied candidates itself**
 
@@ -309,8 +294,8 @@ slice.
     struct's `comptime TEN = Self(5, 2)` are the same shape.
   - Plan: `R2748-a-demanded-registration-that-fails-is-plan.md`, slice
     S-final, and `docs/comptime-evaluator-plan.md` §D4.
-  - Depends on R2756, R2758, R2759, R2760, R2761, R2762, R2763, and
-    R2765.
+  - Depends on R2756, R2758, R2759, R2760, R2761, R2762, R2763, R2765,
+    and R2770.
   - Model: Opus, Planned.
 
 - [ ] **R2742 Builtin bodies fold over syntax-classified slots**
@@ -5852,9 +5837,10 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Probe: `FastMathFlag`'s nine `Self(n)` members (`std/simd.mojo`) and
     `Ordering`'s seven (`comptime SEQUENTIAL = Self(6)`) are rejected by
     the call check ("expects 0 argument(s), got 1"), and only the table
-    builds them. A demanded `Types(Ordering)` fails "not a compile-time
-    Int constant", and so do `_DEFAULT_ARITHMETIC_ORDERING` and
-    `_DEFAULT_MEMORY_ORDERING`.
+    builds them. Since R2761 a demanded `Types(Ordering)` is served in the
+    shells phase, and `_DEFAULT_ARITHMETIC_ORDERING` and
+    `_DEFAULT_MEMORY_ORDERING` settle there; whether the table, not the
+    call check, still builds `Self(6)` is this entry's question.
   - Probe: `target/probes/R2748/src/fmf2.mojo` prints `1 2` with no table
     fallback.
   - Probe: `assets/type_error/comptime_member_recursive_reference.mojo`

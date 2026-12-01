@@ -279,12 +279,11 @@ impl Checker {
         }
         let fields = match subject.kind() {
             TyKind::Struct(name, _)
-                if self
-                    .structs
-                    .get(name)
-                    .is_some_and(|info| !info.fields_resolved()) =>
+                if let Some(info) = self.structs.get(name)
+                    && !info.fields_resolved() =>
             {
                 if self.self_ty.is_none() {
+                    info.fields.demand();
                     return Err(TypeError::NotComptime(format!(
                         "the fields of '{subject}' are not resolved yet"
                     )));

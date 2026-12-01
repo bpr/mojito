@@ -3387,7 +3387,10 @@ It is responsible for:
   signature binds. Each module struct is pending until its shell
   registers, each module trait until its requirements register, and each
   module `comptime` (not a trait constant), generic ones included, until
-  its alias registers or its value is found no type
+  its alias registers or its value is found no type — by the compile-time
+  builder, or, for a body the builder cannot read (a call, a construction,
+  a display), by typing it as an ordinary expression, as upstream's
+  `emitExprType` decides
   (`DeclarationTable::{begin_pending, settle, registered}`). A lookup that
   misses a pending name records a `Demand` (`Methods`, `Function`,
   `Alias`, `Trait`, `Shell`); a registrar's own "already registered?" check and a
