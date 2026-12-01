@@ -225,39 +225,51 @@ impl Checker {
         Ok(CtMemberReq::Value(declared))
     }
 
-    /// `conformance_conditions` are the struct's conditional conformances: a
-    /// member that a conditional trait requires (`Iterable where
-    /// conforms_to(T, Copyable)` → `IteratorType`) resolves under that
-    /// condition's atoms as well as under its own `where` clause.
-    pub(super) fn check_struct_associated(
-        &mut self,
+    /// The `comptime` members a struct registers, each with whether it is
+    /// a default: its own, then the default a conformed trait declares for
+    /// each member it omits, with `Self` as the struct, in an order that
+    /// resolves each after the siblings it reads ([`read_order`]).
+    pub(super) fn struct_comptime_members(
+        &self,
         associated: &[StructComptime],
         conforms: &[String],
-        conformance_conditions: &[(String, GenericConstraint)],
-    ) -> Result<StructAssociatedMembers, TypeError> {
-        // A member the struct omits is the default a conformed trait
-        // declares for it, read after the struct's own, with `Self` as
-        // the struct.
+    ) -> Vec<(StructComptime, bool)> {
         let mut defaults = Vec::new();
         for trait_name in conforms {
             self.collect_comptime_defaults(trait_name, &mut defaults);
         }
         defaults.retain(|default| associated.iter().all(|member| member.name != default.name));
-        let mut out = HashMap::new();
-        let mut value_types = HashMap::new();
-        let mut constraints = HashMap::new();
-        let mut parameterized = HashMap::new();
+        let members: Vec<&StructComptime> = associated.iter().chain(&defaults).collect();
+        read_order(&members)
+            .into_iter()
+            .map(|member| {
+                let default = defaults.iter().any(|default| default.name == member.name);
+                (member.clone(), default)
+            })
+            .collect()
+    }
+
+    /// Registers `comptime` member `member` of struct `owner`, whose scope
+    /// is entered, a conformed trait's default when `default` holds, as
+    /// upstream emits one member when a use first needs it.
+    /// `conformance_conditions` are the struct's conditional conformances: a
+    /// member that a conditional trait requires (`Iterable where
+    /// conforms_to(T, Copyable)` → `IteratorType`) resolves under that
+    /// condition's atoms as well as under its own `where` clause.
+    pub(super) fn check_struct_member(
+        &mut self,
+        owner: &str,
+        member: &StructComptime,
+        default: bool,
+        conformance_conditions: &[(String, GenericConstraint)],
+    ) -> Result<(), TypeError> {
         let struct_name = self
             .self_ty
             .as_ref()
             .filter(|ty| !ty.is_simd())
             .and_then(mojito_types::types::nominal_parts)
             .map_or_else(|| "Self".to_string(), |(name, _)| name.to_string());
-        let members: Vec<&StructComptime> = associated.iter().chain(&defaults).collect();
-        for member in read_order(&members) {
-            if out.contains_key(&member.name) || parameterized.contains_key(&member.name) {
-                return Err(TypeError::Redeclaration(member.name.clone()));
-            }
+        {
             let generator = self
                 .partially_bound_generator(&member.params, &member.value)?
                 .map(|(params, value)| StructComptime {
@@ -309,10 +321,7 @@ impl Checker {
             // A default is the trait's syntax, typed here only to evaluate
             // this conformer's witness, as upstream evaluates it with `Self`
             // bound and keeps only the attribute.
-            let evaluation = defaults
-                .iter()
-                .any(|default| default.name == member.name)
-                .then(|| self.open_evaluation());
+            let evaluation = default.then(|| self.open_evaluation());
             let resolved = (|| {
                 if member.params.is_empty() {
                     // A call is the application of its callee over the
@@ -430,43 +439,37 @@ impl Checker {
             self.pop_assumptions();
             match resolved? {
                 (Some(value), _) => {
-                    if !compiled.is_empty() {
-                        constraints.insert(member.name.clone(), compiled);
-                    }
                     // A closed raw list is a plain tuple, so an unannotated
                     // one keeps the list type its body had.
-                    if let Some(CtMemberReq::Value(declared)) = &requirement {
-                        value_types.insert(member.name.clone(), declared.clone());
-                    } else if let Some(inferred) = self
-                        .member_value_type(&member.value)
-                        .or_else(|| self.param_expr_ty(&value, &Ty::infer()))
-                        .filter(|ty| matches!(ty.kind(), TyKind::ParamList(_)))
-                    {
-                        value_types.insert(member.name.clone(), inferred);
-                    }
+                    let value_type = match &requirement {
+                        Some(CtMemberReq::Value(declared)) => Some(declared.clone()),
+                        _ => self
+                            .member_value_type(&member.value)
+                            .or_else(|| self.param_expr_ty(&value, &Ty::infer()))
+                            .filter(|ty| matches!(ty.kind(), TyKind::ParamList(_))),
+                    };
                     // A later member reads an earlier one through `Self`
                     // (`comptime m = Box[Self.n].w`).
-                    if let Some(info) = self.structs.get_mut(&struct_name) {
-                        info.associated.insert(member.name.clone(), value.clone());
-                        if let Some(ty) = value_types.get(&member.name) {
-                            info.associated_value_types
-                                .insert(member.name.clone(), ty.clone());
+                    if let Some(info) = self.structs.get_mut(owner) {
+                        if let Some(ty) = value_type {
+                            info.associated_value_types.insert(member.name.clone(), ty);
                         }
                         if value.as_type().is_some() {
                             info.associated_spellings
                                 .insert(member.name.clone(), member.value.clone());
                         }
-                        if let Some(compiled) = constraints.get(&member.name) {
+                        if !compiled.is_empty() {
                             info.associated_constraints
-                                .insert(member.name.clone(), compiled.clone());
+                                .insert(member.name.clone(), compiled);
                         }
+                        info.associated.insert(member.name.clone(), value);
+                        info.settle_member(&member.name);
                     }
-                    out.insert(member.name.clone(), value);
                 }
                 (_, Some(template)) => {
                     let param_base = self.enclosing_type_params.len();
                     let definition = ParameterizedMember {
-                        binder_owner: member_owner.clone(),
+                        binder_owner: member_owner,
                         params: member.params.clone(),
                         template,
                         availability: compiled,
@@ -474,16 +477,16 @@ impl Checker {
                     };
                     // A later member reads an earlier one through `Self`
                     // (`comptime both = Self.plus[1] * 10`).
-                    if let Some(info) = self.structs.get_mut(&struct_name) {
+                    if let Some(info) = self.structs.get_mut(owner) {
                         info.parameterized_associated
-                            .insert(member.name.clone(), definition.clone());
+                            .insert(member.name.clone(), definition);
+                        info.settle_member(&member.name);
                     }
-                    parameterized.insert(member.name.clone(), definition);
                 }
                 (None, None) => unreachable!("an associated member is a value or a template"),
             }
         }
-        Ok((out, value_types, constraints, parameterized))
+        Ok(())
     }
 
     /// The generator an unparameterized `comptime` body over a partially
@@ -763,7 +766,7 @@ impl Checker {
     /// at the trait, as the pin checks it there (`comptime K: Int = "x"`
     /// is rejected before any conformer takes it). A default that reads
     /// `Self` does not evaluate here and is checked at each conformer that
-    /// takes it ([`Self::check_struct_associated`]).
+    /// takes it ([`Self::check_struct_member`]).
     pub(super) fn check_requirement_default(
         &self,
         member: &str,

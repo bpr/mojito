@@ -7,16 +7,16 @@
 //! until its signatures do ([`super::MethodTable`]), and so is every module
 //! `def` until its signature binds, every trait until its requirements
 //! register, every module `comptime` until its alias registers or its value
-//! is found no type ([`super::DeclarationTable`]), and every struct's
-//! `comptime` members and fields until they register, which an item may
-//! demand from the shells phase on ([`super::struct_types`]). A lookup that
+//! is found no type ([`super::DeclarationTable`]), and each `comptime`
+//! member a struct declares, and the struct's fields, until they register,
+//! which an item may demand from the shells phase on
+//! ([`super::struct_types`]). A lookup that
 //! misses a pending declaration records a [`Demand`]. A declaration item
 //! typed through [`Checker::with_demands`] that recorded one forgets its
 //! attempt, has the demanded declarations registered first, and is typed
 //! again. A demand reaching a declaration
 //! whose registration is under way is the pin's recursive reference, except
-//! a struct's read of its own members while they register, which its
-//! members' read order answers.
+//! a read of a struct's fields while they register.
 
 use super::{Checker, StructDeclaration};
 use mojito_ast::ast::{Stmt, StmtKind};
@@ -36,8 +36,15 @@ pub(super) enum Demand {
     Trait(String),
     /// The shell (name and parameters) of module struct `owner`.
     Shell(String),
-    /// The `comptime` members and typed fields of struct `owner`.
-    Types(String),
+    /// The `comptime` member `name` of struct `owner`, which registers
+    /// alone, as upstream emits a member when a use first needs it.
+    Member { owner: String, name: String },
+    /// The typed fields of struct `owner`.
+    Fields(String),
+    /// The header of struct `owner`: its conformance conditions and `where`
+    /// clauses, which its members and fields register under. No read
+    /// demands it; its registration is under way while it compiles.
+    Header(String),
     /// The folded body of the builtin callable whose binders this owner
     /// names ([`super::builtin_fold::BuiltinFolds`]).
     Fold(String),
@@ -46,14 +53,17 @@ pub(super) enum Demand {
 impl Demand {
     /// The pin's error for a demand reaching this declaration while its
     /// registration is under way.
-    fn recursive_reference(&self) -> TypeError {
+    pub(super) fn recursive_reference(&self) -> TypeError {
         TypeError::RecursiveReference(match self {
-            Self::Methods { owner, group } => format!("{owner}.{group}"),
+            Self::Methods { owner, group } | Self::Member { owner, name: group } => {
+                format!("{owner}.{group}")
+            }
             Self::Function(name)
             | Self::Alias(name)
             | Self::Trait(name)
             | Self::Shell(name)
-            | Self::Types(name)
+            | Self::Fields(name)
+            | Self::Header(name)
             | Self::Fold(name) => name.clone(),
         })
     }
@@ -77,6 +87,8 @@ pub(super) struct DemandDriver<'s> {
     hard: HashSet<String>,
     types_open: bool,
     typed: HashSet<String>,
+    headed: HashSet<String>,
+    fielded: HashSet<String>,
     shelled: HashSet<usize>,
 }
 
@@ -114,6 +126,8 @@ impl<'s> DemandDriver<'s> {
             hard: HashSet::new(),
             types_open: false,
             typed: HashSet::new(),
+            headed: HashSet::new(),
+            fielded: HashSet::new(),
             shelled: HashSet::new(),
         }
     }
@@ -174,7 +188,8 @@ impl<'s> DemandDriver<'s> {
         self.types_open = true;
     }
 
-    /// Records that struct `owner`'s types registered.
+    /// Records that struct `owner`'s types registered: its header, every
+    /// member, and its fields.
     pub(super) fn types_registered(&mut self, owner: &str) {
         self.typed.insert(owner.to_string());
     }
@@ -182,6 +197,26 @@ impl<'s> DemandDriver<'s> {
     /// Whether struct `owner`'s types have registered.
     pub(super) fn typed(&self, owner: &str) -> bool {
         self.typed.contains(owner)
+    }
+
+    /// Records that struct `owner`'s header registered.
+    pub(super) fn header_registered(&mut self, owner: &str) {
+        self.headed.insert(owner.to_string());
+    }
+
+    /// Whether struct `owner`'s header has registered.
+    pub(super) fn headed(&self, owner: &str) -> bool {
+        self.headed.contains(owner)
+    }
+
+    /// Records that struct `owner`'s fields registered.
+    pub(super) fn fields_registered(&mut self, owner: &str) {
+        self.fielded.insert(owner.to_string());
+    }
+
+    /// Whether struct `owner`'s fields have registered.
+    pub(super) fn fielded(&self, owner: &str) -> bool {
+        self.fielded.contains(owner)
     }
 
     /// Records that struct `name`'s shell registered on demand.
@@ -256,14 +291,15 @@ impl Checker {
         loop {
             let snapshot = self.lift_snapshot();
             let attempt = item(self);
-            // A struct reading its own members while they register reads
-            // them in its members' own order.
+            // A read of a struct's fields while they register reads none,
+            // which is no recursive reference.
             let (recursive, demanded): (Vec<_>, Vec<_>) = self
                 .take_demands(driver, current)
                 .into_iter()
                 .filter(|demand| !driver.skips(demand))
                 .filter(|demand| {
-                    !matches!(demand, Demand::Types(_)) || driver.in_progress.last() != Some(demand)
+                    !matches!(demand, Demand::Fields(_))
+                        || driver.in_progress.last() != Some(demand)
                 })
                 .partition(|demand| driver.in_progress.contains(demand));
             if demanded.is_empty() {
@@ -285,7 +321,11 @@ impl Checker {
                     Demand::Alias(name) => self.serve_alias(driver, name),
                     Demand::Trait(name) => self.serve_trait(driver, name)?,
                     Demand::Shell(name) => self.serve_shell(driver, name)?,
-                    Demand::Types(owner) => self.serve_struct_types(driver, owner)?,
+                    Demand::Member { owner, name } => {
+                        self.serve_struct_member(driver, owner, name)?;
+                    }
+                    Demand::Fields(owner) => self.serve_struct_fields(driver, owner)?,
+                    Demand::Header(_) => {}
                     Demand::Fold(owner) => self.serve_fold(driver, owner)?,
                 }
             }
@@ -318,9 +358,9 @@ impl Checker {
         *self.lifted_counts.borrow_mut() = snapshot.counts;
     }
 
-    /// The pending declarations looked up since the last call: the methods
-    /// of `current` and of every struct `driver` serves, the module `def`s,
-    /// aliases, traits, and struct shells.
+    /// The pending declarations looked up since the last call: the methods,
+    /// members, and fields of `current` and of every struct `driver`
+    /// serves, the module `def`s, aliases, traits, and struct shells.
     fn take_demands(
         &self,
         driver: &DemandDriver<'_>,
@@ -332,8 +372,21 @@ impl Checker {
             .chain(driver.structs.keys().copied())
             .filter_map(|owner| Some((owner, self.structs.own().get(owner)?)))
             .flat_map(|(owner, info)| {
-                let types = (info.take_types_demand() && driver.types_open)
-                    .then(|| Demand::Types(owner.to_string()));
+                let members = info.take_member_demands();
+                let fields = info.take_fields_demand();
+                let types = driver
+                    .types_open
+                    .then(|| {
+                        members
+                            .into_iter()
+                            .map(|name| Demand::Member {
+                                owner: owner.to_string(),
+                                name,
+                            })
+                            .chain(fields.then(|| Demand::Fields(owner.to_string())))
+                    })
+                    .into_iter()
+                    .flatten();
                 info.methods
                     .take_demands()
                     .into_iter()

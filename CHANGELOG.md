@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A struct's `comptime` members now register one by one when a use first
+  needs each, as upstream emits a member, and its fields are their own
+  demand. A member chain across two structs (`A.x` reading `B.y` reading
+  `A.w`) now resolves where it was a recursive reference to `A`
+  (`assets/ok/comptime_member_chain_across_structs.mojo`), a true cycle
+  names the member (`'A.x'`) as the pin does, and a member constructing
+  `Self(n)` through the fieldwise initializer binds through the call check
+  instead of the syntax-built table (R2760).
+
 - A module `comptime` whose body the compile-time builder cannot read (a
   construction, a display, an applied call) is now typed when a use first
   demands it, as upstream's `emitExprType` decides, and settles as a value

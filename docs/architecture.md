@@ -3421,14 +3421,22 @@ It is responsible for:
   waits for its own pass (each declaration pass may serve it again,
   `DemandDriver::next_phase`), except a method of a struct whose own
   signatures are registering, whose failure is the error. From the start
-  of the shells phase on, a struct's `comptime` members and typed fields
-  are a demand too (`Demand::Types`): `StructInfo`'s member tables and field list
-  (`checker/struct_types.rs`) record a read that misses a declared member,
-  or any read of the fields, while the struct's types are pending, and
-  `Checker::serve_struct_types` registers them in the struct's scope,
-  restoring the earlier ones if the registration fails. A struct reading
-  its own members while they register is answered by their read order,
-  not a recursive reference. Every run of
+  of the shells phase on, each `comptime` member a struct declares is a
+  demand of its own (`Demand::Member`), as upstream emits a member alone
+  when a use first needs it, and so are the struct's typed fields
+  (`Demand::Fields`): `StructInfo`'s member tables (`checker/struct_types.rs`)
+  record a read that misses a pending member as a demand for that member,
+  and its field list any read while the fields are pending, which the
+  fieldwise initializer's signature makes (`fieldwise_initializer_sig`), so
+  a member constructing `Self(n)` through it registers the fields first.
+  `Checker::{serve_struct_member, serve_struct_fields}` register one in the
+  struct's scope after its header (its conformance conditions and `where`
+  clauses, `check_struct_header_demanded`, registered once), and a struct's
+  own types pass registers the members no demand has, in `read_order`,
+  then the fields. So a member chain across two structs (`A.x` reading
+  `B.y` reading `A.w`) resolves member by member, and a cycle is the
+  recursive reference to the member (`'A.x'`). A read of the fields while
+  they register is not a recursive reference. Every run of
   `classify_applicable_signatures` and
   `compile_application_constraints` is an item too, and so is each fold
   of an `@always_inline("builtin")` body (`fold_builtin_bodies`). In the

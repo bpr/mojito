@@ -1195,8 +1195,24 @@ impl Checker {
     }
 
     /// Resolve field, associated-member, and callable-conformance types into
-    /// the registered shell.
+    /// the registered shell: its header, then each `comptime` member, then
+    /// its fields.
     pub(super) fn check_struct_types(
+        &mut self,
+        declaration: &StructDeclaration<'_>,
+    ) -> Result<(), TypeError> {
+        self.check_struct_header(declaration)?;
+        let (_, saved) = self.enter_struct_scope(declaration)?;
+        let resolved = self.check_struct_members_and_fields(declaration);
+        self.exit_struct_scope(saved);
+        resolved
+    }
+
+    /// Register the header of a shelled struct: its conformance
+    /// conditions, its conformance list's validity, and its `where`
+    /// clauses, added to its parameters, under which every member and
+    /// field registers.
+    pub(super) fn check_struct_header(
         &mut self,
         declaration: &StructDeclaration<'_>,
     ) -> Result<(), TypeError> {
@@ -1204,57 +1220,96 @@ impl Checker {
         self.compile_header_conditions(name, true)?;
         check_opted_out_conformances(declaration)?;
         self.check_repeated_conformances(declaration)?;
-        if !declaration.where_clauses.is_empty() {
-            let decls = self
-                .structs
-                .get(name)
-                .ok_or_else(|| {
-                    TypeError::InvariantViolation(format!(
-                        "struct '{name}' was not registered before applying its where clauses"
-                    ))
-                })?
-                .decls()
-                .into_owned();
-            let has_constraint_binder = decls.last().is_some();
-            for condition in declaration.where_clauses {
-                let constraint =
-                    self.in_param_scope(&decls, |this| this.compile_condition(&decls, condition))?;
-                if !has_constraint_binder && declaration.type_params.is_empty() {
-                    self.validate_declaration_constraint(name, &constraint)?;
-                }
-                let info = self
-                    .structs
-                    .get_mut(name)
-                    .expect("struct existence checked above");
-                if let Some(constraints) = ParamDecl::clause_constraints(&mut info.params) {
-                    constraints.push(constraint);
-                }
-            }
-            let updated_decls = self
-                .structs
-                .get(name)
-                .expect("struct existence checked above")
-                .params
-                .clone();
-            self.generic_parameters.borrow_mut().insert(
-                mojito_checked::checked::GenericSite::Struct {
-                    module: declaration.module.clone(),
-                    declaration: name.to_string(),
-                },
-                updated_decls,
-            );
+        if declaration.where_clauses.is_empty() {
+            return Ok(());
         }
-        let (_, saved) = self.enter_struct_scope(declaration)?;
-        let resolved = self.resolve_struct_member_types(declaration);
-        self.exit_struct_scope(saved);
-        let (
-            fields,
-            field_origin_arguments,
-            associated,
-            associated_constraints,
-            parameterized_associated,
-            callable_conformance,
-        ) = resolved?;
+        let decls = self
+            .structs
+            .get(name)
+            .ok_or_else(|| {
+                TypeError::InvariantViolation(format!(
+                    "struct '{name}' was not registered before applying its where clauses"
+                ))
+            })?
+            .decls()
+            .into_owned();
+        let has_constraint_binder = decls.last().is_some();
+        for condition in declaration.where_clauses {
+            let constraint =
+                self.in_param_scope(&decls, |this| this.compile_condition(&decls, condition))?;
+            if !has_constraint_binder && declaration.type_params.is_empty() {
+                self.validate_declaration_constraint(name, &constraint)?;
+            }
+            let info = self
+                .structs
+                .get_mut(name)
+                .expect("struct existence checked above");
+            if let Some(constraints) = ParamDecl::clause_constraints(&mut info.params) {
+                constraints.push(constraint);
+            }
+        }
+        let updated_decls = self
+            .structs
+            .get(name)
+            .expect("struct existence checked above")
+            .params
+            .clone();
+        self.generic_parameters.borrow_mut().insert(
+            mojito_checked::checked::GenericSite::Struct {
+                module: declaration.module.clone(),
+                declaration: name.to_string(),
+            },
+            updated_decls,
+        );
+        Ok(())
+    }
+
+    /// The `comptime` members `declaration` registers, each with whether it
+    /// is a conformed trait's default
+    /// ([`Self::struct_comptime_members`]).
+    pub(super) fn struct_members_of(
+        &self,
+        declaration: &StructDeclaration<'_>,
+    ) -> Vec<(StructComptime, bool)> {
+        let conforms = trait_entry_names(declaration.conforms)
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        self.struct_comptime_members(declaration.associated, &conforms)
+    }
+
+    /// Register `comptime` member `member` of `declaration`, whose header
+    /// has registered and whose scope is entered, under the struct's
+    /// compiled conformance conditions ([`Self::check_struct_member`]).
+    pub(super) fn check_struct_member_of(
+        &mut self,
+        declaration: &StructDeclaration<'_>,
+        member: &StructComptime,
+        default: bool,
+    ) -> Result<(), TypeError> {
+        let conditions = self
+            .structs
+            .get(declaration.name)
+            .map_or_else(Vec::new, |info| {
+                info.conformance_conditions
+                    .iter()
+                    .filter_map(|(trait_name, condition)| {
+                        Some((trait_name.clone(), condition.compiled().ok()?.clone()))
+                    })
+                    .collect::<Vec<_>>()
+            });
+        self.check_struct_member(declaration.name, member, default, &conditions)
+    }
+
+    /// Register the typed fields, and the callable conformance, of
+    /// `declaration`, whose header has registered and whose scope is
+    /// entered. A field's type may read any of the struct's members, which
+    /// registers it on demand.
+    pub(super) fn check_struct_fields(
+        &mut self,
+        declaration: &StructDeclaration<'_>,
+    ) -> Result<(), TypeError> {
+        let (fields, field_origin_arguments, callable_conformance) =
+            self.resolve_struct_fields(declaration)?;
         if callable_conformance
             .as_ref()
             .is_some_and(|ty| !matches!(ty.kind(), TyKind::Func(_) | TyKind::GenericFunc(_)))
@@ -1265,15 +1320,12 @@ impl Checker {
         }
         let info = self
             .structs
-            .get_mut(name)
-            .expect("struct shell is registered before member-type resolution");
+            .get_mut(declaration.name)
+            .expect("struct shell is registered before field resolution");
         info.fields.replace(fields);
         info.field_origin_arguments = field_origin_arguments;
-        info.associated.replace(associated);
-        info.associated_constraints.replace(associated_constraints);
-        info.parameterized_associated
-            .replace(parameterized_associated);
         info.callable_conformance = callable_conformance;
+        info.settle_fields();
         Ok(())
     }
 
@@ -1305,10 +1357,26 @@ impl Checker {
         }
     }
 
-    fn resolve_struct_member_types(
+    /// Register every `comptime` member of `declaration`, in its entered
+    /// scope, then its fields.
+    fn check_struct_members_and_fields(
         &mut self,
         declaration: &StructDeclaration<'_>,
-    ) -> Result<StructMemberTypes, TypeError> {
+    ) -> Result<(), TypeError> {
+        let mut seen = HashSet::new();
+        for (member, default) in self.struct_members_of(declaration) {
+            if !seen.insert(member.name.clone()) {
+                return Err(TypeError::Redeclaration(member.name));
+            }
+            self.check_struct_member_of(declaration, &member, default)?;
+        }
+        self.check_struct_fields(declaration)
+    }
+
+    fn resolve_struct_fields(
+        &self,
+        declaration: &StructDeclaration<'_>,
+    ) -> Result<StructFieldTypes, TypeError> {
         let name = declaration.name;
         for payload in declaration
             .enum_cases
@@ -1317,39 +1385,6 @@ impl Checker {
             .flat_map(|case| &case.payload)
         {
             self.reject_trait_typed_storage(payload, "union case payloads")?;
-        }
-        // Associated members resolve BEFORE fields, each installed into the
-        // registered shell as it resolves: a later member reads an earlier
-        // one through `Self`, and a field's type may apply the struct's own
-        // comptime alias (`var iter: Self.dict_entry_iter`). Member bodies
-        // reference only `Self` parameters and registered struct shells, never
-        // fields, so this ordering is well-founded.
-        let (
-            associated_values,
-            associated_value_types,
-            associated_constraints,
-            parameterized_associated,
-        ) = {
-            let conditions = self.structs.get(name).map_or_else(Vec::new, |info| {
-                info.conformance_conditions
-                    .iter()
-                    .filter_map(|(trait_name, condition)| {
-                        Some((trait_name.clone(), condition.compiled().ok()?.clone()))
-                    })
-                    .collect::<Vec<_>>()
-            });
-            let conforms = trait_entry_names(declaration.conforms)
-                .map(str::to_string)
-                .collect::<Vec<_>>();
-            self.check_struct_associated(declaration.associated, &conforms, &conditions)?
-        };
-        if let Some(info) = self.structs.get_mut(name) {
-            info.associated.replace(associated_values.clone());
-            info.associated_value_types.replace(associated_value_types);
-            info.associated_constraints
-                .replace(associated_constraints.clone());
-            info.parameterized_associated
-                .replace(parameterized_associated.clone());
         }
         // Field types resolve with every module struct shell registered, so a
         // field may reference a struct declared later in the module (by-value
@@ -1467,14 +1502,7 @@ impl Checker {
                 _ => self.ty_from_anno(annotation),
             })
             .transpose()?;
-        Ok((
-            field_tys,
-            field_origin_arguments,
-            associated_values,
-            associated_constraints,
-            parameterized_associated,
-            callable_conformance,
-        ))
+        Ok((field_tys, field_origin_arguments, callable_conformance))
     }
 
     /// Lower and register every method signature of a shelled struct.
@@ -5045,14 +5073,11 @@ fn method_groups<'a>(declaration: &StructDeclaration<'a>) -> Vec<&'a str> {
     groups
 }
 
-/// The resolved member types of one struct declaration: fields, associated
-/// values, parameterized associated members, and the callable conformance.
-type StructMemberTypes = (
+/// The resolved field types of one struct declaration: its fields, their
+/// origin-binder arguments, and the callable conformance.
+type StructFieldTypes = (
     Vec<(String, Ty)>,
     HashMap<String, Vec<(u32, u32)>>,
-    HashMap<String, ParamExpr>,
-    HashMap<String, Vec<GenericConstraint>>,
-    HashMap<String, ParameterizedMember>,
     Option<Ty>,
 );
 

@@ -288,6 +288,7 @@ assets/ok/comptime_local_value_member_annotation.mojo	main	exe-differential	sani
 assets/ok/comptime_match_coverage_warnings.mojo	main	exe-differential	sanitized
 assets/ok/comptime_match_forms.mojo	main	exe-differential	sanitized
 assets/ok/comptime_match_patterns.mojo	main	exe-differential	sanitized
+assets/ok/comptime_member_chain_across_structs.mojo	main	exe-differential	sanitized
 assets/ok/comptime_member_initializer_on_demand.mojo	main	exe-differential	sanitized
 assets/ok/comptime_member_read_before_struct.mojo	main	exe-differential	sanitized
 assets/ok/comptime_method_call_contract.mojo	main	exe-differential	sanitized

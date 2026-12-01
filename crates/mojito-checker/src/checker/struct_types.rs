@@ -1,27 +1,29 @@
 //! A struct's compile-time members and typed fields, which record a demand
-//! for the struct's types when read before they register.
+//! for the member, or for the fields, when read before they register.
 //!
-//! Upstream emits a struct's field layout with its type, and a `comptime`
-//! member when a use first needs it (`Signatures.cpp`), whatever the source
-//! order. A struct of the module has its types *pending* from the moment
-//! its shell registers until its members and fields do, and a read that
-//! misses a declared member, or reads the fields at all, records a demand,
-//! so the declaration item that read it can have the struct's types
-//! registered first and be typed again ([`super::demand::DemandDriver`]).
+//! Upstream emits a struct's field layout with its type, and each `comptime`
+//! member alone when a use first needs it (`Signatures.cpp`), whatever the
+//! source order. A struct of the module has each declared member *pending*
+//! from the moment its shell registers until that member does, and its
+//! fields until they do; a read that misses a pending member records a
+//! demand for it, and any read of pending fields one for the fields, so the
+//! declaration item that read it can have it registered first and be typed
+//! again ([`super::demand::DemandDriver`]).
 
 use mojito_types::types::Ty;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// One of a struct's compile-time member tables, by member name. A lookup
-/// missing a member the struct declares while its types are pending
-/// records a demand. The flag is atomic since an installed package's
-/// tables are shared across threads.
+/// missing a member the struct declares while it is pending records a
+/// demand for that member. The demands sit behind a lock since an
+/// installed package's tables are shared across threads.
 pub(super) struct MemberMap<V> {
     entries: HashMap<String, V>,
     pending: HashSet<String>,
-    demanded: AtomicBool,
+    demanded: Mutex<BTreeSet<String>>,
 }
 
 impl<V> MemberMap<V> {
@@ -29,7 +31,7 @@ impl<V> MemberMap<V> {
     pub(super) fn get(&self, name: &str) -> Option<&V> {
         let found = self.entries.get(name);
         if found.is_none() && self.pending.contains(name) {
-            self.demanded.store(true, Ordering::Relaxed);
+            self.demanded_names().insert(name.to_string());
         }
         found
     }
@@ -45,27 +47,28 @@ impl<V> MemberMap<V> {
         self.entries.contains_key(name)
     }
 
-    /// Replaces the entries, keeping the pending names.
-    pub(super) fn replace(&mut self, entries: HashMap<String, V>) {
-        self.entries = entries;
-    }
-
-    /// The entries, recording no demand.
-    pub(super) const fn entries(&self) -> &HashMap<String, V> {
-        &self.entries
-    }
-
     fn begin_pending(&mut self, names: &[String]) {
         self.pending.extend(names.iter().cloned());
     }
 
     fn settle(&mut self) {
         self.pending.clear();
-        self.demanded.store(false, Ordering::Relaxed);
+        self.demanded_names().clear();
     }
 
-    fn take_demand(&self) -> bool {
-        self.demanded.swap(false, Ordering::Relaxed)
+    fn settle_member(&mut self, name: &str) {
+        self.pending.remove(name);
+        self.demanded_names().remove(name);
+    }
+
+    fn take_demands(&self) -> BTreeSet<String> {
+        std::mem::take(&mut *self.demanded_names())
+    }
+
+    fn demanded_names(&self) -> std::sync::MutexGuard<'_, BTreeSet<String>> {
+        self.demanded
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -80,7 +83,7 @@ impl<V> From<HashMap<String, V>> for MemberMap<V> {
         Self {
             entries,
             pending: HashSet::new(),
-            demanded: AtomicBool::new(false),
+            demanded: Mutex::default(),
         }
     }
 }
@@ -90,7 +93,7 @@ impl<V: Clone> Clone for MemberMap<V> {
         Self {
             entries: self.entries.clone(),
             pending: self.pending.clone(),
-            demanded: AtomicBool::new(self.demanded.load(Ordering::Relaxed)),
+            demanded: Mutex::new(self.demanded_names().clone()),
         }
     }
 }
@@ -121,9 +124,9 @@ impl<'de, V: serde::Deserialize<'de>> serde::Deserialize<'de> for MemberMap<V> {
     }
 }
 
-/// A struct's typed fields, in declared order. Any read while the
-/// struct's types are pending records a demand: an empty list read early
-/// would answer for a struct whose fields have not registered.
+/// A struct's typed fields, in declared order. Any read while they are
+/// pending records a demand for them: an empty list read early would
+/// answer for a struct whose fields have not registered.
 #[derive(Default)]
 pub(super) struct FieldList {
     fields: Vec<(String, Ty)>,
@@ -143,7 +146,7 @@ impl FieldList {
     }
 
     /// Records a read of the fields before they register, as a demand
-    /// for the struct's member types, without reading them.
+    /// for them, without reading them.
     pub(super) fn demand(&self) {
         if self.pending {
             self.demanded.store(true, Ordering::Relaxed);
@@ -213,7 +216,7 @@ impl<'de> serde::Deserialize<'de> for FieldList {
 }
 
 impl super::StructInfo {
-    /// Marks the struct's types pending: its declared members and, when it
+    /// Marks the struct's types pending: each declared member and, when it
     /// declares any, its fields.
     pub(super) fn begin_types_pending(&mut self) {
         let names = self.declared_member_names.clone();
@@ -225,6 +228,30 @@ impl super::StructInfo {
         self.fields.pending = !self.declared_field_names.is_empty();
     }
 
+    /// Whether member `name` has registered: a value or a template, and no
+    /// longer pending.
+    pub(super) fn member_registered(&self, name: &str) -> bool {
+        !self.associated.pending.contains(name)
+            && (self.associated.registered(name) || self.parameterized_associated.registered(name))
+    }
+
+    /// Marks member `name` registered: no read of it records a demand any
+    /// more.
+    pub(super) fn settle_member(&mut self, name: &str) {
+        self.associated.settle_member(name);
+        self.associated_value_types.settle_member(name);
+        self.associated_spellings.settle_member(name);
+        self.associated_constraints.settle_member(name);
+        self.parameterized_associated.settle_member(name);
+    }
+
+    /// Marks the fields registered: no read of them records a demand any
+    /// more.
+    pub(super) fn settle_fields(&mut self) {
+        self.fields.pending = false;
+        self.fields.demanded.store(false, Ordering::Relaxed);
+    }
+
     /// Marks the struct's types registered: no read records a demand any
     /// more.
     pub(super) fn settle_types(&mut self) {
@@ -233,67 +260,21 @@ impl super::StructInfo {
         self.associated_spellings.settle();
         self.associated_constraints.settle();
         self.parameterized_associated.settle();
-        self.fields.pending = false;
-        self.fields.demanded.store(false, Ordering::Relaxed);
+        self.settle_fields();
     }
 
-    /// Whether a read missed the struct's pending types since the last
-    /// call.
-    pub(super) fn take_types_demand(&self) -> bool {
-        [
-            self.associated.take_demand(),
-            self.associated_value_types.take_demand(),
-            self.associated_spellings.take_demand(),
-            self.associated_constraints.take_demand(),
-            self.parameterized_associated.take_demand(),
-            self.fields.take_demand(),
-        ]
-        .contains(&true)
+    /// The pending members a read missed since the last call.
+    pub(super) fn take_member_demands(&self) -> BTreeSet<String> {
+        let mut names = self.associated.take_demands();
+        names.extend(self.associated_value_types.take_demands());
+        names.extend(self.associated_spellings.take_demands());
+        names.extend(self.associated_constraints.take_demands());
+        names.extend(self.parameterized_associated.take_demands());
+        names
     }
 
-    /// The struct's registered types, which a failed registration on
-    /// demand restores.
-    pub(super) fn types_snapshot(&self) -> StructTypesSnapshot {
-        StructTypesSnapshot {
-            params: self.params.clone(),
-            fields: self.fields.registered().to_vec(),
-            field_origin_arguments: self.field_origin_arguments.clone(),
-            associated: self.associated.entries().clone(),
-            associated_value_types: self.associated_value_types.entries().clone(),
-            associated_spellings: self.associated_spellings.entries().clone(),
-            associated_constraints: self.associated_constraints.entries().clone(),
-            parameterized_associated: self.parameterized_associated.entries().clone(),
-            callable_conformance: self.callable_conformance.clone(),
-        }
+    /// Whether a read of the pending fields happened since the last call.
+    pub(super) fn take_fields_demand(&self) -> bool {
+        self.fields.take_demand()
     }
-
-    /// Restores the types `snapshot` recorded, keeping the pending state.
-    pub(super) fn restore_types(&mut self, snapshot: StructTypesSnapshot) {
-        self.params = snapshot.params;
-        self.fields.replace(snapshot.fields);
-        self.field_origin_arguments = snapshot.field_origin_arguments;
-        self.associated.replace(snapshot.associated);
-        self.associated_value_types
-            .replace(snapshot.associated_value_types);
-        self.associated_spellings
-            .replace(snapshot.associated_spellings);
-        self.associated_constraints
-            .replace(snapshot.associated_constraints);
-        self.parameterized_associated
-            .replace(snapshot.parameterized_associated);
-        self.callable_conformance = snapshot.callable_conformance;
-    }
-}
-
-/// A struct's registered types ([`super::StructInfo::types_snapshot`]).
-pub(super) struct StructTypesSnapshot {
-    params: Vec<mojito_types::types::ParamDecl>,
-    fields: Vec<(String, Ty)>,
-    field_origin_arguments: HashMap<String, Vec<(u32, u32)>>,
-    associated: HashMap<String, mojito_types::param_expr::ParamExpr>,
-    associated_value_types: HashMap<String, Ty>,
-    associated_spellings: HashMap<String, mojito_ast::ast::Expr>,
-    associated_constraints: HashMap<String, Vec<mojito_types::types::GenericConstraint>>,
-    parameterized_associated: HashMap<String, super::ParameterizedMember>,
-    callable_conformance: Option<Ty>,
 }

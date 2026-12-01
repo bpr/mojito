@@ -1,8 +1,8 @@
-# Two structs whose `comptime` members read each other: registering `A`'s
-# members demands `B`'s, whose member reaches `A` while its registration is
-# under way. The pin names the member, `A.x`; Mojito registers a struct's
-# members together, so it names the struct.
-# expect: attempt to resolve a recursive reference to declaration 'A'
+# Two structs whose `comptime` members read each other: registering `A.x`
+# demands `B.y`, which reaches `A.x` while its registration is under way.
+# Each member registers alone, so the error names the member, as the pin's
+# does.
+# expect: attempt to resolve a recursive reference to declaration 'A.x'
 
 struct A:
     comptime x = B.y

@@ -4039,16 +4039,6 @@ impl ParameterizedMember {
     }
 }
 
-/// A struct's checked associated compile-time members: the eagerly evaluated
-/// monomorphic values with their declared types, and the parameterized members
-/// lowered to their symbolic templates for later concrete substitution.
-type StructAssociatedMembers = (
-    HashMap<String, ParamExpr>,
-    HashMap<String, Ty>,
-    HashMap<String, Vec<GenericConstraint>>,
-    HashMap<String, ParameterizedMember>,
-);
-
 /// The checked signature of a trait: required methods plus associated
 /// compile-time facts. A method requirement's signature may mention
 /// `TyKind::SelfType` (the conforming type).

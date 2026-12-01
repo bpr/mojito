@@ -165,22 +165,23 @@ slice.
 
 - [ ] **R2763 A demanded struct's types wait for the traits it conforms to**
 
-  `serve_struct_types` (`checker/statements.rs`) gives a struct's types up
-  while any trait the struct conforms to is still registering
+  `serve_struct_part` (`checker/statements.rs`) gives a demanded member
+  or a struct's fields up while any trait the struct conforms to is still
+  registering
   (`conforms_to_pending`). In the traits phase that trait is often the
   item whose registration demanded the struct: `Writable` reads `Int`,
   `Int` reads `DType.int`, and `DType` conforms to `Writable`. Upstream
   emits a member the struct declares without its conformances. Only a
   default the struct takes from a trait needs that trait.
-  - With R2760's per-member demands, a declared member registers without
-    the struct's conformances, and only a member inherited as a trait
-    default records `Demand::Trait`.
+  - Since R2760 a member registers alone (`Demand::Member`), so a declared
+    member can register without the struct's conformances, and only a
+    member inherited as a trait default records `Demand::Trait`.
   - Delete the `conforms_to_pending` give-up.
   - Probe: the R2748 measurement shows no `typesearly` for `DType`,
     `SIMD`, `DefaultPlugin`, `Optional`, `OptionalReg`, or
     `assets/ok/generator_value_unapplied.mojo`'s `A` (waiting for
     `HasGet`).
-  - Probe: the cascades `Types(CompilationTarget)` ("`DefaultPlugin` has
+  - Probe: the cascades `Member(CompilationTarget, …)` ("`DefaultPlugin` has
     no `HookFor`") and `Function(bit_width_of)` ("`CompilationTarget[…]`
     has no `current`") go with it.
   - Probe: `settle_constructing_aliases` (`checker/statements.rs`) still
@@ -268,8 +269,7 @@ slice.
   - Delete `unservable`, `hard`, `replace_hard`, `harden`, `soften`,
     `is_hard`, `give_up`, `next_phase`, and `skips`, so a served
     registration's error is the error.
-  - Delete `MethodTable::unregister`, `StructInfo::types_snapshot`, and
-    `restore_types`, which only the undo paths call.
+  - Delete `MethodTable::unregister`, which only the undo paths call.
   - In `table_selection`, keep no candidate when several fit and the
     call check bound none, so `run_time_call_rejection` reports the
     check's error. `overload_rank` stays for call inference.
@@ -5812,48 +5812,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2760 A struct's `comptime` members register together, so a
-  member chain across two structs is a recursive reference**
-
-  Over `struct A` with `comptime x = B.y + 1` and `comptime w = 5`, and
-  `struct B` with `comptime y = A.w * 2`, `print(A.x)` is "attempt to
-  resolve a recursive reference to declaration 'A'", where the pin prints
-  `11`.
-  - Upstream emits a `comptime` member alone when a use first needs it,
-    so `A.w` emits while `A.x` is under way.
-  - `Demand::Types` (`checker/demand.rs`) registers a struct's members
-    and fields together, through `check_struct_types`
-    (`checker/traits.rs`), whose `check_struct_associated` resolves every
-    member in one pass under the header's `where` clauses.
-  - Split the registration: a header step compiling the conditions and
-    clauses, then one demand per member, and the fields with the struct.
-  - The fields are their own demand too (`Demand::Fields`), recorded by
-    `fieldwise_initializer_sig` (`checker/type_receivers.rs`) and any read
-    of the field list while it is pending. Today `check_struct_types`
-    installs the fields after every member, so a member constructing
-    `Self(n)` through the fieldwise initializer sees zero parameters.
-    Delete `resolve_struct_member_types`' comment that members never read
-    fields.
-  - Probe: `FastMathFlag`'s nine `Self(n)` members (`std/simd.mojo`) and
-    `Ordering`'s seven (`comptime SEQUENTIAL = Self(6)`) are rejected by
-    the call check ("expects 0 argument(s), got 1"), and only the table
-    builds them. Since R2761 a demanded `Types(Ordering)` is served in the
-    shells phase, and `_DEFAULT_ARITHMETIC_ORDERING` and
-    `_DEFAULT_MEMORY_ORDERING` settle there; whether the table, not the
-    call check, still builds `Self(6)` is this entry's question.
-  - Probe: `target/probes/R2748/src/fmf2.mojo` prints `1 2` with no table
-    fallback.
-  - Probe: `assets/type_error/comptime_member_recursive_reference.mojo`
-    keeps its verdict, naming `A.x` as the pin does.
-  - Then delete `register_signature_type_members`
-    (`checker/builtin_fold.rs`), the per-member stand-in. Deleting it
-    today fails "'SIMD[dtype, length]' value has no attribute '_Mask'":
-    the pre-fold classify demands `Types(SIMD)`, which registers `SIMD`'s
-    members whole and fails in the builtin-folds phase on members no
-    signature reads ("expected length, found SIMDLength(1)").
-  - Depends on R2759 (members demandable from the shells phase on).
-  - Model: Opus, Not Planned.
-
 - [ ] **R2459 A `_` hole in a function type's parameter is not concrete**
 
   `def app(g: def(Span[Int, _]) -> Int)` fails with "'Span[_]' is not
@@ -6651,7 +6609,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - `check_requirement_default` (`checker/constraints.rs`) checks a
     default at the trait only when it evaluates there.
   - A default reading `Self` evaluates only at a conformer, through
-    `check_struct_associated`, which rejects it there.
+    `check_struct_member`, which rejects it there.
   - Upstream types the default with `Self` as the trait's archetype, whose
     members are the requirements' declared types.
   - The lever: type the default's body over `trait_self_comptime`'s
@@ -13075,9 +13033,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - The unfolded bodies: `_from_ui8`, `_as_ui8`, `__eq__`,
     `__ne__`, both `_match` overloads, every `is_*`, and
     `_is_non_index_integral`.
-  - `__init__` folds: `register_signature_type_members` registers the
-    `Self._mlir_type` its field and parameter read before bodies fold
-    (R2007).
+  - `__init__` folds: its signature's read of `Self._mlir_type` registers
+    that member on demand before its body folds (R2007).
   - Cause: `ApplicableShape::applicable` (`comptime_validation.rs`) admits
     no `` __mlir_type.`!kgen.scalar<dt>` `` slot or result, so `_as_ui8`
     and `_match(self, mask: !kgen.scalar<ui8>)` are not applicable.

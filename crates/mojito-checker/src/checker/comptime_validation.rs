@@ -8292,10 +8292,9 @@ impl ApplicableShape<'_> {
                 // A `comptime` member type of `Self` (`SIMD.eq`'s
                 // `Self._Mask`), or a parametric one applied
                 // (`SIMD.reduce_max`'s `Self._T[size_out]`), resolved in its
-                // struct's member scope as the signature classifies. A
-                // builtin's bare member is registered before its body folds
-                // ([`Checker::register_signature_type_members`]); no other
-                // callable's member is needed sooner.
+                // struct's member scope as the signature classifies, which
+                // registers the member on demand
+                // ([`super::demand::Demand::Member`]).
                 ExprKind::None => ret.clone(),
                 _ if names_result_type(ret) => ret.clone(),
                 _ if is_mlir_index_source(ret)

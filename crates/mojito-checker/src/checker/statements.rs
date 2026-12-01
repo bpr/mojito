@@ -153,48 +153,64 @@ impl Checker {
         }
     }
 
-    /// Registers the `comptime` members and fields of module struct
-    /// `owner`, which a declaration item demanded, in the struct's scope,
-    /// as upstream emits a struct's type when a use first needs it. A
+    /// Registers `comptime` member `member` of module struct `owner`, which
+    /// a declaration item demanded, in the struct's scope after its header,
+    /// as upstream emits a member alone when a use first needs it. A
     /// struct whose shell has not registered, or that conforms to a trait
     /// of the module still registering, waits for its own phase, and so
-    /// does one whose registration fails, its earlier types restored
-    /// ([`DemandDriver`]).
-    pub(super) fn serve_struct_types(
+    /// does a member whose registration fails ([`DemandDriver`]).
+    pub(super) fn serve_struct_member(
+        &mut self,
+        driver: &mut DemandDriver<'_>,
+        owner: &str,
+        member: &str,
+    ) -> Result<(), TypeError> {
+        let demand = Demand::Member {
+            owner: owner.to_string(),
+            name: member.to_string(),
+        };
+        self.serve_struct_part(
+            driver,
+            owner,
+            demand.clone(),
+            |this, driver, declaration| {
+                let found = this
+                    .struct_members_of(declaration)
+                    .into_iter()
+                    .find(|(declared, _)| declared.name == member);
+                found.map_or(Ok(()), |(declared, default)| {
+                    this.check_struct_member_demanded(driver, declaration, &declared, default)
+                })
+            },
+        )?;
+        if !self
+            .structs
+            .get(owner)
+            .is_some_and(|info| info.member_registered(member))
+        {
+            driver.give_up(demand);
+        }
+        Ok(())
+    }
+
+    /// Registers the typed fields of module struct `owner`, which a
+    /// declaration item demanded, as [`Self::serve_struct_member`]
+    /// registers a member.
+    pub(super) fn serve_struct_fields(
         &mut self,
         driver: &mut DemandDriver<'_>,
         owner: &str,
     ) -> Result<(), TypeError> {
-        let demand = Demand::Types(owner.to_string());
-        let Some(declaration) = driver
-            .struct_declaration(owner)
-            .filter(|_| !driver.typed(owner) && self.predeclared_structs.contains(owner))
-        else {
+        let demand = Demand::Fields(owner.to_string());
+        self.serve_struct_part(
+            driver,
+            owner,
+            demand.clone(),
+            Self::check_struct_fields_demanded,
+        )?;
+        if !driver.fielded(owner) {
             driver.give_up(demand);
-            return Ok(());
-        };
-        let conforms_to_pending = trait_entry_names(declaration.conforms)
-            .any(|name| self.traits.is_pending(name) && !self.traits.registered(name));
-        let snapshot = self.structs.get(owner).map(StructInfo::types_snapshot);
-        let Some(snapshot) = snapshot.filter(|_| !conforms_to_pending) else {
-            driver.give_up(demand);
-            return Ok(());
-        };
-        let saved = self.leave_struct_scope();
-        let generated = self.generated_declaration.replace(false);
-        let checked = self.check_struct_types_demanded(driver, &declaration);
-        self.generated_declaration.set(generated);
-        self.exit_struct_scope(saved);
-        let Err(error) = checked else {
-            return Ok(());
-        };
-        if let Some(info) = self.structs.get_mut(owner) {
-            info.restore_types(snapshot);
         }
-        if let TypeError::RecursiveReference(_) = error {
-            return Err(error);
-        }
-        driver.give_up(demand);
         Ok(())
     }
 
@@ -374,7 +390,6 @@ impl Checker {
         let phase = timing::span("declarations.builtin_folds");
         driver.next_phase();
         self.prepare_builtin_folds(stmts)?;
-        self.register_signature_type_members(stmts);
         self.classify_applicable_signatures(stmts, &mut driver)?;
         self.fold_builtin_bodies(stmts, &mut driver)?;
         self.reclassify_signatures_over_folded_builtins(stmts, &mut driver)?;
@@ -3555,10 +3570,10 @@ impl Checker {
         checked
     }
 
-    /// [`Self::check_struct_types`] serving the demands its members' typing
-    /// records ([`Self::with_demands`]); every attempt starts from the
-    /// shell's own parameters, to which the attempt adds the struct's
-    /// `where` clauses.
+    /// [`Self::check_struct_types`] serving the demands its typing records
+    /// ([`Self::with_demands`]): the header, then each member not yet
+    /// registered on demand, each a declaration item of its own, then the
+    /// fields, all in the struct's scope.
     fn check_struct_types_demanded(
         &mut self,
         driver: &mut DemandDriver<'_>,
@@ -3568,24 +3583,168 @@ impl Checker {
         if driver.typed(name) {
             return Ok(());
         }
-        if !driver.begin(Demand::Types(name.to_string())) {
+        self.check_struct_header_demanded(driver, declaration)?;
+        let (_, saved) = self.enter_struct_scope(declaration)?;
+        let mut seen = HashSet::new();
+        let checked = self
+            .struct_members_of(declaration)
+            .into_iter()
+            .try_for_each(|(member, default)| {
+                if !seen.insert(member.name.clone()) {
+                    return Err(TypeError::Redeclaration(member.name));
+                }
+                self.check_struct_member_demanded(driver, declaration, &member, default)
+            })
+            .and_then(|()| self.check_struct_fields_demanded(driver, declaration));
+        self.exit_struct_scope(saved);
+        checked?;
+        driver.types_registered(name);
+        if let Some(info) = self.structs.get_mut(name) {
+            info.settle_types();
+        }
+        Ok(())
+    }
+
+    /// [`Self::check_struct_header`] as a declaration item, once: every
+    /// attempt starts from the shell's own parameters, to which it adds
+    /// the struct's `where` clauses, and a failure restores them.
+    fn check_struct_header_demanded(
+        &mut self,
+        driver: &mut DemandDriver<'_>,
+        declaration: &StructDeclaration<'_>,
+    ) -> Result<(), TypeError> {
+        let name = declaration.name;
+        if driver.headed(name) {
+            return Ok(());
+        }
+        if !driver.begin(Demand::Header(name.to_string())) {
             return Err(TypeError::RecursiveReference(name.to_string()));
         }
         let params = self.structs.get(name).map(|info| info.params.clone());
-        let checked = self.with_demands(driver, None, |this| {
+        let reset = |this: &mut Self| {
             if let (Some(params), Some(info)) = (&params, this.structs.get_mut(name)) {
                 info.params.clone_from(params);
             }
-            this.check_struct_types(declaration)
+        };
+        let checked = self.with_demands(driver, None, |this| {
+            reset(this);
+            this.check_struct_header(declaration)
         });
         driver.end();
-        if checked.is_ok() {
-            driver.types_registered(name);
-            if let Some(info) = self.structs.get_mut(name) {
-                info.settle_types();
-            }
+        match checked {
+            Ok(()) => driver.header_registered(name),
+            Err(_) => reset(self),
         }
         checked
+    }
+
+    /// [`Self::check_struct_member_of`] as a declaration item, its own
+    /// registration under way, in the struct's entered scope; a member a
+    /// demand registered is done.
+    fn check_struct_member_demanded(
+        &mut self,
+        driver: &mut DemandDriver<'_>,
+        declaration: &StructDeclaration<'_>,
+        member: &mojito_ast::ast::StructComptime,
+        default: bool,
+    ) -> Result<(), TypeError> {
+        let name = declaration.name;
+        if self
+            .structs
+            .get(name)
+            .is_some_and(|info| info.member_registered(&member.name))
+        {
+            return Ok(());
+        }
+        let demand = Demand::Member {
+            owner: name.to_string(),
+            name: member.name.clone(),
+        };
+        if !driver.begin(demand.clone()) {
+            return Err(demand.recursive_reference());
+        }
+        let checked = self.with_demands(driver, None, |this| {
+            this.check_struct_member_of(declaration, member, default)
+        });
+        driver.end();
+        checked
+    }
+
+    /// [`Self::check_struct_fields`] as a declaration item, its own
+    /// registration under way, in the struct's entered scope.
+    fn check_struct_fields_demanded(
+        &mut self,
+        driver: &mut DemandDriver<'_>,
+        declaration: &StructDeclaration<'_>,
+    ) -> Result<(), TypeError> {
+        let name = declaration.name;
+        if driver.fielded(name) {
+            return Ok(());
+        }
+        let demand = Demand::Fields(name.to_string());
+        if !driver.begin(demand.clone()) {
+            return Err(demand.recursive_reference());
+        }
+        let generated = self.generated_declaration.get();
+        let checked = self.with_demands(driver, None, |this| this.check_struct_fields(declaration));
+        self.generated_declaration.set(generated);
+        driver.end();
+        if checked.is_ok() {
+            driver.fields_registered(name);
+        }
+        checked
+    }
+
+    /// Registers `part` of module struct `owner`, a demanded member or its
+    /// fields, after its header, in the struct's scope, through
+    /// `register`. A struct whose shell has not registered, or that
+    /// conforms to a trait of the module still registering, waits for its
+    /// own phase, and so does a part whose registration fails, unless it
+    /// is the pin's recursive reference.
+    fn serve_struct_part(
+        &mut self,
+        driver: &mut DemandDriver<'_>,
+        owner: &str,
+        part: Demand,
+        register: impl FnOnce(
+            &mut Self,
+            &mut DemandDriver<'_>,
+            &StructDeclaration<'_>,
+        ) -> Result<(), TypeError>,
+    ) -> Result<(), TypeError> {
+        let Some(declaration) = driver
+            .struct_declaration(owner)
+            .filter(|_| !driver.typed(owner) && self.predeclared_structs.contains(owner))
+        else {
+            driver.give_up(part);
+            return Ok(());
+        };
+        let conforms_to_pending = trait_entry_names(declaration.conforms)
+            .any(|name| self.traits.is_pending(name) && !self.traits.registered(name));
+        if conforms_to_pending {
+            driver.give_up(part);
+            return Ok(());
+        }
+        let saved = self.leave_struct_scope();
+        let generated = self.generated_declaration.replace(false);
+        let checked = self
+            .check_struct_header_demanded(driver, &declaration)
+            .and_then(|()| {
+                let (_, entered) = self.enter_struct_scope(&declaration)?;
+                let registered = register(self, driver, &declaration);
+                self.exit_struct_scope(entered);
+                registered
+            });
+        self.generated_declaration.set(generated);
+        self.exit_struct_scope(saved);
+        match checked {
+            Ok(()) => Ok(()),
+            Err(error @ TypeError::RecursiveReference(_)) => Err(error),
+            Err(_) => {
+                driver.give_up(part);
+                Ok(())
+            }
+        }
     }
 
     #[allow(
