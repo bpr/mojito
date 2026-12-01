@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A module value constant no longer waits for the method signatures: a
+  constant the check lifts (`comptime M = max(3, 4)`, a display) binds
+  through its lifted application when it settles, a constant's body is
+  typed in a compile-time position and at its annotation
+  (`comptime E: Dict[String, Int] = {}`), and a body that neither builds
+  nor types as a value reports its typing's rejection where it is
+  declared, as upstream emits a declaration on demand.
+  `settle_constructing_aliases` and `AliasRegistration::AwaitsSignatures`
+  are gone; output is unchanged (R2771).
+
 - A module value constant now binds when it settles, at the type its
   typing decides, as upstream's emission of a `comptime` declaration is
   its binding, instead of in the traits phase or the module walk. A

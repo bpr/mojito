@@ -163,49 +163,6 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2771 A module value constant whose construction or call fails
-  waits for the method signatures**
-
-  `register_module_alias_when_declared` (`checker/statements.rs`) parks a
-  module `comptime` as `AliasRegistration::AwaitsSignatures` when its body
-  is still `Pending` with no struct pending, or fails constructing a
-  struct of the program (`constructs_unsigned_struct`).
-  `settle_constructing_aliases` settles it in the signatures phase.
-  Upstream emits the initializer or callee a constant's body applies on
-  demand, so nothing waits for a phase.
-  - Since R2763 every alias parked there is a value constant.
-    `CurrentPlugin`'s member-through-call park is gone.
-  - Delete `settle_constructing_aliases`, `signature_rounds`'
-    `awaiting_aliases`, and `AwaitsSignatures` once no alias parks.
-  - Probe: the library's `_DEFAULT_COMPARISON_ORDERING`
-    (`std/atomic/atomic.mojo`) settles in the shells phase since R2770.
-  - Probe: the library's `tau = 2 * pi` (`std/math/constants.mojo`)
-    fails typing in the shells phase, "operator '*' is not defined for
-    Int and FloatLiteral[…]", and parks until the aliases phase: the
-    operator's method lookup records no demand.
-  - Probe: nor do these fixtures' constants (R2763's sweep,
-    `target/probes/R2763/sweep_c.txt`): `assets/ok/comptime_collections`
-    (`E`), `comptime_frozen_struct` (`S0`, `S1`),
-    `comptime_module_sized_scalar_constant` (`N`),
-    `comptime_module_constant_parameter_values` (`S`, `N`),
-    `comptime_struct_string_field` (`first`),
-    `comptime_local_display_applications` (`DN`, `EN`, `SN`),
-    `ctfe_display_binding_element_load` (`MR`, `CR`),
-    `ctfe_module_constant_requests` (`NEXT`), `comptime_slice_application`
-    (`S`), `ctfe_module_display_constant_requests` (`first`, `Y`, `N`,
-    `Z`, `A`, `C`, `K`), `generic_ctfe_value_param` (`W_IS_8`),
-    `generic_ctfe_associated_value` (`C_IS_8`),
-    `initializer_list_keyword_entries` (`MODULE_P`), `mlir_pop_array_ops`
-    (`FOLDED`), `simd_prefix_operator_runtime_fold` (`c`), and
-    `simd_comparison_dunders` (`any_below`, `all_equal`).
-  - Probe: `assets/type_error/comptime_struct_missing_field` (`BAD`),
-    `comptime_unread_constant_is_checked` (`W`),
-    `module_alias_bracket_arity` (`P`), and
-    `shell_default_alias_bad_construction` (`DefaultHolder`) keep their
-    messages.
-  - Depends on R2770.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2777 A module constant the check lifts is classified by its
   spelling, not by the typing that binds it**
 
@@ -218,19 +175,18 @@ slice.
     struct only once it is registered. So the library's `default_hasher =
     AHasher[SIMD[DType.uint64, 4](0)]` is not in the set, but the same
     spelling over package structs in an importer is.
-  - A lifted constant (a display, a method call, a construction) is not
-    bound when it settles: `settled_value_type` (`checker/statements.rs`)
-    leaves set members to `predeclare_module_constant` and to
-    `check_module_block`'s `predeclare_lifted_constant`.
+  - Since R2771 a lifted constant binds when it settles:
+    `bind_settled_constant` (`checker/statements.rs`) binds a set member
+    through `predeclare_lifted_constant`, so membership still picks the
+    binding path.
   - The lift itself is decided by spelling too: `requested_binding`
     (`checker/comptime_validation.rs`) calls `lifts_comptime_value`.
   - The set's readers: `names_module_value_constant`, `deferred_defaults`
     (`checker/traits.rs`), `check_module_block`'s pending list, and the
     package's `Table::AppliedModuleConstants` (`checker/interface.rs`
     export and attach).
-  - Fix: have `bind_settled_constant` bind a lifted constant through its
-    lifted application (`binderless_comptime_expression`) when it settles,
-    decide "lifted" from that typing, and delete the set, its
+  - Fix: decide "lifted" from the typing `bind_settled_constant` runs
+    (`binderless_comptime_expression`), and delete the set, its
     classification, and its package table (a package format bump).
   - Probe: `Dict`'s deferred default over `default_hasher` keeps
     registering.
@@ -264,7 +220,9 @@ slice.
     package strings are unchanged.
   - Probe: `type_error/shell_default_alias_bad_construction` keeps "type
     mismatch for field 1 of 'Key': expected Int".
-  - Probe: R2771's probe fixtures keep their output.
+  - Probe: `assets/ok/comptime_frozen_struct`,
+    `comptime_local_display_applications`, and
+    `ctfe_module_display_constant_requests` keep their output.
   - Plan: `R2764-a-demanded-registration-that-fails-is-plan.md`, slice S3.
   - Depends on R2743 and R2771.
   - Model: Opus, Planned.

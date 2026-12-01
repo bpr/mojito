@@ -3397,9 +3397,13 @@ It is responsible for:
   (`DeclarationTable::{begin_pending, settle, registered}`). A value binds
   when it settles, at the type that typing decides
   (`bind_settled_constant`), as upstream's emission of a declaration is
-  its binding, so a reader typed in any later phase sees it; only a
-  constant the check lifts (`applied_module_constants`) still binds in
-  the traits phase or the module walk. A lookup that misses a pending
+  its binding, so a reader typed in any later phase sees it; a constant
+  the check lifts (`applied_module_constants`) binds there through its
+  lifted application (`predeclare_lifted_constant`). The typing runs in a
+  compile-time position, at the declaration's annotation when it has one
+  (`value_typing`), and a body that neither builds nor types as a value
+  reports the typing's rejection where it registers: no module constant
+  waits for a later declaration pass. A lookup that misses a pending
   name records a `Demand` (`Methods`, `Function`, `Alias`, `Trait`,
   `Shell`), a variable read of a pending module `comptime` included; a registrar's own "already registered?" check and a
   park asking whether a declaration has registered read `registered`,
