@@ -2,14 +2,14 @@
 //! signature when a use first needs it (`Signatures.cpp`), whatever the
 //! phase the use is typed in.
 //!
-//! Every method a struct of the module declares is pending from the moment
-//! its struct's shell registers until its signatures do
-//! ([`super::MethodTable`]), and so is every module `def` until its
-//! signature binds, every trait until its requirements register, every
-//! parameter-free module `comptime` until its alias registers or its value
+//! Every struct of the module is pending until its shell registers, every
+//! method a struct declares from the moment its struct's shell registers
+//! until its signatures do ([`super::MethodTable`]), and so is every module
+//! `def` until its signature binds, every trait until its requirements
+//! register, every module `comptime` until its alias registers or its value
 //! is found no type ([`super::DeclarationTable`]), and every struct's
 //! `comptime` members and fields until they register, which an item may
-//! demand from the traits phase on ([`super::struct_types`]). A lookup that
+//! demand from the shells phase on ([`super::struct_types`]). A lookup that
 //! misses a pending declaration records a [`Demand`]. A declaration item
 //! typed through [`Checker::with_demands`] that recorded one forgets its
 //! attempt, has the demanded declarations registered first, and is typed
@@ -30,10 +30,12 @@ pub(super) enum Demand {
     Methods { owner: String, group: String },
     /// Every overload of the module `def` linked as this name.
     Function(String),
-    /// The parameter-free module `comptime` linked as this name.
+    /// The module `comptime` linked as this name.
     Alias(String),
     /// The module trait linked as this name.
     Trait(String),
+    /// The shell (name and parameters) of module struct `owner`.
+    Shell(String),
     /// The `comptime` members and typed fields of struct `owner`.
     Types(String),
     /// The folded body of the builtin callable whose binders this owner
@@ -50,6 +52,7 @@ impl Demand {
             Self::Function(name)
             | Self::Alias(name)
             | Self::Trait(name)
+            | Self::Shell(name)
             | Self::Types(name)
             | Self::Fold(name) => name.clone(),
         })
@@ -74,12 +77,12 @@ pub(super) struct DemandDriver<'s> {
     hard: HashSet<String>,
     types_open: bool,
     typed: HashSet<String>,
+    shelled: HashSet<usize>,
 }
 
 impl<'s> DemandDriver<'s> {
     /// The driver over module `stmts`: their structs, module `def`s (each
-    /// name's overloads in source order), parameter-free `comptime`s, and
-    /// traits.
+    /// name's overloads in source order), `comptime`s, and traits.
     pub(super) fn new(stmts: &'s [Stmt]) -> Self {
         let mut structs = HashMap::new();
         let mut functions: HashMap<&str, Vec<usize>> = HashMap::new();
@@ -91,9 +94,7 @@ impl<'s> DemandDriver<'s> {
                     structs.insert(name.as_str(), index);
                 }
                 StmtKind::Def { name, .. } => functions.entry(name).or_default().push(index),
-                StmtKind::Comptime {
-                    name, type_params, ..
-                } if type_params.is_empty() => {
+                StmtKind::Comptime { name, .. } => {
                     aliases.insert(name.as_str(), index);
                 }
                 StmtKind::Trait { name, .. } => {
@@ -113,6 +114,7 @@ impl<'s> DemandDriver<'s> {
             hard: HashSet::new(),
             types_open: false,
             typed: HashSet::new(),
+            shelled: HashSet::new(),
         }
     }
 
@@ -164,9 +166,9 @@ impl<'s> DemandDriver<'s> {
         self.unservable.clear();
     }
 
-    /// Lets an item demand a struct's types from here on: earlier, the
-    /// struct's shell may not have registered. A member applying a builtin
-    /// whose body has not folded demands the fold
+    /// Lets an item demand a struct's types from here on: before the shells
+    /// phase, no struct's shell is pending, so none may register. A member
+    /// applying a builtin whose body has not folded demands the fold
     /// ([`Demand::Fold`]).
     pub(super) const fn open_struct_types(&mut self) {
         self.types_open = true;
@@ -180,6 +182,17 @@ impl<'s> DemandDriver<'s> {
     /// Whether struct `owner`'s types have registered.
     pub(super) fn typed(&self, owner: &str) -> bool {
         self.typed.contains(owner)
+    }
+
+    /// Records that struct `name`'s shell registered on demand.
+    pub(super) fn shell_served(&mut self, name: &str) {
+        self.shelled.extend(self.structs.get(name));
+    }
+
+    /// Whether the struct statement at `index` registered its shell on
+    /// demand, so its own phase has nothing left to register.
+    pub(super) fn shelled(&self, index: usize) -> bool {
+        self.shelled.contains(&index)
     }
 
     /// The module statements the driver serves.
@@ -200,7 +213,7 @@ impl<'s> DemandDriver<'s> {
         self.functions.get(name).cloned().unwrap_or_default()
     }
 
-    /// The statement declaring parameter-free module `comptime` `name`.
+    /// The statement declaring module `comptime` `name`.
     pub(super) fn alias_statement(&self, name: &str) -> Option<&'s Stmt> {
         let stmts = self.stmts;
         self.aliases.get(name).map(|&index| &stmts[index])
@@ -271,6 +284,7 @@ impl Checker {
                     Demand::Function(name) => self.serve_module_function(driver, name),
                     Demand::Alias(name) => self.serve_alias(driver, name),
                     Demand::Trait(name) => self.serve_trait(driver, name)?,
+                    Demand::Shell(name) => self.serve_shell(driver, name)?,
                     Demand::Types(owner) => self.serve_struct_types(driver, owner)?,
                     Demand::Fold(owner) => self.serve_fold(driver, owner)?,
                 }
@@ -306,7 +320,7 @@ impl Checker {
 
     /// The pending declarations looked up since the last call: the methods
     /// of `current` and of every struct `driver` serves, the module `def`s,
-    /// aliases, and traits.
+    /// aliases, traits, and struct shells.
     fn take_demands(
         &self,
         driver: &DemandDriver<'_>,
@@ -316,7 +330,7 @@ impl Checker {
             .map(|declaration| declaration.name)
             .into_iter()
             .chain(driver.structs.keys().copied())
-            .filter_map(|owner| Some((owner, self.structs.get(owner)?)))
+            .filter_map(|owner| Some((owner, self.structs.own().get(owner)?)))
             .flat_map(|(owner, info)| {
                 let types = (info.take_types_demand() && driver.types_open)
                     .then(|| Demand::Types(owner.to_string()));
@@ -342,6 +356,7 @@ impl Checker {
                 .map(Demand::Alias),
         );
         demands.extend(self.traits.take_demands().into_iter().map(Demand::Trait));
+        demands.extend(self.structs.take_demands().into_iter().map(Demand::Shell));
         demands.extend(
             self.builtin_folds
                 .take_demands()

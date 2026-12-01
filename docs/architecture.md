@@ -3384,25 +3384,31 @@ It is responsible for:
   (`checker/demand.rs`): from the moment a struct's shell registers, each
   method name it declares is pending in its `MethodTable` until its
   signatures register, and each module `def` name is pending until its
-  signature binds. Each module trait is pending until its requirements
-  register, and each parameter-free module `comptime` (not a trait
-  constant) until its alias registers or its value is found no type
+  signature binds. Each module struct is pending until its shell
+  registers, each module trait until its requirements register, and each
+  module `comptime` (not a trait constant), generic ones included, until
+  its alias registers or its value is found no type
   (`DeclarationTable::{begin_pending, settle, registered}`). A lookup that
   misses a pending name records a `Demand` (`Methods`, `Function`,
-  `Alias`, `Trait`); a registrar's own "already registered?" check and a
+  `Alias`, `Trait`, `Shell`); a registrar's own "already registered?" check and a
   park asking whether a declaration has registered read `registered`,
   which records nothing. A struct's member types (`check_struct_types`),
   each method signature, each module constant's fold and predeclaration
   (`fold_module_constant`, `predeclare_module_constant`), each alias
-  registration from the aliases phase on (`register_alias_demanded`), and
-  each trait check (`check_trait_demanded`) are items typed through
+  registration (`register_alias_demanded`), each struct shell
+  (`check_struct_shell_demanded`) and each shell's deferred defaults
+  (`complete_shell_defaults`), each trait constant's binding
+  (`bind_module_trait_constants`), and each trait check
+  (`check_trait_demanded`) are items typed through
   `Checker::with_demands`, which forgets an attempt that recorded a
   demand, registers the demanded declarations first (a method group in
-  its own struct's scope; a `def`, an alias, or a trait at module scope),
+  its own struct's scope; a `def`, an alias, a trait, or a struct shell at
+  module scope),
   and types the item again, so a struct's `comptime MAX = Self(7)` is
   typed against its registered initializers in the types pass and `trait
-  Later(Base)` registers `Base` declared below it. An alias or trait item
-  starts every attempt without the entry an earlier one registered, and a
+  Later(Base)` registers `Base` declared below it. An alias, trait, or
+  shell item starts every attempt without the entry an earlier one
+  registered (a shell also without its deferred defaults), and a
   constant's predeclaration binds its name once, after the item. Every
   other table these items write is keyed by the declaration, so a retry
   overwrites it. A demand for a declaration whose registration is under
@@ -3411,9 +3417,9 @@ It is responsible for:
   reports it at once. A demanded registration that fails is forgotten and
   waits for its own pass (each declaration pass may serve it again,
   `DemandDriver::next_phase`), except a method of a struct whose own
-  signatures are registering, whose failure is the error. From the end of
-  the shells phase on, a struct's `comptime` members and typed fields are
-  a demand too (`Demand::Types`): `StructInfo`'s member tables and field list
+  signatures are registering, whose failure is the error. From the start
+  of the shells phase on, a struct's `comptime` members and typed fields
+  are a demand too (`Demand::Types`): `StructInfo`'s member tables and field list
   (`checker/struct_types.rs`) record a read that misses a declared member,
   or any read of the fields, while the struct's types are pending, and
   `Checker::serve_struct_types` registers them in the struct's scope,
@@ -3435,10 +3441,14 @@ It is responsible for:
   probe (`Checker::probe_mut`), so the builtin's own body check reads no
   fact the fold typed, as upstream's fold clones the callee's emitted body
   and writes nothing to it; the probe sits inside the item, so a
-  declaration a demand registered stays registered. Struct shells, their
-  defaults, and the shells-phase alias rounds are not yet items served
-  this way (R2758). Since no struct member registers before the
-  builtin-folds pass, the attribute fallback
+  declaration a demand registered stays registered. A shell that does not
+  register in the shells phase waits for the types pass, which reports
+  one that still fails: a parameter converted by a builtin initializer
+  (`key: SIMD[DType.uint64, 4]`) reads the table entry only the
+  builtin-folds pass classifies (`implicit_parameter_application` takes
+  the pre-registration conversion while that entry is unclassified,
+  R2743). Since a struct's members register only on demand or in its
+  types pass, the attribute fallback
   (`__getattr_param__`) never answers a member a struct declares
   (`StructInfo::declared_member_names`)
 - overload sets and selected overload targets

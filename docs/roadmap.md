@@ -163,64 +163,6 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2758 Struct shells and the shells-phase alias rounds are typed
-  before any struct member registers, so a demand they record is never
-  served**
-
-  Upstream's `Signatures.cpp` emits a declaration's signature when a use
-  first needs it. Since R2746, module constants, aliases, and traits are
-  items `Checker::with_demands` (`checker/demand.rs`) retries from the
-  traits phase on, and each module constant's fold is one before the
-  shells. A struct shell, its parameter defaults, the alias rounds beside
-  the shells, and the first pass over trait constants still run once,
-  before any struct member may be demanded.
-  - Serving a demand there is unsound until a member read records one
-    in those phases (R2759): an early signature reading
-    `Self._mlir_type` or a `comptime` member registers silently degraded.
-  - Add `Demand::Shell`, recorded by `structs`' pending own keys
-    (`declared_structs` not yet in `predeclared_structs`). Give
-    `check_struct_shell`'s self-check and the shell parks a
-    non-recording `registered`.
-  - Wire `check_struct_shell` (the shells loop, `retry_deferred_shells`,
-    and the types loop's deferred shells), `complete_shell_defaults` (one
-    shell at a time, undoing a completed default), the shells loop's alias
-    registration, `retry_waiting_aliases`, and the first pass of
-    `bind_module_trait_constants`.
-  - Then delete `settle_deferred_shells`, `retry_waiting_aliases`, and
-    `alias_dependency_order` if their loops do no work.
-  - Known breakages to fix first: running `ImmStaticOrigin`'s
-    registration twice in the shells phase gives `StringSpan[mut]` for
-    `StringSpan[false]` in `GraphemeSliceIter.__init__`. Serving
-    `SIMD.__init__` there registers a signature whose MIR calls
-    `SIMDLength.__init__$ov$Int` with a compile-time application.
-    Reproduce with `target/probes/R2746/prototype.patch` and
-    `PROBE_OLDALIAS`.
-  - Probe: the shells-phase spans `default_hasher`, `stdin`/`stdout`/
-    `stderr`, `MOJO_VERSION`, `ImmStaticOrigin`, `ASSERT_MODE`, and
-    `DEFAULT_CAP`, which fail to type in the alias rounds.
-  - Probe: `CompilationTarget`'s default `_current_target()`
-    (`std/sys/info.mojo`) and `_constrain_fp_type[dtype]()`
-    (`std/utils/numerics.mojo`), which complete in
-    `complete_shell_defaults` with the table's selection.
-  - Probe: `settle_constructing_aliases` (`checker/statements.rs`) still
-    settles `CurrentPlugin` (`std/_plugin/_impl.mojo`) in the signatures
-    phase. Its value evaluates `Pending` in the aliases phase, so it parks
-    as `AliasRegistration::AwaitsSignatures`. The loop leaves
-    `ImmStaticOrigin`, `DEFAULT_CAP`, `_DEFAULT_COMPARISON_ORDERING`,
-    `ASSERT_MODE`, `tau`, `stdin`/`stdout`/`stderr`, and `MOJO_VERSION`
-    as values. Delete the loop and `AwaitsSignatures` once none waits.
-  - Probe: a demanded `Trait(UnionLike)` fails "unknown type
-    `TypeList`" in the traits phase, because `TypeList`'s shell is
-    deferred, and `Optional` and `OptionalReg` wait on it (R2748 plan's
-    measurement).
-  - Measure with the R2746 plan's trace (`target/probes/R2746/trace.patch`,
-    `fails.py`). Stop when no shells-phase span fails to type.
-  - Plan: `R2746-module-constants-aliases-shells-traits-and-plan.md`,
-    the shells entry.
-  - Depends on R2747 and R2759 (a shell's reads are demands only once a
-    struct's members are demandable from the shells phase on).
-  - Model: Opus, Not Planned.
-
 - [ ] **R2761 A demanded module `comptime` whose value is no type waits
   for the functions phase instead of settling as a value**
 
@@ -254,26 +196,11 @@ slice.
   - Probe: `type_error/comptime_layout_constant_mismatch`,
     `comptime_struct_missing_field`, and `ctfe_constant_cycle` keep their
     verdicts.
+  - Probe: the library's `_DEFAULT_ARITHMETIC_ORDERING` and
+    `_DEFAULT_COMPARISON_ORDERING` (`std/atomic/atomic.mojo`) park as
+    `AwaitsTypes` in the shells loop and settle as values only in the
+    aliases phase, though their value is typed in the shells phase.
   - Plan: `R2748-a-demanded-registration-that-fails-is-plan.md`, slice B.
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
-- [ ] **R2762 A generic module `comptime` read before it registers is no
-  demand, so the reader degrades silently**
-
-  In `assets/ok/where_applied_field_type_clause.mojo`, `g`'s `where
-  IsN[n]` reads the generic `comptime IsN` before it registers. The
-  clause fails "unsupported generic where proposition" in the pre-shells
-  span and the traits phase, and the registration is given up softly.
-  Upstream emits the generic declaration at its first use.
-  - Cause: `DemandDriver::new` (`checker/demand.rs`) and
-    `mark_aliases_pending` (`checker/statements.rs`) keep only
-    `comptime`s with no `type_params`.
-  - Include the generic ones, and have `serve_alias` register them as
-    `register_module_alias_when_declared` already does.
-  - Probe: the R2748 measurement shows no `fnerr g` for the fixture, which
-    keeps its output.
-  - Plan: `R2748-a-demanded-registration-that-fails-is-plan.md`, slice C.
   - Depends on nothing.
   - Model: Opus, Planned.
 
@@ -297,6 +224,11 @@ slice.
   - Probe: the cascades `Types(CompilationTarget)` ("`DefaultPlugin` has
     no `HookFor`") and `Function(bit_width_of)` ("`CompilationTarget[…]`
     has no `current`") go with it.
+  - Probe: `settle_constructing_aliases` (`checker/statements.rs`) still
+    settles `CurrentPlugin` (`CompilationTarget.current().stdlib_plugin`,
+    `std/_plugin/_impl.mojo`) in the signatures phase, parked as
+    `AliasRegistration::AwaitsSignatures`. Delete that loop and
+    `AwaitsSignatures` once no alias waits there.
   - Plan: `R2748-a-demanded-registration-that-fails-is-plan.md`, slice F.
   - Depends on R2759 and R2760.
   - Model: Opus, Planned.
@@ -310,9 +242,9 @@ slice.
   (`Int`, `Scalar`, `StaticString`) or for a `def` whose signature names
   one fails "awaits signatures" or "unknown type" and is given up.
   Upstream emits the struct's declaration at that first use.
-  - Cause: shell demands (R2758) record from `declared_structs`, which
-    `check_module` fills after the fold, and struct types open only at
-    the end of the shells phase (R2759).
+  - Cause: shell demands record from `structs`' pending own keys, which
+    `check_module` marks after the fold, and struct types open only at
+    the start of the shells phase.
   - Fill `declared_structs` and mark the shells pending before the
     pre-shells span, and open struct types there, so the folds demand
     shells and members.
@@ -320,6 +252,10 @@ slice.
     library's `Int`, `Int8`–`Int64`, `UInt`, `UInt8`–`UInt64`, `Float32`,
     `Float64`, `Scalar`, `StaticString`, `_DEFAULT_ARITHMETIC_ORDERING`,
     and `get_defined_string`.
+  - Probe: the pre-shells spans of `stdin`/`stdout`/`stderr`
+    (`RawFileDescriptor(…)`), `MOJO_VERSION`, `ASSERT_MODE`,
+    `CurrentPlugin`, `ImmStaticOrigin`, and `DEFAULT_CAP` type
+    (R2746's trace, `target/probes/R2746/trace.patch` and `fails.py`).
   - Probe: nor for `assets/ok/ctfe_display_binding_element_load.mojo`
     (`mk`, `mkc`), `ctfe_projection_of_temporary_in_body`,
     `ctfe_reference_result_load`, and `mlir_pop_array_ops` (`filled`).
@@ -483,6 +419,15 @@ slice.
     typing fails "a parameter argument converted by
     `StringSpan.__init__$ov$StringLiteral…` is not supported yet" while
     the initializer's table entry is unclassified.
+  - Probe: in the shells phase, before any entry classifies,
+    `implicit_parameter_application` takes the pre-registration
+    conversion for a registered initializer, which cannot convert yet. So
+    `ASSERT_MODE`'s `get_defined_string["ASSERT", "safe"]()`
+    (`std/builtin/debug_assert.mojo`) fails to type in the shells-phase
+    alias rounds, and `AHasher`'s shell (`key: U256`, `std/hash/_ahash.mojo`)
+    waits for the types pass. Measure with R2746's trace
+    (`target/probes/R2746/trace.patch`, `fails.py`): no shells-phase span
+    should fail.
   - Closes R2075.
   - Plan: `docs/comptime-evaluator-plan.md` §D4.
   - Depends on R2742, R2756 and R2757 (every call carries a contract once
@@ -7665,9 +7610,9 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `SIMD`'s declared parameters wherever it is spelled.
   - `simd_declared_application` keeps the registration test for this case
     alone, beside R1790's `_` width.
-  - Lever: let such an alias or shell wait for `SIMD`'s shell
-    (`shell_awaits_declarations` and the shell-loop alias retry in
-    `check_program`), then drop the registration test.
+  - Lever: such an alias or shell now demands `SIMD`'s shell
+    (`Demand::Shell`) before it reads `SIMD[…]`, so drop the registration
+    test.
   - Found while landing R1788 (2026-11-02).
   - Depends on nothing.
   - Model: Fable, Not Planned.

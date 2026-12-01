@@ -2628,36 +2628,46 @@ impl Checker {
         };
         let name = template_name(owner).to_string();
         let overloads = self.applicable_functions.get(&name);
-        let (function, own_arguments, borrowed) = match self
-            .implicit_conversion_constructor(source, ty)?
-        {
-            Some(conversion) => (
-                overloads
-                    .and_then(|overloads| {
-                        overloads.iter().find(|function| {
-                            function.constructs()
-                                && function.symbol() == Some(conversion.target.as_str())
-                        })
-                    })
-                    .ok_or_else(|| {
-                        TypeError::Unsupported(format!(
-                            "a parameter argument converted by '{}' is not supported yet: its \
-                             parameter type is not one a compile-time call applies",
-                            conversion.target
-                        ))
-                    })?,
+        let conversion = self.implicit_conversion_constructor(source, ty)?;
+        let classified = conversion.as_ref().and_then(|conversion| {
+            overloads?.iter().find(|function| {
+                function.constructs() && function.symbol() == Some(conversion.target.as_str())
+            })
+        });
+        let unclassified = overloads.is_some_and(|overloads| {
+            overloads
+                .iter()
+                .any(|function| function.constructs() && function.symbol().is_none())
+        });
+        let (function, own_arguments, borrowed) = match (conversion, classified) {
+            (Some(conversion), Some(function)) => (
+                function,
                 conversion.own_arguments,
                 conversion
                     .borrowed_origin
                     .map(|id| (id, conversion.constructed)),
             ),
-            // A builtin body folds before the struct's initializers
-            // register: its `@implicit` one taking `source` converts.
-            None if self
-                .structs
-                .get(owner)
-                .is_none_or(|info| !info.methods.contains_key("__init__")) =>
+            (Some(conversion), None) if !unclassified => {
+                return Err(TypeError::Unsupported(format!(
+                    "a parameter argument converted by '{}' is not supported yet: its \
+                     parameter type is not one a compile-time call applies",
+                    conversion.target
+                )));
+            }
+            (None, _)
+                if self
+                    .structs
+                    .get(owner)
+                    .is_some_and(|info| info.methods.contains_key("__init__")) =>
             {
+                return Ok(None);
+            }
+            // A builtin body folds before the struct's initializers
+            // register, and a parameter typed before their table entries
+            // classify (a shell's `key: SIMD[DType.uint64, 4]`) converts
+            // before the entries do: the `@implicit` initializer taking
+            // `source` converts.
+            _ => {
                 // Its own parameters solve from `source` (`IntLiteral[4]`
                 // binds `value: IntLiteral`'s `$value_value`).
                 let converts = |function: &&ApplicableFunction| {
@@ -2699,7 +2709,6 @@ impl Checker {
                 };
                 (function, own_arguments, None)
             }
-            None => return Ok(None),
         };
         // A slot declared over the struct's parameters (`Optional`'s
         // `Self.T`) takes the instance's arguments (`Int`).

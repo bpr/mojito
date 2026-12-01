@@ -279,12 +279,16 @@ signature registers. What remains is chained in this order:
   own body. `register_signature_type_members` stays until R2760, since
   `Types(SIMD)` registers the struct whole and fails in that phase on
   members its signatures do not read (`_Mask`'s readers then miss it).
-- R2758: struct shells, their defaults, and the shells-phase alias rounds
-  become items served on demand, once a member read is a demand there
-  (R2759).
+- R2758 (landed 2026-11-30): struct shells, their defaults, the
+  shells-phase alias rounds, and the trait constants' bindings are items
+  served on demand, with a struct's shell a demand (`Demand::Shell`) and
+  its members demandable from the start of the shells phase. R2762 landed
+  with it: a generic module `comptime` is a demand too. A shells-phase
+  parameter conversion through a builtin initializer still waits for the
+  folds, which classify its table entry (R2743).
 - R2760: a struct's members register one by one, as upstream emits each.
-- R2761, R2762, R2763, R2765: a demanded module `comptime` settles as a
-  value, a generic one is a demand, a struct's types do not wait for its
+- R2761, R2763, R2765: a demanded module `comptime` settles as a
+  value, a struct's types do not wait for its
   conformed traits, and the folds before the shells serve shell and
   struct-type demands (filed from R2748, whose library spellings of
   `NoneType` and `Optional` landed 2026-11-30).

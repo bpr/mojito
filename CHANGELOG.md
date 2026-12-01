@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A struct shell, its parameter defaults, and the module aliases
+  registered beside the shells now register what they read on demand, as
+  upstream emits a declaration at its first use: a struct's shell, a
+  module `comptime` (a generic one included), a trait, a struct's
+  members, and a module `def`. A shell, an alias, or a signature may read
+  a generic `comptime` declared below it, which failed "unknown type"
+  (`assets/ok/generic_alias_read_before_declaration.mojo`), and two shells
+  whose parameter defaults read each other are now the pin's recursive
+  reference instead of "unknown type"
+  (`assets/type_error/struct_shell_parameter_cycle.mojo`) (R2758, R2762).
+
 - An `@always_inline("builtin")` body now folds when a call first applies
   it during the builtin-folds phase, as upstream folds a builtin where a
   call of it is built, and that phase's signature classification, folds,

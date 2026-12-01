@@ -61,9 +61,9 @@ impl Checker {
         }
     }
 
-    /// Registers the parameter-free module `comptime` `name`, which a
-    /// declaration item demanded, at module scope. One that does not settle
-    /// yet waits for its own phase ([`DemandDriver`]).
+    /// Registers the module `comptime` `name`, which a declaration item
+    /// demanded, at module scope. One that does not settle yet waits for its
+    /// own phase ([`DemandDriver`]).
     pub(super) fn serve_alias(&mut self, driver: &mut DemandDriver<'_>, name: &str) {
         if !self.comptime_aliases.is_pending(name) {
             return;
@@ -115,6 +115,41 @@ impl Checker {
                 Ok(())
             }
             Ok(()) => Ok(()),
+        }
+    }
+
+    /// Registers the shell of module struct `name`, which a declaration item
+    /// demanded, at module scope, as upstream emits a struct's declaration
+    /// when a use first needs it. One that does not register yet waits for
+    /// its own phase, unless it reached a registration under way, which is
+    /// the pin's recursive reference.
+    pub(super) fn serve_shell(
+        &mut self,
+        driver: &mut DemandDriver<'_>,
+        name: &str,
+    ) -> Result<(), TypeError> {
+        if !self.structs.is_pending(name) || self.structs.registered(name) {
+            return Ok(());
+        }
+        let Some(declaration) = driver.struct_declaration(name) else {
+            driver.give_up(Demand::Shell(name.to_string()));
+            return Ok(());
+        };
+        let saved = self.leave_struct_scope();
+        let generated = self.generated_declaration.replace(false);
+        let checked = self.check_struct_shell_demanded(driver, &declaration);
+        self.generated_declaration.set(generated);
+        self.exit_struct_scope(saved);
+        match checked {
+            Err(error @ TypeError::RecursiveReference(_)) => Err(error),
+            Err(_) => {
+                driver.give_up(Demand::Shell(name.to_string()));
+                Ok(())
+            }
+            Ok(()) => {
+                driver.shell_served(name);
+                Ok(())
+            }
         }
     }
 
@@ -179,7 +214,7 @@ impl Checker {
         }
         // A trait constant binds before the constants fold, which leave it
         // alone, and binds again once the traits it names register.
-        self.bind_module_trait_constants(stmts, false)?;
+        self.bind_module_trait_constants(stmts, &mut driver, false)?;
         self.mark_aliases_pending(stmts);
         // An importer's own statements add to its own sets, which a name
         // they miss falls through to the package's.
@@ -214,11 +249,15 @@ impl Checker {
                     .or_insert_with(|| ret.clone());
             }
         }
-        self.declared_structs
-            .extend(stmts.iter().filter_map(|statement| match &statement.kind {
+        let own_structs: Vec<String> = stmts
+            .iter()
+            .filter_map(|statement| match &statement.kind {
                 StmtKind::Struct { name, .. } => Some(name.clone()),
                 _ => None,
-            }));
+            })
+            .collect();
+        self.structs.begin_pending(own_structs.iter().cloned());
+        self.declared_structs.extend(own_structs);
         self.declared_aliases
             .extend(stmts.iter().filter_map(|statement| match &statement.kind {
                 StmtKind::Comptime {
@@ -255,6 +294,9 @@ impl Checker {
         drop(phase);
         let phase = timing::span("declarations.shells");
         driver.next_phase();
+        // A struct's shell, members, and fields register on demand from
+        // here on.
+        driver.open_struct_types();
         // Same-module declarations resolve order-independently: every
         // top-level struct registers its shell (name and parameters), then
         // every trait, then every struct's field/associated types, then every
@@ -262,9 +304,9 @@ impl Checker {
         // the source-order walk below checks conformance and bodies. A struct field or method
         // signature may therefore reference a struct declared later in its
         // module (an iterator holding `ref[o] List[T]` above `List` itself).
-        // A shell whose parameter is typed by another struct's member
-        // (`values: _MLIR.KGENParamListType[type]`) waits for that struct's
-        // member types, and registers as soon as they resolve.
+        // Each shell and alias here is a declaration item: a struct, alias,
+        // trait, member, or function it reads before that registers is
+        // registered first (`struct H[w: W]` above `W`).
         let mut deferred_shells = Vec::new();
         let mut waiting_aliases = Vec::new();
         let mut constructing_aliases = Vec::new();
@@ -293,7 +335,12 @@ impl Checker {
             // (`H: Hasher = default_hasher`): registering module-level
             // aliases in source order beside the shells lets a shell resolve
             // an earlier alias and an alias body an earlier shell.
-            match self.register_module_alias_when_declared(statement)? {
+            match self.register_alias_demanded(
+                &mut driver,
+                statement,
+                Self::register_module_alias_when_declared,
+                |registration| matches!(registration, AliasRegistration::Registered),
+            )? {
                 AliasRegistration::Registered => {}
                 AliasRegistration::AwaitsTypes => waiting_aliases.push(index),
                 AliasRegistration::AwaitsSignatures => constructing_aliases.push(index),
@@ -301,29 +348,22 @@ impl Checker {
             let Some(declaration) = struct_declaration(statement) else {
                 continue;
             };
-            match self.check_struct_shell(&declaration) {
-                Ok(()) => self.shell_registered(&declaration),
-                Err(_) if self.shell_awaits_declarations(declaration.type_params) => {
-                    deferred_shells.push(index);
-                }
-                // A parameter typed by a projection through a trait this
-                // module declares (`f: def(var I.Element)` over `I:
-                // Iterator`) waits for the trait's requirements.
-                Err(error) if self.shell_awaits_traits(stmts, &error) => {
-                    deferred_shells.push(index);
-                }
-                Err(error) => return Err(error),
+            // A shell a demand registered is done.
+            if driver.shelled(index) {
+                continue;
+            }
+            // A shell that does not register yet waits, and the types
+            // loop reports one that never does: a parameter typed by a
+            // struct whose members have yet to register, or converted by a
+            // builtin initializer (`key: SIMD[DType.uint64, 4]`), whose
+            // compile-time call classifies only with the builtin folds.
+            match self.check_struct_shell_demanded(&mut driver, &declaration) {
+                Ok(()) => {}
+                Err(error @ TypeError::RecursiveReference(_)) => return Err(error),
+                Err(_) => deferred_shells.push(index),
             }
         }
-        // A shell typed by a later struct (`struct H[w: W]` above `W`).
-        self.settle_deferred_shells(stmts, &mut deferred_shells);
-        self.retry_waiting_aliases(stmts, &mut waiting_aliases);
-        // A shell typed by such an alias (`struct Tag[s: StaticString]`).
-        self.settle_deferred_shells(stmts, &mut deferred_shells);
         self.resolve_materialization_targets(stmts, false)?;
-        // A struct's members and fields register on demand from here on,
-        // once every shell has.
-        driver.open_struct_types();
         drop(phase);
         // A builtin body folds before any signature or field type calls it,
         // and over the callable's classified parameters. A call applying
@@ -339,7 +379,7 @@ impl Checker {
         self.fold_builtin_bodies(stmts, &mut driver)?;
         self.reclassify_signatures_over_folded_builtins(stmts, &mut driver)?;
         self.compile_application_constraints(stmts, &mut driver)?;
-        self.complete_shell_defaults(stmts, false)?;
+        self.complete_shell_defaults(stmts, &mut driver, false)?;
         drop(phase);
         let phase = timing::span("declarations.traits");
         driver.next_phase();
@@ -375,9 +415,7 @@ impl Checker {
         }
         // A trait constant's set canonicalizes over the registered
         // refinements.
-        self.bind_module_trait_constants(stmts, true)?;
-        // A shell typed by a projection through one of those traits.
-        self.settle_deferred_shells(stmts, &mut deferred_shells);
+        self.bind_module_trait_constants(stmts, &mut driver, true)?;
         // A struct header's condition naming a trait this module declares
         // compiles once the trait has registered.
         self.compile_pending_header_conditions(stmts);
@@ -414,7 +452,7 @@ impl Checker {
         // A shell's default naming an alias that registered here (`H:
         // Hasher = default_hasher`) completes before the struct types read
         // it.
-        self.complete_shell_defaults(stmts, false)?;
+        self.complete_shell_defaults(stmts, &mut driver, false)?;
         self.classify_applicable_signatures(stmts, &mut driver)?;
         self.compile_application_constraints(stmts, &mut driver)?;
         self.compile_pending_header_conditions(stmts);
@@ -431,8 +469,9 @@ impl Checker {
             };
             if deferred_shells.contains(&index) {
                 deferred_shells.retain(|deferred| *deferred != index);
-                self.check_struct_shell(&declaration)?;
-                self.shell_registered(&declaration);
+                if !driver.shelled(index) {
+                    self.check_struct_shell_demanded(&mut driver, &declaration)?;
+                }
             }
             self.drop_registered_traits(stmts, &mut deferred_traits);
             if conforms_to_deferred(stmts, &deferred_traits, &declaration) {
@@ -450,7 +489,6 @@ impl Checker {
                 }
                 Err(error) => return Err(error),
             }
-            self.retry_deferred_shells(stmts, &mut deferred_shells);
         }
         self.settle_struct_type_dependents(
             stmts,
@@ -807,35 +845,6 @@ impl Checker {
         constructions.1
     }
 
-    /// Whether a struct shell over `params` that failed waits for other
-    /// declarations: a parameter typed by another struct's member, by a
-    /// struct this program declares that has yet to register its shell
-    /// (`w: W`, `t: T[1]`), or by a module alias this program declares that
-    /// has yet to register (`s: StaticString` above `struct StringSpan`).
-    fn shell_awaits_declarations(&self, params: &[mojito_ast::ast::TypeParam]) -> bool {
-        super::traits::names_member_type(params)
-            || params.iter().any(|param| {
-                super::traits::binder_type_name(param).is_some_and(|name| {
-                    let unregistered_struct = self.declared_structs.contains(name)
-                        && !self.predeclared_structs.contains(name);
-                    let unregistered_alias = self.declared_aliases.contains(name)
-                        && !self.comptime_aliases.registered(name);
-                    unregistered_struct || unregistered_alias
-                })
-            })
-    }
-
-    /// Whether the struct shell that failed with `error` reads an
-    /// associated type of a trait `stmts` declares that has not yet
-    /// registered its requirements.
-    fn shell_awaits_traits(&self, stmts: &[Stmt], error: &TypeError) -> bool {
-        matches!(error, TypeError::NoSuchAssociatedType { .. })
-            && stmts.iter().any(|statement| {
-                matches!(&statement.kind, StmtKind::Trait { name, .. }
-                    if !self.traits.registered(name))
-            })
-    }
-
     /// Whether the trait check that failed with `error` waits for
     /// declarations of `stmts` yet to register: a struct's members or
     /// signatures, a trait declared after it, or a module alias a member's
@@ -881,35 +890,6 @@ impl Checker {
             if (self.applied_module_constants.contains(source)
                 || self.module_constant_value(source).is_some())
                 && !self.module_constant_shadowed(source))
-    }
-
-    /// Register each deferred struct shell the member types resolved so far
-    /// let classify, dropping it from `deferred`.
-    fn retry_deferred_shells(&mut self, stmts: &[Stmt], deferred: &mut Vec<usize>) {
-        deferred.retain(|index| {
-            let Some(declaration) = struct_declaration(&stmts[*index]) else {
-                return false;
-            };
-            if self.check_struct_shell(&declaration).is_err() {
-                return true;
-            }
-            self.shell_registered(&declaration);
-            false
-        });
-    }
-
-    /// [`Self::retry_deferred_shells`] until no deferred shell registers: a
-    /// shell whose parameter is typed by a struct declared after it
-    /// registers once that struct has, as upstream resolves declarations
-    /// order-independently.
-    fn settle_deferred_shells(&mut self, stmts: &[Stmt], deferred: &mut Vec<usize>) {
-        loop {
-            let waiting = deferred.len();
-            self.retry_deferred_shells(stmts, deferred);
-            if deferred.len() == waiting {
-                break;
-            }
-        }
     }
 
     /// Check every deferred trait whose struct declarations have resolved,
@@ -1042,24 +1022,6 @@ impl Checker {
         }
     }
 
-    /// Register each alias of `waiting` whose shells have registered, in
-    /// dependency order: an alias over a later struct's shell (`comptime
-    /// Scalar = SIMD[_, length=1]` above `struct SIMD`) registers once the
-    /// shell does, before a builtin body reads it, as the pin resolves it on
-    /// demand. An alias still failing or pending stays in `waiting`.
-    fn retry_waiting_aliases(&mut self, stmts: &[Stmt], waiting: &mut Vec<usize>) {
-        for index in alias_dependency_order(stmts) {
-            if waiting.contains(&index)
-                && matches!(
-                    self.register_module_alias(&stmts[index]),
-                    Ok(AliasEvaluation::Settled)
-                )
-            {
-                waiting.retain(|alias| *alias != index);
-            }
-        }
-    }
-
     /// Register each alias of `waiting` that waited for the method
     /// signatures, in dependency order, then complete the shell defaults
     /// and classify the callables that name it (`HasherType: Hasher =
@@ -1093,7 +1055,7 @@ impl Checker {
                 Ok(AliasEvaluation::Pending) | Err(_) => {}
             }
         }
-        self.complete_shell_defaults(stmts, report)?;
+        self.complete_shell_defaults(stmts, driver, report)?;
         self.classify_applicable_signatures(stmts, driver)
     }
 
@@ -1134,6 +1096,7 @@ impl Checker {
     fn bind_module_trait_constants(
         &mut self,
         stmts: &[Stmt],
+        driver: &mut DemandDriver<'_>,
         report: bool,
     ) -> Result<(), TypeError> {
         for index in alias_dependency_order(stmts) {
@@ -1151,7 +1114,10 @@ impl Checker {
                 continue;
             }
             self.module_trait_constants.insert(name.clone());
-            match self.bind_trait_constant(name, ty.as_ref(), value, 0) {
+            let bound = self.with_demands(driver, None, |this| {
+                this.bind_trait_constant(name, ty.as_ref(), value, 0)
+            });
+            match bound {
                 Err(error) if report => return Err(error),
                 _ => {}
             }
@@ -3407,6 +3373,7 @@ impl Checker {
         self.demanded_functions.borrow_mut().clear();
         self.comptime_aliases.settle_all();
         self.traits.settle_all();
+        self.structs.settle_all();
         for statement in stmts {
             if let StmtKind::Struct { name, .. } = &statement.kind
                 && let Some(info) = self.structs.get_mut(name)
@@ -3486,16 +3453,14 @@ impl Checker {
         checked
     }
 
-    /// Marks every parameter-free module `comptime` of `stmts` that is not a
-    /// trait constant pending until its alias registers or its value is
-    /// found no type ([`DemandDriver`]).
+    /// Marks every module `comptime` of `stmts` that is not a trait
+    /// constant pending until its alias registers or its value is found no
+    /// type ([`DemandDriver`]).
     fn mark_aliases_pending(&mut self, stmts: &[Stmt]) {
         let pending: Vec<String> = stmts
             .iter()
             .filter_map(|statement| match &statement.kind {
-                StmtKind::Comptime {
-                    name, type_params, ..
-                } if type_params.is_empty() && !self.module_trait_constants.contains(name) => {
+                StmtKind::Comptime { name, .. } if !self.module_trait_constants.contains(name) => {
                     Some(name.clone())
                 }
                 _ => None,
@@ -3531,15 +3496,44 @@ impl Checker {
         matches!(&statement.kind, StmtKind::Trait { name, .. } if self.traits.registered(name))
     }
 
-    /// A struct shell registered: its methods are pending from here on
-    /// ([`DemandDriver`]).
+    /// A struct shell registered: it is pending no more, and its methods and
+    /// types are pending from here on ([`DemandDriver`]).
     fn shell_registered(&mut self, declaration: &StructDeclaration<'_>) {
         self.predeclared_structs
             .insert(declaration.name.to_string());
+        self.structs.settle(declaration.name);
         self.mark_methods_pending(declaration);
         if let Some(info) = self.structs.get_mut(declaration.name) {
             info.begin_types_pending();
         }
+    }
+
+    /// [`Self::check_struct_shell`] as a declaration item
+    /// ([`Self::with_demands`]), its own registration under way: every
+    /// attempt starts without the entry, and the deferred defaults, an
+    /// earlier one registered.
+    fn check_struct_shell_demanded(
+        &mut self,
+        driver: &mut DemandDriver<'_>,
+        declaration: &StructDeclaration<'_>,
+    ) -> Result<(), TypeError> {
+        let name = declaration.name;
+        if !driver.begin(Demand::Shell(name.to_string())) {
+            return Err(TypeError::RecursiveReference(name.to_string()));
+        }
+        let fresh = !self.structs.registered(name);
+        let checked = self.with_demands(driver, None, |this| {
+            if fresh {
+                this.structs.remove(name);
+                this.shells_awaiting_defaults.retain(|shell| shell != name);
+            }
+            this.check_struct_shell(declaration)
+        });
+        driver.end();
+        if checked.is_ok() {
+            self.shell_registered(declaration);
+        }
+        checked
     }
 
     /// [`Self::check_struct_types`] serving the demands its members' typing

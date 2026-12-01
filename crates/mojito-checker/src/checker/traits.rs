@@ -835,7 +835,7 @@ impl Checker {
     ) -> Result<(), TypeError> {
         let name = declaration.name;
         let type_params = declaration.type_params;
-        if self.structs.contains_key(name) || self.traits.registered(name) {
+        if self.structs.registered(name) || self.traits.registered(name) {
             return Err(TypeError::Redeclaration(name.to_string()));
         }
         self.trait_entries(declaration.conforms)?;
@@ -1039,6 +1039,7 @@ impl Checker {
     pub(super) fn complete_shell_defaults(
         &mut self,
         stmts: &[Stmt],
+        driver: &mut DemandDriver<'_>,
         report: bool,
     ) -> Result<(), TypeError> {
         for name in std::mem::take(&mut self.shells_awaiting_defaults) {
@@ -1049,7 +1050,12 @@ impl Checker {
             else {
                 continue;
             };
-            let decls = match self.classify_param_list(&name, declaration.type_params) {
+            // Each shell's defaults are a declaration item: a callable a
+            // default applies registers on demand.
+            let classified = self.with_demands(driver, None, |this| {
+                this.classify_param_list(&name, declaration.type_params)
+            });
+            let decls = match classified {
                 Ok(decls) => decls,
                 Err(error) if report => return Err(error),
                 Err(_) => {
@@ -5065,15 +5071,6 @@ pub(super) fn literal_default(default: &mojito_ast::ast::Expr) -> bool {
     }
 }
 
-/// Whether a parameter of `params` is typed by another declaration's member
-/// (`values: _MLIR.KGENParamListType[type]`), which classifies only once
-/// that declaration's member types resolve.
-pub(super) fn names_member_type(params: &[mojito_ast::ast::TypeParam]) -> bool {
-    params
-        .iter()
-        .any(|param| param.value_type.as_ref().is_some_and(reads_type_member))
-}
-
 /// The name a binder's declared type is: its value type's name, bare or
 /// applied (`w: W`, `t: T[1]`), else its lone bound when it has no value
 /// type. `None` for any other value type (`Self`, a member, a call).
@@ -5086,27 +5083,6 @@ pub(super) fn binder_type_name(param: &mojito_ast::ast::TypeParam) -> Option<&st
         _ => value_type.bracket_application().map(|(name, _)| name),
     }
     .filter(|name| *name != "Self")
-}
-
-/// Whether a value type reads another type's member: `B.NAME` on a base
-/// other than `Self`, its application (`_MLIR.KGENParamListType[type]`), or
-/// one index into a base that is not a name (`values.element_types[i]`).
-fn reads_type_member(value_type: &Expr) -> bool {
-    let is_self = |expression: &Expr| matches!(&expression.kind, ExprKind::Identifier(name) if name == "Self");
-    let foreign_member = |expression: &Expr| {
-        matches!(&expression.kind, ExprKind::Member { object, .. }
-            if !is_self(object) && !object.is_sentinel())
-    };
-    if foreign_member(value_type) {
-        return true;
-    }
-    let Some((object, args)) = value_type.bracket_operands() else {
-        return false;
-    };
-    if matches!(&object.kind, ExprKind::Identifier(_)) && !is_self(object) {
-        return false;
-    }
-    matches!(args.as_slice(), [mojito_ast::ast::ParamArg::Value(_)]) || foreign_member(object)
 }
 
 /// `Copyable`'s non-overridable `copy(self) -> Self` default: the

@@ -530,6 +530,7 @@ assets/ok/generator_type_valued.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/generator_unbound_application.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/generator_value_unapplied.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/generic_alias_construction.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/generic_alias_read_before_declaration.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/generic_alias_type_pack.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/generic_closure_in_generic_body_closure_binder.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/generic_constructor_literal_argument.mojo	-	ineligible	no-scalar-entry-shape
@@ -1540,6 +1541,7 @@ assets/ok/struct_parameter_comptime_read.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/struct_parameter_instance_read.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/struct_parameter_reads_through_value.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/struct_self_origin_mutability_slot.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/struct_shell_on_demand.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/struct_slot_fields_split.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/struct_type_param_construction_clone.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/struct_value_call_is_call_method.mojo	-	ineligible	no-scalar-entry-shape
