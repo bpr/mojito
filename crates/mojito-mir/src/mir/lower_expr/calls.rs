@@ -647,7 +647,7 @@ impl<'a> Flatten<'a> {
         info: &NestedInfo,
     ) -> Reg {
         match self.owner_vars.get(&info.binding).copied() {
-            Some(var) => self.read_slot(var, node.location(), Some(node.checked)),
+            Some(var) => self.read_slot(var, node.location(), Some(node)),
             None => self.unsupported_value(
                 node.location(),
                 &format!("closure `{name}` is used where no frame holds its storage"),

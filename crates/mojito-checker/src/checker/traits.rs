@@ -3699,7 +3699,7 @@ impl Checker {
     /// A consuming slot copies the place out before the callee runs, whatever
     /// the type — `xs[i] = xs[j]`, `bump(mut s, var s)`, both of which the
     /// pinned Mojo accepts — and that copy is the one `check_consuming_as`
-    /// records as `CopyPlaceValue`. A `^` transfer is the move the exclusivity
+    /// records as an `ImplicitOp::Copy`. A `^` transfer is the move the exclusivity
     /// rule itself reports, a `mut`/`ref` slot borrows, and every other slot is
     /// a shared read, which only a register-like value disarms. The carried-
     /// origin rule draws the same line in `origins::exclusivity::own_place`.
@@ -4342,14 +4342,14 @@ impl Checker {
     /// builds (`[mk(1), mk(2)][0]`) is upstream's `load_from_mem` of the
     /// referent: its storage is loaded at any `Movable` type, running no
     /// copy or move initializer, and the temporary ends undestroyed
-    /// ([`SemanticAdjustment::CompileTimeLoad`]). So is one into a
+    /// ([`ImplicitOp::LoadNoCopy`]). So is one into a
     /// compile-time binding (`L[1]`) of an initializer `evaluated_below` the
     /// check, a lifted thunk or a parameter expression: the binding is a
     /// parameter attribute, which a thunk anchors in compile-time memory
     /// no drop reaches. A reference result into any other binding and a
     /// field chain of a `Copyable` value are copied out of their owner.
     ///
-    /// [`SemanticAdjustment::CompileTimeLoad`]: mojito_checked::checked::SemanticAdjustment::CompileTimeLoad
+    /// [`ImplicitOp::LoadNoCopy`]: mojito_checked::checked::ImplicitOp::LoadNoCopy
     pub(super) fn load_compile_time_result(&self, value: &Expr, ty: &Ty, evaluated_below: bool) {
         let span = value.source_span();
         let reference_result = matches!(

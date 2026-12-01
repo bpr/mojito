@@ -2180,7 +2180,10 @@ the occurrence carries; the seal wraps the occurrence's value, under any
 conversion of it, in an `ImplicitOp::MaterializeTemporary { owner, mutable }`
 node, upstream's temporary held in a slot for as long as its borrower lives,
 and MIR's handle of that node is its operand's holding the slot,
-`Node::materialized`), and `lower_call_receiver`
+`Node::materialized`; a borrow, a copy, and a compile-time initializer's
+uncopied load of a value are such use nodes too, `ImplicitOp::{Borrow,
+Copy, LoadNoCopy}` over the slot when there is one, which the handle
+carries as `Node::uses` for the consumer to apply), and `lower_call_receiver`
 stores it in its storage so the result handle roots at real frame
 storage. Every anchor binds the storage `Flatten::temporary_storage`
 (`mir/call_results.rs`) picks: a memory-only temporary's one call-result slot,
@@ -4833,8 +4836,9 @@ The checker owns the implicit-copy decision in one funnel
 (`Checker::check_consuming_as`): a *place* reaching a consuming position —
 `var`/`deinit` parameters and receivers, operator `var` operands, storage
 initialization, assignment, field stores, returns, displays — is an implicit
-copy only when its type is `ImplicitlyCopyable`, and MIR receives
-`CopyPlaceValue` only for such places; a `Copyable`-only place must spell `^`
+copy only when its type is `ImplicitlyCopyable`, and MIR receives an
+`ImplicitOp::Copy` of the place only for such places, as upstream's
+`emitCopyOfValue` copies an lvalue (a copied consuming receiver is one too); a `Copyable`-only place must spell `^`
 or `.copy()`, exactly as upstream, and there is no last-use move. Conditional
 lifecycle conformances are folded per specialization: a `deinit` method may
 implicitly copy a named tuple only when every element is `ImplicitlyCopyable`;
@@ -7502,7 +7506,7 @@ current Mojo:
   temporary lives as the instruction consuming the field takes it — past a
   call that lends the field, and not into one whose register-passable
   `read` parameter loads it at call setup — and a consuming context's
-  `CopyPlaceValue` copies an owning field out before the slot dies. A
+  `ImplicitOp::Copy` copies an owning field out before the slot dies. A
   field of a reference result or of a materialized temporary, which
   `load_temporary_field` leaves alone, projects that reference's place
   (`lower_projected_reference_place`, from `Flatten::member_expr`), so its

@@ -482,13 +482,7 @@ impl<'a> Flatten<'a> {
             && expression.transfer_operand().is_none()
             && !expression.constant_param_value()
             && !expression.is_origin_bearing_pointer()
-            && !expression.adjustments().iter().any(|adjustment| {
-                matches!(
-                    adjustment,
-                    mojito_checked::checked::SemanticAdjustment::BorrowShared
-                        | mojito_checked::checked::SemanticAdjustment::BorrowMutable
-                )
-            })
+            && expression.borrow_mutability().is_none()
             && !self.reads_materialized_temporary(expression)
             && self
                 .place_chain(expression)
@@ -2448,10 +2442,9 @@ impl<'a> Flatten<'a> {
         &mut self,
         call: Node<'a>,
         receiver: Node<'a>,
-        copied: bool,
     ) -> (Reg, Option<MirPlace>) {
         self.lower_setup_receiver_with(call, receiver, |this| {
-            this.lower_receiver_value(call, receiver, copied)
+            this.lower_receiver_value(call, receiver.uncopied(), receiver.copies_place())
         })
     }
 
@@ -2484,9 +2477,10 @@ impl<'a> Flatten<'a> {
         &mut self,
         call: Node<'a>,
         receiver: Node<'a>,
-        copied: bool,
     ) -> (Reg, Option<MirPlace>) {
-        let lower = |this: &mut Self| this.lower_receiver_value(call, receiver, copied);
+        let lower = |this: &mut Self| {
+            this.lower_receiver_value(call, receiver.uncopied(), receiver.copies_place())
+        };
         if reads_receiver_by_value(call) {
             return self.lower_setup_operand(receiver, None, false, lower);
         }
@@ -2501,7 +2495,7 @@ impl<'a> Flatten<'a> {
     /// the pinned Mojo does: after a call that lends the field
     /// (`print(B(1).x)`), and before one whose register-passable `read`
     /// parameter loads it at call setup (`show(R(5).x)`). A consuming
-    /// context's checked `CopyPlaceValue` copies an owning field out before
+    /// context's checked copy ([`Node::copies_place`]) copies an owning field out before
     /// the slot dies, as it does for a named local's.
     /// A chain (`W(R(1)).r.x`) projects the temporary's storage through
     /// each field ([`Self::temporary_field_place`]). `None`, leaving the
@@ -3119,12 +3113,7 @@ impl<'a> Flatten<'a> {
         {
             return None;
         }
-        if expression.adjustments().iter().any(|adjustment| {
-            matches!(
-                adjustment,
-                mojito_checked::checked::SemanticAdjustment::CopyPlaceValue
-            )
-        }) {
+        if expression.copies_place() {
             return None;
         }
         let ty = expression.ty()?;
@@ -3172,12 +3161,7 @@ impl<'a> Flatten<'a> {
         expression: Node<'a>,
         object: Node<'a>,
     ) -> Option<(Reg, Option<MirPlace>)> {
-        if expression.adjustments().iter().any(|adjustment| {
-            matches!(
-                adjustment,
-                mojito_checked::checked::SemanticAdjustment::CopyPlaceValue
-            )
-        }) {
+        if expression.copies_place() {
             return None;
         }
         if expression.reference_result().is_some() {
@@ -3338,7 +3322,7 @@ impl<'a> Flatten<'a> {
     pub(in crate::mir) fn materializable(&self, expression: Node<'a>, value: Reg) -> bool {
         !self.passes_address(value, expression)
             && (expression.is_fresh_temporary()
-                || matches!(expression.op(), CheckedOp::Transfer(_))
+                || matches!(expression.op(), CheckedOp::Transfer { .. })
                 || self.owned_temporary(value))
     }
 

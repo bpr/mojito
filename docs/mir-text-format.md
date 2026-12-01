@@ -1494,6 +1494,12 @@ slot's owner and lend), where the owner was a field of eight checked
 adjustments. The text is unchanged; the package format moves to
 `mojito-package 302` (R2711).
 
+A copy, a borrow, and an uncopied compile-time load are checked nodes of
+their own, `ImplicitOp::{Copy, Borrow { mutable }, LoadNoCopy}`, and a
+`^`'s verdict is a field of `CheckedOp::Transfer`, where all of them were
+checked adjustments. The text is unchanged; the package format moves to
+`mojito-package 303` (R2712).
+
 Schema 1.247 writes a binder no argument decides as its declaration
 reference, `ct_expr(param_decl_ref { … })`, as upstream's undecided
 parameter is its `#kgen.param.decl.ref`, where it was a `ct_deferred`

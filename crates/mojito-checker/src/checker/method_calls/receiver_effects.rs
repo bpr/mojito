@@ -197,7 +197,6 @@ impl Checker {
         resolved: &MethodCallResolution,
     ) -> Result<(), TypeError> {
         let MethodCallSite {
-            span,
             object,
             method,
             obj_ty,
@@ -242,7 +241,7 @@ impl Checker {
                     copyable: true,
                 });
             }
-            self.record_at(span.clone())
+            self.record_at(object.source_span())
                 .implicitly_copied_consuming_receiver = true;
         }
         // A `var self` receiver takes ownership by move, so a declared
@@ -264,14 +263,16 @@ impl Checker {
                     .or_else(|| Some("its 'Movable' conformance condition is false".to_string())),
             });
         }
+        // An explicit destructor's `^` receiver is consumed where it lies.
         if resolved.consumes_receiver
+            && matches!(object.kind, ExprKind::Transfer(_))
             && let Some((name, _)) = obj_ty.kind().as_non_pointer_struct()
             && self
                 .structs
                 .get(name)
                 .is_some_and(|info| info.explicit_destructors.contains_key(method))
         {
-            self.record_at(span.clone()).explicit_destroy_call = true;
+            self.record_at(object.source_span()).destroyed_transfer = true;
         }
         Ok(())
     }

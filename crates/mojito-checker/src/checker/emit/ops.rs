@@ -80,7 +80,10 @@ impl Ops<'_> {
                 }
             }
             ExprKind::Prefix(op, value) => CheckedOp::Prefix(*op, self.expr(value)?),
-            ExprKind::Transfer(value) => CheckedOp::Transfer(self.expr(value)?),
+            ExprKind::Transfer(value) => CheckedOp::Transfer {
+                value: self.expr(value)?,
+                verdict: None,
+            },
             ExprKind::Spread(value) => CheckedOp::Spread(self.expr(value)?),
             ExprKind::Named { target, value } => CheckedOp::Named {
                 target: self.expr(target)?,

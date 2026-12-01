@@ -1125,7 +1125,14 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `ImplicitOp::MaterializeTemporary` over the `checked::MaterializedTemporary`
   `Checker::materialize_borrow_owner` records as
   `NodeFacts::materialized_temporary`, which `CheckedTables::{held,
-  materialized_temporary}` and MIR's `Node::materialized` read; `Seal::core` finds the node a spelled
+  materialized_temporary}` and MIR's `Node::materialized` read, and a
+  compile-time load, a copy, and a borrow as `ImplicitOp::{LoadNoCopy,
+  Copy, Borrow}` from `NodeFacts::{compile_time_load,
+  copy_place_value_use, implicitly_copied_consuming_receiver,
+  reference_value_use}`, which `ImplicitOp::is_use` keeps at their
+  operand's place and MIR's handle folds onto its operand (`Node::uses`,
+  read by `Node::{borrow_mutability, copies_place, loads_without_copy}`);
+  `Seal::core` finds the node a spelled
   construction's facts go on under its wrappers), `parameter_layout`,
   `subscript_attribute`, `lifted` and
   `Outermost`, `map_params`, and `Signatures`' `function`, `method`,
@@ -1457,8 +1464,11 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `TransferVerdict`; its rejections are `TypeError::ParameterTransfer`,
   `UntrackedTransfer`, `ImmutableTransfer`, and `IndirectTransfer`, the last
   naming a capture `scopes.rs`'s `capture_kind` reports held by reference).
-  The verdict is the transfer node's `transfer_verdict` fact, handed over as
-  `SemanticAdjustment::Transfer`; MIR's `Node::transfer_verdict` reads it, so
+  The verdict is the transfer node's `transfer_verdict` fact, which the seal
+  makes the `verdict` field of `CheckedOp::Transfer` (`None` for a `^` bound
+  to a read parameter, `TransferVerdict::Destroy` for an explicit
+  destructor's receiver, the `destroyed_transfer` fact, whose place MIR's
+  `Node::destroyed_receiver` hands the call); MIR's `Node::transfer_verdict` reads it, so
   `transfer` (`lower_expr/expr.rs`) and `discard_result` (`calls.rs`) copy a
   `TrivialCopy` source rather than move it.
 - `mojito-types`' `types::is_symbolic`/`ct_value_is_symbolic` answer whether a
@@ -3273,7 +3283,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   body, and each read of the binding materializes that application (a
   `ParamValue`, `Checker::local_comptime_application`) where no slot holds it, a reference result of a temporary it builds loaded
   as the thunk's `return` operand, upstream's `load_from_mem`
-  (`Checker::load_compile_time_result`, `SemanticAdjustment::CompileTimeLoad`,
+  (`Checker::load_compile_time_result`, `ImplicitOp::LoadNoCopy`,
   read by `reference_result_value` in `mir/lower_expr/entry.rs`);
   `Flatten::crossing_operand` (`mir/lower_expr/expr_access.rs`) is the
   operand of a kept `materialize[X]()` or `comptime(e)`

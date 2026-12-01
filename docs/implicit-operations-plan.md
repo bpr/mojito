@@ -358,6 +358,31 @@ byte-identical. As built:
 
 ### C2d. Copies, borrows, and transfers (R2712)
 
+Landed 2026-12-01. `emit-mir` of all 3461 corpus fixtures is
+byte-identical. As built:
+
+- `ImplicitOp::{LoadNoCopy, Copy, Borrow { mutable }}`, sealed in that
+  order over a temporary's slot and under any conversion, from the facts
+  the check already kept (`compile_time_load`, `copy_place_value_use`,
+  `reference_value_use`). Each is a use of its operand where it lies
+  (`ImplicitOp::is_use`): the node keeps its operand's category and
+  place, HIR gives it its operand's place, and `CheckedTables::held`
+  looks through all of them.
+- MIR's handle of a use node is its operand's carrying the use
+  (`Node::uses`), and an implicit operation's operand carries the uses
+  over it, so every handle in an operand's chain answers
+  `borrow_mutability`, `copies_place`, and `loads_without_copy` as every
+  one answered the old adjustments.
+- A copied consuming receiver is recorded on the receiver, not the call,
+  and seals as the receiver's `Copy`. The receiver lowering applies it
+  itself (`lower_receiver_value` over `Node::uncopied`).
+- `CheckedOp::Transfer { value, verdict }`. The seal fills the verdict;
+  `None` is a `^` bound to a read parameter or receiver. An explicit
+  destructor's `^` receiver is recorded on the transfer
+  (`destroyed_transfer`) and seals as `TransferVerdict::Destroy`, which
+  `Node::destroyed_receiver` reads off the object, so no call carries it.
+- The package format is `mojito-package 303`.
+
 - Deletes `BorrowShared`, `BorrowMutable`, `CopyPlaceValue`,
   `CompileTimeLoad`, `ImplicitlyCopyConsumingReceiver`, `Transfer`, and
   `ExplicitDestroy`.

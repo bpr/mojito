@@ -55,7 +55,13 @@ arguments, error, and source passing, as upstream's
 `emitImplicitConversionToType` emits the constructor's call, where it was
 nine adjustments on the operand (R2710). A temporary a borrow holds in a
 hidden slot is a node too, `ImplicitOp::MaterializeTemporary` wrapping the
-held value, where its owner rode on eight adjustments (R2711). No program's behavior depends on
+held value, where its owner rode on eight adjustments (R2711). A copy of
+a place into an owning context, a borrow of a place, and a compile-time
+initializer's uncopied load are nodes as well, `ImplicitOp::Copy`,
+`ImplicitOp::Borrow`, and `ImplicitOp::LoadNoCopy`, as upstream's
+`emitCopyOfValue` and `emitBValue` emit them, and a `^`'s verdict, an
+explicit destructor's receiver included, is a field of its transfer op
+(R2712). No program's behavior depends on
 where the facts are kept. The supported CPU surface includes
 exact numeric literals, type/value/origin generics and heterogeneous packs,
 scope-stable and lexical nested-pack specialization, refined and conditional

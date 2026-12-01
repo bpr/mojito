@@ -184,7 +184,7 @@ impl<'a> Flatten<'a> {
             // visible here so a nested lifecycle field runs its
             // `__copyinit__` instead of merely duplicating an owning
             // Pointer.
-            if copies_place_value(node) {
+            if e.copies_place() {
                 // The copy has the loaded register's exact type (a
                 // public tuple field can keep a literal element where
                 // the checked expression type defaulted it).
@@ -244,7 +244,7 @@ impl<'a> Flatten<'a> {
             // a temporary or reference-projected call result, or the
             // register copy aliases the base's heap storage past its
             // lifetime.
-            if copies_place_value(node) {
+            if e.copies_place() {
                 // Type the loaded register from the checked expression
                 // rather than leaving it to `GetField` instruction
                 // typing: in a generic body the declaration's raw field
@@ -596,7 +596,7 @@ impl<'a> Flatten<'a> {
     /// runs its `__copyinit__`; any other read stays the borrow.
     fn copy_boundary(&mut self, e: Node<'a>, loaded: Reg, root: Option<VarId>) -> Reg {
         let node = e.checked;
-        if !copies_place_value(node) {
+        if !e.copies_place() {
             return loaded;
         }
         let ty = self
@@ -666,7 +666,7 @@ impl<'a> Flatten<'a> {
         // The checked value-copy boundary: a Copyable payload runs its
         // `__copyinit__` out of the variant's storage instead of
         // aliasing it past the owner's lifetime.
-        if copies_place_value(node) {
+        if e.copies_place() {
             let copied = self.fresh_typed(
                 e.location(),
                 Some(root),
@@ -695,13 +695,6 @@ impl<'a> Flatten<'a> {
         });
         none
     }
-}
-
-/// Whether `node` carries the checked value-copy boundary.
-fn copies_place_value(node: &CheckedExpr) -> bool {
-    node.adjustments
-        .iter()
-        .any(|adjustment| matches!(adjustment, SemanticAdjustment::CopyPlaceValue))
 }
 
 /// The alternative index and alternatives of the `Variant` projection

@@ -663,6 +663,24 @@ pub struct CheckedTruthinessCall {
 /// ([`CheckedOp::Implicit`]) naming the operand's node, innermost first.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ImplicitOp {
+    /// A reference to the operand's place, lent with `mutable`'s
+    /// capability, where its context takes a reference rather than a value
+    /// (a `ref` binding or result, a `mut`/`ref` argument, an auto-borrowed
+    /// handle), as upstream's `emitBValue` emits the borrowed value of an
+    /// lvalue. The value keeps its operand's type and place.
+    Borrow { mutable: bool },
+    /// An independent copy of the operand's place, run through its
+    /// `__copyinit__`, where an owning context (a binding, an assignment, a
+    /// return, a consuming argument or receiver) takes a value the check
+    /// proved `Copyable`, as upstream's `emitCopyOfValue` copies an lvalue
+    /// into an owned rvalue. The value keeps its operand's type and place.
+    Copy,
+    /// A compile-time initializer's projected result (a subscript's
+    /// reference result, or a field of a temporary or a compile-time
+    /// binding) loaded with no copy or move initializer, as upstream's
+    /// `load_from_mem` reads it: the initializer's temporaries end without
+    /// their destructors. The value keeps its operand's type and place.
+    LoadNoCopy,
     /// An `@implicit` constructor's conversion of the operand's value to
     /// the constructed type, as upstream's `emitImplicitConversionToType`
     /// emits the constructor's call on it.
@@ -715,8 +733,21 @@ impl ImplicitOp {
             Self::IndexOf { .. } => Some(Ty::int()),
             Self::Rebind { dest, .. } => Some(dest.clone()),
             Self::Truthy(_) => Some(Ty::bool()),
-            Self::MaterializeTemporary(_) => None,
+            Self::Borrow { .. } | Self::Copy | Self::LoadNoCopy | Self::MaterializeTemporary(_) => {
+                None
+            }
         }
+    }
+
+    /// Whether the operation denotes its operand's value where it lies,
+    /// so the node keeps its operand's category and place: a borrow, a
+    /// copy, an uncopied load, or a temporary's slot. MIR lowers each
+    /// where its consumer takes the operand.
+    pub const fn is_use(&self) -> bool {
+        matches!(
+            self,
+            Self::Borrow { .. } | Self::Copy | Self::LoadNoCopy | Self::MaterializeTemporary(_)
+        )
     }
 }
 
@@ -839,6 +870,11 @@ pub enum TransferVerdict {
     TrivialCopy,
     /// A move out of tracked storage.
     PlaceMove,
+    /// The receiver of an explicit destructor call (`x^.finish()`), whose
+    /// `deinit self` consumes the source's storage where it lies, as
+    /// upstream's call consumes a `DeinitMem` operand's address: the call
+    /// takes the source's place, and no move happens before it.
+    Destroy,
 }
 
 /// Checker decisions which lowering must apply explicitly.
@@ -925,8 +961,6 @@ pub enum SemanticAdjustment {
     /// `@implicit` constructor, as upstream's `emitRaise` converts a raised
     /// value to its error slot's type.
     RaiseConversion(Box<ConversionMaterialization>),
-    BorrowShared,
-    BorrowMutable,
     /// Constructor arguments bound to origin-solving `ref` parameters: the
     /// constructed aggregate borrows each listed argument's place, so the
     /// binding's loans keep the source alive (a view constructor's whole
@@ -944,18 +978,6 @@ pub enum SemanticAdjustment {
         /// result's origin is the receiver itself.
         interior: Vec<String>,
     },
-    /// A place expression occurs in an ownership-producing context (binding,
-    /// assignment, return, or another consuming slot) and was proven Copyable
-    /// in the checker's active generic environment. MIR must materialize an
-    /// independent value rather than leave a projected-place load as a shallow
-    /// handle alias.
-    CopyPlaceValue,
-    /// A compile-time initializer's projected result (a subscript's
-    /// reference result, or a field of a temporary or a compile-time
-    /// binding), as upstream's `load_from_mem` reads it: the projected
-    /// storage is loaded with no copy or move initializer, and the
-    /// initializer's temporaries end without their destructors.
-    CompileTimeLoad,
     /// A call produced a reference handle, while ordinary expression typing
     /// reads through that handle to the referent. Reference-valued contexts
     /// retain the handle; MIR emits an explicit `ReadRef` everywhere else.
@@ -1009,11 +1031,6 @@ pub enum SemanticAdjustment {
     /// a parameter no runtime parameter or result spells and the call emits
     /// no code for one.
     InstantiatedArguments(Vec<mojito_types::types::TyArg>),
-    /// A consuming method receiver is a source place, but the selected type is
-    /// `ImplicitlyCopyable`, so the call consumes a copied value rather than
-    /// tombstoning the caller's place. This coexists with parameterized-method
-    /// metadata and is consumed directly by MIR lowering.
-    ImplicitlyCopyConsumingReceiver,
     /// `a OP b` answered by the right operand's reflected dunder (`1 + m`
     /// → `m.__radd__(1)`): MIR swaps the operands and `BinOp.resolved`
     /// names the reflected method. A node flag, so the result may also be
@@ -1109,10 +1126,6 @@ pub enum SemanticAdjustment {
         operation: Option<Box<Self>>,
         application: mojito_types::param_expr::ParamExpr,
     },
-    /// A `^` the check did not bind to a read parameter or receiver: how
-    /// it takes its source, by the check's one verdict.
-    Transfer(TransferVerdict),
-    ExplicitDestroy,
     Iterate(IterationProtocol),
     /// `__param_list_address[*values]()` in the bundled `ParameterList`: the
     /// static address of the parameter list `values`' elements, which MIR
@@ -1641,7 +1654,14 @@ pub enum CheckedOp {
         index: CheckedParamArg,
     },
     Spread(CheckedNodeId),
-    Transfer(CheckedNodeId),
+    /// A `^` of `value`, as upstream's `emitTransfer`: how it takes its
+    /// source, by the check's one verdict. `None` when the check bound it
+    /// to a read parameter or receiver, which lends the source's place and
+    /// does not move it.
+    Transfer {
+        value: CheckedNodeId,
+        verdict: Option<TransferVerdict>,
+    },
     ListLit(Vec<CheckedNodeId>),
     BraceLit(Vec<(CheckedNodeId, Option<CheckedNodeId>)>),
     /// An initializer list with a keyword entry, kept only where the check
@@ -1721,7 +1741,7 @@ impl CheckedOp {
             | Self::TypeValue { .. }
             | Self::Lambda { .. } => {}
             Self::Prefix(_, value)
-            | Self::Transfer(value)
+            | Self::Transfer { value, .. }
             | Self::Spread(value)
             | Self::Member { object: value, .. }
             | Self::Implicit { operand: value, .. } => operands.push(*value),
@@ -1932,7 +1952,10 @@ impl CheckedOp {
                 applications: values(map, applications),
             },
             Self::Prefix(op, value) => Self::Prefix(*op, map.expression(*value)),
-            Self::Transfer(value) => Self::Transfer(map.expression(*value)),
+            Self::Transfer { value, verdict } => Self::Transfer {
+                value: map.expression(*value),
+                verdict: *verdict,
+            },
             Self::Spread(value) => Self::Spread(map.expression(*value)),
             Self::Implicit { op, operand } => Self::Implicit {
                 op: op.clone(),
@@ -4274,21 +4297,19 @@ impl CheckedTables {
         id
     }
 
-    /// The node whose value a temporary's slot at `id` holds
-    /// ([`ImplicitOp::MaterializeTemporary`]): `id` itself when it is no
-    /// such slot.
-    pub fn held(&self, id: CheckedNodeId) -> CheckedNodeId {
-        match self.expression(id) {
-            Some(CheckedExpr {
-                op:
-                    CheckedOp::Implicit {
-                        op: ImplicitOp::MaterializeTemporary(_),
-                        operand,
-                    },
-                ..
-            }) => *operand,
-            _ => id,
+    /// The node whose value the uses at `id` take where it lies: a
+    /// borrow, a copy, an uncopied load, or a temporary's slot
+    /// ([`ImplicitOp::is_use`]). `id` itself when it is none.
+    pub fn held(&self, mut id: CheckedNodeId) -> CheckedNodeId {
+        while let Some(CheckedExpr {
+            op: CheckedOp::Implicit { op, operand },
+            ..
+        }) = self.expression(id)
+            && op.is_use()
+        {
+            id = *operand;
         }
+        id
     }
 
     /// The hidden slot node `id`'s temporary is held in: the
@@ -5762,7 +5783,8 @@ pub(crate) fn expression_node(
 
 /// The implicit operations the check's `facts` at a node apply to its
 /// value, innermost first: a literal's materialization; then the hidden
-/// slot a borrowed temporary is held in; then an `@implicit` constructor's
+/// slot a borrowed temporary is held in; then an uncopied compile-time
+/// load, a copy, or a borrow of the value; then an `@implicit` constructor's
 /// conversion, a function's inflation, or an index normalization; then a
 /// `rebind`; then a truthiness test. A literal's materialization applies
 /// only to a node of literal type that nothing else converts or borrows,
@@ -5806,9 +5828,18 @@ pub(crate) fn implicit_ops(facts: &NodeFacts) -> Vec<ImplicitOp> {
     let truthy = facts
         .truthiness_condition
         .then(|| ImplicitOp::Truthy(facts.truthiness_call.clone()));
+    let load = facts.compile_time_load.then_some(ImplicitOp::LoadNoCopy);
+    let copy = (facts.copy_place_value_use || facts.implicitly_copied_consuming_receiver)
+        .then_some(ImplicitOp::Copy);
+    let borrow = facts
+        .reference_value_use
+        .map(|mutable| ImplicitOp::Borrow { mutable });
     materialization
         .into_iter()
         .chain(temporary)
+        .chain(load)
+        .chain(copy)
+        .chain(borrow)
         .chain(conversion)
         .chain(operation)
         .chain(index.map(|method| ImplicitOp::IndexOf {
@@ -5821,9 +5852,10 @@ pub(crate) fn implicit_ops(facts: &NodeFacts) -> Vec<ImplicitOp> {
 
 /// The node `id` of implicit operation `op` on `operand`'s value, at the
 /// operand's location ([`CheckedOp::Implicit`]). A `rebind` of a place is
-/// the place retyped, and a temporary's slot holds its operand's value at
-/// its type. The binding a value initializes is the one its operations'
-/// value initializes.
+/// the place retyped, and a use of the operand's value where it lies (a
+/// borrow, a copy, an uncopied load, a temporary's slot) keeps the
+/// operand's category and place ([`ImplicitOp::is_use`]). The binding a
+/// value initializes is the one its operations' value initializes.
 pub(crate) fn implicit_node(
     id: CheckedNodeId,
     op: ImplicitOp,
@@ -5832,14 +5864,15 @@ pub(crate) fn implicit_node(
     let ty = op.result_ty().or_else(|| operand.ty.clone());
     let category = match (&op, operand.category) {
         (ImplicitOp::Rebind { .. }, ValueCategory::Place) => ValueCategory::Place,
-        (ImplicitOp::MaterializeTemporary(_), category) => category,
+        (op, category) if op.is_use() => category,
         _ => ValueCategory::Value,
     };
-    let place_ty = match &op {
-        ImplicitOp::MaterializeTemporary(_) => operand.place_ty.clone(),
-        _ => (category == ValueCategory::Place)
+    let place_ty = if op.is_use() {
+        operand.place_ty.clone()
+    } else {
+        (category == ValueCategory::Place)
             .then(|| ty.clone())
-            .flatten(),
+            .flatten()
     };
     CheckedExpr {
         id,
@@ -5911,9 +5944,8 @@ pub(crate) fn spelled_construction(
 /// `facts` record of its use, and the sugar's `lifted` lift. A `for` loop
 /// iterates the
 /// construction it spells, and a `comptime for` steps it. A place the sugar spells (an address builtin's dereference)
-/// is the place a `mut` or `ref` argument retains and a `ref` binding or
-/// result borrows. A binding the sugar initializes is initialized by its
-/// construction.
+/// is the place a `mut` or `ref` argument retains. A binding the sugar
+/// initializes is initialized by its construction.
 pub(crate) fn apply_spelled(
     constructed: &mut CheckedExpr,
     facts: &NodeFacts,
@@ -5922,14 +5954,7 @@ pub(crate) fn apply_spelled(
     let place_uses = facts
         .call_place_use
         .then_some(SemanticAdjustment::RetainCallPlace)
-        .into_iter()
-        .chain(facts.reference_value_use.map(|writable| {
-            if writable {
-                SemanticAdjustment::BorrowMutable
-            } else {
-                SemanticAdjustment::BorrowShared
-            }
-        }));
+        .into_iter();
     let loops = facts
         .iteration_protocol
         .iter()
@@ -6216,34 +6241,11 @@ fn node_adjustments(facts: &NodeFacts, op: &CheckedOp) -> Vec<SemanticAdjustment
     if let Some(conversion) = &facts.raise_conversion {
         adjustments.push(SemanticAdjustment::RaiseConversion(conversion.clone()));
     }
-    // A `^` the checker bound to a read parameter or receiver lends
-    // its place and does not move it.
-    if matches!(op, CheckedOp::Transfer(_)) && !facts.borrowed_read_call_place {
-        adjustments.push(SemanticAdjustment::Transfer(
-            facts.transfer_verdict.unwrap_or(TransferVerdict::PlaceMove),
-        ));
-    }
-    if facts.explicit_destroy_call {
-        adjustments.push(SemanticAdjustment::ExplicitDestroy);
-    }
     if facts.litref_place {
         adjustments.push(SemanticAdjustment::LitRefPlace);
     }
     if let Some(protocol) = &facts.iteration_protocol {
         adjustments.push(SemanticAdjustment::Iterate((**protocol).clone()));
-    }
-    if let Some(writable) = &facts.reference_value_use {
-        adjustments.push(if *writable {
-            SemanticAdjustment::BorrowMutable
-        } else {
-            SemanticAdjustment::BorrowShared
-        });
-    }
-    if facts.copy_place_value_use {
-        adjustments.push(SemanticAdjustment::CopyPlaceValue);
-    }
-    if facts.compile_time_load {
-        adjustments.push(SemanticAdjustment::CompileTimeLoad);
     }
     if facts.call_place_use {
         adjustments.push(SemanticAdjustment::RetainCallPlace);
@@ -6256,9 +6258,6 @@ fn node_adjustments(facts: &NodeFacts, op: &CheckedOp) -> Vec<SemanticAdjustment
     }
     if let Some(links) = &facts.compare_links {
         adjustments.push(SemanticAdjustment::CompareLinks(links.clone()));
-    }
-    if facts.implicitly_copied_consuming_receiver {
-        adjustments.push(SemanticAdjustment::ImplicitlyCopyConsumingReceiver);
     }
     if facts.reflected_operator {
         adjustments.push(SemanticAdjustment::ReflectedOperator);
@@ -6470,7 +6469,8 @@ node_facts! {
         match_warnings: Vec<Warning>,
         interior_reference: mojito_types::origin::OriginPlace,
         interior_invalidations: Vec<InteriorInvalidation>,
-        /// A reference read as a value: whether it is writable.
+        /// A reference to the occurrence's place: whether it is writable
+        /// ([`ImplicitOp::Borrow`]).
         reference_value_use: bool,
         rebind_assertion: RebindAssertion,
         /// The `Bool` parameter value of a compile-time test or one of its
@@ -6499,7 +6499,7 @@ node_facts! {
         /// abstract, which decides its result convention
         /// ([`SemanticAdjustment::IndirectResult`]).
         declared_result: Ty,
-        /// How a `^` takes its source ([`SemanticAdjustment::Transfer`]).
+        /// How a `^` takes its source ([`CheckedOp::Transfer`]).
         transfer_verdict: TransferVerdict,
         /// The `__bool__` call a truthiness test of this operand makes
         /// ([`ImplicitOp::Truthy`]).
@@ -6510,11 +6510,14 @@ node_facts! {
         pointee_initialization: Ty,
     }
     flags {
-        explicit_destroy_call,
+        /// A `^` receiver of an explicit destructor call
+        /// ([`TransferVerdict::Destroy`]).
+        destroyed_transfer,
         /// See [`SemanticAdjustment::LitRefPlace`].
         litref_place,
+        /// A place copied into an owning context ([`ImplicitOp::Copy`]).
         copy_place_value_use,
-        /// See [`SemanticAdjustment::CompileTimeLoad`].
+        /// See [`ImplicitOp::LoadNoCopy`].
         compile_time_load,
         call_place_use,
         borrowed_read_call_place,
@@ -6537,6 +6540,9 @@ node_facts! {
         /// register-passable type passes by value
         /// ([`SemanticAdjustment::RegisterPassableConsume`]).
         consumed_receiver,
+        /// A consuming receiver place the call copies, its type being
+        /// `ImplicitlyCopyable`, rather than consuming the caller's place
+        /// ([`ImplicitOp::Copy`]).
         implicitly_copied_consuming_receiver,
         /// See [`SemanticAdjustment::ReflectedOperator`].
         reflected_operator,

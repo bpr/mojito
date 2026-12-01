@@ -827,12 +827,8 @@ impl<'a> Flatten<'a> {
         if let Some(dest) = self.lower_elided_receiver_call(call, object, args, kwargs) {
             return dest;
         }
-        let receiver_expr = call.destroyed_receiver(object);
-        let (recv, recv_place) = self.lower_setup_receiver(
-            call,
-            receiver_expr,
-            call.implicitly_copies_consuming_receiver(),
-        );
+        let receiver_expr = object.destroyed_receiver();
+        let (recv, recv_place) = self.lower_setup_receiver(call, receiver_expr);
         // A per-call clone has baked its method parameters into
         // the selected symbol. Source brackets remain in the AST,
         // but an empty declaration list means they occupy no MIR

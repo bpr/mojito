@@ -20,8 +20,8 @@ use crate::checked::{
     CheckedStruct, CheckedStructComptime, CheckedTables, CheckedTarget, CheckedTargetKind,
     CheckedTrait, CheckedTraitComptime, CheckedTraitDefault, CheckedTraitMethod, ConformanceFacts,
     DeclarationSites, DeclaredLeaf, MatchPlan, NodeFacts, NodeMap, Outermost, Signatures,
-    apply_spelled, expression_node, implicit_node, implicit_ops, lifted, map_params,
-    parameter_layout, spelled_construction, statement_node, subscript_attribute,
+    TransferVerdict, apply_spelled, expression_node, implicit_node, implicit_ops, lifted,
+    map_params, parameter_layout, spelled_construction, statement_node, subscript_attribute,
 };
 use mojito_ast::ast::BindingMode;
 use mojito_common::token::{SourceSpan, Span, SyntaxId};
@@ -417,6 +417,18 @@ impl<'a> Seal<'a> {
                     },
                 }
             }
+            // A `^` the check bound to a read parameter or receiver lends
+            // its place and does not move it.
+            CheckedOp::Transfer { value, .. } => CheckedOp::Transfer {
+                value: *value,
+                verdict: (!facts.borrowed_read_call_place).then(|| {
+                    if facts.destroyed_transfer {
+                        TransferVerdict::Destroy
+                    } else {
+                        facts.transfer_verdict.unwrap_or(TransferVerdict::PlaceMove)
+                    }
+                }),
+            },
             CheckedOp::TypeValue { .. } => CheckedOp::TypeValue {
                 ty: facts.type_operand.clone(),
                 applications: self.outermost(node.applications.first()),
@@ -910,7 +922,7 @@ mod tests {
         CheckedNodeId, CheckedOp, CheckedParamArg, CheckedParameter, CheckedPathRead,
         CheckedPattern, CheckedPatternKind, CheckedStmtOp, CheckedTables, ConformanceFacts,
         DeclarationSites, ImplicitConstruct, ImplicitOp, MatchEmission, MatchPlan, NodeFacts,
-        SemanticAdjustment,
+        SemanticAdjustment, TransferVerdict,
     };
     use crate::emitted::Unsealed;
     use crate::emitted::{EmittedDesugar, EmittedExpr, EmittedNodes, EmittedSlot, EmittedStmt};
@@ -1492,5 +1504,106 @@ mod tests {
         assert_eq!(sealed.expressions[sealed_test.0 as usize].span, test.span);
         assert_eq!(statement_span(*sealed_bind), bind.span);
         assert_eq!(statement_span(cases[0].reads[0].declaration), read.span);
+    }
+
+    #[test]
+    fn a_borrow_copy_and_uncopied_load_wrap_their_place_and_keep_it() {
+        let mut syntax = Syntax::default();
+        let name = syntax.expr(ExprKind::Identifier("x".to_string()));
+        let statement = syntax.stmt(StmtKind::Expr(name.clone()));
+        let mut emitted = Emitted::default();
+        let slot = emitted.expr(&name, CheckedOp::Identifier("x".to_string()), Vec::new());
+        emitted.stmt(&statement, CheckedStmtOp::Expr(slot));
+        let facts = HashMap::from([(
+            name.source_span(),
+            NodeFacts {
+                ty: Some(Ty::int()),
+                place_ty: Some(Ty::int()),
+                compile_time_load: true,
+                copy_place_value_use: true,
+                reference_value_use: Some(true),
+                ..NodeFacts::default()
+            },
+        )]);
+        let sealed = sealed(&emitted.0, &[statement], &facts).expect("every node was emitted");
+        let ops: Vec<_> = sealed.expressions.iter().map(|node| &node.op).collect();
+        assert!(matches!(
+            ops.as_slice(),
+            [
+                CheckedOp::Identifier(_),
+                CheckedOp::Implicit {
+                    op: ImplicitOp::LoadNoCopy,
+                    operand: CheckedNodeId(0),
+                },
+                CheckedOp::Implicit {
+                    op: ImplicitOp::Copy,
+                    operand: CheckedNodeId(1),
+                },
+                CheckedOp::Implicit {
+                    op: ImplicitOp::Borrow { mutable: true },
+                    operand: CheckedNodeId(2),
+                },
+            ]
+        ));
+        assert!(
+            sealed.expressions[1..]
+                .iter()
+                .all(|node| node.place_ty == Some(Ty::int())
+                    && node.category == sealed.expressions[0].category)
+        );
+        assert_eq!(sealed.held(CheckedNodeId(3)), CheckedNodeId(0));
+    }
+
+    #[test]
+    fn a_transfer_carries_its_verdict_and_a_lent_one_none() {
+        let mut syntax = Syntax::default();
+        let name = syntax.expr(ExprKind::Identifier("x".to_string()));
+        let transfer = syntax.expr(ExprKind::Transfer(Box::new(name.clone())));
+        let statement = syntax.stmt(StmtKind::Expr(transfer.clone()));
+        let verdict = |facts: NodeFacts| {
+            let mut emitted = Emitted::default();
+            let operand = emitted.expr(&name, CheckedOp::Identifier("x".to_string()), Vec::new());
+            let slot = emitted.expr(
+                &transfer,
+                CheckedOp::Transfer {
+                    value: operand,
+                    verdict: None,
+                },
+                Vec::new(),
+            );
+            emitted.stmt(&statement, CheckedStmtOp::Expr(slot));
+            let facts = HashMap::from([(transfer.source_span(), facts)]);
+            let sealed = sealed(&emitted.0, std::slice::from_ref(&statement), &facts)
+                .expect("every node was emitted");
+            match sealed.expressions[1].op {
+                CheckedOp::Transfer { verdict, .. } => verdict,
+                _ => None,
+            }
+        };
+        assert_eq!(
+            verdict(NodeFacts::default()),
+            Some(TransferVerdict::PlaceMove)
+        );
+        assert_eq!(
+            verdict(NodeFacts {
+                transfer_verdict: Some(TransferVerdict::TrivialCopy),
+                ..NodeFacts::default()
+            }),
+            Some(TransferVerdict::TrivialCopy)
+        );
+        assert_eq!(
+            verdict(NodeFacts {
+                destroyed_transfer: true,
+                ..NodeFacts::default()
+            }),
+            Some(TransferVerdict::Destroy)
+        );
+        assert_eq!(
+            verdict(NodeFacts {
+                borrowed_read_call_place: true,
+                ..NodeFacts::default()
+            }),
+            None
+        );
     }
 }

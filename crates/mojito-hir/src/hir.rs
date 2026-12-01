@@ -663,14 +663,15 @@ impl Lower {
                 Some(place)
             }
             // A `rebind` of a place denotes the place's storage; MIR
-            // retypes it to the rebind's target. A temporary's slot holds
-            // its operand's value, which a place operand denotes.
-            CheckedOp::Implicit {
-                op:
-                    mojito_checked::checked::ImplicitOp::Rebind { .. }
-                    | mojito_checked::checked::ImplicitOp::MaterializeTemporary(_),
-                operand,
-            } => self.checked_place(self.checked.expression(*operand)?),
+            // retypes it to the rebind's target. A use of its operand's
+            // value where it lies (a borrow, a copy, an uncopied load, a
+            // temporary's slot) denotes the place its operand denotes.
+            CheckedOp::Implicit { op, operand }
+                if op.is_use()
+                    || matches!(op, mojito_checked::checked::ImplicitOp::Rebind { .. }) =>
+            {
+                self.checked_place(self.checked.expression(*operand)?)
+            }
             _ => None,
         }
     }

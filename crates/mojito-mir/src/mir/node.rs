@@ -13,16 +13,21 @@ use mojito_hir::hir::HirExpr;
 /// trees and the storage it denotes) and its checked node. Operand `i` is
 /// `hir.children[i]`, in [`CheckedOp::operands`] order.
 ///
-/// A temporary held in a slot ([`ImplicitOp::MaterializeTemporary`]) is its
-/// operand's handle holding the slot (`temporary`): the slot holds the
-/// operand's value at its type, and the borrow that needs it, its consumer,
-/// stores the value there ([`Node::materialized`]).
+/// A use of an operand's value where it lies ([`ImplicitOp::is_use`]) is
+/// its operand's handle carrying the use, as the consumer that takes the
+/// operand applies it: a temporary held in a slot
+/// ([`ImplicitOp::MaterializeTemporary`]) holds the operand's value at its
+/// type, and the borrow that needs it stores the value there
+/// ([`Node::materialized`]); a borrow, a copy, or an uncopied load is how
+/// the consumer reads the operand ([`Node::uses`]). An implicit operation's
+/// operand carries the uses of the operations over it.
 #[derive(Clone, Copy)]
 pub(super) struct Node<'a> {
     pub(super) hir: &'a HirExpr,
     pub(super) checked: &'a CheckedExpr,
     tables: &'a CheckedTables,
     temporary: Option<MaterializedTemporary>,
+    uses: Uses,
 }
 
 impl<'a> Node<'a> {
@@ -31,16 +36,22 @@ impl<'a> Node<'a> {
         let checked = tables
             .expression(hir.node)
             .expect("a HIR expression names a node of its tables");
-        if let CheckedOp::Implicit {
-            op: ImplicitOp::MaterializeTemporary(temporary),
-            ..
-        } = &checked.op
+        if let CheckedOp::Implicit { op, .. } = &checked.op
             && let Some(operand) = hir.children.first()
         {
-            return Self {
-                temporary: Some(*temporary),
-                ..Self::new(operand, tables)
-            };
+            if let ImplicitOp::MaterializeTemporary(temporary) = op {
+                return Self {
+                    temporary: Some(*temporary),
+                    ..Self::new(operand, tables)
+                };
+            }
+            if let Some(uses) = Uses::of(op) {
+                let held = Self::new(operand, tables);
+                return Self {
+                    uses: uses.or(held.uses),
+                    ..held
+                };
+            }
         }
         debug_assert_eq!(
             hir.children
@@ -55,6 +66,7 @@ impl<'a> Node<'a> {
             checked,
             tables,
             temporary: None,
+            uses: Uses::default(),
         }
     }
 
@@ -76,8 +88,36 @@ impl<'a> Node<'a> {
     /// applies to ([`CheckedOp::Implicit`]).
     pub(super) fn implicit(self) -> Option<(&'a ImplicitOp, Self)> {
         match self.op() {
-            CheckedOp::Implicit { op, .. } => Some((op, self.operand(0)?)),
+            CheckedOp::Implicit { op, .. } => {
+                let operand = self.operand(0)?;
+                Some((
+                    op,
+                    Self {
+                        uses: self.uses.or(operand.uses),
+                        ..operand
+                    },
+                ))
+            }
             _ => None,
+        }
+    }
+
+    /// How this node's consumer takes its value: the uses over it and
+    /// those over the value its implicit operations apply to.
+    pub(super) fn uses(self) -> Uses {
+        self.implicit()
+            .map_or(self.uses, |(_, operand)| self.uses.or(operand.uses()))
+    }
+
+    /// This handle with no copy over it: the value a consumer that copies
+    /// the operand on its own takes.
+    pub(super) const fn uncopied(self) -> Self {
+        Self {
+            uses: Uses {
+                copy: false,
+                ..self.uses
+            },
+            ..self
         }
     }
 
@@ -249,5 +289,54 @@ impl<'a> Node<'a> {
             .iter()
             .find(|child| child.node == id)
             .map(|child| Self::new(child, self.tables))
+    }
+}
+
+/// How a node's consumer takes its value ([`ImplicitOp::Borrow`],
+/// [`ImplicitOp::Copy`], [`ImplicitOp::LoadNoCopy`]).
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Uses {
+    /// A borrow of the place, and whether it is mutable.
+    pub(super) borrow: Option<bool>,
+    /// An independent copy of the place.
+    pub(super) copy: bool,
+    /// An uncopied compile-time load.
+    pub(super) load_no_copy: bool,
+}
+
+impl Uses {
+    /// Both `self`'s uses and `other`'s.
+    const fn or(self, other: Self) -> Self {
+        Self {
+            borrow: match self.borrow {
+                Some(mutable) => Some(mutable),
+                None => other.borrow,
+            },
+            copy: self.copy || other.copy,
+            load_no_copy: self.load_no_copy || other.load_no_copy,
+        }
+    }
+
+    /// The use operation `op` is: `None` when it is no borrow, copy, or
+    /// uncopied load.
+    const fn of(op: &ImplicitOp) -> Option<Self> {
+        match op {
+            ImplicitOp::Borrow { mutable } => Some(Self {
+                borrow: Some(*mutable),
+                copy: false,
+                load_no_copy: false,
+            }),
+            ImplicitOp::Copy => Some(Self {
+                borrow: None,
+                copy: true,
+                load_no_copy: false,
+            }),
+            ImplicitOp::LoadNoCopy => Some(Self {
+                borrow: None,
+                copy: false,
+                load_no_copy: true,
+            }),
+            _ => None,
+        }
     }
 }

@@ -8,6 +8,19 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A copy, a borrow, and an uncopied compile-time load of an operand are
+  now operations of their own: the seal wraps the operand in an
+  `ImplicitOp::Copy`, `ImplicitOp::Borrow { mutable }`, or
+  `ImplicitOp::LoadNoCopy` node, as upstream's `emitCopyOfValue` and
+  `emitBValue` emit them on the value. A copied consuming receiver is a
+  `Copy` of the receiver. A `^` carries its verdict on its own op,
+  `CheckedOp::Transfer { value, verdict }`, and an explicit destructor's
+  `^` receiver is the verdict `TransferVerdict::Destroy`. Seven
+  adjustments are gone (`BorrowShared`, `BorrowMutable`, `CopyPlaceValue`,
+  `CompileTimeLoad`, `ImplicitlyCopyConsumingReceiver`, `Transfer`, and
+  `ExplicitDestroy`). The package format is `mojito-package 303`. Output
+  is unchanged (R2712).
+
 - A temporary a borrow holds in a hidden slot is now an operation of its
   own: the seal wraps the held value in an `ImplicitOp::MaterializeTemporary`
   node naming the slot's owner and how it is lent, as upstream holds an

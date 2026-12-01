@@ -10525,33 +10525,6 @@ new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
-- [ ] **R2712 Copies, borrows, and transfers are adjustments, not ops**
-
-  A place copied into an owning context, a borrowed reference, a
-  compile-time load, a copied consuming receiver, a `^` transfer's
-  verdict, and a `__del__`'s destroyed receiver are adjustments.
-  Upstream's emitter emits them as ops (`emitCopyOfValue`, `emitBValue`,
-  `emitTransfer`).
-  - The lever: `Copy`, `Borrow { mutable }`, and `LoadNoCopy` wrapper
-    nodes. The `TransferVerdict` becomes a field of `CheckedOp::Transfer`
-    (plan C2d).
-  - Deletes `BorrowShared`, `BorrowMutable`, `CopyPlaceValue`,
-    `CompileTimeLoad`, `ImplicitlyCopyConsumingReceiver`, `Transfer`, and
-    `ExplicitDestroy`.
-  - Sites:
-    - `entry.rs`'s borrow arm and `loads_compile_time_result`;
-    - `facts.rs` (`borrow_mutability`, `transfer_verdict`,
-      `destroyed_receiver`, `implicitly_copies_consuming_receiver`);
-    - `calls.rs` (10);
-    - the checker's `reference_value_use` (11), `copy_place_value_use`
-      (8), and `compile_time_load` writes.
-  - Done when the seven variants are gone, and `emit-mir` of
-    `chained_comparison_operand_copy.mojo`,
-    `augmented_store_copies_nothing.mojo`, and the transfer fixtures is
-    unchanged.
-  - Depends on R2709, which builds the wrapping mechanism.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2713 How an argument or a result passes is six flags, not the
   op's form**
 

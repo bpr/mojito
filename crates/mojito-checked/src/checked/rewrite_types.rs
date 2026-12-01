@@ -468,7 +468,11 @@ impl RewriteTypes for ImplicitOp {
             Self::Materialize { target } => target.rewrite_types(rewrite),
             Self::Truthy(call) => call.rewrite_types(rewrite),
             Self::Construct(conversion) => conversion.rewrite_types(rewrite),
-            Self::IndexOf { method: _ } | Self::MaterializeTemporary(_) => {}
+            Self::IndexOf { method: _ }
+            | Self::MaterializeTemporary(_)
+            | Self::Borrow { mutable: _ }
+            | Self::Copy
+            | Self::LoadNoCopy => {}
         }
     }
 }
@@ -694,17 +698,12 @@ impl RewriteTypes for SemanticAdjustment {
             Self::ResolveCallable(_)
             | Self::ConstructTypeParam { param: _ }
             | Self::ConstructPackElement { pack: _ }
-            | Self::BorrowShared
-            | Self::BorrowMutable
             | Self::BorrowRefArguments { arguments: _ }
             | Self::BorrowViewResult { interior: _ }
-            | Self::CopyPlaceValue
-            | Self::CompileTimeLoad
             | Self::RetainCallPlace
             | Self::BorrowReadArgument
             | Self::CallConventions(_)
             | Self::CallableCaptureAccesses { captures: _ }
-            | Self::ImplicitlyCopyConsumingReceiver
             | Self::ReflectedOperator
             | Self::ReceiverFromFirstArgument { inner: _ }
             | Self::RegisterPassableResult
@@ -712,8 +711,6 @@ impl RewriteTypes for SemanticAdjustment {
             | Self::RegisterPassableConsume
             | Self::IndirectResult
             | Self::ComptimeConditional
-            | Self::Transfer(_)
-            | Self::ExplicitDestroy
             | Self::LitRefPlace
             | Self::DtypeConstant { dtype: _ }
             | Self::SimdShuffle { mask: _ }
@@ -861,7 +858,10 @@ impl RewriteTypes for CheckedOp {
                 index: _,
             }
             | Self::Spread(_)
-            | Self::Transfer(_)
+            | Self::Transfer {
+                value: _,
+                verdict: _,
+            }
             | Self::ListLit(_)
             | Self::BraceLit(_)
             | Self::InitializerList { args: _, kwargs: _ }

@@ -781,7 +781,7 @@ impl<'a> Flatten<'a> {
                         _ => None,
                     })
                     .unwrap_or_else(|| mojito_checked::checked::IterationProtocol {
-                        mode: if matches!(iter.op(), CheckedOp::Transfer(_)) {
+                        mode: if matches!(iter.op(), CheckedOp::Transfer { .. }) {
                             mojito_checked::checked::IterationMode::Owned
                         } else {
                             mojito_checked::checked::IterationMode::Borrowed

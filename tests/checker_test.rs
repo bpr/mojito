@@ -3926,21 +3926,35 @@ fn public_tuple_satisfies_comparable() {
 fn checked_calls_mark_ordinary_and_parameterized_implicit_receiver_copies() {
     let source = "@fieldwise_init\nstruct Counter(ImplicitlyCopyable):\n    var value: Int\n    def take(deinit self) -> Int:\n        return self.value\n    def take_param[n: Int](deinit self) -> Int:\n        return self.value + n\n\ndef main():\n    var counter = Counter(40)\n    print(counter.take())\n    print(counter.take_param[2]())\n    print(counter.value)\n";
     let checked = checked_with_std(source).expect("check");
-    let copied_calls = own_expressions(&checked)
-        .filter(|expression| {
-            expression.adjustments.iter().any(|adjustment| {
-                matches!(
-                    adjustment,
-                    SemanticAdjustment::ImplicitlyCopyConsumingReceiver
-                )
-            })
+    let tables = checked.tables();
+    // Each consuming receiver is a copy of `counter`'s place
+    // (`ImplicitOp::Copy`), the object of the call that consumes it.
+    let copied_objects = own_expressions(&checked)
+        .filter_map(|expression| match &expression.op {
+            mojito::checked::CheckedOp::MethodCall { object, method, .. }
+            | mojito::checked::CheckedOp::Member {
+                object,
+                field: method,
+            } => Some((method.as_str(), tables.expression(*object)?)),
+            _ => None,
         })
+        .filter(|(_, object)| {
+            matches!(
+                object.op,
+                mojito::checked::CheckedOp::Implicit {
+                    op: mojito::checked::ImplicitOp::Copy,
+                    ..
+                }
+            )
+        })
+        .map(|(method, _)| method)
         .collect::<Vec<_>>();
-    assert_eq!(copied_calls.len(), 2, "{copied_calls:#?}");
-    assert!(copied_calls.iter().any(|expression| {
-        matches!(expression.op, mojito::checked::CheckedOp::MethodCall { .. })
-    }));
-    assert!(copied_calls.iter().any(|expression| {
+    assert_eq!(
+        copied_objects,
+        ["take", "take_param"],
+        "{copied_objects:#?}"
+    );
+    assert!(own_expressions(&checked).any(|expression| {
         matches!(expression.op, mojito::checked::CheckedOp::Invoke { .. })
             && expression.adjustments.iter().any(|adjustment| {
                 matches!(
@@ -9063,12 +9077,18 @@ fn rejected_overload_candidates_leave_no_place_copy_marks() {
     // place copy once the borrowing overload is selected.
     let source = "@fieldwise_init\nstruct P(ImplicitlyCopyable):\n    var x: Int\n\ndef f(var value: P, extra: Int) -> Int:\n    return extra\n\ndef f(value: P) -> Int:\n    return value.x\n\ndef main():\n    var p = P(1)\n    print(f(p))\n";
     let checked = checked_with_std(source).expect("check");
+    let tables = checked.tables();
     let marked = own_expressions(&checked).any(|expression| {
-        matches!(&expression.op, mojito::checked::CheckedOp::Identifier(name) if name == "p")
-            && expression
-                .adjustments
-                .iter()
-                .any(|adjustment| matches!(adjustment, SemanticAdjustment::CopyPlaceValue))
+        matches!(
+            &expression.op,
+            mojito::checked::CheckedOp::Implicit {
+                op: mojito::checked::ImplicitOp::Copy,
+                operand,
+            } if tables.expression(*operand).is_some_and(|operand| matches!(
+                &operand.op,
+                mojito::checked::CheckedOp::Identifier(name) if name == "p"
+            ))
+        )
     });
     assert!(!marked, "the rejected candidate's copy mark leaked");
 }

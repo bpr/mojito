@@ -200,9 +200,13 @@ impl<'a> Flatten<'a> {
                 self.rebind_value(e, value, ty.clone(), dest.clone())
             }
             ImplicitOp::Truthy(_) => self.condition_value(e),
-            // A handle folds a temporary's slot onto its operand
-            // ([`Node::new`]), whose consumer stores the value there.
-            ImplicitOp::MaterializeTemporary(_) => self.expr_with_adjustments(operand),
+            // A handle folds a temporary's slot, a borrow, a copy, and an
+            // uncopied load onto its operand ([`Node::new`]), whose
+            // consumer applies each.
+            ImplicitOp::MaterializeTemporary(_)
+            | ImplicitOp::Borrow { .. }
+            | ImplicitOp::Copy
+            | ImplicitOp::LoadNoCopy => self.expr_with_adjustments(operand),
             ImplicitOp::Construct(conversion) => self.construct_value(e, conversion, operand),
         }
     }
@@ -321,13 +325,7 @@ impl<'a> Flatten<'a> {
         if let Some((op, operand)) = e.implicit() {
             return self.implicit_value(e, op, operand);
         }
-        if e.adjustments().iter().any(|adjustment| {
-            matches!(
-                adjustment,
-                mojito_checked::checked::SemanticAdjustment::BorrowShared
-                    | mojito_checked::checked::SemanticAdjustment::BorrowMutable
-            )
-        }) {
+        if e.borrow_mutability().is_some() {
             return self.reference_handle(e);
         }
         if let Some(value) = self.reference_result_value(e) {
@@ -535,7 +533,7 @@ impl<'a> Flatten<'a> {
                 .unwrap_or_else(Ty::error);
             let read = self.fresh_typed(e.location(), Some(place.root), value_ty.clone());
             self.emit(MirInstr::LoadPlace { dest: read, place });
-            if loads_compile_time_result(e) {
+            if e.loads_without_copy() {
                 return Some(read);
             }
             let dest = self.fresh_typed(e.location(), None, value_ty);
@@ -557,11 +555,11 @@ impl<'a> Flatten<'a> {
                 dest: read,
                 reference: handle,
             });
-            if loads_compile_time_result(e) {
+            if e.loads_without_copy() {
                 return Some(read);
             }
             // A reference-returning expression has two checked uses. `ref x =
-            // expression` is intercepted by the Borrow adjustment above and
+            // expression` is intercepted by its `Borrow` above and
             // retains its handle. Every ordinary value use reads the referent
             // into independently owned storage, so lifecycle types must run
             // their copy initializer rather than alias backing storage.
@@ -704,15 +702,4 @@ fn origin_place_roots(
         mojito_types::origin::Origin::MutCast(inner, _) => origin_place_roots(inner, roots),
         _ => {}
     }
-}
-
-/// Whether `e` is a compile-time initializer's result the checker marked as
-/// upstream's `load_from_mem` of its referent, which runs no copy.
-fn loads_compile_time_result(e: Node<'_>) -> bool {
-    e.adjustments().iter().any(|adjustment| {
-        matches!(
-            adjustment,
-            mojito_checked::checked::SemanticAdjustment::CompileTimeLoad
-        )
-    })
 }

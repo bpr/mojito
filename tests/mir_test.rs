@@ -12,7 +12,7 @@ use mojito::mir::{
 };
 use mojito::symbol_ref::SymbolRef;
 use mojito::types::TyKind;
-use mojito::{Compiler, SemanticAdjustment, Ty};
+use mojito::{Compiler, Ty};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -1698,20 +1698,26 @@ fn implicitly_copied_tuple_transform_receivers_take_an_owned_copy() {
         .filter(|expression| {
             matches!(
                 &expression.op,
-                mojito::checked::CheckedOp::MethodCall { method, .. }
+                CheckedOp::MethodCall { method, .. }
                     if matches!(method.as_str(), "reverse" | "concat")
             )
         })
         .collect::<Vec<_>>();
     assert_eq!(checked_calls.len(), 2);
+    let tables = compiled.checked().tables();
     assert!(
         checked_calls.iter().all(|expression| {
-            expression.adjustments.iter().any(|adjustment| {
-                matches!(
-                    adjustment,
-                    SemanticAdjustment::ImplicitlyCopyConsumingReceiver
-                )
-            })
+            matches!(
+                &expression.op,
+                CheckedOp::MethodCall { object, .. }
+                    if tables.expression(*object).is_some_and(|object| matches!(
+                        object.op,
+                        CheckedOp::Implicit {
+                            op: ImplicitOp::Copy,
+                            ..
+                        }
+                    ))
+            )
         }),
         "{checked_calls:#?}"
     );

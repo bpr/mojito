@@ -114,7 +114,7 @@ impl<'a> Flatten<'a> {
         &mut self,
         var: VarId,
         location: SourceSpan,
-        node: Option<&CheckedExpr>,
+        node: Option<Node<'a>>,
     ) -> Reg {
         let d = self.fresh(location.clone(), Some(var));
         if let Some(loan) = self.aliases.get(&var).cloned() {
@@ -162,12 +162,7 @@ impl<'a> Flatten<'a> {
         let Some(node) = node else {
             return d;
         };
-        if node.adjustments.iter().any(|adjustment| {
-            matches!(
-                adjustment,
-                mojito_checked::checked::SemanticAdjustment::CopyPlaceValue
-            )
-        }) {
+        if node.copies_place() {
             // The copy has the read register's exact type: the
             // variable's recorded type can keep a literal element
             // (`var t = 4, "four"` binds `Tuple[IntLiteral, ...]`)
@@ -178,7 +173,7 @@ impl<'a> Flatten<'a> {
                 .reg_types
                 .get(&d.0)
                 .cloned()
-                .or_else(|| node.ty.clone())
+                .or_else(|| node.ty())
                 .unwrap_or_else(Ty::error);
             let copied = self.fresh_typed(location, Some(var), ty);
             self.emit(MirInstr::CopyValue {
@@ -856,7 +851,7 @@ impl<'a> Flatten<'a> {
             // move path used by whole heterogeneous-pack forwarding and public
             // Tuple's private backing field. Other indexed transfers have
             // already been restricted by checking to copyable value reads.
-            CheckedOp::Transfer(inner) => self.transfer(node, operand(inner)?),
+            CheckedOp::Transfer { value, .. } => self.transfer(node, operand(value)?),
             // A lambda expression builds its closure's storage at the
             // expression's evaluation point, once per evaluation: its value
             // is that storage variable.
@@ -991,12 +986,7 @@ impl<'a> Flatten<'a> {
             dest: loaded,
             place,
         });
-        if !node.adjustments().iter().any(|adjustment| {
-            matches!(
-                adjustment,
-                mojito_checked::checked::SemanticAdjustment::CopyPlaceValue
-            )
-        }) {
+        if !node.copies_place() {
             return loaded;
         }
         let copied = self.fresh_typed(node.location(), Some(root), ty);
@@ -1057,7 +1047,7 @@ impl<'a> Flatten<'a> {
             self.slots.get(&checked.id).is_none_or(|slot| *slot == var),
             "HIR's slot for a name is its binding's"
         );
-        self.read_slot(var, checked.location(), Some(checked))
+        self.read_slot(var, checked.location(), Some(node))
     }
 
     /// The constant naming `function`, which `node` reads, at the

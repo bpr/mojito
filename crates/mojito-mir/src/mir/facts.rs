@@ -121,35 +121,29 @@ impl<'a> Node<'a> {
 
     /// The operand of a transfer: `None` when this is not one.
     pub(super) fn transfer_operand(self) -> Option<Self> {
-        self.sole_operand(|op| matches!(op, CheckedOp::Transfer(_)))
+        self.sole_operand(|op| matches!(op, CheckedOp::Transfer { .. }))
     }
 
     /// How this `^` takes its source, as the check decided it: `None` when
     /// this is no transfer, or one the check bound to a read parameter.
     pub(super) fn transfer_verdict(self) -> Option<mojito_checked::checked::TransferVerdict> {
-        self.adjustments()
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::Transfer(verdict) => Some(*verdict),
-                _ => None,
-            })
+        match self.core().op() {
+            CheckedOp::Transfer { verdict, .. } => *verdict,
+            _ => None,
+        }
     }
 
-    /// The receiver method call `self` evaluates for `object`: an explicit
-    /// destroy (`x^.finish()`) names the transfer's operand, whose place
-    /// its `deinit` receiver consumes, as upstream's call consumes a
-    /// `DeinitMem` operand's address; any other call names `object`.
-    pub(super) fn destroyed_receiver(self, object: Self) -> Self {
-        let explicit_destroy = self.adjustments().iter().any(|adjustment| {
-            matches!(
-                adjustment,
-                mojito_checked::checked::SemanticAdjustment::ExplicitDestroy
-            )
-        });
-        explicit_destroy
-            .then(|| object.transfer_operand())
+    /// The receiver a method call evaluates for this object: an explicit
+    /// destructor's `^` receiver (`x^.finish()`,
+    /// [`mojito_checked::checked::TransferVerdict::Destroy`]) names the
+    /// transfer's operand, whose place its `deinit` receiver consumes, as
+    /// upstream's call consumes a `DeinitMem` operand's address; any other
+    /// object names itself.
+    pub(super) fn destroyed_receiver(self) -> Self {
+        (self.transfer_verdict() == Some(mojito_checked::checked::TransferVerdict::Destroy))
+            .then(|| self.transfer_operand())
             .flatten()
-            .unwrap_or(object)
+            .unwrap_or(self)
     }
 
     /// The operand of a spread: `None` when this is not one.
@@ -354,14 +348,24 @@ impl<'a> Node<'a> {
             })
     }
 
+    /// The capability this node's place is borrowed with
+    /// ([`mojito_checked::checked::ImplicitOp::Borrow`]): `None` when its
+    /// consumer takes no reference to it.
     pub(super) fn borrow_mutability(self) -> Option<bool> {
-        self.adjustments()
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::BorrowShared => Some(false),
-                mojito_checked::checked::SemanticAdjustment::BorrowMutable => Some(true),
-                _ => None,
-            })
+        self.uses().borrow
+    }
+
+    /// Whether this node's consumer takes an independent copy of its place
+    /// ([`mojito_checked::checked::ImplicitOp::Copy`]).
+    pub(super) fn copies_place(self) -> bool {
+        self.uses().copy
+    }
+
+    /// Whether this node is a compile-time initializer's result loaded with
+    /// no copy, as upstream's `load_from_mem` of its referent
+    /// ([`mojito_checked::checked::ImplicitOp::LoadNoCopy`]).
+    pub(super) fn loads_without_copy(self) -> bool {
+        self.uses().load_no_copy
     }
 
     /// The compile-time arguments the checker solved for a call of a generic
@@ -755,15 +759,6 @@ impl<'a> Node<'a> {
             || contract.target.contains(".__getitem_param__$");
         let returns_element = contract.arguments.is_empty() && contract.reference_result.is_some();
         (accessor && returns_element).then_some(contract)
-    }
-
-    pub(super) fn implicitly_copies_consuming_receiver(self) -> bool {
-        self.adjustments().iter().any(|adjustment| {
-            matches!(
-                adjustment,
-                mojito_checked::checked::SemanticAdjustment::ImplicitlyCopyConsumingReceiver
-            )
-        })
     }
 
     /// Whether this conditional expression's result is proven
@@ -1905,12 +1900,7 @@ impl<'a> Flatten<'a> {
         {
             return loans;
         }
-        let mutable = source.adjustments().iter().any(|adjustment| {
-            matches!(
-                adjustment,
-                mojito_checked::checked::SemanticAdjustment::BorrowMutable
-            )
-        });
+        let mutable = source.borrow_mutability() == Some(true);
         let interior = field_interior(&place, named);
         loans.push(MirLoan {
             place,

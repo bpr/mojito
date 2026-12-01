@@ -533,11 +533,7 @@ impl<'a> Flatten<'a> {
         // If the receiver is a place, load it through that place (indices
         // evaluated once) and keep the place for write-back; otherwise it is
         // a temporary evaluated for its value only.
-        let (recv, recv_place) = self.lower_setup_receiver(
-            call,
-            call.destroyed_receiver(object),
-            call.implicitly_copies_consuming_receiver(),
-        );
+        let (recv, recv_place) = self.lower_setup_receiver(call, object.destroyed_receiver());
         let (positional, keywords) = self.lower_method_arguments(call, args, kwargs);
         self.close_call_setup(Some(call));
         self.emit_method_call(
@@ -567,11 +563,7 @@ impl<'a> Flatten<'a> {
     ) -> Reg {
         self.open_call_setup();
         let (positional, keywords) = self.lower_method_arguments(call, &[left], &[]);
-        let (recv, recv_place) = self.lower_open_setup_receiver(
-            call,
-            right,
-            call.implicitly_copies_consuming_receiver(),
-        );
+        let (recv, recv_place) = self.lower_open_setup_receiver(call, right);
         self.close_call_setup(Some(call));
         self.emit_method_call(
             call,
@@ -633,7 +625,7 @@ impl<'a> Flatten<'a> {
         let keywords = Self::append_keywords(&mut regs, kw);
         let (args, kwargs) = sources;
         let d = self.fresh(call.location(), None);
-        self.emit_interior_invalidations(call.destroyed_receiver(object), None);
+        self.emit_interior_invalidations(object.destroyed_receiver(), None);
         self.emit_call_invalidations(call, args, kwargs);
         let capture_accesses = self.call_capture_accesses(call);
         // An ordinary method call can still select a generic method and
