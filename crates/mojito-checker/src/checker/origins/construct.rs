@@ -792,17 +792,10 @@ impl Checker {
                 let bound =
                     bindings.bind_origins(info.origin_decls().map(|(id, _)| id), &bracket.origins);
                 let origin_bound = |id: OriginParamId| {
-                    bracket
-                        .explicit
-                        .origins()
+                    bound
                         .iter()
-                        .any(|spelled| spelled.id == id)
-                        || bound
-                            .iter()
-                            .zip(info.origin_decls())
-                            .any(|(origin, (slot, _))| {
-                                slot == id && !matches!(origin, Origin::Unbound)
-                            })
+                        .zip(info.origin_decls())
+                        .any(|(origin, (slot, _))| slot == id && !matches!(origin, Origin::Unbound))
                 };
                 if let Some((_, decl)) = info.origin_decls().find(|(id, _)| !origin_bound(*id)) {
                     let parameter =

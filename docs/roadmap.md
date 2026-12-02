@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2798**.
+Next free ID: **R2799**.
 
 ## Ordered Work
 
@@ -5504,6 +5504,24 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
 Track: `comptime`.
 
 Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
+
+- [ ] **R2798 A static method passed as a function parameter no longer
+  selects an overload of `map`**
+
+  `map[Scale.triple](l)` over `@staticmethod def triple(var x: Int) ->
+  Int` fails with "invalid call to 'map': no overload matches the
+  supplied arguments", where the pin runs it and
+  `assets/ok/std_iter_map.mojo` expects it to.
+  - `map[inc](l)` over a module function still runs.
+  - Regressed by 418f2fea8 (R2644): `function_symbol_signature`
+    (`checker/generics.rs`) now resolves a static's symbol to its declared
+    signature, which `call_inference.rs` reads for the function value's
+    `param_decls` and declared binders where `lookup` found none before.
+  - Probe: `assets/ok/std_iter_map.mojo`, which `scripts/focused` reports
+    failing on master.
+  - Found while landing R2659 (2026-12-02).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2791 A compile-time application binds no origin `mut=` binder
   of its callee**
@@ -11949,26 +11967,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - No corpus fixture reaches it, and R2669's nested rule found none.
   - Found while landing R2655 (2026-11-27).
   - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R2659 A spelled origin argument counts as supplied to a
-  construction whatever it resolved to**
-
-  `S[other.T, other.origin]()` checks while `other.origin` is still `_`,
-  because `constructed_type`'s `origin_bound`
-  (`checker/origins/construct.rs`) counts any spelled origin argument as
-  supplied. Upstream fails to infer the parent struct's parameter.
-  - Lever: reject a spelled origin that resolved to `Origin::Unbound`,
-    with the existing "failed to infer parameter … of parent struct"
-    error.
-  - The rule holds across every construction: find its sites with
-    `scripts/smoke --suites` after the edit, and fix or file them as one
-    list.
-  - Probe: `assets/ok/struct_parameter_reads_through_value.mojo`'s
-    `freeze` construction should then record binder reads, not `_`.
-  - Found while planning R2376 (2026-11-27).
-  - Depends on R2376 (until it lands, `other.origin` is `_` for every
-    bare struct-typed parameter).
   - Model: Opus, Not Planned.
 
 - [ ] **R2374 The bundled `Span` declares no `write_repr_to`, so

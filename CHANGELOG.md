@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A construction's spelled origin argument now counts as supplying its
+  slot only when it resolves to an origin, as upstream infers a parent
+  struct's parameter: one that resolves to none leaves the slot to the
+  initializer's arguments and fails with "failed to infer parameter …
+  of parent struct" when none binds it, where any spelled argument
+  counted as supplied. `S[other.T, ImmOrigin(other.origin)]()` over a
+  bare `other: S` parameter binds the slot to `other`'s origin binder
+  (R2659).
 - A pointer over `origin_of(self)` now has the mutability the receiver's
   convention gives, as upstream's signature fixes it: a read `self`
   method's `Pointer[Int, origin_of(self)]` is read-only, a `mut self`
