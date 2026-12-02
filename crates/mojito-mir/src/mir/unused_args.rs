@@ -123,6 +123,7 @@ pub fn without_removed_arguments(
         })
         .collect();
     let below = |limit: usize| positions.range(..limit).count();
+    let receiver = usize::from(declaration.has_receiver);
     let mut keyword_shift = declaration.kw_variadic_index.map_or(0, below);
     declaration.variadic_index = declaration.variadic_index.map(|index| index - below(index));
     for parameter in &parameters {
@@ -172,6 +173,12 @@ pub fn without_removed_arguments(
         if remove(declaration.param_writes.len()) {
             declaration.param_writes.remove(position);
         }
+        if receiver + position < declaration.reference_binders.len() {
+            declaration.reference_binders.remove(receiver + position);
+        }
+    }
+    if receiver == 1 && !declaration.has_receiver && !declaration.reference_binders.is_empty() {
+        declaration.reference_binders.remove(0);
     }
     let shifted = |limit: usize| limit - below(limit);
     declaration.positional_only = declaration.positional_only.map(shifted);

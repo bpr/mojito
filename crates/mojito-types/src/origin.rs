@@ -1094,6 +1094,19 @@ pub struct RefSig {
     pub address_space: crate::types::AddressSpaceSlot,
 }
 
+impl RefSig {
+    /// The origin binder a parameter's clause names alone when its `mut=`
+    /// is a binder (`ref[o]` over `o: Origin[mut=m]`): the parameter's
+    /// `!lit.ref<T, o>` handle is as mutable as `o`, `Mutability::Param(o)`.
+    #[must_use]
+    pub const fn mut_binder_origin(&self) -> Option<OriginParamId> {
+        match (&self.origin, &self.mutability) {
+            (SigOrigin::Bound(Origin::Param(id)), SigMutability::BoolParam(_)) => Some(*id),
+            _ => None,
+        }
+    }
+}
+
 impl Origin {
     /// Construct a canonical union: flatten nesting, remove duplicates, and
     /// sort members independently of source order.

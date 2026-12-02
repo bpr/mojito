@@ -6663,12 +6663,18 @@ recorded arguments carry, and the body's handle carries `Mutability::Param(o)`
 as `m`. A bare `ref` declares no such pair yet (R2516). A write through it
 is refused as through any function-own binder (`require_writable_reference`),
 and `automatic-inline`'s splice binds it to the call's mutability (R1339).
-MIR spells it the same way: the `ref.make` that lowering
+MIR spells both the same way: the `ref.make` that lowering
 (`Flatten::place_handle_ty`) forms for an operand
-rooted at the function's own bare `ref` parameter carries that parameter's
-binder, so `inline-parametric` and
+rooted at the function's own `ref` parameter carries the binder its handle
+is as mutable as (`FunctionDeclaration::handle_binder`): the origin binder a
+declared clause names under a `mut=` binder, which the check records per
+parameter (`DeclarationEffect::reference_binders`, from
+`RefSig::mut_binder_origin` or a struct binder's `MethodSig::origin_binders`
+entry) and the declaration carries (`FunctionDeclaration::reference_binders`,
+MIR text 1.248), else a bare `ref`'s inferred binder. `inline-parametric` and
 `always-inline` bind it to the argument's mutability where the body is spliced
-under an immutable receiver.
+(`argument_mutabilities`), as the check's solve binds `o`'s `mut=` binder to
+the lent capability, under an immutable receiver too.
 
 ### Cross-call transfer effects
 

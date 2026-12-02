@@ -1321,33 +1321,24 @@ struct ParameterKinds {
     reference: Vec<bool>,
     /// The function's `ref` bindings ([`MirFunction::ref_bindings`]).
     ref_bindings: BTreeSet<VarId>,
-    /// Whether each slot is a `ref` parameter, the receiver counted, whose
-    /// mutability is its inferred binder
-    /// ([`OriginParamId::reference_binder`]).
-    inferred: Vec<bool>,
+    /// The binder each `ref` parameter's handle is as mutable as, the
+    /// receiver counted ([`MirFunctionDeclaration::handle_binder`]).
+    handle_binders: Vec<Option<OriginParamId>>,
 }
 
 impl ParameterKinds {
     /// The parameters of `function`, whose `declaration` spells each
     /// one's convention.
     fn of(function: &MirFunction, declaration: Option<&MirFunctionDeclaration>) -> Self {
-        let inferred = (0..function.n_params)
+        let handle_binders = (0..function.n_params)
             .map(|slot| {
-                function.ref_params.get(slot).copied().unwrap_or(false)
-                    && declaration.is_some_and(|declaration| {
-                        let convention = match (declaration.has_receiver, slot) {
-                            (true, 0) => declaration.receiver_convention,
-                            (true, slot) => declaration
-                                .param_conventions
-                                .get(slot - 1)
-                                .copied()
-                                .flatten(),
-                            (false, slot) => {
-                                declaration.param_conventions.get(slot).copied().flatten()
-                            }
-                        };
-                        convention == Some(ArgConvention::Ref)
-                    })
+                function
+                    .ref_params
+                    .get(slot)
+                    .copied()
+                    .unwrap_or(false)
+                    .then(|| declaration?.handle_binder(slot))
+                    .flatten()
             })
             .collect();
         Self {
@@ -1355,7 +1346,7 @@ impl ParameterKinds {
             owned: function.owned_params.clone(),
             reference: function.ref_params.clone(),
             ref_bindings: function.ref_bindings.clone(),
-            inferred,
+            handle_binders,
         }
     }
 
@@ -1364,8 +1355,8 @@ impl ParameterKinds {
     /// it addresses, as upstream's `ref` binds its operand's own
     /// mutability, so a `read` parameter's storage, or a place reached
     /// through an immutable reference, lends an immutable one, and a place
-    /// rooted at this function's own `ref` parameter lends that
-    /// parameter's inferred mutability, which a call binds.
+    /// rooted at this function's own `ref` parameter lends its binder's
+    /// mutability, which a call binds.
     fn place_mutability(&self, place: &MirPlace, wanted: Mutability) -> Mutability {
         let root = place.root as usize;
         let read_parameter = root < self.count
@@ -1379,12 +1370,11 @@ impl ParameterKinds {
         if read_parameter || immutable_reference || wanted == Mutability::Immutable {
             return Mutability::Immutable;
         }
-        match u32::try_from(root) {
-            Ok(slot) if self.inferred.get(root).copied().unwrap_or(false) => {
-                Mutability::Param(OriginParamId::reference_binder(slot))
-            }
-            _ => wanted,
-        }
+        self.handle_binders
+            .get(root)
+            .copied()
+            .flatten()
+            .map_or(wanted, Mutability::Param)
     }
 }
 

@@ -25,10 +25,10 @@ which may be generic; it is always elaborated before it runs.
 Every artifact begins with exactly:
 
 ```text
-mojito-mir 1.247
+mojito-mir 1.248
 ```
 
-The writer emits 1.247. The reader accepts 1.0 through 1.247; *Schema 1.0*
+The writer emits 1.248. The reader accepts 1.0 through 1.248; *Schema 1.0*
 below says how a 1.0 artifact is read, and *Binder identity* under *Types*
 how a binder without an identity is.
 
@@ -1586,6 +1586,13 @@ store through `__setitem__` is the subscript's `CheckedSubscriptLValue::Set`.
 The text is unchanged; the package format moves to `mojito-package 314`
 (R1422).
 
+Schema 1.248 adds an optional `reference_binders` list to a function
+declaration (*Declarations*): the origin binder a `ref[o]` parameter's
+clause makes its handle as mutable as, so a `ref.make` of the parameter's
+storage is typed `mutability_param(o)` as the checked body types the
+binding, where it was the synthetic id a bare `ref` infers. The package
+format moves to `mojito-package 316` (R2652).
+
 Schema 1.247 writes a binder no argument decides as its declaration
 reference, `ct_expr(param_decl_ref { … })`, as upstream's undecided
 parameter is its `#kgen.param.decl.ref`, where it was a `ct_deferred`
@@ -2516,6 +2523,18 @@ writer omits the field for `automatic`, the level of an undecorated
 function, and the reader takes an absent field as `automatic`; any other
 spelling is an error. A package record carries the level beside the rest of
 the declaration (package format 65).
+
+A declaration may end with `reference_binders: [absent,
+present(origin_param(N)), …]` after `synthesized` (schema 1.248): per
+parameter, the receiver first when the declaration has one and then in
+`param_conventions` order, the origin binder a `ref` parameter's clause
+names whose `mut=` is a binder (`ref[o] x` over `o: Origin[mut=m]`, or the
+enclosing struct's `ref[Self.origin] to`). A `ref.make` of that parameter's
+storage, and a call's inlined body, read the handle's mutability as
+`mutability_param(N)`, as upstream types `x` as `!lit.ref<T, o>`; a bare
+`ref`'s handle keeps the binder it infers
+(`OriginParamId::reference_binder`). The writer omits the list when no
+parameter declares one, and the reader takes an absent list as empty.
 
 A declaration may end with `synthesized: true` after `inline` (schema
 1.70): the compiler synthesized the function for a struct that declares

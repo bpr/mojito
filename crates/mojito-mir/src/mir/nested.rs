@@ -25,10 +25,11 @@ pub(super) struct FunctionLowering<'a> {
     pub(super) owned_parameters: Vec<bool>,
     pub(super) deinit_parameters: Vec<bool>,
     pub(super) reference_parameters: Vec<bool>,
-    /// Which parameters, the receiver counted, are a bare `ref`, whose
-    /// mutability is the binder the body infers for it
+    /// Per parameter, the receiver counted, the binder a `ref`
+    /// parameter's handle is as mutable as: the origin binder its clause
+    /// names, else the one the body infers for a bare `ref`
     /// ([`mojito_types::origin::OriginParamId::reference_binder`]).
-    pub(super) inferred_reference_parameters: Vec<bool>,
+    pub(super) handle_binders: Vec<Option<mojito_types::origin::OriginParamId>>,
     pub(super) returns_reference: bool,
     /// Checked return type and raising contract of the declaration.
     pub(super) ret_ty: Ty,
@@ -67,7 +68,7 @@ pub(super) fn lower_fn_nested(
         owned_parameters: owned_params,
         deinit_parameters: deinit_params,
         reference_parameters: ref_params,
-        inferred_reference_parameters,
+        handle_binders,
         returns_reference,
         ret_ty,
         raises,
@@ -109,7 +110,7 @@ pub(super) fn lower_fn_nested(
         overloads,
         returns_reference,
         &ref_params,
-        &inferred_reference_parameters,
+        &handle_binders,
         &owned_params,
         &CaptureSlots::default(),
         &enclosing_binders,
@@ -1505,12 +1506,6 @@ fn lower_nested_node(
             .iter()
             .map(|(_, parameter)| is_ref(&parameter.convention)),
     );
-    let mut inferred2: Vec<bool> = vec![false; leading];
-    inferred2.extend(
-        caller_params
-            .iter()
-            .map(|(_, parameter)| parameter.convention == Some(ArgConvention::Ref)),
-    );
     let collector_ty = |index| signature.param(index).cloned();
     let variadic_idx = dparams.iter().position(|p| p.kind == ParamKind::Variadic);
     let kw_variadic_idx = dparams.iter().position(|p| p.kind == ParamKind::KwVariadic);
@@ -1610,6 +1605,13 @@ fn lower_nested_node(
             .into_iter()
             .chain(effect.param_writes.iter().copied())
             .collect(),
+        reference_binders: if effect.reference_binders.is_empty() {
+            Vec::new()
+        } else {
+            std::iter::repeat_n(None, usize::from(method) + capture_count)
+                .chain(effect.reference_binders.iter().copied())
+                .collect()
+        },
         availability: Vec::new(),
         enclosing: (!method).then(|| enclosing.name.to_string()),
         region_binders: if method {
@@ -1656,6 +1658,8 @@ fn lower_nested_node(
             .expect("a nested def names a node of its tables")
             .location(),
     );
+    let handle_binders =
+        nested_handle_binders(leading, &caller_params, &regular, &effect.reference_binders);
     let mut thunks = ComptimeThunks::for_owner(mangled);
     let mut nf = lower_cfg_nested(
         &ncfg,
@@ -1664,7 +1668,7 @@ fn lower_nested_node(
         overloads,
         effect.returns_reference,
         &refp2,
-        &inferred2,
+        &handle_binders,
         &owned2,
         &capture_slots,
         enclosing_binders,
@@ -1906,6 +1910,38 @@ fn def_of(
         Some(CheckedStmtOp::Def(def)) => def,
         _ => unreachable!("nested tree contains only def statements"),
     }
+}
+
+/// The binder each slot's `ref` handle of a nested function is as mutable
+/// as, its `leading` captures or storage first
+/// ([`reference_handle_binder`]): the origin binder `declared`, aligned with
+/// `regular`, names, else the one a bare `ref` infers.
+fn nested_handle_binders(
+    leading: usize,
+    caller_params: &[(usize, &mojito_checked::checked::CheckedFnParam)],
+    regular: &[(usize, &mojito_checked::checked::CheckedFnParam)],
+    declared: &[Option<mojito_types::origin::OriginParamId>],
+) -> Vec<Option<mojito_types::origin::OriginParamId>> {
+    let declared = |parameter| {
+        regular
+            .iter()
+            .position(|(_, candidate)| std::ptr::eq(*candidate, parameter))
+            .and_then(|position| declared.get(position).copied().flatten())
+    };
+    std::iter::repeat_n(None, leading)
+        .chain(
+            caller_params
+                .iter()
+                .enumerate()
+                .map(|(index, (_, parameter))| {
+                    reference_handle_binder(
+                        leading + index,
+                        parameter.convention,
+                        declared(*parameter),
+                    )
+                }),
+        )
+        .collect()
 }
 
 /// The declarations a function lowers whose body's statement nodes are

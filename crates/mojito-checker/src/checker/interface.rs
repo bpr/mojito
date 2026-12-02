@@ -2080,6 +2080,7 @@ mod tests {
             error_ty: None,
             ref_params: Vec::new(),
             param_writes: Vec::new(),
+            reference_binders: Vec::new(),
             availability: Vec::new(),
             enclosing: None,
             region_binders: Vec::new(),

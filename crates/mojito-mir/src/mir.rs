@@ -29,6 +29,7 @@ use mojito_checked::checked::{
     CheckedStmtId, CheckedStmtOp, WalkResult, Walked,
 };
 use mojito_checked::closure_uses::LoopIndex;
+use mojito_checked::declaration::reference_handle_binder;
 pub use mojito_checked::declaration::{
     FunctionDeclaration as MirFunctionDeclaration, SlotParameter,
     StructDeclaration as MirStructDeclaration, StructMember as MirStructMember, TraitDeclaration,
@@ -1785,6 +1786,7 @@ fn lower_synthesized_member(
         error_ty: None,
         ref_params: vec![false; usize::from(source_param)],
         param_writes: vec![member == SynthesizedMember::Move; usize::from(source_param)],
+        reference_binders: Vec::new(),
         availability: Vec::new(),
         enclosing: None,
         region_binders: Vec::new(),
@@ -1993,6 +1995,7 @@ fn lower_fieldwise_members(
         error_ty: None,
         ref_params: ref_params.clone(),
         param_writes,
+        reference_binders: Vec::new(),
         availability: Vec::new(),
         enclosing: None,
         region_binders: Vec::new(),
@@ -2319,10 +2322,6 @@ fn lower_function(
         .iter()
         .map(|p| is_ref(&p.convention))
         .collect();
-    let inferred = caller_params
-        .iter()
-        .map(|p| p.convention == Some(ArgConvention::Ref))
-        .collect();
     let variadic_idx = params.iter().position(|p| p.kind == ParamKind::Variadic);
     let kw_variadic_idx = params.iter().position(|p| p.kind == ParamKind::KwVariadic);
     let regular: Vec<_> = params
@@ -2337,6 +2336,17 @@ fn lower_function(
         invariant_errors,
     );
     let effect = effect_or_record(signature, &format!("function '{name}'"), invariant_errors);
+    let inferred: Vec<_> = caller_params
+        .iter()
+        .enumerate()
+        .map(|(slot, p)| {
+            let declared = regular
+                .iter()
+                .position(|candidate| std::ptr::eq(*candidate, *p))
+                .and_then(|index| effect.reference_binders.get(index).copied().flatten());
+            reference_handle_binder(slot, p.convention, declared)
+        })
+        .collect();
     let defaults = regular
         .iter()
         .map(|p| {
@@ -2410,6 +2420,7 @@ fn lower_function(
         error_ty: effect.error.clone(),
         ref_params: regular.iter().map(|p| is_ref(&p.convention)).collect(),
         param_writes: effect.param_writes.clone(),
+        reference_binders: effect.reference_binders.clone(),
         availability: Vec::new(),
         enclosing: None,
         region_binders: Vec::new(),
@@ -2426,7 +2437,7 @@ fn lower_function(
             owned_parameters: owned,
             deinit_parameters: deinit,
             reference_parameters: refp,
-            inferred_reference_parameters: inferred,
+            handle_binders: inferred,
             returns_reference: effect.returns_reference,
             ret_ty,
             raises: effect.raises,
@@ -2604,6 +2615,7 @@ fn lower_struct_member<P: DeclaredParam>(
             .map(|param| is_ref(&param.convention()))
             .collect(),
         param_writes: effect.param_writes.clone(),
+        reference_binders: effect.reference_binders.clone(),
         availability: effect.availability.clone(),
         enclosing: None,
         region_binders: Vec::new(),
@@ -2617,9 +2629,15 @@ fn lower_struct_member<P: DeclaredParam>(
     let mut owned: Vec<bool> = Vec::new();
     let mut deinit: Vec<bool> = Vec::new();
     let mut refp: Vec<bool> = Vec::new();
-    let mut inferred: Vec<bool> = Vec::new();
+    let receiver = usize::from(m.has_self);
+    let declared_binder = |index: usize| effect.reference_binders.get(index).copied().flatten();
+    let mut inferred = Vec::new();
     if m.has_self {
-        inferred.push(m.self_convention == Some(ArgConvention::Ref));
+        inferred.push(reference_handle_binder(
+            0,
+            m.self_convention,
+            declared_binder(0),
+        ));
         names.push("self".to_string());
         ptys.push(signature.receiver.clone().unwrap_or_else(|| {
             if structure.is_trait {
@@ -2659,7 +2677,13 @@ fn lower_struct_member<P: DeclaredParam>(
     owned.extend(caller_params().map(|(_, p)| is_owned(&p.convention())));
     deinit.extend(caller_params().map(|(_, p)| is_deinit(&p.convention())));
     refp.extend(caller_params().map(|(_, p)| is_ref(&p.convention())));
-    inferred.extend(caller_params().map(|(_, p)| p.convention() == Some(ArgConvention::Ref)));
+    inferred.extend(caller_params().enumerate().map(|(index, (_, p))| {
+        let declared = regular
+            .iter()
+            .position(|candidate| std::ptr::eq(*candidate, p))
+            .and_then(|position| declared_binder(receiver + position));
+        reference_handle_binder(receiver + index, p.convention(), declared)
+    }));
     lower_fn_nested(
         FunctionLowering {
             checked,
@@ -2670,7 +2694,7 @@ fn lower_struct_member<P: DeclaredParam>(
             owned_parameters: owned,
             deinit_parameters: deinit,
             reference_parameters: refp,
-            inferred_reference_parameters: inferred,
+            handle_binders: inferred,
             returns_reference: effect.returns_reference,
             ret_ty,
             raises: effect.raises,
@@ -2960,7 +2984,7 @@ fn lower_expression_thunk(
             owned_parameters: Vec::new(),
             deinit_parameters: Vec::new(),
             reference_parameters: Vec::new(),
-            inferred_reference_parameters: Vec::new(),
+            handle_binders: Vec::new(),
             returns_reference: false,
             ret_ty: ty.clone(),
             raises: false,
@@ -3000,6 +3024,7 @@ fn lower_expression_thunk(
         error_ty: None,
         ref_params: Vec::new(),
         param_writes: Vec::new(),
+        reference_binders: Vec::new(),
         availability: Vec::new(),
         enclosing: None,
         region_binders: Vec::new(),
@@ -3564,10 +3589,11 @@ struct Flatten<'a> {
     /// The frame's `read` parameters, whose storage lends only an
     /// immutable reference.
     read_parameters: std::collections::HashSet<VarId>,
-    /// The frame's bare `ref` parameters, whose storage lends a reference
-    /// as mutable as the binder the frame infers for the parameter
+    /// The frame's `ref` parameters, each with the binder its storage
+    /// lends a reference as mutable as: the origin binder its clause names,
+    /// else the one the frame infers for a bare `ref`
     /// ([`mojito_types::origin::OriginParamId::reference_binder`]).
-    reference_binders: std::collections::HashSet<VarId>,
+    handle_binders: HashMap<VarId, mojito_types::origin::OriginParamId>,
     /// Persistent owner loans carried by reference-bearing aggregate variables.
     /// The runtime value contains the handles; this map transfers their static
     /// loans when an aggregate is moved or forwarded into a new binding.
@@ -5048,7 +5074,7 @@ fn lower_cfg_nested(
     overloads: &std::sync::Arc<mojito_checked::package::ProgramOverloads>,
     returns_reference: bool,
     reference_parameters: &[bool],
-    inferred_reference_parameters: &[bool],
+    handle_binders: &[Option<mojito_types::origin::OriginParamId>],
     owned_parameters: &[bool],
     captures: &CaptureSlots,
     enclosing_binders: &EnclosingBinders,
@@ -5131,11 +5157,11 @@ fn lower_cfg_nested(
                     (!reference && !owned).then_some(slot as VarId)
                 })
                 .collect(),
-            reference_binders: inferred_reference_parameters
+            handle_binders: handle_binders
                 .iter()
                 .take(cfg.n_params)
                 .enumerate()
-                .filter_map(|(slot, inferred)| inferred.then_some(slot as VarId))
+                .filter_map(|(slot, binder)| binder.map(|binder| (slot as VarId, binder)))
                 .collect(),
             aggregate_loans: HashMap::new(),
             conversion_view_loans: HashMap::new(),

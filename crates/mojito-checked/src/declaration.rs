@@ -740,6 +740,13 @@ pub struct FunctionDeclaration {
     /// analysis classifies a retained argument place by this mask. Same
     /// order as `param_types`.
     pub param_writes: Vec<bool>,
+    /// The origin binder each `ref` parameter's clause names whose handle
+    /// is as mutable as that binder (`ref[o]` over `o: Origin[mut=m]`), the
+    /// receiver's first when the function has one, then in
+    /// `param_conventions` order. Empty when no parameter declares one: a
+    /// bare `ref`'s handle is as mutable as its inferred binder
+    /// ([`Self::handle_binder`]).
+    pub reference_binders: Vec<Option<mojito_types::origin::OriginParamId>>,
     /// A struct member's `where` clauses, one entry per clause, over the
     /// owner's and the member's binders. An instance whose arguments
     /// disprove one does not have the member. Empty on a concrete instance,
@@ -779,6 +786,24 @@ impl FunctionDeclaration {
     /// ([`ParamDecl::mutability_binders`]), in declared order.
     pub fn mutability_binders(&self) -> impl Iterator<Item = &ParamDecl> {
         ParamDecl::mutability_binders(&self.param_decls)
+    }
+
+    /// The binder whose mutability the handle of the `ref` parameter at
+    /// runtime `slot` (the receiver counted) carries: the origin binder its
+    /// clause names ([`Self::reference_binders`]), else the one a bare
+    /// `ref` infers ([`OriginParamId::reference_binder`]). `None` for a
+    /// collector and for any other convention.
+    pub fn handle_binder(&self, slot: usize) -> Option<OriginParamId> {
+        let declared = |index: usize| self.reference_binders.get(index).copied().flatten();
+        let (convention, declared) = match self.slot_parameter(slot) {
+            SlotParameter::Receiver => (self.receiver_convention, declared(0)),
+            SlotParameter::Position(position) => (
+                self.param_conventions.get(position).copied().flatten(),
+                declared(usize::from(self.has_receiver) + position),
+            ),
+            SlotParameter::Variadic | SlotParameter::KwVariadic => return None,
+        };
+        reference_handle_binder(slot, convention, declared)
     }
 
     /// Whether the compiler synthesized the function for a struct that
@@ -849,6 +874,26 @@ impl FunctionDeclaration {
         }
         overload_family(&self.lowered_name).map(|family| (family, self.source_arity()))
     }
+}
+
+/// The binder a `ref` parameter's handle is as mutable as.
+///
+/// For a parameter of `convention` at runtime `slot` (the receiver
+/// counted): `declared`, the origin binder its clause names, else the one a
+/// bare `ref` infers ([`OriginParamId::reference_binder`]).
+pub fn reference_handle_binder(
+    slot: usize,
+    convention: Option<ArgConvention>,
+    declared: Option<OriginParamId>,
+) -> Option<OriginParamId> {
+    if convention != Some(ArgConvention::Ref) {
+        return None;
+    }
+    declared.or_else(|| {
+        u32::try_from(slot)
+            .ok()
+            .map(OriginParamId::reference_binder)
+    })
 }
 
 /// Where a function declaration comes from.

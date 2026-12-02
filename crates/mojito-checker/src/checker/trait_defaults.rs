@@ -755,6 +755,7 @@ impl Checker {
                 returns_reference: sig.ref_return.is_some(),
                 param_writes: DeclarationEffect::param_writes(&sig.conventions, &sig.ref_params),
                 availability: sig.availability.clone(),
+                reference_binders: DeclarationEffect::reference_binders(sig.handle_binders()),
             },
         );
         let info = self.structs.get_mut(name).ok_or_else(|| {

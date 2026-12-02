@@ -790,11 +790,11 @@ impl<'a> Flatten<'a> {
     /// The type of a reference to `place` as mutable as `wanted` and the
     /// place allow: a `read` parameter's storage, or a place reached
     /// through an immutable reference, lends an immutable one, and a place
-    /// rooted at the frame's own bare `ref` parameter lends that
-    /// parameter's inferred mutability, which a call binds, as upstream's
-    /// `ref` binds its operand's own mutability.
+    /// rooted at the frame's own `ref` parameter lends that parameter's
+    /// binder's mutability (`handle_binders`), which a call binds,
+    /// as upstream's `ref` binds its operand's own mutability.
     fn place_handle_ty(&self, place: &MirPlace, wanted: mojito_types::origin::Mutability) -> Ty {
-        use mojito_types::origin::{Mutability, OriginParamId};
+        use mojito_types::origin::Mutability;
         let binds_root = self.f.binds_reference(place.root);
         let immutable_root = binds_root
             && matches!(
@@ -806,8 +806,8 @@ impl<'a> Flatten<'a> {
             || wanted == Mutability::Immutable
         {
             Mutability::Immutable
-        } else if self.reference_binders.contains(&place.root) {
-            Mutability::Param(OriginParamId::reference_binder(place.root))
+        } else if let Some(&binder) = self.handle_binders.get(&place.root) {
+            Mutability::Param(binder)
         } else {
             wanted
         };

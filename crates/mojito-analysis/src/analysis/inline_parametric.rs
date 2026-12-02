@@ -484,11 +484,13 @@ struct InstanceKey {
 }
 
 /// Where an inlined call stands: its index in the caller's block, the
-/// register it defines, and its raise edge.
+/// register it defines, its raise edge, and the binder each of its
+/// callee's `ref` parameter handles carries ([`Inlinable::handle_binders`]).
 struct CallSite {
     index: usize,
     dest: Reg,
     raises: Option<Raises>,
+    handle_binders: Vec<Option<OriginParamId>>,
 }
 
 /// A call [`Inliner::inlinable`] inlines: the register it defines, its
@@ -504,6 +506,10 @@ struct Inlinable<'c> {
     /// `kgen.source_loc` sites report ([`extend_source_locations`]).
     inline: InlineLevel,
     bindings: Vec<Binding>,
+    /// The binder each `ref` parameter's handle is as mutable as, per
+    /// slot ([`MirFunctionDeclaration::handle_binder`]), which the splice
+    /// binds to its argument's ([`argument_mutabilities`]).
+    handle_binders: Vec<Option<OriginParamId>>,
     dropped: bool,
     closures: Vec<(VarId, Reg)>,
     /// The [`FreshSplices::rebinds`] the splice adds to the caller's.
@@ -976,6 +982,7 @@ impl<'c> Inliner<'_, 'c> {
                 mut callee,
                 inline,
                 mut bindings,
+                handle_binders,
                 dropped,
                 closures,
                 rebinds,
@@ -1011,6 +1018,7 @@ impl<'c> Inliner<'_, 'c> {
                             index,
                             dest,
                             raises,
+                            handle_binders,
                         },
                         &callee,
                         (&bindings, &closures),
@@ -1424,6 +1432,9 @@ impl<'c> Inliner<'_, 'c> {
             return None;
         }
         Some(Inlinable {
+            handle_binders: (0..callee.n_params)
+                .map(|slot| declaration.handle_binder(slot))
+                .collect(),
             rebinds: parametric_rebinds(&callee, declaration, owner.as_ref()),
             clean: full.fresh_splices.is_none() && self.callees.is_program_body(&target),
             dest,
@@ -1830,6 +1841,7 @@ impl<'c> Inliner<'_, 'c> {
             index,
             dest,
             ref raises,
+            ref handle_binders,
         } = *site;
         let mut after = caller.instrs.split_off(index + 1);
         caller.instrs.truncate(index);
@@ -1892,7 +1904,7 @@ impl<'c> Inliner<'_, 'c> {
                 })
                 .unwrap_or_default(),
         );
-        for (id, mutability) in argument_mutabilities(function, bindings)
+        for (id, mutability) in argument_mutabilities(function, bindings, handle_binders)
             .into_iter()
             .chain(pointer_mutabilities(function, callee, bindings, dest))
         {
@@ -3057,16 +3069,18 @@ fn bound_mutabilities<'t>(
         .collect()
 }
 
-/// The inferred mutability binder of each `ref` parameter
-/// ([`OriginParamId::reference_binder`]) bound to the mutability of the
-/// reference its argument is reached through, as upstream infers
-/// `Origin[mut=m]` from the argument: a body reference reached through the
-/// parameter that its returned references do not spell still binds. A
-/// place is reached through a reference when its root is one of `caller`'s
-/// `ref` bindings, and a handle always is.
+/// The binder each `ref` parameter's handle is as mutable as
+/// (`handle_binders`: the origin binder its clause names, else
+/// [`OriginParamId::reference_binder`]) bound to the mutability of the
+/// reference its argument is reached through, as upstream's solve binds
+/// `Origin[mut=m]` from the capability the argument lends: a body
+/// reference reached through the parameter that its returned references
+/// do not spell still binds. A place is reached through a reference when
+/// its root is one of `caller`'s `ref` bindings, and a handle always is.
 fn argument_mutabilities(
     caller: &MirFunction,
     bindings: &[Binding],
+    handle_binders: &[Option<OriginParamId>],
 ) -> HashMap<OriginParamId, Mutability> {
     bindings
         .iter()
@@ -3084,7 +3098,10 @@ fn argument_mutabilities(
                 Binding::Handle(source) => source.reference(),
                 _ => return None,
             };
-            let id = OriginParamId::reference_binder(u32::try_from(slot).ok()?);
+            let id = match handle_binders.get(slot).copied().flatten() {
+                Some(id) => id,
+                None => OriginParamId::reference_binder(u32::try_from(slot).ok()?),
+            };
             (reference.mutability != Mutability::Param(id)).then_some((id, reference.mutability))
         })
         .collect()

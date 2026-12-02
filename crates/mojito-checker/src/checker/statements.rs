@@ -2748,6 +2748,13 @@ impl Checker {
                         self.returned_pointer_subscript_origin(e, self_owner.as_ref())
                             .unwrap_or(supplied)
                     };
+                    let actual = self.clause_binders_at_parameters(
+                        actual,
+                        parameter_owners
+                            .iter()
+                            .copied()
+                            .chain(self_owner.as_ref().map(|place| place.root)),
+                    );
                     let parameter_origins: Vec<_> = parameter_owners
                         .iter()
                         .map(|owner| {
@@ -4452,6 +4459,13 @@ impl Checker {
                     &ref_params,
                 ),
                 availability: Vec::new(),
+                reference_binders: mojito_checked::checked::DeclarationEffect::reference_binders(
+                    ref_params.iter().map(|signature| {
+                        signature
+                            .as_ref()
+                            .and_then(mojito_types::origin::RefSig::mut_binder_origin)
+                    }),
+                ),
             },
         );
         // The body judges a returned reference against its own parameters,

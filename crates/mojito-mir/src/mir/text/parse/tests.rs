@@ -2179,6 +2179,7 @@ fn declaration_metadata_reprints_byte_identically() {
         error_ty: Some(Ty::error()),
         ref_params: vec![false, false, true],
         param_writes: vec![false, false, true],
+        reference_binders: vec![None, None, None, Some(OriginParamId(1))],
         availability: vec![GenericConstraint::WithMessage(
             Box::new(GenericConstraint::Conforms {
                 operand: ConstraintOperand::Param(ParamRef {
@@ -2239,6 +2240,7 @@ fn declaration_metadata_reprints_byte_identically() {
         error_ty: None,
         ref_params: vec![false, false, false, false, false],
         param_writes: vec![false, false, false, false, false],
+        reference_binders: Vec::new(),
         availability: Vec::new(),
         enclosing: Some("add".into()),
         region_binders: vec![ParamDecl::Value {
@@ -5705,6 +5707,7 @@ fn inc_declaration() -> MirFunctionDeclaration {
         error_ty: None,
         ref_params: vec![true],
         param_writes: vec![true],
+        reference_binders: Vec::new(),
         availability: Vec::new(),
         enclosing: None,
         region_binders: Vec::new(),

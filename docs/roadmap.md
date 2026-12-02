@@ -3145,6 +3145,10 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Probe: `assets/ok/generic_function_origin_binder.mojo`'s `first_ref`,
     returning `s[0]` over `s: Span[T, o]` as `ref[o] T`, fails the same
     way at `beeb0dfc6` (found while landing R2646).
+  - Probe: `assets/ok/origin_binder_mutable_ref_result.mojo`'s `at_span`
+    and `assets/ok/temporary_span_reference_result_store.mojo` fail the
+    same way, the returned origin `o` projected to its `element` interior
+    (found while landing R2652).
   - Found while landing R2604 (2026-11-26).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -11663,44 +11667,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     Filling it where `checker/trait_defaults.rs` records the wrapper's
     sites would let those rows go too.
   - Found while landing R630 (2026-10-13).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R2652 The MIR types a declared `ref[o]` handle over the synthetic
-  reference binder, not `o`'s `mut=` binder**
-
-  The checked types of a `ref[o]` parameter or receiver read `o`'s own
-  `mut=` binder, but the MIR lends the handle register
-  `Mutability::Param(OriginParamId::reference_binder(slot))`. The inliner
-  binds the two from different facts.
-  - Probe: `Pointer(to=self.get()).unsafe_origin_cast[origin_of(self)]()[]`
-    returned at `ref[self] Int` from `def whole[m: Bool, //, o:
-    Origin[mut=m]](ref[o] self)`, over `def get(ref self) -> ref[self.x]
-    Int`, then `r = 9` through `ref r = w.whole()`. It fails verification
-    after `inline-parametric`: "MIR function 'W.whole': MakeRef destination
-    recovers permission unavailable through its source capability". The
-    pin prints `9`, and so does Mojito with `MOJITO_PRE_ELABORATION=0` or a
-    bare `ref self` on `whole`.
-  - In that MIR, `whole`'s receiver register is `mutability_param(65536)`,
-    and the reference `get` returns from it is `mutability_param(1)`.
-  - `ParameterKinds::of` (`mir/call_addresses.rs`) and `lower_fn`'s
-    `inferred` vector (`mir.rs`) mark every `ArgConvention::Ref` parameter
-    inferred, a declared `ref[o]` included.
-  - Sites: `inferred_reference_parameters` and `reference_binders`
-    (`mir.rs`, `mir/nested.rs`), `place_handle_ty` (`mir/calls.rs`),
-    `ParameterKinds::inferred` and `place_mutability`
-    (`mir/call_addresses.rs`), and `argument_mutabilities`
-    (`analysis/inline_parametric.rs`).
-  - Lever: a declared clause's handle lends `Param` of its origin's
-    `mut=` binder, read from the checked declaration. Only a bare `ref`
-    keeps the synthetic id, until R2516 removes it.
-  - R2516 makes every bare `ref` a declared one. A prototype of it failed
-    `pointer_to_reference_call` and `pack_element_rebind` here.
-  - Test: `tests/compiler_test.rs`'s `returned("T.at")` assertions pin
-    `reference_binder(0)`. So does
-    `tests/mir_passes/automatic-inline/ref_result_pointer_binder_inlined`,
-    which spells `mutability_param(65537)`.
-  - Found while planning R2516 (2026-11-26).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

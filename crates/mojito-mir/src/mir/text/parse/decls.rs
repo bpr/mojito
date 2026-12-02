@@ -772,6 +772,27 @@ impl Decoder {
             .ok()
             .and_then(|value| self.inline_level(value))
             .unwrap_or_default();
+        // Schema 1.248 names the origin binder a `ref` parameter's clause
+        // makes its handle as mutable as; an older artifact names none.
+        let reference_binders = self
+            .field(fields, "reference_binders")
+            .ok()
+            .and_then(|value| self.list(value).ok())
+            .map(|values| {
+                values
+                    .iter()
+                    .map(|value| {
+                        let inner = self.option_value(Some(value))?;
+                        if let Some(Origin::Param(id)) = self.origin(inner) {
+                            Some(id)
+                        } else {
+                            self.error(inner.span, "expected `origin_param(N)`");
+                            None
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         // Schema 1.70 marks a function the compiler synthesized.
         let provenance = if self
             .field(fields, "synthesized")
@@ -833,6 +854,7 @@ impl Decoder {
                 "region_binders",
                 "inline",
                 "synthesized",
+                "reference_binders",
             ],
         );
         Some(MirFunctionDeclaration {
@@ -859,6 +881,7 @@ impl Decoder {
             error_ty,
             ref_params,
             param_writes,
+            reference_binders,
             availability,
             enclosing,
             region_binders,

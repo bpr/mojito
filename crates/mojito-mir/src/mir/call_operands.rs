@@ -324,6 +324,7 @@ mod tests {
             error_ty: None,
             ref_params: vec![true, false],
             param_writes: vec![true, false],
+            reference_binders: Vec::new(),
             availability: Vec::new(),
             enclosing: None,
             region_binders: Vec::new(),

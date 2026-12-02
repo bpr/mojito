@@ -5773,9 +5773,26 @@ pub struct DeclarationEffect {
     /// hold under an instance's arguments leaves the member out of that
     /// instance.
     pub availability: Vec<mojito_types::types::GenericConstraint>,
+    /// The origin binder each `ref` parameter's clause names whose handle
+    /// is as mutable as that binder ([`mojito_types::origin::RefSig::mut_binder_origin`]),
+    /// per runtime parameter, the receiver first when the declaration has
+    /// one. Empty when no parameter declares one.
+    pub reference_binders: Vec<Option<mojito_types::origin::OriginParamId>>,
 }
 
 impl DeclarationEffect {
+    /// [`Self::reference_binders`] from each parameter's binder, empty
+    /// when none has one.
+    pub fn reference_binders(
+        binders: impl IntoIterator<Item = Option<mojito_types::origin::OriginParamId>>,
+    ) -> Vec<Option<mojito_types::origin::OriginParamId>> {
+        let binders: Vec<_> = binders.into_iter().collect();
+        if binders.iter().all(Option::is_none) {
+            return Vec::new();
+        }
+        binders
+    }
+
     /// The `param_writes` mask of a declaration from its parameter
     /// conventions and checked `ref` contracts (aligned, receiver excluded).
     pub fn param_writes(

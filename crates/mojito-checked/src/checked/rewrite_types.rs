@@ -1334,6 +1334,7 @@ impl RewriteTypes for DeclarationEffect {
             returns_reference: _,
             param_writes: _,
             availability: _,
+            reference_binders: _,
         } = self;
         error.rewrite_types(rewrite);
     }

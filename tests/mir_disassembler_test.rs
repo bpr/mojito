@@ -231,6 +231,7 @@ fn metadata_program() -> MirProgram {
             error_ty: None,
             ref_params: vec![false, false],
             param_writes: vec![false, false],
+            reference_binders: Vec::new(),
             availability: Vec::new(),
             enclosing: None,
             region_binders: Vec::new(),

@@ -636,6 +636,14 @@ fn write_declarations(output: &mut String, declarations: &[MirFunctionDeclaratio
                     .is_synthesized()
                     .then(|| ("synthesized", "true".to_string())),
             )
+            .chain((!declaration.reference_binders.is_empty()).then(|| {
+                (
+                    "reference_binders",
+                    list(declaration.reference_binders.iter().map(|binder| {
+                        option(binder.map(|id| positional("origin_param", &id.0.to_string())))
+                    })),
+                )
+            }))
             .collect::<Vec<_>>(),
         );
         write!(output, "    {value}").unwrap();

@@ -224,6 +224,36 @@ impl Checker {
         }
     }
 
+    /// `origin` with the clause binder of each `ref[o]` parameter among
+    /// `owners` read at that parameter's place: inside the body the binding's
+    /// origin is `o` ([`Self::register_reference_clause_binder`]), the one
+    /// origin a return contract names by the parameter (`ref[self]`).
+    pub(in crate::checker) fn clause_binders_at_parameters(
+        &self,
+        origin: mojito_types::origin::Origin,
+        owners: impl IntoIterator<Item = mojito_types::origin::OwnerId>,
+    ) -> mojito_types::origin::Origin {
+        use mojito_types::origin::{Origin, OriginPlace};
+        let places: HashMap<_, _> = owners
+            .into_iter()
+            .filter_map(|root| {
+                self.reference_parameter_binders.get(&root).map(|&(id, _)| {
+                    (
+                        id,
+                        Origin::Place(OriginPlace {
+                            root,
+                            path: Vec::new(),
+                        }),
+                    )
+                })
+            })
+            .collect();
+        if places.is_empty() {
+            return origin;
+        }
+        super::subst::substitute_origin_params(origin, &|id| places.get(&id).cloned())
+    }
+
     pub(in crate::checker) fn lookup_reference_parameter(
         &self,
         name: &str,

@@ -8,6 +8,19 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A declared `ref[o]` receiver or parameter over `o: Origin[mut=m]` now
+  lends, in the MIR, a handle as mutable as `o`, as its checked body types
+  it, where it lent the binder a bare `ref` infers; a call's inlined body
+  binds `o`'s mutability to the capability its argument lends. A `return`
+  through such a binding's `origin_of(self)` cast is accepted at
+  `ref[self]` and `ref[o]`. `Pointer(to=self.get()).unsafe_origin_cast
+  [origin_of(self)]()[]` returned from `def whole[m: Bool, //, o:
+  Origin[mut=m]](ref[o] self) -> ref[self] Int` was rejected as escaping
+  its origin, then failed MIR verification ("MakeRef destination recovers
+  permission unavailable"), where the pin prints `9` for `ref r =
+  w.whole(); r = 9`. MIR text moves to 1.248, whose declarations carry the
+  binder (`reference_binders`), and the package format to
+  `mojito-package 316` (R2652).
 - A function value whose bracket leaves an origin binder unspelled
   (`comptime plus_six = first[n=6]`, `var f = g[6]`) is now rejected with
   the pin's "failed to infer parameter 'o'"; only `_`, `...`, or an
