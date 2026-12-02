@@ -1371,7 +1371,7 @@ impl Checker {
                 contract.target = function.symbol.to_string();
                 if !function.is_bare() {
                     contract.param_decls = self
-                        .function_symbol_signature(&span, &function.symbol)
+                        .function_symbol_signature(&function.symbol)
                         .as_ref()
                         .and_then(Ty::as_generic_func)
                         .map(|generic| generic.decls.clone())
@@ -1418,7 +1418,7 @@ impl Checker {
     ) -> Vec<TyArg> {
         let open = value.as_generic_func().map(|generic| &generic.decls);
         let declared = self
-            .function_symbol_signature(span, &function.symbol)
+            .function_symbol_signature(&function.symbol)
             .as_ref()
             .and_then(Ty::as_generic_func)
             .map(|generic| generic.decls.clone());

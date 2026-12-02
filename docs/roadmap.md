@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2810**.
+Next free ID: **R2812**.
 
 ## Ordered Work
 
@@ -1319,6 +1319,27 @@ Track: `native`.
 
 The ABI-bump collector is last whatever else moves, because it batches every
 change that needs a new `MJRT_ABI_VERSION`.
+
+- [ ] **R2811 A union with a payload-less case cannot be copied
+  natively**
+
+  `t.copy()` over `union Token(Copyable)` with `case integer(Int)` and
+  `case eof()` fails native IR verification with "Function call has
+  incorrect type: argument count mismatch", where the VM and the pin run
+  it.
+  - `eof()`'s payload is the empty `Tuple`, so `Token.copy`'s
+    `value.copy` of `variant([Int, Tuple[]])` reaches the empty pack's
+    copy, whose native call takes the wrong number of arguments.
+  - A union whose every case carries a payload (`case flag(Bool)`) copies
+    natively, so the empty `Tuple` copy is the gap.
+  - Probe: `var t = Token.integer(1); var c = t.copy()` over the union
+    above, run with `--backend pliron`.
+  - Probe: `assets/extensions/ok/union_payload_lifecycle.mojo` and
+    `assets/extensions/ok/union_case_map.mojo`, whose parity rows say
+    `exe-differential`, fail natively the same way.
+  - Found while landing R2798 (2026-12-02).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2325 The native backend's contextual-rejection test has no
   construct left that the backend rejects**
@@ -5388,24 +5409,6 @@ Track: `comptime`.
 
 Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
 
-- [ ] **R2798 A static method passed as a function parameter no longer
-  selects an overload of `map`**
-
-  `map[Scale.triple](l)` over `@staticmethod def triple(var x: Int) ->
-  Int` fails with "invalid call to 'map': no overload matches the
-  supplied arguments", where the pin runs it and
-  `assets/ok/std_iter_map.mojo` expects it to.
-  - `map[inc](l)` over a module function still runs.
-  - Regressed by 418f2fea8 (R2644): `function_symbol_signature`
-    (`checker/generics.rs`) now resolves a static's symbol to its declared
-    signature, which `call_inference.rs` reads for the function value's
-    `param_decls` and declared binders where `lookup` found none before.
-  - Probe: `assets/ok/std_iter_map.mojo`, which `scripts/focused` reports
-    failing on master.
-  - Found while landing R2659 (2026-12-02).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2791 A compile-time application binds no origin `mut=` binder
   of its callee**
 
@@ -8027,6 +8030,25 @@ fixture. Each entry's `Ledger name` is the slug `conformance/cases.tsv` uses
 for it, and an entry that waits on another names it. Five divergences are
 retained on purpose and re-probed rather than fixed; they are listed in
 [`docs/non-goals.md`](non-goals.md).
+
+- [ ] **R2810 The bundled `map` takes its function as a compile-time
+  parameter, where the pin's takes it as a run-time argument**
+
+  `map[inc](l)` runs in Mojito, where the pin (`1.3.0.dev2026111316`)
+  rejects it with "no matching function in call to 'map'".
+  - Upstream's `map(iterable, function)` takes `var function: Function`
+    over a `Function: def(var ...Element) -> ResultType` binder, and
+    `_MapIterator[Function]` stores it in a `_function` field.
+  - The bundled `map` and `_MapIterator` (`stdlib/std/iter.mojo`) still
+    declare the previous pin's `function: def(...) thin -> ResultType`
+    value parameter.
+  - Respell both as upstream declares them, then respell
+    `assets/ok/std_iter_map.mojo` as `map(l, inc)` and delete its row
+    from `conformance/assets-mojo-rejects.tsv`.
+  - Probe: `assets/ok/std_iter_map.mojo` at the pin.
+  - Found while landing R2798 (2026-12-02).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2433 A value that is not implicitly trivially copyable is copied or
   moved across a non-default address space**

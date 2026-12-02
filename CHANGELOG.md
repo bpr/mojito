@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A static method passed to a compile-time callable slot now solves the
+  slot's open binders from its signature, as a module function does.
+  `map[Scale.triple](l)` over `@staticmethod def triple(var x: Int) ->
+  Int`, and `apply[Scale.triple](4)` over `def apply[R: Copyable, //, f:
+  def(var Int) thin -> R]`, failed with "no overload matches" or a
+  mismatch against `def(Int) thin -> R`; both run again (R2798). A binder
+  solved to `String` through such a slot's result type (`map[name]` over
+  `def name(var x: Int) -> String`) is no longer rejected with "cannot
+  bind a 'String' value yet", since the slot binds a function symbol, not
+  a string. The bundled `map[f](l)` itself is a divergence: the pin takes
+  the function as a run-time argument (R2810).
 - A `MutOrigin` binder no longer solves through the implicit view
   conversion of a place that lends only an immutable reference, as at the
   pin: the converted value's `mut=False` cannot meet the binder's fixed

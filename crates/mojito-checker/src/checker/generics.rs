@@ -1880,7 +1880,7 @@ impl Checker {
     /// generator a folded `#kgen.func.symbol` over it binds: a module
     /// function's, or the overload of a non-parametric struct's static
     /// (`S.get`) that lowers to it.
-    pub(super) fn function_symbol_signature(&self, span: &SourceSpan, symbol: &str) -> Option<Ty> {
+    pub(super) fn function_symbol_signature(&self, symbol: &str) -> Option<Ty> {
         if let Some(ty) = self.lookup(symbol) {
             return Some(ty.clone());
         }
@@ -1889,17 +1889,7 @@ impl Checker {
         )?;
         let CallableValueCandidates {
             callable, targets, ..
-        } = self
-            .callable_value_candidates(
-                span,
-                CallableValueSource::Static {
-                    owner,
-                    method,
-                    receiver: &[],
-                },
-                false,
-            )
-            .ok()??;
+        } = self.static_value_candidates(owner, method, &[])?;
         let candidates = match callable.kind() {
             TyKind::Overload(candidates) => candidates.clone(),
             _ => vec![callable],
@@ -2551,12 +2541,12 @@ impl Checker {
         source: CallableValueSource<'_>,
         record: bool,
     ) -> Result<Option<CallableValueCandidates>, TypeError> {
-        let (owner, method, receiver) = match source {
+        match source {
             CallableValueSource::Static {
                 owner,
                 method,
                 receiver,
-            } => (owner, method, receiver),
+            } => Ok(self.static_value_candidates(owner, method, receiver)),
             CallableValueSource::Binding(name) => {
                 let Some(callable) = self.lookup(name).cloned() else {
                     return Ok(None);
@@ -2579,27 +2569,34 @@ impl Checker {
                         .collect(),
                     _ => vec![Some(name.to_string())],
                 };
-                return Ok(Some(CallableValueCandidates {
+                Ok(Some(CallableValueCandidates {
                     name: name.to_string(),
                     callable,
                     targets,
-                }));
+                }))
             }
-        };
+        }
+    }
+
+    /// The statics `method` of `owner`, at the instance `receiver`
+    /// applies, read as a function value: an initializer or a static,
+    /// never an instance method. `None` when `owner` declares none.
+    fn static_value_candidates(
+        &self,
+        owner: &str,
+        method: &str,
+        receiver: &[TyArg],
+    ) -> Option<CallableValueCandidates> {
         let synthesized;
-        let signatures = match self
+        let signatures = if let Some(signatures) = self
             .structs
             .get(owner)
             .and_then(|info| info.methods.get(method))
         {
-            Some(signatures) => signatures,
-            None => match self.fieldwise_initializer_sig(owner, method) {
-                Some(signature) => {
-                    synthesized = vec![signature];
-                    &synthesized
-                }
-                None => return Ok(None),
-            },
+            signatures
+        } else {
+            synthesized = vec![self.fieldwise_initializer_sig(owner, method)?];
+            &synthesized
         };
         // An initializer's `out self` is its result, as upstream's
         // `__init__` is a function returning the struct it initializes; an
@@ -2636,15 +2633,15 @@ impl Checker {
             })
             .collect();
         let callable = match types.len() {
-            0 => return Ok(None),
+            0 => return None,
             1 => types.pop().expect("one static"),
             _ => TyKind::Overload(types).into(),
         };
-        Ok(Some(CallableValueCandidates {
+        Some(CallableValueCandidates {
             name: format!("{owner}.{method}"),
             callable,
             targets,
-        }))
+        })
     }
 
     /// `origin` folded as [`Self::fold_origin_mut_casts`] folds a type's

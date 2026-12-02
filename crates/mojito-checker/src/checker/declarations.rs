@@ -5968,11 +5968,16 @@ impl Checker {
                     }
                 }
                 // A compile-time string is carried as a literal, which no
-                // `String`-typed read of the binder materializes yet.
-                if solved
-                    .kind()
-                    .as_non_pointer_struct()
-                    .is_some_and(|(name, _)| mojito_symbol::symbol::is_stdlib_string_struct(name))
+                // `String`-typed read of a value the binder types
+                // materializes yet; a function value whose signature
+                // names the binder (`f: def(Int) thin -> R`) is a symbol.
+                if !matches!(ty.kind(), TyKind::Func(_) | TyKind::GenericFunc(_))
+                    && solved
+                        .kind()
+                        .as_non_pointer_struct()
+                        .is_some_and(|(name, _)| {
+                            mojito_symbol::symbol::is_stdlib_string_struct(name)
+                        })
                 {
                     return Err(TypeError::Unsupported(format!(
                         "value parameter '{}' typed by '{}' cannot bind a 'String' value yet",
