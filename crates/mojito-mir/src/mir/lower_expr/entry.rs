@@ -510,6 +510,11 @@ impl<'a> Flatten<'a> {
             CheckedOp::Member { object, .. } | CheckedOp::Index { object, .. } => {
                 self.place_root_binding(*object)
             }
+            CheckedOp::Variant {
+                op: mojito_checked::checked::VariantOp::Project { .. },
+                operands,
+                ..
+            } => self.place_root_binding(*operands.first()?),
             _ => node.binding,
         }
     }

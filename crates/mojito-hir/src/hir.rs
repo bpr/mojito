@@ -636,26 +636,32 @@ impl Lower {
                 let mut place = self.checked_place(base)?;
                 let ty = node.place_ty.clone()?;
                 let base_ty = place.ty.clone();
-                // A subscript-shaped Variant projection (`storage[T]` on a
-                // field, `v[String]`) is the tagged payload place.
-                let variant_index =
-                    node.adjustments
-                        .iter()
-                        .find_map(|adjustment| match adjustment {
-                            SemanticAdjustment::VariantProject { index, .. } => Some(index.clone()),
-                            _ => None,
-                        });
                 // A type-keyed accessor's key is an attribute: its place is
                 // the accessor's reference result, never a projection.
-                let kind = match (variant_index, index) {
-                    (Some(index), _) => HirPlaceProjectionKind::Variant(index),
-                    (None, mojito_checked::checked::CheckedParamArg::Value(index)) => {
-                        HirPlaceProjectionKind::Index(*index)
-                    }
-                    (None, _) => return None,
+                let mojito_checked::checked::CheckedParamArg::Value(index) = index else {
+                    return None;
                 };
                 place.projections.push(HirPlaceProjection {
-                    kind,
+                    kind: HirPlaceProjectionKind::Index(*index),
+                    base_ty,
+                    ty: ty.clone(),
+                });
+                place.ty = ty;
+                Some(place)
+            }
+            // A storage's payload projection (`storage[T]` on a field,
+            // `v[String]`) is the tagged payload place.
+            CheckedOp::Variant {
+                op: mojito_checked::checked::VariantOp::Project { index, .. },
+                operands,
+                ..
+            } => {
+                let base = self.checked.expression(*operands.first()?)?;
+                let mut place = self.checked_place(base)?;
+                let ty = node.place_ty.clone()?;
+                let base_ty = place.ty.clone();
+                place.projections.push(HirPlaceProjection {
+                    kind: HirPlaceProjectionKind::Variant(index.clone()),
                     base_ty,
                     ty: ty.clone(),
                 });

@@ -189,7 +189,8 @@ impl<'a> Node<'a> {
             .map(|child| Self::new(child, self.tables))
     }
 
-    /// The object of a member read, subscript, method call, or slice.
+    /// The object of a member read, subscript, method call, or slice, or
+    /// the storage of a variant payload projection.
     pub(super) fn object(self) -> Option<Self> {
         match self.op() {
             CheckedOp::Member { object, .. }
@@ -197,6 +198,11 @@ impl<'a> Node<'a> {
             | CheckedOp::MethodCall { object, .. }
             | CheckedOp::Slice { object, .. }
             | CheckedOp::MultiIndex { object, .. } => self.operand_of(*object),
+            CheckedOp::Variant {
+                op: mojito_checked::checked::VariantOp::Project { .. },
+                operands,
+                ..
+            } => self.operand_of(*operands.first()?),
             _ => None,
         }
     }
@@ -219,14 +225,16 @@ impl<'a> Node<'a> {
     }
 
     /// The positional arguments of a call, invocation, or method call, or
-    /// the operands of a builtin MLIR op or an address builtin.
+    /// the operands of a builtin MLIR op, an address builtin, or a variant
+    /// storage op.
     pub(super) fn args(self) -> Vec<Self> {
         match self.op() {
             CheckedOp::Call { args, .. }
             | CheckedOp::Invoke { args, .. }
             | CheckedOp::MethodCall { args, .. }
             | CheckedOp::Mlir { operands: args, .. }
-            | CheckedOp::Address { operands: args, .. } => args
+            | CheckedOp::Address { operands: args, .. }
+            | CheckedOp::Variant { operands: args, .. } => args
                 .iter()
                 .filter_map(|argument| self.operand_of(*argument))
                 .collect(),

@@ -442,7 +442,8 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `SemanticAdjustment::SpelledConstruction`. `infer_variant_storage_method`
   is the `__VariantStorage` primitive's operation dispatch (`isa`, `set`,
   `unwrap`/`unsafe_unwrap`, `replace`/`unsafe_replace`, and an `enum`'s
-  `get_discriminant`), reachable only
+  `get_discriminant`), each recorded as the `VariantOp` the call is
+  (`Checker::record_variant_op`), reachable only
   on a `TyKind::Variant` receiver (the bundled `Variant`'s `_storage` field)
   through `infer_method_call`, which the parameterized `Invoke(Member)`
   spelling and the ordinary method call both dispatch to after the static
@@ -1145,7 +1146,8 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `reflect[T].field_ref[idx](s)` call by `CheckedOp::FieldRef { base,
   step }` from `NodeFacts::reflected_field`, and installs the op the check
   decided an occurrence is, `NodeFacts::operation` (a `DecidedOp`,
-  recorded by `Checker::{record_mlir_op, record_address_op}`,
+  recorded by `Checker::{record_mlir_op, record_address_op,
+  record_variant_op}`,
   `checker/node_facts.rs`), over the syntax op's operands
   (`DecidedOp::{operands, install}`: a call's arguments, a member read's
   object, a storage method's receiver and arguments):
@@ -1158,7 +1160,14 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `__get_address_as_owned_value` and its discard,
   `__get_address_as_uninit_lvalue`) or an `__UninitStorage[T]` operation,
   which MIR's `Flatten::address_expr` (`lower_expr/address_op.rs`) lowers
-  and `Flatten::write_uninit_lvalue` stores through; `expression_node` sets a fresh-value op's
+  and `Flatten::write_uninit_lvalue` stores through, and `CheckedOp::Variant
+  { op: VariantOp, operands, result }`, a `__VariantStorage` or
+  `__EnumStorage` construction, method, or projection (`VariantOp::operands`
+  takes an invocation's receiver from its callee's member read), whose
+  `VariantOp::attributes` the capture and binder analyses read, which MIR's
+  `Flatten::variant_expr` (`lower_expr/variant_op.rs`) lowers, and whose
+  projection is a place (`Node::{variant_projection,
+  variant_payload_place}`, `hir.rs`'s `checked_place`); `expression_node` sets a fresh-value op's
   `result` field, a `ResultConvention`, from `NodeFacts::{indirect_result,
   register_passable_result}` (`result_convention`), which
   `CheckedOp::{result, with_result}` and MIR's
@@ -2128,7 +2137,8 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   and compile-time arguments off the handle too. An expression none of
   the five families takes is one explicit `Unsupported` boundary. `expr_call.rs` owns direct calls (`call_expr`,
   `checked_construction`, `direct_call`) and callable-value invocations (`invoke_expr`,
-  `variant_operation`, `parameterized_method_call`); `expr_method.rs` owns
+  `parameterized_method_call`); `variant_op.rs` owns the variant storage
+  ops (`variant_expr`); `expr_method.rs` owns
   method calls (`method_call_expr`, its value and storage special forms,
   `ordinary_method_call`, which a lone struct operator also lowers
   through, `reflected_operator_call`, a reflected operator's call with its

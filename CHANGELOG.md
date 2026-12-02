@@ -8,6 +8,20 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The variant storage operations are now the op of the node that spells
+  them, `CheckedOp::Variant { op: VariantOp, operands, result }`,
+  installed in place of the call or subscript as upstream works its
+  `!kgen.variant` storage by ops rather than method calls. A
+  `__VariantStorage` or `__EnumStorage` construction (`Make`, and
+  `MakeInitWith` for `init_with=`), `get_discriminant` (`Tag`), `isa`
+  (`Is`), `unsafe_get` (`Get`), `set`, `unwrap`/`unsafe_unwrap` (`Take`),
+  `replace`/`unsafe_replace` (`Replace`), and the `storage[T]` projection
+  (`Project`, a place) take the storage and payload as operands. The
+  eight adjustments `ConstructVariant`, `ConstructVariantInitWith`,
+  `VariantTag`, `VariantIs`, `VariantProject`, `VariantSet`,
+  `VariantTake`, and `VariantReplace` are gone. Output is unchanged. The
+  package format is `mojito-package 308` (R2716).
+
 - The address builtins and the inline-storage operations are now the op
   of the node that spells them, `CheckedOp::Address { op: AddressOp,
   operands, result }`, installed in place of the call as upstream's parser

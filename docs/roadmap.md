@@ -10525,28 +10525,6 @@ new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
-- [ ] **R2716 Variant operations are adjustments on method calls**
-
-  `Variant`'s tag read, `isa`, projection, set, take, replace, and
-  construction are method calls carrying one of eight `Variant*`
-  adjustments. Upstream's are `pop.variant.*` ops.
-  - The lever: a `Variant(VariantOp, operands)` op with its alternatives
-    and index, replacing the call op through R2717's mechanism (plan C2h).
-  - Not here: moving `Variant` out of `TyKind` into the library, which is
-    planned with Redesign G.
-  - Deletes `ConstructVariant`, `ConstructVariantInitWith`, `VariantTag`,
-    `VariantIs`, `VariantProject`, `VariantSet`, `VariantTake`, and
-    `VariantReplace`.
-  - Sites:
-    - `checker/inference.rs` (12);
-    - `mir/lower_expr/expr_call.rs` (16);
-    - `lower_stmt.rs`'s `variant_projection_index` (6);
-    - `hir.rs:642`.
-  - Done when the eight variants are gone, and `emit-mir` of the 14
-    `Variant[` fixtures is unchanged.
-  - Depends on R2717, which builds the replacing mechanism.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2718 A call's selected callee and application are adjustments
   beside its op**
 
@@ -12983,11 +12961,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     where upstream's `_DefaultVariantStorage` writes in place through
     `unsafe_ptr[T]().unsafe_write(init_with=)` and destroys through
     `unsafe_ptr[T]().unsafe_deinit_pointee_with(deinit_func)`.
-  - Probe (from R754): a projection of the intrinsic storage by type
-    (`self._storage[T]`, the `VariantProject` adjustment) keeps `T` as the
-    `CheckedOp::Index` index node, where the bundled `Variant`'s
-    `v[T]` now carries it as its accessor's attribute, as a call to the
-    library struct's `__getitem_param__[T]` would.
   - Found while landing `enum` (2026-10-25).
   - Depends on R1392 (`pop` ops in `__mlir_op`), R221
     (`Pointer.unsafe_bitcast`), and R1316 (`!kgen.pointer` values).

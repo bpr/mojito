@@ -283,12 +283,13 @@ impl Checker {
                     let alternatives = alternatives.clone();
                     let (index, alternative) =
                         self.variant_alternative(&alternatives, std::slice::from_ref(&arg))?;
-                    self.record_at(place.source_span()).adjustment = Some(Box::new(
-                        mojito_checked::checked::SemanticAdjustment::VariantProject {
+                    self.record_variant_op(
+                        place.source_span(),
+                        mojito_checked::checked::VariantOp::Project {
                             alternatives,
                             index,
                         },
-                    ));
+                    );
                     if let ExprKind::Identifier(name) = &object.kind
                         && let Some(owner) = self.lookup_owner(name)
                     {

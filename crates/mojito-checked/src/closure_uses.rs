@@ -1021,6 +1021,11 @@ fn binder_uses(tables: &CheckedTables, def: &CheckedDef, in_scope: &BinderScope)
                 if let CheckedOp::Mlir { op, .. } = &expression.op {
                     exprs.extend(op.attributes().into_iter().cloned());
                 }
+                if let CheckedOp::Variant { op, .. } = &expression.op {
+                    let (spelled, indices) = op.attributes();
+                    types.extend(spelled.into_iter().cloned());
+                    exprs.extend(indices.into_iter().cloned());
+                }
             }
         }
         WalkResult::Advance

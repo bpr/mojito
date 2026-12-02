@@ -674,8 +674,8 @@ impl<'a> Flatten<'a> {
     }
 
     /// Lower `node` by its op when that op is a call, an invocation, a
-    /// method call, a builtin MLIR op, an address builtin, or a callable
-    /// type application:
+    /// method call, a builtin MLIR op, an address builtin, a variant
+    /// storage op other than a projection, or a callable type application:
     /// `None` for any other op, which another family lowers.
     fn call_family(&mut self, node: Node<'a>) -> Option<Reg> {
         let checked = node.checked;
@@ -706,6 +706,11 @@ impl<'a> Flatten<'a> {
             CheckedOp::Address { op, .. } => {
                 self.with_write_backs(|this| this.address_expr(node, op))
             }
+            CheckedOp::Variant {
+                op,
+                result: Some(_),
+                ..
+            } => self.with_write_backs(|this| this.variant_expr(node, op)),
             _ => return None,
         })
     }
@@ -739,11 +744,11 @@ impl<'a> Flatten<'a> {
         }
         Some(match node.op() {
             CheckedOp::Member { field, .. } => self.member_expr(node, node.object()?, field),
-            // A variant projection spelled with a struct-name index
-            // (`v[String]`).
-            CheckedOp::Index { .. } if variant_projection(node.checked) => {
-                self.variant_project_index(node, node.object()?)
-            }
+            // A storage's payload projection (`storage[T]`).
+            CheckedOp::Variant {
+                op: op @ mojito_checked::checked::VariantOp::Project { .. },
+                ..
+            } => self.variant_expr(node, op),
             CheckedOp::Index { .. } if let Some(contract) = node.type_keyed_accessor_call() => {
                 self.type_keyed_accessor_read(node, node.object()?, contract)
             }
@@ -1178,17 +1183,6 @@ impl<'a> Flatten<'a> {
             Vec::new(),
         )
     }
-}
-
-/// Whether type application node `node` projects a `Variant` alternative
-/// (`v[T]`), a place rather than a callable value.
-fn variant_projection(node: &CheckedExpr) -> bool {
-    node.adjustments.iter().any(|adjustment| {
-        matches!(
-            adjustment,
-            mojito_checked::checked::SemanticAdjustment::VariantProject { .. }
-        )
-    })
 }
 
 /// The struct instance a static read through a parametric struct is a

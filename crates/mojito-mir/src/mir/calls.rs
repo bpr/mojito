@@ -2785,11 +2785,18 @@ impl<'a> Flatten<'a> {
         let subscript_view = matches!(
             source.op(),
             CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. } | CheckedOp::Slice { .. }
-        );
+        ) || source.variant_projection().is_some();
         let call_temporary = self.allow_argument_anchors
             && matches!(
                 source.op(),
-                CheckedOp::Call { .. } | CheckedOp::MethodCall { .. } | CheckedOp::Address { .. }
+                CheckedOp::Call { .. }
+                    | CheckedOp::MethodCall { .. }
+                    | CheckedOp::Address { .. }
+                    | CheckedOp::Variant {
+                        op: mojito_checked::checked::VariantOp::Make { .. }
+                            | mojito_checked::checked::VariantOp::MakeInitWith { .. },
+                        ..
+                    }
             );
         // A converted temporary's view is already bound to its
         // `$conv_view_r` slot by the conversion lowering; a second anchor
@@ -3227,7 +3234,7 @@ impl<'a> Flatten<'a> {
         let projected = match expression.op() {
             CheckedOp::Member { .. } => true,
             CheckedOp::Index { .. } => expression.call_contract().is_none(),
-            _ => false,
+            _ => expression.variant_projection().is_some(),
         };
         if !projected || expression.is_fresh_temporary() || rooted_in_temporary(expression) {
             return None;
@@ -3348,10 +3355,11 @@ impl<'a> Flatten<'a> {
 /// in a fresh temporary rather than in a place or a returned reference.
 fn rooted_in_temporary(expression: Node<'_>) -> bool {
     let mut node = expression;
-    while matches!(
+    while (matches!(
         node.op(),
         CheckedOp::Member { .. } | CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }
-    ) && node.reference_result().is_none()
+    ) || node.variant_projection().is_some())
+        && node.reference_result().is_none()
     {
         match node.object() {
             Some(object) => node = object,

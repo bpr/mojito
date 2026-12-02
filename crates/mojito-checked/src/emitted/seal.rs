@@ -386,7 +386,17 @@ impl<'a> Seal<'a> {
     /// still emitted slots.
     fn shape_expression(&self, node: &EmittedExpr, op: &CheckedOp, facts: &NodeFacts) -> CheckedOp {
         if let Some(decided) = &facts.operation {
-            let Some(operands) = decided.operands(op) else {
+            let member_object = |callee: CheckedNodeId| match self
+                .emitted
+                .expressions
+                .get(callee.0 as usize)?
+                .op
+                .as_ref()?
+            {
+                CheckedOp::Member { object, .. } => Some(*object),
+                _ => None,
+            };
+            let Some(operands) = decided.operands(op, member_object) else {
                 self.unsealed.borrow_mut().miss(Some(&node.at));
                 return op.clone();
             };

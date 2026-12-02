@@ -223,12 +223,6 @@ impl<'a> Flatten<'a> {
         }
     }
 
-    /// Read `Variant` projection node `e`, `object[T]`.
-    pub(super) fn variant_project_index(&mut self, e: Node<'a>, object: Node<'a>) -> Reg {
-        let place = self.place(object);
-        self.variant_payload_read(e, place)
-    }
-
     /// Read type-keyed subscript node `e`, `object[T]`: the accessor call
     /// `contract` selected (`v.__getitem_param__[T]()`) on `object`, with no
     /// run-time arguments; the receiver is passed as the accessor binds it
@@ -599,12 +593,17 @@ impl<'a> Flatten<'a> {
         Some(self.copy_boundary(e, loaded, Some(root)))
     }
 
-    /// Load the payload `Variant` projection node `node` selects out of the
-    /// variant at `place`.
-    fn variant_payload_read(&mut self, e: Node<'a>, mut place: MirPlace) -> Reg {
+    /// Load the payload of alternative `index` of the variant at `place`,
+    /// whose alternatives are `alternatives`, as projection node `e` reads
+    /// it ([`mojito_checked::checked::VariantOp::Project`]).
+    pub(super) fn variant_payload_read(
+        &mut self,
+        e: Node<'a>,
+        mut place: MirPlace,
+        index: mojito_types::types::VariantIndex,
+        alternatives: &[Ty],
+    ) -> Reg {
         let node = e.checked;
-        let (index, alternatives) =
-            variant_project(node).expect("checked Variant projection carries a tag");
         if place.root_ty.is_none() {
             place.root_ty = Some(TyKind::Variant(alternatives.to_vec()).into());
         }
@@ -648,20 +647,6 @@ impl<'a> Flatten<'a> {
         });
         none
     }
-}
-
-/// The alternative index and alternatives of the `Variant` projection
-/// `node` records, if any.
-fn variant_project(node: &CheckedExpr) -> Option<(mojito_types::types::VariantIndex, &[Ty])> {
-    node.adjustments
-        .iter()
-        .find_map(|adjustment| match adjustment {
-            SemanticAdjustment::VariantProject {
-                index,
-                alternatives,
-            } => Some((index.clone(), alternatives.as_slice())),
-            _ => None,
-        })
 }
 
 /// The slice literals multi-subscript or slice node `node` records.

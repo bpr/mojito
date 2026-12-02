@@ -1087,10 +1087,11 @@ impl<'a> Flatten<'a> {
         if let Some(place) = lent {
             return self.lent_chain_middle(operand, place, first);
         }
-        let place = matches!(
+        let place = (matches!(
             operand.op(),
             CheckedOp::Identifier(_) | CheckedOp::Member { .. } | CheckedOp::Index { .. }
-        ) && !operand.is_fresh_temporary();
+        ) || operand.variant_projection().is_some())
+            && !operand.is_fresh_temporary();
         if place && !first {
             return if is_field_chain(operand) {
                 ChainMiddle::Place(operand)

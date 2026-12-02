@@ -10,7 +10,7 @@
 
 use super::Checker;
 use super::emit::EvaluationMark;
-use mojito_checked::checked::{AddressOp, DecidedOp, MlirOpKind, NodeFacts};
+use mojito_checked::checked::{AddressOp, DecidedOp, MlirOpKind, NodeFacts, VariantOp};
 use mojito_common::token::SourceSpan;
 use std::cell::RefMut;
 
@@ -77,6 +77,27 @@ impl Checker {
     /// record.
     pub(super) fn record_address_op(&self, span: SourceSpan, op: AddressOp) {
         self.record_decided_op(span, DecidedOp::Address(op));
+    }
+
+    /// Record that the occurrence at `span` is the variant storage op
+    /// `op`, which the seal installs in place of its syntax op
+    /// ([`DecidedOp::Variant`]). It is the occurrence's one operation
+    /// record.
+    pub(super) fn record_variant_op(&self, span: SourceSpan, op: VariantOp) {
+        self.record_decided_op(span, DecidedOp::Variant(op));
+    }
+
+    /// Whether the check decided the occurrence at `span` is a variant
+    /// payload's place (`v[Int]`, `storage.unsafe_get[T]()`).
+    pub(super) fn is_variant_payload(&self, span: &SourceSpan) -> bool {
+        self.has_fact(span, |facts| {
+            matches!(
+                facts.operation.as_deref(),
+                Some(DecidedOp::Variant(
+                    VariantOp::Project { .. } | VariantOp::Get { .. }
+                ))
+            )
+        })
     }
 
     /// The address builtin the check decided the occurrence at `span` is.

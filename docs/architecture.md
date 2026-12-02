@@ -922,8 +922,9 @@ case names, storage field, case constructors, and `SumType` members link,
 check, and lower as written members do; the `StmtKind::Struct` keeps its
 `enum_cases` for diagnostics. The storage is the case-indexed
 `__EnumStorage` intrinsic (a `TyKind::Variant` its operations select by
-index: `ConstructVariant` with an `index=` literal, a `storage[id]`
-projection, and `get_discriminant()`, MIR `variant.tag`), and a case
+index: the `CheckedOp::Variant` ops `VariantOp::Make` with an `index=`
+literal, the `storage[id]` projection `VariantOp::Project`, and
+`get_discriminant()`'s `VariantOp::Tag`, MIR `variant.tag`), and a case
 without a payload is a frozen `CtValue::Variant` inside the enum's frozen
 struct. See `docs/notes/enums.md`.
 
@@ -3188,7 +3189,13 @@ upstream's `__mlir_op.X(…)` emits op `X`, or an address builtin,
 `__get_litref_as_mvalue`, `__get_address_as_owned_value` and its
 discard, `__get_address_as_uninit_lvalue` as an assignment's place, and
 the `__UninitStorage[T]` construction and methods, as upstream's parser
-emits the address builtins as builtin nodes; `Seal::shape_expression`,
+emits the address builtins as builtin nodes, or a variant storage op,
+`CheckedOp::Variant { op: VariantOp, operands, result }`, recorded by
+`Checker::record_variant_op` for a `__VariantStorage` or `__EnumStorage`
+construction, its `get_discriminant`, `isa`, `unsafe_get`, `set`,
+`unwrap`, `unsafe_unwrap`, `replace`, and `unsafe_replace` calls, and its
+`storage[T]` projection, a place, as upstream works `!kgen.variant`
+storage by ops rather than method calls; `Seal::shape_expression`,
 `DecidedOp::{operands, install}`), wraps each node in a node per implicit operation the check applied to its
 value (`CheckedOp::Implicit` over an `ImplicitOp`: an `@implicit`
 constructor's conversion, `ImplicitOp::Construct` over one

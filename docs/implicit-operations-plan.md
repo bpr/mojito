@@ -542,17 +542,35 @@ As built:
 
 ### C2h. Variant ops (R2716)
 
-- Deletes `ConstructVariant`, `ConstructVariantInitWith`, `VariantTag`,
-  `VariantIs`, `VariantProject`, `VariantSet`, `VariantTake`, and
-  `VariantReplace`.
-- Adds `Variant(VariantOp, operands)`, replacing, with the alternatives
-  and index as fields.
-- Sites:
-  - `checker/inference.rs` (12);
-  - `lower_expr/expr_call.rs` (16);
-  - `lower_stmt.rs`'s `variant_projection_index` (6);
-  - `hir.rs:642`.
-- Fixtures: the 14 `Variant[` fixtures, and `variant_owning_api.mojo`.
+Landed 2026-12-01. `emit-mir` and run output of the 14 `Variant[`
+fixtures, the `Variant`-using fixtures, and the `enum` and `union`
+extension fixtures are byte-identical. As built:
+
+- `DecidedOp::Variant(VariantOp)`, recorded by
+  `Checker::record_variant_op`, installs `CheckedOp::Variant { op,
+  operands, result }`. The eight adjustments are gone.
+- `VariantOp::{Make, MakeInitWith}` are the storage constructions,
+  `Tag` is `get_discriminant`, `Is` is `isa`, `Get` is `unsafe_get`,
+  `Set`, `Take` (`unwrap`, `unsafe_unwrap`), and `Replace` are the
+  mutating methods, and `Project` is the `storage[T]` or enum
+  `storage[id]` subscript. Each carries the alternatives and index.
+- `VariantOp::operands` takes a construction's payload, or its
+  `init_with=` factory, and otherwise the storage, then any value. An
+  invocation's storage is the object of its callee's member read, which
+  the seal looks up, so the callee node is no longer sealed.
+- A projection is a place: its `result` is `None`, `value_category`
+  makes it `Place`, HIR's `checked_place` projects
+  `HirPlaceProjectionKind::Variant`, and MIR's place builders read
+  `Node::{variant_projection, variant_payload_place}`. `Get` stays a
+  value read (`variant.get`), and a place where `unsafe_get` was one.
+- MIR treats a variant op as the call or subscript it replaced: `is_call`
+  and the fresh-value tests by `result`, a construction's loans and
+  argument anchor and a `ref` binding's candidates as a call's, and a
+  projection's object, borrow, chain, and anchor as a subscript's.
+- `VariantOp::attributes` gives the capture and binder analyses what the
+  spelled brackets did: a construction's alternatives, and each selected
+  alternative or its symbolic index.
+- The package format is `mojito-package 308`.
 
 ### C2i. Builtin MLIR ops, and the replacing mechanism (R2717)
 
@@ -562,7 +580,7 @@ byte-identical. As built:
 - `NodeFacts::operation: Box<DecidedOp>` holds the op the check decided
   an occurrence is, without its operands; `DecidedOp::Mlir(MlirOpKind)`
   was its first variant, which C2g extended with `DecidedOp::Address`
-  and C2h extends.
+  and C2h with `DecidedOp::Variant`.
   `Checker::record_mlir_op` records it as the occurrence's one operation
   record (it clears `adjustment`), and a later parameter read
   (`record_param_read`) replaces it, as the single slot's overwrite did.

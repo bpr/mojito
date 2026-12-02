@@ -88,7 +88,11 @@ installed in place of the call that spells them, as upstream's parser
 emits the builtins as builtin nodes: `__get_address_as_owned_value(k)` is
 no longer rewritten into a spelled `unsafe_take_pointee` call on a
 spelled pointer, and `lit.ownership.mark_initialized` and
-`mark_destroyed` are `CheckedOp::Mlir` ops (R2715). No program's behavior depends on
+`mark_destroyed` are `CheckedOp::Mlir` ops (R2715). The compiler-private
+variant storages' construction, methods, and `storage[T]` projection are
+the node's own op, `CheckedOp::Variant`, in place of the call or
+subscript that spells them, as upstream works `!kgen.variant` storage by
+ops (R2716). No program's behavior depends on
 where the facts are kept. The supported CPU surface includes
 exact numeric literals, type/value/origin generics and heterogeneous packs,
 scope-stable and lexical nested-pack specialization, refined and conditional

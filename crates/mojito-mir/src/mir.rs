@@ -4052,7 +4052,8 @@ impl<'a> Flatten<'a> {
         if matches!(
             expression.op(),
             CheckedOp::Member { .. } | CheckedOp::Index { .. }
-        ) {
+        ) || expression.variant_projection().is_some()
+        {
             // A reference-producing projection may begin with a nominal
             // accessor call (`return self.entries[i].value`). Forward through
             // that selected call's materialized handle just as a `ref` binding
@@ -6134,6 +6135,13 @@ impl EnclosingBinders {
                     .attributes()
                     .into_iter()
                     .any(|value| self.mentioned_in_argument(&TyArg::expr(value.clone()))),
+                CheckedOp::Variant { op, .. } => {
+                    let (types, values) = op.attributes();
+                    types.into_iter().any(|ty| self.mentioned_in(ty))
+                        || values
+                            .into_iter()
+                            .any(|value| self.mentioned_in_argument(&TyArg::expr(value.clone())))
+                }
                 _ => false,
             };
             WalkResult::Advance

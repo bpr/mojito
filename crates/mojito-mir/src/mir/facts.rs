@@ -7,6 +7,7 @@
 use super::*;
 use mojito_checked::checked::{
     AddressOp, CheckedOp, ConversionSource, ImplicitConstruct, ImplicitOp, ResultConvention,
+    VariantOp,
 };
 use mojito_types::types::TyKind;
 
@@ -31,7 +32,7 @@ impl<'a> Node<'a> {
     }
 
     /// Whether this is a call, invocation, or method call node, or an
-    /// address builtin that replaced one.
+    /// address builtin or a variant storage op that replaced one.
     pub(super) const fn is_call(self) -> bool {
         matches!(
             self.op(),
@@ -39,6 +40,10 @@ impl<'a> Node<'a> {
                 | CheckedOp::Invoke { .. }
                 | CheckedOp::MethodCall { .. }
                 | CheckedOp::Address { .. }
+                | CheckedOp::Variant {
+                    result: Some(_),
+                    ..
+                }
         )
     }
 
@@ -527,8 +532,9 @@ impl<'a> Node<'a> {
     }
 
     /// Whether this operand is a temporary its consumer binds rather than
-    /// a place it names: anything but a binding, a field, or a subscript
-    /// whose selected getter returns a reference (or that is a pointer's),
+    /// a place it names: anything but a binding, a field, a variant
+    /// payload projection, or a subscript whose selected getter returns a
+    /// reference (or that is a pointer's),
     /// and any implicitly converted operand, whose argument is the
     /// conversion's result. A name or member reading a recorded parameter
     /// value is a temporary too: it lowers to a fresh constant, as
@@ -536,7 +542,12 @@ impl<'a> Node<'a> {
     /// neither: a read parameter lends its place.
     pub(super) fn binds_temporary(self) -> bool {
         let place = match self.op() {
-            CheckedOp::Identifier(_) | CheckedOp::Member { .. } => true,
+            CheckedOp::Identifier(_)
+            | CheckedOp::Member { .. }
+            | CheckedOp::Variant {
+                op: VariantOp::Project { .. },
+                ..
+            } => true,
             CheckedOp::Index { .. } => self
                 .call_contract()
                 .is_none_or(|contract| contract.reference_result.is_some()),
@@ -622,18 +633,33 @@ impl<'a> Node<'a> {
         }
     }
 
-    /// The alternative index of a checked Variant projection recorded on this
-    /// node (`v[T]`, `storage[T]`), if any.
-    pub(super) fn variant_projection_index(self) -> Option<mojito_types::types::VariantIndex> {
-        self.adjustments()
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::VariantProject { index, .. } => {
-                    Some(index)
-                }
-                _ => None,
-            })
-            .cloned()
+    /// The alternative index and the storage operand of the variant
+    /// payload projection this node is (`storage[T]`, an enum storage's
+    /// `storage[id]`), if any ([`VariantOp::Project`]).
+    pub(super) fn variant_projection(self) -> Option<(mojito_types::types::VariantIndex, Self)> {
+        match self.op() {
+            CheckedOp::Variant {
+                op: VariantOp::Project { index, .. },
+                operands,
+                ..
+            } => Some((index.clone(), self.operand_of(*operands.first()?)?)),
+            _ => None,
+        }
+    }
+
+    /// The alternative index and the storage operand of the variant payload
+    /// this node denotes as a place: a projection, or
+    /// `storage.unsafe_get[T]()`, whose payload is read where it lies
+    /// ([`VariantOp::Get`]).
+    pub(super) fn variant_payload_place(self) -> Option<(mojito_types::types::VariantIndex, Self)> {
+        match self.op() {
+            CheckedOp::Variant {
+                op: VariantOp::Get { index, .. },
+                operands,
+                ..
+            } => Some((index.clone(), self.operand_of(*operands.first()?)?)),
+            _ => self.variant_projection(),
+        }
     }
 
     /// Whether this node's checked type is a pointer whose provenance
@@ -1455,7 +1481,12 @@ impl<'a> Flatten<'a> {
         if let Some(mutable) = borrow
             && matches!(
                 node.op(),
-                CheckedOp::Member { .. } | CheckedOp::Index { .. }
+                CheckedOp::Member { .. }
+                    | CheckedOp::Index { .. }
+                    | CheckedOp::Variant {
+                        op: VariantOp::Project { .. },
+                        ..
+                    }
             )
         {
             let place = self.place(node);
@@ -1622,6 +1653,12 @@ impl<'a> Flatten<'a> {
                 }
                 self.result_argument_borrows(node)
             }
+            // A variant storage holds its payload: it lends what the payload
+            // borrows, as a call's result keeps its arguments' loans.
+            CheckedOp::Variant {
+                op: VariantOp::Make { .. } | VariantOp::MakeInitWith { .. },
+                ..
+            } => self.result_argument_borrows(node),
             // A conditional's value, or a value-returning `and`/`or`, is one
             // of its arms: it lends the union of their loans, as its type
             // names the union of the arms' origins.
@@ -2049,6 +2086,9 @@ fn subscript_root(node: Node<'_>) -> Option<mojito_types::origin::OwnerId> {
         CheckedOp::Member { .. } | CheckedOp::Index { .. } => {
             node.object().and_then(subscript_root)
         }
+        CheckedOp::Variant { .. } => node
+            .variant_projection()
+            .and_then(|(_, storage)| subscript_root(storage)),
         _ => None,
     }
 }

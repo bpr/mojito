@@ -679,6 +679,17 @@ impl<'a> Flatten<'a> {
         {
             return place;
         }
+        // A storage's payload projection (`storage[T]` on a field): the
+        // tagged payload place.
+        if let Some((index, storage)) = e.variant_projection() {
+            let mut p = self.place(storage);
+            let ty = e
+                .place_ty()
+                .or_else(|| e.ty())
+                .expect("checked Variant projection has a payload type");
+            p.project(Proj::Variant(index), ty);
+            return p;
+        }
         match (e.op(), e.object()) {
             (CheckedOp::Member { field, .. }, Some(object)) => {
                 let mut p = self.place(object);
@@ -704,16 +715,6 @@ impl<'a> Flatten<'a> {
                     return place;
                 }
                 let mut p = self.place(object);
-                // A checked Variant projection on any base place
-                // (`storage[T]` on a field): the tagged payload place.
-                if let Some(index) = e.variant_projection_index() {
-                    let ty = e
-                        .place_ty()
-                        .or_else(|| e.ty())
-                        .expect("checked Variant projection has a payload type");
-                    p.project(Proj::Variant(index), ty);
-                    return p;
-                }
                 // Compiler-private inline uninit storage: `storage[0]` is the
                 // payload place (`Proj::UninitPayload`), not a dynamic index.
                 let object_ty = object.ty();
@@ -2544,24 +2545,16 @@ impl<'a> Flatten<'a> {
             // recorded: a value, never a place.
             return (!e.constant_param_value()).then(|| self.name_place_root(&name, e));
         }
+        // A storage's payload projection, or `unsafe_get[T]()`, the method
+        // spelling of `storage[T]`, which is the same payload place, as
+        // upstream's accessor returns a reference into it.
+        if let Some((index, storage)) = e.variant_payload_place() {
+            let mut p = self.simple_place(storage)?;
+            let ty = e.place_ty().or_else(|| e.ty())?;
+            p.project(Proj::Variant(index), ty);
+            return Some(p);
+        }
         match (e.op(), e.object()) {
-            (CheckedOp::Index { .. }, Some(object))
-                if let Some(index) = e.variant_projection_index() =>
-            {
-                let mut p = self.simple_place(object)?;
-                let ty = e.place_ty().or_else(|| e.ty())?;
-                p.project(Proj::Variant(index), ty);
-                Some(p)
-            }
-            // `unsafe_get[T]()`, the method spelling of `v[T]`, is the same
-            // payload place, as upstream's accessor returns a reference into
-            // it.
-            (CheckedOp::Invoke { .. }, _) if let Some(index) = e.variant_projection_index() => {
-                let mut p = self.simple_place(e.callee()?.member_object()?)?;
-                let ty = e.place_ty().or_else(|| e.ty())?;
-                p.project(Proj::Variant(index), ty);
-                Some(p)
-            }
             (CheckedOp::Member { field, .. }, Some(object)) => {
                 // A compile-time member read (`T.K`, `A.K`) is a value.
                 if e.recorded_value().is_some() || e.is_pointer_mlir_value_read() {
@@ -2642,26 +2635,22 @@ impl<'a> Flatten<'a> {
                 e.project_member(&mut p, field);
                 Some(p)
             }
-            (CheckedOp::Invoke { .. }, _) if let Some(index) = e.variant_projection_index() => {
-                let mut p = self.try_place(e.callee()?.member_object()?)?;
+            (CheckedOp::Variant { .. }, _)
+                if let Some((index, storage)) = e.variant_payload_place() =>
+            {
+                let mut p = self.try_place(storage)?;
                 let ty = e.place_ty().or_else(|| e.ty())?;
                 p.project(Proj::Variant(index), ty);
                 Some(p)
             }
             (CheckedOp::Index { .. }, Some(object)) if let Some(index) = e.index() => {
                 // A value getter's result is a temporary, not a place.
-                if e.variant_projection_index().is_none()
-                    && e.call_contract()
-                        .is_some_and(|getter| getter.reference_result.is_none())
+                if e.call_contract()
+                    .is_some_and(|getter| getter.reference_result.is_none())
                 {
                     return None;
                 }
                 let mut p = self.try_place(object)?;
-                if let Some(index) = e.variant_projection_index() {
-                    let ty = e.place_ty().or_else(|| e.ty())?;
-                    p.project(Proj::Variant(index), ty);
-                    return Some(p);
-                }
                 // A literal index into compiler-private heterogeneous Tuple
                 // storage is part of the place's static identity. Keeping it
                 // out of a register lets ownership distinguish element 0 from
@@ -2948,13 +2937,11 @@ impl<'a> Flatten<'a> {
                 if materialized.is_none()
                     && (value.reference_result().is_some()
                         || !(matches!(
-                            Some(value.op()),
-                            Some(
-                                CheckedOp::Identifier(_)
-                                    | CheckedOp::Member { .. }
-                                    | CheckedOp::Index { .. }
-                            )
-                        )))
+                            value.op(),
+                            CheckedOp::Identifier(_)
+                                | CheckedOp::Member { .. }
+                                | CheckedOp::Index { .. }
+                        ) || value.variant_projection().is_some()))
                 {
                     let source = self.expr(value);
                     self.bind_reference(reference);
@@ -2987,7 +2974,13 @@ impl<'a> Flatten<'a> {
                     let candidates: Vec<Node<'a>> = match value.op() {
                         CheckedOp::Call { .. }
                         | CheckedOp::MethodCall { .. }
-                        | CheckedOp::Address { .. } => value
+                        | CheckedOp::Address { .. }
+                        | CheckedOp::Variant {
+                            op:
+                                mojito_checked::checked::VariantOp::Make { .. }
+                                | mojito_checked::checked::VariantOp::MakeInitWith { .. },
+                            ..
+                        } => value
                             .object()
                             .into_iter()
                             .chain(value.args())

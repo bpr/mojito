@@ -1389,12 +1389,13 @@ impl Checker {
                     }
                     let (index, result) =
                         self.variant_alternative(alternatives, std::slice::from_ref(&arg))?;
-                    self.record_at(expr.source_span()).adjustment = Some(Box::new(
-                        mojito_checked::checked::SemanticAdjustment::VariantProject {
+                    self.record_variant_op(
+                        expr.source_span(),
+                        mojito_checked::checked::VariantOp::Project {
                             alternatives: alternatives.clone(),
                             index,
                         },
-                    ));
+                    );
                     self.record_interior_reference(expr.source_span(), expr, "value");
                     // A projection value read copies a Copyable payload out of
                     // the variant's storage rather than aliasing it.
@@ -1615,11 +1616,12 @@ impl Checker {
         if field == "get_discriminant" && self.enum_storage_allowed() {
             return Some(
                 if param_args.is_empty() && args.is_empty() && kwargs.is_empty() {
-                    self.record_at(span).adjustment = Some(Box::new(
-                        mojito_checked::checked::SemanticAdjustment::VariantTag {
+                    self.record_variant_op(
+                        span,
+                        mojito_checked::checked::VariantOp::Tag {
                             alternatives: alternatives.clone(),
                         },
-                    ));
+                    );
                     Ok(Ty::int())
                 } else {
                     Err(TypeError::ArityMismatch {
@@ -1675,12 +1677,13 @@ impl Checker {
                             got: args.len(),
                         });
                     }
-                    self.record_at(span).adjustment = Some(Box::new(
-                        mojito_checked::checked::SemanticAdjustment::VariantIs {
+                    self.record_variant_op(
+                        span,
+                        mojito_checked::checked::VariantOp::Is {
                             alternatives: alternatives.clone(),
                             index,
                         },
-                    ));
+                    );
                     Ok(Ty::bool())
                 }
                 // `unsafe_get[T]()` — the unchecked projection read. The VM
@@ -1697,12 +1700,13 @@ impl Checker {
                             got: args.len(),
                         });
                     }
-                    self.record_at(span.clone()).adjustment = Some(Box::new(
-                        mojito_checked::checked::SemanticAdjustment::VariantProject {
+                    self.record_variant_op(
+                        span.clone(),
+                        mojito_checked::checked::VariantOp::Get {
                             alternatives: alternatives.clone(),
                             index,
                         },
-                    ));
+                    );
                     if self.is_implicitly_copyable(&alternative) {
                         self.record_at(span).copy_place_value_use = true;
                     }
@@ -1730,12 +1734,13 @@ impl Checker {
                         });
                     }
                     self.check_consuming(&args[0], &actual, "argument to 'Variant.set'")?;
-                    self.record_at(span.clone()).adjustment = Some(Box::new(
-                        mojito_checked::checked::SemanticAdjustment::VariantSet {
+                    self.record_variant_op(
+                        span.clone(),
+                        mojito_checked::checked::VariantOp::Set {
                             alternatives: alternatives.clone(),
                             index,
                         },
-                    ));
+                    );
                     self.record_interior_invalidation(span, object);
                     Ok(Ty::none())
                 }
@@ -1756,13 +1761,14 @@ impl Checker {
                             reason: "consuming receiver must be an owned place".to_string(),
                         });
                     }
-                    self.record_at(span.clone()).adjustment = Some(Box::new(
-                        mojito_checked::checked::SemanticAdjustment::VariantTake {
+                    self.record_variant_op(
+                        span.clone(),
+                        mojito_checked::checked::VariantOp::Take {
                             alternatives: alternatives.clone(),
                             index,
                             checked: field == "unwrap",
                         },
-                    ));
+                    );
                     self.record_interior_invalidation(span, object);
                     Ok(alternative)
                 }
@@ -1824,14 +1830,15 @@ impl Checker {
                         &actual,
                         &format!("argument to 'Variant.{field}'"),
                     )?;
-                    self.record_at(span.clone()).adjustment = Some(Box::new(
-                        mojito_checked::checked::SemanticAdjustment::VariantReplace {
+                    self.record_variant_op(
+                        span.clone(),
+                        mojito_checked::checked::VariantOp::Replace {
                             alternatives: alternatives.clone(),
                             input_index,
                             output_index,
                             checked: field == "replace",
                         },
-                    ));
+                    );
                     self.record_interior_invalidation(span, object);
                     Ok(output)
                 }
@@ -3007,12 +3014,13 @@ impl Checker {
                     mojito_types::types::DependentType::resolve(selected),
                 )
             };
-        self.record_at(expr.source_span()).adjustment = Some(Box::new(
-            mojito_checked::checked::SemanticAdjustment::VariantProject {
+        self.record_variant_op(
+            expr.source_span(),
+            mojito_checked::checked::VariantOp::Project {
                 alternatives: alternatives.to_vec(),
                 index,
             },
-        ));
+        );
         self.record_interior_reference(expr.source_span(), expr, "value");
         Ok(payload)
     }
@@ -3067,12 +3075,13 @@ impl Checker {
             });
         }
         self.check_consuming(&args[0], &actual, "enum case payload")?;
-        self.record_at(span).adjustment = Some(Box::new(
-            mojito_checked::checked::SemanticAdjustment::ConstructVariant {
+        self.record_variant_op(
+            span,
+            mojito_checked::checked::VariantOp::Make {
                 alternatives: alternatives.clone(),
                 index: VariantIndex::Known(index),
             },
-        ));
+        );
         Ok(storage)
     }
 
@@ -3119,13 +3128,14 @@ impl Checker {
                     context: "'init_with' factory for 'Variant'".to_string(),
                 });
             };
-            self.record_at(span).adjustment = Some(Box::new(
-                mojito_checked::checked::SemanticAdjustment::ConstructVariantInitWith {
+            self.record_variant_op(
+                span,
+                mojito_checked::checked::VariantOp::MakeInitWith {
                     alternatives: alternatives.clone(),
                     index,
                     payload,
                 },
-            ));
+            );
             return Ok(TyKind::Variant(alternatives.clone()).into());
         }
         if !kwargs.is_empty() {
@@ -3161,12 +3171,13 @@ impl Checker {
                         "a pack-spread Variant selects a symbolic alternative".to_string(),
                     )
                 })?;
-            self.record_at(span).adjustment = Some(Box::new(
-                mojito_checked::checked::SemanticAdjustment::ConstructVariant {
+            self.record_variant_op(
+                span,
+                mojito_checked::checked::VariantOp::Make {
                     alternatives: alternatives.clone(),
                     index,
                 },
-            ));
+            );
             return Ok(TyKind::Variant(alternatives.clone()).into());
         }
         let exact: Vec<_> = alternatives
@@ -3221,12 +3232,13 @@ impl Checker {
                 context: "Variant payload".to_string(),
             });
         }
-        self.record_at(span).adjustment = Some(Box::new(
-            mojito_checked::checked::SemanticAdjustment::ConstructVariant {
+        self.record_variant_op(
+            span,
+            mojito_checked::checked::VariantOp::Make {
                 alternatives: alternatives.clone(),
                 index: VariantIndex::Known(*index),
             },
-        ));
+        );
         Ok(TyKind::Variant(alternatives.clone()).into())
     }
 

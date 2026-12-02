@@ -2,7 +2,6 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use crate::mir::call_results::OperandBinding;
 use mojito_checked::checked::CheckedExpr;
 use mojito_types::types::TyKind;
 
@@ -13,7 +12,7 @@ impl<'a> Flatten<'a> {
         let args = args.as_slice();
         let kwargs = call.kwargs();
         let kwargs = kwargs.as_slice();
-        if let Some(dest) = self.checked_construction(call, args, kwargs) {
+        if let Some(dest) = self.checked_construction(call, kwargs) {
             return dest;
         }
         // `objs[0](3)` / `grid[i, j](x)`: the checker re-dispatched
@@ -121,12 +120,11 @@ impl<'a> Flatten<'a> {
 
     /// A call the check recorded as a construction or an intrinsic by an
     /// adjustment on its node (a copy, a scalar zero, a type parameter's or
-    /// a pack element's construction, a size, a type name, a pointer to a
-    /// place, inline storage, a `Variant`): `None` for any other call.
+    /// a pack element's construction, a size, a type name): `None` for any
+    /// other call.
     fn checked_construction(
         &mut self,
         call: Node<'a>,
-        args: &[Node<'a>],
         kwargs: &[(&'a str, Node<'a>)],
     ) -> Option<Reg> {
         let node = call.checked;
@@ -175,115 +173,6 @@ impl<'a> Flatten<'a> {
             self.emit(MirInstr::ConstructType { dest, ty });
             return Some(dest);
         }
-        if let Some(mojito_checked::checked::SemanticAdjustment::ConstructVariant {
-            alternatives,
-            index,
-        }) = node
-            .adjustments
-            .iter()
-            .find(|adjustment| {
-                matches!(
-                    adjustment,
-                    mojito_checked::checked::SemanticAdjustment::ConstructVariant { .. }
-                )
-            })
-            .cloned()
-        {
-            // The payload binds the storage's owned slot as an argument
-            // binds a `var` parameter: a transferred local hands over its
-            // storage, and the construction moves it in once, as upstream's
-            // `init_pointee_move` does.
-            let payload = *args
-                .first()
-                .expect("checked Variant construction has one payload");
-            self.bind_operand(payload, Some(OperandBinding::Owned));
-            let value = self.expr(payload);
-            let dest = self.fresh(call.location(), None);
-            self.emit(MirInstr::MakeVariant {
-                dest,
-                alternatives,
-                index,
-                value,
-                constructor: None,
-            });
-            return Some(dest);
-        }
-        if let Some(mojito_checked::checked::SemanticAdjustment::ConstructVariantInitWith {
-            alternatives,
-            index,
-            payload,
-        }) = node
-            .adjustments
-            .iter()
-            .find(|adjustment| {
-                matches!(
-                    adjustment,
-                    mojito_checked::checked::SemanticAdjustment::ConstructVariantInitWith { .. }
-                )
-            })
-            .cloned()
-        {
-            // Invoke the zero-parameter factory, then wrap its result:
-            // the payload temporary is consumed by the construction. A
-            // factory in storage is called from it, as any closure is.
-            let factory_node = kwargs
-                .first()
-                .expect("checked Variant(init_with=) has one factory")
-                .1;
-            let callee_place = self.callable_receiver_place(factory_node);
-            let factory = self.callable_operand(factory_node);
-            let payload = self.fresh_typed(call.location(), None, payload);
-            // A factory through a `def(...)` bound is called through the
-            // bound's `__call__` requirement.
-            let factory_ty = factory_node
-                .ty()
-                .or_else(|| self.f.reg_types.get(&factory.0).cloned());
-            let bound_target = factory_ty
-                .as_ref()
-                .filter(|ty| {
-                    matches!(
-                        ty.kind(),
-                        TyKind::Param {
-                            callable_bound: Some(_),
-                            ..
-                        }
-                    )
-                })
-                .and_then(mojito_symbol::symbol::callable_contract_target);
-            let factory = self.address_bound_callee(
-                factory_node.location(),
-                factory,
-                callee_place.as_ref(),
-                factory_ty.as_ref(),
-            );
-            self.emit(crate::mir::bound_calls::bound_call_from_indirect(
-                MirInstr::CallIndirect {
-                    dest: payload,
-                    callee: factory,
-                    resolved: bound_target.map(SymbolRef::new),
-                    raises: None,
-                    args: Vec::new(),
-                    capture_accesses: Vec::new(),
-                    param_arg_regs: Vec::new(),
-                    param_decls: Vec::new(),
-                    instantiated_contract: None,
-                    instantiated_args: Vec::new(),
-                    spread: None,
-                },
-                factory_ty.as_ref(),
-                None,
-            ));
-            let dest = self.fresh(call.location(), None);
-            self.emit(MirInstr::MakeVariant {
-                dest,
-                alternatives,
-                index,
-                value: payload,
-                constructor: None,
-            });
-            self.emit_nested_closure_argument_keepalives(args, kwargs);
-            return Some(dest);
-        }
         None
     }
 
@@ -298,24 +187,6 @@ impl<'a> Flatten<'a> {
         let kwargs = kwargs.as_slice();
         if let Some(dest) = self.pack_element_construction(call) {
             return dest;
-        }
-        if let Some(operation) = node
-            .adjustments
-            .iter()
-            .find(|adjustment| {
-                matches!(
-                    adjustment,
-                    mojito_checked::checked::SemanticAdjustment::VariantIs { .. }
-                        | mojito_checked::checked::SemanticAdjustment::VariantTag { .. }
-                        | mojito_checked::checked::SemanticAdjustment::VariantProject { .. }
-                        | mojito_checked::checked::SemanticAdjustment::VariantSet { .. }
-                        | mojito_checked::checked::SemanticAdjustment::VariantTake { .. }
-                        | mojito_checked::checked::SemanticAdjustment::VariantReplace { .. }
-                )
-            })
-            .cloned()
-        {
-            return self.variant_operation(call, callee, &operation, args);
         }
         // `a.b[i](x)`: the member-base element call re-dispatched by
         // the checker — the callee expression is the subscripted
@@ -536,113 +407,6 @@ impl<'a> Flatten<'a> {
         self.install_call_transfers(call, None, &arg_places);
         self.error_region(raises);
         d
-    }
-
-    /// A checked `Variant` operation spelled as a parameterized member call.
-    fn variant_operation(
-        &mut self,
-        call: Node<'a>,
-        callee: Node<'a>,
-        operation: &mojito_checked::checked::SemanticAdjustment,
-        args: &[Node<'a>],
-    ) -> Reg {
-        let Some(object) = callee.member_object() else {
-            unreachable!("checked Variant operation has a member callee")
-        };
-        match operation.clone() {
-            mojito_checked::checked::SemanticAdjustment::VariantTag { .. } => {
-                let variant = self.expr(object);
-                let dest = self.fresh(call.location(), None);
-                self.emit(MirInstr::VariantTag { dest, variant });
-                dest
-            }
-            mojito_checked::checked::SemanticAdjustment::VariantIs { index, .. } => {
-                let variant = self.expr(object);
-                let dest = self.fresh(call.location(), None);
-                self.emit(MirInstr::VariantIs {
-                    dest,
-                    variant,
-                    index,
-                });
-                dest
-            }
-            // `unsafe_get[T]()`: the method spelling of the checked
-            // projection read (`v[T]`).
-            mojito_checked::checked::SemanticAdjustment::VariantProject { index, .. } => {
-                let variant = self.expr(object);
-                let dest = self.fresh(call.location(), None);
-                self.emit(MirInstr::VariantGet {
-                    dest,
-                    variant,
-                    index,
-                });
-                dest
-            }
-            mojito_checked::checked::SemanticAdjustment::VariantSet { index, .. } => {
-                let place = self
-                    .try_place(object)
-                    .expect("checked Variant.set receiver is a writable place");
-                let value = self.expr(*args.first().expect("checked Variant.set has one payload"));
-                let dest = self.fresh(call.location(), None);
-                self.emit_interior_invalidations(call, None);
-                self.emit(MirInstr::VariantSet {
-                    dest,
-                    place,
-                    index,
-                    value,
-                    constructor: None,
-                    destructors: Vec::new(),
-                });
-                dest
-            }
-            mojito_checked::checked::SemanticAdjustment::VariantTake { index, checked, .. } => {
-                let place = self
-                    .try_place(object)
-                    .expect("checked Variant.take receiver is an owned place");
-                let variant = self.fresh(object.location(), None);
-                self.emit(MirInstr::MovePlace {
-                    dest: variant,
-                    place,
-                });
-                let dest = self.fresh(call.location(), None);
-                self.emit_interior_invalidations(call, None);
-                self.emit(MirInstr::VariantTake {
-                    dest,
-                    variant,
-                    index,
-                    checked,
-                });
-                dest
-            }
-            mojito_checked::checked::SemanticAdjustment::VariantReplace {
-                input_index,
-                output_index,
-                checked,
-                ..
-            } => {
-                let place = self
-                    .try_place(object)
-                    .expect("checked Variant.replace receiver is writable");
-                let value = self.expr(
-                    *args
-                        .first()
-                        .expect("checked Variant.replace has one payload"),
-                );
-                let dest = self.fresh(call.location(), None);
-                self.emit_interior_invalidations(call, None);
-                self.emit(MirInstr::VariantReplace {
-                    dest,
-                    place,
-                    input_index,
-                    output_index,
-                    value,
-                    checked,
-                    constructor: None,
-                });
-                dest
-            }
-            _ => unreachable!("filtered Variant operation"),
-        }
     }
 
     /// A checked parameterized method call (`recv.method[params](args)`).

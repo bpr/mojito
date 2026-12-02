@@ -1525,6 +1525,12 @@ installs in place of the call that spells it, where eleven checked
 adjustments named it. The text is unchanged; the package format moves to
 `mojito-package 307` (R2715).
 
+A variant storage's construction, method, or projection is the checked
+op `CheckedOp::Variant { op: VariantOp, operands, result }`, which the
+seal installs in place of the call or subscript that spells it, where
+eight checked adjustments named it. The text is unchanged; the package
+format moves to `mojito-package 308` (R2716).
+
 Schema 1.247 writes a binder no argument decides as its declaration
 reference, `ct_expr(param_decl_ref { … })`, as upstream's undecided
 parameter is its `#kgen.param.decl.ref`, where it was a `ct_deferred`

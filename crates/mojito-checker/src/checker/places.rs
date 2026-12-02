@@ -480,12 +480,7 @@ impl Checker {
     /// (`v[Int]`, `v.unsafe_get[T]()`): a place inside the variant, whatever
     /// the bracket's spelling.
     pub(super) fn is_variant_projection(&self, expr: &Expr) -> bool {
-        self.has_fact(&expr.source_span(), |facts| {
-            matches!(
-                facts.adjustment.as_deref(),
-                Some(mojito_checked::checked::SemanticAdjustment::VariantProject { .. })
-            )
-        })
+        self.is_variant_payload(&expr.source_span())
     }
 
     /// What `source`'s field projections reach: a named binding, or a

@@ -23,7 +23,7 @@ use super::{
     CheckedTarget, CheckedTargetKind, CheckedTruthinessCall, CheckedTupleUnpackElement,
     ComptimeIteration, ConformanceFacts, ConversionMaterialization, DeclarationEffect, EffectFacts,
     ImplicitConstruct, ImplicitOp, IterationProtocol, MlirOpKind, OmittedSliceOperand,
-    ReflectedFieldStep, SemanticAdjustment,
+    ReflectedFieldStep, SemanticAdjustment, VariantOp,
 };
 use crate::declaration::{
     ParameterizedAssociatedType, ParameterizedAssociatedValue, TraitDeclaration, TraitRequirement,
@@ -559,20 +559,6 @@ impl RewriteTypes for SemanticAdjustment {
                 value.rewrite_types(rewrite);
                 literal_target.rewrite_types(rewrite);
             }
-            Self::ConstructVariant {
-                alternatives,
-                index: _,
-            } => {
-                alternatives.rewrite_types(rewrite);
-            }
-            Self::ConstructVariantInitWith {
-                alternatives,
-                index: _,
-                payload,
-            } => {
-                alternatives.rewrite_types(rewrite);
-                payload.rewrite_types(rewrite);
-            }
             Self::ConstructCollection {
                 target,
                 insert: _,
@@ -587,42 +573,6 @@ impl RewriteTypes for SemanticAdjustment {
                 constructor: _,
             } => {
                 target.rewrite_types(rewrite);
-            }
-            Self::VariantTag { alternatives } => {
-                alternatives.rewrite_types(rewrite);
-            }
-            Self::VariantIs {
-                alternatives,
-                index: _,
-            } => {
-                alternatives.rewrite_types(rewrite);
-            }
-            Self::VariantProject {
-                alternatives,
-                index: _,
-            } => {
-                alternatives.rewrite_types(rewrite);
-            }
-            Self::VariantSet {
-                alternatives,
-                index: _,
-            } => {
-                alternatives.rewrite_types(rewrite);
-            }
-            Self::VariantTake {
-                alternatives,
-                index: _,
-                checked: _,
-            } => {
-                alternatives.rewrite_types(rewrite);
-            }
-            Self::VariantReplace {
-                alternatives,
-                input_index: _,
-                output_index: _,
-                checked: _,
-            } => {
-                alternatives.rewrite_types(rewrite);
             }
             Self::SliceDescriptors {
                 descriptors,
@@ -764,6 +714,11 @@ impl RewriteTypes for CheckedOp {
                 operands: _,
                 result: _,
             } => op.rewrite_types(rewrite),
+            Self::Variant {
+                op,
+                operands: _,
+                result: _,
+            } => op.rewrite_types(rewrite),
             Self::Int(_)
             | Self::Float(_)
             | Self::Bool(_)
@@ -869,6 +824,53 @@ impl RewriteTypes for MlirOpKind {
             | Self::DtypeConstant { dtype: _ }
             | Self::MarkInitialized
             | Self::MarkDestroyed => {}
+        }
+    }
+}
+
+impl RewriteTypes for VariantOp {
+    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+        match self {
+            Self::MakeInitWith {
+                alternatives,
+                index: _,
+                payload,
+            } => {
+                alternatives.rewrite_types(rewrite);
+                payload.rewrite_types(rewrite);
+            }
+            Self::Make {
+                alternatives,
+                index: _,
+            }
+            | Self::Tag { alternatives }
+            | Self::Is {
+                alternatives,
+                index: _,
+            }
+            | Self::Project {
+                alternatives,
+                index: _,
+            }
+            | Self::Get {
+                alternatives,
+                index: _,
+            }
+            | Self::Set {
+                alternatives,
+                index: _,
+            }
+            | Self::Take {
+                alternatives,
+                index: _,
+                checked: _,
+            }
+            | Self::Replace {
+                alternatives,
+                input_index: _,
+                output_index: _,
+                checked: _,
+            } => alternatives.rewrite_types(rewrite),
         }
     }
 }

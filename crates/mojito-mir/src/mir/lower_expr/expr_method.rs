@@ -173,8 +173,8 @@ impl<'a> Flatten<'a> {
 
     /// Method calls the checker resolved to a value operation with no callee
     /// body: SIMD gathers and reinterprets, identity conversions, the
-    /// `write_to`/`write_repr_to` swaps, and the unparameterized Variant
-    /// operations. `None` leaves the call to the later forms.
+    /// `write_to`/`write_repr_to` swaps. `None` leaves the call to the
+    /// later forms.
     fn method_call_value_form(
         &mut self,
         call: Node<'a>,
@@ -224,19 +224,6 @@ impl<'a> Flatten<'a> {
                 .is_some_and(|ty| mojito_types::types::builtin_copy_is_value_read(&ty))
         {
             return Some(self.expr(object));
-        }
-        // An `enum` storage's discriminant (`storage.get_discriminant()`)
-        // reads the tag, as `isa[T]()` tests it.
-        if node.adjustments.iter().any(|adjustment| {
-            matches!(
-                adjustment,
-                mojito_checked::checked::SemanticAdjustment::VariantTag { .. }
-            )
-        }) {
-            let variant = self.expr(object);
-            let dest = self.fresh(call.location(), None);
-            self.emit(MirInstr::VariantTag { dest, variant });
-            return Some(dest);
         }
         None
     }

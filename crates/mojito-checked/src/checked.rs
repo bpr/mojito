@@ -894,6 +894,9 @@ pub enum DecidedOp {
     /// An address or storage builtin ([`CheckedOp::Address`]) over the
     /// call's arguments, a method's receiver first.
     Address(AddressOp),
+    /// A variant storage op ([`CheckedOp::Variant`]) over the operands
+    /// [`VariantOp::operands`] takes from its syntax op.
+    Variant(VariantOp),
 }
 
 impl DecidedOp {
@@ -916,14 +919,29 @@ impl DecidedOp {
                 operands,
                 result,
             },
+            Self::Variant(op) => CheckedOp::Variant {
+                op: op.clone(),
+                operands,
+                result: result.filter(|_| !matches!(op, VariantOp::Project { .. })),
+            },
         }
     }
 
     /// The operands of syntax op `syntax` the decided op takes: a call's
     /// arguments, a member read's object, and a method call's arguments,
     /// after its receiver for a storage builtin, whose receiver is the
-    /// storage it works on. `None` for a syntax op no decided op replaces.
-    pub fn operands(&self, syntax: &CheckedOp) -> Option<Vec<CheckedNodeId>> {
+    /// storage it works on. A variant op takes its own
+    /// ([`VariantOp::operands`]); `member_object` is the object of the
+    /// member read an invocation's callee is. `None` for a syntax op no
+    /// decided op replaces.
+    pub fn operands(
+        &self,
+        syntax: &CheckedOp,
+        member_object: impl Fn(CheckedNodeId) -> Option<CheckedNodeId>,
+    ) -> Option<Vec<CheckedNodeId>> {
+        if let Self::Variant(op) = self {
+            return op.operands(syntax, member_object);
+        }
         match syntax {
             CheckedOp::MethodCall { object, args, .. } if matches!(self, Self::Address(_)) => Some(
                 std::iter::once(*object)
@@ -984,6 +1002,159 @@ pub enum AddressOp {
     /// `storage^.destroy()`: run the payload's destructor and consume the
     /// inline storage; traps at the VM if the storage is uninitialized.
     UninitStorageDestroy { element: Ty },
+}
+
+/// A variant storage op, as upstream's `!kgen.variant` storage is worked
+/// by `kgen.variant.*` ops rather than by method calls.
+///
+/// The storage is the compiler-private `__VariantStorage[*Ts]` the bundled
+/// `Variant` holds, or the `__EnumStorage[*Ts]` an `enum` or `union`
+/// holds. `alternatives` are the storage's alternatives; an index selects
+/// one, or is a parameter expression each instance closes.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum VariantOp {
+    /// `__VariantStorage[*Ts](value^)` or `__EnumStorage[*Ts](payload,
+    /// index=i)`: storage holding the moved payload as alternative
+    /// `index`. Its operand is the payload.
+    Make {
+        alternatives: Vec<Ty>,
+        index: mojito_types::types::VariantIndex,
+    },
+    /// `__VariantStorage[*Ts](init_with=factory)`: placement construction.
+    /// The zero-parameter factory's result, of type `payload`, becomes the
+    /// payload of alternative `index` (no `Movable` requirement). Its
+    /// operand is the factory.
+    MakeInitWith {
+        alternatives: Vec<Ty>,
+        index: mojito_types::types::VariantIndex,
+        payload: Ty,
+    },
+    /// `storage.get_discriminant()`: the index of the active alternative.
+    Tag { alternatives: Vec<Ty> },
+    /// `storage.isa[T]()`: whether alternative `index` is active.
+    Is {
+        alternatives: Vec<Ty>,
+        index: mojito_types::types::VariantIndex,
+    },
+    /// `storage[T]`, or an enum storage's `storage[id]`: the place of
+    /// alternative `index`'s payload inside the storage.
+    Project {
+        alternatives: Vec<Ty>,
+        index: mojito_types::types::VariantIndex,
+    },
+    /// `storage.unsafe_get[T]()`: the payload of alternative `index`, read
+    /// where it lies; as a place, the payload's place.
+    Get {
+        alternatives: Vec<Ty>,
+        index: mojito_types::types::VariantIndex,
+    },
+    /// `storage.set[T](value^)`: replace the active alternative, destroying
+    /// the previous payload, with `value` as alternative `index`.
+    Set {
+        alternatives: Vec<Ty>,
+        index: mojito_types::types::VariantIndex,
+    },
+    /// `storage^.unwrap[T]()` (`checked`) or `unsafe_unwrap[T]()`: consume
+    /// the storage and move out alternative `index`'s payload, validating
+    /// the active tag when `checked`.
+    Take {
+        alternatives: Vec<Ty>,
+        index: mojito_types::types::VariantIndex,
+        checked: bool,
+    },
+    /// `storage.replace[Tin, Tout](value^)` (`checked`) or
+    /// `unsafe_replace`: install `value` as alternative `input_index` and
+    /// move out alternative `output_index`'s payload.
+    Replace {
+        alternatives: Vec<Ty>,
+        input_index: mojito_types::types::VariantIndex,
+        output_index: mojito_types::types::VariantIndex,
+        checked: bool,
+    },
+}
+
+impl VariantOp {
+    /// The operands of syntax op `syntax` the op takes: a construction's
+    /// payload, or its `init_with=` factory; otherwise the storage, the
+    /// object of the method call's receiver or of the subscript, then the
+    /// value a set or replacement installs. `member_object` is the object
+    /// of the member read an invocation's callee is. `None` for a syntax op
+    /// no variant op replaces.
+    pub fn operands(
+        &self,
+        syntax: &CheckedOp,
+        member_object: impl Fn(CheckedNodeId) -> Option<CheckedNodeId>,
+    ) -> Option<Vec<CheckedNodeId>> {
+        match (self, syntax) {
+            (Self::Make { .. }, CheckedOp::Call { args, .. }) => Some(args.clone()),
+            (Self::MakeInitWith { .. }, CheckedOp::Call { kwargs, .. }) => {
+                Some(kwargs.iter().map(|kwarg| kwarg.value).collect())
+            }
+            (Self::Make { .. } | Self::MakeInitWith { .. }, _) => None,
+            (Self::Project { .. }, CheckedOp::Index { object, .. }) => Some(vec![*object]),
+            (_, CheckedOp::MethodCall { object, args, .. }) => Some(
+                std::iter::once(*object)
+                    .chain(args.iter().copied())
+                    .collect(),
+            ),
+            (_, CheckedOp::Invoke { callee, args, .. }) => Some(
+                std::iter::once(member_object(*callee)?)
+                    .chain(args.iter().copied())
+                    .collect(),
+            ),
+            _ => None,
+        }
+    }
+
+    /// The compile-time attributes the op's spelling names: a
+    /// construction's storage type arguments (`__VariantStorage[*Ts]`), and
+    /// each alternative an operation selects (`isa[T]`, `storage[T]`), a
+    /// symbolic one as the parameter expression each instance closes.
+    pub fn attributes(&self) -> (Vec<&Ty>, Vec<&mojito_types::param_expr::ParamExpr>) {
+        let alternatives = self.alternatives();
+        let selected: Vec<&mojito_types::types::VariantIndex> = match self {
+            Self::Make { alternatives, .. } | Self::MakeInitWith { alternatives, .. } => {
+                return (alternatives.iter().collect(), Vec::new());
+            }
+            Self::Tag { .. } => Vec::new(),
+            Self::Is { index, .. }
+            | Self::Project { index, .. }
+            | Self::Get { index, .. }
+            | Self::Set { index, .. }
+            | Self::Take { index, .. } => vec![index],
+            Self::Replace {
+                input_index,
+                output_index,
+                ..
+            } => vec![input_index, output_index],
+        };
+        let mut types = Vec::new();
+        let mut exprs = Vec::new();
+        for index in selected {
+            match index {
+                mojito_types::types::VariantIndex::Known(known) => {
+                    types.extend(alternatives.get(*known));
+                }
+                mojito_types::types::VariantIndex::Expr(expr) => exprs.push(expr),
+            }
+        }
+        (types, exprs)
+    }
+
+    /// The alternatives of the storage the op works on.
+    pub fn alternatives(&self) -> &[Ty] {
+        match self {
+            Self::Make { alternatives, .. }
+            | Self::MakeInitWith { alternatives, .. }
+            | Self::Tag { alternatives }
+            | Self::Is { alternatives, .. }
+            | Self::Project { alternatives, .. }
+            | Self::Get { alternatives, .. }
+            | Self::Set { alternatives, .. }
+            | Self::Take { alternatives, .. }
+            | Self::Replace { alternatives, .. } => alternatives,
+        }
+    }
 }
 
 /// A builtin MLIR op with the attributes the check decided for it, as
@@ -1411,20 +1582,6 @@ pub enum SemanticAdjustment {
         /// conversion applies at the use, and the alias stays the literal.
         literal_target: Option<Ty>,
     },
-    /// Construct the selected alternative of a checked `Variant` type.
-    ConstructVariant {
-        alternatives: Vec<Ty>,
-        index: mojito_types::types::VariantIndex,
-    },
-    /// Placement construction (`Variant[...](init_with=factory)`): the
-    /// zero-parameter factory's result becomes the payload of the alternative
-    /// selected by its return type (no `Movable` requirement).
-    ConstructVariantInitWith {
-        alternatives: Vec<Ty>,
-        index: mojito_types::types::VariantIndex,
-        /// The factory's result type, the selected alternative.
-        payload: Ty,
-    },
     /// A collection display/comprehension resolved to a nominal constructor and
     /// insertion protocol. MIR lowers this as ordinary construction plus exact
     /// method calls; it must not reconstruct a native collection from syntax.
@@ -1457,41 +1614,6 @@ pub enum SemanticAdjustment {
     ConstructArrayLiteral {
         target: Ty,
         constructor: String,
-    },
-    /// Read the index of an `enum` storage's active case
-    /// (`storage.get_discriminant()`), as upstream reads its
-    /// `!kgen.variant`'s discriminant.
-    VariantTag {
-        alternatives: Vec<Ty>,
-    },
-    /// Test the active runtime tag (`value.isa[T]()`).
-    VariantIs {
-        alternatives: Vec<Ty>,
-        index: mojito_types::types::VariantIndex,
-    },
-    /// Checked typed projection (`value[T]`).
-    VariantProject {
-        alternatives: Vec<Ty>,
-        index: mojito_types::types::VariantIndex,
-    },
-    /// Replace the active alternative (`value.set[T](new_value)`).
-    VariantSet {
-        alternatives: Vec<Ty>,
-        index: mojito_types::types::VariantIndex,
-    },
-    /// Consume a variant and move out the selected payload. `checked` controls
-    /// whether execution validates the active tag (`take` versus `unsafe_take`).
-    VariantTake {
-        alternatives: Vec<Ty>,
-        index: mojito_types::types::VariantIndex,
-        checked: bool,
-    },
-    /// Atomically install `input_index` and move out `output_index`.
-    VariantReplace {
-        alternatives: Vec<Ty>,
-        input_index: mojito_types::types::VariantIndex,
-        output_index: mojito_types::types::VariantIndex,
-        checked: bool,
     },
     /// The `comptime assert` of the builtin `SIMD` dunder or constructor
     /// this node applies (`__lt__`'s `Self.length == 1`, or the implicit
@@ -1858,6 +1980,17 @@ pub enum CheckedOp {
         operands: Vec<CheckedNodeId>,
         result: Option<ResultConvention>,
     },
+    /// A variant storage op over `operands`, as upstream works its
+    /// `!kgen.variant` storage by `kgen.variant.*` ops: the op a storage
+    /// construction, a storage method's call, or a storage subscript
+    /// resolved to ([`DecidedOp::Variant`]). `result` is how the call
+    /// returns its fresh value ([`ResultConvention`]); a projection, a
+    /// place, has none.
+    Variant {
+        op: VariantOp,
+        operands: Vec<CheckedNodeId>,
+        result: Option<ResultConvention>,
+    },
     /// An implicit operation the check applied to `operand`'s value, as
     /// upstream's emitter emits an op on the operand's value. The seal
     /// allocates it after its operand, at its operand's location, typed by
@@ -1887,7 +2020,9 @@ impl CheckedOp {
             | Self::InitializerList { result, .. }
             | Self::Comprehension { result, .. }
             | Self::IfExpr { result, .. } => Some(*result),
-            Self::Mlir { result, .. } | Self::Address { result, .. } => *result,
+            Self::Mlir { result, .. }
+            | Self::Address { result, .. }
+            | Self::Variant { result, .. } => *result,
             _ => None,
         }
     }
@@ -1916,6 +2051,10 @@ impl CheckedOp {
                 ..
             }
             | Self::Address {
+                result: Some(result),
+                ..
+            }
+            | Self::Variant {
                 result: Some(result),
                 ..
             } => *result = convention,
@@ -1954,6 +2093,9 @@ impl CheckedOp {
                 operands: values, ..
             }
             | Self::Address {
+                operands: values, ..
+            }
+            | Self::Variant {
                 operands: values, ..
             } => operands.extend(values),
             Self::Infix(_, left, right, _)
@@ -2185,10 +2327,7 @@ impl CheckedOp {
                 result,
             } => Self::Mlir {
                 op: op.clone(),
-                operands: operands
-                    .iter()
-                    .map(|operand| map.expression(*operand))
-                    .collect(),
+                operands: map_ids(map, operands),
                 result: *result,
             },
             Self::Address {
@@ -2197,10 +2336,16 @@ impl CheckedOp {
                 result,
             } => Self::Address {
                 op: op.clone(),
-                operands: operands
-                    .iter()
-                    .map(|operand| map.expression(*operand))
-                    .collect(),
+                operands: map_ids(map, operands),
+                result: *result,
+            },
+            Self::Variant {
+                op,
+                operands,
+                result,
+            } => Self::Variant {
+                op: op.clone(),
+                operands: map_ids(map, operands),
                 result: *result,
             },
             Self::Named { target, value } => {
@@ -6500,14 +6645,10 @@ fn value_category(facts: &NodeFacts, op: &CheckedOp, bracket_base: Option<&str>)
             })
         });
     match op {
-        _ if bracket
-            && matches!(
-                facts.adjustment.as_deref(),
-                Some(SemanticAdjustment::VariantProject { .. })
-            ) =>
-        {
-            ValueCategory::Place
-        }
+        CheckedOp::Variant {
+            op: VariantOp::Project { .. },
+            ..
+        } => ValueCategory::Place,
         _ if bracket && facts.overload_target.is_some() => ValueCategory::Value,
         _ if bracket && type_application => ValueCategory::Type,
         // Expressions retained only inside constraints, reflection, and
@@ -6534,6 +6675,11 @@ pub(crate) fn map_params(map: &mut dyn NodeMap, params: &[CheckedFnParam]) -> Ve
             ..param.clone()
         })
         .collect()
+}
+
+/// `ids` with each node replaced by `map`'s.
+fn map_ids(map: &mut dyn NodeMap, ids: &[CheckedNodeId]) -> Vec<CheckedNodeId> {
+    ids.iter().map(|id| map.expression(*id)).collect()
 }
 
 /// The adjustments the check's `facts` at a node whose op is `op` record,
