@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1387
+# swept-count	1389
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/address_space_unknown_name.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/assoc_result_concrete_base_param_origin.mojo	runs	subset	the pin runs it; Mojito rejects: a result type that is a concrete base's associated member over a parameter's origin
@@ -66,6 +66,8 @@ assets/type_error/function_bracket_fixed_mutability_rejects_immutable.mojo	compi
 assets/type_error/function_bracket_unbound_origin_uninferred.mojo	compile-reject	agree	error: invalid call to 'f': failed to infer parameter 'origin_of(_mlir_origin)'
 assets/type_error/function_bracket_ref_field_not_owner_origin.mojo	compile-reject	agree	error: invalid call to 'read': value passed to 'v' cannot be converted from 'Int' to ref 'Int'
 assets/type_error/function_type_bound_then_trait.mojo	compile-reject	agree	error: invalid call to '__and__': value passed to 'self' cannot be converted from type value 'Int' to an instance of 'Int'; did you mean to instantiate 'Int'?
+assets/type_error/function_value_keyword_bracket_leaves_origin_uninferred.mojo	compile-reject	agree	error: failed to infer parameter 'o', specify the parameter or use '_' or '...' to unbind the parameter explicitly
+assets/type_error/function_value_positional_bracket_leaves_origin_uninferred.mojo	compile-reject	agree	error: failed to infer parameter 'o', specify the parameter or use '_' or '...' to unbind the parameter explicitly
 assets/type_error/getattr_param_assignment.mojo	compile-reject	agree	error: expression must be mutable in assignment
 assets/type_error/implicit_constructor_own_origin_binder_mismatch.mojo	compile-reject	agree	error: cannot implicitly convert 'V[Int, origin_of(y)]' value to 'V[Int, origin_of(x)]'
 assets/type_error/indirect_call_origin_binder_uninferred.mojo	compile-reject	agree	error: invalid indirect call: failed to infer parameter 'origin_of(_mlir_origin)'

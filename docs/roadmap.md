@@ -9674,25 +9674,6 @@ retained on purpose and re-probed rather than fixed; they are listed in
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2643 A keyword-only function alias leaves an origin binder
-  unbound and is accepted**
-
-  `comptime plus_six = first[n=6]` over `def first[o: ImmOrigin, n:
-  Int](p: Pointer[Int, o])` checks, and `plus_six(Pointer(to=y))` prints
-  `8`, where the pin rejects the alias: "failed to infer parameter 'o',
-  specify the parameter or use '_' or '...' to unbind the parameter
-  explicitly".
-  - Cause: a function value's bracket binding (`bind_generic_callable_value`,
-    `checker/generics.rs`) leaves every origin slot the bracket does not
-    bind open, where the pin leaves one open only for an explicit `_` or
-    `...`.
-  - Lever: reject a function value's unspelled origin slot in the pin's
-    words.
-  - Probe: the shape above.
-  - Found while landing R2636 (2026-11-26).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R1215 A receiver's symbolic origin converts to a `MutOrigin`
   binder**
 

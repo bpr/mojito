@@ -8,6 +8,11 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A function value whose bracket leaves an origin binder unspelled
+  (`comptime plus_six = first[n=6]`, `var f = g[6]`) is now rejected with
+  the pin's "failed to infer parameter 'o'"; only `_`, `...`, or an
+  infer-only binder leaves one open for each call to infer. The alias
+  checked and `plus_six(Pointer(to=y))` printed `8` (R2643).
 - A call now reports an `OriginSet` binder no argument binds, by its own
   name, as the pin infers it as any parameter. `f(1)` over `def f[o:
   OriginSet](x: Int)` stopped at MIR verification with the binder left a

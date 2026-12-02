@@ -3,6 +3,7 @@
 use super::constraints::LACKING_EVIDENCE;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_ast::call::CompileTimeParam;
 use mojito_ast::lang_items::LangItem;
 pub(super) use mojito_symbol::symbol::materialized_pack_element;
 use mojito_types::origin::{RefSig, SigOrigin};
@@ -1642,14 +1643,17 @@ impl Checker {
             }
             // A bracket leaving origin binders open (`first[_, 6]`) binds a
             // generator over them, as upstream's partial binding is: each
-            // call of the value infers them.
-            TyKind::GenericFunc(_) => {
+            // call of the value infers them. Only a `_`, a `...`, or an
+            // infer-only binder leaves one open.
+            TyKind::GenericFunc(generic) => {
+                let decls = generic.decls.clone();
                 let BoundCallableValue {
                     contract,
-                    declared: arguments,
+                    declared: bound,
                     open,
                     ..
                 } = self.bind_generic_callable_value(name, callable, arguments)?;
+                reject_unspelled_origins(name, (&decls, arguments), &open)?;
                 let contract = match contract.into_kind() {
                     TyKind::Func(func) if !open.is_empty() => {
                         TyKind::GenericFunc(Box::new(GenericFuncTy {
@@ -1659,7 +1663,7 @@ impl Checker {
                     }
                     other => other,
                 };
-                Ok((contract.into(), arguments))
+                Ok((contract.into(), bound))
             }
             TyKind::Func(_) if arguments.is_empty() => Ok((callable, Vec::new())),
             TyKind::Func(_) => Err(TypeError::WrongTypeArgCount {
@@ -3154,6 +3158,30 @@ struct BoundCallableValue {
     declared: Vec<TyArg>,
     /// The origin binders the bracket left open.
     open: Vec<ParamDecl>,
+}
+
+/// Reject a function value's bracket `arguments` over `decls` that left an
+/// origin binder of `open` unbound without spelling `_` or `...` for it, as
+/// upstream fails to infer a symbol reference's parameter (`first[n=6]` over
+/// `def first[o: ImmOrigin, n: Int]`). An infer-only binder stays open for
+/// each call to infer.
+fn reject_unspelled_origins(
+    name: &str,
+    (decls, arguments): (&[ParamDecl], &[mojito_ast::ast::ParamArg]),
+    open: &[ParamDecl],
+) -> Result<(), TypeError> {
+    let Ok(slots) = mojito_ast::call::bracket_unbound_slots(decls, arguments) else {
+        return Ok(());
+    };
+    let unspelled = decls.iter().zip(&slots.open).find(|(decl, marker)| {
+        marker.is_none() && !CompileTimeParam::infer_only(*decl) && open.contains(decl)
+    });
+    unspelled.map_or(Ok(()), |(decl, _)| {
+        Err(TypeError::CannotInferParam {
+            name: name.to_string(),
+            param: decl.name().to_string(),
+        })
+    })
 }
 
 /// `callable` with every struct origin tail of its parameter, collector,
