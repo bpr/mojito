@@ -1032,7 +1032,11 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   records the mutability its arguments' conventions give an origin rooted
   at them (`declare_signature_arguments`, over
   `signature_argument_mutabilities`), which `argument_mutability` reads in
-  a signature and a body's owner gives otherwise; a trait requirement's
+  a signature and a body's owner gives otherwise. Its `SignatureArguments`
+  also records the binder each `ref[o]` argument's clause names, which
+  `signature_argument_binder` returns to `clause_bound_place`
+  (`origins/ref_params.rs`), so the signature's `origin_of(x)` is `o` as
+  the body's is. A trait requirement's
   result reads its receiver's through `with_signature_arguments`
   (`traits.rs` `requirement_at`). A method call rebases a struct result's
   `origin_of(self)` instances and the `mut=` slots they govern onto the

@@ -5919,7 +5919,10 @@ pub fn bind_origin_params<S: std::hash::BuildHasher>(
             return (origin, own);
         };
         let bound_mutability = match own {
-            Mutability::Param(_) => bound.static_mutability().map_or(own, Mutability::of),
+            Mutability::Param(binder) => match origins.get(&binder.0) {
+                Some(Origin::Param(renamed)) => Mutability::Param(*renamed),
+                _ => bound.static_mutability().map_or(own, Mutability::of),
+            },
             fixed => fixed,
         };
         origin

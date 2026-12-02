@@ -671,7 +671,7 @@ impl Checker {
         self.enclosing_type_params.extend(m.type_params.clone());
         self.enclosing_param_decls.extend(declared.iter().cloned());
         let signature = self.in_signature_scope(Some(&Ty::self_type()), |this| {
-            this.declare_signature_arguments(Some((m.self_convention, m.self_origin.is_some(), 0)), &m.params);
+            this.declare_signature_arguments(Some((m.self_convention, m.self_origin.as_deref(), 0)), &m.params);
             if let Some(annotation) = &m.self_type {
                 let ty = this.ty_from_anno(annotation)?;
                 if ty != Ty::self_type() {
@@ -727,19 +727,32 @@ impl Checker {
                 0,
                 this,
             )?;
+            let view_return = this.view_return_origins(
+                value_result(m.ret.as_ref(), m.ret_reference.as_ref()),
+                &declared,
+                &regular_params,
+                0,
+                m.self_convention,
+                self_ref.as_ref(),
+            );
             Ok((
                 (defaults, default_solves),
                 all_types,
                 ret,
                 error,
-                (self_ref, ref_params, ref_return),
+                (self_ref, ref_params, ref_return, view_return),
             ))
         });
         self.pop_param_scope();
         self.enclosing_type_params = saved_type_params;
         self.enclosing_param_decls = saved_decls;
-        let ((defaults, default_solves), all_types, ret, error, (self_ref, ref_params, ref_return)) =
-            signature?;
+        let (
+            (defaults, default_solves),
+            all_types,
+            ret,
+            error,
+            (self_ref, ref_params, ref_return, view_return),
+        ) = signature?;
         self.check_result_origins(
             m.ret.as_ref(),
             m.ret_reference.as_ref(),
@@ -794,7 +807,7 @@ impl Checker {
                 m.ret.as_ref(),
                 m.ret_reference.as_ref(),
             )),
-            view_return: Vec::new(),
+            view_return,
             implicit: false,
             origin_binders: vec![None; regular_params.len()],
             synthesized_default: false,
@@ -1865,7 +1878,7 @@ impl Checker {
                     this.declare_signature_arguments(
                         m.has_self.then_some((
                             m.self_convention,
-                            m.self_origin.is_some(),
+                            m.self_origin.as_deref(),
                             m.receiver_index,
                         )),
                         &m.params,

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2800**.
+Next free ID: **R2801**.
 
 ## Ordered Work
 
@@ -2957,51 +2957,36 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2794 A declared `ref[o] self`'s signature reads `origin_of(self)`
-  as the receiver, not as `o`**
+- [ ] **R2800 A borrowed library iterator's `__next__` fails to elaborate
+  once the accessor it calls declares `ref[so] self`**
 
-  `def ptr[m: Bool, //, o: Origin[mut=m]](ref[o] self) -> Pointer[Int,
-  origin_of(self)]: return
-  Pointer(to=self.x).unsafe_origin_cast[origin_of(self)]()` is rejected
-  ("expected Pointer[Int, origin_of(self)], found Pointer[Int,
-  origin#1]"), where the pin prints `3` for `w.ptr()[]`.
-  - Upstream's `ref[o] self` has one origin, `o`, which `origin_of(self)`
-    names in the signature and the body alike.
-  - The body reads `origin_of(self)` as `Param(o)` since R1300
-    (`clause_bound_place`, `origins/ref_params.rs`), from the binding
-    `register_reference_clause_binder` makes at body check.
-  - The signature is lowered before that binding exists, so
-    `explicit_origin_argument` (`origins/binders.rs`) falls back to
-    `Origin::SelfParam`, and the `origin_of` mutability arm finds no
-    binder. A non-receiver parameter's `origin_of(x)` already reads its
-    clause binder in the signature.
-  - Lever: the signature reads `origin_of(self)` of a `ref[o]` receiver
-    as `o`, origin and mutability alike, whole and as an interior or
-    subtree base. A trait requirement's `origin_of(self)` and its
-    implementation's must lower to the same binder.
-    `Origin::SelfParam` stays for a `read` or `mut` receiver (R2786).
-  - Probe: the same under `._get_owned_interior["element"]` in result and
-    cast.
-  - Probe: `def whole[m: Bool, //, o: Origin[mut=m]](ref[o] self) ->
-    Pointer[W, origin_of(self)]: return Pointer(to=self)` fails the same
-    way. The pin runs it.
-  - Probe: `assets/ok/template_method_sibling_view.mojo` and
-    `template_method_immutable_sibling_view.mojo`, with `entries`'
-    receiver declared `[ms: Bool, //, os: Origin[mut=ms]](ref[os] self)`,
-    fail with "cannot implicitly convert 'EntryView[ms, T,
-    origin_of(self)]' value to 'EntryView[ms, T, origin#2]'". The pin
-    prints `2 1 …`. The sibling call's result keeps `Origin::SelfParam`
-    (`rebase_self_struct_result`, `method_calls/selection.rs`), while the
-    signature reads `Param(os)`.
-  - Under R2516 this shape reaches 55 of the library's 66 `ref self`
-    methods, which spell `origin_of(self)` in their result. With the
-    library's `List.__getitem__`, `Array.__getitem__`, and
-    `List.unsafe_get` receivers declared this way, rerun
-    `comptime_for_borrowing_iterator`, `reversed_list`,
-    `raising_iter_call_edge`, `template_method_for_loop`, and
-    `pack_element_rebind`, and file what still fails (plan
-    `R2516-a-bare-ref-parameter-declares-no-plan.md`, families A and C).
-  - Found while planning R2516 (2026-12-02).
+  With the bundled `List.__getitem__` (both overloads), `List.unsafe_get`,
+  and the same three `Array` methods declared as upstream's `[sm: Bool,
+  //, so: Origin[mut=sm]](ref[so] self)` (a temporary library edit, then
+  `cargo build`), every `for x in xs` over a `List` or `Array` fails
+  ("function instantiation of `_ListIter.__next__` failed: parameter
+  `iterable_mut` is read, but an instance that removed it erased its
+  struct argument (`_REMOVED_ARG`)").
+  - The pin runs the same programs: they pass today with the bare `ref
+    self`.
+  - `__next__` reaches the accessor as `self.src[][r]`, over `src:
+    Pointer[List[T], Self.iterable_origin]`, with `iterable_origin:
+    Origin[mut=iterable_mut]`.
+  - Likely cause: the call binds the accessor's `sm` to the receiver's
+    `mut=` binder, the struct's `iterable_mut`, which an erased
+    `_ListIter` instance removes (`removed_parameter_read`,
+    `native/mono/substitute.rs`). Under a bare `ref self` the call binds
+    the synthetic `reference_binder` instead, which no instance reads.
+  - A user-level reduction needs the accessor's interior-origin cast,
+    which the pin rejects (R195), so probe through the library edit.
+  - Probe: `comptime_for_borrowing_iterator`, `reversed_list`
+    (`_ListReversedIter`), `raising_iter_call_edge` and
+    `comptime_pow_applies_dunder` (`_ArrayIter`),
+    `closure_storage_call_collectors`, and the plan's other family-A
+    fixtures (`R2516-a-bare-ref-parameter-declares-no-plan.md`).
+  - Family C (`template_method_for_loop`, `pack_element_rebind`,
+    `os_dir_operations`) passes under the same edit since R2794 landed.
+  - Found while landing R2794 (2026-12-02).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -3106,6 +3091,12 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     as lying within it: the probe now fails with "type mismatch for
     return: expected Pointer[Int, origin_of(self)], found Pointer[Int,
     ImmOrigin(origin@…)]".
+  - Probe: under a declared `ref[o] self`, `-> Pointer[Int,
+    origin_of(self.x)]` returning `Pointer(to=self.x)` fails the same way
+    ("expected Pointer[Int, origin#1]"): the signature widens the field
+    to `o` (`clause_bound_place`, `origins/ref_params.rs`), where the pin
+    reads `o.x` and prints `3`. An `Origin::Param` carries no field path
+    either.
   - Found while landing R679 (2026-10-20).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -9482,6 +9473,11 @@ retained on purpose and re-probed rather than fixed; they are listed in
     `h.get[origin_of(items)._get_owned_interior["element"]]()` over `def
     get[o: MutOrigin](self) -> ref[o] Int`, is accepted and reads `0`;
     the pin reports the never-initialized interior at the call.
+  - Probe: `return
+    Pointer(to=self.x).unsafe_origin_cast[origin_of(self)._get_owned_interior["element"]]()`
+    in a `ref[o] self` method runs and prints `3`; the pin rejects the
+    cast ("use of a never-initialized interior reference
+    'o._mlir_origin["element"]'").
   - Ledger name: `pointer-type-argument-uninitialized-interior`.
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -11928,7 +11924,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     at a caller today (found while landing R2628, 2026-11-27).
   - Found while landing R2375 (2026-11-21).
   - Depends on R2650, R2651, R2517, R1300, R2652, R2515, R2791, R2794,
-    R2795, R2796, R2499.
+    R2795, R2796, R2499, R2800.
   - Model: Fable, Planned.
 
 - [ ] **R2797 The MIR keeps `OriginParamId::reference_binder`, a

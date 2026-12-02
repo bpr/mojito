@@ -8,6 +8,31 @@ use mojito_types::origin::RefTy;
 use mojito_types::types::FuncTy;
 use mojito_types::types::TyKind;
 
+/// What an open signature gives each of its arguments, by name, as
+/// upstream's `Signatures.cpp` emits each argument at its convention's
+/// origin ([`Checker::declare_signature_arguments`]).
+#[derive(Default)]
+pub(super) struct SignatureArguments {
+    /// The mutability an origin rooted at the argument has
+    /// ([`signature_argument_mutabilities`]).
+    pub(super) mutabilities: HashMap<String, mojito_types::origin::Mutability>,
+    /// The origin binder a `ref[o]` argument's clause names alone, with
+    /// its declared `mut`: upstream types the argument as `!lit.ref<T,
+    /// o>`, so `origin_of(x)` is `o` in the signature as in the body
+    /// ([`Checker::reference_parameter_clause_binder`]).
+    pub(super) binders: HashMap<
+        String,
+        (
+            mojito_types::origin::OriginParamId,
+            mojito_types::origin::Mutability,
+        ),
+    >,
+}
+
+/// A signature's receiver as [`Checker::declare_signature_arguments`]
+/// reads it: its convention, its `ref[...]` clause, and its slot.
+pub(super) type SignatureReceiver<'a> = (Option<ArgConvention>, Option<&'a [Expr]>, usize);
+
 impl Checker {
     /// Allocate a stable identity for a source binding's storage (or for a
     /// materialized borrow-source temporary, which has no source name).
@@ -161,15 +186,15 @@ impl Checker {
     ) -> Result<R, TypeError> {
         self.push_scope();
         self.signature_scopes += 1;
-        self.signature_argument_mutabilities
+        self.signature_arguments
             .borrow_mut()
-            .push(HashMap::new());
+            .push(SignatureArguments::default());
         let resolved = receiver
             .map_or(Ok(()), |ty| {
                 self.declare_signature_parameter("self", ty.clone())
             })
             .and_then(|()| resolve(self));
-        self.signature_argument_mutabilities.borrow_mut().pop();
+        self.signature_arguments.borrow_mut().pop();
         self.signature_scopes -= 1;
         self.pop_scope();
         resolved
@@ -178,15 +203,32 @@ impl Checker {
     /// Record, in the innermost signature scope, the mutability an origin
     /// rooted at each argument has, as upstream's `Signatures.cpp` emits
     /// each argument at its convention's origin
-    /// ([`signature_argument_mutabilities`]).
+    /// ([`signature_argument_mutabilities`]), and the binder each `ref[o]`
+    /// argument's origin is.
     pub(super) fn declare_signature_arguments(
         &self,
-        receiver: Option<(Option<ArgConvention>, bool, usize)>,
+        receiver: Option<SignatureReceiver<'_>>,
         params: &[mojito_ast::ast::FnParam],
     ) {
-        if let Some(scope) = self.signature_argument_mutabilities.borrow_mut().last_mut() {
-            scope.extend(signature_argument_mutabilities(
-                receiver,
+        let binders: HashMap<_, _> = receiver
+            .map(|(convention, clause, _)| ("self", convention, clause))
+            .into_iter()
+            .chain(params.iter().map(|param| {
+                (
+                    param.name.as_str(),
+                    param.convention,
+                    param.origin.as_deref(),
+                )
+            }))
+            .filter(|(_, convention, _)| *convention == Some(ArgConvention::Ref))
+            .filter_map(|(name, _, clause)| {
+                self.reference_parameter_clause_binder(clause)
+                    .map(|binder| (name.to_string(), binder))
+            })
+            .collect();
+        if let Some(scope) = self.signature_arguments.borrow_mut().last_mut() {
+            scope.mutabilities.extend(signature_argument_mutabilities(
+                receiver.map(|(convention, clause, slot)| (convention, clause.is_some(), slot)),
                 params.iter().map(|param| {
                     (
                         param.name.as_str(),
@@ -195,7 +237,23 @@ impl Checker {
                     )
                 }),
             ));
+            scope.binders.extend(binders);
         }
+    }
+
+    /// The binder the `ref[o]` argument `name` of the innermost open
+    /// signature names as its origin ([`Self::declare_signature_arguments`]).
+    pub(super) fn signature_argument_binder(
+        &self,
+        name: &str,
+    ) -> Option<(
+        mojito_types::origin::OriginParamId,
+        mojito_types::origin::Mutability,
+    )> {
+        self.signature_arguments
+            .borrow()
+            .last()
+            .and_then(|scope| scope.binders.get(name).copied())
     }
 
     /// `f` run where an origin rooted at an argument named in `arguments`
@@ -207,11 +265,14 @@ impl Checker {
         arguments: HashMap<String, mojito_types::origin::Mutability>,
         f: impl FnOnce() -> R,
     ) -> R {
-        self.signature_argument_mutabilities
+        self.signature_arguments
             .borrow_mut()
-            .push(arguments);
+            .push(SignatureArguments {
+                mutabilities: arguments,
+                binders: HashMap::new(),
+            });
         let result = f();
-        self.signature_argument_mutabilities.borrow_mut().pop();
+        self.signature_arguments.borrow_mut().pop();
         result
     }
 
@@ -223,10 +284,10 @@ impl Checker {
         &self,
         name: &str,
     ) -> Option<mojito_types::origin::Mutability> {
-        self.signature_argument_mutabilities
+        self.signature_arguments
             .borrow()
             .last()
-            .and_then(|scope| scope.get(name).copied())
+            .and_then(|scope| scope.mutabilities.get(name).copied())
             .or_else(|| {
                 self.lookup_owner(name)
                     .map(|owner| self.owner_reference_mutability(owner))

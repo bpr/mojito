@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A signature now reads `origin_of(self)` of a declared `ref[o]` receiver,
+  and `origin_of(x)` of a `ref[o]` parameter, as `o`, as the body does and
+  as upstream types the argument. `def ptr[m: Bool, //, o:
+  Origin[mut=m]](ref[o] self) -> Pointer[Int, origin_of(self)]` returning
+  a cast to `origin_of(self)` failed with "unknown mutability as a
+  pointer's origin", a free function's `origin_of(w)` with "Undefined
+  variable 'w'", and a trait requirement whose result names its own
+  origin binder matched no witness; all now run as the pin does (R2794).
 - The native backend now materializes an integer literal at a multi-lane
   `SIMD` by converting it at the lane and splatting it, and at a `bool`
   lane as whether it is nonzero, as the VM does. With

@@ -196,7 +196,10 @@ impl Checker {
     /// through a local `ref` rebinding of the whole binding (`ref source =
     /// self`), whose `!lit.ref<T, o>` keeps `o`. A field below one
     /// (`self.x`) is not `o`: upstream's `origin_of(self.x)` is the field
-    /// projection `o.x`.
+    /// projection `o.x`. In a signature, which binds no place, a place
+    /// rooted at a `ref[o]` argument reads `o`
+    /// ([`Self::signature_argument_binder`]), a field below it widened to
+    /// the whole, as an `Origin::Param` carries no projection path.
     pub(in crate::checker) fn clause_bound_place(
         &self,
         place: &Expr,
@@ -205,6 +208,11 @@ impl Checker {
         mojito_types::origin::Mutability,
     )> {
         use mojito_types::origin::Origin;
+        if let Some(binder) = crate::checker::places::place_path(place)
+            .and_then(|(root, _)| self.signature_argument_binder(root))
+        {
+            return Some(binder);
+        }
         match &place.kind {
             ExprKind::Identifier(name) => {
                 self.lookup_reference_parameter_binder(name).or_else(|| {

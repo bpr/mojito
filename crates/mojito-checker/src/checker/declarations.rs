@@ -2478,7 +2478,7 @@ impl Checker {
             this.declare_signature_arguments(
                 m.has_self.then_some((
                     m.self_convention,
-                    m.self_origin.is_some(),
+                    m.self_origin.as_deref(),
                     m.receiver_index,
                 )),
                 &m.params,

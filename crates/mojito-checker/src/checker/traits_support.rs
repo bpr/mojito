@@ -481,35 +481,31 @@ fn canonicalize_ref_sigs(method: &MethodSig, shape: &mut MethodSig) {
     let origins: HashMap<OriginParamId, OriginParamId> = own_origin_slots(method).collect();
     let context = ParamContext::detached();
     let values = canonical_binder_refs(method);
-    // A `mut=` binder an own origin binder declares is named by its place
-    // in the own list too: its slot counts the owner's parameters.
-    let mutability = |sig: &RefSig| {
-        let (SigOrigin::Bound(Origin::Param(id)), SigMutability::BoolParam(_)) =
-            (&sig.origin, &sig.mutability)
-        else {
-            return sig.mutability.clone();
-        };
+    // A `mut=` binder is named by its place in the own list too. Its
+    // `BoolParam` index counts the owner's parameters, as each own origin
+    // binder's id does, so the first one shows how many there are.
+    let declared = || {
         method
             .declared
             .iter()
-            .find_map(|decl| match decl {
-                ParamDecl::Origin {
-                    origin,
-                    mutability: mojito_types::types::OriginMutability::Binder(binder),
-                    ..
-                } if origin == id => Some(binder),
-                _ => None,
-            })
-            .and_then(|binder| {
-                method
-                    .declared
-                    .iter()
-                    .position(|decl| *decl.id() == binder.id)
-            })
+            .enumerate()
+            .filter(|(_, decl)| !decl.is_pack_list())
+    };
+    let owner_params = declared()
+        .enumerate()
+        .find_map(|(index, (_, decl))| match decl {
+            ParamDecl::Origin { origin, .. } => (origin.0 as usize).checked_sub(index),
+            _ => None,
+        });
+    let mutability = |sig: &RefSig| match sig.mutability {
+        SigMutability::BoolParam(index) => owner_params
+            .and_then(|owner| index.checked_sub(owner))
+            .and_then(|own| declared().nth(own))
             .map_or_else(
                 || sig.mutability.clone(),
-                |slot| SigMutability::BoolParam(CANONICAL_ORIGIN_BASE as usize + slot),
-            )
+                |(slot, _)| SigMutability::BoolParam(CANONICAL_ORIGIN_BASE as usize + slot),
+            ),
+        _ => sig.mutability.clone(),
     };
     let canonical = |sig: &RefSig| RefSig {
         origin: rename(&sig.origin, &origins),
@@ -532,6 +528,14 @@ fn canonicalize_ref_sigs(method: &MethodSig, shape: &mut MethodSig) {
         .map(|sig| sig.as_ref().map(canonical))
         .collect();
     shape.ref_return = method.ref_return.as_ref().map(canonical);
+    shape.view_return = method
+        .view_return
+        .iter()
+        .map(|view| ViewReturnOrigin {
+            sig: canonical(&view.sig),
+            ..view.clone()
+        })
+        .collect();
 }
 
 /// A requirement's type as upstream spells it in a redefinition error.
