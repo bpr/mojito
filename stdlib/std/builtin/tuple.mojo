@@ -67,9 +67,9 @@ struct Tuple[*Ts: Movable](
 
     # Current Mojo's compile-time-index hook.
     @inline(.nodebug)
-    def __getitem_param__[index: Int](
-        ref self
-    ) -> ref[origin_of(self)] Self.Ts[index]:
+    def __getitem_param__[
+        sm: Bool, so: Origin[mut=sm], //, index: Int
+    ](ref[so] self) -> ref[so] Self.Ts[index]:
         return self.storage[index]
 
     @inline(.nodebug)

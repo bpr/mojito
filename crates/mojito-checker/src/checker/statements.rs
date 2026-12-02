@@ -1322,6 +1322,7 @@ impl Checker {
         if let Some((name, accessor)) = self.tuple_index_accessor(vt)
             && let Some(source) = source
         {
+            let receiver = Self::lent_receiver_origins(name, accessor, vt, source)?;
             for (index, element) in plan.iter_mut().enumerate() {
                 element.accessor = Some(format!("{name}.__getitem_param__"));
                 element.param_decls.clone_from(&accessor.declared);
@@ -1334,7 +1335,7 @@ impl Checker {
                     &accessor.declared,
                     &[TyArg::value(CtValue::Int(index))],
                     &HashMap::new(),
-                    None,
+                    receiver.as_ref(),
                 );
                 let reference = match element.ty.kind() {
                     // A reference-valued element forwards its own handle.
@@ -1357,7 +1358,8 @@ impl Checker {
     }
 
     /// The nominal `Tuple` `vt` names, with its compile-time-index accessor
-    /// (`__getitem_param__[index: Int](ref self)`).
+    /// (`__getitem_param__[sm: Bool, so: Origin[mut=sm], //, index:
+    /// Int](ref[so] self)`).
     pub(super) fn tuple_index_accessor<'s>(
         &'s self,
         vt: &'s Ty,
@@ -5137,6 +5139,54 @@ impl Checker {
                 .get(name)
                 .is_some_and(|info| !info.params.is_empty()))
         .then(|| name.clone())
+    }
+
+    /// The origin binders a tuple's index accessor declares on its receiver
+    /// (`ref[so] self` over `so: Origin[mut=sm]`), bound from the reference
+    /// an unpacked value of type `vt` lends (`source`), as a call's one
+    /// solve binds them from the receiver it lends
+    /// ([`Self::reference_solve_pair`]). `None` when the receiver's clause
+    /// names no binder of the accessor's own list.
+    fn lent_receiver_origins(
+        tuple: &str,
+        accessor: &MethodSig,
+        vt: &Ty,
+        source: &mojito_types::origin::RefTy,
+    ) -> Result<Option<super::origins::ConstructorOriginBindings>, TypeError> {
+        use mojito_types::origin::{Origin, SigOrigin};
+        let Some((signature, id)) =
+            accessor
+                .self_ref
+                .as_ref()
+                .and_then(|signature| match signature.origin {
+                    SigOrigin::Bound(Origin::Param(id))
+                        if super::origins::declared_origin_binders(&accessor.declared)
+                            .any(|own| own == id) =>
+                    {
+                        Some((signature, id))
+                    }
+                    _ => None,
+                })
+        else {
+            return Ok(None);
+        };
+        let (pattern, actual) = super::call_inference::lent_reference_solve_pair(
+            signature,
+            id,
+            (vt, vt),
+            (source.origin.clone(), source.mutability),
+            source.address_space.clone(),
+        );
+        Self::bind_callee_origins(
+            &format!("{tuple}.__getitem_param__"),
+            &["self".to_string()],
+            &[pattern],
+            &[(0, &actual)],
+            super::origins::CalleeBinders::Declared(
+                super::origins::declared_origin_binders(&accessor.declared).collect(),
+            ),
+        )
+        .map(Some)
     }
 }
 

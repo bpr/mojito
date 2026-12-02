@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A tuple destructuring now binds the origin binders the tuple's index
+  accessor declares on its receiver from the reference the unpacked
+  place, temporary, or `for` element lends, as a direct `t[i]` call does.
+  The bundled `Tuple.__getitem_param__` is now declared as upstream's
+  `[sm: Bool, so: Origin[mut=sm], //, index: Int](ref[so] self) ->
+  ref[so] Self.Ts[index]`; under that declaration `var name, length =
+  pair(3)` failed MIR verification ("leaves its compile-time argument
+  `so` a placeholder") and now prints `n 3` as the pin does (R2796).
 - A call through a declared `ref[o]` argument now binds the callee's
   `origin_of(self)` at `o` for an abstract receiver's associated-type
   result, as it already did for a struct or pointer result. `def

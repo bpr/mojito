@@ -2990,36 +2990,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2796 A tuple destructuring leaves a declared `ref[o] self`
-  accessor's origin pair unbound**
-
-  With the bundled `Tuple.__getitem_param__` declared as upstream's
-  `[sm: Bool, so: Origin[mut=sm], //, index: Int](ref[so] self) -> ref[so]
-  Self.Ts[index]`, `var name, length = pair(3)` fails MIR verification
-  ("instantiated argument names parameter `sm` of
-  `Tuple.__getitem_param__` that no enclosing declaration binds", and
-  "leaves its compile-time argument `so` a placeholder"). The pin prints
-  `n 3`.
-  - `tuple_unpack_plan` (`checker/statements.rs`) records each element's
-    accessor application from the index alone
-    (`declared_call_arguments(&accessor.declared, &[index], …)`).
-  - A direct `t[1]` solves the receiver's binders from the place it
-    lends. The destructuring never does, though it holds the lent
-    reference (`source`).
-  - Lever: bind the accessor's receiver origin and its `mut=` binder from
-    `source`'s origin and mutability, as the call's own solving does.
-  - Probe: the library edit above stops the packaging at every
-    destructuring in it: `expandvars`, `_makedirs`, `removedirs`,
-    `SIMD.__ceildiv__`, `_dynamic_shuffle`, `SIMD.reduce`,
-    `_powf_scalar`, `_log_accurate`, `source_location`,
-    `call_location`, and `List.__init__`.
-  - Check a `for` target's destructuring the same way.
-  - Under R2516 `Tuple.__getitem_param__(ref self)` and `Variant`'s
-    declare the pair implicitly, so this stops the packaging there.
-  - Found while planning R2516 (2026-12-02).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2786 A body's pointer to a `read`, `mut`, or bare `ref` receiver
   is not at `origin_of(self)`**
 
