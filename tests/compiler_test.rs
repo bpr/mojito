@@ -3038,7 +3038,7 @@ fn template_method_operator_operands_runs() {
 #[test]
 fn template_method_reflected_operator_runs() {
     // A literal or closed scalar left operand dispatches the right operand's
-    // reflected dunder: the template's `ReflectedOperator` adjustment
+    // reflected dunder: the template's `Reflected` op
     // stands, and each instance names the dunder again, an overloaded one
     // by its key.
     assert_entry_output(

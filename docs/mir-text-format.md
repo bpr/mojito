@@ -1547,6 +1547,14 @@ its `EffectFacts::invalidations`, where four checked adjustments held
 them. The text is unchanged; the package format moves to
 `mojito-package 310` (R2719).
 
+A reflected operator is a checked op of its own, `CheckedOp::Reflected`; a
+chained comparison's `CheckedOp::Compare` carries the dunder each link
+calls; an instance method called through its type is the method call on
+its first argument, a method-call spelling of a callable field is an
+`Invoke` of the field's read, and a bare element call is the spelled
+`(base[i])(args)`, where five checked adjustments held them. The text is
+unchanged; the package format moves to `mojito-package 311` (R2720).
+
 Schema 1.247 writes a binder no argument decides as its declaration
 reference, `ct_expr(param_decl_ref { … })`, as upstream's undecided
 parameter is its `#kgen.param.decl.ref`, where it was a `ct_deferred`

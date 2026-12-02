@@ -988,10 +988,9 @@ impl Checker {
                         })
                         .collect();
                     return self.infer_element_call(
-                        expr.source_span(),
-                        callee,
-                        &callable,
-                        &indices,
+                        expr,
+                        (**callee).clone(),
+                        indices,
                         args,
                         kwargs,
                     );
@@ -1000,7 +999,7 @@ impl Checker {
                 let target = self.indirect_callable_target(&callable);
                 let (ret, _, error, _, _, attributes, _) = self.infer_callable_ty(
                     &expr.source_span(),
-                    "<callable>",
+                    &callee_label(callee),
                     callable.clone(),
                     (param_args, None),
                     args,
@@ -3541,6 +3540,20 @@ fn parameter_lambda(argument: &mojito_ast::ast::ParamArg) -> Option<&Expr> {
 /// for the written node derives, so the resolved chain and the written one
 /// are distinct occurrences with distinct facts.
 const CONTEXTUAL_RESOLUTION_ORDINAL: u32 = u32::MAX - 68;
+
+/// How a diagnostic names an invocation's callee: an element read of a
+/// name or a field (`xs[0](3)`, `h.items[0](5)`) as `xs[…]`, any other
+/// expression as `<callable>`.
+fn callee_label(callee: &Expr) -> String {
+    let (ExprKind::Index { object, .. } | ExprKind::MultiIndex { object, .. }) = &callee.kind
+    else {
+        return "<callable>".to_string();
+    };
+    match &object.kind {
+        ExprKind::Identifier(name) | ExprKind::Member { field: name, .. } => format!("{name}[…]"),
+        _ => "<callable>".to_string(),
+    }
+}
 
 #[cfg(test)]
 mod tests {

@@ -207,6 +207,7 @@ impl Ops<'_> {
                     .iter()
                     .map(|(op, value)| Ok((*op, self.expr(value)?)))
                     .collect::<Result<_, _>>()?,
+                links: Vec::new(),
             },
             ExprKind::Slice {
                 object,

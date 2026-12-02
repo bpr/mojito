@@ -65,6 +65,7 @@ impl<'a> Node<'a> {
             || matches!(
                 self.op(),
                 CheckedOp::Infix(..)
+                    | CheckedOp::Reflected(..)
                     | CheckedOp::Prefix(..)
                     | CheckedOp::IfExpr { .. }
                     | CheckedOp::ListLit(..)
@@ -336,19 +337,6 @@ impl<'a> Node<'a> {
             .find_map(|adjustment| match adjustment {
                 mojito_checked::checked::SemanticAdjustment::AugmentedSubscript(contract) => {
                     Some((**contract).clone())
-                }
-                _ => None,
-            })
-    }
-
-    pub(super) fn element_invocation(
-        self,
-    ) -> Option<mojito_checked::checked::CheckedElementInvocation> {
-        self.adjustments()
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::ElementInvocation(plan) => {
-                    Some((**plan).clone())
                 }
                 _ => None,
             })
@@ -670,20 +658,6 @@ impl<'a> Node<'a> {
             (ImplicitOp::Truthy(call), operand) => Some((call.as_deref(), operand)),
             _ => None,
         }
-    }
-
-    /// What each link of this chained comparison dispatched, in link order;
-    /// empty when the check recorded none.
-    pub(super) fn compare_links(self) -> &'a [mojito_checked::checked::CheckedCompareLink] {
-        self.adjustments()
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::CompareLinks(links) => {
-                    Some(links.as_slice())
-                }
-                _ => None,
-            })
-            .unwrap_or_default()
     }
 
     /// The `@implicit` conversion this node's value takes, under any other

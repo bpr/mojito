@@ -11,23 +11,10 @@ impl<'a> Flatten<'a> {
             .object()
             .expect("a method call's receiver is its operand");
         let args = call.args();
+        let args = args.as_slice();
         let kwargs = call.kwargs();
         let kwargs = kwargs.as_slice();
-        // An instance method called through its type
-        // (`List[Int].__len__(xs)`): the checker typed the first
-        // argument as the receiver, so lower exactly that call.
-        let (object, args): (Node<'a>, &[Node<'a>]) = if receives_first_argument(node) {
-            let Some((receiver, rest)) = args.split_first() else {
-                unreachable!("checked type-receiver call carries a receiver argument")
-            };
-            (*receiver, rest)
-        } else {
-            (object, args.as_slice())
-        };
         if let Some(dest) = self.method_call_value_form(call, object, method, args, kwargs) {
-            return dest;
-        }
-        if let Some(dest) = self.method_call_storage_form(call, object, method, args, kwargs) {
             return dest;
         }
         // A **static** method — the receiver is a type, not a value
@@ -245,61 +232,6 @@ impl<'a> Flatten<'a> {
         None
     }
 
-    /// Method calls over a callable field or the pointer and inline
-    /// uninit-storage intrinsics. `None` leaves the call to the later forms.
-    fn method_call_storage_form(
-        &mut self,
-        call: Node<'a>,
-        object: Node<'a>,
-        method: &str,
-        args: &[Node<'a>],
-        kwargs: &[(&'a str, Node<'a>)],
-    ) -> Option<Reg> {
-        let node = call.checked;
-        // A callable-typed FIELD invocation (`holder.callback(1)`)
-        // loads the stored value and calls indirectly; the callee
-        // place is the field's, so a closure environment stays
-        // reachable through stable storage.
-        if let Some(mojito_checked::checked::SemanticAdjustment::FieldInvocation { callable }) =
-            node.adjustments
-                .iter()
-                .find(|adjustment| {
-                    matches!(
-                        adjustment,
-                        mojito_checked::checked::SemanticAdjustment::FieldInvocation { .. }
-                    )
-                })
-                .cloned()
-        {
-            let (recv, recv_place) = self.lower_call_receiver(object);
-            let callee = self.fresh_typed(call.location(), None, callable.clone());
-            self.emit(MirInstr::GetField {
-                dest: callee,
-                base: recv,
-                field: method.to_owned(),
-            });
-            let callee_place = recv_place.map(|mut place| {
-                place.project(Proj::Field(method.to_owned()), callable.clone());
-                place
-            });
-            let resolved = callable_target(&node.op);
-            let raises = call.raises();
-            return Some(self.emit_indirect_invocation(
-                call,
-                callee,
-                callee_place.as_ref(),
-                Some(&callable),
-                resolved,
-                raises,
-                Vec::new(),
-                args,
-                kwargs,
-                true,
-            ));
-        }
-        None
-    }
-
     /// The ordinary method call on a value receiver, including an explicit
     /// destructor call and an implicitly copied consuming receiver.
     pub(super) fn ordinary_method_call(
@@ -462,17 +394,6 @@ impl<'a> Flatten<'a> {
         self.error_region(raises);
         d
     }
-}
-
-/// Whether the checker typed `call`'s first argument as its receiver: an
-/// instance method called through its type (`List[Int].__len__(xs)`).
-pub(super) fn receives_first_argument(call: &CheckedExpr) -> bool {
-    call.adjustments.iter().any(|adjustment| {
-        matches!(
-            adjustment,
-            mojito_checked::checked::SemanticAdjustment::ReceiverFromFirstArgument { .. }
-        )
-    })
 }
 
 /// One method call's lowered receiver, positional arguments, and keyword

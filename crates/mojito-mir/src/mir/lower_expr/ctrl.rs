@@ -491,14 +491,15 @@ impl<'a> Flatten<'a> {
     /// temporary there is held in a slot likewise. An operand a link's
     /// `mut` or `ref` parameter or receiver binds is lent by its place's
     /// mutable address, as any call lends it, and a middle a link lent is
-    /// read again from its place by the next link, after the write.
+    /// read again from its place by the next link, after the write. `links`
+    /// are the dunders the op's links call ([`CheckedOp::Compare`]).
     pub(in crate::mir) fn compare_chain(
         &mut self,
         chain: Node<'a>,
+        links: &[mojito_checked::checked::CheckedCompareLink],
         first: Node<'a>,
         rest: &[(InfixOp, Node<'a>)],
     ) -> Reg {
-        let links = chain.compare_links();
         self.chain_link(chain, links, first, rest, 0, None)
     }
 

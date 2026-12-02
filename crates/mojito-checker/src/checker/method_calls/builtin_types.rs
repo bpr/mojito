@@ -346,7 +346,8 @@ impl Checker {
 
     /// Type a call through a callable-typed struct field: validate the
     /// arguments against the stored contract, replay any value-carried
-    /// transfer effects, and mark the expression for indirect lowering.
+    /// transfer effects, and record the field's callable type, so the call
+    /// is the invocation of the field's read.
     pub(super) fn infer_field_invocation(
         &self,
         span: SourceSpan,
@@ -371,11 +372,7 @@ impl Checker {
         if let Some(target) = self.indirect_callable_target(callable) {
             self.record_at(span.clone()).overload_target = Some(target);
         }
-        self.record_at(span.clone()).adjustment = Some(Box::new(
-            mojito_checked::checked::SemanticAdjustment::FieldInvocation {
-                callable: callable.clone(),
-            },
-        ));
+        self.record_at(span.clone()).field_invocation = Some(callable.clone());
         if let Some(error) = error.filter(|ty| *ty != TyKind::Never) {
             self.require_call_error(span, "call through a stored callable field", error)?;
         }

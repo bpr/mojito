@@ -2305,27 +2305,8 @@ impl<'a> Flatten<'a> {
         receiver: Node<'a>,
         lowered: (Reg, Option<MirPlace>),
     ) -> (Reg, Option<MirPlace>) {
-        self.address_receiver_with(
-            contract,
-            receiver.reads_by_value(),
-            receiver.location(),
-            lowered,
-        )
-    }
-
-    /// [`Self::address_receiver`] of a receiver no checked node spells, as
-    /// a named local's element call (`objs[0](3)`) reads it, the check's
-    /// verdict on its register-passability given as
-    /// `register_passable_read`.
-    pub(super) fn address_receiver_with(
-        &mut self,
-        contract: &mojito_checked::checked::CheckedCallContract,
-        register_passable_read: bool,
-        location: SourceSpan,
-        lowered: (Reg, Option<MirPlace>),
-    ) -> (Reg, Option<MirPlace>) {
-        match receiver_by_address(contract, register_passable_read) {
-            Some(wanted) => self.address_lowered_operand(location, lowered, wanted),
+        match receiver_by_address(contract, receiver.reads_by_value()) {
+            Some(wanted) => self.address_lowered_operand(receiver.location(), lowered, wanted),
             None => lowered,
         }
     }

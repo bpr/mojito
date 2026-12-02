@@ -103,7 +103,15 @@ that record (the arguments a view construction borrows, a view result's
 interior tags, and the interior a returned reference points into), a
 variant projection's interior is a field of its op, and the interiors a
 node invalidates are its write effects, `EffectFacts::invalidations`
-(R2719). No program's behavior depends on
+(R2719). A reflected operator (`1 + m`) is its own op,
+`CheckedOp::Reflected`, the call `m.__radd__(1)` with its left operand
+evaluated first; a chained comparison's op carries each link's dunder;
+an instance method called through its type (`List[Int].__len__(xs)`) is
+the method call on its first argument, so `Optional[Int].value(o)` reads
+its reference result exactly as `o.value()` does; a method-call spelling
+of a callable field is the invocation of the field's read; and a bare
+element call (`fns[0](5)`) is the invocation of the subscript read,
+`(fns[0])(5)`, as current Mojo reads it (R2720). No program's behavior depends on
 where the facts are kept. The supported CPU surface includes
 exact numeric literals, type/value/origin generics and heterogeneous packs,
 scope-stable and lexical nested-pack specialization, refined and conditional

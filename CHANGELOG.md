@@ -8,6 +8,20 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The rewrites the check chooses for an operator or a call are now the
+  ops the seal installs, not adjustments on the syntax op. A reflected
+  operator (`1 + m`) is `CheckedOp::Reflected`, the call `m.__radd__(1)`
+  with its left operand evaluated first; a chained comparison's
+  `CheckedOp::Compare` carries each link's dunder; `T.method(x, …)` is
+  the method call on `x`; a method-call spelling of a callable field is
+  the `Invoke` of the field's read, which the seal allocates; and a bare
+  element call (`fns[0](5)`) is the spelled construction `(fns[0])(5)`.
+  The five adjustments `ReceiverFromFirstArgument`, `ReflectedOperator`,
+  `CompareLinks`, `FieldInvocation`, and `ElementInvocation` are gone.
+  `Optional[Int].value(o)` now binds its reference result as `o.value()`
+  does, since MIR no longer reads the type as the call's object, and
+  `fns[0](5)` lowers exactly as `(fns[0])(5)`. Output is unchanged. The package format is `mojito-package 311` (R2720).
+
 - A call's loans are now fields of its callee record, `CheckedCallee`:
   the arguments a view construction borrows (`borrowed_arguments`), a
   view result's interior tags (`view_result`), and the interior a

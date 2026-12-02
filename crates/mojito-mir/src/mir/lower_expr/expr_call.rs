@@ -15,30 +15,6 @@ impl<'a> Flatten<'a> {
         if let Some(dest) = self.checked_construction(call, kwargs) {
             return dest;
         }
-        // `objs[0](3)` / `grid[i, j](x)`: the checker re-dispatched
-        // these value brackets as subscript-then-indirect-call, so the
-        // brackets are runtime indices, never compile-time parameters
-        // (and never the named-local callable path below).
-        if let Some(plan) = call.element_invocation() {
-            let indices = element_indices(call);
-            // The receiver is the local the call names, read as its place.
-            let receiver = self
-                .local_callee(call, name)
-                .unwrap_or_else(|| self.var(name));
-            let place = self.var_place(receiver);
-            let value = self.fresh(call.location(), Some(place.root));
-            self.emit(MirInstr::LoadPlace {
-                dest: value,
-                place: place.clone(),
-            });
-            let receiver = self.address_receiver_with(
-                &plan.getter,
-                plan.receiver_register_passable,
-                call.location(),
-                (value, Some(place)),
-            );
-            return self.lower_element_invocation(call, receiver, plan, &indices, args, kwargs);
-        }
         // A call of a nested `def` by name: a direct call of its lifted
         // body passing its storage or the captured places as leading
         // arguments, or, where the frame holds neither, a call through its
@@ -188,17 +164,24 @@ impl<'a> Flatten<'a> {
         if let Some(dest) = self.pack_element_construction(call) {
             return dest;
         }
-        // `a.b[i](x)`: the member-base element call re-dispatched by
-        // the checker — the callee expression is the subscripted
-        // receiver, and the brackets are runtime indices.
-        if let Some(plan) = call.element_invocation() {
-            let indices = element_indices(call);
-            let receiver = self.lower_call_receiver(callee);
-            let receiver = self.address_receiver(&plan.getter, callee, receiver);
-            return self.lower_element_invocation(call, receiver, plan, &indices, args, kwargs);
-        }
         if parameterized_method_decls(node).is_some() {
             return self.parameterized_method_call(call, callee, args, kwargs);
+        }
+        // A field of a value, not a struct's callable parameter
+        // (`Self.f`), which is a compile-time value.
+        if let (
+            CheckedOp::Member {
+                field,
+                selected: None,
+                ..
+            },
+            Some(object),
+            Some(callable),
+        ) = (callee.op(), callee.member_object(), callee.ty())
+            && call.param_args().is_empty()
+            && self.type_receiver_name(object).is_none()
+        {
+            return self.field_invocation(call, object, field, &callable, args, kwargs);
         }
         let lambda_callee = matches!(callee.op(), CheckedOp::Lambda { .. });
         // An immediately invoked capturing lambda builds its storage where
@@ -255,6 +238,46 @@ impl<'a> Flatten<'a> {
             resolved,
             raises,
             param_arg_regs,
+            args,
+            kwargs,
+            true,
+        )
+    }
+
+    /// The invocation of callable field `field` of `object`
+    /// (`holder.callback(1)`), its checked type `callable`: the field's
+    /// value is read from the receiver and called indirectly, its place the
+    /// callee's, so a stored closure environment stays reachable.
+    fn field_invocation(
+        &mut self,
+        call: Node<'a>,
+        object: Node<'a>,
+        field: &str,
+        callable: &Ty,
+        args: &[Node<'a>],
+        kwargs: &[(&'a str, Node<'a>)],
+    ) -> Reg {
+        let (recv, recv_place) = self.lower_call_receiver(object);
+        let callee = self.fresh_typed(call.location(), None, callable.clone());
+        self.emit(MirInstr::GetField {
+            dest: callee,
+            base: recv,
+            field: field.to_owned(),
+        });
+        let callee_place = recv_place.map(|mut place| {
+            place.project(Proj::Field(field.to_owned()), callable.clone());
+            place
+        });
+        let resolved = callable_target(&call.checked.op);
+        let raises = call.raises();
+        self.emit_indirect_invocation(
+            call,
+            callee,
+            callee_place.as_ref(),
+            Some(callable),
+            resolved,
+            raises,
+            Vec::new(),
             args,
             kwargs,
             true,
@@ -424,14 +447,6 @@ impl<'a> Flatten<'a> {
         };
         let field = field.clone();
         let param_decls = parameterized_method_decls(node).unwrap_or_default();
-        // An instance method called through its type (`S.gen[3](s)`): the
-        // checker typed the first argument as the receiver.
-        let (object, args) = match args.split_first() {
-            Some((receiver, rest)) if super::expr_method::receives_first_argument(node) => {
-                (*receiver, rest)
-            }
-            _ => (object, args),
-        };
         // A parameterized **static** call (`Bag[Int, String].has[Bool]()`,
         // `Lanes.ident[Int](3)`): the receiver is a type, so this
         // is a call on the checker-selected symbol with the
@@ -587,17 +602,4 @@ impl<'a> Flatten<'a> {
 /// node `node` is (`recv.method[params](args)`), as the check recorded them.
 fn parameterized_method_decls(node: &CheckedExpr) -> Option<&[ParamDecl]> {
     node.op.callee()?.param_decls.as_deref()
-}
-
-/// The runtime indices of element invocation `call` (`objs[0](3)`): its
-/// compile-time value arguments, which the checker re-dispatched as
-/// subscript operands.
-fn element_indices(call: Node<'_>) -> Vec<Node<'_>> {
-    call.param_args()
-        .into_iter()
-        .filter_map(|argument| match argument {
-            CheckedParamArg::Value(value) => call.operand_of(*value),
-            _ => None,
-        })
-        .collect()
 }

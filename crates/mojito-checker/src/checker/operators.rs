@@ -749,7 +749,7 @@ impl Checker {
             std::slice::from_ref(left),
         )?;
         if ty.is_some() {
-            self.record_at(span.clone()).reflected_operator = true;
+            self.record_reflected_operator(span.clone(), op);
         }
         Ok(ty)
     }

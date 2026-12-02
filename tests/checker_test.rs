@@ -8883,12 +8883,11 @@ fn generic_lambda_is_a_closure() {
 }
 
 /// The receivers of every `__call__` method call `checked` holds, as the
-/// operation each receiver node performs, beside whether any call left an
-/// element-invocation plan.
+/// operation each receiver node performs.
 fn call_method_receivers(
     checked: &mojito::checked::CheckedProgram,
-) -> (Vec<&mojito::checked::CheckedOp>, bool) {
-    let receivers = checked
+) -> Vec<&mojito::checked::CheckedOp> {
+    checked
         .expressions()
         .iter()
         .filter_map(|expression| match &expression.op {
@@ -8901,14 +8900,7 @@ fn call_method_receivers(
             }
             _ => None,
         })
-        .collect();
-    let planned = checked.expressions().iter().any(|expression| {
-        expression
-            .adjustments
-            .iter()
-            .any(|adjustment| matches!(adjustment, SemanticAdjustment::ElementInvocation(_)))
-    });
-    (receivers, planned)
+        .collect()
 }
 
 #[test]
@@ -8916,8 +8908,7 @@ fn bare_element_call_on_a_struct_element_is_its_call_method() {
     // `c[0](3)` over a struct element is upstream's `c[0].__call__(3)`.
     let source = "@fieldwise_init\nstruct Doubler(def(Int) -> Int, ImplicitlyCopyable):\n    var gain: Int\n    def __call__(self, x: Int) -> Int:\n        return x * self.gain\n\n@fieldwise_init\nstruct Container(Copyable):\n    var first: Doubler\n    def __getitem__(self, index: Int) -> Doubler:\n        return self.first\n\ndef main():\n    var c: Container = Container(Doubler(2))\n    print(c[0](3))\n";
     let checked = checked_with_std(source).expect("check");
-    let (receivers, planned) = call_method_receivers(&checked);
-    assert!(!planned, "a struct element's call records no element plan");
+    let receivers = call_method_receivers(&checked);
     assert!(
         matches!(
             receivers.as_slice(),
@@ -8931,8 +8922,7 @@ fn bare_element_call_on_a_struct_element_is_its_call_method() {
 fn member_base_and_multi_index_element_calls_are_call_methods() {
     let source = "@fieldwise_init\nstruct Doubler(def(Int) -> Int, ImplicitlyCopyable):\n    var gain: Int\n    def __call__(self, x: Int) -> Int:\n        return x * self.gain\n\n@fieldwise_init\nstruct Container(Copyable):\n    var first: Doubler\n    def __getitem__(self, index: Int) -> Doubler:\n        return self.first\n\n@fieldwise_init\nstruct Holder(Copyable):\n    var inner: Container\n\n@fieldwise_init\nstruct Grid(Copyable):\n    var first: Doubler\n    def __getitem__(self, row: Int, column: Int) -> Doubler:\n        return self.first\n\ndef main():\n    var h: Holder = Holder(Container(Doubler(2)))\n    print(h.inner[0](3))\n    var g: Grid = Grid(Doubler(3))\n    print(g[1, 1](4))\n";
     let checked = checked_with_std(source).expect("check");
-    let (receivers, planned) = call_method_receivers(&checked);
-    assert!(!planned, "a struct element's call records no element plan");
+    let receivers = call_method_receivers(&checked);
     assert_eq!(receivers.len(), 2, "{receivers:#?}");
     assert!(
         receivers
@@ -8943,6 +8933,31 @@ fn member_base_and_multi_index_element_calls_are_call_methods() {
         receivers
             .iter()
             .any(|op| matches!(op, mojito::checked::CheckedOp::MultiIndex { .. }))
+    );
+}
+
+#[test]
+fn bare_element_call_on_a_function_value_is_the_element_read_invoked() {
+    // `fns[0](5)` over function values is `(fns[0])(5)`: the invocation of
+    // the subscript read.
+    let source = "def double(x: Int) -> Int:\n    return x * 2\n\ndef main():\n    var fns = [double, double]\n    print(fns[0](5))\n";
+    let checked = checked_with_std(source).expect("check");
+    let callees: Vec<_> = checked
+        .expressions()
+        .iter()
+        .filter_map(|expression| match &expression.op {
+            mojito::checked::CheckedOp::Invoke { callee, .. } => checked
+                .expression(checked.tables().held(*callee))
+                .map(|callee| &callee.op),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        matches!(
+            callees.as_slice(),
+            [mojito::checked::CheckedOp::Index { .. }]
+        ),
+        "{callees:#?}"
     );
 }
 

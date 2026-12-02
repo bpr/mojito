@@ -2695,8 +2695,8 @@ are an in-place dunder's `mut self` (`Flatten::emit_in_place_dunder`), a
 `for` loop's `__next__` iterator, and its borrowed `__iter__` source as
 the checked `IterationProtocol::prepare_receiver` says. A `Tuple` element
 accessor's receiver (`t[0]`, `type_keyed_accessor_read`) goes through
-`lower_receiver_value` too. A subscript store's, an augmented store's, a
-write-back's, and an element call's getter receiver is addressed by the
+`lower_receiver_value` too. A subscript store's, an augmented store's, and
+a write-back's getter receiver is addressed by the
 getter's own checked contract (`Flatten::address_receiver`), and the
 setter takes a fresh `ref.make` of the base (`Flatten::setter_receiver`),
 as upstream's `SubscriptDLValue` store forms its own `!lit.ref`, so a
@@ -2706,10 +2706,7 @@ storage's `read self` is passed by address when the storage is
 memory-only (`Flatten::lower_direct_nested_call`, the synthesized
 `__call__` witness), and the witness forwards each parameter the check
 judged by address (`CheckedClosureStorage::parameters_by_address`) as its
-own slot's address. A named local's element call (`objs[0](3)`) addresses
-its getter's receiver by the check's verdict on the local's type
-(`CheckedElementInvocation::receiver_register_passable`,
-`Flatten::address_receiver_with`). A comprehension's insertion
+own slot's address. A comprehension's insertion
 (`Flatten::insert_nominal_collection`) and a `**kwargs` collector's
 `_insert` (`build_keyword_collector`) pass their collection slot's
 address as the `mut self` receiver. A slice literal operand of a subscript
@@ -3195,8 +3192,20 @@ emits the address builtins as builtin nodes, or a variant storage op,
 construction, its `get_discriminant`, `isa`, `unsafe_get`, `set`,
 `unwrap`, `unsafe_unwrap`, `replace`, and `unsafe_replace` calls, and its
 `storage[T]` projection, a place, as upstream works `!kgen.variant`
-storage by ops rather than method calls; `Seal::shape_expression`,
-`DecidedOp::{operands, install}`), wraps each node in a node per implicit operation the check applied to its
+storage by ops rather than method calls, or an operator its right
+operand's reflected dunder answers, `CheckedOp::Reflected`, over an
+`Infix`'s fields, recorded by `Checker::record_reflected_operator`
+for `1 + m`, the call `m.__radd__(1)` with its left operand evaluated
+first; `Seal::shape_expression`, `DecidedOp::{operands, install}`),
+re-spells a call the check typed as another call before that
+(`Seal::respelled`): an instance method called through its type
+(`List[Int].__len__(xs)`, `NodeFacts::receiver_from_first_argument`) is
+the method call on its first argument, and a method-call spelling of a
+callable field (`holder.callback(1)`, `NodeFacts::field_invocation`) is
+the `Invoke` of the field's read, the seal allocating the member read no
+syntax spells (`S.gen[3](s)`'s `s.gen`, `holder.callback`) after its
+object (`SynthesizedMember`), sets a chained comparison's per-link
+dunders on its `CheckedOp::Compare` (`links`), wraps each node in a node per implicit operation the check applied to its
 value (`CheckedOp::Implicit` over an `ImplicitOp`: an `@implicit`
 constructor's conversion, `ImplicitOp::Construct` over one
 `ImplicitConstruct` holding its constructor, result type, arguments,
@@ -3680,8 +3689,8 @@ result convention, never its result type. The check records the
 reference as `NodeFacts::reference_result` where the call binds its result
 (`Checker::record_reference_result`, from `method_reference_result` and
 the free-call tails of `infer_callable_ty`/`infer_generic_call`) and types
-the expression as the referent; a getter's view and interior facts, an
-element call, and a `ref` binding read that recorded convention. The seal
+the expression as the referent; a getter's view and interior facts and a
+`ref` binding read that recorded convention. The seal
 wraps the call in an `ImplicitOp::ReadReference { reference }` node, its
 innermost implicit operation, as upstream's call hands back the `!lit.ref`
 its expression reads through. It is a use (`ImplicitOp::is_use`): MIR's
@@ -3690,8 +3699,8 @@ read by `Node::reference_result`), and the consumer decides, as upstream's
 emitter requests an lvalue's category, whether to keep the handle (a `ref`
 binding, a `mut`/`ref` argument, a receiver, a projection) or load it.
 An occurrence the check makes another operation of (an augmented
-subscript's accessor pair, an element call) drops the getter's reference,
-which that operation's getter contract keeps.
+subscript's accessor pair) drops the getter's reference, which that
+operation's getter contract keeps.
 `reflect[T].field_ref[idx](s)` is `CheckedOp::FieldRef { base, step }`,
 the seal's replacement of its call, read through the same way. The
 iteration plan (`iteration_binding_plan`) reads
@@ -6759,13 +6768,14 @@ sources alive under carrier collections with no transfer-specific analysis
 code. A closure value flowing into storage additionally loans its REFERENCE
 captures' owners (`imm` immutably, `mut`/`ref` mutably) — the stored
 environment retains their frame slots — while direct nested calls keep the
-loan-free declaration-to-call capture model. The `FieldInvocation`
-adjustment (an indirect call whose callee place is the storage's, so a
-closure environment rehydrates from stable storage) is retained internal
-machinery: `def(...)`-typed fields and elements are rejected at declaration
-to match current Mojo, so no production path reaches it from a field today,
-and it stays only as the invocation shape for supported callable storage
-channels.
+loan-free declaration-to-call capture model. A method-call spelling of a
+callable field (`holder.callback(1)`) is the `Invoke` of the field's read,
+which the seal allocates (`Seal::respelled`), and MIR calls through the
+field's place (`Flatten::field_invocation`), so a closure environment
+rehydrates from stable storage; `def(...)`-typed fields and elements are
+rejected at declaration to match current Mojo, so no production path
+reaches it from a field today, and it stays only as the invocation shape
+for supported callable storage channels.
 
 The deliberate residues, frozen with the schema: effects erase when an
 effectful callable value is stored into explicitly annotated `def(...)`

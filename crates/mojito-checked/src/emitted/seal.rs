@@ -65,6 +65,7 @@ pub fn seal(
         statements: Vec::new(),
         functions: 0,
         unsealed: RefCell::new(Unsealed::default()),
+        synthesized: RefCell::new(Vec::new()),
     };
     let roots = seal.block(&emitted.roots);
     let wrapper_roots = (0..wrappers.len())
@@ -101,10 +102,32 @@ struct Seal<'a> {
     functions: usize,
     /// The occurrences no emitted node or op holds.
     unsealed: RefCell<Unsealed>,
+    /// The callee reads a re-spelled call applies, which no syntax spells,
+    /// each named by its placeholder slot ([`Seal::synthesize`]).
+    synthesized: RefCell<Vec<SynthesizedMember>>,
+}
+
+/// The first placeholder slot of a node the seal allocates for an operand
+/// no syntax spells ([`Seal::synthesize`]), above every emitted slot.
+const SYNTHESIZED: u32 = u32::MAX / 2;
+
+/// A member read a re-spelled call applies that no syntax spells: member
+/// `field` of the emitted operand `object`, at `at`, with the facts
+/// `facts`, as upstream's emitter reads `holder.callback` before it calls
+/// it.
+#[derive(Clone)]
+struct SynthesizedMember {
+    object: CheckedNodeId,
+    field: String,
+    at: SourceSpan,
+    facts: NodeFacts,
 }
 
 impl NodeMap for Seal<'_> {
     fn expression(&mut self, slot: CheckedNodeId) -> CheckedNodeId {
+        if let Some(index) = slot.0.checked_sub(SYNTHESIZED) {
+            return self.synthesized_member(index as usize);
+        }
         let emitted = self.emitted;
         let Some(node) = emitted.expressions.get(slot.0 as usize) else {
             return self.missing_expression(None);
@@ -184,6 +207,137 @@ impl NodeMap for Seal<'_> {
 }
 
 impl<'a> Seal<'a> {
+    /// The placeholder slot naming `member`, which the seal allocates where
+    /// an op's operand names it, after its object.
+    fn synthesize(&self, member: SynthesizedMember) -> CheckedNodeId {
+        let mut synthesized = self.synthesized.borrow_mut();
+        synthesized.push(member);
+        CheckedNodeId(SYNTHESIZED + (synthesized.len() - 1) as u32)
+    }
+
+    /// The sealed node of synthesized member read `index`
+    /// ([`Self::synthesize`]).
+    fn synthesized_member(&mut self, index: usize) -> CheckedNodeId {
+        let Some(member) = self.synthesized.get_mut().get(index).cloned() else {
+            return self.missing_expression(None);
+        };
+        let Some(syntax) = member.at.syntax else {
+            return self.missing_expression(Some(&member.at));
+        };
+        let object = self.expression(member.object);
+        let id = CheckedNodeId(self.nodes.len() as u32);
+        self.nodes.push(expression_node(
+            id,
+            CheckedOp::Member {
+                object,
+                field: member.field,
+                selected: None,
+            },
+            (member.at.span, member.at.source.clone(), syntax),
+            &member.facts,
+            None,
+        ));
+        self.wrap(id, &member.facts)
+    }
+
+    /// The call the check re-spelled syntax op `op` as, `None` where it
+    /// re-spelled nothing. An instance method called through its type is
+    /// the method call on its first argument (`List[Int].__len__(xs)` is
+    /// `xs.__len__()`, `S.gen[3](s)` is `s.gen[3]()`), and a method-call
+    /// spelling of a callable field (`holder.callback(1)`) is the
+    /// invocation of the field's read, as upstream's emitter re-spells
+    /// both before it emits the call.
+    fn respelled(
+        &self,
+        node: &EmittedExpr,
+        op: &CheckedOp,
+        facts: &NodeFacts,
+    ) -> Option<CheckedOp> {
+        let respelled = if let Some(callable) = &facts.field_invocation {
+            match op {
+                CheckedOp::MethodCall {
+                    object,
+                    method,
+                    args,
+                    kwargs,
+                    result,
+                    selected,
+                } => Some(CheckedOp::Invoke {
+                    callee: self.synthesize(SynthesizedMember {
+                        object: *object,
+                        field: method.clone(),
+                        at: node.at.clone(),
+                        facts: NodeFacts {
+                            ty: Some(callable.clone()),
+                            ..NodeFacts::EMPTY
+                        },
+                    }),
+                    param_args: Vec::new(),
+                    args: args.clone(),
+                    kwargs: kwargs.clone(),
+                    result: *result,
+                    selected: selected.clone(),
+                }),
+                _ => None,
+            }
+        } else if facts.receiver_from_first_argument {
+            match op {
+                CheckedOp::MethodCall {
+                    method,
+                    args,
+                    kwargs,
+                    result,
+                    selected,
+                    ..
+                } => args
+                    .split_first()
+                    .map(|(receiver, rest)| CheckedOp::MethodCall {
+                        object: *receiver,
+                        method: method.clone(),
+                        args: rest.to_vec(),
+                        kwargs: kwargs.clone(),
+                        result: *result,
+                        selected: selected.clone(),
+                    }),
+                CheckedOp::Invoke {
+                    callee,
+                    param_args,
+                    args,
+                    kwargs,
+                    result,
+                    selected,
+                } => {
+                    let member = self.emitted.expressions.get(callee.0 as usize)?;
+                    let (CheckedOp::Member { field, .. }, Some((receiver, rest))) =
+                        (member.op.as_ref()?, args.split_first())
+                    else {
+                        return None;
+                    };
+                    Some(CheckedOp::Invoke {
+                        callee: self.synthesize(SynthesizedMember {
+                            object: *receiver,
+                            field: field.clone(),
+                            at: member.at.clone(),
+                            facts: held(member.facts.as_deref()).clone(),
+                        }),
+                        param_args: param_args.clone(),
+                        args: rest.to_vec(),
+                        kwargs: kwargs.clone(),
+                        result: *result,
+                        selected: selected.clone(),
+                    })
+                }
+                _ => None,
+            }
+        } else {
+            return None;
+        };
+        if respelled.is_none() {
+            self.unsealed.borrow_mut().miss(Some(&node.at));
+        }
+        respelled
+    }
+
     /// The node `id` names under the implicit operations wrapping it.
     fn core(&self, mut id: CheckedNodeId) -> CheckedNodeId {
         while let CheckedOp::Implicit { operand, .. } = self.nodes[id.0 as usize].op {
@@ -385,6 +539,8 @@ impl<'a> Seal<'a> {
     /// An expression op as its node holds it once sealed, its operands
     /// still emitted slots.
     fn shape_expression(&self, node: &EmittedExpr, op: &CheckedOp, facts: &NodeFacts) -> CheckedOp {
+        let respelled = self.respelled(node, op, facts);
+        let op = respelled.as_ref().unwrap_or(op);
         if let Some(decided) = &facts.operation {
             let member_object = |callee: CheckedNodeId| match self
                 .emitted
@@ -469,6 +625,11 @@ impl<'a> Seal<'a> {
                         facts.transfer_verdict.unwrap_or(TransferVerdict::PlaceMove)
                     }
                 }),
+            },
+            CheckedOp::Compare { first, rest, .. } => CheckedOp::Compare {
+                first: *first,
+                rest: rest.clone(),
+                links: facts.compare_links.clone().unwrap_or_default(),
             },
             CheckedOp::TypeValue { .. } => CheckedOp::TypeValue {
                 ty: facts.type_operand.clone(),
@@ -1276,6 +1437,138 @@ mod tests {
             sealed.statements.last().map(|statement| &statement.op),
             Some(CheckedStmtOp::Expr(crate::checked::CheckedNodeId(1)))
         ));
+    }
+
+    #[test]
+    fn a_callable_fields_method_call_seals_as_the_invocation_of_its_read() {
+        let mut syntax = Syntax::default();
+        let holder = syntax.expr(ExprKind::Identifier("holder".into()));
+        let argument = syntax.expr(ExprKind::Int(1u64.into()));
+        let call = syntax.expr(ExprKind::MethodCall {
+            object: Box::new(holder.clone()),
+            method: "callback".into(),
+            args: vec![argument.clone()],
+            kwargs: Vec::new(),
+        });
+        let statement = syntax.stmt(StmtKind::Expr(call.clone()));
+        let mut emitted = Emitted::default();
+        let object = emitted.expr(
+            &holder,
+            CheckedOp::Identifier("holder".into(), None),
+            Vec::new(),
+        );
+        let value = emitted.expr(&argument, CheckedOp::Int(1u64.into()), Vec::new());
+        let call_slot = emitted.expr(
+            &call,
+            CheckedOp::MethodCall {
+                object,
+                method: "callback".into(),
+                args: vec![value],
+                kwargs: Vec::new(),
+                result: ResultConvention::Direct,
+                selected: None,
+            },
+            Vec::new(),
+        );
+        emitted.stmt(&statement, CheckedStmtOp::Expr(call_slot));
+        let facts = HashMap::from([(
+            call.source_span(),
+            NodeFacts {
+                ty: Some(Ty::int()),
+                field_invocation: Some(Ty::bool()),
+                ..NodeFacts::default()
+            },
+        )]);
+        let sealed = sealed(&emitted.0, &[statement], &facts).expect("every node was emitted");
+        let ops: Vec<_> = sealed
+            .expressions
+            .iter()
+            .map(|node| (&node.op, node.ty.clone()))
+            .collect();
+        assert!(
+            matches!(
+                ops.as_slice(),
+                [
+                    (CheckedOp::Identifier(..), _),
+                    (
+                        CheckedOp::Member {
+                            object: CheckedNodeId(0),
+                            field,
+                            selected: None,
+                        },
+                        Some(callable),
+                    ),
+                    (CheckedOp::Int(_), _),
+                    (
+                        CheckedOp::Invoke {
+                            callee: CheckedNodeId(1),
+                            args,
+                            ..
+                        },
+                        _,
+                    ),
+                ] if field == "callback" && *callable == Ty::bool() && args == &[CheckedNodeId(2)]
+            ),
+            "{ops:#?}"
+        );
+    }
+
+    #[test]
+    fn a_type_receiver_instance_call_seals_as_the_call_on_its_first_argument() {
+        let mut syntax = Syntax::default();
+        let receiver_type = syntax.expr(ExprKind::Identifier("Point".into()));
+        let point = syntax.expr(ExprKind::Identifier("p".into()));
+        let call = syntax.expr(ExprKind::MethodCall {
+            object: Box::new(receiver_type.clone()),
+            method: "norm".into(),
+            args: vec![point.clone()],
+            kwargs: Vec::new(),
+        });
+        let statement = syntax.stmt(StmtKind::Expr(call.clone()));
+        let mut emitted = Emitted::default();
+        let object = emitted.expr(
+            &receiver_type,
+            CheckedOp::Identifier("Point".into(), None),
+            Vec::new(),
+        );
+        let first = emitted.expr(&point, CheckedOp::Identifier("p".into(), None), Vec::new());
+        let call_slot = emitted.expr(
+            &call,
+            CheckedOp::MethodCall {
+                object,
+                method: "norm".into(),
+                args: vec![first],
+                kwargs: Vec::new(),
+                result: ResultConvention::Direct,
+                selected: None,
+            },
+            Vec::new(),
+        );
+        emitted.stmt(&statement, CheckedStmtOp::Expr(call_slot));
+        let facts = HashMap::from([(
+            call.source_span(),
+            NodeFacts {
+                ty: Some(Ty::int()),
+                receiver_from_first_argument: true,
+                ..NodeFacts::default()
+            },
+        )]);
+        let sealed = sealed(&emitted.0, &[statement], &facts).expect("every node was emitted");
+        let ops: Vec<_> = sealed.expressions.iter().map(|node| &node.op).collect();
+        assert!(
+            matches!(
+                ops.as_slice(),
+                [
+                    CheckedOp::Identifier(name, _),
+                    CheckedOp::MethodCall {
+                        object: CheckedNodeId(0),
+                        args,
+                        ..
+                    },
+                ] if name == "p" && args.is_empty()
+            ),
+            "{ops:#?}"
+        );
     }
 
     #[test]

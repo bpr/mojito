@@ -3,8 +3,8 @@
 **Status:** plan recorded 2026-11-29 at `403f3f4a9`, after Redesign C's
 first half (R764–R769, R2567–R2579) and Redesign B (B1–B3) landed. C2a
 (R2709), C2b (R2710), C2c (R2711), C2d (R2712), C2e (R2713), C2f
-(R2714), C2g (R2715), C2h (R2716), C2i (R2717), C2j (R2718), and C2k
-(R2719) landed 2026-12-01; no other slice has. The scheduled tasks are on
+(R2714), C2g (R2715), C2h (R2716), C2i (R2717), C2j (R2718), C2k
+(R2719), and C2l (R2720) landed 2026-12-01; no other slice has. The scheduled tasks are on
 [`docs/roadmap.md`](roadmap.md)'s `mojo-shape` track, R2709–R2723, one
 entry per slice below, chained by their Depends bullets. This document is
 their design record. Update it as slices land.
@@ -728,6 +728,51 @@ byte-identical. As built:
   `ownership_error` interior-invalidation fixtures.
 
 ### C2l. Operator and receiver rewrites (R2720)
+
+Landed 2026-12-01. `emit-mir` of 3458 of the 3461 corpus fixtures is
+byte-identical, the named fixtures among them; the other three each now
+lower a spelling exactly as its plain spelling did (below). As built:
+
+- `1 + m` is `CheckedOp::Reflected`, over an `Infix`'s fields, which the
+  seal installs from `DecidedOp::Reflected(InfixOp)`
+  (`Checker::record_reflected_operator`). It is not a `MethodCall` on
+  `m`: upstream evaluates both operands before it resolves the call, so
+  the left operand is evaluated first, which no `MethodCall` says. The
+  decided op sits beside the operator's other records, as the flag did; a
+  parameter read over it still replaces it.
+- `CheckedOp::Compare` carries `links`, the dunder each link calls, which
+  the seal sets from the `compare_links` fact, as an `Infix` carries its
+  callee.
+- `T.method(x, …)` and `S.gen[3](s)` are re-spelled by the seal from the
+  `receiver_from_first_argument` flag, before any decided op is
+  installed (`Seal::respelled`): the method call on `x`, and the `Invoke`
+  of the member read `s.gen`. The type node is no longer an operand. The
+  rewritten call's own operation record is the node's adjustment, with no
+  wrapper.
+- `holder.callback(1)` is the `Invoke` of the member read
+  `holder.callback`, re-spelled from the `field_invocation` fact (the
+  field's callable type). Its member read and `s.gen` have no syntax, so
+  the seal allocates them (`SynthesizedMember`): a placeholder slot above
+  every emitted one names each, sealed where the op's operand names it,
+  after its object. MIR calls an `Invoke` of a value's field read through
+  the field's place (`Flatten::field_invocation`).
+- `objs[0](3)`, `a.b[i](x)`, and `grid[i, j](x)` are the check's spelled
+  construction `(base[i])(args)` (`Checker::infer_element_call`), as the
+  `__call__` element call already was `base[i].__call__(args)`: the call
+  is the invocation of the subscript read, which lowered to the same MIR
+  as the parenthesized spelling. `CheckedElementInvocation` and its MIR
+  lowering are gone.
+- An invocation's diagnostic names a subscripted callee by its base
+  (`'xs[…]' has type Int and is not callable`), the parenthesized
+  spelling included.
+- The MIR differences: in `type_receiver_instance_call.mojo`,
+  `Optional[Int].value(Optional[Int](9))` binds its reference result
+  exactly as `Optional[Int](9).value()` does, since MIR read the type
+  node as the call's object before. In `function_value_array_display.mojo`
+  and `shadowed_local_callable_call.mojo`, `fns[0](5)` lowers exactly as
+  `(fns[0])(5)` did, reading the element through the getter's reference
+  with no `$call_ref` binding. Their output is unchanged on the VM.
+- The package format is `mojito-package 311`.
 
 - Deletes `ReceiverFromFirstArgument`, `ReflectedOperator`,
   `CompareLinks`, `FieldInvocation`, and `ElementInvocation`.

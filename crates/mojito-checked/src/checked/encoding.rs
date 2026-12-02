@@ -338,7 +338,7 @@ mod tests {
                 diverges: false,
                 invalidations: Vec::new(),
             },
-            adjustments: vec![SemanticAdjustment::ReflectedOperator],
+            adjustments: vec![SemanticAdjustment::ComptimeConditional],
             ..node()
         };
         let bytes = assert_round_trips(&node);

@@ -337,21 +337,16 @@ impl<'a> Flatten<'a> {
         }
     }
 
+    /// Operator `node`, `a op b`, its dunder the right operand's reflected
+    /// one when `reflected` ([`CheckedOp::Reflected`]): `1 + m` calls
+    /// `m.__radd__(1)`.
     pub(super) fn infix_op(
         &mut self,
         node: Node<'a>,
         op: InfixOp,
-        a: Node<'a>,
-        b: Node<'a>,
+        (a, b): (Node<'a>, Node<'a>),
+        reflected: bool,
     ) -> Reg {
-        // A reflected operator (checker-marked) runs on the RIGHT
-        // operand: `1 + m` calls `m.__radd__(1)`.
-        let reflected = node.adjustments().iter().any(|adjustment| {
-            matches!(
-                adjustment,
-                mojito_checked::checked::SemanticAdjustment::ReflectedOperator
-            )
-        });
         // A struct operator is its dunder's method call, as upstream's
         // `emitBinOpCall` makes `a + b` the call `a.__add__(b)`.
         if node.call_contract().is_some()
@@ -686,6 +681,7 @@ impl<'a> Flatten<'a> {
             checked.op,
             CheckedOp::Call { .. }
                 | CheckedOp::Infix(..)
+                | CheckedOp::Reflected(..)
                 | CheckedOp::Prefix(..)
                 | CheckedOp::Invoke { .. }
                 | CheckedOp::Member { .. }
@@ -837,7 +833,12 @@ impl<'a> Flatten<'a> {
             {
                 self.contains_call(node, *op, operand(value)?, operand(container)?)
             }
-            CheckedOp::Infix(op, a, b, ..) => self.infix_op(node, *op, operand(a)?, operand(b)?),
+            CheckedOp::Infix(op, a, b, ..) => {
+                self.infix_op(node, *op, (operand(a)?, operand(b)?), false)
+            }
+            CheckedOp::Reflected(op, a, b, ..) => {
+                self.infix_op(node, *op, (operand(a)?, operand(b)?), true)
+            }
             // Ternary `a if cond else b`: an `if` whose arms produce the result.
             CheckedOp::IfExpr {
                 cond,
@@ -852,12 +853,12 @@ impl<'a> Flatten<'a> {
             ),
             // Chained comparison `a < b < c` — each operand evaluated once, folded
             // into short-circuiting `and`s.
-            CheckedOp::Compare { first, rest } => {
-                let links = rest
+            CheckedOp::Compare { first, rest, links } => {
+                let operands = rest
                     .iter()
                     .map(|(op, value)| Some((*op, operand(value)?)))
                     .collect::<Option<Vec<_>>>()?;
-                self.compare_chain(node, operand(first)?, &links)
+                self.compare_chain(node, links, operand(first)?, &operands)
             }
             // `x^`: a move out of a variable. `p.a^` (a pure field chain) is a
             // partial move of that field. A constant index into compiler-private

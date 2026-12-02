@@ -126,8 +126,9 @@ impl Checker {
     /// (an alias's, a `type_of`'s), which a `SIMD` receiver matches
     /// exactly. An argument of another type that converts implicitly is
     /// the construction of the type from it (`Float64.__int__(2.5)`). The
-    /// call then types as `xs.__len__()`, and MIR lowers it that way
-    /// through [`SemanticAdjustment::ReceiverFromFirstArgument`].
+    /// call then types as `xs.__len__()`, and the seal installs that call
+    /// in place of the call through the type
+    /// ([`mojito_checked::checked::NodeFacts::receiver_from_first_argument`]).
     pub(in crate::checker) fn infer_type_receiver_instance_call(
         &self,
         span: SourceSpan,
@@ -229,11 +230,7 @@ impl Checker {
                 preserves_receiver_interiors,
             },
         )?;
-        let mut record = self.record_at(span);
-        let inner = record.adjustment.take();
-        record.adjustment = Some(Box::new(
-            mojito_checked::checked::SemanticAdjustment::ReceiverFromFirstArgument { inner },
-        ));
+        self.record_at(span).receiver_from_first_argument = true;
         Ok(ty)
     }
 

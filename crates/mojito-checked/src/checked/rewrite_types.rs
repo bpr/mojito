@@ -16,14 +16,14 @@ use super::{
     CheckedCallBoundary, CheckedCallContract, CheckedCallValueAdjustment, CheckedCallee,
     CheckedCapture, CheckedClosureStorage, CheckedClosureUses, CheckedCompareLink,
     CheckedComprehensionBinding, CheckedComprehensionClause, CheckedComprehensionUnpack,
-    CheckedDef, CheckedDefaultWrapper, CheckedElementInvocation, CheckedExpr, CheckedField,
-    CheckedIterationBinding, CheckedIteratorCall, CheckedMethod, CheckedOp, CheckedParamArg,
-    CheckedParameter, CheckedProgram, CheckedSequenceTarget, CheckedSignature, CheckedSliceLiteral,
-    CheckedStmt, CheckedStmtOp, CheckedStorageField, CheckedStruct, CheckedSubscriptWriteBack,
-    CheckedTables, CheckedTarget, CheckedTargetKind, CheckedTruthinessCall,
-    CheckedTupleUnpackElement, ComptimeIteration, ConformanceFacts, ConversionMaterialization,
-    DeclarationEffect, EffectFacts, ImplicitConstruct, ImplicitOp, IterationProtocol, MlirOpKind,
-    OmittedSliceOperand, ReflectedFieldStep, SemanticAdjustment, VariantOp,
+    CheckedDef, CheckedDefaultWrapper, CheckedExpr, CheckedField, CheckedIterationBinding,
+    CheckedIteratorCall, CheckedMethod, CheckedOp, CheckedParamArg, CheckedParameter,
+    CheckedProgram, CheckedSequenceTarget, CheckedSignature, CheckedSliceLiteral, CheckedStmt,
+    CheckedStmtOp, CheckedStorageField, CheckedStruct, CheckedSubscriptWriteBack, CheckedTables,
+    CheckedTarget, CheckedTargetKind, CheckedTruthinessCall, CheckedTupleUnpackElement,
+    ComptimeIteration, ConformanceFacts, ConversionMaterialization, DeclarationEffect, EffectFacts,
+    ImplicitConstruct, ImplicitOp, IterationProtocol, MlirOpKind, OmittedSliceOperand,
+    ReflectedFieldStep, SemanticAdjustment, VariantOp,
 };
 use crate::declaration::{
     ParameterizedAssociatedType, ParameterizedAssociatedValue, TraitDeclaration, TraitRequirement,
@@ -332,21 +332,6 @@ impl RewriteTypes for CheckedSubscriptWriteBack {
     }
 }
 
-impl RewriteTypes for CheckedElementInvocation {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
-        let Self {
-            getter,
-            callable,
-            target: _,
-            raises,
-            receiver_register_passable: _,
-        } = self;
-        getter.rewrite_types(rewrite);
-        callable.rewrite_types(rewrite);
-        raises.rewrite_types(rewrite);
-    }
-}
-
 impl RewriteTypes for CheckedIterationBinding {
     fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
         let Self {
@@ -503,17 +488,8 @@ impl RewriteTypes for SemanticAdjustment {
             Self::AugmentedSubscript(f0) => f0.rewrite_types(rewrite),
             Self::SubscriptWriteBack(f0) => f0.rewrite_types(rewrite),
             Self::AugmentedInPlace { call } => call.rewrite_types(rewrite),
-            Self::FieldInvocation { callable } => {
-                callable.rewrite_types(rewrite);
-            }
-            Self::ElementInvocation(f0) => {
-                f0.rewrite_types(rewrite);
-            }
             Self::TupleUnpack { elements } => {
                 elements.rewrite_types(rewrite);
-            }
-            Self::CompareLinks(f0) => {
-                f0.rewrite_types(rewrite);
             }
             Self::ComptimeCondition { value } | Self::InstanceAssertion { value, message: _ } => {
                 value.rewrite_types(rewrite);
@@ -566,8 +542,6 @@ impl RewriteTypes for SemanticAdjustment {
             }
             Self::ConstructTypeParam { param: _ }
             | Self::ConstructPackElement { pack: _ }
-            | Self::ReflectedOperator
-            | Self::ReceiverFromFirstArgument { inner: _ }
             | Self::ComptimeConditional
             | Self::SpelledConstruction { construction: _ } => {}
         }
@@ -681,6 +655,11 @@ impl RewriteTypes for CheckedOp {
                 clauses.rewrite_types(rewrite);
             }
             Self::Implicit { op, operand: _ } => op.rewrite_types(rewrite),
+            Self::Compare {
+                first: _,
+                rest: _,
+                links,
+            } => links.rewrite_types(rewrite),
             Self::FieldRef { base: _, step } => step.rewrite_types(rewrite),
             Self::Mlir {
                 op,
@@ -700,6 +679,7 @@ impl RewriteTypes for CheckedOp {
             Self::Identifier(_, selected)
             | Self::Prefix(_, _, _, selected)
             | Self::Infix(_, _, _, _, selected)
+            | Self::Reflected(_, _, _, _, selected)
             | Self::Member {
                 object: _,
                 field: _,
@@ -765,7 +745,6 @@ impl RewriteTypes for CheckedOp {
                 else_branch: _,
                 result: _,
             }
-            | Self::Compare { first: _, rest: _ }
             | Self::TString { parts: _, raw: _ } => {}
         }
     }

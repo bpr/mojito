@@ -1232,18 +1232,24 @@ impl Checker {
                     mojito_ast::ast::ParamArg::Named { .. } => None,
                 })
                 .collect();
-            let receiver = Expr {
+            let Some(syntax_id) = span.syntax else {
+                return Err(TypeError::InvariantViolation(
+                    "an element call has no syntax identity".to_string(),
+                ));
+            };
+            let call = Expr {
                 kind: ExprKind::Identifier(name.to_string()),
                 span: span.span,
-                source: span.source.clone(),
-                syntax_id: mojito_common::token::SyntaxId::fresh(),
+                source: span.source,
+                syntax_id,
             };
-            let typed = self.infer_element_call(span, &receiver, &ty, &indices, args, kwargs);
-            // The receiver is spelled only to type the getter's selection:
-            // the call's own op names the binding, and its node holds the
-            // element invocation.
-            self.emitter.borrow_mut().discard_unheld(&receiver);
-            return typed;
+            let receiver = super::initializer_list::spelled_node(
+                &call,
+                1,
+                ExprKind::Identifier(name.to_string()),
+                call.span,
+            );
+            return self.infer_element_call(&call, receiver, indices, args, kwargs);
         }
         reject_unavailable(origin_signatures.first())?;
         let indirect_target = match ty.kind() {
@@ -1539,94 +1545,48 @@ impl Checker {
         );
     }
 
-    /// Type the bare element-call spelling — `objs[0](3)`, `a.b[i](x)`,
-    /// `grid[i, j](x)` — as subscript-then-indirect-call, matching current
-    /// Mojo. The brackets are a runtime subscript of `receiver`, an indexable
-    /// value with no callable contract of its own. The selected `__getitem__`
-    /// moves out of the call's `selected_call` fact into the
-    /// `ElementInvocation` adjustment so node-level consumers
-    /// (reference-result diversion, resolved-callable projection, raise
-    /// attribution) see the element call, not the subscript read.
+    /// Type the bare element-call spelling `call` — `objs[0](3)`,
+    /// `a.b[i](x)`, `grid[i, j](x)` — as the invocation of the element its
+    /// brackets subscript, `(receiver[indices])(args)`, as current Mojo
+    /// reads it: the brackets are a run-time subscript of `receiver`, an
+    /// indexable value with no callable contract of its own. The call's
+    /// node holds that spelled construction.
     pub(super) fn infer_element_call(
         &self,
-        span: SourceSpan,
-        receiver: &Expr,
-        receiver_ty: &Ty,
-        indices: &[Expr],
+        call: &Expr,
+        receiver: Expr,
+        indices: Vec<Expr>,
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
     ) -> Result<Ty, TypeError> {
-        let label = match &receiver.kind {
-            ExprKind::Identifier(name) => name.clone(),
-            ExprKind::Member { field, .. } => field.clone(),
-            _ => "<element>".to_string(),
+        let subscript = match <[Expr; 1]>::try_from(indices) {
+            Ok([index]) => ExprKind::Index {
+                object: Box::new(receiver),
+                index: Box::new(index),
+            },
+            Err(indices) => ExprKind::MultiIndex {
+                object: Box::new(receiver),
+                args: indices
+                    .into_iter()
+                    .map(mojito_ast::ast::SubscriptArg::Index)
+                    .collect(),
+            },
         };
-        for (position, index) in indices.iter().enumerate() {
-            self.prepare_index_argument(receiver_ty, index, "__getitem__", position)?;
-        }
-        let element_ty =
-            self.infer_struct_getitem_call(span.clone(), receiver, indices, receiver_ty)?;
-        let getter = self
-            .clear_fact(&span, |facts| facts.selected_call.take().map(|fact| *fact))
-            .ok_or_else(|| {
-                TypeError::InvariantViolation(
-                    "element-call subscript selection recorded no contract".to_string(),
-                )
-            })?;
-        let Some(callable) = self.callable_value_contract(&element_ty) else {
-            return Err(TypeError::NotCallable {
-                name: format!("{label}[…]"),
-                ty: element_ty.to_string(),
-            });
-        };
-        // The getter's dispatch entry must not survive as this node's resolved
-        // callable: `CallIndirect` consults the element's `__call__` target.
-        let target = self.indirect_callable_target(&element_ty);
-        match &target {
-            Some(target) => {
-                self.record_at(span.clone()).overload_target = Some(target.clone());
-            }
-            None => {
-                self.clear_fact(&span, |facts| facts.overload_target.take());
-            }
-        }
-        let (ret, _, error, ..) = self.infer_callable_ty(
-            &span,
-            "<element>",
-            callable.clone(),
-            (&[], None),
-            args,
-            kwargs,
-        )?;
-        let carried = contract_transfer_effects(&callable);
-        if !carried.is_empty() {
-            self.replay_transfer_effects(carried, None, args, &span, &TySubst::new())?;
-        }
-        if let Some((struct_name, _)) = element_ty.kind().as_non_pointer_struct() {
-            let method_key = format!("{struct_name}.__call__");
-            let effect_key = target.as_deref().unwrap_or(&method_key);
-            self.apply_transfer_effects(effect_key, Some(receiver), args, &span, &TySubst::new())?;
-        }
-        self.record_call_environment_effects(span.clone(), &callable, &[], &[], args, kwargs)?;
-        let invocation = mojito_checked::checked::CheckedElementInvocation {
-            getter,
-            callable,
-            target,
-            raises: error.clone(),
-            receiver_register_passable: !self.memory_only(receiver_ty),
-        };
-        // The getter's reference result is its contract's: the occurrence
-        // is the element's call, whose result is the callable's.
-        let mut record = self.record_at(span.clone());
-        record.reference_result = None;
-        record.adjustment = Some(Box::new(
-            mojito_checked::checked::SemanticAdjustment::ElementInvocation(Box::new(invocation)),
-        ));
-        drop(record);
-        if let Some(error) = error.filter(|ty| *ty != TyKind::Never) {
-            self.require_call_error(span, "call through a raising callable element", error)?;
-        }
-        Ok(ret)
+        let element = super::initializer_list::spelled_node(call, 2, subscript, call.span);
+        let spelled = super::initializer_list::spelled_node(
+            call,
+            0,
+            ExprKind::Invoke {
+                callee: Box::new(element),
+                param_args: Vec::new(),
+                args: args.to_vec(),
+                kwargs: kwargs.to_vec(),
+            },
+            call.span,
+        );
+        let ty = self.infer(&spelled)?;
+        self.record_spelled_construction(call, spelled, &ty)?;
+        Ok(ty)
     }
 
     /// Check a call of `ty`, named `name`, with bracket `param_args`;

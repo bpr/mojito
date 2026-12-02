@@ -2391,7 +2391,7 @@ impl Checker {
     pub(super) fn bound_operator(&self, expr: &Expr) -> Option<bool> {
         let span = expr.source_span();
         if self.has_fact(&span, |facts| facts.selected_call.is_some()) {
-            return Some(self.has_fact(&span, |facts| facts.reflected_operator));
+            return Some(self.is_reflected_operator(&span));
         }
         if !self.instance_inferences.borrow_mut().insert(span.clone()) {
             return None;
@@ -3235,7 +3235,7 @@ impl Checker {
             Ok(RunTimeTyping {
                 ty: typed?,
                 contract: self.recorded_contract(expr),
-                reflected: self.has_fact(&expr.source_span(), |facts| facts.reflected_operator),
+                reflected: self.is_reflected_operator(&expr.source_span()),
             })
         })
     }

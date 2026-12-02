@@ -306,32 +306,6 @@ pub struct CheckedSubscriptWriteBack {
     pub element: Ty,
 }
 
-/// The two-call plan for a bare element call `value[i](args)` (also member
-/// bases and multi-index brackets): subscript the indexable runtime value,
-/// then dispatch the element as a callable.
-///
-/// The getter contract lives here rather than in the op's callee contract,
-/// so node-level consumers (reference-result diversion,
-/// `resolved_callable`, `checked_raises`) see the element call, not the
-/// subscript read.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct CheckedElementInvocation {
-    /// The selected `__getitem__` contract for the subscript read.
-    pub getter: CheckedCallContract,
-    /// The element's declared callable contract governing the invocation.
-    pub callable: Ty,
-    /// Exact nominal `Struct.__call__` target for a callable-struct element.
-    pub target: Option<String>,
-    /// The `__call__` contract's checked error type; the getter's raising
-    /// effect stays on its own contract.
-    pub raises: Option<Ty>,
-    /// Whether the getter's receiver, the subscripted value, is of a type
-    /// proven register-passable, so a `read self` getter takes it by value
-    /// ([`ImplicitOp::Read`] on a receiver node).
-    #[serde(default)]
-    pub receiver_register_passable: bool,
-}
-
 /// Ownership mode selected for a checked iteration expression.
 ///
 /// This is a semantic distinction, not a runtime guess: owned iteration must
@@ -905,6 +879,9 @@ pub enum DecidedOp {
     /// A variant storage op ([`CheckedOp::Variant`]) over the operands
     /// [`VariantOp::operands`] takes from its syntax op.
     Variant(VariantOp),
+    /// An operator answered by its right operand's reflected dunder
+    /// ([`CheckedOp::Reflected`]) over the operator's two operands.
+    Reflected(InfixOp),
 }
 
 impl DecidedOp {
@@ -932,6 +909,18 @@ impl DecidedOp {
                 operands,
                 result: result.filter(|_| !matches!(op, VariantOp::Project { .. })),
             },
+            Self::Reflected(op) => {
+                let [left, right] = operands.as_slice() else {
+                    unreachable!("a reflected operator is installed over an operator's operands")
+                };
+                CheckedOp::Reflected(
+                    *op,
+                    *left,
+                    *right,
+                    result.unwrap_or(ResultConvention::Direct),
+                    None,
+                )
+            }
         }
     }
 
@@ -960,6 +949,9 @@ impl DecidedOp {
             | CheckedOp::Invoke { args, .. }
             | CheckedOp::MethodCall { args, .. } => Some(args.clone()),
             CheckedOp::Member { object, .. } => Some(vec![*object]),
+            CheckedOp::Infix(_, left, right, ..) if matches!(self, Self::Reflected(_)) => {
+                Some(vec![*left, *right])
+            }
             _ => None,
         }
     }
@@ -1422,19 +1414,6 @@ pub enum SemanticAdjustment {
     AugmentedInPlace {
         call: Box<CheckedCallContract>,
     },
-    /// A method-call-shaped expression (`holder.callback(1)`) dispatching
-    /// through a callable-typed FIELD rather than a declared method. MIR
-    /// loads the field value and emits an indirect call whose callee place
-    /// is the field's, so a stored closure environment stays reachable.
-    FieldInvocation {
-        /// The field's checked callable type.
-        callable: Ty,
-    },
-    /// A call-shaped expression (`objs[0](3)`, `a.b[i](x)`, `grid[i, j](x)`)
-    /// whose brackets are a runtime subscript of an indexable value rather
-    /// than compile-time parameter application. MIR reads the element through
-    /// the recorded getter contract and emits an indirect call on the result.
-    ElementInvocation(Box<CheckedElementInvocation>),
     /// Exact per-element extraction selected for one tuple-unpacking RHS. The
     /// unpack syntax has no source `Index` child nodes, so checking carries the
     /// synthetic result type, concrete accessor, and reference-return contract
@@ -1442,24 +1421,6 @@ pub enum SemanticAdjustment {
     /// type name.
     TupleUnpack {
         elements: Vec<CheckedTupleUnpackElement>,
-    },
-    /// `a OP b` answered by the right operand's reflected dunder (`1 + m`
-    /// → `m.__radd__(1)`): MIR swaps the operands and `BinOp.resolved`
-    /// names the reflected method. A node flag, so the result may also be
-    /// a materialized temporary.
-    ReflectedOperator,
-    /// The dunder each link of a chained comparison (`a < b < c`) selected,
-    /// in link order: MIR lowers every link as its lone operator's call.
-    CompareLinks(Vec<CheckedCompareLink>),
-    /// An instance method called through its type with the receiver as the
-    /// first argument (`List[Int].__len__(xs)`, current Mojo's
-    /// `T.method(value, …)` spelling): the checker typed it as
-    /// `xs.__len__()`, so MIR lowers the first argument as the receiver and
-    /// the rest as the arguments. `inner` keeps the operation adjustment the
-    /// rewritten method call itself recorded at the same span (an inverted
-    /// write, a parameterized clone selection), reported alongside.
-    ReceiverFromFirstArgument {
-        inner: Option<Box<Self>>,
     },
     /// A conditional expression whose condition is a parameter value:
     /// lowering builds upstream's `hlcf.comptime.if`, its condition the
@@ -1884,6 +1845,19 @@ pub enum CheckedOp {
         ResultConvention,
         Option<Box<CheckedCallee>>,
     ),
+    /// `left op right` answered by the right operand's reflected dunder
+    /// (`1 + m` is `m.__radd__(1)`), as the check decided it
+    /// ([`DecidedOp::Reflected`]): the call on `right` with `left` its
+    /// argument, `left` evaluated first, as upstream evaluates both
+    /// operands before it resolves the call. Its fields are an
+    /// [`Self::Infix`]'s.
+    Reflected(
+        InfixOp,
+        CheckedNodeId,
+        CheckedNodeId,
+        ResultConvention,
+        Option<Box<CheckedCallee>>,
+    ),
     /// A call by name. `param_args` holds one entry per declared
     /// compile-time parameter of the callee, in declaration order, as
     /// upstream's op carries one attribute per declared parameter
@@ -1993,9 +1967,13 @@ pub enum CheckedOp {
         else_branch: CheckedNodeId,
         result: ResultConvention,
     },
+    /// A chained comparison `a < b < c`, and the dunder each link calls,
+    /// in link order, as the check selected it: each link is its lone
+    /// operator's call ([`CheckedCompareLink`]).
     Compare {
         first: CheckedNodeId,
         rest: Vec<(InfixOp, CheckedNodeId)>,
+        links: Vec<CheckedCompareLink>,
     },
     Slice {
         object: CheckedNodeId,
@@ -2077,6 +2055,7 @@ impl CheckedOp {
             | Self::ListLit(_, result, _)
             | Self::BraceLit(_, result, _)
             | Self::TupleLit(_, result, _)
+            | Self::Reflected(_, _, _, result, _)
             | Self::Call { result, .. }
             | Self::Invoke { result, .. }
             | Self::MethodCall { result, .. }
@@ -2103,6 +2082,7 @@ impl CheckedOp {
             | Self::ListLit(_, result, _)
             | Self::BraceLit(_, result, _)
             | Self::TupleLit(_, result, _)
+            | Self::Reflected(_, _, _, result, _)
             | Self::Call { result, .. }
             | Self::Invoke { result, .. }
             | Self::MethodCall { result, .. }
@@ -2136,6 +2116,7 @@ impl CheckedOp {
             Self::Identifier(_, selected)
             | Self::Prefix(_, _, _, selected)
             | Self::Infix(_, _, _, _, selected)
+            | Self::Reflected(_, _, _, _, selected)
             | Self::ListLit(_, _, selected)
             | Self::BraceLit(_, _, selected)
             | Self::TupleLit(_, _, selected)
@@ -2156,6 +2137,7 @@ impl CheckedOp {
             Self::Identifier(_, selected)
             | Self::Prefix(_, _, _, selected)
             | Self::Infix(_, _, _, _, selected)
+            | Self::Reflected(_, _, _, _, selected)
             | Self::ListLit(_, _, selected)
             | Self::BraceLit(_, _, selected)
             | Self::TupleLit(_, _, selected)
@@ -2233,6 +2215,7 @@ impl CheckedOp {
                 operands: values, ..
             } => operands.extend(values),
             Self::Infix(_, left, right, ..)
+            | Self::Reflected(_, left, right, ..)
             | Self::Named {
                 target: left,
                 value: right,
@@ -2319,7 +2302,7 @@ impl CheckedOp {
                 else_branch,
                 ..
             } => operands.extend([*cond, *then_branch, *else_branch]),
-            Self::Compare { first, rest } => {
+            Self::Compare { first, rest, .. } => {
                 operands.push(*first);
                 operands.extend(rest.iter().map(|(_, value)| *value));
             }
@@ -2495,6 +2478,10 @@ impl CheckedOp {
                 let left = map.expression(*left);
                 Self::Infix(*op, left, map.expression(*right), *result, selected.clone())
             }
+            Self::Reflected(op, left, right, result, selected) => {
+                let left = map.expression(*left);
+                Self::Reflected(*op, left, map.expression(*right), *result, selected.clone())
+            }
             Self::Index {
                 object,
                 index,
@@ -2634,12 +2621,13 @@ impl CheckedOp {
                 else_branch: map.expression(*else_branch),
                 result: *result,
             },
-            Self::Compare { first, rest } => Self::Compare {
+            Self::Compare { first, rest, links } => Self::Compare {
                 first: map.expression(*first),
                 rest: rest
                     .iter()
                     .map(|(op, value)| (*op, map.expression(*value)))
                     .collect(),
+                links: links.clone(),
             },
             Self::Slice {
                 object,
@@ -6852,12 +6840,6 @@ fn node_adjustments(facts: &NodeFacts) -> Vec<SemanticAdjustment> {
     if let Some(protocol) = &facts.iteration_protocol {
         adjustments.push(SemanticAdjustment::Iterate((**protocol).clone()));
     }
-    if let Some(links) = &facts.compare_links {
-        adjustments.push(SemanticAdjustment::CompareLinks(links.clone()));
-    }
-    if facts.reflected_operator {
-        adjustments.push(SemanticAdjustment::ReflectedOperator);
-    }
     if facts.comptime_conditional {
         adjustments.push(SemanticAdjustment::ComptimeConditional);
     }
@@ -6877,8 +6859,7 @@ fn node_adjustments(facts: &NodeFacts) -> Vec<SemanticAdjustment> {
     }
     if let Some(operation) = facts.adjustment.as_deref() {
         adjustments.push(operation.clone());
-        if let SemanticAdjustment::ReceiverFromFirstArgument { inner: Some(inner) }
-        | SemanticAdjustment::ComptimeApplication {
+        if let SemanticAdjustment::ComptimeApplication {
             operation: Some(inner),
             ..
         } = operation
@@ -7075,6 +7056,11 @@ node_facts! {
         /// The dunder each link of a chained comparison selected, in link
         /// order.
         compare_links: Vec<CheckedCompareLink>,
+        /// The checked callable type of the field a method-call spelling
+        /// (`holder.callback(1)`) invokes rather than a declared method:
+        /// the seal installs the invocation of the field's read in place
+        /// of the method call.
+        field_invocation: Ty,
         /// The selected callee's declared result type, its parameters
         /// abstract, which decides its result convention
         /// ([`ResultConvention`]).
@@ -7123,8 +7109,6 @@ node_facts! {
         /// `ImplicitlyCopyable`, rather than consuming the caller's place
         /// ([`ImplicitOp::Copy`]).
         implicitly_copied_consuming_receiver,
-        /// See [`SemanticAdjustment::ReflectedOperator`].
-        reflected_operator,
         truthiness_condition,
         /// A conditional expression's or `and`/`or`'s result proven
         /// register-passable ([`ResultConvention::Direct`]).
@@ -7136,6 +7120,12 @@ node_facts! {
         /// See [`ResultConvention`].
         indirect_result,
         comptime_conditional,
+        /// An instance method called through its type with the receiver as
+        /// its first argument (`List[Int].__len__(xs)`, current Mojo's
+        /// `T.method(value, …)` spelling), which the check typed as
+        /// `xs.__len__()`: the seal installs the method call on the first
+        /// argument in place of the call through the type.
+        receiver_from_first_argument,
         /// A `comptime assert` condition that folds to the constant
         /// `False`: no instance reaching the assertion completes past it,
         /// as the pin's constraint-failure terminator ends a return path.
@@ -7180,8 +7170,7 @@ fn map_adjustment_operands(adjustment: &mut SemanticAdjustment, map: &mut dyn No
         SemanticAdjustment::SpelledConstruction { construction } => {
             *construction = map.expression(*construction);
         }
-        SemanticAdjustment::ReceiverFromFirstArgument { inner: Some(inner) }
-        | SemanticAdjustment::ComptimeApplication {
+        SemanticAdjustment::ComptimeApplication {
             operation: Some(inner),
             ..
         }

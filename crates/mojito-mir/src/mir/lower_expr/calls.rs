@@ -3,8 +3,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use crate::mir::call_results::OperandBinding;
-use mojito_checked::checked::{CheckedCallArgumentSource, CheckedOp};
+use mojito_checked::checked::CheckedOp;
 use mojito_types::types::{ScalarKind, TyKind};
 
 impl<'a> Flatten<'a> {
@@ -147,110 +146,6 @@ impl<'a> Flatten<'a> {
         self.install_call_transfers(call, callee_place, &arg_places);
         self.error_region(raises);
         dest
-    }
-
-    /// Lower the bare element-call spelling (`objs[0](3)`, `a.b[i](x)`,
-    /// `grid[i, j](x)`), given its lowered receiver and the receiver's
-    /// place: read the element through the checker-selected
-    /// `__getitem__` contract, then dispatch the element value through the
-    /// shared indirect-call emission. The receiver's call-span invalidations
-    /// fire before any reference materialization so a generation-replacing
-    /// getter (a Dict lookup) retires the previous generation, not the one
-    /// this call establishes.
-    pub(super) fn lower_element_invocation(
-        &mut self,
-        call: Node<'a>,
-        (base, base_place): (Reg, Option<MirPlace>),
-        plan: mojito_checked::checked::CheckedElementInvocation,
-        indices: &[Node<'a>],
-        args: &[Node<'a>],
-        kwargs: &[(&'a str, Node<'a>)],
-    ) -> Reg {
-        // The getter's reference designates storage inside the receiver, so
-        // the receiver's root owns a loan the checked origin cannot name.
-        let receiver_root = base_place.as_ref().map(|place| place.root);
-        let mut index_regs = Vec::with_capacity(indices.len());
-        for (position, index) in indices.iter().enumerate() {
-            let binding = OperandBinding::of_argument(
-                &plan.getter,
-                CheckedCallArgumentSource::Positional(position),
-            );
-            self.bind_operand(*index, binding);
-            let (register, _) = self.lower_call_argument(*index);
-            index_regs.push(register);
-        }
-        for index in indices {
-            self.emit_interior_invalidations(*index, None);
-        }
-        self.emit_interior_invalidations(call, None);
-        let reference_result = plan.getter.reference_result.clone();
-        let operands = indices
-            .iter()
-            .zip(&index_regs)
-            .map(|(index, register)| (Some(index.location()), MirSubscriptArg::Index(*register)))
-            .collect::<Vec<_>>();
-        let getter =
-            Some(self.mir_subscript_call_contract(plan.getter, &operands, call.location()));
-        let element_ty = getter
-            .as_ref()
-            .map(|contract| contract.result_ty.clone())
-            .expect("element-call plan carries the getter contract");
-        let element = self.fresh_typed(call.location(), None, element_ty);
-        self.record_call(
-            element,
-            getter.as_ref().map(|contract| contract.target.clone()),
-            0,
-        );
-        if let [index] = index_regs.as_slice() {
-            self.emit(MirInstr::Index {
-                dest: element,
-                base,
-                index: *index,
-                call: getter.map(Box::new),
-                intrinsic: None,
-            });
-        } else {
-            self.emit(MirInstr::MultiIndex {
-                dest: element,
-                object: base,
-                args: index_regs.into_iter().map(MirSubscriptArg::Index).collect(),
-                call: getter.map(Box::new),
-            });
-        }
-        let (callee, callee_place) = match reference_result {
-            Some(reference) => {
-                let place = self.materialize_call_reference_place(
-                    call,
-                    element,
-                    &reference,
-                    receiver_root,
-                    (false, false),
-                );
-                let value = self.fresh_typed(
-                    call.location(),
-                    Some(place.root),
-                    place.ty.clone().unwrap_or_else(Ty::error),
-                );
-                self.emit(MirInstr::LoadPlace {
-                    dest: value,
-                    place: place.clone(),
-                });
-                (value, Some(place))
-            }
-            None => (element, None),
-        };
-        self.emit_indirect_invocation(
-            call,
-            callee,
-            callee_place.as_ref(),
-            Some(&plan.callable),
-            plan.target.map(SymbolRef::new),
-            plan.raises,
-            Vec::new(),
-            args,
-            kwargs,
-            false,
-        )
     }
 
     /// Lower a call of a nested `def` by name. A body whose storage this

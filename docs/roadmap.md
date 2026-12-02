@@ -10525,33 +10525,6 @@ new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
-- [ ] **R2720 A rewritten operator or receiver call is an adjustment on
-  the syntax op**
-
-  `T.method(x, …)`, a reflected operator (`1 + m`), a chained comparison,
-  a call through a callable field, and a call on a subscripted element
-  keep their syntax op, and carry the rewrite the check chose as an
-  adjustment.
-  - The lever: the rewritten op replaces the syntax op through R2717's
-    mechanism (plan C2l):
-    - a `MethodCall` on the first argument;
-    - the swapped dunder call;
-    - a `Compare` chain;
-    - an indirect call over the field or element read.
-  - Deletes `ReceiverFromFirstArgument`, `ReflectedOperator`,
-    `CompareLinks`, `FieldInvocation`, and `ElementInvocation`.
-  - Sites:
-    - `facts.rs` (`compare_links`, `element_invocation`);
-    - `mir/lower_expr/ctrl.rs`, `expr_call.rs`, and `expr_method.rs`;
-    - `checker/method_calls/{type_receivers,statics}.rs`.
-  - Done when the five variants are gone, and `emit-mir` of
-    `bound_operator_requirement_call.mojo`,
-    `chained_comparison_operand_copy.mojo`, and the stored-closure field
-    fixtures is unchanged.
-  - Depends on R2717, which builds the replacing mechanism, and R2718,
-    whose callee record the rewritten calls carry.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2721 Augmented stores, tuple unpacking, and `for` protocols are
   adjustments on their statements**
 

@@ -10,6 +10,7 @@
 
 use super::Checker;
 use super::emit::EvaluationMark;
+use mojito_ast::ast::InfixOp;
 use mojito_checked::checked::{AddressOp, DecidedOp, MlirOpKind, NodeFacts, VariantOp};
 use mojito_common::token::SourceSpan;
 use std::cell::RefMut;
@@ -85,6 +86,22 @@ impl Checker {
     /// record.
     pub(super) fn record_variant_op(&self, span: SourceSpan, op: VariantOp) {
         self.record_decided_op(span, DecidedOp::Variant(op));
+    }
+
+    /// Record that the operator at `span` is answered by its right
+    /// operand's reflected dunder of `op`, which the seal installs in place
+    /// of the operator ([`DecidedOp::Reflected`]). The operator's other
+    /// records stand: a parameter read over it still replaces it.
+    pub(super) fn record_reflected_operator(&self, span: SourceSpan, op: InfixOp) {
+        self.record_at(span).operation = Some(Box::new(DecidedOp::Reflected(op)));
+    }
+
+    /// Whether the check decided the operator at `span` is answered by its
+    /// right operand's reflected dunder ([`DecidedOp::Reflected`]).
+    pub(super) fn is_reflected_operator(&self, span: &SourceSpan) -> bool {
+        self.has_fact(span, |facts| {
+            matches!(facts.operation.as_deref(), Some(DecidedOp::Reflected(_)))
+        })
     }
 
     /// Whether the check decided the occurrence at `span` is a variant
