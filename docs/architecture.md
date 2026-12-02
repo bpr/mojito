@@ -4351,7 +4351,10 @@ form: offsets are legal (the VM's arena bounds check is the dynamic
 backstop), the projection is part of the type so the discriminator also fixes
 the runtime representation (allocation arithmetic, never a frame/slot
 handle), and the origin's loan engages the ordinary interior-generation
-staleness machinery. `unsafe_origin_cast` rebinds provenance without a runtime
+staleness machinery. The projection is `std.origin`'s declared `comptime`
+member `Origin._get_owned_interior[name]` (and `Origin._subtree` the subtree
+form below), read through its declared `#lit.interior.origin` value
+(`Checker::origin_projection`), never by its spelling. `unsafe_origin_cast` rebinds provenance without a runtime
 operation (lowering forwards the receiver register; MIR verify compares
 pointer ABI modulo origin) and never upgrades a statically immutable
 capability.

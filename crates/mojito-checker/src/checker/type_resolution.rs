@@ -1608,7 +1608,8 @@ impl Checker {
                 // application's origin tail may: it is left to the call.
                 Err(_)
                     if self.signature_origin_leniency.get()
-                        && syntactic_origin_argument(argument) =>
+                        && syntactic_origin_argument(argument)
+                        && !self.applies_origin_generator(argument) =>
                 {
                     Ok(TyArg::Origin(mojito_types::origin::Origin::Unbound))
                 }

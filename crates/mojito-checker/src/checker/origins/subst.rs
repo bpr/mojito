@@ -231,17 +231,16 @@ pub(in crate::checker) fn lower_sig_origin_expression(
     decls: &[ParamDecl],
     params: &[&FnParam],
     struct_params: usize,
+    values: &dyn OriginDecls,
 ) -> Result<mojito_types::origin::SigOrigin, TypeError> {
     use mojito_types::origin::SigOrigin;
-    if subtree_origin_syntax(expression).is_some() {
-        return Err(reject_subtree_origin_here("a reference origin clause"));
-    }
     // A mutability cast names its receiver's storage; the capability it
     // pins is the reference contract's ([`lower_ref_sig`]).
     if let Some((receiver, _)) = origin_mut_cast_syntax(expression) {
-        return lower_sig_origin_expression(receiver, decls, params, struct_params);
+        return lower_sig_origin_expression(receiver, decls, params, struct_params, values);
     }
-    if let Some((base, tag)) = interior_origin_syntax(expression) {
+    if let Some(OriginProjection { base, tag }) = values.projection(expression) {
+        let tag = tag.ok_or_else(|| reject_subtree_origin_here("a reference origin clause"))?;
         let tag = lower_sig_interior_tag(tag, decls)?;
         return Ok(SigOrigin::Projected(
             Box::new(lower_sig_origin_expression(
@@ -249,6 +248,7 @@ pub(in crate::checker) fn lower_sig_origin_expression(
                 decls,
                 params,
                 struct_params,
+                values,
             )?),
             vec![mojito_types::origin::OriginSeg::Interior(tag)],
         ));

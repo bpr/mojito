@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2806**.
+Next free ID: **R2808**.
 
 ## Ordered Work
 
@@ -1826,6 +1826,25 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
+- [ ] **R2807 A `def`'s view result over a parameter's interior holds no
+  interior loan**
+
+  `var s = first(l)` over `def first(ref l: List[Int]) -> Span[Int,
+  origin_of(l)._get_owned_interior["element"]]: return l[0:len(l)]`, then
+  `l.append(2)` and `print(s[0])`, prints `1`, where the pin rejects it
+  ("use of invalidated interior reference 'l["element"]'").
+  - A struct-typed result's interior tags are recorded only for a
+    method's result over `origin_of(self)` (`view_return_interior_tags`,
+    `origins/sig.rs`, into `MethodSig::view_return_interior`). A `def`'s
+    result over a parameter's projection records none, so the caller's
+    binding holds no interior loan on `l`.
+  - Probe: the program above, with `mut l` in place of `ref l`.
+  - Probe: `l = [5]` in place of `l.append(2)`, which the pin rejects the
+    same way.
+  - Found while landing R2803 (2026-12-02).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 - [ ] **R1682 A local read through an untracked pointer after its last use
   reads `None` on the VM**
 
@@ -3188,38 +3207,31 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
-- [ ] **R2803 `Origin._get_owned_interior` and `Origin._subtree` are
-  checker spellings, not `std.origin`'s declared comptime members**
+- [ ] **R2806 An origin argument that applies an `Origin`-valued alias or
+  member is rejected**
 
-  Upstream declares both on `Origin`, as `Origin` values built from
-  `#lit.interior.origin<Self._mlir_origin, name.value>` and
-  `#lit.origin.subtree<Self._mlir_origin>`, each typed as its base. The
-  checker recognizes `base._get_owned_interior["tag"]` and `base._subtree`
-  by their spelling instead.
-  - The recognizers are `interior_origin_syntax` and
-    `subtree_origin_syntax` (`origins/sig.rs`), called at eleven sites in
-    `origins/sig.rs`, `origins/subst.rs`, and `origins/binders.rs`.
-  - Declaring both verbatim in `stdlib/std/origin/__init__.mojo` fails
-    packaging with "the origin attribute '#lit.interior.origin<{},{}>:{}'
-    is outside the subset" (`lit_origin_attribute_in`,
-    `origins/binders.rs`).
-  - Lever: read the two attributes as `origin_method_cast` reads
-    `unsafe_mut_cast`'s `#lit.origin.mutcast`. A member use then resolves
-    through the declaration, and the two recognizers retire.
-  - Probe: `comptime r = o._get_owned_interior["a"]` in `def f[o:
-    Origin]()` is "type 'Origin[mut]' has no field '_get_owned_interior'".
-    `comptime r = o._subtree` there is "... no field '_subtree'". The pin
-    prints `ok` for both.
-  - Probe: `comptime Elem[origin: Origin] =
-    origin._get_owned_interior["element"]` as a `-> Span[Int, Elem[o]]`
-    result is "type mismatch for type annotation: expected a type, found a
-    value". At the pin, `l.append(2)` before a use of the result is "use
-    of invalidated interior reference 'l["element"]'".
+  `-> Span[Int, Elem[origin_of(l)]]` over `comptime Elem[origin: Origin]
+  = origin._get_owned_interior["element"]` is rejected ("an origin
+  argument computed by applying a comptime alias or member"), where the
+  pin prints `1` for `first(l)[0]`.
+  - The alias binder `origin` declares no implicit `_mlir_origin` binder
+    (R2371), so its value's type is `Origin[mut, Projected(Param(own),
+    …)]` over `Origin`'s own `_mlir_origin`. An application binds no
+    origin into it.
+  - `Checker::applies_origin_generator` (`origins/binders.rs`) rejects
+    the argument explicitly, and keeps the signature leniency from
+    leaving it unbound.
+  - Once the application binds the origin, read the argument's origin from
+    its folded value's type in `explicit_origin_argument`.
+  - Probe: the alias above, with `def first(ref l: List[Int]) -> Span[Int,
+    Elem[origin_of(l)]]: return l[0:len(l)]`.
   - Probe: the same alias as a struct member (upstream's
     `List._InteriorOrigin`), read as `H[Int]._InteriorOrigin[o]`, fails
-    the same way. If it has its own cause, file it separately.
-  - Found while landing R2478 (2026-11-22). Planned from R2498.
-  - Depends on R2802 (the declaration's tag is its `name` binder).
+    the same way.
+  - Probe: `l.append(2)` before the use is "use of invalidated interior
+    reference 'l["element"]'" at the pin, which also needs R2807.
+  - Found while landing R2803 (2026-12-02).
+  - Depends on R2371, R2807.
   - Model: Fable, Not Planned.
 
 - [ ] **R2804 `Pointer._get_ref_with_unsafe_interior_origin[name,

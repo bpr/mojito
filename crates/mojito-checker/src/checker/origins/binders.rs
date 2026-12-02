@@ -279,6 +279,132 @@ impl Checker {
         self.origin_method_cast_in(expr, &[])
     }
 
+    /// The projection `expr` spells when it reads one of `std.origin`'s
+    /// declared `Origin` comptime members whose value projects the
+    /// receiver's own origin: `base._get_owned_interior[tag]`, whose
+    /// declared value's origin is `#lit.interior.origin` over
+    /// `Self._mlir_origin` at the member's `StringLiteral` binder, and
+    /// `base._subtree`, whose is `#lit.origin.subtree` over it. The
+    /// member's kind and tag binder are read from that declared origin, as
+    /// [`Self::origin_method_cast`] reads `unsafe_mut_cast`'s. `None` when
+    /// `expr` reads no such member, or the program links no `std.origin`.
+    pub(in crate::checker) fn origin_projection<'e>(
+        &self,
+        expr: &'e Expr,
+    ) -> Option<super::OriginProjection<'e>> {
+        use mojito_types::origin::{InteriorTag, Origin, OriginSeg};
+        let (member, operand) = match &expr.kind {
+            ExprKind::Index { object, index } => (object.as_ref(), Some(index.as_ref())),
+            ExprKind::Member { .. } => (expr, None),
+            _ => return None,
+        };
+        let ExprKind::Member {
+            object: base,
+            field,
+        } = &member.kind
+        else {
+            return None;
+        };
+        let info = self.library_origin()?;
+        let (value, binders) = match operand {
+            Some(_) => {
+                let member = info.parameterized_associated.get(field)?;
+                let MemberTemplate::Value { body, .. } = &member.template else {
+                    return None;
+                };
+                (
+                    body,
+                    member
+                        .params
+                        .iter()
+                        .filter(|param| !param.infer_only)
+                        .collect(),
+                )
+            }
+            None => (info.associated.get(field)?, Vec::new()),
+        };
+        let own = info.params.iter().find_map(|decl| match decl {
+            ParamDecl::Origin { origin, name, .. } if name == MLIR_ORIGIN_BINDER => Some(*origin),
+            _ => None,
+        })?;
+        let TyKind::Struct(name, arguments) = value.meta().as_value()?.kind() else {
+            return None;
+        };
+        if name != LangItem::Origin.linked() {
+            return None;
+        }
+        let Some(Origin::Projected(projected, path)) =
+            arguments.iter().find_map(|argument| match argument {
+                TyArg::Origin(origin) => Some(origin),
+                _ => None,
+            })
+        else {
+            return None;
+        };
+        if **projected != Origin::Param(own) {
+            return None;
+        }
+        match (path.as_slice(), operand, binders.as_slice()) {
+            ([OriginSeg::Subtree], None, []) => Some(super::OriginProjection { base, tag: None }),
+            ([OriginSeg::Interior(InteriorTag::Expr(read))], Some(tag), [binder])
+                if read
+                    .as_decl_ref()
+                    .is_some_and(|read| *read.name == binder.name) =>
+            {
+                Some(super::OriginProjection {
+                    base,
+                    tag: Some(tag),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether `argument` applies a value-bodied comptime alias or struct
+    /// member whose value is an `Origin` (`Elem[origin_of(l)]` over
+    /// `comptime Elem[o: Origin] = o._get_owned_interior["element"]`).
+    /// Its origin over the applied binder is not read: the binder declares
+    /// no `_mlir_origin` of its own for the application to bind (R2371).
+    pub(in crate::checker) fn applies_origin_generator(
+        &self,
+        argument: &mojito_ast::ast::ParamArg,
+    ) -> bool {
+        let origin_typed = |value: &ParamExpr| {
+            value
+                .meta()
+                .as_value()
+                .and_then(|ty| ty.kind().as_non_pointer_struct())
+                .is_some_and(|(head, _)| self.is_library_origin(head))
+        };
+        let mojito_ast::ast::ParamArg::Value(expression) = argument else {
+            return false;
+        };
+        let (ExprKind::Index { object, .. } | ExprKind::MultiIndex { object, .. }) =
+            &expression.kind
+        else {
+            return false;
+        };
+        match &object.kind {
+            ExprKind::Identifier(name) => self.comptime_aliases.get(name).is_some_and(
+                |alias| matches!(&alias.body, AliasBody::Value(body) if origin_typed(body)),
+            ),
+            ExprKind::Member { object, field } => self
+                .member_subject(object)
+                .and_then(|subject| {
+                    let (head, _) = subject.kind().as_non_pointer_struct()?;
+                    let member = self
+                        .structs
+                        .get(head)?
+                        .parameterized_associated
+                        .get(field)?;
+                    Some(matches!(&member.template,
+                        MemberTemplate::Value { body, .. } if origin_typed(body)))
+                })
+                .unwrap_or(false),
+            _ => false,
+        }
+    }
+
     /// The origin an `Origin` conversion `X(o)` names, and its mutability,
     /// read through `Origin`'s declared `@implicit __init__(v: Origin) ->
     /// ImmOrigin[_mlir_origin=v._mlir_origin]`: the declared result origin
@@ -481,13 +607,17 @@ impl Checker {
             }
             Ok(origin)
         };
-        if let Some((base, tag)) = super::interior_origin_syntax(expression) {
-            let tag = mojito_types::origin::InteriorTag::of(self.fold_ct_expr(tag)?)
-                .map_err(crate::checker::annotations::param_error)?;
-            return below(base).map(|origin| origin.owned_interior(tag).unwrap_or(origin));
-        }
-        if let Some(base) = super::subtree_origin_syntax(expression) {
-            return below(base).map(|origin| origin.subtree().unwrap_or(origin));
+        if let Some(super::OriginProjection { base, tag }) = self.origin_projection(expression) {
+            let origin = below(base)?;
+            return Ok(match tag {
+                Some(tag) => {
+                    let tag = mojito_types::origin::InteriorTag::of(self.fold_ct_expr(tag)?)
+                        .map_err(crate::checker::annotations::param_error)?;
+                    origin.owned_interior(tag)
+                }
+                None => origin.subtree(),
+            }
+            .unwrap_or(origin));
         }
         match &expression.kind {
             ExprKind::Call {
@@ -534,6 +664,11 @@ impl Checker {
             _ if let Some(read) = self.named_origin_value(argument) => {
                 read.map(|(origin, _)| origin)
             }
+            _ if self.applies_origin_generator(argument) => Err(TypeError::Unsupported(
+                "an origin argument computed by applying a comptime alias or member \
+                 ('Elem[origin_of(x)]', 'List[T]._InteriorOrigin[o]') (R2806)"
+                    .to_string(),
+            )),
             // A bare name (or `Self.name`) may spell an in-scope Origin
             // parameter directly, mirroring the `ref[o]` annotation channel:
             // `EntryIter[Self.K, Self.V, iterable_origin]`.
@@ -676,11 +811,8 @@ impl Checker {
                 named_param_mutability(field)
             }
             // A projection has its base's capability.
-            _ if let Some(base) = super::interior_origin_syntax(expression)
-                .map(|(base, _)| base)
-                .or_else(|| super::subtree_origin_syntax(expression)) =>
-            {
-                self.resolve_origin_param_arg(&ParamArg::Value(base.clone()))?
+            _ if let Some(projection) = self.origin_projection(expression) => {
+                self.resolve_origin_param_arg(&ParamArg::Value(projection.base.clone()))?
                     .1
             }
             ExprKind::Call { name, args, .. } if name == "origin_of" => {
@@ -957,6 +1089,10 @@ impl super::OriginDecls for Checker {
         })
     }
 
+    fn projection<'e>(&self, expr: &'e Expr) -> Option<super::OriginProjection<'e>> {
+        self.origin_projection(expr)
+    }
+
     fn address_space(
         &self,
         expr: &Expr,
@@ -1154,7 +1290,8 @@ impl Checker {
             TypeError::Unsupported(format!(
                 "the origin attribute '{shape}' is outside the subset; only \
                  '#lit.any.origin', '#lit.origin.union<>', the static \
-                 constants' origin, and '#lit.origin.mutcast' are supported"
+                 constants' origin, '#lit.origin.mutcast', '#lit.interior.origin', \
+                 and '#lit.origin.subtree' are supported"
             ))
         };
         Some((|| {
@@ -1163,6 +1300,18 @@ impl Checker {
                     return Err(unsupported());
                 };
                 return self.origin_mut_cast_in(base, mutability, bindings);
+            }
+            if shape == INTERIOR_ATTRIBUTE {
+                let [base, tag, ty] = operands.as_slice() else {
+                    return Err(unsupported());
+                };
+                return self.origin_projection_in(base, Some(tag), ty, bindings);
+            }
+            if shape == SUBTREE_ATTRIBUTE {
+                let [base, ty] = operands.as_slice() else {
+                    return Err(unsupported());
+                };
+                return self.origin_projection_in(base, None, ty, bindings);
             }
             let operand = match operands.as_slice() {
                 [] => None,
@@ -1192,33 +1341,147 @@ impl Checker {
         mutability: &mojito_ast::ast::ParamArg,
         bindings: &[(String, mojito_ast::ast::ParamArg)],
     ) -> Result<(mojito_types::origin::Origin, LitOriginMut), TypeError> {
-        use mojito_ast::ast::ParamArg;
         use mojito_types::origin::Origin;
-        let not_raw = || TypeError::TypeMismatch {
-            expected: "a raw origin ('X._mlir_origin')".to_string(),
-            found: "another operand".to_string(),
-            context: "'#lit.origin.mutcast' attribute".to_string(),
-        };
-        let raw = super::raw_origin_argument(base).ok_or_else(not_raw)?;
-        let reads_own_binder = matches!(&raw, ParamArg::Value(Expr {
-                kind: ExprKind::Identifier(name),
-                ..
-            }) if name == "Self")
-            && !bindings.iter().any(|(binder, _)| binder == "Self");
-        let base = if reads_own_binder {
-            self.enclosing_origin_type_param(MLIR_ORIGIN_BINDER)
-                .map(|(index, _)| Origin::Param(mojito_types::origin::OriginParamId(index)))
-                .ok_or_else(not_raw)?
-        } else {
-            self.resolve_origin_param_arg(&substitute_binding(raw, bindings))?
-                .0
-        };
+        let not_raw = || raw_origin_operand_mismatch("#lit.origin.mutcast");
+        let base = self.raw_origin_base(base, bindings).ok_or_else(not_raw)??.0;
         let mutability = self.lit_origin_mutability(mutability, bindings)?;
         let cast = self.fold_origin_mut_cast(&Origin::mut_cast(base, mutability.clone()));
         let mutability = cast
             .static_mutability()
             .map_or(mutability, LitOriginMut::Known);
         Ok((cast, mutability))
+    }
+
+    /// Upstream's `#lit.interior.origin<base, tag.value> : type_of(base)`
+    /// (`tag` given) and `#lit.origin.subtree<base> : type_of(base)` under
+    /// `bindings`: the interior or subtree projection of the raw origin
+    /// `base`, at `base`'s own mutability, as `Origin._get_owned_interior`
+    /// and `Origin._subtree` declare them. A base naming no tracked storage
+    /// has no region to project, so it stands whole; nothing projects below
+    /// a subtree.
+    fn origin_projection_in(
+        &self,
+        base: &mojito_ast::ast::ParamArg,
+        tag: Option<&mojito_ast::ast::ParamArg>,
+        ty: &mojito_ast::ast::ParamArg,
+        bindings: &[(String, mojito_ast::ast::ParamArg)],
+    ) -> Result<(mojito_types::origin::Origin, LitOriginMut), TypeError> {
+        use mojito_ast::ast::ParamArg;
+        let context = if tag.is_some() {
+            "#lit.interior.origin"
+        } else {
+            "#lit.origin.subtree"
+        };
+        let types_base = matches!(ty, ParamArg::Value(Expr {
+                kind: ExprKind::Call { name, args, kwargs, param_args },
+                ..
+            }) if name == "type_of"
+                && kwargs.is_empty()
+                && param_args.is_empty()
+                && matches!(args.as_slice(), [read] if ParamArg::Value(read.clone()) == *base));
+        if !types_base {
+            return Err(TypeError::TypeMismatch {
+                expected: "'type_of' of the projected raw origin".to_string(),
+                found: "another type".to_string(),
+                context: format!("'{context}' attribute"),
+            });
+        }
+        let (origin, own) = self
+            .raw_origin_base(base, bindings)
+            .ok_or_else(|| raw_origin_operand_mismatch(context))??;
+        let mutability = if own {
+            let span = operand_span(base);
+            let read = |object: Expr, field: &str| {
+                Expr::new(
+                    ExprKind::Member {
+                        object: Box::new(object),
+                        field: field.to_string(),
+                    },
+                    span,
+                )
+            };
+            let own_mut = read(
+                read(
+                    Expr::new(ExprKind::Identifier("Self".to_string()), span),
+                    "mut",
+                ),
+                mojito_types::ct::MLIR_VALUE_FIELD,
+            );
+            self.mlir_bool_operand(&ParamArg::Value(own_mut))?
+        } else {
+            match self.bound_origin_mutability(&origin) {
+                Some(mojito_types::origin::Mutability::Mutable) => LitOriginMut::Known(true),
+                Some(mojito_types::origin::Mutability::Immutable) => LitOriginMut::Known(false),
+                Some(mojito_types::origin::Mutability::Param(_)) | None => {
+                    return Err(TypeError::Unsupported(
+                        "a raw origin attribute over an origin whose mutability is symbolic"
+                            .to_string(),
+                    ));
+                }
+            }
+        };
+        if super::ends_in_subtree(&origin) {
+            return Err(super::subtree_is_terminal_error());
+        }
+        let projected = match tag {
+            Some(tag) => {
+                let tag = match tag {
+                    ParamArg::Value(Expr {
+                        kind: ExprKind::Member { object, field },
+                        ..
+                    }) if field == "value" => {
+                        substitute_binding(ParamArg::Value((**object).clone()), bindings)
+                    }
+                    _ => {
+                        return Err(TypeError::TypeMismatch {
+                            expected: "a 'StringLiteral' tag's '.value'".to_string(),
+                            found: "another operand".to_string(),
+                            context: format!("'{context}' attribute"),
+                        });
+                    }
+                };
+                let ParamArg::Value(tag) = tag else {
+                    return Err(raw_origin_operand_mismatch(context));
+                };
+                let tag = mojito_types::origin::InteriorTag::of(self.fold_ct_expr(&tag)?)
+                    .map_err(crate::checker::annotations::param_error)?;
+                origin.owned_interior(tag)
+            }
+            None => origin.subtree(),
+        };
+        Ok((projected.unwrap_or(origin), mutability))
+    }
+
+    /// The raw origin operand `base` of an origin attribute under
+    /// `bindings`, and whether it reads the enclosing `Origin`'s own binder
+    /// (`Self._mlir_origin` while `Self` is unbound) rather than an origin
+    /// value's (`X._mlir_origin`). `None` when `base` reads no raw origin.
+    fn raw_origin_base(
+        &self,
+        base: &mojito_ast::ast::ParamArg,
+        bindings: &[(String, mojito_ast::ast::ParamArg)],
+    ) -> Option<Result<(mojito_types::origin::Origin, bool), TypeError>> {
+        use mojito_ast::ast::ParamArg;
+        use mojito_types::origin::Origin;
+        let raw = super::raw_origin_argument(base)?;
+        let reads_own_binder = matches!(&raw, ParamArg::Value(Expr {
+                kind: ExprKind::Identifier(name),
+                ..
+            }) if name == "Self")
+            && !bindings.iter().any(|(binder, _)| binder == "Self");
+        Some(if reads_own_binder {
+            self.enclosing_origin_type_param(MLIR_ORIGIN_BINDER)
+                .map(|(index, _)| {
+                    (
+                        Origin::Param(mojito_types::origin::OriginParamId(index)),
+                        true,
+                    )
+                })
+                .ok_or_else(|| raw_origin_operand_mismatch("origin"))
+        } else {
+            self.resolve_origin_param_arg(&substitute_binding(raw, bindings))
+                .map(|(origin, _)| (origin, false))
+        })
     }
 
     /// The `i1` mutability operand of a raw origin attribute
@@ -1298,6 +1561,23 @@ fn instantiate_origin_method(
 /// The shape of upstream's `#lit.origin.mutcast<base> : !lit.origin<m>`
 /// attribute, whitespace removed, its operands `{}` holes.
 const MUTCAST_ATTRIBUTE: &str = "#lit.origin.mutcast<{}>:!lit.origin<{}>";
+
+/// The shape of upstream's `#lit.interior.origin<base, tag> : type`
+/// attribute (`Origin._get_owned_interior`), as [`MUTCAST_ATTRIBUTE`].
+const INTERIOR_ATTRIBUTE: &str = "#lit.interior.origin<{},{}>:{}";
+
+/// The shape of upstream's `#lit.origin.subtree<base> : type` attribute
+/// (`Origin._subtree`), as [`MUTCAST_ATTRIBUTE`].
+const SUBTREE_ATTRIBUTE: &str = "#lit.origin.subtree<{}>:{}";
+
+/// The rejection of an origin attribute operand that reads no raw origin.
+fn raw_origin_operand_mismatch(attribute: &str) -> TypeError {
+    TypeError::TypeMismatch {
+        expected: "a raw origin ('X._mlir_origin')".to_string(),
+        found: "another operand".to_string(),
+        context: format!("'{attribute}' attribute"),
+    }
+}
 
 /// The `Origin` binder holding its raw `!lit.origin` attribute.
 const MLIR_ORIGIN_BINDER: &str = "_mlir_origin";

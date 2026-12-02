@@ -903,10 +903,10 @@ impl Checker {
                     )
                 })
                 .transpose()?,
-            view_return_interior: view_return_interior_tags(value_result(
-                method.ret.as_ref(),
-                method.ret_reference.as_ref(),
-            )),
+            view_return_interior: view_return_interior_tags(
+                value_result(method.ret.as_ref(), method.ret_reference.as_ref()),
+                self,
+            ),
             view_return: self.view_return_origins(
                 value_result(method.ret.as_ref(), method.ret_reference.as_ref()),
                 &self.enclosing_param_decls,

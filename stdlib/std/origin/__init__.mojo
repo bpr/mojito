@@ -8,9 +8,11 @@ value `_mlir_origin: _lit_origin_type_of_mut[mut]`. The named origins
 their `Imm`/`Mut` aliases) are `Origin` values built from a raw
 `!lit.origin` attribute, and `OriginSet` is the raw `!lit.origin.set` type,
 as upstream declares them. `Origin`'s `@implicit` initializer converts an
-origin to an immutable one (`ImmOrigin(o)`), and `Origin.unsafe_mut_cast`
+origin to an immutable one (`ImmOrigin(o)`), `Origin.unsafe_mut_cast`
 builds the `#lit.origin.mutcast` of an origin, the same storage at another
-mutability.
+mutability, and the `comptime` members `_get_owned_interior[name]` and
+`_subtree` are the `#lit.interior.origin` and `#lit.origin.subtree`
+projections of an origin.
 """
 
 comptime ImmOrigin = Origin[mut=False]
@@ -140,3 +142,43 @@ struct Origin[mut: Bool, _mlir_origin: _lit_origin_type_of_mut[mut], //](
             The same origin but with a new specified mutability.
         """
         return {}
+
+    comptime _get_owned_interior[name: StringLiteral] = Origin[
+        _mlir_origin=__mlir_attr[
+            `#lit.interior.origin<`,
+            Self._mlir_origin,
+            `, `,
+            name.value,
+            `> : `,
+            type_of(Self._mlir_origin),
+        ]
+    ]()
+    """Returns an interior sub-origin of this origin.
+
+    Interior origins are an experimental feature that name storage that is owned
+    by a container, usually reached through a pointer indirection or inlined
+    into it. The base origin governs invalidation of the interior origin.
+
+    Parameters:
+        name: A compile-time string that identifies the interior object in
+            diagnostics and invalidation tracking.
+    """
+
+    comptime _subtree = Origin[
+        _mlir_origin=__mlir_attr[
+            `#lit.origin.subtree<`,
+            Self._mlir_origin,
+            `> : `,
+            type_of(Self._mlir_origin),
+        ]
+    ]()
+    """Returns a subtree view over this origin and every origin derived from
+    it.
+
+    A subtree origin is an experimental feature that does not name one
+    specific storage location. Instead, it represents a reference that could
+    point to storage governed by this origin itself, or by any origin formed
+    by applying field or interior origin projections beneath it. This lets an
+    API abstract over the precise interior region being referenced while
+    still preserving ownership and invalidation semantics.
+    """

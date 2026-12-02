@@ -7079,6 +7079,21 @@ impl Checker {
             ExprKind::Identifier(name) if let Some(generator) = self.unbound_generator(name) => {
                 Some(generator)
             }
+            // An origin binder (`origin` of `comptime E[origin: Origin] =
+            // origin._subtree`) is a value of its `Origin` type, whose
+            // comptime members it reads.
+            ExprKind::Identifier(name)
+                if let Some(ty) = self
+                    .value_parameter_in_scope(name)
+                    .and_then(|parameter| parameter.meta().as_value().cloned())
+                    .filter(|ty| {
+                        ty.kind()
+                            .as_non_pointer_struct()
+                            .is_some_and(|(head, _)| self.is_library_origin(head))
+                    }) =>
+            {
+                Some(ty)
+            }
             ExprKind::Member { object, field } if matches!(&object.kind, ExprKind::Identifier(name) if name == "Self") => {
                 self.self_param_expr(field)?.as_type().cloned()
             }

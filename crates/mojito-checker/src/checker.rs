@@ -1598,7 +1598,9 @@ impl Checker {
                         }
                     }
                 }
-                _ => members.push(lower_sig_origin_expression(expression, decls, params, 0)?),
+                _ => members.push(lower_sig_origin_expression(
+                    expression, decls, params, 0, self,
+                )?),
             }
         }
         let origin = match members.as_slice() {

@@ -11692,6 +11692,34 @@ fn an_interior_tag_left_parametric_is_rejected_where_used() {
 }
 
 #[test]
+fn origin_projection_members_read_through_the_declaration() {
+    // `Origin._get_owned_interior` and `Origin._subtree` are `std.origin`'s
+    // declared comptime members, read on an origin binder as at the pin.
+    let source = "def f[o: Origin]():\n    comptime r = o._get_owned_interior[\"a\"]\n    comptime s = o._subtree\n    print(\"ok\")\n\ndef main():\n    var x = 1\n    f[origin_of(x)]()\n    print(x)\n";
+    assert_eq!(check_with_std(source), Ok(()));
+}
+
+#[test]
+fn an_origin_argument_applying_an_origin_valued_alias_is_rejected() {
+    // The alias binder's own `_mlir_origin` is not bound by an application
+    // (R2371), so the origin is rejected rather than left unbound (R2806).
+    for declaration in [
+        "comptime Elem[origin: Origin] = origin._get_owned_interior[\"element\"]\n\ndef first(ref l: List[Int]) -> Span[Int, Elem[origin_of(l)]]:\n",
+        "struct H:\n    comptime Elem[origin: Origin] = origin._get_owned_interior[\"element\"]\n    var x: Int\n\ndef first(ref l: List[Int]) -> Span[Int, H.Elem[origin_of(l)]]:\n",
+    ] {
+        let source = format!(
+            "{declaration}    return l[0:len(l)]\n\ndef main():\n    var l: List[Int] = [1]\n    print(first(l)[0])\n"
+        );
+        match check_with_std(&source) {
+            Err(TypeError::Unsupported(reason)) => {
+                assert!(reason.contains("(R2806)"), "{reason}");
+            }
+            other => panic!("{declaration}: {other:?}"),
+        }
+    }
+}
+
+#[test]
 fn an_inherited_default_with_an_alias_typed_origin_binder_is_unsupported() {
     // The default's registered signature classifies `o: Imm` as an origin
     // binder, which no conformer's wrapper forwards yet (R571).

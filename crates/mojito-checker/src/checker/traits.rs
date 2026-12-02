@@ -803,10 +803,10 @@ impl Checker {
             self_ref,
             ref_params,
             ref_return,
-            view_return_interior: view_return_interior_tags(value_result(
-                m.ret.as_ref(),
-                m.ret_reference.as_ref(),
-            )),
+            view_return_interior: view_return_interior_tags(
+                value_result(m.ret.as_ref(), m.ret_reference.as_ref()),
+                self,
+            ),
             view_return,
             implicit: false,
             origin_binders: vec![None; regular_params.len()],

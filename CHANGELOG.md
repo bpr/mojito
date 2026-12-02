@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `Origin._get_owned_interior[name]` and `Origin._subtree` are now
+  declared on the bundled `Origin` as upstream's `comptime` members, built
+  from `#lit.interior.origin` and `#lit.origin.subtree`, and every
+  projection is read through those declarations rather than by its
+  spelling. `comptime r = o._get_owned_interior["a"]` and `comptime s =
+  o._subtree` in `def f[o: Origin]()` failed with "type 'Origin[mut]' has
+  no field" and now check as at the pin. An origin argument that applies
+  an alias of such a projection (`Elem[origin_of(l)]`) is rejected
+  explicitly (R2806) where it failed as "expected a type" (R2803).
 - An interior origin's tag may now name a `StringLiteral` parameter, as
   upstream's `#lit.interior.origin<o, name.value>` does: `def g[name:
   StringLiteral, o: Origin](p: Pointer[Int, _]) -> ref[o._get_owned_interior[name]]

@@ -38,12 +38,30 @@ pub(in crate::checker) trait OriginDecls {
     /// mutable; `None` for an expression that is no such conversion.
     fn conversion<'e>(&self, expr: &'e Expr) -> Option<Result<(&'e Expr, bool), TypeError>>;
 
+    /// The projection a use of one of `Origin`'s declared projecting
+    /// members spells ([`Checker::origin_projection`]); `None` for any
+    /// other expression.
+    fn projection<'e>(&self, expr: &'e Expr) -> Option<OriginProjection<'e>>;
+
     /// The address space a `ref[...]` clause operand
     /// [`is_address_space_operand`] names ([`Checker::address_space_arg`]).
     fn address_space(
         &self,
         expr: &Expr,
     ) -> Result<mojito_types::types::AddressSpaceSlot, TypeError>;
+}
+
+/// A use of one of `std.origin`'s declared `Origin` comptime members whose
+/// value projects the receiver's origin: `base._get_owned_interior[tag]`
+/// (`#lit.interior.origin`) or `base._subtree` (`#lit.origin.subtree`),
+/// read through the declaration ([`Checker::origin_projection`]).
+#[derive(Clone, Copy)]
+pub(in crate::checker) struct OriginProjection<'e> {
+    /// The origin the member is read on.
+    pub(in crate::checker) base: &'e Expr,
+    /// The interior projection's `StringLiteral` tag operand (`"element"`,
+    /// or a binder `name`); `None` for the subtree projection.
+    pub(in crate::checker) tag: Option<&'e Expr>,
 }
 
 /// Whether the `ref[...]` clause operand `expr` is the reference's address
@@ -149,25 +167,6 @@ pub(in crate::checker) fn origin_value_type(fixed: Option<bool>, lit: bool) -> S
     }
 }
 
-/// Recognize the current-nightly origin-attribute spelling
-/// `base._get_owned_interior[tag]`, its base and its `StringLiteral` tag
-/// operand (`"element"`, or a binder `name`). It is accepted only in origin
-/// clauses; ordinary expression typing still has no runtime member by this
-/// name.
-pub(in crate::checker) fn interior_origin_syntax(expr: &Expr) -> Option<(&Expr, &Expr)> {
-    let ExprKind::Index { object, index } = &expr.kind else {
-        return None;
-    };
-    let ExprKind::Member {
-        object: base,
-        field,
-    } = &object.kind
-    else {
-        return None;
-    };
-    (field == "_get_owned_interior").then_some((base, index.as_ref()))
-}
-
 /// The tag a `ref[...]` contract's interior projection names: a string
 /// literal closed, and a `StringLiteral` binder of `decls` by its index
 /// ([`InteriorTag::Binder`](mojito_types::origin::InteriorTag::Binder)),
@@ -221,7 +220,10 @@ pub(in crate::checker) fn value_result<'a>(
 /// `["bytes"]`. A base under `self` (`origin_of(self.items)`) widens to the
 /// receiver, as an abstract signature's `origin_of` does. Any other return,
 /// or a projection over a non-receiver base, gives no tags.
-pub(in crate::checker) fn view_return_interior_tags(ret: Option<&Expr>) -> Vec<String> {
+pub(in crate::checker) fn view_return_interior_tags(
+    ret: Option<&Expr>,
+    values: &dyn OriginDecls,
+) -> Vec<String> {
     let Some((_, arguments)) = ret
         .and_then(Expr::bracket_application)
         .filter(|(name, _)| *name != "Self")
@@ -239,7 +241,11 @@ pub(in crate::checker) fn view_return_interior_tags(ret: Option<&Expr>) -> Vec<S
                 },
             };
             let mut tags = Vec::new();
-            while let Some((base, tag)) = interior_origin_syntax(expression) {
+            while let Some(OriginProjection {
+                base,
+                tag: Some(tag),
+            }) = values.projection(expression)
+            {
                 let ExprKind::Str(tag) = &tag.kind else {
                     return None;
                 };
@@ -263,17 +269,6 @@ pub(in crate::checker) fn view_return_interior_tags(ret: Option<&Expr>) -> Vec<S
             })
         })
         .unwrap_or_default()
-}
-
-/// Recognize the experimental conservative-origin spelling `base._subtree`
-/// (current Mojo's `Origin._subtree` member). Like `_get_owned_interior`, it is
-/// accepted only in origin positions — this pass, Pointer origin arguments and
-/// `unsafe_origin_cast` targets; `ref [...]` clauses reject it explicitly.
-pub(in crate::checker) fn subtree_origin_syntax(expr: &Expr) -> Option<&Expr> {
-    let ExprKind::Member { object, field } = &expr.kind else {
-        return None;
-    };
-    (field == "_subtree").then_some(object)
 }
 
 /// The uniform rejection for `._subtree` in origin positions outside the
@@ -352,11 +347,11 @@ pub(in crate::checker) fn validate_origin_expr(
     if let Some((receiver, _)) = origin_mut_cast_syntax(expr) {
         return validate_origin_expr(receiver, origin_params, value_params, values);
     }
-    if let Some((base, _)) = interior_origin_syntax(expr) {
-        return validate_origin_expr(base, origin_params, value_params, values);
-    }
-    if subtree_origin_syntax(expr).is_some() {
-        return Err(reject_subtree_origin_here("a reference origin clause"));
+    if let Some(projection) = values.projection(expr) {
+        if projection.tag.is_none() {
+            return Err(reject_subtree_origin_here("a reference origin clause"));
+        }
+        return validate_origin_expr(projection.base, origin_params, value_params, values);
     }
     match &expr.kind {
         ExprKind::Identifier(name)
@@ -545,9 +540,9 @@ impl Checker {
         };
         let mut roots = Vec::new();
         for expression in reference.into_iter().flatten() {
-            origin_roots(expression, &mut roots);
+            origin_roots(expression, self, &mut roots);
         }
-        result_origin_roots(annotation, &mut roots);
+        result_origin_roots(annotation, self, &mut roots);
         for root in roots {
             let (convention, ty) = if root == "self" {
                 match receiver {
@@ -897,12 +892,15 @@ pub(in crate::checker) fn lower_ref_sig(
         if outermost.is_some() {
             cast = outermost;
         }
-        if subtree_origin_syntax(expression).is_some() {
-            return Err(reject_subtree_origin_here("a reference origin clause"));
-        }
-        if let Some((base_expression, tag)) = interior_origin_syntax(expression) {
+        if let Some(OriginProjection {
+            base: base_expression,
+            tag,
+        }) = values.projection(expression)
+        {
+            let tag = tag.ok_or_else(|| reject_subtree_origin_here("a reference origin clause"))?;
             let tag = lower_sig_interior_tag(tag, decls)?;
-            let base = lower_sig_origin_expression(base_expression, decls, params, struct_params)?;
+            let base =
+                lower_sig_origin_expression(base_expression, decls, params, struct_params, values)?;
             // A projection off a named origin parameter carries that
             // parameter's declared mutability, exactly like the bare binder
             // (either spelling: `o` or `Self.o`).
@@ -1141,13 +1139,17 @@ pub(in crate::checker) fn sig_origin_for_binder(
 /// source order: in the operands of every bracket along the annotation's
 /// member and subscript chain, at any depth. A function type's own origins
 /// are its contract's, not the result's.
-fn result_origin_roots<'a>(annotation: &'a Expr, roots: &mut Vec<&'a str>) {
+fn result_origin_roots<'a>(
+    annotation: &'a Expr,
+    values: &dyn OriginDecls,
+    roots: &mut Vec<&'a str>,
+) {
     match &annotation.kind {
-        ExprKind::Member { object, .. } => result_origin_roots(object, roots),
+        ExprKind::Member { object, .. } => result_origin_roots(object, values, roots),
         ExprKind::Index { object, index } => {
-            result_origin_roots(object, roots);
+            result_origin_roots(object, values, roots);
             if !matches!(index.kind, ExprKind::EmptySubscript) {
-                origin_roots(index, roots);
+                origin_roots(index, values, roots);
             }
         }
         ExprKind::MultiIndex { object, args } => {
@@ -1157,9 +1159,9 @@ fn result_origin_roots<'a>(annotation: &'a Expr, roots: &mut Vec<&'a str>) {
                 .map(|value| (!value.is_slice_literal()).then_some(value))
                 .collect::<Option<Vec<_>>>();
             if let Some(operands) = operands {
-                result_origin_roots(object, roots);
+                result_origin_roots(object, values, roots);
                 for operand in operands {
-                    origin_roots(operand, roots);
+                    origin_roots(operand, values, roots);
                 }
             }
         }
@@ -1169,17 +1171,15 @@ fn result_origin_roots<'a>(annotation: &'a Expr, roots: &mut Vec<&'a str>) {
 
 /// The `origin_of(...)` place roots of one origin expression, under its
 /// mutability casts and interior projections.
-fn origin_roots<'a>(expression: &'a Expr, roots: &mut Vec<&'a str>) {
+fn origin_roots<'a>(expression: &'a Expr, values: &dyn OriginDecls, roots: &mut Vec<&'a str>) {
     let mut expression = expression;
     loop {
         if let Some(operand) = conversion_operand(expression) {
             expression = operand;
         } else if let Some((receiver, _)) = origin_mut_cast_syntax(expression) {
             expression = receiver;
-        } else if let Some((base, _)) = interior_origin_syntax(expression) {
-            expression = base;
-        } else if let Some(base) = subtree_origin_syntax(expression) {
-            expression = base;
+        } else if let Some(projection) = values.projection(expression) {
+            expression = projection.base;
         } else {
             break;
         }

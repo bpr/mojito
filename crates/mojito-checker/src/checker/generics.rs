@@ -2735,7 +2735,8 @@ impl Checker {
                     // `mut xs` is `True`).
                     Err(_)
                         if self.signature_origin_leniency.get()
-                            && super::type_resolution::syntactic_origin_argument(argument) =>
+                            && super::type_resolution::syntactic_origin_argument(argument)
+                            && !self.applies_origin_generator(argument) =>
                     {
                         let mutability = super::type_resolution::origin_of_root(argument)
                             .and_then(|root| self.argument_mutability(root));
