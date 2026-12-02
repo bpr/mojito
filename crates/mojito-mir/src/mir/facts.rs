@@ -1538,6 +1538,17 @@ impl<'a> Flatten<'a> {
                         return loans;
                     }
                 }
+                // A call whose result pointer's origin a `ref[o]` argument
+                // bound (`get(a)` over `def get[o](ref[o] x) -> Pointer[T,
+                // o]`) lends the place that origin names, as a method's
+                // origin-bearing pointer result does below.
+                if let Some(reference) = node.ty().as_ref().and_then(Ty::pointer_lit_ref)
+                    && let Some(mutable) = reference.mutability.known()
+                    && let Some(loans) = self.pointer_origin_loans(&reference.origin, mutable)
+                    && !loans.is_empty()
+                {
+                    return loans;
+                }
                 self.result_argument_borrows(node)
             }
             // A variant storage holds its payload: it lends what the payload

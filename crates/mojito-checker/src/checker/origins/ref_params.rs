@@ -26,7 +26,7 @@ impl Checker {
             return;
         };
         if let Some(binder) = binder {
-            self.reference_parameter_binders.insert(owner, binder);
+            self.register_reference_clause_binder(name, binder);
         }
         self.reference_parameter_scopes[scope].insert(
             name.to_string(),
@@ -44,6 +44,22 @@ impl Checker {
                 address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
             },
         );
+    }
+
+    /// Record `binder`, the origin binder the `ref` binding `name`'s clause
+    /// names alone ([`Self::reference_parameter_clause_binder`]), as the
+    /// binding's origin inside the body.
+    pub(in crate::checker) fn register_reference_clause_binder(
+        &mut self,
+        name: &str,
+        binder: (
+            mojito_types::origin::OriginParamId,
+            mojito_types::origin::Mutability,
+        ),
+    ) {
+        if let Some(owner) = self.lookup_owner(name) {
+            self.reference_parameter_binders.insert(owner, binder);
+        }
     }
 
     /// Record the address space the `ref` parameter `name`'s clause names
@@ -139,7 +155,32 @@ impl Checker {
         self.enclosing_origin_param(name).ok()
     }
 
-    /// The struct binder recorded for a `ref` parameter binding, by name.
+    /// The origin binder a `ref` parameter's clause names alone
+    /// (`ref[Self.o] xs`, `ref[o] self`), with its declared `mut`: the
+    /// enclosing struct's or the signature's own. Inside the body the
+    /// binding's origin is that binder, as upstream's `ref[o] x` types `x`
+    /// as `!lit.ref<T, o>` and `origin_of(x)` is `o`. `None` for an
+    /// inferred clause or any other spelling.
+    pub(in crate::checker) fn reference_parameter_clause_binder(
+        &self,
+        origin: Option<&[Expr]>,
+    ) -> Option<(
+        mojito_types::origin::OriginParamId,
+        mojito_types::origin::Mutability,
+    )> {
+        let origins = clause_origins(origin, &self.enclosing_param_decls)?;
+        let [expression] = &*origins else {
+            return None;
+        };
+        let name = origin_binder_name(expression)?;
+        let (decl, id) = origin_decl(&self.enclosing_param_decls, name)?;
+        Some((
+            id,
+            super::super::generics::origin_binder_mutability(decl, id),
+        ))
+    }
+
+    /// The binder recorded for a `ref` parameter binding, by name.
     pub(in crate::checker) fn lookup_reference_parameter_binder(
         &self,
         name: &str,
@@ -149,6 +190,38 @@ impl Checker {
     )> {
         let owner = self.lookup_owner(name)?;
         self.reference_parameter_binders.get(&owner).copied()
+    }
+
+    /// The clause binder of the `ref[o]` binding `place` names, directly or
+    /// through a local `ref` rebinding of the whole binding (`ref source =
+    /// self`), whose `!lit.ref<T, o>` keeps `o`. A field below one
+    /// (`self.x`) is not `o`: upstream's `origin_of(self.x)` is the field
+    /// projection `o.x`.
+    pub(in crate::checker) fn clause_bound_place(
+        &self,
+        place: &Expr,
+    ) -> Option<(
+        mojito_types::origin::OriginParamId,
+        mojito_types::origin::Mutability,
+    )> {
+        use mojito_types::origin::Origin;
+        match &place.kind {
+            ExprKind::Identifier(name) => {
+                self.lookup_reference_parameter_binder(name).or_else(|| {
+                    match &self.lookup_ref_binding(name)?.origin {
+                        Origin::Place(place) if place.path.is_empty() => {
+                            self.reference_parameter_binders.get(&place.root)
+                        }
+                        Origin::SelfParam => self
+                            .lookup_owner("self")
+                            .and_then(|owner| self.reference_parameter_binders.get(&owner)),
+                        _ => None,
+                    }
+                    .copied()
+                })
+            }
+            _ => None,
+        }
     }
 
     pub(in crate::checker) fn lookup_reference_parameter(

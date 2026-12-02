@@ -1313,9 +1313,7 @@ impl Checker {
         expression: &Expr,
     ) -> Option<(Origin, Option<Mutability>)> {
         // A `ref [o]` parameter of the enclosing signature lends its binder.
-        if let ExprKind::Identifier(name) = &expression.kind
-            && let Some((id, _)) = self.lookup_reference_parameter_binder(name)
-        {
+        if let Some((id, _)) = self.clause_bound_place(expression) {
             return Some((Origin::Param(id), None));
         }
         self.returned_reference_parameter_origin(expression)

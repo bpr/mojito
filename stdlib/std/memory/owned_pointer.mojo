@@ -56,20 +56,22 @@ struct OwnedPointer[T: AnyType](
 
     # The interior-generation origin keeps the OwnedPointer alive and
     # stales the reference when it is consumed.
-    def __getitem__(ref self) -> ref[
-        origin_of(self)._get_owned_interior["value"]
+    def __getitem__(
+        ref[AddressSpace.GENERIC] self,
+    ) -> ref[
+        origin_of(self)._get_owned_interior["value"], AddressSpace.GENERIC
     ] Self.T:
         return self._ptr[0]
 
-    # Upstream binds `origin` through `ref[origin] self`, and its
-    # `unsafe_ptr` forwards to `ptr()`; both wait on R1300.
-    def ptr(ref self) -> Pointer[Self.T, origin_of(self)]:
-        return self._ptr.unsafe_origin_cast[origin_of(self)]()
+    def ptr[origin: Origin, //](ref[origin] self) -> Pointer[Self.T, origin]:
+        return self._ptr.unsafe_origin_cast[origin]()
 
     @doc_hidden
     @deprecated(use=ptr)
-    def unsafe_ptr(ref self) -> Pointer[Self.T, origin_of(self)]:
-        return self._ptr.unsafe_origin_cast[origin_of(self)]()
+    def unsafe_ptr[
+        origin: Origin, //
+    ](ref[origin] self) -> Pointer[Self.T, origin]:
+        return self.ptr()
 
     def into_inner(deinit self) -> Self.T where conforms_to(Self.T, Movable):
         var result = self._ptr.unsafe_take_pointee()

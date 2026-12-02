@@ -3719,7 +3719,7 @@ impl Checker {
                         && matches!(param.convention, Some(mojito_ast::ast::ArgConvention::Ref))
                     {
                         let binder =
-                            self.reference_parameter_struct_binder(param.origin.as_deref());
+                            self.reference_parameter_clause_binder(param.origin.as_deref());
                         self.register_reference_parameter(
                             &param.name,
                             bind_ty.clone(),

@@ -4381,8 +4381,9 @@ argument carrying it carries every member place. A `!lit.ref` is
 `TyKind::Ref`, upstream's one reference type,
 whose `RefTy` holds an `Origin` beside a `Mutability`, and
 `TyKind::LitRefPack` holds the same pair. A producer builds those parts
-too: a `ref [Self.o]` parameter's binder is the origin binder and its
-declared `mut` (`Checker::enclosing_origin_param`), a place's address is
+too: a `ref[o]` binding's origin in its body, the receiver's included,
+is the binder its clause names and its declared `mut`
+(`Checker::clause_bound_place`), a place's address is
 the `RefTy` under the place's origin and `mut`
 (`Checker::infer_place_address`), and a fixed provenance is its `Origin`
 (`Origin::static_at` for static storage) beside a `Mutability`. MIR text

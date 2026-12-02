@@ -217,7 +217,16 @@ impl Checker {
         expr: &Expr,
         signature: &mojito_types::origin::RefSig,
     ) -> Option<mojito_types::origin::RefTy> {
-        use mojito_types::origin::{Mutability, SigMutability};
+        use mojito_types::origin::{Mutability, Origin, RefTy, SigMutability};
+        // A `ref[o]` binding of the enclosing signature lends `o` itself
+        // (`self.ptr()` in a `ref[origin] self` body).
+        if let Some((id, mutability)) = self.clause_bound_place(expr) {
+            return self.reference_actual(expr).ok().map(|reference| RefTy {
+                origin: Origin::Param(id),
+                mutability,
+                ..reference
+            });
+        }
         self.reference_actual(expr).ok().or_else(|| {
             let mut reference = self.receiver_reference_actual(expr, signature).ok()?;
             if !matches!(signature.mutability, SigMutability::Mutable) {

@@ -8,6 +8,22 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- Inside a body, a `ref[o]` parameter's origin is the binder `o` its
+  clause names, the signature's own as well as the enclosing struct's, and
+  for the receiver (`ref[o] self`) as for any other parameter (R1300).
+  This matches upstream, which types the binding as `!lit.ref<T, o>`.
+  `Pointer(to=x)` is a `Pointer[T, o]`, `origin_of(x)` is `o`, and a `ref`
+  rebinding of the whole binding keeps `o`. The binding passed on
+  (`It[o](0, self)`, `self.ptr()`) binds the callee's binder to `o`. Each
+  of these was rejected with an origin mismatch where the pin runs it. A
+  field below the binding keeps its own place's origin, as upstream's
+  `origin_of(self.x)` is the projection `o.x`. A free call whose result
+  pointer's origin a `ref[o]` argument binds (`print(get(a)[])`) now keeps
+  that argument alive through the result's uses, where it was destroyed
+  at the call and the read returned `0`. The bundled `OwnedPointer.ptr`,
+  its deprecated `unsafe_ptr`, and `__getitem__`, and
+  `VariadicList.__iter__`, spell upstream's receiver clauses.
+
 - `inline-parametric` and the default fill bind a subscript accessor's
   compile-time parameters from the application the check recorded
   (`MirSubscriptCall::instantiated_args`), as they bind a call's, instead

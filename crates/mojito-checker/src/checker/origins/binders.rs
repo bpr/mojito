@@ -501,6 +501,12 @@ impl Checker {
                 }
                 args.iter()
                     .map(|place| {
+                        // A `ref[o]` binding's origin is `o`, as upstream's
+                        // `origin_of(x)` reads the `!lit.ref<T, o>` it
+                        // types `x` as.
+                        if let Some((id, _)) = self.clause_bound_place(place) {
+                            return Ok(Origin::Param(id));
+                        }
                         // `origin_of(self)` names the receiver's own origin,
                         // symbolic in the body as in the signature (upstream's
                         // one `self_is_origin`); a call site rebases it onto the
@@ -680,11 +686,19 @@ impl Checker {
                 // is; a symbolic constituent leaves the union unknown.
                 let mut union: Option<Mutability> = None;
                 for place in args {
-                    let Ok(reference) = self.reference_actual(place) else {
+                    let Some(mutability) = self
+                        .clause_bound_place(place)
+                        .map(|(_, mutability)| mutability)
+                        .or_else(|| {
+                            self.reference_actual(place)
+                                .ok()
+                                .map(|reference| reference.mutability)
+                        })
+                    else {
                         union = None;
                         break;
                     };
-                    union = Some(match (union, reference.mutability) {
+                    union = Some(match (union, mutability) {
                         (_, Mutability::Immutable) | (Some(Mutability::Immutable), _) => {
                             Mutability::Immutable
                         }

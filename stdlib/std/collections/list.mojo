@@ -632,7 +632,7 @@ struct List[T: AnyType](
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)] where conforms_to(
         Self.T, Copyable
     ):
-        # The cast keeps `self`'s mutability until R1300 lands.
+        # The cast keeps `self`'s mutability until R2516 lands.
         return _ListIter[Self.T](
             Pointer(to=self).unsafe_origin_cast[origin_of(self)](), 0
         )
@@ -640,7 +640,7 @@ struct List[T: AnyType](
     def __reversed__(ref self) -> Self.ReversedIterType[origin_of(self)] where conforms_to(
         Self.T, Copyable
     ):
-        # The cast keeps `self`'s mutability until R1300 lands.
+        # The cast keeps `self`'s mutability until R2516 lands.
         return _ListReversedIter[Self.T](
             Pointer(to=self).unsafe_origin_cast[origin_of(self)](), len(self)
         )

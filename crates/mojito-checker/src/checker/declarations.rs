@@ -2696,7 +2696,7 @@ impl Checker {
             param_tys.push(pty.clone());
             let writable = ref_parameter_is_writable(p, &self.enclosing_param_decls, self);
             let binder = matches!(p.convention, Some(mojito_ast::ast::ArgConvention::Ref))
-                .then(|| self.reference_parameter_struct_binder(p.origin.as_deref()))
+                .then(|| self.reference_parameter_clause_binder(p.origin.as_deref()))
                 .flatten();
             self.bind_parameter(
                 BodyParam {
@@ -3060,6 +3060,11 @@ impl Checker {
             _ => self.custom_receiver(m)?.unwrap_or_else(|| self_ty.clone()),
         };
         self.bind_receiver(&receiver, writable)?;
+        if m.self_convention == Some(ArgConvention::Ref)
+            && let Some(binder) = self.reference_parameter_clause_binder(m.self_origin.as_deref())
+        {
+            self.register_reference_clause_binder("self", binder);
+        }
         self.register_reference_binder(
             "self",
             m.self_convention,

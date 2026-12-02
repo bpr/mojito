@@ -584,12 +584,17 @@ struct VariadicList[
         self._write_elements[is_repr=True](writer)
         writer.write_string(")")
 
-    def __iter__(
-        ref self,
+    def __iter__[
+        self_origin: ImmOrigin
+    ](
+        ref[self_origin] self,
     ) -> _VariadicListIter[
-        Self.element_type, Self.origin, origin_of(self), Self.is_owned
+        Self.element_type, Self.origin, self_origin, Self.is_owned
     ]:
         """Iterate over the list.
+
+        Parameters:
+            self_origin: The origin of the list.
 
         Returns:
             An iterator to the start of the list.

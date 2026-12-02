@@ -1204,7 +1204,7 @@ struct String(
         if self._is_inline():
             # The string itself holds the data. Upstream returns the view at
             # `origin_of(self)`, which `Pointer(to=self)` does not type as
-            # here (R1300), so it casts through the untracked origin.
+            # here (R2516), so it casts through the untracked origin.
             var view = Pointer(to=self).unsafe_bitcast[Byte]()
             return view.unsafe_mut_cast[True]().unsafe_origin_cast[
                 MutUntrackedOrigin

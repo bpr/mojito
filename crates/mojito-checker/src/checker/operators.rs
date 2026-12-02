@@ -1167,16 +1167,20 @@ impl Checker {
                 address_space: self.place_address_space(value),
             })
         };
-        // A `ref[Self.o]` parameter names the enclosing struct's origin binder:
-        // its pointer carries that binder exactly as a `Pointer[T, Self.o]`
-        // field declares it (upstream's iterator storage `self.src =
-        // Pointer(to=xs)`), so the store type-checks by identity and the
-        // binder later resolves to the caller's source.
+        // A `ref[o]` binding's origin is the binder its clause names, the
+        // enclosing struct's (`ref[Self.o] xs`) or the signature's own
+        // (`ref[o] self`), as upstream types the binding `!lit.ref<T, o>`:
+        // its pointer carries that binder exactly as a `Pointer[T, o]`
+        // declares it (upstream's iterator storage `self.src =
+        // Pointer(to=xs)`), so the store or return type-checks by identity
+        // and the binder later resolves to the caller's source.
         if let ExprKind::Identifier(name) = &value.kind
-            && let Some((binder, mutability)) = self.lookup_reference_parameter_binder(name)
-            && let Some(reference) = self.lookup_reference_parameter(name)
+            && let Some((binder, mutability)) = self.clause_bound_place(value)
         {
-            return address(reference.referent, Origin::Param(binder), mutability);
+            let referent = self
+                .lookup_reference_parameter(name)
+                .map_or_else(|| self.infer(value), |reference| Ok(reference.referent))?;
+            return address(referent, Origin::Param(binder), mutability);
         }
         if let ExprKind::Identifier(name) = &value.kind
             && (self.lookup_ref_binding(name).is_some()

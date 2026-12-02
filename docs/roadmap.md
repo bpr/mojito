@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2786**.
+Next free ID: **R2789**.
 
 ## Ordered Work
 
@@ -2868,82 +2868,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
-- [ ] **R1300 A method's origin parameter bound by `ref[o] self` is not
-  the receiver's origin inside the body**
-
-  Problem: `def it[o: ImmOrigin](ref[o] self) -> It[o]: return It[o](0,
-  self)`, where `It.__init__` takes `ref[Self.o] src`, is rejected ("expected
-  a reference whose origin is the supplied 'o' argument, found a
-  reference of origin Place(...)"), where the pin prints `0`.
-  - The checker gives `self` its place's origin, not the bound parameter.
-  - Probe: the bundled `VariadicList.__iter__` takes `ref self` and passes
-    `origin_of(self)`, where upstream's is `__iter__[self_origin:
-    ImmOrigin](ref[self_origin] self)`.
-  - Probe: `def p[origin: Origin, //](ref[origin] self) -> Pointer[Int,
-    origin]: return Pointer(to=self.x)` is rejected ("expected
-    Pointer[Int, origin#0], found Pointer[Int, ImmOrigin(...)]"), and so
-    is a `ref self` method returning `self.ptr()` at `origin_of(self)`.
-    The bundled `OwnedPointer.ptr` and `unsafe_ptr` therefore take `ref
-    self` with their own bodies, where upstream's take `ref[origin] self`
-    and `unsafe_ptr` forwards to `ptr()`.
-  - Probe: the same for a non-receiver parameter: `def get[o:
-    MutOrigin](ref[o] x: Int) -> Pointer[Int, o]: return Pointer(to=x)`
-    is "expected Pointer[Int, origin#0], found Pointer[Int, origin@N]",
-    and so is the `-> Pointer[Int, ImmOrigin(o)]` result. The pin runs
-    both.
-  - Probe: a bare `ref x: Int` parameter's `var p: Pointer[Int,
-    origin_of(x)] = Pointer(to=x)` is "type mismatch for variable 'p'"
-    naming two origins that print alike, where the pin returns `p[]`:
-    `Pointer(to=)` over a `ref` binding takes the subtree of its origin
-    (`checker/operators.rs`), which `origin_of(x)` does not admit.
-  - Probe: `Pointer(to=x).unsafe_origin_cast[MutUntrackedOrigin]()
-    .unsafe_origin_cast[origin_of(x)]()` returned at `Pointer[Int, o]`
-    from `def view2[o: MutOrigin](ref[o] x: Int)` is "expected
-    Pointer[Int, origin#0], found Pointer[Int, origin@N]": `origin_of(x)`
-    of a `ref[o] x` is not `o`.
-  - A `ref[o]` result over a receiver-bound `o` (`def first[o:
-    Origin](ref[o] self) -> ref[o] Self: return self`) borrows the
-    receiver since R2412; the probes above remain.
-  - Probe: the bundled `List`, `Array`, and `Optional` `__iter__(ref self)`
-    and `List.__reversed__` build their iterator's source as
-    `Pointer(to=self).unsafe_origin_cast[origin_of(self)]()`, as `Dict` and
-    `Set` do. A bare `Pointer(to=self)`, upstream's spelling, types the
-    iterator `mut=False` on a `var` receiver, and
-    `assets/ok/iterator_bounds.mojo` then fails MIR verification. Drop the
-    casts once this lands.
-  - Once it lands, the bundled `OwnedPointer.ptr`/`unsafe_ptr` (`ref[origin]
-    self`), `OwnedPointer.__getitem__` (`ref[AddressSpace.GENERIC] self`),
-    and upstream's `Array.unsafe_ptr` (`ref[origin, address_space] self`)
-    can spell upstream's receiver clauses.
-  - Probe: `def r(self) -> Pointer[UInt8, origin_of(self)]: return
-    Pointer(to=self).unsafe_bitcast[UInt8]()` is rejected ("expected
-    Pointer[UInt8, origin_of(self)], found Pointer[UInt8,
-    ImmOrigin(...)]"), under `ref`, `mut`, and read `self` alike, where the
-    pin runs all three. The bundled `String.unsafe_ptr` therefore reaches
-    its inline bytes through a `MutUntrackedOrigin` cast; once this lands
-    it can spell upstream's `Pointer(to=self).unsafe_bitcast[Byte]().as_imm()`.
-  - Probe: `var p: Pointer[List[Int], o2] = Pointer(to=xs)` in `def
-    show_ref[m2: Bool, //, o2: Origin[mut=m2]](ref[o2] xs: List[Int])` is
-    "type mismatch for variable 'p': expected Pointer[List[Int], origin#1],
-    found Pointer[m2, List[Int], AddressSpace(SIMDLength(0))]". The found
-    type's display is malformed too: it spells the `mut` argument and no
-    origin.
-  - Probe: `P(Pointer(to=xs), 1)` in that `show_ref`, over `@fieldwise_init
-    struct P[m: Bool, //, o: Origin[mut=m]]` holding `var src:
-    Pointer[List[Int], Self.o]`, fails the same way ("type mismatch for
-    field 1 of 'P'"), where the pin prints the element.
-  - Probe: `BoxIter(Pointer(to=source), 0)` after `ref source = self` in
-    `def __iter__[m: Bool, //, o: Origin[mut=m]](ref[o] self) ->
-    BoxIter[origin_of(self)]`, over `struct BoxIter[o: Origin[mut=False]]`,
-    is "type mismatch for field 1 of 'BoxIter'", where the pin iterates.
-  - R2516 makes every bare `ref` parameter a `ref[o]` one. A prototype then
-    failed six `assets/ok` fixtures here, among them
-    `pointer_field_fieldwise_init_binder`, `pointer_field_view_returned`,
-    and `template_method_for_loop`.
-  - Found while landing R743 (2026-10-23).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2650 A `ref[o] self` receiver read through a `comptime` alias
   fails its own origin check**
 
@@ -3043,6 +2967,35 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Probe: `return self.ptr()[]` under `-> ref[self.x] Int` also needs
     R1213.
   - Found while landing R679 (2026-10-20).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2786 A body's pointer to a `read`, `mut`, or bare `ref` receiver
+  is not at `origin_of(self)`**
+
+  `def r(self) -> Pointer[S, origin_of(self)]: return Pointer(to=self)` is
+  rejected ("expected Pointer[S, origin_of(self)], found Pointer[S,
+  ImmOrigin(origin@…)]"), under `read`, `mut`, and bare `ref` `self`
+  alike, where the pin runs all three.
+  - Upstream's argument has one origin, which `origin_of(self)` names in
+    the signature and the body alike.
+  - Mojito's signature reads `origin_of(self)` as `Origin::SelfParam`, but
+    `infer_place_address` (`checker/operators.rs`) mints the body's
+    pointer at the receiver's place.
+  - Lever: mint a whole-receiver address at `SelfParam`, at the
+    receiver's mutability, as a `ref[o]` binding's address is minted at
+    `Param(o)` (`clause_bound_place`, `origins/ref_params.rs`).
+    `solving_reference_actual` (`origins/actuals.rs`) lends the receiver
+    the same way.
+  - Probe: `Pointer(to=self).unsafe_bitcast[UInt8]()` returned at
+    `Pointer[UInt8, origin_of(self)]` fails the same way under all three
+    conventions.
+  - Probe: the bundled `String.unsafe_ptr` reaches its inline bytes
+    through a `MutUntrackedOrigin` cast. Upstream spells
+    `Pointer(to=self).unsafe_bitcast[Byte]().as_imm()`.
+  - A bare `ref self` also lacks upstream's implicit `self_is_mut` (R2516).
+    Check the two together.
+  - Found while landing R1300 (2026-12-01).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -9512,6 +9465,20 @@ retained on purpose and re-probed rather than fixed; they are listed in
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
+- [ ] **R2788 A `ref` binding of a `rebind` over a `ref` parameter fails
+  MIR verification**
+
+  `ref y = rebind[Int](x)` in `def f[T: Copyable](ref x: T)`, under
+  `comptime if T == Int`, stops with "invalid checked program: MIR
+  function 'f' slot $v1 `y` binds a reference but is typed `Int`".
+  - `tests/comptime_test.rs::rebind_retypes_its_operand_and_checks_the_instantiation`
+    expects `4` and fails on master, as `scripts/focused` reports.
+  - The `ref` binding's slot takes the rebind's value type, not the
+    reference to `x` the rebind's identity keeps.
+  - Found while landing R1300 (2026-12-01).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 - [ ] **R515 Assigning through a whole `rebind` destroys the old value at
   the operand's type, where the pin destroys it at the target's**
 
@@ -11802,6 +11769,18 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     prints `True True False False`.
   - Probe: the same over `def a(ref[_] x: Int)`, whose handle is even
     `Immutable` today, since `clause_origins` counts `_` as an origin.
+  - Probe: `var p: Pointer[Int, origin_of(x)] = Pointer(to=x)` in `def
+    f(ref x: Int)` is "type mismatch for variable 'p'" naming two origins
+    that print alike, where the pin returns `p[]`. `Pointer(to=)` over a
+    bare `ref` takes the subtree of its place at an immutable cast. A
+    declared `ref[o] x` mints `Pointer[Int, o]` and reads `origin_of(x)`
+    as `o` since R1300, so the declared binder closes it.
+  - Probe: the bundled `List`, `Array`, and `Optional` `__iter__(ref
+    self)` and `List.__reversed__` build their iterator's source as
+    `Pointer(to=self).unsafe_origin_cast[origin_of(self)]()`. A bare
+    `Pointer(to=self)`, upstream's spelling, types the iterator `mut=False`
+    on a `var` receiver, and `assets/ok/iterator_bounds.mojo` then fails
+    MIR verification. Drop the casts once this lands.
   - Probe: `Cursor(Pointer(to=self.x))` in a `ref self` method, and
     `Cursor(Pointer(to=x))` in `def r(ref x: Int)`, over `struct
     Cursor[mut: Bool, //, o: Origin[mut=mut]]`, record `ct_bool(false)`
@@ -12937,6 +12916,24 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Found while landing R2607 (2026-11-26).
   - Depends on R1676.
   - Model: Opus, Not Planned.
+
+- [ ] **R2787 `Array`'s elements live on the heap, where upstream's are its
+  inline `_array: !pop.array<size, T>`**
+
+  The bundled `Array` holds `data: Pointer[T, MutUntrackedOrigin]` and
+  models the heap cells as the `element` interior of its own origin.
+  Upstream's `unsafe_ptr` is `Pointer(to=self._array).unsafe_bitcast[T]()`
+  under a `ref[origin, address_space] self` clause.
+  - Probe: the bundled `unsafe_ptr(ref self)` returns `Pointer[T,
+    origin_of(self)._get_owned_interior["element"]]`. Upstream's returns
+    `Pointer[T, origin, address_space=address_space]`, which a heap cell
+    in the generic address space cannot be.
+  - Its `__getitem__` and iterator results name the same `element`
+    interior, and change with it.
+  - A `!pop.array` element must be any `T`, as for `MaybeUninit` (R2622).
+  - Found while landing R1300 (2026-12-01).
+  - Depends on R1676.
+  - Model: Fable, Planned.
 
 - [ ] **R2623 The compiler keeps `__UninitStorage` machinery that only
   the bundled `MaybeUninit` reaches**
