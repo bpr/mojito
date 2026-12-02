@@ -211,7 +211,10 @@ impl Checker {
     /// `ref` clause naming a declared origin binder: a place's own
     /// reference, and an rvalue's hidden materialized slot, lent immutably
     /// unless the clause demands a mutable reference, as the pin binds
-    /// `o.mut` to `False` for `S().peek()` and `by(S())`.
+    /// `o.mut` to `False` for `S().peek()` and `by(S())`. A read of a
+    /// compile-time binding lends the slot its parameter constant
+    /// materializes into, the one the argument's own check reads
+    /// ([`Self::parameter_constant_reference`]).
     pub(in crate::checker) fn solving_reference_actual(
         &self,
         expr: &Expr,
@@ -226,6 +229,9 @@ impl Checker {
                 mutability,
                 ..reference
             });
+        }
+        if let Some(reference) = self.parameter_constant_reference(expr) {
+            return reference.ok();
         }
         self.reference_actual(expr).ok().or_else(|| {
             let mut reference = self.receiver_reference_actual(expr, signature).ok()?;
@@ -1057,6 +1063,37 @@ impl Checker {
         lower_ref_sig(spec, decls, params, struct_params, self)
     }
 
+    /// The immutable borrow of the temporary a compile-time value (a value
+    /// parameter, a `comptime for` variable, a local `comptime` alias, a
+    /// struct's own value parameter `Self.k`, a type's compile-time member
+    /// `T.S`) or a field chain off one materializes into: a parameter
+    /// constant, not storage, as upstream's `kgen.param.constant` is.
+    /// `None` when `expr` reads no such value.
+    fn parameter_constant_reference(
+        &self,
+        expr: &Expr,
+    ) -> Option<Result<mojito_types::origin::RefTy, TypeError>> {
+        use mojito_types::origin::{Mutability, Origin, OriginPlace, RefTy};
+        if !(self.is_parameter_read(expr) || self.is_parameter_value_read(expr)) {
+            return None;
+        }
+        let referent = match self.infer(expr) {
+            Ok(referent) => referent,
+            Err(error) => return Some(Err(error)),
+        };
+        self.is_materialized_parameter_read(expr).then(|| {
+            Ok(RefTy {
+                referent,
+                origin: Origin::Place(OriginPlace {
+                    root: self.materialize_borrow_owner(expr, false)?,
+                    path: Vec::new(),
+                }),
+                mutability: Mutability::Immutable,
+                address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
+            })
+        })
+    }
+
     /// [`Self::materialized_reference_actual`] with a non-place expression's
     /// hidden slot lent mutably only when `lend_mutably`; the temporary
     /// itself is an owned, mutable rvalue either way.
@@ -1065,27 +1102,9 @@ impl Checker {
         expr: &Expr,
         lend_mutably: bool,
     ) -> Result<mojito_types::origin::RefTy, TypeError> {
-        use mojito_types::origin::{Mutability, Origin, OriginPlace, RefTy};
-        // A compile-time value (a value parameter, a `comptime for`
-        // variable, a struct's own value parameter `Self.k`, a type's
-        // compile-time member `T.S`) or a field chain off one is a
-        // parameter constant, not storage: a borrow of it materializes the
-        // constant into a temporary, as upstream's `kgen.param.constant`
-        // does.
-        if (self.is_parameter_read(expr) || self.is_parameter_value_read(expr))
-            && let referent = self.infer(expr)?
-            && self.is_materialized_parameter_read(expr)
-        {
-            let owner = self.materialize_borrow_owner(expr, false)?;
-            return Ok(RefTy {
-                referent,
-                origin: Origin::Place(OriginPlace {
-                    root: owner,
-                    path: Vec::new(),
-                }),
-                mutability: Mutability::Immutable,
-                address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
-            });
+        use mojito_types::origin::{Mutability, Origin, RefTy};
+        if let Some(reference) = self.parameter_constant_reference(expr) {
+            return reference;
         }
         match self.reference_actual(expr) {
             Err(TypeError::Unsupported(message))

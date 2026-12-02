@@ -2868,31 +2868,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
-- [ ] **R2650 A `ref[o] self` receiver read through a `comptime` alias
-  fails its own origin check**
-
-  `parsed.value()` after `comptime parsed = O(n)`, over `def value[m: Bool,
-  //, o: Origin[mut=m]](ref[o] self) -> Int`, is rejected ("value passed to
-  'self' cannot be converted from 'O' to ref 'O'", noting "operand origin
-  'origin_of(parsed)' doesn't match expected origin 'origin_of(parsed)'"),
-  where the pin runs it.
-  - The same call on a bare `def bare(ref self)` runs.
-  - Each read of the alias materializes a fresh owner. The call's solve
-    binds `o` to one temporary's place, and `Checker::check_receiver_ref`
-    (`checker/origins/solve.rs`) compares it with another's.
-  - Lever: the receiver check reads the receiver operand the solve bound,
-    and `receiver_reference_actual` does not materialize the alias again.
-  - Probe: `def f[n: Int]() -> Int: comptime parsed = O(n); return
-    parsed.value() + parsed.bare()` over `@fieldwise_init struct O(
-    ImplicitlyCopyable)` with `var v: Int` and the two methods above,
-    printing `f[3]()`. The pin prints `6`.
-  - R2516 makes every bare `ref self` this receiver: the library then
-    stops packaging at `std/sys/defines.mojo`'s `parsed.value()` over
-    `Optional.value(ref self)`.
-  - Found while planning R2516 (2026-11-26).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R1952 `StringSpan`'s canonicalizing constructor
   `__init__(other: StringSpan, out self: StringSpan[ImmOrigin(other.origin)])`
   is not declared**

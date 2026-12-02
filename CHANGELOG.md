@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A `ref[o]` receiver or argument read through a compile-time value (a
+  local `comptime` alias, a value parameter, a module `comptime`) binds
+  `o` to the temporary that read materializes, the slot the argument's own
+  check reads. `parsed.value()` after `comptime parsed = O(n)`, over
+  `def value[m: Bool, //, o: Origin[mut=m]](ref[o] self)`, was rejected
+  with "operand origin 'origin_of(parsed)' doesn't match expected origin
+  'origin_of(parsed)'" where the pin runs it, because the solve bound `o`
+  to the alias binding instead (R2650).
+
 - Inside a body, a `ref[o]` parameter's origin is the binder `o` its
   clause names, the signature's own as well as the enclosing struct's, and
   for the receiver (`ref[o] self`) as for any other parameter (R1300).
