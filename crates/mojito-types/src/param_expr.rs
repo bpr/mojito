@@ -4110,6 +4110,33 @@ impl ParamExpr {
         }
     }
 
+    /// This value argument as an instance key reads it: its meta-type, and
+    /// each argument of a closed application it holds, with
+    /// [`crate::types::erase_origins`] applied, and a constant with
+    /// [`crate::types::erase_value_origins`]. Origins erase from the runtime
+    /// ABI and from the instance symbol, so `Span(xs)` read once directly
+    /// and once through a forwarding parameter, each typed by the temporary
+    /// its own read materialized, is one argument.
+    #[must_use]
+    pub fn erase_origins(&self) -> Self {
+        let kind = match self.kind() {
+            ParamKind::Apply { function, args } => ParamKind::Apply {
+                function: function.clone(),
+                args: args.iter().map(Self::erase_origins).collect(),
+            },
+            ParamKind::Constant(value) => {
+                ParamKind::Constant(crate::types::erase_value_origins(value))
+            }
+            kind => kind.clone(),
+        };
+        let meta = self.meta().erase_origins();
+        if meta == *self.meta() && kind == *self.kind() {
+            self.clone()
+        } else {
+            Self(Arc::new(Node::new(meta, kind)))
+        }
+    }
+
     /// The origin binder's mutability this is a caller's `$origin_mut`
     /// read of ([`crate::origin::Mutability::mut_argument`]).
     pub fn as_mut_argument(&self) -> Option<crate::origin::Mutability> {
@@ -5423,6 +5450,27 @@ impl MetaTy {
                     .collect(),
             ),
             Self::Type => self.clone(),
+        }
+    }
+
+    /// This meta-type with [`crate::types::erase_origins`] applied to each
+    /// value domain.
+    #[must_use]
+    pub fn erase_origins(&self) -> Self {
+        let each = |metas: &[Self]| metas.iter().map(Self::erase_origins).collect();
+        match self {
+            Self::Value(ty) => Self::value(crate::types::erase_origins(ty)),
+            Self::ParamList(element) => Self::ParamList(Box::new(element.erase_origins())),
+            Self::Tuple(elements) => Self::Tuple(each(elements)),
+            Self::List(elements) => Self::List(each(elements)),
+            Self::Set(elements) => Self::Set(each(elements)),
+            Self::Dict(entries) => Self::Dict(
+                entries
+                    .iter()
+                    .map(|(key, value)| (key.erase_origins(), value.erase_origins()))
+                    .collect(),
+            ),
+            Self::Type => Self::Type,
         }
     }
 

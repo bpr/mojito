@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A compile-time value argument now keys its instance without the origins
+  its type carries, as a type argument already did, so one value demanded
+  directly and through a forwarding parameter is one instance.
+  `print(last[Span(xs)](1.0), forwarded[Span(xs)](1.0))`, with `forwarded`
+  calling `last[c](x)`, stopped at elaboration ("concrete instance symbol
+  `last$mono$…` collides with an existing declaration"), where the pin
+  prints `4.0 4.0` (R2665).
 - A `comptime` binding of a non-parametric struct's static, bare or
   bracketed (`comptime a = S.inc`, `comptime g = S.twice[5]`), now folds to
   the static's symbol as a module function's does, so a call through a

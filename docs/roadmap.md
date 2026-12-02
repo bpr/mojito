@@ -7918,25 +7918,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
-- [ ] **R2665 A compile-time argument demanded directly and through a
-  forwarding parameter keys two instances under one symbol**
-
-  `print(last[Span(xs)](1.0), forwarded[Span(xs)](1.0))` over `def
-  last[c: Span[Float64, _]](x: Float64)` and a `forwarded[c: Span[Float64,
-  _]]` calling `last[c](x)`, with `comptime xs: List[Float64]`, stops at
-  elaboration ("concrete instance symbol `last$mono$…` collides with an
-  existing declaration"), where the pin prints `4.0 4.0`.
-  - `Specializer::enqueue` (`native/mono/specializer.rs`) names both
-    demands of `last` by one instance symbol, but their keys differ, so the
-    second is neither the first instance nor a fresh one.
-  - Either call alone runs, and so do the two over different lists
-    (`assets/ok/compile_time_parameter_origin_binders.mojo`).
-  - Lever: key the instance by the argument's value as its symbol spells
-    it, so the forwarded value and the direct one are one instance.
-  - Found while landing R2376 (2026-11-27).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 ### Behavioral Divergences From The Pinned Mojo *(recurring — reopens at every nightly re-pin)*
 
 Track: `divergences`.

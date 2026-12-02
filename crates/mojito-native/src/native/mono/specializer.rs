@@ -499,16 +499,16 @@ impl<'a> Specializer<'a> {
         };
 
         // Origins erase from the runtime ABI and from the instance symbol, so
-        // two arguments differing only in an origin name the same native
-        // instance; keying on them would mint a second instance under the same
-        // symbol and collide with the first.
+        // two arguments differing only in an origin, a type's or a value's
+        // type's, name the same native instance; keying on them would mint a
+        // second instance under the same symbol and collide with the first.
         let key = InstanceKey {
             template: template.to_string(),
             arguments: arguments
                 .into_iter()
                 .map(|argument| match argument {
                     InstanceArg::Ty(ty) => InstanceArg::Ty(erase_origins(&ty)),
-                    value @ InstanceArg::Value(_) => value,
+                    InstanceArg::Value(value) => InstanceArg::Value(value.erase_origins()),
                 })
                 .collect(),
             owner,

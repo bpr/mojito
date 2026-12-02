@@ -1,9 +1,11 @@
 # A compile-time parameter's origin binders solve from its bracket
 # argument's type, as a run-time argument's solve from its place: a span
-# over a compile-time list, forwarded from one such parameter to another,
-# a slice of a local compile-time list (upstream's `_horner_evaluate`),
-# and a list display, whose conversion borrows compile-time memory,
-# immutable (upstream's `polynomial_evaluate[[c0, c1]](x)`).
+# over a compile-time list, forwarded from one such parameter to another
+# (one instance when the same list is also demanded directly, as origins
+# erase from the instance key), a slice of a local compile-time list
+# (upstream's `_horner_evaluate`), and a list display, whose conversion
+# borrows compile-time memory, immutable (upstream's
+# `polynomial_evaluate[[c0, c1]](x)`).
 def last[
     dtype: DType,
     width: SIMDLength,
@@ -51,6 +53,7 @@ comptime ints: List[Int] = [1, 2, 3]
 
 def main():
     print(last[Span(floats)](Float64(1)), forwarded[Span(more)](Float64(1)))
+    print(last[Span(floats)](Float64(1)), forwarded[Span(floats)](Float64(1)))
     print(inferred[Span(ints)](1))
     print(sliced(Float64(1)), sliced(Float32(1)))
     print(displayed(Float64(1)), displayed(Float32(2)))
