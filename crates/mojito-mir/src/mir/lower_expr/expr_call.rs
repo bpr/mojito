@@ -245,7 +245,7 @@ impl<'a> Flatten<'a> {
             callee_place = place.is_typed().then_some(place);
         }
         let param_arg_regs = self.param_arg_regs(call);
-        let resolved = callable_target(&node.adjustments);
+        let resolved = callable_target(&node.op);
         let raises = call.raises();
         self.emit_indirect_invocation(
             call,
@@ -302,7 +302,7 @@ impl<'a> Flatten<'a> {
                 });
         // A callable-struct value is the receiver of its own
         // `__call__` transfer effects; its place is the callee's.
-        self.record_keyword_call(dest, callable_target(&node.adjustments), 0, keywords);
+        self.record_keyword_call(dest, callable_target(&node.op), 0, keywords);
         let raises = self.call_raises(call, call.raises());
         let callee = self.address_bound_callee(
             call.location(),
@@ -314,7 +314,7 @@ impl<'a> Flatten<'a> {
             MirInstr::CallIndirect {
                 dest,
                 callee,
-                resolved: callable_target(&node.adjustments),
+                resolved: callable_target(&node.op),
                 raises: raises.clone(),
                 args: regs,
                 capture_accesses,
@@ -383,7 +383,7 @@ impl<'a> Flatten<'a> {
                 .fieldwise_keywords_positional(constructed, (regs, arg_places, kw, kwarg_places)),
             _ => (regs, arg_places, kw, kwarg_places),
         };
-        let target = callable_target(&node.adjustments)
+        let target = callable_target(&node.op)
             .unwrap_or_else(|| SymbolRef::new(self.overloaded_name(name, args.len())));
         let d = self.fresh(call.location(), None);
         self.emit_call_invalidations(call, args, kwargs);
@@ -455,7 +455,7 @@ impl<'a> Flatten<'a> {
             let keywords = Self::append_keywords(&mut regs, self.lower_call_keywords(kwargs).0);
             self.close_call_setup(Some(call));
             let dest = self.fresh(call.location(), None);
-            let target = callable_target(&node.adjustments)
+            let target = callable_target(&node.op)
                 .unwrap_or_else(|| SymbolRef::new(format!("{name}.{field}")));
             self.emit_call_invalidations(call, args, kwargs);
             let receiver = Self::static_receiver(object);
@@ -507,13 +507,13 @@ impl<'a> Flatten<'a> {
         let dest = self.fresh(call.location(), None);
         self.emit_interior_invalidations(receiver_expr, None);
         self.emit_call_invalidations(call, args, kwargs);
-        self.record_keyword_call(dest, callable_target(&node.adjustments), 0, keywords);
+        self.record_keyword_call(dest, callable_target(&node.op), 0, keywords);
         let raises = self.call_raises(call, call.raises());
         self.emit_call(MirInstr::MethodCall {
             dest,
             recv,
             method: field,
-            resolved: callable_target(&node.adjustments),
+            resolved: callable_target(&node.op),
             raises: raises.clone(),
             reference_result: (call
                 .call_contract()
@@ -586,14 +586,7 @@ impl<'a> Flatten<'a> {
 /// The declared compile-time parameters of the parameterized method call
 /// node `node` is (`recv.method[params](args)`), as the check recorded them.
 fn parameterized_method_decls(node: &CheckedExpr) -> Option<&[ParamDecl]> {
-    node.adjustments
-        .iter()
-        .find_map(|adjustment| match adjustment {
-            mojito_checked::checked::SemanticAdjustment::ParameterizedMethodCall {
-                param_decls,
-            } => Some(&param_decls[..]),
-            _ => None,
-        })
+    node.op.callee()?.param_decls.as_deref()
 }
 
 /// The runtime indices of element invocation `call` (`objs[0](3)`): its

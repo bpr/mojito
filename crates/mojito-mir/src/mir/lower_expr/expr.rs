@@ -661,7 +661,7 @@ impl<'a> Flatten<'a> {
             // argument read in place (`ImplicitOp::Read`) is instead bound as
             // a shallow place read (`lower_call_argument`), and `x^` lowers
             // as `Move`.
-            CheckedOp::Identifier(name) => self.identifier_read(node, name),
+            CheckedOp::Identifier(name, _) => self.identifier_read(node, name),
             CheckedOp::Named { target, value } => {
                 let (target, value) = (node.operand_of(*target)?, node.operand_of(*value)?);
                 match self.walrus_destination(node) {
@@ -729,14 +729,14 @@ impl<'a> Flatten<'a> {
             node.op(),
             CheckedOp::Member { .. } | CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }
         ) && node.ty().is_some_and(|ty| ty.is_runtime_function())
-            && selected_call(&node.checked.adjustments).is_none()
-            && let Some(function) = resolved_callable(&node.checked.adjustments)
+            && selected_call(&node.checked.op).is_none()
+            && let Some(function) = resolved_callable(&node.checked.op)
         {
             if node
                 .checked
                 .binding
                 .is_some_and(|binding| self.nested.contains_key(&binding))
-                && let Some(CheckedOp::Identifier(name)) = node.object().map(Node::op)
+                && let Some(CheckedOp::Identifier(name, _)) = node.object().map(Node::op)
             {
                 return Some(self.nested_bracket_callable(node, name));
             }
@@ -777,7 +777,7 @@ impl<'a> Flatten<'a> {
     fn display_family(&mut self, node: Node<'a>) -> Option<Reg> {
         Some(match node.op() {
             CheckedOp::ListLit(..) => self.list_literal(node),
-            CheckedOp::BraceLit(entries, _) => self.brace_literal(node, entries)?,
+            CheckedOp::BraceLit(entries, ..) => self.brace_literal(node, entries)?,
             CheckedOp::InitializerList { .. } => {
                 self.display_without_plan(node, "an initializer list")
             }
@@ -815,9 +815,9 @@ impl<'a> Flatten<'a> {
     fn operator_family(&mut self, node: Node<'a>) -> Option<Reg> {
         let operand = |id: &CheckedNodeId| node.operand_of(*id);
         Some(match node.op() {
-            CheckedOp::Prefix(op, value, _) => self.prefix_op(node, *op, operand(value)?),
+            CheckedOp::Prefix(op, value, ..) => self.prefix_op(node, *op, operand(value)?),
             // `and`/`or` short-circuit — lowered to CFG blocks, not an eager BinOp.
-            CheckedOp::Infix(op @ (InfixOp::And | InfixOp::Or), a, b, _) => {
+            CheckedOp::Infix(op @ (InfixOp::And | InfixOp::Or), a, b, ..) => {
                 self.short_circuit(node, *op, operand(a)?, operand(b)?)
             }
             // A checked nominal membership operation (a `SIMD`'s too) is an ordinary borrowed
@@ -828,7 +828,7 @@ impl<'a> Flatten<'a> {
             // free the caller's storage.  Preserve source evaluation order
             // (value before container), the selected overload, and the normal
             // method-call place/capture contract.
-            CheckedOp::Infix(op @ (InfixOp::In | InfixOp::NotIn), value, container, _)
+            CheckedOp::Infix(op @ (InfixOp::In | InfixOp::NotIn), value, container, ..)
                 if operand(container)
                     .and_then(Node::ty)
                     .as_ref()
@@ -837,7 +837,7 @@ impl<'a> Flatten<'a> {
             {
                 self.contains_call(node, *op, operand(value)?, operand(container)?)
             }
-            CheckedOp::Infix(op, a, b, _) => self.infix_op(node, *op, operand(a)?, operand(b)?),
+            CheckedOp::Infix(op, a, b, ..) => self.infix_op(node, *op, operand(a)?, operand(b)?),
             // Ternary `a if cond else b`: an `if` whose arms produce the result.
             CheckedOp::IfExpr {
                 cond,
@@ -1016,7 +1016,7 @@ impl<'a> Flatten<'a> {
     fn identifier_read(&mut self, node: Node<'a>, name: &str) -> Reg {
         let checked = node.checked;
         let name = self.spelling(checked, name);
-        if let Some(target) = callable_target(&checked.adjustments) {
+        if let Some(target) = callable_target(&checked.op) {
             return self.literal(checked, Const::Function(target));
         }
         if let Some(info) = checked

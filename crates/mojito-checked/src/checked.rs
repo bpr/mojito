@@ -80,7 +80,7 @@ pub struct CheckedCallArgument {
 
 /// One run-time argument of a call and the effective convention of the
 /// parameter its selected callee binds it to
-/// ([`SemanticAdjustment::CallConventions`]).
+/// ([`CheckedCallee::conventions`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CheckedArgumentConvention {
     pub source: CheckedCallArgumentSource,
@@ -288,7 +288,8 @@ pub struct CheckedAugmentedSubscript {
 /// evaluated once.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CheckedSubscriptWriteBack {
-    /// The selected `__getitem__`, also the node's `SelectedCall`.
+    /// The selected `__getitem__`, also the node's callee contract
+    /// ([`CheckedCallee::contract`]).
     pub getter: CheckedCallContract,
     /// The selected `__setitem__`, over a value of the element type; it
     /// receives the temporary by its value parameter's convention.
@@ -303,9 +304,10 @@ pub struct CheckedSubscriptWriteBack {
 /// bases and multi-index brackets): subscript the indexable runtime value,
 /// then dispatch the element as a callable.
 ///
-/// The getter contract lives here rather than in `SelectedCall` so node-level
-/// consumers (reference-result diversion, `resolved_callable`,
-/// `checked_raises`) see the element call, not the subscript read.
+/// The getter contract lives here rather than in the op's callee contract,
+/// so node-level consumers (reference-result diversion,
+/// `resolved_callable`, `checked_raises`) see the element call, not the
+/// subscript read.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CheckedElementInvocation {
     /// The selected `__getitem__` contract for the subscript read.
@@ -1337,7 +1339,7 @@ impl MlirOpKind {
 /// It is the materialization an implicit conversion applies to its
 /// `@__nonmaterializable(T)` source before its converting constructor, or
 /// a raised error's conversion to the error type its context propagates
-/// ([`SemanticAdjustment::RaiseConversion`]).
+/// ([`CheckedCallee::raise_conversion`]).
 ///
 /// Upstream materializes the value to `T` and then converts the `T`: the
 /// target's `@implicit` constructor from the source, the target type, and
@@ -1378,7 +1380,6 @@ pub enum TransferVerdict {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
 pub enum SemanticAdjustment {
-    ResolveCallable(String),
     /// Construct the concrete runtime type bound to a checked type parameter.
     ConstructTypeParam {
         param: mojito_types::param_expr::ParamRef,
@@ -1396,13 +1397,10 @@ pub enum SemanticAdjustment {
     ConstructType {
         ty: Ty,
     },
-    /// Complete selected method/subscript contract.  `ResolveCallable` remains
-    /// as a compatibility projection while downstream consumers migrate; this
-    /// record is authoritative whenever both are present.
-    SelectedCall(Box<CheckedCallContract>),
     /// Complete two-call contract for an augmented nominal subscript. The
-    /// coexisting `SelectedCall` is the setter for consumers that only inspect
-    /// assignment syntax; MIR uses this record as the authoritative pair.
+    /// place op's own callee contract ([`CheckedCallee::contract`]) is the
+    /// setter for consumers that only inspect assignment syntax; MIR uses
+    /// this record as the authoritative pair.
     AugmentedSubscript(Box<CheckedAugmentedSubscript>),
     /// Accessor pair writing back a value getter's result used as a mutable
     /// place ([`CheckedSubscriptWriteBack`]).
@@ -1415,14 +1413,6 @@ pub enum SemanticAdjustment {
     /// builtin operator path.
     AugmentedInPlace {
         call: Box<CheckedCallContract>,
-    },
-    /// Direct invocation of a parameterized method written
-    /// `receiver.method[parameters](arguments)`. The source parser represents
-    /// this as `Invoke(Member(..))`; retaining the selected generic declaration
-    /// here lets HIR/MIR lower an ordinary method call without treating a bound
-    /// method as an escapable first-class value.
-    ParameterizedMethodCall {
-        param_decls: Vec<mojito_types::types::ParamDecl>,
     },
     /// A method-call-shaped expression (`holder.callback(1)`) dispatching
     /// through a callable-typed FIELD rather than a declared method. MIR
@@ -1437,23 +1427,6 @@ pub enum SemanticAdjustment {
     /// than compile-time parameter application. MIR reads the element through
     /// the recorded getter contract and emits an indirect call on the result.
     ElementInvocation(Box<CheckedElementInvocation>),
-    /// Monomorphic callable contract selected after applying explicit
-    /// compile-time arguments to a generic callable value. Indirect-call MIR
-    /// retains this typed fact so verification never has to recover a value
-    /// parameter by scanning preceding constant instructions.
-    InstantiatedCallableContract {
-        contract: Ty,
-        /// Complete checker-resolved generic arguments in declaration order,
-        /// including defaults. These are the substitution witness for the
-        /// monomorphic contract; executable MIR must not rediscover them from
-        /// the instructions which happened to materialize parameter registers.
-        arguments: Vec<mojito_types::types::TyArg>,
-    },
-    /// The error this raising call raises converts, in its error region,
-    /// to the error type its context propagates, through that type's
-    /// `@implicit` constructor, as upstream's `emitRaise` converts a raised
-    /// value to its error slot's type.
-    RaiseConversion(Box<ConversionMaterialization>),
     /// Constructor arguments bound to origin-solving `ref` parameters: the
     /// constructed aggregate borrows each listed argument's place, so the
     /// binding's loans keep the source alive (a view constructor's whole
@@ -1479,29 +1452,6 @@ pub enum SemanticAdjustment {
     TupleUnpack {
         elements: Vec<CheckedTupleUnpackElement>,
     },
-    /// The effective conventions the selected callee's signature binds a
-    /// call's run-time arguments by, one per argument, the elements its
-    /// `*args` collector gathers included, for a call that records no
-    /// [`CheckedCallContract`] (whose [`CheckedCallContract::arguments`]
-    /// carry them): a free function's, a construction's, or a builtin's.
-    /// Lowering reads or takes each operand by it, as upstream's call
-    /// emission reads each argument's convention off the callee's signature.
-    CallConventions(Vec<CheckedArgumentConvention>),
-    /// Concrete owner accesses performed by a callable environment during this
-    /// call. The checker derives these from the selected callable and any
-    /// non-escaping callable arguments; MIR translates stable owner identities
-    /// to function-local slots and loan analysis treats them as call effects.
-    CallableCaptureAccesses {
-        captures: Vec<mojito_types::origin::CaptureOrigin>,
-    },
-    /// Every compile-time argument a call of a generic `def` or a
-    /// construction solved, in declaration order
-    /// ([`GenericInstantiation::arguments`]), those it inferred from its
-    /// arguments' types (`size(Counter[4](1))` binds `n = 4`) included: the
-    /// call's MIR carries them as compile-time data, so the elaborator binds
-    /// a parameter no runtime parameter or result spells and the call emits
-    /// no code for one.
-    InstantiatedArguments(Vec<mojito_types::types::TyArg>),
     /// `a OP b` answered by the right operand's reflected dunder (`1 + m`
     /// → `m.__radd__(1)`): MIR swaps the operands and `BinOp.resolved`
     /// names the reflected method. A node flag, so the result may also be
@@ -1806,6 +1756,88 @@ pub enum ResultConvention {
     Slot,
 }
 
+/// The callee a call-shaped op applies, with what the check selected for
+/// it.
+///
+/// It is upstream's `kgen.call @callee<…>`, which carries its callee
+/// symbol and parameter application as the op's own attributes.
+///
+/// A call, an invocation, and a method call carry one; so does each op
+/// upstream emits as a call (an operator's dunder, a subscript's
+/// accessor, a display's constructor) and a function or method named as a
+/// value, which applies its symbol. The seal sets it from the facts the
+/// check recorded at the op ([`CheckedOp::callee`]). Every field is what
+/// the check decided; an absent one is a decision the check did not make
+/// for this callee.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CheckedCallee {
+    /// The callable the check resolved the op to.
+    pub target: Option<String>,
+    /// The complete selected method or subscript contract, authoritative
+    /// over `target` when both are present.
+    pub contract: Option<Box<CheckedCallContract>>,
+    /// Every compile-time argument the call solved, in declaration order
+    /// ([`GenericInstantiation::arguments`]), those it inferred from its
+    /// arguments' types (`size(Counter[4](1))` binds `n = 4`) included:
+    /// MIR carries them as compile-time data, so the elaborator binds a
+    /// parameter no run-time parameter or result spells.
+    pub instantiated_args: Option<Vec<mojito_types::types::TyArg>>,
+    /// The declared parameters of a parameterized method applied in place
+    /// (`receiver.method[parameters](arguments)`, an `Invoke` of a
+    /// `Member`): lowering emits an ordinary method call rather than a
+    /// bound method value.
+    pub param_decls: Option<Vec<mojito_types::types::ParamDecl>>,
+    /// The monomorphic contract a generic callable value takes under its
+    /// explicit compile-time arguments, with the complete arguments in
+    /// declaration order, defaults included: the substitution witness
+    /// indirect-call MIR keeps.
+    pub callable_contract: Option<(Ty, Vec<mojito_types::types::TyArg>)>,
+    /// The effective conventions the callee binds the call's run-time
+    /// arguments by, one per argument, a `*args` collector's elements
+    /// included, for a call that records no `contract` (whose
+    /// [`CheckedCallContract::arguments`] carry them): a free function's,
+    /// a construction's, or a builtin's, as upstream's call emission reads
+    /// each argument's convention off the callee's signature.
+    pub conventions: Option<Vec<CheckedArgumentConvention>>,
+    /// The concrete owner accesses a callable environment performs during
+    /// the call, from the selected callable and its non-escaping callable
+    /// arguments, for a call that records no `contract`: MIR translates
+    /// their owners to function-local slots, and loan analysis treats them
+    /// as the call's effects.
+    pub capture_accesses: Option<Vec<mojito_types::origin::CaptureOrigin>>,
+    /// The conversion the error this raising call raises takes, in its
+    /// error region, to the error type its context propagates, as
+    /// upstream's `emitRaise` converts a raised value to its error slot's
+    /// type.
+    pub raise_conversion: Option<Box<ConversionMaterialization>>,
+}
+
+impl CheckedCallee {
+    /// Whether the check selected nothing for this callee.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The function the callee names: its contract's target, else the
+    /// callable the check resolved it to.
+    pub fn function(&self) -> Option<&str> {
+        self.contract
+            .as_deref()
+            .map(|contract| contract.target.as_str())
+            .or(self.target.as_deref())
+    }
+
+    /// Point the callee at `target`, the callable its call selects.
+    pub fn retarget(&mut self, target: &str) {
+        if let Some(contract) = &mut self.contract {
+            contract.target = target.to_string();
+        }
+        if self.target.is_some() || self.contract.is_none() {
+            self.target = Some(target.to_string());
+        }
+    }
+}
+
 /// A checked expression's own operation.
 ///
 /// It is the node's [`ExprKind`], with each child expression replaced by
@@ -1825,7 +1857,9 @@ pub enum CheckedOp {
     EmptySubscript,
     /// `__is_run_in_comptime_interpreter`, a run-time `Bool`.
     IsRunInComptimeInterpreter,
-    Identifier(String),
+    /// A name, and the callee it applies when it names a function or
+    /// method as a value.
+    Identifier(String, Option<Box<CheckedCallee>>),
     /// A function or generator type in value position, as the check resolved it (`None` where
     /// the check resolved none), with the nodes of the applications the
     /// check lifted out of it, chosen from the emitted candidates
@@ -1834,11 +1868,24 @@ pub enum CheckedOp {
         ty: Option<Ty>,
         applications: Vec<CheckedNodeId>,
     },
-    /// A prefix operator, and how its result returns.
-    Prefix(PrefixOp, CheckedNodeId, ResultConvention),
+    /// A prefix operator, how its result returns, and the dunder it
+    /// calls.
+    Prefix(
+        PrefixOp,
+        CheckedNodeId,
+        ResultConvention,
+        Option<Box<CheckedCallee>>,
+    ),
     /// An infix operator, and how its result returns: a dunder's call
-    /// result, or the value an `and`/`or` merges across its arms.
-    Infix(InfixOp, CheckedNodeId, CheckedNodeId, ResultConvention),
+    /// result, or the value an `and`/`or` merges across its arms; and the
+    /// dunder it calls.
+    Infix(
+        InfixOp,
+        CheckedNodeId,
+        CheckedNodeId,
+        ResultConvention,
+        Option<Box<CheckedCallee>>,
+    ),
     /// A call by name. `param_args` holds one entry per declared
     /// compile-time parameter of the callee, in declaration order, as
     /// upstream's op carries one attribute per declared parameter
@@ -1849,6 +1896,7 @@ pub enum CheckedOp {
         args: Vec<CheckedNodeId>,
         kwargs: Vec<CheckedKwArg>,
         result: ResultConvention,
+        selected: Option<Box<CheckedCallee>>,
     },
     /// A call of a callee expression, its `param_args` as a
     /// [`CheckedOp::Call`]'s.
@@ -1858,10 +1906,14 @@ pub enum CheckedOp {
         args: Vec<CheckedNodeId>,
         kwargs: Vec<CheckedKwArg>,
         result: ResultConvention,
+        selected: Option<Box<CheckedCallee>>,
     },
+    /// A member read, and the callee it applies when it names a method as
+    /// a value.
     Member {
         object: CheckedNodeId,
         field: String,
+        selected: Option<Box<CheckedCallee>>,
     },
     MethodCall {
         object: CheckedNodeId,
@@ -1869,6 +1921,7 @@ pub enum CheckedOp {
         args: Vec<CheckedNodeId>,
         kwargs: Vec<CheckedKwArg>,
         result: ResultConvention,
+        selected: Option<Box<CheckedCallee>>,
     },
     /// A subscript. Its key is the run-time index node, or, for a
     /// type-keyed subscript (`v[Int]` on the bundled `Variant`), the
@@ -1878,6 +1931,7 @@ pub enum CheckedOp {
         object: CheckedNodeId,
         index: CheckedParamArg,
         result: ResultConvention,
+        selected: Option<Box<CheckedCallee>>,
     },
     Spread(CheckedNodeId),
     /// A `^` of `value`, as upstream's `emitTransfer`: how it takes its
@@ -1888,12 +1942,19 @@ pub enum CheckedOp {
         value: CheckedNodeId,
         verdict: Option<TransferVerdict>,
     },
-    /// A list display, and how its constructed result returns.
-    ListLit(Vec<CheckedNodeId>, ResultConvention),
-    /// A set or dict display, and how its constructed result returns.
+    /// A list display, how its constructed result returns, and the
+    /// constructor it calls.
+    ListLit(
+        Vec<CheckedNodeId>,
+        ResultConvention,
+        Option<Box<CheckedCallee>>,
+    ),
+    /// A set or dict display, how its constructed result returns, and the
+    /// constructor it calls.
     BraceLit(
         Vec<(CheckedNodeId, Option<CheckedNodeId>)>,
         ResultConvention,
+        Option<Box<CheckedCallee>>,
     ),
     /// An initializer list with a keyword entry, kept only where the check
     /// spelled no construction for it.
@@ -1912,8 +1973,13 @@ pub enum CheckedOp {
     Lambda {
         def: CheckedStmtId,
     },
-    /// A tuple display, and how its constructed result returns.
-    TupleLit(Vec<CheckedNodeId>, ResultConvention),
+    /// A tuple display, how its constructed result returns, and the
+    /// constructor it calls.
+    TupleLit(
+        Vec<CheckedNodeId>,
+        ResultConvention,
+        Option<Box<CheckedCallee>>,
+    ),
     /// A walrus `target := value`, its target an lvalue as an
     /// assignment's is.
     Named {
@@ -1939,11 +2005,13 @@ pub enum CheckedOp {
         upper: Option<CheckedNodeId>,
         step: Option<CheckedNodeId>,
         result: ResultConvention,
+        selected: Option<Box<CheckedCallee>>,
     },
     MultiIndex {
         object: CheckedNodeId,
         args: Vec<CheckedSubscriptArg>,
         result: ResultConvention,
+        selected: Option<Box<CheckedCallee>>,
     },
     TString {
         parts: Vec<CheckedTStringPart>,
@@ -2006,11 +2074,11 @@ impl CheckedOp {
     /// ([`ResultConvention`]): `None` for an op that produces none.
     pub const fn result(&self) -> Option<ResultConvention> {
         match self {
-            Self::Prefix(_, _, result)
-            | Self::Infix(_, _, _, result)
-            | Self::ListLit(_, result)
-            | Self::BraceLit(_, result)
-            | Self::TupleLit(_, result)
+            Self::Prefix(_, _, result, _)
+            | Self::Infix(_, _, _, result, _)
+            | Self::ListLit(_, result, _)
+            | Self::BraceLit(_, result, _)
+            | Self::TupleLit(_, result, _)
             | Self::Call { result, .. }
             | Self::Invoke { result, .. }
             | Self::MethodCall { result, .. }
@@ -2032,11 +2100,11 @@ impl CheckedOp {
     #[must_use]
     pub const fn with_result(mut self, convention: ResultConvention) -> Self {
         match &mut self {
-            Self::Prefix(_, _, result)
-            | Self::Infix(_, _, _, result)
-            | Self::ListLit(_, result)
-            | Self::BraceLit(_, result)
-            | Self::TupleLit(_, result)
+            Self::Prefix(_, _, result, _)
+            | Self::Infix(_, _, _, result, _)
+            | Self::ListLit(_, result, _)
+            | Self::BraceLit(_, result, _)
+            | Self::TupleLit(_, result, _)
             | Self::Call { result, .. }
             | Self::Invoke { result, .. }
             | Self::MethodCall { result, .. }
@@ -2063,6 +2131,57 @@ impl CheckedOp {
         self
     }
 
+    /// The callee the op applies, as the check selected it
+    /// ([`CheckedCallee`]): `None` for an op that applies none.
+    pub fn callee(&self) -> Option<&CheckedCallee> {
+        match self {
+            Self::Identifier(_, selected)
+            | Self::Prefix(_, _, _, selected)
+            | Self::Infix(_, _, _, _, selected)
+            | Self::ListLit(_, _, selected)
+            | Self::BraceLit(_, _, selected)
+            | Self::TupleLit(_, _, selected)
+            | Self::Call { selected, .. }
+            | Self::Invoke { selected, .. }
+            | Self::Member { selected, .. }
+            | Self::MethodCall { selected, .. }
+            | Self::Index { selected, .. }
+            | Self::Slice { selected, .. }
+            | Self::MultiIndex { selected, .. } => selected.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// The callee record of an op that applies one, for the seal to fill.
+    pub const fn callee_slot(&mut self) -> Option<&mut Option<Box<CheckedCallee>>> {
+        match self {
+            Self::Identifier(_, selected)
+            | Self::Prefix(_, _, _, selected)
+            | Self::Infix(_, _, _, _, selected)
+            | Self::ListLit(_, _, selected)
+            | Self::BraceLit(_, _, selected)
+            | Self::TupleLit(_, _, selected)
+            | Self::Call { selected, .. }
+            | Self::Invoke { selected, .. }
+            | Self::Member { selected, .. }
+            | Self::MethodCall { selected, .. }
+            | Self::Index { selected, .. }
+            | Self::Slice { selected, .. }
+            | Self::MultiIndex { selected, .. } => Some(selected),
+            _ => None,
+        }
+    }
+
+    /// The op applying `callee`, which the check selected for it; an op
+    /// that applies none unchanged.
+    #[must_use]
+    pub fn with_callee(mut self, callee: Option<Box<CheckedCallee>>) -> Self {
+        if let Some(selected) = self.callee_slot() {
+            *selected = callee;
+        }
+        self
+    }
+
     /// The operand nodes, in evaluation order: a comprehension's clauses
     /// before its key and value, a call's callee before its compile-time
     /// value arguments, its arguments, and its keyword arguments.
@@ -2080,10 +2199,10 @@ impl CheckedOp {
             | Self::Uninitialized
             | Self::EmptySubscript
             | Self::IsRunInComptimeInterpreter
-            | Self::Identifier(_)
+            | Self::Identifier(..)
             | Self::TypeValue { .. }
             | Self::Lambda { .. } => {}
-            Self::Prefix(_, value, _)
+            Self::Prefix(_, value, ..)
             | Self::Transfer { value, .. }
             | Self::Spread(value)
             | Self::Member { object: value, .. }
@@ -2098,7 +2217,7 @@ impl CheckedOp {
             | Self::Variant {
                 operands: values, ..
             } => operands.extend(values),
-            Self::Infix(_, left, right, _)
+            Self::Infix(_, left, right, ..)
             | Self::Named {
                 target: left,
                 value: right,
@@ -2143,8 +2262,8 @@ impl CheckedOp {
                 operands.extend(args);
                 kwargs(&mut operands, keywords);
             }
-            Self::ListLit(values, _) | Self::TupleLit(values, _) => operands.extend(values),
-            Self::BraceLit(entries, _) => {
+            Self::ListLit(values, ..) | Self::TupleLit(values, ..) => operands.extend(values),
+            Self::BraceLit(entries, ..) => {
                 for (key, value) in entries {
                     operands.push(*key);
                     operands.extend(value);
@@ -2302,12 +2421,14 @@ impl CheckedOp {
             | Self::Uninitialized
             | Self::EmptySubscript
             | Self::IsRunInComptimeInterpreter
-            | Self::Identifier(_) => self.clone(),
+            | Self::Identifier(..) => self.clone(),
             Self::TypeValue { ty, applications } => Self::TypeValue {
                 ty: ty.clone(),
                 applications: values(map, applications),
             },
-            Self::Prefix(op, value, result) => Self::Prefix(*op, map.expression(*value), *result),
+            Self::Prefix(op, value, result, selected) => {
+                Self::Prefix(*op, map.expression(*value), *result, selected.clone())
+            }
             Self::Transfer { value, verdict } => Self::Transfer {
                 value: map.expression(*value),
                 verdict: *verdict,
@@ -2355,20 +2476,22 @@ impl CheckedOp {
                     value: map.expression(*value),
                 }
             }
-            Self::Infix(op, left, right, result) => {
+            Self::Infix(op, left, right, result, selected) => {
                 let left = map.expression(*left);
-                Self::Infix(*op, left, map.expression(*right), *result)
+                Self::Infix(*op, left, map.expression(*right), *result, selected.clone())
             }
             Self::Index {
                 object,
                 index,
                 result,
+                selected,
             } => {
                 let object = map.expression(*object);
                 Self::Index {
                     object,
                     index: index.map_operands(map),
                     result: *result,
+                    selected: selected.clone(),
                 }
             }
             Self::Call {
@@ -2377,12 +2500,14 @@ impl CheckedOp {
                 args,
                 kwargs: keywords,
                 result,
+                selected,
             } => Self::Call {
                 name: name.clone(),
                 param_args: param_args(map, arguments),
                 args: values(map, args),
                 kwargs: kwargs(map, keywords),
                 result: *result,
+                selected: selected.clone(),
             },
             Self::Invoke {
                 callee,
@@ -2390,16 +2515,23 @@ impl CheckedOp {
                 args,
                 kwargs: keywords,
                 result,
+                selected,
             } => Self::Invoke {
                 callee: map.expression(*callee),
                 param_args: param_args(map, arguments),
                 args: values(map, args),
                 kwargs: kwargs(map, keywords),
                 result: *result,
+                selected: selected.clone(),
             },
-            Self::Member { object, field } => Self::Member {
+            Self::Member {
+                object,
+                field,
+                selected,
+            } => Self::Member {
                 object: map.expression(*object),
                 field: field.clone(),
+                selected: selected.clone(),
             },
             Self::MethodCall {
                 object,
@@ -2407,21 +2539,28 @@ impl CheckedOp {
                 args,
                 kwargs: keywords,
                 result,
+                selected,
             } => Self::MethodCall {
                 object: map.expression(*object),
                 method: method.clone(),
                 args: values(map, args),
                 kwargs: kwargs(map, keywords),
                 result: *result,
+                selected: selected.clone(),
             },
-            Self::ListLit(items, result) => Self::ListLit(values(map, items), *result),
-            Self::TupleLit(items, result) => Self::TupleLit(values(map, items), *result),
-            Self::BraceLit(entries, result) => Self::BraceLit(
+            Self::ListLit(items, result, selected) => {
+                Self::ListLit(values(map, items), *result, selected.clone())
+            }
+            Self::TupleLit(items, result, selected) => {
+                Self::TupleLit(values(map, items), *result, selected.clone())
+            }
+            Self::BraceLit(entries, result, selected) => Self::BraceLit(
                 entries
                     .iter()
                     .map(|(key, value)| (map.expression(*key), optional(map, value)))
                     .collect(),
                 *result,
+                selected.clone(),
             ),
             Self::InitializerList {
                 args,
@@ -2493,51 +2632,27 @@ impl CheckedOp {
                 upper,
                 step,
                 result,
+                selected,
             } => Self::Slice {
                 object: map.expression(*object),
                 lower: optional(map, lower),
                 upper: optional(map, upper),
                 step: optional(map, step),
                 result: *result,
+                selected: selected.clone(),
             },
             Self::MultiIndex {
                 object,
                 args,
                 result,
+                selected,
             } => Self::MultiIndex {
                 result: *result,
+                selected: selected.clone(),
                 object: map.expression(*object),
                 args: args
                     .iter()
-                    .map(|argument| match argument {
-                        CheckedSubscriptArg::Index(value) => {
-                            CheckedSubscriptArg::Index(map.expression(*value))
-                        }
-                        CheckedSubscriptArg::Keyword { name, value } => {
-                            CheckedSubscriptArg::Keyword {
-                                name: name.clone(),
-                                value: map.expression(*value),
-                            }
-                        }
-                        CheckedSubscriptArg::Slice { lower, upper, step } => {
-                            CheckedSubscriptArg::Slice {
-                                lower: optional(map, lower),
-                                upper: optional(map, upper),
-                                step: optional(map, step),
-                            }
-                        }
-                        CheckedSubscriptArg::KeywordSlice {
-                            name,
-                            lower,
-                            upper,
-                            step,
-                        } => CheckedSubscriptArg::KeywordSlice {
-                            name: name.clone(),
-                            lower: optional(map, lower),
-                            upper: optional(map, upper),
-                            step: optional(map, step),
-                        },
-                    })
+                    .map(|argument| argument.map_operands(map))
                     .collect(),
             },
             Self::TString { parts, raw } => Self::TString {
@@ -2763,6 +2878,37 @@ pub enum CheckedSubscriptArg {
         upper: Option<CheckedNodeId>,
         step: Option<CheckedNodeId>,
     },
+}
+
+impl CheckedSubscriptArg {
+    /// The argument with each node it names replaced by `map`'s.
+    #[must_use]
+    pub fn map_operands(&self, map: &mut dyn NodeMap) -> Self {
+        let mut optional = |value: &Option<CheckedNodeId>| value.map(|value| map.expression(value));
+        match self {
+            Self::Index(value) => Self::Index(map.expression(*value)),
+            Self::Keyword { name, value } => Self::Keyword {
+                name: name.clone(),
+                value: map.expression(*value),
+            },
+            Self::Slice { lower, upper, step } => Self::Slice {
+                lower: optional(lower),
+                upper: optional(upper),
+                step: optional(step),
+            },
+            Self::KeywordSlice {
+                name,
+                lower,
+                upper,
+                step,
+            } => Self::KeywordSlice {
+                name: name.clone(),
+                lower: optional(lower),
+                upper: optional(upper),
+                step: optional(step),
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -5662,12 +5808,12 @@ impl CheckedConst {
             CheckedOp::Bool(value) => Some(Self::Bool(*value)),
             CheckedOp::Str(value) => Some(Self::String(value.clone())),
             CheckedOp::None => Some(Self::None),
-            CheckedOp::Prefix(PrefixOp::Neg, inner, _) => match Self::from_node(tables, *inner)? {
+            CheckedOp::Prefix(PrefixOp::Neg, inner, ..) => match Self::from_node(tables, *inner)? {
                 Self::Int(value) => Some(Self::Int(value.neg())),
                 Self::Float(value) => Some(Self::Float(value.neg())),
                 _ => None,
             },
-            CheckedOp::Prefix(PrefixOp::Pos, inner, _) => match Self::from_node(tables, *inner)? {
+            CheckedOp::Prefix(PrefixOp::Pos, inner, ..) => match Self::from_node(tables, *inner)? {
                 value @ (Self::Int(_) | Self::Float(_)) => Some(value),
                 _ => None,
             },
@@ -5796,22 +5942,12 @@ impl CheckedProgram {
 
     /// Point the call at node `id` at `target`, the callable its callee
     /// selects. The check's tables must be unshared.
-    pub(crate) fn retarget_call(&mut self, id: CheckedNodeId, target: String) {
+    pub(crate) fn retarget_call(&mut self, id: CheckedNodeId, target: &str) {
         let node = &mut Arc::get_mut(&mut self.tables)
             .expect("the check's tables are unshared while it retargets a call")
             .expressions[id.0 as usize];
-        let mut retargeted = false;
-        for adjustment in &mut node.adjustments {
-            match adjustment {
-                SemanticAdjustment::ResolveCallable(resolved) => resolved.clone_from(&target),
-                SemanticAdjustment::SelectedCall(call) => call.target.clone_from(&target),
-                _ => continue,
-            }
-            retargeted = true;
-        }
-        if !retargeted {
-            node.adjustments
-                .push(SemanticAdjustment::ResolveCallable(target));
+        if let Some(selected) = node.op.callee_slot() {
+            selected.get_or_insert_default().retarget(target);
         }
     }
 
@@ -6177,7 +6313,7 @@ pub(crate) fn expression_node(
 ) -> CheckedExpr {
     let (span, source, syntax_id) = at;
     let result = result_convention(facts, &op);
-    let op = op.with_result(result);
+    let op = op.with_result(result).with_callee(node_callee(facts));
     CheckedExpr {
         id,
         adjustments: node_adjustments(facts),
@@ -6659,7 +6795,7 @@ fn value_category(facts: &NodeFacts, op: &CheckedOp, bracket_base: Option<&str>)
         _ if facts.ty.is_none() && facts.place_ty.is_none() && facts.binding.is_none() => {
             ValueCategory::CompileTime
         }
-        CheckedOp::Identifier(_) | CheckedOp::Member { .. } | CheckedOp::Index { .. } => {
+        CheckedOp::Identifier(..) | CheckedOp::Member { .. } | CheckedOp::Index { .. } => {
             ValueCategory::Place
         }
         _ => ValueCategory::Value,
@@ -6686,26 +6822,14 @@ fn map_ids(map: &mut dyn NodeMap, ids: &[CheckedNodeId]) -> Vec<CheckedNodeId> {
 /// in the order lowering applies them.
 fn node_adjustments(facts: &NodeFacts) -> Vec<SemanticAdjustment> {
     let mut adjustments = Vec::new();
-    if let Some(target) = &facts.overload_target {
-        adjustments.push(SemanticAdjustment::ResolveCallable(target.clone()));
-    }
-    if let Some(call) = &facts.selected_call {
-        adjustments.push(SemanticAdjustment::SelectedCall(call.clone()));
-    }
     if let Some((descriptors, set_value_keyword)) = &facts.subscript_descriptor {
         adjustments.push(SemanticAdjustment::SliceDescriptors {
             descriptors: descriptors.clone(),
             set_value_keyword: set_value_keyword.clone(),
         });
     }
-    if let Some(conversion) = &facts.raise_conversion {
-        adjustments.push(SemanticAdjustment::RaiseConversion(conversion.clone()));
-    }
     if let Some(protocol) = &facts.iteration_protocol {
         adjustments.push(SemanticAdjustment::Iterate((**protocol).clone()));
-    }
-    if let Some(conventions) = &facts.call_conventions {
-        adjustments.push(SemanticAdjustment::CallConventions(conventions.clone()));
     }
     if let Some(links) = &facts.compare_links {
         adjustments.push(SemanticAdjustment::CompareLinks(links.clone()));
@@ -6741,20 +6865,6 @@ fn node_adjustments(facts: &NodeFacts) -> Vec<SemanticAdjustment> {
             adjustments.push((**inner).clone());
         }
     }
-    if let Some(param_decls) = &facts.parameterized_method_call {
-        adjustments.push(SemanticAdjustment::ParameterizedMethodCall {
-            param_decls: param_decls.clone(),
-        });
-    }
-    if let Some(instantiation) = &facts.generic_instantiation {
-        adjustments.push(SemanticAdjustment::InstantiatedArguments(
-            instantiation.arguments.clone(),
-        ));
-    } else if let Some(arguments) = &facts.method_instantiation {
-        adjustments.push(SemanticAdjustment::InstantiatedArguments(arguments.clone()));
-    } else if let Some(arguments) = &facts.bound_instantiation {
-        adjustments.push(SemanticAdjustment::InstantiatedArguments(arguments.clone()));
-    }
     if let Some(elements) = &facts.tuple_unpack_plan {
         adjustments.push(SemanticAdjustment::TupleUnpack {
             elements: elements.clone(),
@@ -6771,6 +6881,27 @@ fn node_adjustments(facts: &NodeFacts) -> Vec<SemanticAdjustment> {
         });
     }
     adjustments
+}
+
+/// The callee the check's `facts` at a node record it applies, as the op's
+/// own attribute ([`CheckedCallee`]): `None` when they record none.
+fn node_callee(facts: &NodeFacts) -> Option<Box<CheckedCallee>> {
+    let callee = CheckedCallee {
+        target: facts.overload_target.clone(),
+        contract: facts.selected_call.clone(),
+        instantiated_args: facts
+            .generic_instantiation
+            .as_ref()
+            .map(|instantiation| instantiation.arguments.clone())
+            .or_else(|| facts.method_instantiation.clone())
+            .or_else(|| facts.bound_instantiation.clone()),
+        param_decls: facts.parameterized_method_call.clone(),
+        callable_contract: facts.instantiated_callable_contract.clone(),
+        conventions: facts.call_conventions.clone(),
+        capture_accesses: facts.call_capture_accesses.clone(),
+        raise_conversion: facts.raise_conversion.clone(),
+    };
+    (!callee.is_empty()).then(|| Box::new(callee))
 }
 
 /// Write `map` sorted by key, so a record encodes the same bytes in every
@@ -6854,8 +6985,12 @@ node_facts! {
         binding_ty: Ty,
         effects: EffectFacts,
         selected_call: Box<CheckedCallContract>,
-        /// See [`SemanticAdjustment::CallConventions`].
+        /// See [`CheckedCallee::conventions`].
         call_conventions: Vec<CheckedArgumentConvention>,
+        /// See [`CheckedCallee::capture_accesses`].
+        call_capture_accesses: Vec<mojito_types::origin::CaptureOrigin>,
+        /// See [`CheckedCallee::callable_contract`].
+        instantiated_callable_contract: (Ty, Vec<mojito_types::types::TyArg>),
         subscript_descriptor: (Vec<Option<CheckedSliceLiteral>>, Option<String>),
         iteration_protocol: Box<IterationProtocol>,
         /// The protocol a `comptime for` steps the construction spelled
@@ -6875,6 +7010,7 @@ node_facts! {
         /// The hidden slot the occurrence's temporary is held in for a
         /// borrow of it ([`ImplicitOp::MaterializeTemporary`]).
         materialized_temporary: MaterializedTemporary,
+        /// See [`CheckedCallee::param_decls`].
         parameterized_method_call: Vec<mojito_types::types::ParamDecl>,
         /// The field a `reflect[T].field_ref[idx](s)` call references,
         /// which the seal installs as its op ([`CheckedOp::FieldRef`]).

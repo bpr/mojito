@@ -612,13 +612,13 @@ struct Lower {
 impl Lower {
     fn checked_place(&self, node: &CheckedExpr) -> Option<HirPlace> {
         match &node.op {
-            CheckedOp::Identifier(_) => Some(HirPlace {
+            CheckedOp::Identifier(..) => Some(HirPlace {
                 owner: node.binding?,
                 root_ty: node.place_ty.clone()?,
                 projections: Vec::new(),
                 ty: node.place_ty.clone()?,
             }),
-            CheckedOp::Member { object, field } => {
+            CheckedOp::Member { object, field, .. } => {
                 let base = self.checked.expression(*object)?;
                 let mut place = self.checked_place(base)?;
                 let ty = node.place_ty.clone()?;
@@ -829,7 +829,7 @@ impl Lower {
             return;
         };
         let name = match &node.op {
-            CheckedOp::Identifier(name) => Some(name),
+            CheckedOp::Identifier(name, _) => Some(name),
             _ => None,
         };
         if let Some(name) = name

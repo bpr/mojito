@@ -2112,7 +2112,7 @@ impl<'a> Flatten<'a> {
         // is that slot, whose address the call consumes.
         if deinit
             && let Some(inner) = receiver.transfer_operand()
-            && matches!(inner.checked.op, CheckedOp::Identifier(_))
+            && matches!(inner.checked.op, CheckedOp::Identifier(..))
         {
             return self.lower_call_receiver(inner);
         }
@@ -2166,7 +2166,7 @@ impl<'a> Flatten<'a> {
             contract.receiver_convention == Some(mojito_ast::ast::ArgConvention::Deinit)
         });
         if copied
-            && matches!(receiver.checked.op, CheckedOp::Identifier(_))
+            && matches!(receiver.checked.op, CheckedOp::Identifier(..))
             && !receiver.is_fresh_temporary()
         {
             let value = self.expr(receiver);
@@ -2901,7 +2901,7 @@ impl<'a> Flatten<'a> {
     /// its callee and upstream passes the handler by reference, and any
     /// other expression is its value.
     pub(super) fn callable_operand(&mut self, expression: Node<'a>) -> Reg {
-        if let CheckedOp::Identifier(name) = &expression.checked.op
+        if let CheckedOp::Identifier(name, _) = &expression.checked.op
             && let Some(variable) = self.local_callee(expression, name)
             && !self.runtime_aliases.contains(&variable)
             && !self.aliases.contains_key(&variable)

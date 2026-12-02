@@ -3378,40 +3378,24 @@ fn thunk_prologue(
     statements
 }
 
-/// The call the check selected for an expression, among the expression's
-/// `adjustments`.
+/// The call the check selected for an expression whose op is `op`
+/// ([`mojito_checked::checked::CheckedCallee::contract`]).
 fn selected_call(
-    adjustments: &[mojito_checked::checked::SemanticAdjustment],
+    op: &mojito_checked::checked::CheckedOp,
 ) -> Option<mojito_checked::checked::CheckedCallContract> {
-    adjustments.iter().find_map(|adjustment| match adjustment {
-        mojito_checked::checked::SemanticAdjustment::SelectedCall(contract) => {
-            Some((**contract).clone())
-        }
-        _ => None,
-    })
+    op.callee()?.contract.as_deref().cloned()
 }
 
-/// The function an expression names, among its `adjustments`: its selected
-/// call's target, else the callable the check resolved it to.
-fn callable_target(
-    adjustments: &[mojito_checked::checked::SemanticAdjustment],
-) -> Option<SymbolRef> {
-    selected_call(adjustments)
-        .map(|contract| SymbolRef::new(contract.target))
-        .or_else(|| resolved_callable(adjustments))
+/// The function an expression whose op is `op` names: its selected call's
+/// target, else the callable the check resolved it to.
+fn callable_target(op: &mojito_checked::checked::CheckedOp) -> Option<SymbolRef> {
+    op.callee()?.function().map(SymbolRef::new)
 }
 
-/// The callable the check resolved an expression to, among its
-/// `adjustments`, when it records no selected call.
-fn resolved_callable(
-    adjustments: &[mojito_checked::checked::SemanticAdjustment],
-) -> Option<SymbolRef> {
-    adjustments.iter().find_map(|adjustment| match adjustment {
-        mojito_checked::checked::SemanticAdjustment::ResolveCallable(target) => {
-            Some(SymbolRef::new(target.as_str()))
-        }
-        _ => None,
-    })
+/// The callable the check resolved an expression whose op is `op` to,
+/// when it records no selected call.
+fn resolved_callable(op: &mojito_checked::checked::CheckedOp) -> Option<SymbolRef> {
+    op.callee()?.target.as_deref().map(SymbolRef::new)
 }
 
 /// The parameter value the check recorded for an expression read as a
@@ -3486,7 +3470,7 @@ fn bindings_read(
     let mut owners = HashSet::new();
     tables.walk_expression(node, &mut |reached| {
         if let Walked::Expression(node) = reached
-            && matches!(node.op, CheckedOp::Identifier(_))
+            && matches!(node.op, CheckedOp::Identifier(..))
         {
             owners.extend(node.binding);
         }
@@ -4782,7 +4766,7 @@ impl<'a> Flatten<'a> {
                 .ok(),
             // A binder, or a local `comptime` binding of an expression over
             // them, which a lifted thunk's binders carry.
-            CheckedOp::Identifier(name) => self
+            CheckedOp::Identifier(name, _) => self
                 .enclosing_binders
                 .value(&self.spelling(node, name), false)
                 .or_else(|| {
@@ -4792,15 +4776,15 @@ impl<'a> Flatten<'a> {
                             .or_else(|| self.comptime_thunks.bound_value(owner))
                     })
                 }),
-            CheckedOp::Member { object, field }
+            CheckedOp::Member { object, field, .. }
                 if self.checked.expression(*object).is_some_and(|object| {
-                    matches!(&object.op, CheckedOp::Identifier(name)
+                    matches!(&object.op, CheckedOp::Identifier(name, _)
                         if self.spelling(object, name) == "Self")
                 }) =>
             {
                 self.enclosing_binders.value(field, true)
             }
-            CheckedOp::Prefix(PrefixOp::Neg, value, _) => {
+            CheckedOp::Prefix(PrefixOp::Neg, value, ..) => {
                 context.neg(&self.value_binder_operand(*value)?).ok()
             }
             CheckedOp::Infix(
@@ -4813,7 +4797,7 @@ impl<'a> Flatten<'a> {
                 | InfixOp::Shl),
                 left,
                 right,
-                _,
+                ..,
             ) => context
                 .infix(
                     *op,
@@ -4855,12 +4839,9 @@ impl<'a> Flatten<'a> {
 
     /// An erased argument keeps its (empty) slot, named by its declaration.
     fn param_arg_regs(&mut self, call: Node<'a>) -> Vec<MirParamArg> {
-        let folds = call.adjustments().iter().any(|adjustment| {
-            matches!(
-                adjustment,
-                mojito_checked::checked::SemanticAdjustment::InstantiatedArguments(_)
-            )
-        });
+        let folds = call
+            .selected_callee()
+            .is_some_and(|callee| callee.instantiated_args.is_some());
         self.param_arg_regs_folding(call, folds)
     }
 
@@ -5840,7 +5821,7 @@ fn adopt_member_defaults(
 
 /// The defaults and required flags `wrapper` adopts from its member's
 /// declaration, its trait's method over the same parameters. The member's
-/// instantiation is its forwarding call node's `InstantiatedArguments`, the
+/// instantiation is its forwarding call node's callee application, the
 /// call wrapper `index`'s first checked statement makes.
 fn member_defaults(
     checked: &CheckedProgram,
@@ -5876,14 +5857,9 @@ fn member_defaults(
         })
         .ok_or("its body is not one forwarding call")?;
     let instantiation = call
-        .adjustments
-        .iter()
-        .find_map(|adjustment| match adjustment {
-            mojito_checked::checked::SemanticAdjustment::InstantiatedArguments(arguments) => {
-                Some(&arguments[..])
-            }
-            _ => None,
-        })
+        .op
+        .callee()
+        .and_then(|callee| callee.instantiated_args.as_deref())
         .unwrap_or_default();
     // The trait's `_Self` is the wrapper's struct, whose `Self` its
     // receiver is.
@@ -6103,7 +6079,7 @@ impl EnclosingBinders {
             let Walked::Expression(expression) = walked else {
                 return WalkResult::Advance;
             };
-            if let CheckedOp::Identifier(name) | CheckedOp::Call { name, .. } = &expression.op {
+            if let CheckedOp::Identifier(name, _) | CheckedOp::Call { name, .. } = &expression.op {
                 names.push(name.clone());
             }
             resolved |= match &expression.op {

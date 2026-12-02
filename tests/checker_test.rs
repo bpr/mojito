@@ -67,7 +67,8 @@ fn checked_source_with_std(source: &str, file: &str) -> Result<CheckedSource, Ty
 }
 
 /// The callable the check resolved each node of `checked` to, by the
-/// occurrence the node was checked at: its `ResolveCallable` attribute.
+/// occurrence the node was checked at: the target of the callee its op
+/// applies.
 fn resolved_callables(
     checked: &mojito::checked::CheckedProgram,
 ) -> std::collections::HashMap<mojito::SourceSpan, String> {
@@ -75,14 +76,8 @@ fn resolved_callables(
         .expressions()
         .iter()
         .filter_map(|node| {
-            node.adjustments
-                .iter()
-                .find_map(|adjustment| match adjustment {
-                    mojito::SemanticAdjustment::ResolveCallable(target) => {
-                        Some((node.location(), target.clone()))
-                    }
-                    _ => None,
-                })
+            let target = node.op.callee()?.target.clone()?;
+            Some((node.location(), target))
         })
         .collect()
 }
@@ -1419,19 +1414,16 @@ fn generic_call_sites_record_their_resolved_instantiations() {
         .iter()
         .filter(|node| matches!(&node.op, mojito::checked::CheckedOp::Call { name, .. } if name == "pick"))
         .filter_map(|node| {
-            node.adjustments
-                .iter()
-                .find_map(|adjustment| match adjustment {
-                    SemanticAdjustment::InstantiatedArguments(arguments) => {
-                        Some(format!("{arguments:?}"))
-                    }
-                    _ => None,
-                })
+            let arguments = node.op.callee()?.instantiated_args.as_ref()?;
+            Some(format!("{arguments:?}"))
         })
         .collect();
     assert_eq!(picks.len(), 2, "got {picks:?}");
+    // `Int` is the library's `SIMD[DType.int, 1]`.
     assert!(
-        picks.iter().any(|arguments| arguments.contains("Int")),
+        picks
+            .iter()
+            .any(|arguments| arguments.contains("DType.int")),
         "got {picks:?}"
     );
     assert!(
@@ -3942,6 +3934,7 @@ fn checked_calls_mark_ordinary_and_parameterized_implicit_receiver_copies() {
             | mojito::checked::CheckedOp::Member {
                 object,
                 field: method,
+                ..
             } => Some((method.as_str(), tables.expression(*object)?)),
             _ => None,
         })
@@ -3972,12 +3965,10 @@ fn checked_calls_mark_ordinary_and_parameterized_implicit_receiver_copies() {
     );
     assert!(own_expressions(&checked).any(|expression| {
         matches!(expression.op, mojito::checked::CheckedOp::Invoke { .. })
-            && expression.adjustments.iter().any(|adjustment| {
-                matches!(
-                    adjustment,
-                    SemanticAdjustment::ParameterizedMethodCall { .. }
-                )
-            })
+            && expression
+                .op
+                .callee()
+                .is_some_and(|callee| callee.param_decls.is_some())
     }));
 }
 
@@ -3987,7 +3978,7 @@ fn read_temporaries_record_register_passability() {
     // `Int` construction reads) is passed by value, and a memory-only one
     // (`String("ab")`) by address (`ImplicitOp::Read`). The free calls
     // binding them record their parameters' `read` convention
-    // (`CallConventions`), which lowering reads them by.
+    // (`CheckedCallee::conventions`), which lowering reads them by.
     let source = "def show(s: String) -> Int:\n    return s.byte_length()\n\ndef bump(x: Int) -> Int:\n    return x + 1\n\ndef main():\n    print(show(String(\"ab\")))\n    print(bump(Int(3)))\n";
     let checked = checked_with_std(source).expect("check");
     let read_temporaries = own_expressions(&checked)
@@ -4014,17 +4005,17 @@ fn read_temporaries_record_register_passability() {
     let reads_its_argument = |callee: &str| {
         own_expressions(&checked).any(|expression| {
             matches!(&expression.op, mojito::checked::CheckedOp::Call { name, .. } if name == callee)
-                && expression.adjustments.iter().any(|adjustment| {
-                    matches!(
-                        adjustment,
-                        SemanticAdjustment::CallConventions(conventions)
-                            if conventions.iter().any(|argument| {
-                                argument.source
-                                    == mojito::checked::CheckedCallArgumentSource::Positional(0)
-                                    && argument.convention.is_none()
-                            })
-                    )
-                })
+                && expression
+                    .op
+                    .callee()
+                    .and_then(|callee| callee.conventions.as_ref())
+                    .is_some_and(|conventions| {
+                        conventions.iter().any(|argument| {
+                            argument.source
+                                == mojito::checked::CheckedCallArgumentSource::Positional(0)
+                                && argument.convention.is_none()
+                        })
+                    })
         })
     };
     assert!(reads_its_argument("show") && reads_its_argument("bump"));
@@ -6540,13 +6531,13 @@ fn augmented_subscript_retains_distinct_getter_and_setter_contracts() {
     );
     assert_eq!(pair.operand_ty, Ty::int());
     assert_eq!(pair.result_ty, Ty::int());
-    assert!(expression.adjustments.iter().any(|adjustment| {
-        matches!(
-            adjustment,
-            SemanticAdjustment::SelectedCall(contract)
-                if contract.target.starts_with("Counter.__setitem__")
-        )
-    }));
+    assert!(
+        expression
+            .op
+            .callee()
+            .and_then(|callee| callee.contract.as_ref())
+            .is_some_and(|contract| contract.target.starts_with("Counter.__setitem__"))
+    );
 }
 
 #[test]
@@ -6700,15 +6691,8 @@ fn checked_subscript_retains_the_selected_call_contract() {
     let checked = checked_with_std(source).expect("check");
     let contract = own_expressions(&checked)
         .find_map(|expression| {
-            matches!(expression.op, mojito::checked::CheckedOp::Index { .. }).then(|| {
-                expression
-                    .adjustments
-                    .iter()
-                    .find_map(|adjustment| match adjustment {
-                        SemanticAdjustment::SelectedCall(contract) => Some(contract),
-                        _ => None,
-                    })
-            })?
+            matches!(expression.op, mojito::checked::CheckedOp::Index { .. })
+                .then(|| expression.op.callee()?.contract.as_deref())?
         })
         .expect("selected Index contract");
     assert_eq!(contract.target, "Box.__getitem__");
@@ -9096,7 +9080,7 @@ fn rejected_overload_candidates_leave_no_place_copy_marks() {
                 operand,
             } if tables.expression(*operand).is_some_and(|operand| matches!(
                 &operand.op,
-                mojito::checked::CheckedOp::Identifier(name) if name == "p"
+                mojito::checked::CheckedOp::Identifier(name, _) if name == "p"
             ))
         )
     });
@@ -10361,7 +10345,7 @@ fn leading_dot_chain_is_checked_as_its_resolved_construction() {
     assert!(
         own_expressions(&checked).all(|expression| !matches!(
             &expression.op,
-            mojito::checked::CheckedOp::Identifier(name) if name == "$contextual"
+            mojito::checked::CheckedOp::Identifier(name, _) if name == "$contextual"
         )),
         "no checked node is the leading-dot sentinel"
     );
@@ -10386,7 +10370,7 @@ fn leading_dot_chain_is_checked_as_its_resolved_construction() {
         other => panic!("the inner call is `.of(7)`: {other:?}"),
     };
     assert!(
-        matches!(root, Some(mojito::checked::CheckedOp::Identifier(name)) if name == "Color"),
+        matches!(root, Some(mojito::checked::CheckedOp::Identifier(name, _)) if name == "Color"),
         "the chain is rooted at the base type: {root:?}"
     );
 }

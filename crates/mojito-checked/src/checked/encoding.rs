@@ -337,7 +337,7 @@ mod tests {
                 may_suspend: true,
                 diverges: false,
             },
-            adjustments: vec![SemanticAdjustment::ResolveCallable("f".to_string())],
+            adjustments: vec![SemanticAdjustment::ReflectedOperator],
             ..node()
         };
         let bytes = assert_round_trips(&node);

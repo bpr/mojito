@@ -2056,12 +2056,12 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - The Mojo-shaped fix records the `mojito_ast::call` binding's slot order
     on the checked direct call, as a checked fact rather than a MIR
     re-binding.
-  - A direct call's `SemanticAdjustment::CallConventions` already lists
-    its arguments in slot order (`argument_conventions`,
+  - A direct call's `CheckedCallee::conventions` already lists its
+    arguments in slot order (`argument_conventions`,
     `checker/places.rs`), the record `close_call_setup` could order by.
   - A full contract on a direct call, a construction, and a read builtin
-    would also retire `CallConventions`, which stands in for its
-    `arguments` today (`Node::argument_binding`).
+    would also retire `conventions`, which stands in for its `arguments`
+    today (`Node::argument_binding`).
   - Found while landing R681 (2026-10-13).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -10524,36 +10524,6 @@ below is a candidate port toward Mojo's shape, and a port is preferred over any
 new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
-
-- [ ] **R2718 A call's selected callee and application are adjustments
-  beside its op**
-
-  A call's resolved callable, selected contract, instantiated arguments,
-  method parameter declarations, callable contract, conventions, capture
-  accesses, and error conversion are eight adjustments beside the
-  `Call`/`MethodCall`/`Invoke` op. Upstream's `kgen.call @callee<…>`
-  carries them as the op's own attributes.
-  - The lever: a `callee: CheckedCallee` field on the three call ops,
-    which the seal sets from the call's facts (plan C2j).
-  - Deletes `ResolveCallable`, `SelectedCall`, `InstantiatedArguments`,
-    `ParameterizedMethodCall`, `InstantiatedCallableContract`,
-    `CallConventions`, `CallableCaptureAccesses`, and `RaiseConversion`.
-  - Sites:
-    - `facts.rs` accessors and their call sites: `instantiated_args` (15),
-      `call_capture_accesses` (12), `receiver_convention` and
-      `argument_binding` (11), `raise_conversion` (13),
-      `resolved_callable`, `instantiated_callable_contract`, and
-      `call_contract`;
-    - `node_adjustments`;
-    - `checked/encoding.rs`.
-  - The checker's `overload_target`, `selected_call`,
-    `generic_instantiation`, and `method_instantiation` writes stay
-    facts. Only the seal changes.
-  - Done when the eight variants are gone, and `emit-mir` of the
-    call-application fixtures (`docs/call-application-plan.md`) and the
-    raising-call fixtures is unchanged.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R2719 A call's loans are adjustments, not part of its callee
   record**

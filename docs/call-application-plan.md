@@ -140,8 +140,8 @@ are in dependency order.
 - The checker's call record covers the whole declared list, origins and
   `mut=` binders in place, instead of the argument view. That record is the
   node facts `generic_instantiation`, `method_instantiation`, and
-  `bound_instantiation`, which the seal turns into
-  `SemanticAdjustment::InstantiatedArguments`
+  `bound_instantiation`, which the seal turns into the call op's
+  `CheckedCallee::instantiated_args`
   (`mojito-checked/src/checked.rs`), plus a conversion's
   `ConversionInstantiatedArguments`. The check already solves origins and
   their mutability in the call's one solve; this slice records that

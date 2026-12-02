@@ -1675,7 +1675,7 @@ fn a_conformer_inherits_a_trait_default_as_a_forwarding_wrapper() {
         .expression(tables.held(*object))
         .expect("a sealed expression");
     assert!(
-        matches!(&object.op, mojito::checked::CheckedOp::Identifier(name) if name == "self"),
+        matches!(&object.op, mojito::checked::CheckedOp::Identifier(name, _) if name == "self"),
         "{:?}",
         object.op
     );

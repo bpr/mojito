@@ -92,14 +92,8 @@ impl Checker {
             // The receiver spells no struct name for lowering to compose
             // the symbol from.
             self.record_at(span.clone())
-                .adjustment
-                .get_or_insert_with(|| {
-                    Box::new(
-                        mojito_checked::checked::SemanticAdjustment::ResolveCallable(format!(
-                            "{owner}.{method}"
-                        )),
-                    )
-                });
+                .overload_target
+                .get_or_insert_with(|| format!("{owner}.{method}"));
             return Ok(Some(ty));
         }
         // A method on a bracket over a type name: the receiver is the type
@@ -388,14 +382,8 @@ impl Checker {
             // A receiver spelled through an alias names no struct for
             // lowering to compose the symbol from.
             self.record_at(span.clone())
-                .adjustment
-                .get_or_insert_with(|| {
-                    Box::new(
-                        mojito_checked::checked::SemanticAdjustment::ResolveCallable(format!(
-                            "{name}.{method}"
-                        )),
-                    )
-                });
+                .overload_target
+                .get_or_insert_with(|| format!("{name}.{method}"));
             return Ok(Some(ty));
         }
         if call.args.is_empty() {

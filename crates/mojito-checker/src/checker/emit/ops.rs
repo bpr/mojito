@@ -71,7 +71,7 @@ impl Ops<'_> {
             ExprKind::Uninitialized => CheckedOp::Uninitialized,
             ExprKind::EmptySubscript => CheckedOp::EmptySubscript,
             ExprKind::IsRunInComptimeInterpreter => CheckedOp::IsRunInComptimeInterpreter,
-            ExprKind::Identifier(name) => CheckedOp::Identifier(name.clone()),
+            ExprKind::Identifier(name) => CheckedOp::Identifier(name.clone(), None),
             ExprKind::FunctionType(_) | ExprKind::GeneratorType { .. } => {
                 applications.push(self.candidates(|found| visit::walk_expr(found, expression)));
                 CheckedOp::TypeValue {
@@ -80,7 +80,7 @@ impl Ops<'_> {
                 }
             }
             ExprKind::Prefix(op, value) => {
-                CheckedOp::Prefix(*op, self.expr(value)?, ResultConvention::Direct)
+                CheckedOp::Prefix(*op, self.expr(value)?, ResultConvention::Direct, None)
             }
             ExprKind::Transfer(value) => CheckedOp::Transfer {
                 value: self.expr(value)?,
@@ -96,6 +96,7 @@ impl Ops<'_> {
                 self.expr(left)?,
                 self.expr(right)?,
                 ResultConvention::Direct,
+                None,
             ),
             ExprKind::Index { object, index } => {
                 applications.push(self.candidates(|found| visit::walk_expr(found, index)));
@@ -103,6 +104,7 @@ impl Ops<'_> {
                     object: self.expr(object)?,
                     index: CheckedParamArg::Value(self.expr(index)?),
                     result: ResultConvention::Direct,
+                    selected: None,
                 }
             }
             ExprKind::Call {
@@ -116,6 +118,7 @@ impl Ops<'_> {
                 args: self.values(args)?,
                 kwargs: self.kwargs(kwargs)?,
                 result: ResultConvention::Direct,
+                selected: None,
             },
             ExprKind::Invoke {
                 callee,
@@ -128,10 +131,12 @@ impl Ops<'_> {
                 args: self.values(args)?,
                 kwargs: self.kwargs(kwargs)?,
                 result: ResultConvention::Direct,
+                selected: None,
             },
             ExprKind::Member { object, field } => CheckedOp::Member {
                 object: self.expr(object)?,
                 field: field.clone(),
+                selected: None,
             },
             ExprKind::MethodCall {
                 object,
@@ -144,12 +149,13 @@ impl Ops<'_> {
                 args: self.values(args)?,
                 kwargs: self.kwargs(kwargs)?,
                 result: ResultConvention::Direct,
+                selected: None,
             },
             ExprKind::ListLit(items) => {
-                CheckedOp::ListLit(self.values(items)?, ResultConvention::Direct)
+                CheckedOp::ListLit(self.values(items)?, ResultConvention::Direct, None)
             }
             ExprKind::TupleLit(items) => {
-                CheckedOp::TupleLit(self.values(items)?, ResultConvention::Direct)
+                CheckedOp::TupleLit(self.values(items)?, ResultConvention::Direct, None)
             }
             ExprKind::BraceLit(entries) => CheckedOp::BraceLit(
                 entries
@@ -157,6 +163,7 @@ impl Ops<'_> {
                     .map(|(key, value)| Ok((self.expr(key)?, self.optional(value.as_ref())?)))
                     .collect::<Result<_, _>>()?,
                 ResultConvention::Direct,
+                None,
             ),
             ExprKind::InitializerList { args, kwargs } => CheckedOp::InitializerList {
                 args: self.values(args)?,
@@ -212,6 +219,7 @@ impl Ops<'_> {
                 upper: self.optional(upper.as_deref())?,
                 step: self.optional(step.as_deref())?,
                 result: ResultConvention::Direct,
+                selected: None,
             },
             ExprKind::MultiIndex { object, args } => CheckedOp::MultiIndex {
                 object: self.expr(object)?,
@@ -220,6 +228,7 @@ impl Ops<'_> {
                     .map(|argument| self.subscript_arg(argument))
                     .collect::<Result<_, _>>()?,
                 result: ResultConvention::Direct,
+                selected: None,
             },
             ExprKind::TString { parts, raw } => CheckedOp::TString {
                 parts: parts

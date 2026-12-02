@@ -20,8 +20,8 @@ fn linked_program(src: &str) -> Vec<mojito::Stmt> {
 }
 
 /// The callable the check resolved each call of `program` to, by the
-/// occurrence its node was checked at: the node's `ResolveCallable`
-/// attribute.
+/// occurrence its node was checked at: the target of the callee its op
+/// applies.
 fn resolved_callables(
     program: &[mojito::Stmt],
 ) -> std::collections::HashMap<mojito::SourceSpan, String> {
@@ -30,14 +30,8 @@ fn resolved_callables(
         .expressions()
         .iter()
         .filter_map(|node| {
-            node.adjustments
-                .iter()
-                .find_map(|adjustment| match adjustment {
-                    mojito::SemanticAdjustment::ResolveCallable(target) => {
-                        Some((node.location(), target.clone()))
-                    }
-                    _ => None,
-                })
+            let target = node.op.callee()?.target.clone()?;
+            Some((node.location(), target))
         })
         .collect()
 }

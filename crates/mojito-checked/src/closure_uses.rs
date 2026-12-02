@@ -392,7 +392,7 @@ impl CheckedProgram {
             .tables()
             .storage_calls(&storages, &|statement| self.function_type(statement));
         for (id, target) in calls {
-            self.retarget_call(id, target);
+            self.retarget_call(id, &target);
         }
         self.rewrite_types(&mut ClosureStorageTypes(&storages));
     }
@@ -991,7 +991,7 @@ fn binder_uses(tables: &CheckedTables, def: &CheckedDef, in_scope: &BinderScope)
                         .map(|binding| binding.owner),
                 );
                 match &expression.op {
-                    CheckedOp::Identifier(name) | CheckedOp::Call { name, .. } => {
+                    CheckedOp::Identifier(name, _) | CheckedOp::Call { name, .. } => {
                         reads.push((name.clone(), expression.binding));
                     }
                     CheckedOp::TypeValue { ty: Some(ty), .. } => types.push(ty.clone()),

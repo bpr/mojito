@@ -425,8 +425,8 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   fill; `reject_renamed_bound_keywords` beside it rejects binding by name a
   parameter some conformer's witness renames (`witness_renames`).
   `record_method_call_instantiation` records a call through a bound's
-  solved requirement arguments (`bound_instantiation`, the call's
-  `InstantiatedArguments`). `requirement_default` in `checker/traits.rs`
+  solved requirement arguments (`bound_instantiation`, the call op's
+  `CheckedCallee::instantiated_args`). `requirement_default` in `checker/traits.rs`
   makes a requirement default its signature's attribute;
   `check_requirement_defaults` types a bodiless requirement's defaults in
   its trait's scope (`enter_trait_scope`, `Self` its `_Self`) (called from
@@ -663,7 +663,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   both method paths and the constructor paths record a generic method's
   solved arguments as the call's `NodeFacts::method_instantiation`
   (`method_calls/resolution.rs:record_method_call_instantiation`), which
-  the seal turns into its `SemanticAdjustment::InstantiatedArguments`, and
+  the seal turns into its op's `CheckedCallee::instantiated_args`, and
   `call_inference.rs::existing_def_clone` retargets an inferred bound-generic
   call to an already-declared def clone; `unify_through_callable_bounds`
   solves an infer-only type parameter through a callable-bounded sibling)
@@ -1172,7 +1172,18 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   register_passable_result}` (`result_convention`), which
   `CheckedOp::{result, with_result}` and MIR's
   `Node::{result_convention, register_passable_result,
-  unconverted_indirect_result}` read;
+  unconverted_indirect_result}` read, and a call-shaped op's `selected`
+  field, the `checked::CheckedCallee` it applies, from
+  `NodeFacts::{overload_target, selected_call, generic_instantiation,
+  method_instantiation, bound_instantiation, parameterized_method_call,
+  instantiated_callable_contract, call_conventions, call_capture_accesses,
+  raise_conversion}` (`node_callee`), which `CheckedOp::{callee,
+  callee_slot, with_callee}`, `CheckedProgram::retarget_call`, and MIR's
+  `Node::{selected_callee, call_contract, resolved_callable,
+  instantiated_args, instantiated_callable_contract, argument_binding,
+  raise_conversion}` and `Flatten::call_capture_accesses` read (`mir.rs`'s
+  `selected_call`, `callable_target`, and `resolved_callable` over an
+  op);
   `Seal::core` finds the node a spelled
   construction's facts go on under its wrappers), `parameter_layout`,
   `subscript_attribute`, `lifted` and
@@ -1825,7 +1836,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `MethodCallResolution::gathered_arguments`, and
   `ConstructorBinding::of_signature`; a call that records no contract
   records the conventions it binds its arguments by,
-  `SemanticAdjustment::CallConventions`, through `record_call_conventions`
+  `CheckedCallee::conventions`, through `record_call_conventions`
   (`argument_conventions`), each bound slot's `by_address` verdict spelled
   `DeclaredSlots` by `Checker::declared_slots`, as
   `record_operand_convention` records a `not`'s operand, a copy
@@ -2009,7 +2020,8 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   consumer readers `read_c`, `take_c`, `operand_c` (by the binding its
   call recorded for the operand: `OperandBinding`, `bind_call_operands`,
   `bind_subscript_operands`, and `bind_operand` read each operand's
-  parameter convention off the call's contract or its `CallConventions`,
+  parameter convention off the call's contract or its callee's
+  `conventions`,
   `Node::argument_binding`, and `operand_reads` reads a temporary,
   `Node::binds_temporary`, a recorded parameter value included, bound to
   a `read` parameter), and
@@ -2775,9 +2787,9 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `Self.n` is a parameter constant of the struct's binder, which the
   checker records as `SemanticAdjustment::ParamValue`), and `infer_call` binds a
   `def`'s own type parameters from the arguments the checker solved, which
-  `SemanticAdjustment::InstantiatedArguments` carries into
+  the call op's `CheckedCallee::instantiated_args` carries into
   `MirInstr::Call::instantiated_args`, and a method's own from the call's
-  `NodeFacts::method_instantiation`, sealed as the same adjustment, into
+  `NodeFacts::method_instantiation`, sealed into the same field, into
   `MirInstr::MethodCall::instantiated_args`,
   inferred value parameters included, which take no slot; a construction's
   record, `Checker::record_construction_instantiation`
@@ -2824,7 +2836,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `external_call`'s callee and fixed count), so the checked call carries it
   as `CheckedParamArg::Attribute`; `Flatten::param_arg_regs`
   (`Flatten::param_arg_has_no_runtime_form`, `mir.rs`) lowers no code for
-  such an attribute at a call carrying `InstantiatedArguments` (an
+  such an attribute at a call carrying its callee's `instantiated_args` (an
   indirect call through a generic callable always carries them), a
   forwarded callable binder's through
   `Flatten::enclosing_value_binder_read` over
@@ -3693,7 +3705,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   to a specialization, and for a static of a parametric struct the struct
   instance it is read through (`P[Int].st`). MIR
   lowers it from a checked `Index`/`MultiIndex` bracket over the function
-  that records `InstantiatedArguments` (`access_family`,
+  whose callee records `instantiated_args` (`access_family`,
   `lower_expr/expr.rs`; a nested `def`'s loads its closure instead); `Specializer::function_value_instance`
   (`mono/specializer.rs`) closes the arguments under the instance being
   specialized, binds them through `bind_instantiated_arguments`

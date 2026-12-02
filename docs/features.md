@@ -92,7 +92,13 @@ spelled pointer, and `lit.ownership.mark_initialized` and
 variant storages' construction, methods, and `storage[T]` projection are
 the node's own op, `CheckedOp::Variant`, in place of the call or
 subscript that spells them, as upstream works `!kgen.variant` storage by
-ops (R2716). No program's behavior depends on
+ops (R2716). A call's selected callee is the call op's own attribute,
+`CheckedCallee` (its resolved target, selected contract, solved
+application, parameterized method's declarations, generic callable
+value's contract, argument conventions, environment accesses, and raised
+error's conversion), as upstream's `kgen.call @callee<…>` carries them;
+an operator, a subscript, a display, and a function or method named as a
+value carry theirs the same way (R2718). No program's behavior depends on
 where the facts are kept. The supported CPU surface includes
 exact numeric literals, type/value/origin generics and heterogeneous packs,
 scope-stable and lexical nested-pack specialization, refined and conditional

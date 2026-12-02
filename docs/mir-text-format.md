@@ -1531,6 +1531,14 @@ seal installs in place of the call or subscript that spells it, where
 eight checked adjustments named it. The text is unchanged; the package
 format moves to `mojito-package 308` (R2716).
 
+A call-shaped checked op carries the callee it applies as its own
+attribute, `CheckedCallee` (its resolved target, selected contract,
+solved application, parameterized method's declarations, generic
+callable value's contract, argument conventions, environment accesses,
+and raised error's conversion), which the seal sets from the call's
+facts, where eight checked adjustments held them. The text is unchanged;
+the package format moves to `mojito-package 309` (R2718).
+
 Schema 1.247 writes a binder no argument decides as its declaration
 reference, `ct_expr(param_decl_ref { … })`, as upstream's undecided
 parameter is its `#kgen.param.decl.ref`, where it was a `ct_deferred`

@@ -28,7 +28,7 @@ pub(super) fn rebound(mut place: MirPlace, dest: &Ty) -> MirPlace {
 impl<'a> Node<'a> {
     /// Whether this is a name node.
     pub(super) const fn is_name(self) -> bool {
-        matches!(self.op(), CheckedOp::Identifier(_))
+        matches!(self.op(), CheckedOp::Identifier(..))
     }
 
     /// Whether this is a call, invocation, or method call node, or an
@@ -220,7 +220,7 @@ impl<'a> Node<'a> {
     pub(super) fn lends_to_view(self) -> bool {
         matches!(
             self.op(),
-            CheckedOp::Identifier(_) | CheckedOp::Member { .. }
+            CheckedOp::Identifier(..) | CheckedOp::Member { .. }
         ) && (self
             .checked
             .ty
@@ -278,20 +278,22 @@ impl<'a> Node<'a> {
             })
     }
 
+    /// The callee this node's op applies, as the check selected it
+    /// ([`mojito_checked::checked::CheckedCallee`]). An implicit
+    /// operation's is its core's ([`Node::core`]).
+    pub(super) fn selected_callee(self) -> Option<&'a mojito_checked::checked::CheckedCallee> {
+        self.core().checked.op.callee()
+    }
+
+    /// The monomorphic contract a generic callable value takes under its
+    /// explicit compile-time arguments, with those arguments
+    /// ([`mojito_checked::checked::CheckedCallee::callable_contract`]).
     pub(super) fn instantiated_callable_contract(self) -> Option<(Ty, Vec<TyArg>)> {
-        self.adjustments()
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::InstantiatedCallableContract {
-                    contract,
-                    arguments,
-                } => Some((contract.clone(), arguments.clone())),
-                _ => None,
-            })
+        self.selected_callee()?.callable_contract.clone()
     }
 
     pub(super) fn call_contract(self) -> Option<mojito_checked::checked::CheckedCallContract> {
-        selected_call(self.adjustments())
+        selected_call(&self.core().checked.op)
     }
 
     /// The in-place dunder contract for `place OP= rhs` on a user-defined value
@@ -375,14 +377,8 @@ impl<'a> Node<'a> {
     /// The compile-time arguments the checker solved for a call of a generic
     /// `def`, in declaration order; empty where the call recorded none.
     pub(super) fn instantiated_args(self) -> Vec<TyArg> {
-        self.adjustments()
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::InstantiatedArguments(arguments) => {
-                    Some(arguments.clone())
-                }
-                _ => None,
-            })
+        self.selected_callee()
+            .and_then(|callee| callee.instantiated_args.clone())
             .unwrap_or_default()
     }
 
@@ -507,7 +503,7 @@ impl<'a> Node<'a> {
     /// convention of the parameter its selected callee binds it to, its
     /// contract's ([`mojito_checked::checked::CheckedCallContract::arguments`])
     /// or, for a call that records none, its recorded conventions'
-    /// ([`mojito_checked::checked::SemanticAdjustment::CallConventions`]).
+    /// ([`mojito_checked::checked::CheckedCallee::conventions`]).
     /// `None` when neither names the argument or its parameter neither
     /// reads nor owns it.
     pub(super) fn argument_binding(
@@ -518,14 +514,9 @@ impl<'a> Node<'a> {
         if let Some(contract) = self.call_contract() {
             return OperandBinding::of_argument(&contract, source);
         }
-        self.adjustments()
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::CallConventions(conventions) => {
-                    Some(conventions)
-                }
-                _ => None,
-            })?
+        self.selected_callee()?
+            .conventions
+            .as_ref()?
             .iter()
             .find(|argument| argument.source == source)
             .and_then(|argument| OperandBinding::of(argument.convention, argument.by_address))
@@ -542,7 +533,7 @@ impl<'a> Node<'a> {
     /// neither: a read parameter lends its place.
     pub(super) fn binds_temporary(self) -> bool {
         let place = match self.op() {
-            CheckedOp::Identifier(_)
+            CheckedOp::Identifier(..)
             | CheckedOp::Member { .. }
             | CheckedOp::Variant {
                 op: VariantOp::Project { .. },
@@ -673,7 +664,7 @@ impl<'a> Node<'a> {
     }
 
     pub(super) fn resolved_callable(self) -> Option<SymbolRef> {
-        callable_target(self.adjustments())
+        callable_target(&self.core().checked.op)
     }
 
     /// The truthiness test this node is: the `__bool__` call it makes of
@@ -823,18 +814,11 @@ impl<'a> Node<'a> {
 
     /// The conversion this raising call's error takes to the error type
     /// its context propagates
-    /// ([`mojito_checked::checked::SemanticAdjustment::RaiseConversion`]).
+    /// ([`mojito_checked::checked::CheckedCallee::raise_conversion`]).
     pub(super) fn raise_conversion(
         self,
     ) -> Option<mojito_checked::checked::ConversionMaterialization> {
-        self.adjustments()
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::RaiseConversion(conversion) => {
-                    Some((**conversion).clone())
-                }
-                _ => None,
-            })
+        self.selected_callee()?.raise_conversion.as_deref().cloned()
     }
 
     /// Whether this conditional expression's condition is a parameter
@@ -902,7 +886,7 @@ impl<'a> Flatten<'a> {
     /// name.
     pub(super) fn name_spelled(&self, node: Node<'a>) -> Option<String> {
         match node.op() {
-            CheckedOp::Identifier(name) => Some(self.spelling(node.checked, name)),
+            CheckedOp::Identifier(name, _) => Some(self.spelling(node.checked, name)),
             _ => None,
         }
     }
@@ -960,7 +944,7 @@ impl<'a> Flatten<'a> {
             && let ConversionSource::Borrow { mutable } = conversion.source
             && matches!(
                 source.op(),
-                CheckedOp::Identifier(_) | CheckedOp::Member { .. }
+                CheckedOp::Identifier(..) | CheckedOp::Member { .. }
             )
         {
             let place = self.place(source);
@@ -1408,17 +1392,7 @@ impl<'a> Flatten<'a> {
         let captures = node
             .call_contract()
             .map(|contract| contract.captures)
-            .or_else(|| {
-                node.adjustments()
-                    .iter()
-                    .find_map(|adjustment| match adjustment {
-                        mojito_checked::checked::SemanticAdjustment::CallableCaptureAccesses {
-                            captures,
-                            ..
-                        } => Some(captures.clone()),
-                        _ => None,
-                    })
-            });
+            .or_else(|| node.selected_callee()?.capture_accesses.clone());
         captures
             .map(|captures| {
                 captures
@@ -1535,7 +1509,7 @@ impl<'a> Flatten<'a> {
         // live in the closure's storage.
         if matches!(
             node.op(),
-            CheckedOp::Identifier(_) | CheckedOp::Lambda { .. }
+            CheckedOp::Identifier(..) | CheckedOp::Lambda { .. }
         ) && let Some(info) = self.nested_info(node)
         {
             let mut loans = Vec::new();
@@ -1667,7 +1641,7 @@ impl<'a> Flatten<'a> {
                 else_branch: b,
                 ..
             }
-            | CheckedOp::Infix(InfixOp::And | InfixOp::Or, a, b, _)
+            | CheckedOp::Infix(InfixOp::And | InfixOp::Or, a, b, ..)
                 if node.ty().is_some_and(|ty| carries_references(&ty)) =>
             {
                 [*a, *b]
@@ -1700,7 +1674,7 @@ impl<'a> Flatten<'a> {
                     // mutation of the receiver stales it, as at the pin.
                     if matches!(
                         object.op(),
-                        CheckedOp::Identifier(_) | CheckedOp::Member { .. }
+                        CheckedOp::Identifier(..) | CheckedOp::Member { .. }
                     ) {
                         let place = self.place(object);
                         let interiors = self.view_type_interior_loans(node, place.root);
@@ -1886,7 +1860,7 @@ impl<'a> Flatten<'a> {
         }
         if !matches!(
             source.op(),
-            CheckedOp::Identifier(_) | CheckedOp::Member { .. }
+            CheckedOp::Identifier(..) | CheckedOp::Member { .. }
         ) {
             return loans;
         }
@@ -2050,7 +2024,7 @@ fn borrowed_ref_arguments(
 /// arguments it lends ([`borrowed_ref_arguments`]).
 fn is_construction(node: Node<'_>) -> bool {
     borrowed_ref_arguments(node).is_some()
-        || super::callable_target(node.adjustments()).is_some_and(|target| {
+        || super::callable_target(&node.core().checked.op).is_some_and(|target| {
             mojito_symbol::symbol::split_method_symbol(&target)
                 .is_some_and(|(_, member)| member.starts_with("__init__"))
         })
@@ -2060,7 +2034,7 @@ fn is_construction(node: Node<'_>) -> bool {
 /// lowers without evaluating an operand.
 fn field_path(node: Node<'_>) -> bool {
     match node.op() {
-        CheckedOp::Identifier(_) => true,
+        CheckedOp::Identifier(..) => true,
         CheckedOp::Member { .. } => node.object().is_some_and(field_path),
         _ => false,
     }
@@ -2082,7 +2056,7 @@ fn place_fields(place: &MirPlace) -> Option<Vec<&str>> {
 /// The owner a subscripted place expression is rooted at.
 fn subscript_root(node: Node<'_>) -> Option<mojito_types::origin::OwnerId> {
     match node.op() {
-        CheckedOp::Identifier(_) => node.owner(),
+        CheckedOp::Identifier(..) => node.owner(),
         CheckedOp::Member { .. } | CheckedOp::Index { .. } => {
             node.object().and_then(subscript_root)
         }

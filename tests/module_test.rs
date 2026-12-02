@@ -59,7 +59,8 @@ fn declaration_count(program: &[mojito::Stmt], expected: &str) -> usize {
 }
 
 /// The callable the check resolved each node of `checked` to, by the
-/// occurrence the node was checked at: its `ResolveCallable` attribute.
+/// occurrence the node was checked at: the target of the callee its op
+/// applies.
 fn resolved_callables(
     checked: &mojito::checked::CheckedProgram,
 ) -> std::collections::HashMap<mojito::SourceSpan, String> {
@@ -67,14 +68,8 @@ fn resolved_callables(
         .expressions()
         .iter()
         .filter_map(|node| {
-            node.adjustments
-                .iter()
-                .find_map(|adjustment| match adjustment {
-                    mojito::SemanticAdjustment::ResolveCallable(target) => {
-                        Some((node.location(), target.clone()))
-                    }
-                    _ => None,
-                })
+            let target = node.op.callee()?.target.clone()?;
+            Some((node.location(), target))
         })
         .collect()
 }

@@ -40,7 +40,7 @@ impl<'a> Flatten<'a> {
         // method's own parameters, so struct arguments must not
         // occupy its `param_arg_regs` slots.
         if let Some(type_name) = self.type_receiver_name(object) {
-            let target = callable_target(&node.adjustments)
+            let target = callable_target(&node.op)
                 .unwrap_or_else(|| SymbolRef::new(format!("{type_name}.{method}")));
             let receiver = Self::static_receiver(object);
             return self.static_method_call(call, &target, receiver, None, args, kwargs);
@@ -93,7 +93,7 @@ impl<'a> Flatten<'a> {
     /// (`dt.is_integral()` in a `DType`-keyed body) is a value, read through
     /// its slot.
     fn type_name(&self, node: &CheckedExpr) -> Option<String> {
-        let CheckedOp::Identifier(name) = &node.op else {
+        let CheckedOp::Identifier(name, _) = &node.op else {
             return None;
         };
         let name = self.spelling(node, name);
@@ -282,7 +282,7 @@ impl<'a> Flatten<'a> {
                 place.project(Proj::Field(method.to_owned()), callable.clone());
                 place
             });
-            let resolved = callable_target(&node.adjustments);
+            let resolved = callable_target(&node.op);
             let raises = call.raises();
             return Some(self.emit_indirect_invocation(
                 call,
@@ -424,13 +424,13 @@ impl<'a> Flatten<'a> {
         } else {
             (Vec::new(), call.instantiated_args())
         };
-        self.record_keyword_call(d, callable_target(&node.adjustments), 0, keywords);
+        self.record_keyword_call(d, callable_target(&node.op), 0, keywords);
         let raises = self.call_raises(call, call.raises());
         self.emit_call(MirInstr::MethodCall {
             dest: d,
             recv,
             method: method.to_owned(),
-            resolved: callable_target(&node.adjustments),
+            resolved: callable_target(&node.op),
             raises: raises.clone(),
             reference_result: (call
                 .call_contract()

@@ -362,7 +362,7 @@ impl<'a> Seal<'a> {
         };
         let emitted = self.emitted;
         match emitted.expressions.get(object.0 as usize)?.op.as_ref()? {
-            CheckedOp::Identifier(name) => Some(name),
+            CheckedOp::Identifier(name, _) => Some(name),
             _ => None,
         }
     }
@@ -420,12 +420,14 @@ impl<'a> Seal<'a> {
                 args,
                 kwargs,
                 result,
+                selected,
             } => CheckedOp::Call {
                 name: name.clone(),
                 param_args: self.parameters(node, param_args, facts),
                 args: args.clone(),
                 kwargs: kwargs.clone(),
                 result: *result,
+                selected: selected.clone(),
             },
             CheckedOp::Invoke {
                 callee,
@@ -433,25 +435,29 @@ impl<'a> Seal<'a> {
                 args,
                 kwargs,
                 result,
+                selected,
             } => CheckedOp::Invoke {
                 callee: *callee,
                 param_args: self.parameters(node, param_args, facts),
                 args: args.clone(),
                 kwargs: kwargs.clone(),
                 result: *result,
+                selected: selected.clone(),
             },
-            CheckedOp::Index { object, result, .. }
-                if let Some(attribute) = subscript_attribute(facts) =>
-            {
-                CheckedOp::Index {
-                    object: *object,
-                    index: CheckedParamArg::Attribute {
-                        value: Some(attribute),
-                        applications: self.outermost(node.applications.first()),
-                    },
-                    result: *result,
-                }
-            }
+            CheckedOp::Index {
+                object,
+                result,
+                selected,
+                ..
+            } if let Some(attribute) = subscript_attribute(facts) => CheckedOp::Index {
+                object: *object,
+                index: CheckedParamArg::Attribute {
+                    value: Some(attribute),
+                    applications: self.outermost(node.applications.first()),
+                },
+                result: *result,
+                selected: selected.clone(),
+            },
             // A `^` the check bound to a read parameter or receiver lends
             // its place and does not move it.
             CheckedOp::Transfer { value, .. } => CheckedOp::Transfer {
@@ -1087,9 +1093,9 @@ mod tests {
         let statement = syntax.stmt(StmtKind::Expr(call.clone()));
         let mut emitted = Emitted::default();
         let (a_slot, b_slot, y_slot) = (
-            emitted.expr(&a, CheckedOp::Identifier("a".to_string()), Vec::new()),
-            emitted.expr(&b, CheckedOp::Identifier("b".to_string()), Vec::new()),
-            emitted.expr(&y, CheckedOp::Identifier("y".to_string()), Vec::new()),
+            emitted.expr(&a, CheckedOp::Identifier("a".to_string(), None), Vec::new()),
+            emitted.expr(&b, CheckedOp::Identifier("b".to_string(), None), Vec::new()),
+            emitted.expr(&y, CheckedOp::Identifier("y".to_string(), None), Vec::new()),
         );
         let call_slot = emitted.expr(
             &call,
@@ -1099,6 +1105,7 @@ mod tests {
                 args: vec![y_slot],
                 kwargs: Vec::new(),
                 result: ResultConvention::Direct,
+                selected: None,
             },
             vec![vec![a_slot], vec![b_slot]],
         );
@@ -1156,7 +1163,7 @@ mod tests {
         ));
         assert!(matches!(
             &sealed.expressions[0].op,
-            CheckedOp::Identifier(name) if name == "a"
+            CheckedOp::Identifier(name, _) if name == "a"
         ));
     }
 
@@ -1231,7 +1238,7 @@ mod tests {
         let sugar_slot = emitted.expr(&sugar, CheckedOp::Int(5u64.into()), Vec::new());
         let construction_slot = emitted.expr(
             &construction,
-            CheckedOp::Identifier("x".to_string()),
+            CheckedOp::Identifier("x".to_string(), None),
             Vec::new(),
         );
         emitted.stmt(&statement, CheckedStmtOp::Expr(sugar_slot));
@@ -1256,7 +1263,7 @@ mod tests {
         ]);
         let sealed = sealed(&emitted.0, &[statement], &facts).expect("every node was emitted");
         assert_eq!(sealed.expressions.len(), 2);
-        assert!(matches!(&sealed.expressions[0].op, CheckedOp::Identifier(name) if name == "x"));
+        assert!(matches!(&sealed.expressions[0].op, CheckedOp::Identifier(name, _) if name == "x"));
         assert_eq!(sealed.expressions[0].span, construction.span);
         assert!(matches!(
             &sealed.expressions[1].op,
@@ -1356,7 +1363,11 @@ mod tests {
         let name = syntax.expr(ExprKind::Identifier("n".to_string()));
         let statement = syntax.stmt(StmtKind::Expr(name.clone()));
         let mut emitted = Emitted::default();
-        let slot = emitted.expr(&name, CheckedOp::Identifier("n".to_string()), Vec::new());
+        let slot = emitted.expr(
+            &name,
+            CheckedOp::Identifier("n".to_string(), None),
+            Vec::new(),
+        );
         emitted.stmt(&statement, CheckedStmtOp::Expr(slot));
         let facts = HashMap::from([(
             name.source_span(),
@@ -1372,7 +1383,10 @@ mod tests {
         )]);
         let sealed = sealed(&emitted.0, &[statement], &facts).expect("every node was emitted");
         assert_eq!(sealed.expressions.len(), 1);
-        assert!(matches!(sealed.expressions[0].op, CheckedOp::Identifier(_)));
+        assert!(matches!(
+            sealed.expressions[0].op,
+            CheckedOp::Identifier(..)
+        ));
     }
 
     #[test]
@@ -1437,7 +1451,7 @@ mod tests {
         let sugar_slot = emitted.expr(&sugar, CheckedOp::None, Vec::new());
         let construction_slot = emitted.expr(
             &construction,
-            CheckedOp::Identifier("x".to_string()),
+            CheckedOp::Identifier("x".to_string(), None),
             Vec::new(),
         );
         emitted.stmt(&statement, CheckedStmtOp::Expr(sugar_slot));
@@ -1470,7 +1484,7 @@ mod tests {
         let mut emitted = Emitted::default();
         emitted.expr(
             &unused,
-            CheckedOp::Identifier("unused".to_string()),
+            CheckedOp::Identifier("unused".to_string(), None),
             Vec::new(),
         );
         let test_slot = emitted.expr(&test, CheckedOp::Bool(true), Vec::new());
@@ -1561,7 +1575,11 @@ mod tests {
         let name = syntax.expr(ExprKind::Identifier("x".to_string()));
         let statement = syntax.stmt(StmtKind::Expr(name.clone()));
         let mut emitted = Emitted::default();
-        let slot = emitted.expr(&name, CheckedOp::Identifier("x".to_string()), Vec::new());
+        let slot = emitted.expr(
+            &name,
+            CheckedOp::Identifier("x".to_string(), None),
+            Vec::new(),
+        );
         emitted.stmt(&statement, CheckedStmtOp::Expr(slot));
         let facts = HashMap::from([(
             name.source_span(),
@@ -1579,7 +1597,7 @@ mod tests {
         assert!(matches!(
             ops.as_slice(),
             [
-                CheckedOp::Identifier(_),
+                CheckedOp::Identifier(..),
                 CheckedOp::Implicit {
                     op: ImplicitOp::LoadNoCopy,
                     operand: CheckedNodeId(0),
@@ -1609,7 +1627,11 @@ mod tests {
         let name = syntax.expr(ExprKind::Identifier("x".to_string()));
         let statement = syntax.stmt(StmtKind::Expr(name.clone()));
         let mut emitted = Emitted::default();
-        let slot = emitted.expr(&name, CheckedOp::Identifier("x".to_string()), Vec::new());
+        let slot = emitted.expr(
+            &name,
+            CheckedOp::Identifier("x".to_string(), None),
+            Vec::new(),
+        );
         emitted.stmt(&statement, CheckedStmtOp::Expr(slot));
         let facts = HashMap::from([(
             name.source_span(),
@@ -1628,7 +1650,7 @@ mod tests {
         assert!(matches!(
             ops.as_slice(),
             [
-                CheckedOp::Identifier(_),
+                CheckedOp::Identifier(..),
                 CheckedOp::Implicit {
                     op: ImplicitOp::Retain,
                     operand: CheckedNodeId(0),
@@ -1666,17 +1688,18 @@ mod tests {
                 args: Vec::new(),
                 kwargs: Vec::new(),
                 result: ResultConvention::Direct,
+                selected: None,
             },
             Vec::new(),
         );
         let then_slot = emitted.expr(
             &then_branch,
-            CheckedOp::Identifier("a".to_string()),
+            CheckedOp::Identifier("a".to_string(), None),
             Vec::new(),
         );
         let else_slot = emitted.expr(
             &else_branch,
-            CheckedOp::Identifier("b".to_string()),
+            CheckedOp::Identifier("b".to_string(), None),
             Vec::new(),
         );
         let slot = emitted.expr(
@@ -1728,7 +1751,11 @@ mod tests {
         let statement = syntax.stmt(StmtKind::Expr(transfer.clone()));
         let verdict = |facts: NodeFacts| {
             let mut emitted = Emitted::default();
-            let operand = emitted.expr(&name, CheckedOp::Identifier("x".to_string()), Vec::new());
+            let operand = emitted.expr(
+                &name,
+                CheckedOp::Identifier("x".to_string(), None),
+                Vec::new(),
+            );
             let slot = emitted.expr(
                 &transfer,
                 CheckedOp::Transfer {

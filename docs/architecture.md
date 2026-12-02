@@ -2135,7 +2135,7 @@ demands of its own parameters is a fact about the template.
 A method with compile-time parameters of its own is a generator, as in the
 pin: its binders are its struct's followed by its own, its template crosses
 MIR, and `native::mono` instantiates it per call. The checker records each
-call's solved arguments on its node (`SemanticAdjustment::InstantiatedArguments`,
+call's solved arguments on its op (`CheckedCallee::instantiated_args`,
 a literal argument at its own type, as a `def`'s), MIR carries them on the call
 (`MirInstr::MethodCall::instantiated_args`, text schema 1.22, beside the
 inferred value parameters passed as named arguments), and the elaborator
@@ -3213,7 +3213,15 @@ names the outermost, as upstream's emitter emits each such op on the
 operand's value, splices the check's desugars into every body, and
 numbers the nodes post-order, through the composition helpers in
 `checked.rs` (`expression_node`, which also sets an op's
-`ResultConvention`, upstream's `ByRefResult` slot, `implicit_ops`,
+`ResultConvention`, upstream's `ByRefResult` slot, and the callee a
+call-shaped op applies, `CheckedCallee` (`node_callee`): its resolved
+target, selected contract, solved application, parameterized method's
+declarations, generic callable value's contract, argument conventions,
+environment accesses, and raised error's conversion, as upstream's
+`kgen.call @callee<…>` carries its callee and parameter application as
+the op's own attributes, on a call, an invocation, a method call, an
+operator, a subscript, a display, and a function or method named as a
+value (`CheckedOp::callee`), `implicit_ops`,
 `implicit_node`,
 `apply_spelled`, `parameter_layout`, and `Signatures`). MIR lowers an
 implicit operation by its op; until the facts left on its operand are
@@ -3416,7 +3424,8 @@ each read by the list-literal initializer over its names
 application is that application at each read, as a module constant is: it
 has no slot, and every read materializes a fresh value.
 
-`SemanticAdjustment::SelectedCall` is the canonical method-like boundary for
+`CheckedCallee::contract`, the selected contract a call op carries as its
+own attribute, is the canonical method-like boundary for
 ordinary method calls and method-dispatched nominal subscripts. It records the exact lowered
 target, executable result type, and typed raising effect; declared
 receiver/argument place requirements independently from origin-solved effective
@@ -3781,7 +3790,7 @@ as upstream's wrapper takes them from `getTraitFunctionSignature`: MIR's
 `adopt_member_defaults` copies them onto the wrapper's declaration once the
 package is attached, an evaluated default applied to the wrapper's
 instantiation of the member (`CheckedConst::Evaluate::arguments`, read off its
-checked forwarding-call node's `InstantiatedArguments` adjustment), so the elaborator binds the member's default
+checked forwarding-call op's `CheckedCallee::instantiated_args`), so the elaborator binds the member's default
 function from the wrapper's binders. Defaults are
 inherited per overload; an explicit struct method suppresses the default of
 its own parameter shape (upstream suppresses only by satisfaction, R570), and
@@ -4015,8 +4024,8 @@ operator has a reflected form, `b.__rop__(a)` (comparisons have none), and
 `-x`/`~x` is `x.__neg__()`/`x.__invert__()`. Selection is the method call's
 (`infer_operator_method_call`, which answers `None` without recording
 anything when no candidate takes the operands, as upstream's speculative
-`lookupAndResolve` does), so the operator records the whole `SelectedCall`
-contract: its receiver convention, its raise effect, and its right operand
+`lookupAndResolve` does), so the operator records the whole selected
+contract (`CheckedCallee::contract`): its receiver convention, its raise effect, and its right operand
 typed and converted by the selected parameter, so a display or a
 leading-dot operand there is built as that parameter's type. MIR lowers it
 through the spelled call's own lowering (`ordinary_method_call`; a reflected
@@ -4252,8 +4261,9 @@ the lifting path can preserve their selected identities safely.
 
 The important architecture point is that overload selection is static. The VM
 does not inspect runtime value tags to choose between same-arity candidates.
-The checker records the result on the checked node as `ResolveCallable` or the
-full `SelectedCall` adjustment; recursively checked HIR carries it into MIR,
+The checker records the result on the checked op's callee
+(`CheckedCallee`: its resolved `target`, or the full selected `contract`), as
+upstream's `kgen.call @callee<…>` carries it; HIR carries it into MIR,
 which preserves the selected callee through execution. A source-span map remains
 only for compatibility queries and is not a semantic lowering input.
 
@@ -5240,7 +5250,7 @@ reading the instruction's results; inlining and its folds may turn the
 region's raise into a break, the handler of a `try` they elide, or an
 `if` selecting a result's value. A call raising a type other than the one
 its context propagates carries the checker's conversion
-(`SemanticAdjustment::RaiseConversion`, recorded by
+(`CheckedCallee::raise_conversion`, recorded by
 `Checker::require_call_error` from the context type's `@implicit`
 initializers): its edge writes a slot of its own (`$edge_error<N>`), and
 its region moves the error out of it and calls that initializer on it
@@ -5530,7 +5540,7 @@ the instance. Elaborated MIR carries no value members.
 A generic `def` call carries the compile-time arguments the checker solved,
 in declaration order and in the caller's binder scope
 (`MirInstr::Call::instantiated_args`, text schema 1.13, from
-`SemanticAdjustment::InstantiatedArguments`). The elaborator binds the
+the call op's `CheckedCallee::instantiated_args`). The elaborator binds the
 callee's own parameters from them alone, substituted under the enclosing
 instance's bindings (`infer_call`, `bind_instantiated_arguments`,
 `mono/infer.rs`); it reads no operand, result, pack, or keyword type, as
@@ -5816,7 +5826,7 @@ binds the caller's storage. MIR emits `Forward` for a whole-slot `x^` its
 consumer binds `OperandBinding::Owned` (`Flatten::bind_operand`): an
 argument, a receiver, or an operator operand whose call's selected callee
 declares a regular owned parameter for it, read off the call's checked
-contract or its `SemanticAdjustment::CallConventions`
+contract or its `CheckedCallee::conventions`
 (`Flatten::bind_call_operands`), an element an owning (`var *xs`)
 collector gathers, so the pack holds the caller's storage as upstream's
 owned `VariadicList` does, a discarded transfer (`_ = x^`, `x^` as a
@@ -6134,8 +6144,8 @@ nested declaration folds those facts into its concrete callable environment.
 At every direct, indirect, method, constructor, or nominal subscript call, the
 checker collects the concrete environment accesses of both the callee and
 non-escaping callable arguments into
-`SemanticAdjustment::CallableCaptureAccesses`. Checked HIR keeps that
-adjustment; MIR maps stable owners to local places and stores the result on the
+`CheckedCallee::capture_accesses`, the call op's own attribute. Checked HIR
+keeps that op; MIR maps stable owners to local places and stores the result on the
 call instruction as `capture_accesses`. Verification checks the typed call,
 and persistent-loan analysis treats each entry as an access only for the call's
 duration. This is why a mutable closure invocation conflicts with a live alias
@@ -7451,7 +7461,7 @@ current Mojo:
   effective convention (`CheckedCallContract::arguments`, a collector's
   for each element it gathers) and its receiver's, and a call that records
   no contract — a free function's, a construction's, a builtin's, a
-  `not`'s — records `SemanticAdjustment::CallConventions`
+  `not`'s — records `CheckedCallee::conventions`
   (`record_call_conventions`, `record_operand_convention` in
   `checker/places.rs`). Lowering binds each operand by it before lowering
   it (`Flatten::bind_call_operands`, `OperandBinding`), and
@@ -7526,7 +7536,7 @@ current Mojo:
   (`Node::is_fresh_temporary`), for this binding and for a field read off it.
 - A subscript is its getter's call, so its value category comes from the
   selected getter, not the bracket syntax: over a by-value `__getitem__`
-  (`-> T`, a `SelectedCall` whose `reference_result` is `None`) `b[i]` is
+  (`-> T`, a selected contract whose `reference_result` is `None`) `b[i]` is
   an owned temporary, as upstream. The checker's `Checker::designates_place`
   (`checker/places.rs`) answers place-ness from that fact for every
   consumer that asks whether a value is a place — the read-temporary and
@@ -10074,8 +10084,8 @@ trait's `_Self` and the requirement's own.
 a method call or a subscript, from the trait member's declaration when the
 requirement has a body, else from the requirement the bound declares
 (`DefaultedCallee`), binding the requirement's own binders to the
-compile-time arguments the call solved (the `InstantiatedArguments` the
-check records at a call through a bound, else the recorded expression over
+compile-time arguments the call solved (the `CheckedCallee::instantiated_args`
+the check records at a call through a bound, else the recorded expression over
 the caller's binders, else the constant its register holds, else the
 binder's default) and the `_Self` of the trait declaring the member or
 requirement to the receiver (`requirement_self_bindings`). Every checked

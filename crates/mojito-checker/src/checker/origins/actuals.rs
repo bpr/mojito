@@ -523,9 +523,9 @@ impl Checker {
     /// lends it mutably when any `ref` argument does, a parameter constant
     /// immutably, and a literal, a display, a view result, a pointer, or a
     /// call with environment accesses mutably. An occurrence that is any
-    /// other operation (a resolved callable, a variant op) is not
-    /// materialized: the borrow is rejected, and a caller probing for a
-    /// place falls back from the rejection.
+    /// other operation (a variant op) is not materialized: the borrow is
+    /// rejected, and a caller probing for a place falls back from the
+    /// rejection.
     pub(in crate::checker) fn materialize_borrow_owner(
         &self,
         expr: &Expr,
@@ -550,6 +550,7 @@ impl Checker {
                 Some(true)
             }
             (None, Some(ImplicitOp::Materialize { .. })) => Some(true),
+            (None, _) if record.call_capture_accesses.is_some() => Some(true),
             (None, _) => None,
             (Some(SemanticAdjustment::BorrowRefArguments { arguments }), _) => {
                 Some(arguments.iter().any(|(_, mutable)| *mutable))
@@ -558,8 +559,7 @@ impl Checker {
                 Some(
                     SemanticAdjustment::BorrowViewResult { .. }
                     | SemanticAdjustment::ConstructCollection { .. }
-                    | SemanticAdjustment::ConstructArrayLiteral { .. }
-                    | SemanticAdjustment::CallableCaptureAccesses { .. },
+                    | SemanticAdjustment::ConstructArrayLiteral { .. },
                 ),
                 _,
             ) => Some(true),

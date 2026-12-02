@@ -134,7 +134,7 @@ impl Checker {
     /// Record the conventions `site`, a call that records no contract,
     /// binds its arguments by: each bound slot's effective convention, and
     /// a gathering collector's for each element it gathers
-    /// ([`SemanticAdjustment::CallConventions`]), with what each bound
+    /// ([`mojito_checked::checked::CheckedCallee::conventions`]), with what each bound
     /// slot's declaration says of it (`declared`).
     pub(super) fn record_call_conventions(
         &self,
@@ -284,7 +284,7 @@ impl Checker {
     /// source as the copy initializer's `read` parameter, and a builtin
     /// standing for a library function (`input`, `abort`) its argument as
     /// that function's `read` parameter
-    /// ([`SemanticAdjustment::CallConventions`]).
+    /// ([`mojito_checked::checked::CheckedCallee::conventions`]).
     pub(super) fn record_operand_convention(
         &self,
         site: &SourceSpan,

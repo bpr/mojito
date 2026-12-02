@@ -1464,11 +1464,7 @@ impl Checker {
         span: SourceSpan,
         captures: &[mojito_types::origin::CaptureOrigin],
     ) {
-        self.record_at(span).adjustment = Some(Box::new(
-            mojito_checked::checked::SemanticAdjustment::CallableCaptureAccesses {
-                captures: captures.to_vec(),
-            },
-        ));
+        self.record_at(span).call_capture_accesses = Some(captures.to_vec());
     }
 
     fn record_call_environment_effects(

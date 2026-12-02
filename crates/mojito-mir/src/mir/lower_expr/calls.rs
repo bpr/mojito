@@ -588,7 +588,7 @@ impl<'a> Flatten<'a> {
             let expression = expression.named_value().unwrap_or(expression);
             // A closure argument is either a binding naming a nested def or a
             // lambda expression materialized in place.
-            let (CheckedOp::Identifier(_) | CheckedOp::Lambda { .. }) = expression.op() else {
+            let (CheckedOp::Identifier(..) | CheckedOp::Lambda { .. }) = expression.op() else {
                 continue;
             };
             let Some(info) = self.nested_info(expression) else {

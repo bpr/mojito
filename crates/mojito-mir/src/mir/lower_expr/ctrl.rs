@@ -1089,7 +1089,7 @@ impl<'a> Flatten<'a> {
         }
         let place = (matches!(
             operand.op(),
-            CheckedOp::Identifier(_) | CheckedOp::Member { .. } | CheckedOp::Index { .. }
+            CheckedOp::Identifier(..) | CheckedOp::Member { .. } | CheckedOp::Index { .. }
         ) || operand.variant_projection().is_some())
             && !operand.is_fresh_temporary();
         if place && !first {
@@ -1568,7 +1568,7 @@ fn display_adjustments(node: &CheckedExpr) -> impl Iterator<Item = &SemanticAdju
 /// which reading again evaluates nothing.
 fn is_field_chain(node: Node<'_>) -> bool {
     match node.op() {
-        CheckedOp::Identifier(_) => true,
+        CheckedOp::Identifier(..) => true,
         CheckedOp::Member { .. } => node.member_object().is_some_and(is_field_chain),
         _ => false,
     }

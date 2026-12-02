@@ -3,7 +3,8 @@ use mojito::checked::{CheckedOp, CheckedStmtOp, ImplicitOp, WalkResult, Walked};
 use mojito::{Compiler, CompilerError, SemanticAdjustment, ValueCategory};
 
 /// The callable the check resolved each node of `checked` to, by the
-/// occurrence the node was checked at: its `ResolveCallable` attribute.
+/// occurrence the node was checked at: the target of the callee its op
+/// applies.
 fn resolved_callables(
     checked: &mojito::checked::CheckedProgram,
 ) -> std::collections::HashMap<mojito::SourceSpan, String> {
@@ -11,14 +12,8 @@ fn resolved_callables(
         .expressions()
         .iter()
         .filter_map(|node| {
-            node.adjustments
-                .iter()
-                .find_map(|adjustment| match adjustment {
-                    mojito::SemanticAdjustment::ResolveCallable(target) => {
-                        Some((node.location(), target.clone()))
-                    }
-                    _ => None,
-                })
+            let target = node.op.callee()?.target.clone()?;
+            Some((node.location(), target))
         })
         .collect()
 }
@@ -34,7 +29,7 @@ fn compiler_driver_runs_the_authoritative_pipeline() {
     // A module constant is a parameter expression, not a module binding:
     // its read in `main` is the parameter value the check bound.
     assert!(program.checked().expressions().iter().any(|expression| {
-        matches!(&expression.op, mojito::checked::CheckedOp::Identifier(name) if name == "n")
+        matches!(&expression.op, mojito::checked::CheckedOp::Identifier(name, _) if name == "n")
             && expression
                 .adjustments
                 .iter()
@@ -166,9 +161,9 @@ fn checked_boundary_carries_types_categories_edges_and_adjustments() {
             && node.category == ValueCategory::Place
     }));
     assert!(expressions.iter().any(|node| {
-        node.adjustments
-            .iter()
-            .any(|adjustment| matches!(adjustment, SemanticAdjustment::ResolveCallable(_)))
+        node.op
+            .callee()
+            .is_some_and(|callee| callee.target.is_some())
     }));
     assert!(
         expressions

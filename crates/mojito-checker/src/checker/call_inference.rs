@@ -1261,12 +1261,8 @@ impl Checker {
         if indirect_target.is_some() && matches!(contract.kind(), TyKind::GenericFunc(_)) {
             let (contract, arguments) =
                 self.instantiate_generic_callable_value(name, contract, param_args)?;
-            self.record_at(span.clone()).adjustment = Some(Box::new(
-                mojito_checked::checked::SemanticAdjustment::InstantiatedCallableContract {
-                    contract,
-                    arguments,
-                },
-            ));
+            self.record_at(span.clone()).instantiated_callable_contract =
+                Some((contract, arguments));
         }
         super::type_resolution::reject_trait_callable_call(&ty)?;
         let (ret, _, error, _, _, attributes, ty) = self.infer_callable_ty(

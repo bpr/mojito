@@ -8,6 +8,22 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A call's selected callee is now the call op's own attribute,
+  `CheckedCallee`, which the seal sets from the call's facts, as
+  upstream's `kgen.call @callee<…>` carries its callee and parameter
+  application as attributes. It holds the resolved target, the selected
+  contract, the solved compile-time application, a parameterized method's
+  declarations, a generic callable value's contract, the argument
+  conventions, the environment accesses, and the raised error's
+  conversion. `Call`, `Invoke`, and `MethodCall` carry it, and so do the
+  ops upstream emits as calls (an operator's dunder, a subscript's
+  accessor, a display's constructor) and a function or method named as a
+  value. The eight adjustments `ResolveCallable`, `SelectedCall`,
+  `InstantiatedArguments`, `ParameterizedMethodCall`,
+  `InstantiatedCallableContract`, `CallConventions`,
+  `CallableCaptureAccesses`, and `RaiseConversion` are gone. Output is
+  unchanged. The package format is `mojito-package 309` (R2718).
+
 - The variant storage operations are now the op of the node that spells
   them, `CheckedOp::Variant { op: VariantOp, operands, result }`,
   installed in place of the call or subscript as upstream works its

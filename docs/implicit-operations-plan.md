@@ -3,7 +3,8 @@
 **Status:** plan recorded 2026-11-29 at `403f3f4a9`, after Redesign C's
 first half (R764–R769, R2567–R2579) and Redesign B (B1–B3) landed. C2a
 (R2709), C2b (R2710), C2c (R2711), C2d (R2712), C2e (R2713), C2f
-(R2714), and C2i (R2717) landed 2026-12-01; no other slice has. The scheduled tasks are on
+(R2714), C2g (R2715), C2h (R2716), C2i (R2717), and C2j (R2718)
+landed 2026-12-01; no other slice has. The scheduled tasks are on
 [`docs/roadmap.md`](roadmap.md)'s `mojo-shape` track, R2709–R2723, one
 entry per slice below, chained by their Depends bullets. This document is
 their design record. Update it as slices land.
@@ -336,9 +337,10 @@ byte-identical. As built:
   materializes it again (`Checker::record_param_read`), as the owner
   went with the `ParamValue` record that carried it, and a read a slot
   holds is a place, not a value (`is_param_value_read`).
-- A borrow of an occurrence that is another operation (a resolved
-  callable, a variant op) is still rejected, as before: one library probe
-  relies on falling back from that rejection.
+- A borrow of an occurrence that is another operation (a variant op) is
+  still rejected, as before: one library probe relies on falling back
+  from that rejection. A static call's result (`Self.__arch()`) is
+  borrowed as any call's since C2j.
 
 - Deletes `MaterializeBorrowSource`, and the `materialized` field of
   every other variant and op that carries one: `MaterializeLiteral`'s op,
@@ -626,6 +628,38 @@ byte-identical. As built:
   shuffle/insert fixtures.
 
 ### C2j. The call op carries its callee record (R2718)
+
+Landed 2026-12-01. `emit-mir` of 3434 of the 3461 corpus fixtures is
+byte-identical, and the other 27 differ only by one library owner number
+(below). As built:
+
+- `CheckedCallee` holds `target`, `contract`, `instantiated_args`,
+  `param_decls`, `callable_contract`, `conventions`, `capture_accesses`,
+  and `raise_conversion`, each `None` where the check decided nothing.
+  The seal sets it from the facts (`node_callee`) as
+  `selected: Option<Box<CheckedCallee>>`; the field is not named
+  `callee` because `Invoke` already names its callee node so.
+- The survey found the eight records on more ops than the three calls:
+  an operator's dunder (`Infix`, `Prefix`), a subscript's accessor
+  (`Index`, `Slice`, `MultiIndex`), a display's constructor (`ListLit`,
+  `TupleLit`, `BraceLit`), and a function or bound method named as a
+  value (`Identifier`, `Member`). Each is a call or a symbol reference
+  upstream, so each carries the field too (`CheckedOp::callee`).
+- `InstantiatedCallableContract` and `CallableCaptureAccesses` were
+  written into the single `NodeFacts::adjustment` slot; they are facts of
+  their own now (`instantiated_callable_contract`,
+  `call_capture_accesses`). A type receiver's static call target
+  (`type_receivers.rs`) is an `overload_target` fact.
+- So a static call's result is no longer an "other operation" to
+  `materialize_borrow_owner`: an overload probe of
+  `StaticString(Self.__arch())` (`std/sys/info.mojo`) now mints the
+  argument a temporary owner before falling back to the overload it
+  selected before. The owner is never used, but every later library
+  owner number moves up by one, which is the whole of the 27 fixtures'
+  MIR difference.
+- `CheckedProgram::retarget_call` retargets the op's callee
+  (`CheckedCallee::retarget`).
+- The package format is `mojito-package 309`.
 
 - Deletes `ResolveCallable`, `SelectedCall`, `InstantiatedArguments`,
   `ParameterizedMethodCall`, `InstantiatedCallableContract`,

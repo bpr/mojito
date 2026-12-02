@@ -765,7 +765,7 @@ impl<'a> Flatten<'a> {
     /// (`counter += 2` → `counter.__iadd__(2)`), a `mut self` method that mutates
     /// the receiver in place. Returns `false` for native scalar targets, which
     /// keep the builtin `BinOp` read-modify-write. The selected contract rides the
-    /// place node's `SelectedCall` adjustment, so this reuses the ordinary
+    /// place op's callee contract, so this reuses the ordinary
     /// method-call machinery — `lower_call_receiver` commits the mutation through
     /// the receiver place (var slot, alias, pointer, or reference handle) exactly
     /// as any other `mut self` call.
@@ -1983,7 +1983,7 @@ impl<'a> Flatten<'a> {
         if let Some(place) = self.walrus_destinations.get(&node.id()) {
             return Some(place.clone());
         }
-        let place = if let CheckedOp::Identifier(name) = target.op() {
+        let place = if let CheckedOp::Identifier(name, _) = target.op() {
             self.outside_call_setup(|this| this.walrus_name_store(value, target.checked, name));
             self.pure_field_place(target)
         } else {
@@ -2938,7 +2938,7 @@ impl<'a> Flatten<'a> {
                     && (value.reference_result().is_some()
                         || !(matches!(
                             value.op(),
-                            CheckedOp::Identifier(_)
+                            CheckedOp::Identifier(..)
                                 | CheckedOp::Member { .. }
                                 | CheckedOp::Index { .. }
                         ) || value.variant_projection().is_some()))
@@ -4127,7 +4127,7 @@ impl<'a> Flatten<'a> {
             return None;
         };
         let argument = self.checked.expression(*argument)?;
-        let CheckedOp::Identifier(local) = &argument.op else {
+        let CheckedOp::Identifier(local, _) = &argument.op else {
             return None;
         };
         if name != "_mojito_keep_alive" {
