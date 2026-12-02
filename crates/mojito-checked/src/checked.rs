@@ -257,30 +257,40 @@ pub struct CheckedCallContract {
     pub refined_bound: Option<Vec<String>>,
 }
 
-/// The operation selected for `receiver[index] OP= rhs`.
+/// The accessor pair a nominal subscript a store writes applies.
+///
+/// The subscript is the place of `receiver[index] OP= rhs`, or of
+/// `receiver[index] = value` through a mutable-reference `__getitem__`, as
+/// upstream's `SubscriptDLValue` holds its `__getitem__` and `__setitem__`.
 ///
 /// A value-returning getter is followed by a setter, while a mutable-reference
 /// getter writes the computed result directly through that handle and
 /// therefore has no setter. In either case the receiver and indices are
-/// evaluated only once.
+/// evaluated only once. The in-place dunder an augmented store calls on the
+/// element is the statement's own ([`CheckedStmtOp::AugAssign`]).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct CheckedAugmentedSubscript {
+pub struct CheckedSubscriptStore {
     pub getter: CheckedCallContract,
     /// Absent exactly when `getter.reference_result` is mutable and lowering
     /// finishes through the getter's handle instead of invoking `__setitem__`.
     /// Present, it receives the getter's updated result by its value
     /// parameter's convention: taken when owned, read in place when `read`.
     pub setter: Option<CheckedCallContract>,
-    /// In-place dunder selected on the element type when it is a user-defined
-    /// value (`c[i] += v` → `element.__iadd__(v)`). Lowering applies this
-    /// `mut self` call to the referent through a reference getter's handle, or
-    /// to a value getter's result in its call-result slot before the setter.
-    /// `None` for a native scalar element, whose operator step stays a `BinOp`
-    /// read-modify-write.
-    pub inplace: Option<CheckedCallContract>,
     /// Ordinary value type read from the getter (the referent for `ref` results).
     pub operand_ty: Ty,
     pub result_ty: Ty,
+}
+
+/// The accessors a nominal subscript used as a place applies, its op's own
+/// attribute ([`CheckedOp::subscript_lvalue`]), as upstream's
+/// `SubscriptDLValue` is loaded and stored through them.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum CheckedSubscriptLValue {
+    /// The place a store writes ([`CheckedSubscriptStore`]).
+    Store(CheckedSubscriptStore),
+    /// The place a value getter's result is written back to
+    /// ([`CheckedSubscriptWriteBack`]).
+    WriteBack(CheckedSubscriptWriteBack),
 }
 
 /// The accessor pair through which a value `__getitem__`'s result, used as
@@ -422,8 +432,7 @@ pub struct GenericInstantiation {
 pub struct IterationProtocol {
     pub mode: IterationMode,
     /// Target convention and result-category adaptation, filled once the
-    /// checker has combined this source protocol with its loop target. Boxed to
-    /// keep `SemanticAdjustment::Iterate` compact.
+    /// checker has combined this source protocol with its loop target.
     pub binding: Option<Box<CheckedIterationBinding>>,
     /// Concrete borrowed collection storage retained by this iteration.  The
     /// checker records the canonical owner identity and interior generation;
@@ -1394,34 +1403,7 @@ pub enum SemanticAdjustment {
     /// construct the type the compile-time expression `ty` denotes, through
     /// the `Defaultable` initializer a `conforms_to` arm proved of it. The
     /// elaborator writes the closed type's default construction.
-    ConstructType {
-        ty: Ty,
-    },
-    /// Complete two-call contract for an augmented nominal subscript. The
-    /// place op's own callee contract ([`CheckedCallee::contract`]) is the
-    /// setter for consumers that only inspect assignment syntax; MIR uses
-    /// this record as the authoritative pair.
-    AugmentedSubscript(Box<CheckedAugmentedSubscript>),
-    /// Accessor pair writing back a value getter's result used as a mutable
-    /// place ([`CheckedSubscriptWriteBack`]).
-    SubscriptWriteBack(Box<CheckedSubscriptWriteBack>),
-    /// In-place dunder selected for `place OP= rhs` on a user-defined value
-    /// (`counter += 2` → `counter.__iadd__(2)`). The contract carries the
-    /// `mut self` receiver, argument conventions/conversions, effects, and raising
-    /// type; MIR emits a receiver-committing method call instead of a `BinOp`
-    /// read-modify-write. Absent for native scalar operands, which keep the
-    /// builtin operator path.
-    AugmentedInPlace {
-        call: Box<CheckedCallContract>,
-    },
-    /// Exact per-element extraction selected for one tuple-unpacking RHS. The
-    /// unpack syntax has no source `Index` child nodes, so checking carries the
-    /// synthetic result type, concrete accessor, and reference-return contract
-    /// explicitly instead of asking MIR to reconstruct them from a nominal
-    /// type name.
-    TupleUnpack {
-        elements: Vec<CheckedTupleUnpackElement>,
-    },
+    ConstructType { ty: Ty },
     /// A conditional expression whose condition is a parameter value:
     /// lowering builds upstream's `hlcf.comptime.if`, its condition the
     /// recorded `ComptimeCondition`'s value, so the elaborator keeps the
@@ -1470,7 +1452,6 @@ pub enum SemanticAdjustment {
         operation: Option<Box<Self>>,
         application: mojito_types::param_expr::ParamExpr,
     },
-    Iterate(IterationProtocol),
     /// A compile-time query read as a runtime value — `Ts.length`,
     /// `len(Ts)`, or `Ts.contains[X]()` of a `def`'s own pack — lowered as a
     /// constant of the parameter expression, which the elaborator folds per
@@ -1513,10 +1494,7 @@ pub enum SemanticAdjustment {
     /// constructor. MIR lowers this as one nominal constructor call carrying
     /// the element registers and the concrete `length` parameter argument;
     /// `constructor` is the exact lowered overload symbol.
-    ConstructArrayLiteral {
-        target: Ty,
-        constructor: String,
-    },
+    ConstructArrayLiteral { target: Ty, constructor: String },
     /// The `comptime assert` of the builtin `SIMD` dunder or constructor
     /// this node applies (`__lt__`'s `Self.length == 1`, or the implicit
     /// `Bool` to `SIMD[DType.bool, n]` conversion's), judged per reached
@@ -1538,9 +1516,7 @@ pub enum SemanticAdjustment {
     /// construction its own facts; the checked arena hands HIR the
     /// construction in the sugar's place. `construction` is the emitted
     /// node of the construction, as an op names its operand's value.
-    SpelledConstruction {
-        construction: CheckedNodeId,
-    },
+    SpelledConstruction { construction: CheckedNodeId },
     /// How each of a subscript's arguments is built. `None` denotes an
     /// ordinary index; `Some` denotes a slice literal and the parameter it
     /// binds ([`CheckedSliceLiteral`]).
@@ -1899,11 +1875,15 @@ pub enum CheckedOp {
     /// type-keyed subscript (`v[Int]` on the bundled `Variant`), the
     /// attribute the check bound as its accessor's compile-time argument,
     /// as upstream's `v.__getitem_param__[Int]()` carries it.
+    ///
+    /// `lvalue` is the accessor pair a nominal subscript used as a place
+    /// applies, as upstream's `SubscriptDLValue` carries its accessors.
     Index {
         object: CheckedNodeId,
         index: CheckedParamArg,
         result: ResultConvention,
         selected: Option<Box<CheckedCallee>>,
+        lvalue: Option<Box<CheckedSubscriptLValue>>,
     },
     Spread(CheckedNodeId),
     /// A `^` of `value`, as upstream's `emitTransfer`: how it takes its
@@ -1975,6 +1955,7 @@ pub enum CheckedOp {
         rest: Vec<(InfixOp, CheckedNodeId)>,
         links: Vec<CheckedCompareLink>,
     },
+    /// A sliced subscript; `lvalue` as [`CheckedOp::Index`]'s.
     Slice {
         object: CheckedNodeId,
         lower: Option<CheckedNodeId>,
@@ -1982,12 +1963,15 @@ pub enum CheckedOp {
         step: Option<CheckedNodeId>,
         result: ResultConvention,
         selected: Option<Box<CheckedCallee>>,
+        lvalue: Option<Box<CheckedSubscriptLValue>>,
     },
+    /// A multi-argument subscript; `lvalue` as [`CheckedOp::Index`]'s.
     MultiIndex {
         object: CheckedNodeId,
         args: Vec<CheckedSubscriptArg>,
         result: ResultConvention,
         selected: Option<Box<CheckedCallee>>,
+        lvalue: Option<Box<CheckedSubscriptLValue>>,
     },
     TString {
         parts: Vec<CheckedTStringPart>,
@@ -2175,6 +2159,30 @@ impl CheckedOp {
     pub fn with_callee(mut self, callee: Option<Box<CheckedCallee>>) -> Self {
         if let Some(selected) = self.callee_slot() {
             *selected = callee;
+        }
+        self
+    }
+
+    /// The accessor pair a subscript used as a place applies
+    /// ([`CheckedSubscriptLValue`]).
+    pub fn subscript_lvalue(&self) -> Option<&CheckedSubscriptLValue> {
+        match self {
+            Self::Index { lvalue, .. }
+            | Self::Slice { lvalue, .. }
+            | Self::MultiIndex { lvalue, .. } => lvalue.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// The subscript applying `accessors` as a place; any other op
+    /// unchanged.
+    #[must_use]
+    pub fn with_subscript_lvalue(mut self, accessors: Option<Box<CheckedSubscriptLValue>>) -> Self {
+        if let Self::Index { lvalue, .. }
+        | Self::Slice { lvalue, .. }
+        | Self::MultiIndex { lvalue, .. } = &mut self
+        {
+            *lvalue = accessors;
         }
         self
     }
@@ -2487,6 +2495,7 @@ impl CheckedOp {
                 index,
                 result,
                 selected,
+                lvalue,
             } => {
                 let object = map.expression(*object);
                 Self::Index {
@@ -2494,6 +2503,7 @@ impl CheckedOp {
                     index: index.map_operands(map),
                     result: *result,
                     selected: selected.clone(),
+                    lvalue: lvalue.clone(),
                 }
             }
             Self::Call {
@@ -2582,25 +2592,7 @@ impl CheckedOp {
             } => {
                 let clauses = clauses
                     .iter()
-                    .map(|clause| match clause {
-                        CheckedComprehensionClause::For {
-                            var,
-                            binding,
-                            iter,
-                            unpack,
-                        } => CheckedComprehensionClause::For {
-                            var: var.clone(),
-                            binding: *binding,
-                            iter: map.expression(*iter),
-                            unpack: unpack.as_ref().map(|unpack| CheckedComprehensionUnpack {
-                                target: unpack.target.map_operands(map),
-                                value: map.expression(unpack.value),
-                            }),
-                        },
-                        CheckedComprehensionClause::If(condition) => {
-                            CheckedComprehensionClause::If(map.expression(*condition))
-                        }
-                    })
+                    .map(|clause| clause.map_operands(map))
                     .collect();
                 Self::Comprehension {
                     kind: *kind,
@@ -2636,6 +2628,7 @@ impl CheckedOp {
                 step,
                 result,
                 selected,
+                lvalue,
             } => Self::Slice {
                 object: map.expression(*object),
                 lower: optional(map, lower),
@@ -2643,15 +2636,18 @@ impl CheckedOp {
                 step: optional(map, step),
                 result: *result,
                 selected: selected.clone(),
+                lvalue: lvalue.clone(),
             },
             Self::MultiIndex {
                 object,
                 args,
                 result,
                 selected,
+                lvalue,
             } => Self::MultiIndex {
                 result: *result,
                 selected: selected.clone(),
+                lvalue: lvalue.clone(),
                 object: map.expression(*object),
                 args: args
                     .iter()
@@ -2917,14 +2913,44 @@ impl CheckedSubscriptArg {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum CheckedComprehensionClause {
     /// `for var in iter`; a destructuring target binds the hidden `var`
-    /// and `unpack` distributes it to the target's leaves.
+    /// and `unpack` distributes it to the target's leaves. `protocol` is
+    /// the iteration protocol the check resolved for `iter`, as a `for`
+    /// statement's ([`CheckedStmtOp::For`]).
     For {
         var: String,
         binding: BindingMode,
         iter: CheckedNodeId,
         unpack: Option<CheckedComprehensionUnpack>,
+        protocol: Option<Box<IterationProtocol>>,
     },
     If(CheckedNodeId),
+}
+
+impl CheckedComprehensionClause {
+    /// The clause with each operand node replaced by `map`'s.
+    #[must_use]
+    pub fn map_operands(&self, map: &mut dyn NodeMap) -> Self {
+        match self {
+            Self::For {
+                var,
+                binding,
+                iter,
+                unpack,
+                protocol,
+            } => Self::For {
+                var: var.clone(),
+                binding: *binding,
+                iter: map.expression(*iter),
+                unpack: unpack.as_ref().map(|unpack| CheckedComprehensionUnpack {
+                    target: unpack.target.map_operands(map),
+                    value: map.expression(unpack.value),
+                    elements: unpack.elements.clone(),
+                }),
+                protocol: protocol.clone(),
+            },
+            Self::If(condition) => Self::If(map.expression(*condition)),
+        }
+    }
 }
 
 /// A comprehension clause's destructuring of its hidden binder: the
@@ -2933,6 +2959,8 @@ pub enum CheckedComprehensionClause {
 pub struct CheckedComprehensionUnpack {
     pub target: CheckedTarget,
     pub value: CheckedNodeId,
+    /// As [`CheckedStmtOp::Destructure`]'s `elements`.
+    pub elements: Vec<CheckedTupleUnpackElement>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -3007,21 +3035,37 @@ pub enum CheckedStmtOp {
         name: String,
         value: CheckedNodeId,
     },
+    /// `name = value`. `invalidations` are the store's write effects: the
+    /// interior generations replacing the binding's value (or, through a
+    /// `ref` binding, its referent's) makes stale, which take effect after
+    /// the value is evaluated, as upstream's store follows its value.
     Assign {
         name: String,
         value: CheckedNodeId,
+        invalidations: Vec<InteriorInvalidation>,
     },
+    /// `place OP= value`. `inplace` is the in-place dunder the check
+    /// selected on a user-defined value (`counter += 2` is
+    /// `counter.__iadd__(2)`, `c[i] += v` the element's), the call upstream's
+    /// `emitAugAssign` makes on the loaded lvalue: it carries the `mut self`
+    /// receiver, argument conventions and conversions, effects, and raising
+    /// type. `None` for a native scalar, which keeps the builtin operator's
+    /// read-modify-write.
     AugAssign {
         place: CheckedNodeId,
         op: InfixOp,
         value: CheckedNodeId,
+        inplace: Option<Box<CheckedCallContract>>,
     },
     /// A destructuring assignment: the value's pieces go to the target's
-    /// leaves. The value node carries the extraction plan
-    /// ([`SemanticAdjustment::TupleUnpack`]).
+    /// leaves. `elements` is the exact per-element extraction the check
+    /// selected for the value: the unpack syntax has no `Index` node per
+    /// element, so each element's synthetic result type, accessor, and
+    /// reference-return contract is the statement's own.
     Destructure {
         target: CheckedTarget,
         value: CheckedNodeId,
+        elements: Vec<CheckedTupleUnpackElement>,
     },
     SetPlace {
         place: CheckedNodeId,
@@ -3090,12 +3134,17 @@ pub enum CheckedStmtOp {
         cases: Vec<CheckedMatchCase>,
         emission: MatchEmission,
     },
+    /// `for var in iter`, and the iteration protocol the check resolved
+    /// for `iter` (`None` only on an emitted op the seal has not shaped),
+    /// as upstream's `emitForStmt` calls the `__iter__` and `__next__` it
+    /// selected.
     For {
         var: String,
         binding: BindingMode,
         iter: CheckedNodeId,
         body: Vec<CheckedStmtId>,
         orelse: Option<Vec<CheckedStmtId>>,
+        protocol: Option<Box<IterationProtocol>>,
     },
     Return(Option<CheckedNodeId>),
     Raise(CheckedNodeId),
@@ -3144,7 +3193,7 @@ impl CheckedStmtOp {
             Self::AugAssign { place, value, .. } | Self::SetPlace { place, value } => {
                 vec![*place, *value]
             }
-            Self::Destructure { target, value } => {
+            Self::Destructure { target, value, .. } => {
                 target.expressions().into_iter().chain([*value]).collect()
             }
             Self::Match { cases, .. } => cases
@@ -3333,18 +3382,34 @@ impl CheckedStmtOp {
                 name: name.clone(),
                 value: map.expression(*value),
             },
-            Self::Assign { name, value } => Self::Assign {
+            Self::Assign {
+                name,
+                value,
+                invalidations,
+            } => Self::Assign {
                 name: name.clone(),
                 value: map.expression(*value),
+                invalidations: invalidations.clone(),
             },
-            Self::AugAssign { place, op, value } => Self::AugAssign {
+            Self::AugAssign {
+                place,
+                op,
+                value,
+                inplace,
+            } => Self::AugAssign {
                 place: map.expression(*place),
                 op: *op,
                 value: map.expression(*value),
+                inplace: inplace.clone(),
             },
-            Self::Destructure { target, value } => Self::Destructure {
+            Self::Destructure {
+                target,
+                value,
+                elements,
+            } => Self::Destructure {
                 target: target.map_operands(map),
                 value: map.expression(*value),
+                elements: elements.clone(),
             },
             Self::SetPlace { place, value } => Self::SetPlace {
                 place: map.expression(*place),
@@ -3477,12 +3542,14 @@ impl CheckedStmtOp {
                 iter,
                 body,
                 orelse,
+                protocol,
             } => Self::For {
                 var: var.clone(),
                 binding: *binding,
                 iter: map.expression(*iter),
                 body: block(map, body),
                 orelse: optional_block(map, orelse),
+                protocol: protocol.clone(),
             },
             Self::Return(value) => Self::Return(value.map(|value| map.expression(value))),
             Self::Raise(value) => Self::Raise(map.expression(*value)),
@@ -6319,6 +6386,7 @@ pub(crate) fn expression_node(
     let op = op
         .with_result(result)
         .with_callee(node_callee(facts))
+        .with_subscript_lvalue(node_subscript_lvalue(facts))
         .with_projected_interior(facts.interior_reference.as_ref());
     CheckedExpr {
         id,
@@ -6557,24 +6625,18 @@ pub(crate) fn spelled_construction(
 }
 
 /// Give the node of a spelled sugar's construction what the sugar's
-/// `facts` record of its use, and the sugar's `lifted` lift. A `for` loop
-/// iterates the construction it spells, and a `comptime for` steps it. A
-/// binding the sugar initializes is initialized by its construction.
+/// `facts` record of its use, and the sugar's `lifted` lift. A `comptime
+/// for` steps the construction it spells. A binding the sugar initializes
+/// is initialized by its construction.
 pub(crate) fn apply_spelled(
     constructed: &mut CheckedExpr,
     facts: &NodeFacts,
     lifted: Option<SemanticAdjustment>,
 ) {
     let loops = facts
-        .iteration_protocol
+        .comptime_iteration
         .iter()
-        .map(|protocol| SemanticAdjustment::Iterate((**protocol).clone()))
-        .chain(
-            facts
-                .comptime_iteration
-                .iter()
-                .map(|iteration| SemanticAdjustment::ComptimeIteration(iteration.clone())),
-        );
+        .map(|iteration| SemanticAdjustment::ComptimeIteration(iteration.clone()));
     if constructed.binding_ty.is_none() {
         constructed.binding_ty.clone_from(&facts.binding_ty);
     }
@@ -6837,9 +6899,6 @@ fn node_adjustments(facts: &NodeFacts) -> Vec<SemanticAdjustment> {
             set_value_keyword: set_value_keyword.clone(),
         });
     }
-    if let Some(protocol) = &facts.iteration_protocol {
-        adjustments.push(SemanticAdjustment::Iterate((**protocol).clone()));
-    }
     if facts.comptime_conditional {
         adjustments.push(SemanticAdjustment::ComptimeConditional);
     }
@@ -6854,9 +6913,6 @@ fn node_adjustments(facts: &NodeFacts) -> Vec<SemanticAdjustment> {
             message: message.clone(),
         });
     }
-    if let Some(plan) = &facts.subscript_write_back {
-        adjustments.push(SemanticAdjustment::SubscriptWriteBack(plan.clone()));
-    }
     if let Some(operation) = facts.adjustment.as_deref() {
         adjustments.push(operation.clone());
         if let SemanticAdjustment::ComptimeApplication {
@@ -6866,11 +6922,6 @@ fn node_adjustments(facts: &NodeFacts) -> Vec<SemanticAdjustment> {
         {
             adjustments.push((**inner).clone());
         }
-    }
-    if let Some(elements) = &facts.tuple_unpack_plan {
-        adjustments.push(SemanticAdjustment::TupleUnpack {
-            elements: elements.clone(),
-        });
     }
     adjustments
 }
@@ -6897,6 +6948,24 @@ fn node_callee(facts: &NodeFacts) -> Option<Box<CheckedCallee>> {
         interior_reference: facts.interior_reference.clone(),
     };
     (!callee.is_empty()).then(|| Box::new(callee))
+}
+
+/// The accessor pair the check's `facts` at a subscript record it applies
+/// as a place, as the op's own attribute ([`CheckedSubscriptLValue`]).
+fn node_subscript_lvalue(facts: &NodeFacts) -> Option<Box<CheckedSubscriptLValue>> {
+    facts
+        .subscript_store
+        .as_deref()
+        .cloned()
+        .map(CheckedSubscriptLValue::Store)
+        .or_else(|| {
+            facts
+                .subscript_write_back
+                .as_deref()
+                .cloned()
+                .map(CheckedSubscriptLValue::WriteBack)
+        })
+        .map(Box::new)
 }
 
 /// Write `map` sorted by key, so a record encodes the same bytes in every
@@ -6987,12 +7056,18 @@ node_facts! {
         /// See [`CheckedCallee::callable_contract`].
         instantiated_callable_contract: (Ty, Vec<mojito_types::types::TyArg>),
         subscript_descriptor: (Vec<Option<CheckedSliceLiteral>>, Option<String>),
+        /// See [`CheckedStmtOp::For`]'s `protocol`.
         iteration_protocol: Box<IterationProtocol>,
         /// The protocol a `comptime for` steps the construction spelled
         /// for its iterable by (`seq.__iter__()`).
         comptime_iteration: Box<ComptimeIteration>,
-        /// See [`SemanticAdjustment::SubscriptWriteBack`].
+        /// See [`CheckedSubscriptLValue::WriteBack`].
         subscript_write_back: Box<CheckedSubscriptWriteBack>,
+        /// See [`CheckedSubscriptLValue::Store`].
+        subscript_store: Box<CheckedSubscriptStore>,
+        /// The in-place dunder an augmented store's place takes
+        /// ([`CheckedStmtOp::AugAssign`]'s `inplace`).
+        augmented_in_place: Box<CheckedCallContract>,
         /// The one operation record of the occurrence.
         adjustment: Box<SemanticAdjustment>,
         /// The op the check decided the occurrence is, which the seal
@@ -7013,6 +7088,7 @@ node_facts! {
         /// The reference a call returns by its `ref` result convention,
         /// which its value reads through ([`ImplicitOp::ReadReference`]).
         reference_result: mojito_types::origin::RefTy,
+        /// See [`CheckedStmtOp::Destructure`]'s `elements`.
         tuple_unpack_plan: Vec<CheckedTupleUnpackElement>,
         /// A destructuring statement's declared leaves, in its target's
         /// pre-order.

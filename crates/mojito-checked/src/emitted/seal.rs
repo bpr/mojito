@@ -4,7 +4,9 @@
 //! facts the check set on it afterwards. The seal composes the two into the
 //! op upstream's emitter would have left final: a call's parameters
 //! regrouped as its binder laid them out, a subscript's key and a type
-//! value's type from their facts, a declaration's symbol and signature from
+//! value's type from their facts, a loop's iteration protocol, a
+//! destructuring's per-element extraction, and an augmented store's
+//! in-place call from its operands' facts, a store's write effects, a declaration's symbol and signature from
 //! its sites, a `match`'s and a `case`'s plan, and the check's desugars
 //! spliced into every body. A spelled sugar's position holds its
 //! construction. Nodes are numbered post-order, each operand before the op
@@ -18,10 +20,11 @@ use crate::checked::{
     CheckedDef, CheckedDefaultWrapper, CheckedMatchCase, CheckedMethod, CheckedNodeId, CheckedOp,
     CheckedParamArg, CheckedParameter, CheckedPathRead, CheckedStmtId, CheckedStmtOp,
     CheckedStruct, CheckedStructComptime, CheckedTables, CheckedTarget, CheckedTargetKind,
-    CheckedTrait, CheckedTraitComptime, CheckedTraitDefault, CheckedTraitMethod, ConformanceFacts,
-    DeclarationSites, DeclaredLeaf, MatchPlan, NodeFacts, NodeMap, Outermost, Signatures,
-    TransferVerdict, apply_spelled, expression_node, implicit_node, implicit_ops, lifted,
-    map_params, parameter_layout, spelled_construction, statement_node, subscript_attribute,
+    CheckedTrait, CheckedTraitComptime, CheckedTraitDefault, CheckedTraitMethod,
+    CheckedTupleUnpackElement, ConformanceFacts, DeclarationSites, DeclaredLeaf, MatchPlan,
+    NodeFacts, NodeMap, Outermost, Signatures, TransferVerdict, apply_spelled, expression_node,
+    implicit_node, implicit_ops, lifted, map_params, parameter_layout, spelled_construction,
+    statement_node, subscript_attribute,
 };
 use mojito_ast::ast::BindingMode;
 use mojito_common::token::{SourceSpan, Span, SyntaxId};
@@ -613,6 +616,7 @@ impl<'a> Seal<'a> {
                 },
                 result: *result,
                 selected: selected.clone(),
+                lvalue: None,
             },
             // A `^` the check bound to a read parameter or receiver lends
             // its place and does not move it.
@@ -725,26 +729,43 @@ impl<'a> Seal<'a> {
         }
     }
 
-    /// A comprehension clause whose written target `target` the check
-    /// desugared binds the desugar's binder, its first statement the
+    /// A comprehension clause with the iteration protocol the check
+    /// resolved for its iterable. One whose written target `target` the
+    /// check desugared binds the desugar's binder, its first statement the
     /// clause's unpacking.
     fn clause(
         &self,
         clause: &CheckedComprehensionClause,
         target: Option<&SourceSpan>,
     ) -> CheckedComprehensionClause {
-        match (clause, self.loop_desugar(target)) {
-            (CheckedComprehensionClause::For { iter, .. }, Some((binder, statements))) => {
-                CheckedComprehensionClause::For {
-                    var: binder.to_string(),
-                    binding: BindingMode::Immutable,
-                    iter: *iter,
-                    unpack: statements
-                        .first()
-                        .and_then(|statement| self.unpack(*statement)),
-                }
-            }
-            (clause, _) => clause.clone(),
+        let CheckedComprehensionClause::For {
+            var,
+            binding,
+            iter,
+            unpack,
+            ..
+        } = clause
+        else {
+            return clause.clone();
+        };
+        let protocol = self.expression_facts(*iter).iteration_protocol.clone();
+        match self.loop_desugar(target) {
+            Some((binder, statements)) => CheckedComprehensionClause::For {
+                var: binder.to_string(),
+                binding: BindingMode::Immutable,
+                iter: *iter,
+                unpack: statements
+                    .first()
+                    .and_then(|statement| self.unpack(*statement)),
+                protocol,
+            },
+            None => CheckedComprehensionClause::For {
+                var: var.clone(),
+                binding: *binding,
+                iter: *iter,
+                unpack: unpack.clone(),
+                protocol,
+            },
         }
     }
 
@@ -753,9 +774,10 @@ impl<'a> Seal<'a> {
     fn unpack(&self, statement: CheckedStmtId) -> Option<CheckedComprehensionUnpack> {
         let node: &EmittedStmt = self.emitted.statements.get(statement.0 as usize)?;
         match node.op.as_ref()? {
-            CheckedStmtOp::Destructure { target, value } => Some(CheckedComprehensionUnpack {
+            CheckedStmtOp::Destructure { target, value, .. } => Some(CheckedComprehensionUnpack {
                 target: self.destructuring_target(target, held(node.facts.as_deref()), &node.at),
                 value: *value,
+                elements: self.unpacked_elements(*value),
             }),
             _ => None,
         }
@@ -777,9 +799,23 @@ impl<'a> Seal<'a> {
                 applications: self.outermost(Some(&node.applications)),
                 value: *value,
             },
-            CheckedStmtOp::Destructure { target, value } => CheckedStmtOp::Destructure {
+            CheckedStmtOp::Destructure { target, value, .. } => CheckedStmtOp::Destructure {
                 target: self.destructuring_target(target, facts, &node.at),
                 value: *value,
+                elements: self.unpacked_elements(*value),
+            },
+            CheckedStmtOp::Assign { name, value, .. } => CheckedStmtOp::Assign {
+                name: name.clone(),
+                value: *value,
+                invalidations: facts.interior_invalidations.clone().unwrap_or_default(),
+            },
+            CheckedStmtOp::AugAssign {
+                place, op, value, ..
+            } => CheckedStmtOp::AugAssign {
+                place: *place,
+                op: *op,
+                value: *value,
+                inplace: self.constructed_facts(*place).augmented_in_place.clone(),
             },
             CheckedStmtOp::Comptime {
                 name,
@@ -842,22 +878,28 @@ impl<'a> Seal<'a> {
                 iter,
                 body,
                 orelse,
-            } => match self.loop_desugar(node.loop_target.as_ref()) {
-                Some((binder, statements)) => CheckedStmtOp::For {
-                    var: binder.to_string(),
-                    binding: BindingMode::Immutable,
-                    iter: *iter,
-                    body: self.spliced(&[statements, body].concat()),
-                    orelse: optional(orelse),
-                },
-                None => CheckedStmtOp::For {
-                    var: var.clone(),
-                    binding: *binding,
-                    iter: *iter,
-                    body: self.spliced(body),
-                    orelse: optional(orelse),
-                },
-            },
+                ..
+            } => {
+                let protocol = self.expression_facts(*iter).iteration_protocol.clone();
+                match self.loop_desugar(node.loop_target.as_ref()) {
+                    Some((binder, statements)) => CheckedStmtOp::For {
+                        var: binder.to_string(),
+                        binding: BindingMode::Immutable,
+                        iter: *iter,
+                        body: self.spliced(&[statements, body].concat()),
+                        orelse: optional(orelse),
+                        protocol,
+                    },
+                    None => CheckedStmtOp::For {
+                        var: var.clone(),
+                        binding: *binding,
+                        iter: *iter,
+                        body: self.spliced(body),
+                        orelse: optional(orelse),
+                        protocol,
+                    },
+                }
+            }
             CheckedStmtOp::With { items, body } => CheckedStmtOp::With {
                 items: items.clone(),
                 body: self.spliced(body),
@@ -886,6 +928,24 @@ impl<'a> Seal<'a> {
             .expressions
             .get(slot.0 as usize)
             .map_or(&NodeFacts::EMPTY, |node| held(node.facts.as_deref()))
+    }
+
+    /// The facts of the node `slot` seals as: a spelled sugar's
+    /// construction's ([`spelled_construction`]), any other node's own.
+    fn constructed_facts(&self, slot: CheckedNodeId) -> &'a NodeFacts {
+        let facts = self.expression_facts(slot);
+        spelled_construction(facts).map_or(facts, |(construction, _)| {
+            self.constructed_facts(construction)
+        })
+    }
+
+    /// The per-element extraction the check selected for the destructured
+    /// value at `slot`.
+    fn unpacked_elements(&self, slot: CheckedNodeId) -> Vec<CheckedTupleUnpackElement> {
+        self.expression_facts(slot)
+            .tuple_unpack_plan
+            .clone()
+            .unwrap_or_default()
     }
 
     fn anchor(plan: Option<&MatchPlan>) -> Option<CheckedStmtId> {

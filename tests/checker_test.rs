@@ -6501,6 +6501,16 @@ fn setter_value_passes_by_the_first_setters_name() {
     ));
 }
 
+/// The store accessor pair the subscript `expression` is a place of.
+fn subscript_store(
+    expression: &mojito::checked::CheckedExpr,
+) -> Option<&mojito::checked::CheckedSubscriptStore> {
+    match expression.op.subscript_lvalue()? {
+        mojito::checked::CheckedSubscriptLValue::Store(pair) => Some(pair),
+        mojito::checked::CheckedSubscriptLValue::WriteBack(_) => None,
+    }
+}
+
 #[test]
 fn augmented_subscript_retains_distinct_getter_and_setter_contracts() {
     let source = include_str!("../conformance/fixtures/augmented_subscript_contract.mojo");
@@ -6508,21 +6518,9 @@ fn augmented_subscript_retains_distinct_getter_and_setter_contracts() {
     let expression = checked
         .expressions()
         .iter()
-        .find(|expression| {
-            expression
-                .adjustments
-                .iter()
-                .any(|adjustment| matches!(adjustment, SemanticAdjustment::AugmentedSubscript(_)))
-        })
+        .find(|expression| subscript_store(expression).is_some())
         .expect("augmented subscript checked node");
-    let pair = expression
-        .adjustments
-        .iter()
-        .find_map(|adjustment| match adjustment {
-            SemanticAdjustment::AugmentedSubscript(pair) => Some(pair),
-            _ => None,
-        })
-        .expect("augmented pair");
+    let pair = subscript_store(expression).expect("augmented pair");
     assert!(pair.getter.target.starts_with("Counter.__getitem__"));
     assert!(
         pair.setter
@@ -6549,11 +6547,7 @@ fn augmented_subscript_freezes_distinct_getter_and_setter_value_adjustments() {
     let pair = checked
         .expressions()
         .iter()
-        .flat_map(|expression| &expression.adjustments)
-        .find_map(|adjustment| match adjustment {
-            SemanticAdjustment::AugmentedSubscript(pair) => Some(pair),
-            _ => None,
-        })
+        .find_map(subscript_store)
         .expect("augmented pair");
     let getter_index = &pair.getter.boundary.arguments[0];
     assert!(
@@ -6580,11 +6574,7 @@ fn augmented_subscript_freezes_setter_only_index_normalization() {
     let pair = checked
         .expressions()
         .iter()
-        .flat_map(|expression| &expression.adjustments)
-        .find_map(|adjustment| match adjustment {
-            SemanticAdjustment::AugmentedSubscript(pair) => Some(pair),
-            _ => None,
-        })
+        .find_map(subscript_store)
         .expect("augmented pair");
     assert!(pair.getter.boundary.arguments[0].adjustments.is_empty());
     let setter = pair.setter.as_ref().expect("value getter needs setter");
@@ -6602,11 +6592,7 @@ fn augmented_subscript_call_effects_remain_attached_to_their_call() {
     let pair = checked
         .expressions()
         .iter()
-        .flat_map(|expression| &expression.adjustments)
-        .find_map(|adjustment| match adjustment {
-            SemanticAdjustment::AugmentedSubscript(pair) => Some(pair),
-            _ => None,
-        })
+        .find_map(subscript_store)
         .expect("augmented pair");
     assert!(!pair.getter.boundary.arguments[0].invalidations.is_empty());
     assert!(
@@ -6627,11 +6613,7 @@ fn augmented_subscript_mutable_reference_getter_writes_without_a_setter() {
     let pair = checked
         .expressions()
         .iter()
-        .flat_map(|expression| &expression.adjustments)
-        .find_map(|adjustment| match adjustment {
-            SemanticAdjustment::AugmentedSubscript(pair) => Some(pair),
-            _ => None,
-        })
+        .find_map(subscript_store)
         .expect("augmented pair");
     assert_eq!(
         pair.getter
@@ -6651,7 +6633,7 @@ fn augmented_subscript_rejects_an_immutable_reference_getter() {
     assert!(
         matches!(
             &error,
-            TypeError::ImmutableBinding(message)
+            TypeError::ImmutableInPlaceDestination(message)
                 if message.contains("immutable reference returned by '__getitem__'")
         ),
         "unexpected error: {error:?}"
@@ -6777,12 +6759,29 @@ fn raising_iterator_protocol_ends_on_its_typed_error_without_len() {
 fn own_iteration_protocols(
     checked: &mojito::checked::CheckedProgram,
 ) -> Vec<mojito::checked::IterationProtocol> {
-    own_expressions(checked)
-        .flat_map(|expression| &expression.adjustments)
-        .filter_map(|adjustment| match adjustment {
-            SemanticAdjustment::Iterate(protocol) => Some(protocol.clone()),
+    checked
+        .tables()
+        .statements
+        .iter()
+        .filter(|statement| !from_library(statement.module.as_deref()))
+        .filter_map(|statement| match &statement.op {
+            mojito::checked::CheckedStmtOp::For { protocol, .. } => protocol.as_deref().cloned(),
             _ => None,
         })
+        .chain(own_expressions(checked).flat_map(|expression| {
+            match &expression.op {
+                mojito::checked::CheckedOp::Comprehension { clauses, .. } => clauses
+                    .iter()
+                    .filter_map(|clause| match clause {
+                        mojito::checked::CheckedComprehensionClause::For { protocol, .. } => {
+                            protocol.as_deref().cloned()
+                        }
+                        mojito::checked::CheckedComprehensionClause::If(_) => None,
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            }
+        }))
         .collect()
 }
 

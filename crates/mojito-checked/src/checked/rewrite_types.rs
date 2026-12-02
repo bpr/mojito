@@ -12,18 +12,18 @@
 //! declared signatures and package declarations, whose types are spelled.
 
 use super::{
-    AddressOp, CheckedAugmentedSubscript, CheckedCallArgument, CheckedCallArgumentBoundary,
-    CheckedCallBoundary, CheckedCallContract, CheckedCallValueAdjustment, CheckedCallee,
-    CheckedCapture, CheckedClosureStorage, CheckedClosureUses, CheckedCompareLink,
-    CheckedComprehensionBinding, CheckedComprehensionClause, CheckedComprehensionUnpack,
-    CheckedDef, CheckedDefaultWrapper, CheckedExpr, CheckedField, CheckedIterationBinding,
-    CheckedIteratorCall, CheckedMethod, CheckedOp, CheckedParamArg, CheckedParameter,
-    CheckedProgram, CheckedSequenceTarget, CheckedSignature, CheckedSliceLiteral, CheckedStmt,
-    CheckedStmtOp, CheckedStorageField, CheckedStruct, CheckedSubscriptWriteBack, CheckedTables,
-    CheckedTarget, CheckedTargetKind, CheckedTruthinessCall, CheckedTupleUnpackElement,
-    ComptimeIteration, ConformanceFacts, ConversionMaterialization, DeclarationEffect, EffectFacts,
-    ImplicitConstruct, ImplicitOp, IterationProtocol, MlirOpKind, OmittedSliceOperand,
-    ReflectedFieldStep, SemanticAdjustment, VariantOp,
+    AddressOp, CheckedCallArgument, CheckedCallArgumentBoundary, CheckedCallBoundary,
+    CheckedCallContract, CheckedCallValueAdjustment, CheckedCallee, CheckedCapture,
+    CheckedClosureStorage, CheckedClosureUses, CheckedCompareLink, CheckedComprehensionBinding,
+    CheckedComprehensionClause, CheckedComprehensionUnpack, CheckedDef, CheckedDefaultWrapper,
+    CheckedExpr, CheckedField, CheckedIterationBinding, CheckedIteratorCall, CheckedMethod,
+    CheckedOp, CheckedParamArg, CheckedParameter, CheckedProgram, CheckedSequenceTarget,
+    CheckedSignature, CheckedSliceLiteral, CheckedStmt, CheckedStmtOp, CheckedStorageField,
+    CheckedStruct, CheckedSubscriptLValue, CheckedSubscriptStore, CheckedSubscriptWriteBack,
+    CheckedTables, CheckedTarget, CheckedTargetKind, CheckedTruthinessCall,
+    CheckedTupleUnpackElement, ComptimeIteration, ConformanceFacts, ConversionMaterialization,
+    DeclarationEffect, EffectFacts, ImplicitConstruct, ImplicitOp, IterationProtocol, MlirOpKind,
+    OmittedSliceOperand, ReflectedFieldStep, SemanticAdjustment, VariantOp,
 };
 use crate::declaration::{
     ParameterizedAssociatedType, ParameterizedAssociatedValue, TraitDeclaration, TraitRequirement,
@@ -301,20 +301,27 @@ impl RewriteTypes for CheckedCallContract {
     }
 }
 
-impl RewriteTypes for CheckedAugmentedSubscript {
+impl RewriteTypes for CheckedSubscriptStore {
     fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
         let Self {
             getter,
             setter,
-            inplace,
             operand_ty,
             result_ty,
         } = self;
         getter.rewrite_types(rewrite);
         setter.rewrite_types(rewrite);
-        inplace.rewrite_types(rewrite);
         operand_ty.rewrite_types(rewrite);
         result_ty.rewrite_types(rewrite);
+    }
+}
+
+impl RewriteTypes for CheckedSubscriptLValue {
+    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+        match self {
+            Self::Store(store) => store.rewrite_types(rewrite),
+            Self::WriteBack(write_back) => write_back.rewrite_types(rewrite),
+        }
     }
 }
 
@@ -485,12 +492,6 @@ impl RewriteTypes for SemanticAdjustment {
     fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
         match self {
             Self::ConstructType { ty } => ty.rewrite_types(rewrite),
-            Self::AugmentedSubscript(f0) => f0.rewrite_types(rewrite),
-            Self::SubscriptWriteBack(f0) => f0.rewrite_types(rewrite),
-            Self::AugmentedInPlace { call } => call.rewrite_types(rewrite),
-            Self::TupleUnpack { elements } => {
-                elements.rewrite_types(rewrite);
-            }
             Self::ComptimeCondition { value } | Self::InstanceAssertion { value, message: _ } => {
                 value.rewrite_types(rewrite);
             }
@@ -508,9 +509,6 @@ impl RewriteTypes for SemanticAdjustment {
                 application,
             } => {
                 application.rewrite_types(rewrite);
-            }
-            Self::Iterate(f0) => {
-                f0.rewrite_types(rewrite);
             }
             Self::ParamValue {
                 value,
@@ -693,15 +691,16 @@ impl RewriteTypes for CheckedOp {
                 result: _,
                 selected,
             }
-            | Self::Index {
+            | Self::ListLit(_, _, selected)
+            | Self::BraceLit(_, _, selected)
+            | Self::TupleLit(_, _, selected) => selected.rewrite_types(rewrite),
+            Self::Index {
                 object: _,
                 index: _,
                 result: _,
                 selected,
+                lvalue,
             }
-            | Self::ListLit(_, _, selected)
-            | Self::BraceLit(_, _, selected)
-            | Self::TupleLit(_, _, selected)
             | Self::Slice {
                 object: _,
                 lower: _,
@@ -709,13 +708,18 @@ impl RewriteTypes for CheckedOp {
                 step: _,
                 result: _,
                 selected,
+                lvalue,
             }
             | Self::MultiIndex {
                 object: _,
                 args: _,
                 result: _,
                 selected,
-            } => selected.rewrite_types(rewrite),
+                lvalue,
+            } => {
+                selected.rewrite_types(rewrite);
+                lvalue.rewrite_types(rewrite);
+            }
             Self::Int(_)
             | Self::Float(_)
             | Self::Bool(_)
@@ -911,8 +915,10 @@ impl RewriteTypes for CheckedComprehensionClause {
                 binding: _,
                 iter: _,
                 unpack,
+                protocol,
             } => {
                 unpack.rewrite_types(rewrite);
+                protocol.rewrite_types(rewrite);
             }
             Self::If(_) => {}
         }
@@ -921,8 +927,13 @@ impl RewriteTypes for CheckedComprehensionClause {
 
 impl RewriteTypes for CheckedComprehensionUnpack {
     fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
-        let Self { target, value: _ } = self;
+        let Self {
+            target,
+            value: _,
+            elements,
+        } = self;
         target.rewrite_types(rewrite);
+        elements.rewrite_types(rewrite);
     }
 }
 
@@ -945,9 +956,28 @@ impl RewriteTypes for CheckedStmt {
 impl RewriteTypes for CheckedStmtOp {
     fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
         match self {
-            Self::Destructure { target, value: _ } => {
+            Self::Destructure {
+                target,
+                value: _,
+                elements,
+            } => {
                 target.rewrite_types(rewrite);
+                elements.rewrite_types(rewrite);
             }
+            Self::AugAssign {
+                place: _,
+                op: _,
+                value: _,
+                inplace,
+            } => inplace.rewrite_types(rewrite),
+            Self::For {
+                var: _,
+                binding: _,
+                iter: _,
+                body: _,
+                orelse: _,
+                protocol,
+            } => protocol.rewrite_types(rewrite),
             Self::Def(f0) => {
                 f0.rewrite_types(rewrite);
             }
@@ -981,11 +1011,10 @@ impl RewriteTypes for CheckedStmtOp {
                 value: _,
             }
             | Self::RefDecl { name: _, value: _ }
-            | Self::Assign { name: _, value: _ }
-            | Self::AugAssign {
-                place: _,
-                op: _,
+            | Self::Assign {
+                name: _,
                 value: _,
+                invalidations: _,
             }
             | Self::SetPlace { place: _, value: _ }
             | Self::ComptimeIf {
@@ -1014,13 +1043,6 @@ impl RewriteTypes for CheckedStmtOp {
                 anchor: _,
                 cases: _,
                 emission: _,
-            }
-            | Self::For {
-                var: _,
-                binding: _,
-                iter: _,
-                body: _,
-                orelse: _,
             }
             | Self::Return(_)
             | Self::Raise(_)

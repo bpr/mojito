@@ -1555,6 +1555,16 @@ its first argument, a method-call spelling of a callable field is an
 `(base[i])(args)`, where five checked adjustments held them. The text is
 unchanged; the package format moves to `mojito-package 311` (R2720).
 
+A `for` loop's and a comprehension clause's iteration protocol, a
+destructuring's per-element extraction, an augmented store's in-place
+dunder, and a name assignment's store invalidations are fields of the
+statement's op, and a nominal subscript used as a place carries its
+accessor pair as its op's `CheckedSubscriptLValue`, where five checked
+adjustments and the value node's write effects held them. The text
+format is unchanged (a store's invalidation markers, now emitted once
+after its value, shift register numbering); the package format moves to
+`mojito-package 312` (R2721).
+
 Schema 1.247 writes a binder no argument decides as its declaration
 reference, `ct_expr(param_decl_ref { … })`, as upstream's undecided
 parameter is its `#kgen.param.decl.ref`, where it was a `ct_deferred`

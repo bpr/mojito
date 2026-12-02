@@ -21,7 +21,7 @@
 use mojito_checked::checked::{
     CaseCluster, CheckedCommand, CheckedCondition, CheckedExpr, CheckedMatchCase, CheckedNodeId,
     CheckedOp, CheckedPathRead, CheckedProgram, CheckedStmt, CheckedStmtId, CheckedStmtOp,
-    CheckedTables, EmittedArm, MatchEmission, ResidualCase, SemanticAdjustment,
+    CheckedTables, EmittedArm, MatchEmission, ResidualCase,
 };
 use mojito_types::origin::OwnerId;
 use mojito_types::types::Ty;
@@ -101,6 +101,9 @@ pub enum HirInstr {
         /// Stable checker identity introduced by this binding, when this is a
         /// declaration rather than a write to an existing slot.
         binding: Option<mojito_types::origin::OwnerId>,
+        /// The write effects of an assignment's store
+        /// ([`CheckedStmtOp::Assign`]), applied after `expr` is evaluated.
+        invalidations: Vec<mojito_checked::checked::InteriorInvalidation>,
     },
     /// Bind a concrete borrowed collection place without invoking its value-copy
     /// lifecycle. `origin` is the checker-proven interior generation retained by
@@ -1003,6 +1006,7 @@ impl Lower {
                     expr: value,
                     binding_ty,
                     binding: s.binding,
+                    invalidations: Vec::new(),
                 });
             }
             CheckedStmtOp::RefDecl { name, value } => {
@@ -1016,19 +1020,23 @@ impl Lower {
             }
             // A type or trait read as a value has no run-time form: its
             // discard, or its statement, lowers to nothing.
-            CheckedStmtOp::Assign { name, value }
+            CheckedStmtOp::Assign { name, value, .. }
                 if name == "_" && is_metatype_value(&checked, *value) => {}
             CheckedStmtOp::Expr(value) if is_metatype_value(&checked, *value) => {}
             // `_ = __get_address_as_owned_value(k)` destroys the pointee
             // where it lies: the value is evaluated, and nothing is bound.
-            CheckedStmtOp::Assign { name, value }
+            CheckedStmtOp::Assign { name, value, .. }
                 if name == "_" && is_pointee_destroy(&checked, *value) =>
             {
                 let value = self.expr(*value);
                 self.push(HirInstr::Eval(value));
             }
             // `_` discards: each statement binds a fresh unnamed slot.
-            CheckedStmtOp::Assign { name, value } if name == "_" => {
+            CheckedStmtOp::Assign {
+                name,
+                value,
+                invalidations,
+            } if name == "_" => {
                 let value = self.expr(*value);
                 let dest = self.var(&format!("{DISCARD_SLOT}{}", self.vars.len()));
                 self.push(HirInstr::Bind {
@@ -1036,12 +1044,16 @@ impl Lower {
                     expr: value,
                     binding_ty: None,
                     binding: s.binding,
+                    invalidations: invalidations.clone(),
                 });
             }
-            CheckedStmtOp::Assign { value, .. }
-                if let Some(dest) = s
-                    .binding
-                    .and_then(|binding| self.bindings.get(&binding).copied()) =>
+            CheckedStmtOp::Assign {
+                value,
+                invalidations,
+                ..
+            } if let Some(dest) = s
+                .binding
+                .and_then(|binding| self.bindings.get(&binding).copied()) =>
             {
                 let value = self.expr(*value);
                 self.push(HirInstr::Bind {
@@ -1049,9 +1061,14 @@ impl Lower {
                     expr: value,
                     binding_ty: None,
                     binding: s.binding,
+                    invalidations: invalidations.clone(),
                 });
             }
-            CheckedStmtOp::Assign { name, value } => {
+            CheckedStmtOp::Assign {
+                name,
+                value,
+                invalidations,
+            } => {
                 let value = self.expr(*value);
                 let captured = self.captures.remove(name);
                 if !self.scopes.iter().any(|s| s.contains_key(name))
@@ -1076,6 +1093,7 @@ impl Lower {
                     expr: value,
                     binding_ty: None,
                     binding: s.binding,
+                    invalidations: invalidations.clone(),
                 });
             }
             CheckedStmtOp::Expr(e) => {
@@ -1859,23 +1877,16 @@ impl Lower {
             iter,
             body,
             orelse,
+            protocol,
         } = &s.op
         else {
             return;
         };
-        let checked = Arc::clone(&self.checked);
         let checked_iter = self.expr(*iter);
-        // An iterable's implicit operations (its materialization's
-        // conversion) wrap the node the check recorded the protocol at.
-        let protocol = checked
-            .expression(checked.core(*iter))
-            .into_iter()
-            .flat_map(|node| &node.adjustments)
-            .find_map(|adjustment| match adjustment {
-                SemanticAdjustment::Iterate(protocol) => Some(protocol.clone()),
-                _ => None,
-            })
-            .expect("checked for-loop iterable has an iteration protocol");
+        let protocol = (**protocol
+            .as_ref()
+            .expect("checked for-loop has an iteration protocol"))
+        .clone();
         let binding_plan = *protocol
             .binding
             .clone()
@@ -1918,6 +1929,7 @@ impl Lower {
                 expr: checked_iter,
                 binding_ty: None,
                 binding: None,
+                invalidations: Vec::new(),
             });
         }
         let iter_var = if split_source {
@@ -2113,7 +2125,7 @@ fn checked_statement_roots(statement: &CheckedStmtOp) -> Vec<CheckedNodeId> {
         | CheckedStmtOp::AugAssign { place, value, .. } => {
             vec![*place, *value]
         }
-        CheckedStmtOp::Destructure { target, value } => {
+        CheckedStmtOp::Destructure { target, value, .. } => {
             target.expressions().into_iter().chain([*value]).collect()
         }
         CheckedStmtOp::Return(Some(value)) => vec![*value],

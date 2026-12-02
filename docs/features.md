@@ -111,7 +111,12 @@ the method call on its first argument, so `Optional[Int].value(o)` reads
 its reference result exactly as `o.value()` does; a method-call spelling
 of a callable field is the invocation of the field's read; and a bare
 element call (`fns[0](5)`) is the invocation of the subscript read,
-`(fns[0])(5)`, as current Mojo reads it (R2720). No program's behavior depends on
+`(fns[0])(5)`, as current Mojo reads it (R2720). A `for` loop's iteration
+protocol, a destructuring's per-element extraction, an augmented store's
+in-place dunder, and a name assignment's store invalidations are fields
+of the statement's own op, and a nominal subscript used as a place
+carries its `__getitem__`/`__setitem__` pair as its op's lvalue, as
+upstream's `SubscriptDLValue` does (R2721). No program's behavior depends on
 where the facts are kept. The supported CPU surface includes
 exact numeric literals, type/value/origin generics and heterogeneous packs,
 scope-stable and lexical nested-pack specialization, refined and conditional

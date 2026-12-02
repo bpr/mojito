@@ -71,11 +71,14 @@ struct SubscriptSetter<'a> {
 }
 
 /// One `receiver[arguments] OP= rhs` store's checked facts: the subscript
-/// `target`, its accessor `plan`, the operator, and the right-hand side.
+/// `target`, its accessor `plan`, the operator, the in-place dunder the
+/// statement calls on the element (`None` for a native scalar), and the
+/// right-hand side.
 struct AugmentedStore<'a> {
     target: Node<'a>,
-    plan: mojito_checked::checked::CheckedAugmentedSubscript,
+    plan: mojito_checked::checked::CheckedSubscriptStore,
     op: InfixOp,
+    inplace: Option<mojito_checked::checked::CheckedCallContract>,
     rhs: Node<'a>,
 }
 
@@ -120,8 +123,14 @@ impl<'a> Flatten<'a> {
                 expr,
                 binding_ty,
                 binding,
+                invalidations,
             } => self.with_statement_loans(|this| {
-                this.lower_bind(*dest, this.handle(expr), binding_ty.as_ref(), *binding);
+                this.lower_bind(
+                    *dest,
+                    this.handle(expr),
+                    (binding_ty.as_ref(), *binding),
+                    invalidations,
+                );
             }),
             HirInstr::Declare { dest, ty, binding } => {
                 self.var_types.insert(*dest, ty.clone());
@@ -761,28 +770,23 @@ impl<'a> Flatten<'a> {
         }
     }
 
-    /// Lower `place OP= rhs` on a user-defined value to its in-place dunder call
-    /// (`counter += 2` → `counter.__iadd__(2)`), a `mut self` method that mutates
-    /// the receiver in place. Returns `false` for native scalar targets, which
-    /// keep the builtin `BinOp` read-modify-write. The selected contract rides the
-    /// place op's callee contract, so this reuses the ordinary
-    /// method-call machinery — `lower_call_receiver` commits the mutation through
+    /// Lower `place OP= rhs` on a user-defined value to the statement's
+    /// in-place dunder call `contract` (`counter += 2` → `counter.__iadd__(2)`),
+    /// a `mut self` method that mutates the receiver in place. This reuses the
+    /// ordinary method-call machinery — `lower_call_receiver` commits the mutation through
     /// the receiver place (var slot, alias, pointer, or reference handle) exactly
     /// as any other `mut self` call.
     pub(super) fn lower_augmented_in_place(
         &mut self,
         place: Node<'a>,
         op: InfixOp,
+        contract: &mojito_checked::checked::CheckedCallContract,
         rhs_expression: Node<'a>,
-    ) -> bool {
-        let Some(contract) = place.augmented_in_place_contract() else {
-            return false;
-        };
+    ) {
         let receiver = self.lower_call_receiver(place);
-        let operand = self.lower_in_place_operand(&contract, rhs_expression);
+        let operand = self.lower_in_place_operand(contract, rhs_expression);
         self.emit_interior_invalidations(place, None);
-        self.emit_in_place_dunder(place, receiver, &contract, op, operand);
-        true
+        self.emit_in_place_dunder(place, receiver, contract, op, operand);
     }
 
     /// `receiver[index] = value` through a mutable-reference `__getitem__`
@@ -795,7 +799,7 @@ impl<'a> Flatten<'a> {
         target: Node<'a>,
         rhs_expression: Node<'a>,
     ) -> Option<Reg> {
-        let plan = target.augmented_subscript()?;
+        let plan = target.subscript_store()?;
         let bracket = match target.op() {
             CheckedOp::MultiIndex { args, .. } => Some(args.clone()),
             CheckedOp::Slice {
@@ -879,9 +883,10 @@ impl<'a> Flatten<'a> {
         &mut self,
         target: Node<'a>,
         op: InfixOp,
+        inplace: Option<&mojito_checked::checked::CheckedCallContract>,
         rhs_expression: Node<'a>,
     ) -> bool {
-        let Some(plan) = target.augmented_subscript() else {
+        let Some(plan) = target.subscript_store() else {
             return false;
         };
         let descriptors = target
@@ -900,6 +905,7 @@ impl<'a> Flatten<'a> {
             target,
             plan,
             op,
+            inplace: inplace.cloned(),
             rhs: rhs_expression,
         };
         match target.op() {
@@ -914,7 +920,7 @@ impl<'a> Flatten<'a> {
             // calls `__iadd__` on the referent `__getitem__[0]` returns.
             CheckedOp::Index { .. }
                 if store.plan.setter.is_none()
-                    && let Some(inplace) = &store.plan.inplace =>
+                    && let Some(inplace) = &store.inplace =>
             {
                 let receiver = self.lower_call_receiver(target);
                 let operand = self.lower_in_place_operand(inplace, rhs_expression);
@@ -945,8 +951,8 @@ impl<'a> Flatten<'a> {
         let AugmentedStore {
             target,
             ref plan,
-            op,
             rhs: rhs_expression,
+            ..
         } = *store;
         let (receiver, receiver_place) = self.lower_call_receiver(object);
         let (receiver, receiver_place) =
@@ -995,13 +1001,13 @@ impl<'a> Flatten<'a> {
                 call: Some(Box::new(getter_call)),
                 intrinsic: None,
             });
-            self.finish_reference_augmented_store(target, handle, plan, op, rhs_expression);
+            self.finish_reference_augmented_store(store, handle);
             return;
         }
 
         // Value-getter ordering is raw receiver/index, RHS, accessor
         // adaptation/getter, operator, setter adaptation/setter.
-        let rhs = self.lower_augmented_rhs(rhs_expression, plan.inplace.as_ref());
+        let rhs = self.lower_augmented_rhs(rhs_expression, store.inplace.as_ref());
         let adjusted = self.apply_checked_call_value_adjustments(
             &plan.getter,
             index_source,
@@ -1038,7 +1044,7 @@ impl<'a> Flatten<'a> {
             call: Some(Box::new(getter_call)),
             intrinsic: None,
         });
-        let result = self.apply_augmented_operator(target, current, plan, op, rhs);
+        let result = self.apply_augmented_operator(store, current, rhs);
 
         let setter = plan
             .setter
@@ -1106,8 +1112,8 @@ impl<'a> Flatten<'a> {
         let AugmentedStore {
             target,
             ref plan,
-            op,
             rhs: rhs_expression,
+            ..
         } = *store;
         let (receiver, receiver_place) = self.lower_call_receiver(object);
         let (receiver, receiver_place) =
@@ -1133,15 +1139,15 @@ impl<'a> Flatten<'a> {
             self.emit_checked_call_boundary(&plan.getter, &target.location());
             let handle = self.fresh_typed(target.location(), None, plan.getter.result_ty.clone());
             self.emit_slice_read(handle, receiver, getter_argument, Some(getter_call));
-            self.finish_reference_augmented_store(target, handle, plan, op, rhs_expression);
+            self.finish_reference_augmented_store(store, handle);
             return;
         }
 
-        let rhs = self.lower_augmented_rhs(rhs_expression, plan.inplace.as_ref());
+        let rhs = self.lower_augmented_rhs(rhs_expression, store.inplace.as_ref());
         self.emit_checked_call_boundary(&plan.getter, &target.location());
         let current = self.fresh_typed(target.location(), None, plan.getter.result_ty.clone());
         self.emit_slice_read(current, receiver, getter_argument, Some(getter_call));
-        let result = self.apply_augmented_operator(target, current, plan, op, rhs);
+        let result = self.apply_augmented_operator(store, current, rhs);
         let setter = plan
             .setter
             .as_ref()
@@ -1189,15 +1195,15 @@ impl<'a> Flatten<'a> {
         let AugmentedStore {
             target,
             ref plan,
-            op,
             rhs: rhs_expression,
+            ..
         } = *store;
         // A mutable-reference getter establishes the lvalue before the RHS
         // and updates the referent through its handle.
         let Some(setter) = plan.setter.as_ref() else {
             let handle =
                 self.multi_index_reference_handle(target, plan, object, source, descriptors);
-            self.finish_reference_augmented_store(target, handle, plan, op, rhs_expression);
+            self.finish_reference_augmented_store(store, handle);
             return;
         };
         let (receiver, receiver_place) = self.lower_call_receiver(object);
@@ -1260,7 +1266,7 @@ impl<'a> Flatten<'a> {
         // Value getters defer every call-local argument adaptation
         // until after the RHS. Building the raw descriptor/index list
         // above has already performed each source evaluation once.
-        let rhs = self.lower_augmented_rhs(rhs_expression, plan.inplace.as_ref());
+        let rhs = self.lower_augmented_rhs(rhs_expression, store.inplace.as_ref());
         let getter_operands = raw
             .iter()
             .map(|operand| {
@@ -1302,7 +1308,7 @@ impl<'a> Flatten<'a> {
             args: keywords_last(&raw, &getter_operands),
             call: Some(Box::new(getter_call)),
         });
-        let result = self.apply_augmented_operator(target, current, plan, op, rhs);
+        let result = self.apply_augmented_operator(store, current, rhs);
         let setter_receiver = self.reload_augmented_receiver(
             setter,
             (receiver, receiver_place.as_ref()),
@@ -1363,7 +1369,7 @@ impl<'a> Flatten<'a> {
     fn multi_index_reference_handle(
         &mut self,
         target: Node<'a>,
-        plan: &mojito_checked::checked::CheckedAugmentedSubscript,
+        plan: &mojito_checked::checked::CheckedSubscriptStore,
         object: Node<'a>,
         source: &[mojito_checked::checked::CheckedSubscriptArg],
         descriptors: &[Option<mojito_checked::checked::CheckedSliceLiteral>],
@@ -1477,7 +1483,7 @@ impl<'a> Flatten<'a> {
     fn write_subscript_reference(
         &mut self,
         target: Node<'a>,
-        plan: &mojito_checked::checked::CheckedAugmentedSubscript,
+        plan: &mojito_checked::checked::CheckedSubscriptStore,
         handle: Reg,
         rhs_expression: Node<'a>,
     ) -> Reg {
@@ -1583,20 +1589,20 @@ impl<'a> Flatten<'a> {
     /// `handle`: an element's in-place dunder runs on the referent through
     /// the handle, with the RHS lowered after the lvalue; a native scalar
     /// element is read through the handle, combined, and written back.
-    fn finish_reference_augmented_store(
-        &mut self,
-        target: Node<'a>,
-        handle: Reg,
-        plan: &mojito_checked::checked::CheckedAugmentedSubscript,
-        op: InfixOp,
-        rhs_expression: Node<'a>,
-    ) {
+    fn finish_reference_augmented_store(&mut self, store: &AugmentedStore<'a>, handle: Reg) {
+        let AugmentedStore {
+            target,
+            ref plan,
+            op,
+            ref inplace,
+            rhs: rhs_expression,
+        } = *store;
         let handle = self.peel_reference_handle_to(handle, &plan.operand_ty, &target.location());
         let reference = match self.f.reg_types.get(&handle.0).map(Ty::kind) {
             Some(TyKind::Ref(reference)) => Some(reference.clone()),
             _ => plan.getter.reference_result.clone(),
         };
-        if let Some(inplace) = &plan.inplace
+        if let Some(inplace) = inplace.as_ref()
             && let Some(reference) = reference
         {
             let place = self.materialize_call_reference_place(
@@ -1650,13 +1656,18 @@ impl<'a> Flatten<'a> {
     /// operator yields a fresh value.
     fn apply_augmented_operator(
         &mut self,
-        target: Node<'a>,
+        store: &AugmentedStore<'a>,
         current: Reg,
-        plan: &mojito_checked::checked::CheckedAugmentedSubscript,
-        op: InfixOp,
         rhs: AugmentedOperand<'a>,
     ) -> CValue {
-        let Some(inplace) = &plan.inplace else {
+        let AugmentedStore {
+            target,
+            ref plan,
+            op,
+            ref inplace,
+            ..
+        } = *store;
+        let Some(inplace) = inplace.as_ref() else {
             let result = self.fresh_typed(target.location(), None, plan.result_ty.clone());
             self.emit(MirInstr::BinOp {
                 op,
@@ -2313,7 +2324,7 @@ impl<'a> Flatten<'a> {
     fn share_augmented_slice(
         &mut self,
         location: SourceSpan,
-        plan: &mojito_checked::checked::CheckedAugmentedSubscript,
+        plan: &mojito_checked::checked::CheckedSubscriptStore,
         source: mojito_checked::checked::CheckedCallArgumentSource,
         (argument, place): (MirSubscriptArg, Option<MirPlace>),
     ) -> (MirSubscriptArg, Option<MirPlace>) {
@@ -3159,11 +3170,13 @@ impl<'a> Flatten<'a> {
             (CheckedStmtOp::SetPlace { .. }, &[place, value]) => {
                 self.lower_set_place(place, value);
             }
-            (CheckedStmtOp::AugAssign { op, .. }, &[place, value]) => {
-                if self.lower_augmented_subscript(place, *op, value) {
+            (CheckedStmtOp::AugAssign { op, inplace, .. }, &[place, value]) => {
+                let inplace = inplace.as_deref();
+                if self.lower_augmented_subscript(place, *op, inplace, value) {
                     return;
                 }
-                if self.lower_augmented_in_place(place, *op, value) {
+                if let Some(contract) = inplace {
+                    self.lower_augmented_in_place(place, *op, contract, value);
                     return;
                 }
                 // `place OP= e` — read the place, apply the op, write it back. A bare
@@ -3287,8 +3300,13 @@ impl<'a> Flatten<'a> {
             // Destructuring `(var a, (ref b, _)) = t`: the destinations'
             // places first, then the value once, then each leaf from its
             // element (`lower_destructure`).
-            (CheckedStmtOp::Destructure { target, .. }, &[ref places @ .., value]) => {
-                self.lower_destructure(target, places, value);
+            (
+                CheckedStmtOp::Destructure {
+                    target, elements, ..
+                },
+                &[ref places @ .., value],
+            ) => {
+                self.lower_destructure(target, elements, places, value);
             }
 
             // --- Unreachable after the checker ---------------------------------
@@ -3354,12 +3372,10 @@ impl<'a> Flatten<'a> {
     pub(in crate::mir) fn lower_destructure(
         &mut self,
         target: &CheckedTarget,
+        plan: &[mojito_checked::checked::CheckedTupleUnpackElement],
         places: &[Node<'a>],
         value: Node<'a>,
     ) {
-        let plan = value
-            .tuple_unpack_plan()
-            .expect("a checked destructuring value carries an extraction plan");
         // A name re-assigns its slot; any other place, or a nominal
         // subscript's receiver and indices, is evaluated now and written
         // after the value.
@@ -3429,7 +3445,7 @@ impl<'a> Flatten<'a> {
             root_place: base_place,
             value,
         };
-        self.lower_destructure_elements(items, &plan, &tuple, &mut frame);
+        self.lower_destructure_elements(items, plan, &tuple, &mut frame);
     }
 
     /// The tuple operand one element's extraction from `place` passes: the
@@ -4028,13 +4044,13 @@ impl<'a> Flatten<'a> {
 
     /// Bind `value`, a HIR binding's value, to slot `dest`: a declaration of
     /// checked binding `binding` at `binding_ty`, or a write to the slot's
-    /// existing binding.
+    /// existing binding, whose store makes `invalidations` stale.
     fn lower_bind(
         &mut self,
         dest: VarId,
         value: Node<'a>,
-        binding_ty: Option<&Ty>,
-        binding: Option<mojito_types::origin::OwnerId>,
+        (binding_ty, binding): (Option<&Ty>, Option<mojito_types::origin::OwnerId>),
+        invalidations: &[mojito_checked::checked::InteriorInvalidation],
     ) {
         if self
             .vars
@@ -4070,6 +4086,7 @@ impl<'a> Flatten<'a> {
         // binding.  Whole-owner invalidation therefore sits here,
         // immediately before the write to the destination slot.
         self.emit_interior_invalidations(value, Some(dest));
+        self.emit_interior_invalidation_facts(invalidations, &value.location(), Some(dest));
         if let Some(loan) = self.aliases.get(&dest).cloned() {
             let mut place = loan.place;
             place.through = Some(dest);
@@ -4517,7 +4534,7 @@ fn pointer_field_store_object(place: Node<'_>) -> Option<Node<'_>> {
 /// `__setitem__` (upstream's `SubscriptDLValue`), which leaves no memory
 /// lvalue for the walrus to yield ([`Flatten::walrus_destination`]).
 fn stores_through_setter(node: Node<'_>) -> bool {
-    node.augmented_subscript().is_none()
+    node.subscript_store().is_none()
         && node.adjustments().iter().any(|adjustment| {
             matches!(
                 adjustment,

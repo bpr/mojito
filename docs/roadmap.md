@@ -10525,33 +10525,6 @@ new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
-- [ ] **R2721 Augmented stores, tuple unpacking, and `for` protocols are
-  adjustments on their statements**
-
-  `x[i] += v`, `counter += 2`, `a, b = t`, and a `for` loop carry their
-  getter and setter pair, `__iadd__` call, per-element accessors, or
-  iteration protocol as `AugmentedSubscript`, `SubscriptWriteBack`,
-  `AugmentedInPlace`, `TupleUnpack`, and `Iterate`.
-  - The lever: each becomes the statement or expression op's own fields
-    (plan C2m).
-  - Deletes the five variants.
-  - Sites:
-    - `lower_stmt.rs` (`augmented_subscript`, `augmented_in_place_contract`,
-      `tuple_unpack_plan`);
-    - `subscript_write_back` (`calls.rs`, `write_back.rs`);
-    - `hir.rs:1855`;
-    - `checker/statements.rs`.
-  - Probe: a plain name assignment's store records its invalidation on
-    its value node (`x = 5` through a `ref` binding puts it on the `Int`
-    literal's `EffectFacts::invalidations`), which `lower_stmt.rs`'s
-    `emit_interior_invalidations(value, Some(dest))` reads; it belongs to
-    the assignment statement's own op.
-  - Done when the five variants are gone, and `emit-mir` of a sample of
-    the `] +=` fixtures, `tuple_unpack_call.mojo`, and
-    `unpack_assign_call_over_viewed_local.mojo` is unchanged.
-  - Depends on R2718, whose callee record the call pairs carry.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2722 A display or type construction is an adjustment naming
   the construction**
 

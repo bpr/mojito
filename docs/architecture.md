@@ -4079,8 +4079,9 @@ middle's copy reads what the link wrote.
 
 Augmented assignment (`place OP= rhs`) on a user-defined value dispatches to the
 dedicated in-place dunder rather than the binary operator: the checker selects
-`__iadd__`/`__isub__`/… as a full `mut self` `CheckedCallContract` and records it
-as an `AugmentedInPlace` adjustment on the place, so lowering emits an ordinary
+`__iadd__`/`__isub__`/… as a full `mut self` `CheckedCallContract`, which the
+seal makes the statement's own field (`CheckedStmtOp::AugAssign::inplace`), as
+upstream's `emitAugAssign` calls it on the loaded lvalue, so lowering emits an ordinary
 receiver-committing `MethodCall` (the mutation writes back through the receiver's
 slot, alias, or reference handle) instead of a `BinOp` read-modify-write. A
 module `def` call place (`text(s) += "d"`) has no selected-call contract; MIR
@@ -4090,8 +4091,9 @@ through the bound the same way, as the call `x.__iadd__(y)` would; a parameter
 whose bounds do not require it keeps the operator path. The call's result
 register takes the contract's `None` result, since a dispatched target names no
 declaration. Native scalar targets keep the primitive `BinOp` path. A user-struct
-nominal-subscript element dispatches the same way, recorded on the
-`CheckedAugmentedSubscript`. Through a mutable-reference getter the dunder is
+nominal-subscript element dispatches the same way, the statement's `inplace`
+applied to the element its place's accessor pair (`CheckedSubscriptStore`, the
+subscript op's `CheckedSubscriptLValue::Store`) loads. Through a mutable-reference getter the dunder is
 called on the referent through the getter's handle, as `l[0].__iadd__(x)` is,
 so nothing is read out or written back. Through a value getter it is called on
 the getter's result in its call-result slot, which `__setitem__` then takes (an
@@ -4101,7 +4103,9 @@ the dunder's argument, passed by its convention.
 A value getter's result used as a mutable place — the base of a field store,
 a `mut self` receiver, the receiver of a nested setter, or a `mut` argument —
 is upstream's `SubscriptDLValue` loaded, modified, and stored. The checker
-records both accessors on the subscript as a `CheckedSubscriptWriteBack`;
+records both accessors, which the seal makes the subscript op's own attribute
+(`CheckedSubscriptLValue::WriteBack`, `CheckedOp::subscript_lvalue`), as a
+`CheckedSubscriptWriteBack`;
 MIR evaluates the receiver and indices once where written, calls the getter
 into a call-result temporary at the enclosing call's setup, lowers the
 operation on the temporary, and calls `__setitem__` with it when the

@@ -266,19 +266,6 @@ impl<'a> Node<'a> {
         }
     }
 
-    pub(super) fn tuple_unpack_plan(
-        self,
-    ) -> Option<Vec<mojito_checked::checked::CheckedTupleUnpackElement>> {
-        self.adjustments()
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::TupleUnpack { elements } => {
-                    Some(elements.clone())
-                }
-                _ => None,
-            })
-    }
-
     /// The callee this node's op applies, as the check selected it
     /// ([`mojito_checked::checked::CheckedCallee`]). An implicit
     /// operation's is its core's ([`Node::core`]).
@@ -297,49 +284,25 @@ impl<'a> Node<'a> {
         selected_call(&self.core().checked.op)
     }
 
-    /// The in-place dunder contract for `place OP= rhs` on a user-defined value
-    /// (`__iadd__`, …), or `None` for native scalar targets that keep the builtin
-    /// `BinOp` read-modify-write. The contract is self-contained (target, raises,
-    /// arguments, boundary, param decls); the place node stays an ordinary place so
-    /// `lower_call_receiver` commits the `mut self` mutation through its slot.
-    pub(super) fn augmented_in_place_contract(
-        self,
-    ) -> Option<mojito_checked::checked::CheckedCallContract> {
-        self.adjustments()
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::AugmentedInPlace {
-                    call: contract,
-                    ..
-                } => Some((**contract).clone()),
-                _ => None,
-            })
-    }
-
+    /// The accessor pair through which this subscript, a value getter's
+    /// result used as a mutable place, is written back
+    /// ([`mojito_checked::checked::CheckedSubscriptLValue::WriteBack`]).
     pub(super) fn subscript_write_back(
         self,
     ) -> Option<mojito_checked::checked::CheckedSubscriptWriteBack> {
-        self.adjustments()
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::SubscriptWriteBack(plan) => {
-                    Some((**plan).clone())
-                }
-                _ => None,
-            })
+        match self.core().checked.op.subscript_lvalue()? {
+            mojito_checked::checked::CheckedSubscriptLValue::WriteBack(plan) => Some(plan.clone()),
+            mojito_checked::checked::CheckedSubscriptLValue::Store(_) => None,
+        }
     }
 
-    pub(super) fn augmented_subscript(
-        self,
-    ) -> Option<mojito_checked::checked::CheckedAugmentedSubscript> {
-        self.adjustments()
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::AugmentedSubscript(contract) => {
-                    Some((**contract).clone())
-                }
-                _ => None,
-            })
+    /// The accessor pair this subscript, a store's place, is stored through
+    /// ([`mojito_checked::checked::CheckedSubscriptLValue::Store`]).
+    pub(super) fn subscript_store(self) -> Option<mojito_checked::checked::CheckedSubscriptStore> {
+        match self.core().checked.op.subscript_lvalue()? {
+            mojito_checked::checked::CheckedSubscriptLValue::Store(plan) => Some(plan.clone()),
+            mojito_checked::checked::CheckedSubscriptLValue::WriteBack(_) => None,
+        }
     }
 
     /// The capability this node's place is borrowed with

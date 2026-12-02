@@ -8,6 +8,32 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The calls and protocols a place-writing statement applies are now
+  fields of its own op, not adjustments on an operand. A `for` loop's and
+  a comprehension clause's iteration protocol is `protocol` on
+  `CheckedStmtOp::For` and `CheckedComprehensionClause::For`; a
+  destructuring's per-element extraction is `elements` on
+  `CheckedStmtOp::Destructure` and `CheckedComprehensionUnpack`; an
+  augmented store's in-place dunder (`counter += 2`, `c[i] += v`) is
+  `inplace` on `CheckedStmtOp::AugAssign`, as upstream's `emitAugAssign`
+  calls it on the loaded lvalue; and a nominal subscript used as a place
+  carries its accessor pair as its op's `lvalue`, a
+  `CheckedSubscriptLValue` (`Store`, the getter and optional setter a
+  store or augmented store goes through, or `WriteBack`), as upstream's
+  `SubscriptDLValue` holds its `__getitem__` and `__setitem__`. The five
+  adjustments `AugmentedSubscript`, `SubscriptWriteBack`,
+  `AugmentedInPlace`, `TupleUnpack`, and `Iterate` are gone, and
+  `CheckedAugmentedSubscript` is `CheckedSubscriptStore`; `emit-mir` of
+  the whole corpus is unchanged by that move. A name assignment's store
+  invalidations are `invalidations` on `CheckedStmtOp::Assign`, emitted
+  once after the value, as upstream's store follows its value. On the
+  value node they were lost for a call value (a spelled construction such
+  as `x = List(...)` among them, whose construction node never held the
+  sugar's effects) and emitted twice, once at the call's boundary, for
+  others. The markers are erased before execution, so `emit-mir` differs
+  only in register and slot numbering, and no fixture's outcome changes.
+  The package format is `mojito-package 312` (R2721).
+
 - The rewrites the check chooses for an operator or a call are now the
   ops the seal installs, not adjustments on the syntax op. A reflected
   operator (`1 + m`) is `CheckedOp::Reflected`, the call `m.__radd__(1)`

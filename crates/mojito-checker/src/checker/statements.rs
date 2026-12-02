@@ -1129,7 +1129,7 @@ impl Checker {
                 )
             })?;
         // The receiver is a place, not a computed call. Keep the selected
-        // contract solely in the `AugmentedInPlace` record so lowering treats the
+        // contract solely in the statement's in-place call so lowering treats the
         // receiver as a place (a `ref.make` of the storage the call writes)
         // rather than as a reference-returning call result keyed at this span.
         self.clear_fact(span, |facts| facts.selected_call.take().map(|fact| *fact));
@@ -1217,11 +1217,7 @@ impl Checker {
         span: SourceSpan,
         call: mojito_checked::checked::CheckedCallContract,
     ) {
-        self.record_at(span).adjustment = Some(Box::new(
-            mojito_checked::checked::SemanticAdjustment::AugmentedInPlace {
-                call: Box::new(call),
-            },
-        ));
+        self.record_at(span).augmented_in_place = Some(Box::new(call));
     }
 
     /// The store-outward escape rule shared by ordinary place assignment and
@@ -1779,7 +1775,7 @@ impl Checker {
                                 if let mojito_types::origin::Origin::Place(base) = &reference.origin
                                 {
                                     self.record_origin_invalidation(
-                                        value.source_span(),
+                                        stmt.source_span(),
                                         base.clone(),
                                         self.lookup_owner(name),
                                     );
@@ -1788,7 +1784,7 @@ impl Checker {
                             None => {
                                 if let Some(owner) = self.lookup_owner(name) {
                                     self.record_owner_invalidation(
-                                        value.source_span(),
+                                        stmt.source_span(),
                                         owner,
                                         Vec::new(),
                                     );
@@ -2021,17 +2017,14 @@ impl Checker {
                         // contract carries the reference it writes through.
                         let mut record = self.record_at(site);
                         record.reference_result = None;
-                        record.adjustment = Some(Box::new(
-                            mojito_checked::checked::SemanticAdjustment::AugmentedSubscript(
-                                Box::new(mojito_checked::checked::CheckedAugmentedSubscript {
-                                    getter,
-                                    setter: None,
-                                    inplace: inplace_contract,
-                                    operand_ty: target,
-                                    result_ty: result,
-                                }),
-                            ),
-                        ));
+                        record.subscript_store =
+                            Some(Box::new(mojito_checked::checked::CheckedSubscriptStore {
+                                getter,
+                                setter: None,
+                                operand_ty: target,
+                                result_ty: result,
+                            }));
+                        record.augmented_in_place = inplace_contract.map(Box::new);
                         return Ok(());
                     }
                     let Some(SubscriptLValue::GetterSetter { value_name, .. }) = &lvalue else {
@@ -2076,17 +2069,14 @@ impl Checker {
                     // contract carries the reference it reads through.
                     let mut record = self.record_at(site);
                     record.reference_result = None;
-                    record.adjustment = Some(Box::new(
-                        mojito_checked::checked::SemanticAdjustment::AugmentedSubscript(Box::new(
-                            mojito_checked::checked::CheckedAugmentedSubscript {
-                                getter,
-                                setter: Some(setter),
-                                inplace: inplace_contract,
-                                operand_ty: target,
-                                result_ty: result,
-                            },
-                        )),
-                    ));
+                    record.subscript_store =
+                        Some(Box::new(mojito_checked::checked::CheckedSubscriptStore {
+                            getter,
+                            setter: Some(setter),
+                            operand_ty: target,
+                            result_ty: result,
+                        }));
+                    record.augmented_in_place = inplace_contract.map(Box::new);
                 }
                 Ok(())
             }

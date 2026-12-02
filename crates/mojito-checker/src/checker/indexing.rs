@@ -1007,8 +1007,8 @@ impl Checker {
     /// Check `receiver[index] = value` against a mutable-reference-returning
     /// `__getitem__`: the getter contract is selected by ordinary subscript
     /// inference, the right-hand side is typed against the referent, and the
-    /// recorded fact is an augmented reference write with no operator step
-    /// (`setter: None`, `inplace: None`), so MIR finishes with `WriteRef`.
+    /// recorded fact is the place's store accessor pair with no setter
+    /// (`setter: None`), so MIR finishes with `WriteRef`.
     fn check_subscript_reference_assignment(
         &self,
         target: &Expr,
@@ -1062,17 +1062,12 @@ impl Checker {
         // carries the reference it writes through: no value is read.
         let mut record = self.record_at(site);
         record.reference_result = None;
-        record.adjustment = Some(Box::new(
-            mojito_checked::checked::SemanticAdjustment::AugmentedSubscript(Box::new(
-                mojito_checked::checked::CheckedAugmentedSubscript {
-                    getter,
-                    setter: None,
-                    inplace: None,
-                    operand_ty: element.clone(),
-                    result_ty: element.clone(),
-                },
-            )),
-        ));
+        record.subscript_store = Some(Box::new(mojito_checked::checked::CheckedSubscriptStore {
+            getter,
+            setter: None,
+            operand_ty: element.clone(),
+            result_ty: element.clone(),
+        }));
         Ok(element)
     }
 

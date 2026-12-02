@@ -768,20 +768,18 @@ impl<'a> Flatten<'a> {
                 });
             }
             CheckedComprehensionClause::For {
-                var, iter, unpack, ..
+                var,
+                iter,
+                unpack,
+                protocol,
+                ..
             } => {
                 let iter = plan.operand(*iter);
                 let iterator_name = format!("$compiter{}", self.vars.len());
                 let iterator = self.var(&iterator_name);
                 let iterator_ty = iter.ty();
-                let protocol = iter
-                    .adjustments()
-                    .iter()
-                    .find_map(|adjustment| match adjustment {
-                        SemanticAdjustment::Iterate(protocol) => Some(protocol.clone()),
-                        _ => None,
-                    })
-                    .unwrap_or_else(|| mojito_checked::checked::IterationProtocol {
+                let protocol = protocol.as_deref().cloned().unwrap_or_else(|| {
+                    mojito_checked::checked::IterationProtocol {
                         mode: if matches!(iter.op(), CheckedOp::Transfer { .. }) {
                             mojito_checked::checked::IterationMode::Owned
                         } else {
@@ -800,7 +798,8 @@ impl<'a> Flatten<'a> {
                         iterator_ty: iterator_ty.clone().unwrap_or_else(Ty::error),
                         next: None,
                         exhaustion: None,
-                    });
+                    }
+                });
                 if let Some(origin) = &protocol.borrowed_origin {
                     let place = self.place(iter);
                     let value_ty = iterator_ty
@@ -888,7 +887,12 @@ impl<'a> Flatten<'a> {
                             .collect::<Vec<_>>();
                         let value = plan.operand(unpack.value);
                         this.with_statement_loans(|this| {
-                            this.lower_destructure(&unpack.target, &places, value);
+                            this.lower_destructure(
+                                &unpack.target,
+                                &unpack.elements,
+                                &places,
+                                value,
+                            );
                         });
                     }
                     this.comprehension_clauses(plan, index + 1);

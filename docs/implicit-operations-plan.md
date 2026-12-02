@@ -706,8 +706,8 @@ byte-identical. As built:
   `take`, and `replace` record theirs. So invalidations are the node's
   write effects, `EffectFacts::invalidations`, as an MLIR op reports what
   it writes through its memory effects, on whatever op the node is. A
-  name assignment's invalidation belongs to its store, which has no
-  checked node yet; R2721 (C2m) moves it with the statement ops.
+  name assignment's invalidation belongs to its store, which C2m made
+  the `Assign` op's own.
 - The package format is `mojito-package 310`.
 
 - Deletes `BorrowRefArguments`, `BorrowViewResult`, `InteriorReference`,
@@ -793,6 +793,39 @@ lower a spelling exactly as its plain spelling did (below). As built:
   fixtures.
 
 ### C2m. Place-writing call shapes (R2721)
+
+Landed 2026-12-01. `emit-mir` of all 3461 corpus fixtures is
+byte-identical with the five records moved. With the store
+invalidations moved too, 2057 differ only in register and slot
+numbering (below). As built:
+
+- The seal sets each field from the facts the check keeps recording
+  where it did, as C2j's callee: `For::protocol` and a comprehension
+  clause's `protocol` from the iterable's `iteration_protocol`,
+  `Destructure::elements` and `CheckedComprehensionUnpack::elements` from
+  the value's `tuple_unpack_plan`, and `AugAssign::inplace` from the
+  place's `augmented_in_place` (a spelled place's construction's,
+  `Seal::constructed_facts`).
+- The getter and setter pair belongs to the lvalue, not the statement:
+  the same record serves `x[i] += v`, a store through a mutable-reference
+  getter (`x[i] = v`, a walrus, a destructuring leaf), and a value
+  getter's write-back. So `Index`, `Slice`, and `MultiIndex` carry
+  `lvalue: Option<Box<CheckedSubscriptLValue>>`, `Store` (the renamed
+  `CheckedSubscriptStore`) or `WriteBack`, set by `expression_node` from
+  the `subscript_store` and `subscript_write_back` facts, as upstream's
+  `SubscriptDLValue` holds its accessors.
+- The in-place dunder of `c[i] += v` left the pair for the statement's
+  `inplace`, beside `counter += 2`'s, since upstream's `emitAugAssign`
+  calls it on whichever lvalue it loaded.
+- A name assignment's store invalidations, which C2k left on the value
+  node, are recorded at the statement and sealed as
+  `Assign::invalidations`; HIR's `Bind` carries them and `lower_bind`
+  emits them after the value's own. On the value node a call value lost
+  them (a spelled construction's node never held the sugar's effects)
+  or emitted them a second time at its boundary, before the store. Each
+  marker takes a register and is erased before execution, which is the
+  whole of the numbering difference; no outcome changes.
+- The package format is `mojito-package 312`.
 
 - Deletes `AugmentedSubscript`, `SubscriptWriteBack`, `AugmentedInPlace`,
   `TupleUnpack`, and `Iterate`.

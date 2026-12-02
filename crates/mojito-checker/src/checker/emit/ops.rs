@@ -105,6 +105,7 @@ impl Ops<'_> {
                     index: CheckedParamArg::Value(self.expr(index)?),
                     result: ResultConvention::Direct,
                     selected: None,
+                    lvalue: None,
                 }
             }
             ExprKind::Call {
@@ -221,6 +222,7 @@ impl Ops<'_> {
                 step: self.optional(step.as_deref())?,
                 result: ResultConvention::Direct,
                 selected: None,
+                lvalue: None,
             },
             ExprKind::MultiIndex { object, args } => CheckedOp::MultiIndex {
                 object: self.expr(object)?,
@@ -230,6 +232,7 @@ impl Ops<'_> {
                     .collect::<Result<_, _>>()?,
                 result: ResultConvention::Direct,
                 selected: None,
+                lvalue: None,
             },
             ExprKind::TString { parts, raw } => CheckedOp::TString {
                 parts: parts
@@ -279,6 +282,7 @@ impl Ops<'_> {
             StmtKind::Assign { name, value } => CheckedStmtOp::Assign {
                 name: name.clone(),
                 value: self.expr(value)?,
+                invalidations: Vec::new(),
             },
             StmtKind::Raise(value) => CheckedStmtOp::Raise(self.expr(value)?),
             StmtKind::Expr(value) if let Some((cond, message)) = value.kgen_param_assert() => {
@@ -305,6 +309,7 @@ impl Ops<'_> {
                 place: self.expr(place)?,
                 op: *op,
                 value: self.expr(value)?,
+                inplace: None,
             },
             StmtKind::SetPlace { place, value } => CheckedStmtOp::SetPlace {
                 place: self.expr(place)?,
@@ -313,6 +318,7 @@ impl Ops<'_> {
             StmtKind::Destructure { target, value } => CheckedStmtOp::Destructure {
                 target: self.target(target)?,
                 value: self.expr(value)?,
+                elements: Vec::new(),
             },
             StmtKind::Assert { .. } => CheckedStmtOp::Pass,
             StmtKind::ComptimeIf { branches, orelse } => CheckedStmtOp::ComptimeIf {
@@ -363,6 +369,7 @@ impl Ops<'_> {
                     iter: self.expr(iter)?,
                     body: self.block(body)?,
                     orelse: self.optional_block(orelse.as_deref())?,
+                    protocol: None,
                 }
             }
             StmtKind::Return(value) => CheckedStmtOp::Return(self.optional(value.as_ref())?),
@@ -802,6 +809,7 @@ impl Ops<'_> {
                     binding,
                     iter: self.expr(iter)?,
                     unpack: None,
+                    protocol: None,
                 }
             }
             ComprehensionClause::If(condition) => {
