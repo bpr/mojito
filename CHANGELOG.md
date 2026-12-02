@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A `MutOrigin` binder no longer solves through the implicit view
+  conversion of a place that lends only an immutable reference, as at the
+  pin: the converted value's `mut=False` cannot meet the binder's fixed
+  `mut=True`. `h(bs)` over `def h[o: MutOrigin](s: Span[Byte, o])` with a
+  read parameter `bs: List[Byte]` ran; it is now rejected ("it depends on
+  an unresolved parameter"), and so are `K(bs)` over an initializer's
+  `Span[Byte, Self.o]` and `W(bs)` over a `@fieldwise_init` field (R2790).
 - A read of a local `comptime` binding passed to a `ref` parameter now
   borrows the slot its parameter constant materializes into, as at the
   pin, never the binding itself. `g(c)` over `def g(ref x: Int)` and a

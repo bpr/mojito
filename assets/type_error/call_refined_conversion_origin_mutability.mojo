@@ -1,4 +1,4 @@
-# expect: type mismatch for argument to 'g'
+# expect: it depends on an unresolved parameter
 # A literal converts to an immutable `StaticString`, so it cannot solve an
 # origin binder declared `MutOrigin`.
 def g[o: MutOrigin](s: StringSpan[o]) -> Int:

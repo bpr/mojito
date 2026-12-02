@@ -825,6 +825,7 @@ assets/ok/module_type_alias_reads.mojo	main	exe-differential	sanitized
 assets/ok/movable_where_false_explicit_destroy.mojo	main	exe-differential	sanitized
 assets/ok/move_after_last_raise_in_try.mojo	main	exe-differential	sanitized
 assets/ok/mut_callable_parameter_write_back.mojo	main	exe-differential	sanitized
+assets/ok/mut_origin_binder_view_conversion.mojo	main	exe-differential	sanitized
 assets/ok/mut_owned_params.mojo	main	exe-differential	sanitized
 assets/ok/mut_parameter_reassignment_drop.mojo	main	exe-differential	sanitized
 assets/ok/mut_parameter_reassignment_drop_shapes.mojo	main	exe-differential	sanitized

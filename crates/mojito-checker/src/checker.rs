@@ -3812,6 +3812,28 @@ fn struct_origin_decl(
     struct_origin_decls(params).find_map(|(origin, decl)| (origin == id).then_some(decl))
 }
 
+/// The argument `instance`, an instance of the struct declaring `params`,
+/// holds in the `mut=` binder governing its origin binder `id`, when one
+/// does.
+fn governing_mutability_argument(
+    params: &[ParamDecl],
+    instance: &Ty,
+    id: mojito_types::origin::OriginParamId,
+) -> Option<TyArg> {
+    let Some(ParamDecl::Origin {
+        mutability: mojito_types::types::OriginMutability::Binder(binder),
+        ..
+    }) = struct_origin_decl(params, id)
+    else {
+        return None;
+    };
+    let (_, arguments) = mojito_types::types::nominal_parts(instance)?;
+    (arguments.len() == params.len())
+        .then(|| params.iter().position(|decl| *decl.id() == binder.id))
+        .flatten()
+        .and_then(|index| arguments.get(index).cloned())
+}
+
 /// `instance`, an instance of the struct declaring `params`, with the
 /// origin binder `id` bound to `origin` where the instance leaves it
 /// unbound, and the `mut=` binder governing it the value `mutability`

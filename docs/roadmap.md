@@ -4479,32 +4479,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Planned.
 
-- [ ] **R2790 An implicit view conversion binds a `MutOrigin` binder to
-  an immutable place's origin**
-
-  `h(bs)` over `def h[o: MutOrigin](s: Span[Byte, o])`, with `bs` a read
-  parameter `List[Byte]`, runs here; the pin rejects it ("cannot be
-  converted from 'List[UInt8]' to 'Span[UInt8, o]', it depends on an
-  unresolved parameter").
-  - Upstream unifies the parameter with the converted value's type, so
-    the conversion's `mut=False` cannot meet the binder's fixed
-    `mut=True`, and the call has no solution.
-  - `view_conversion_actual` and `converted_instance`
-    (`checker/call_inference.rs`) build the converted instance at the
-    place's own mutability, and the origin binding that reads it
-    (`bind_origin_pattern`, `checker/origins/construct.rs`) binds the
-    origin without comparing the instance's `mut` slot to the
-    binder's.
-  - Probe: `K(bs)` over `struct K[o: MutOrigin]` with `__init__(out
-    self, s: Span[Byte, Self.o])`, in the same read-parameter context:
-    accepted, where the pin finds no matching initializer.
-  - Probe: `W(bs)` over `@fieldwise_init struct W[o: MutOrigin]` with a
-    field `s: Span[Byte, Self.o]`: accepted, where the pin rejects it
-    ("no matching function in initialization").
-  - Found while landing R2660 (2026-12-01).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R1774 An `@implicit` initializer over a type pack does not
   convert**
 

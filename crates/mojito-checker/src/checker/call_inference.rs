@@ -2597,17 +2597,20 @@ impl Checker {
             (&open, &solved),
         );
         let converted = converted_compile_time_places(decls, &compile_time, &solved.bound);
-        if run_time.is_none() && converted.is_none() {
-            return Ok(solved);
-        }
-        self.solve_call_lending(
-            name,
-            decls,
-            bracket,
-            (names, patterns),
-            run_time.as_deref().unwrap_or(actuals),
-            (&open, converted.as_deref().unwrap_or(&compile_time)),
-        )
+        let solved = if run_time.is_none() && converted.is_none() {
+            solved
+        } else {
+            self.solve_call_lending(
+                name,
+                decls,
+                bracket,
+                (names, patterns),
+                run_time.as_deref().unwrap_or(actuals),
+                (&open, converted.as_deref().unwrap_or(&compile_time)),
+            )?
+        };
+        reject_unresolved_conversions(name, decls, (names, patterns), actuals, &open, &solved)?;
+        Ok(solved)
     }
 
     /// `actuals` with each argument (`arguments`, aligned with `patterns`)
@@ -2917,7 +2920,7 @@ impl Checker {
         (names, patterns): (&[String], &[Ty]),
         (places, bindings): (&[(usize, &Ty)], &super::origins::ConstructorOriginBindings),
     ) -> Result<(), TypeError> {
-        use mojito_types::origin::{Mutability, Origin};
+        use mojito_types::origin::Mutability;
         let fixed = super::origins::bracket_mutable_binders(
             decls,
             explicit
@@ -2942,21 +2945,7 @@ impl Checker {
             };
             if super::origins::names_origin_binder_in(pattern, &|id| immutable.contains(&id)) {
                 let parameter = names.get(index).map_or("?", String::as_str);
-                // The parameter's type spells each origin binder by its
-                // declared name (`Pointer[Int, o]`), as upstream prints it.
-                let mut binders: Vec<_> = decls
-                    .iter()
-                    .filter_map(|decl| match decl {
-                        ParamDecl::Origin { origin, .. } => Some((*origin, decl.name())),
-                        _ => None,
-                    })
-                    .collect();
-                binders.sort_by_key(|(id, _)| std::cmp::Reverse(id.0));
-                let expected = binders
-                    .iter()
-                    .fold(pattern.to_string(), |text, (id, binder)| {
-                        text.replace(&Origin::Param(*id).to_string(), binder)
-                    });
+                let expected = spelled_with_binders(decls, pattern);
                 return Err(TypeError::BadCall {
                     func: name.to_string(),
                     reason: format!(
@@ -3425,6 +3414,18 @@ impl Checker {
             });
         };
         let (origin, lent) = self.probe(|| self.reference_argument(argument))?;
+        // The instance unifies with `target`: one fixing the borrowed
+        // origin's `mut=` slot at `True` (`Span[Byte, o]` over `o:
+        // MutOrigin`) meets no place lending less than a mutable reference.
+        if super::governing_mutability_argument(params, &selected.constructed, id)
+            .and_then(|slot| slot.as_bool())
+            == Some(true)
+            && self
+                .slot_mutability(&origin, lent)
+                .is_some_and(|lends| lends.as_bool() != Some(true))
+        {
+            return None;
+        }
         Some(super::instance_with_origin(
             params,
             &selected.constructed,
@@ -3913,6 +3914,84 @@ fn bind_unbound_origin_attributes(
             attributes.bind(slot, position, Some(TyArg::Origin(bound)));
         }
     }
+}
+
+/// Reject an argument that converts to its parameter (`patterns`, named
+/// `names`, against `actuals`) where the parameter names an origin binder
+/// of `open` the call's solve (`solved`) left unbound, as upstream
+/// converts the argument only to a resolved type: `h(bs)` over `h[o:
+/// MutOrigin](s: Span[Byte, o])` with `bs` a read parameter, whose
+/// conversion builds a `Span` at `mut=False` that cannot bind `o`.
+fn reject_unresolved_conversions(
+    name: &str,
+    decls: &[ParamDecl],
+    (names, patterns): (&[String], &[Ty]),
+    actuals: &[Ty],
+    open: &[mojito_types::origin::OriginParamId],
+    solved: &SolvedCall,
+) -> Result<(), TypeError> {
+    let bound = |id| {
+        solved
+            .origins
+            .as_ref()
+            .is_some_and(|origins| origins.tail(id).is_some())
+    };
+    let unresolved = |id| open.contains(&id) && !bound(id);
+    let Some((index, id)) =
+        patterns
+            .iter()
+            .zip(actuals)
+            .enumerate()
+            .find_map(|(index, (pattern, actual))| {
+                let (view, arguments) = pattern.kind().as_non_pointer_struct()?;
+                let converts = actual
+                    .kind()
+                    .as_non_pointer_struct()
+                    .is_none_or(|(source, _)| source != view);
+                let id = arguments.iter().find_map(|argument| match argument {
+                    TyArg::Origin(mojito_types::origin::Origin::Param(id)) if unresolved(*id) => {
+                        Some(*id)
+                    }
+                    _ => None,
+                })?;
+                converts.then_some((index, id))
+            })
+    else {
+        return Ok(());
+    };
+    let binder =
+        super::origins::uninferred_origin_parameter(decls, &|other| other != id, &|_| true)
+            .unwrap_or_else(|| "?".to_string());
+    Err(TypeError::BadCall {
+        func: name.to_string(),
+        reason: format!(
+            "value passed to '{}' cannot be converted from '{}' to '{}', it depends on an \
+             unresolved parameter '{binder}'",
+            names.get(index).map_or("?", String::as_str),
+            actuals[index],
+            spelled_with_binders(decls, &patterns[index]),
+        ),
+    })
+}
+
+/// `pattern`, a callee's parameter type, with each origin binder of
+/// `decls` spelled by its declared name (`Pointer[Int, o]`), as upstream
+/// prints it.
+fn spelled_with_binders(decls: &[ParamDecl], pattern: &Ty) -> String {
+    use mojito_types::origin::Origin;
+    let mut binders: Vec<_> = decls
+        .iter()
+        .filter_map(|decl| match decl {
+            ParamDecl::Origin { origin, .. } => Some((*origin, decl.name())),
+            _ => None,
+        })
+        .collect();
+    binders.sort_by_key(|(id, _)| std::cmp::Reverse(id.0));
+    binders
+        .iter()
+        .fold(pattern.to_string(), |text, (id, binder)| {
+            text.replace(&Origin::Param(*id).to_string(), binder)
+        })
 }
 
 /// Reject a call whose bracket (`explicit`) and arguments' places
