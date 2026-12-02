@@ -1127,8 +1127,9 @@ impl<'a> Specializer<'a> {
     /// Erase (`_REMOVED_ARG`) each argument in `block` and their regions
     /// that binds a parameter its callee removed and has no value under
     /// `bindings` (`10 // n` at `n == 0`), in a call's `instantiated_args`
-    /// or its static receiver: upstream's `RemoveUnusedParams` rewrote the
-    /// call without it, so nothing evaluates it. An application nothing has
+    /// (a method or subscript call's included) or its static receiver:
+    /// upstream's `RemoveUnusedParams` rewrote the call without it, so
+    /// nothing evaluates it. An application nothing has
     /// run is no value: upstream's call never evaluates it. One with a value
     /// stays, which binds the callee's removed parameter for inference.
     fn erase_valueless_removed_arguments(&self, block: &mut MirBlock, bindings: &Bindings) {
@@ -1164,7 +1165,18 @@ impl<'a> Specializer<'a> {
                     instantiated_args,
                     None,
                 ),
-                _ => continue,
+                instruction => {
+                    let Some(call) = mojito_mir::mir::instruction_subscript_call_mut(instruction)
+                    else {
+                        continue;
+                    };
+                    (
+                        call.target.as_str(),
+                        call.param_decls.as_slice(),
+                        &mut call.instantiated_args,
+                        None,
+                    )
+                }
             };
             let removed = self.removed_params(target, true);
             if removed.is_empty() && bindings.removed.is_empty() {

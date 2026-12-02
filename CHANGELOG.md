@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A subscript call's compile-time arguments now erase, as a method call's
+  do, where they bind a parameter the accessor removed to a struct
+  parameter the instance erased. With `List.__getitem__` or `Array`'s
+  accessors declared as `[sm: Bool, //, so: Origin[mut=sm]](ref[so]
+  self)`, every borrowed `for x in xs` failed in elaboration ("parameter
+  `iterable_mut` is read, but an instance that removed it erased its
+  struct argument"); it now runs, as at the pin (R2800).
 - A `ref` binding of a `rebind` now views its operand's storage at the
   target type. `ref y = rebind[Int](x)` over a `ref x: T` parameter failed
   MIR verification ("binds a reference but is typed `Int`"); over a

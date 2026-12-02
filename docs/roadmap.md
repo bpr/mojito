@@ -3026,39 +3026,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2800 A borrowed library iterator's `__next__` fails to elaborate
-  once the accessor it calls declares `ref[so] self`**
-
-  With the bundled `List.__getitem__` (both overloads), `List.unsafe_get`,
-  and the same three `Array` methods declared as upstream's `[sm: Bool,
-  //, so: Origin[mut=sm]](ref[so] self)` (a temporary library edit, then
-  `cargo build`), every `for x in xs` over a `List` or `Array` fails
-  ("function instantiation of `_ListIter.__next__` failed: parameter
-  `iterable_mut` is read, but an instance that removed it erased its
-  struct argument (`_REMOVED_ARG`)").
-  - The pin runs the same programs: they pass today with the bare `ref
-    self`.
-  - `__next__` reaches the accessor as `self.src[][r]`, over `src:
-    Pointer[List[T], Self.iterable_origin]`, with `iterable_origin:
-    Origin[mut=iterable_mut]`.
-  - Likely cause: the call binds the accessor's `sm` to the receiver's
-    `mut=` binder, the struct's `iterable_mut`, which an erased
-    `_ListIter` instance removes (`removed_parameter_read`,
-    `native/mono/substitute.rs`). Under a bare `ref self` the call binds
-    the synthetic `reference_binder` instead, which no instance reads.
-  - A user-level reduction needs the accessor's interior-origin cast,
-    which the pin rejects (R195), so probe through the library edit.
-  - Probe: `comptime_for_borrowing_iterator`, `reversed_list`
-    (`_ListReversedIter`), `raising_iter_call_edge` and
-    `comptime_pow_applies_dunder` (`_ArrayIter`),
-    `closure_storage_call_collectors`, and the plan's other family-A
-    fixtures (`R2516-a-bare-ref-parameter-declares-no-plan.md`).
-  - Family C (`template_method_for_loop`, `pack_element_rebind`,
-    `os_dir_operations`) passes under the same edit since R2794 landed.
-  - Found while landing R2794 (2026-12-02).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R1213 A method's pointer result over a field of `self` is rejected
   at every call**
 
