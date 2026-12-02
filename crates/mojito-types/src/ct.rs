@@ -976,6 +976,33 @@ impl CtValue {
         symbols
     }
 
+    /// Whether every struct instance this closed value names, itself or
+    /// nested in an aggregate, a variant's payload, or frozen memory,
+    /// satisfies `declared`.
+    pub fn all_structs(&self, declared: &impl Fn(&str) -> bool) -> bool {
+        match self {
+            Self::Struct { name, fields } => {
+                declared(name) && fields.iter().all(|(_, field)| field.all_structs(declared))
+            }
+            Self::Tuple(elements) | Self::List(elements) | Self::PopArray { elements, .. } => {
+                elements.iter().all(|element| element.all_structs(declared))
+            }
+            Self::Variant {
+                payload: Some(payload),
+                ..
+            } => payload.all_structs(declared),
+            Self::Pointer {
+                memory: Some(memory),
+                ..
+            } => memory
+                .iter()
+                .flatten()
+                .all(|slot| slot.all_structs(declared)),
+            Self::StoreToMem(referent) => referent.all_structs(declared),
+            _ => true,
+        }
+    }
+
     /// The `value` parameter of the literal this compile-time value is, as
     /// upstream's `StringLiteral`, `IntLiteral`, and `FloatLiteral` read it:
     /// the literal's `!kgen.string`, `!pop.int_literal`, or

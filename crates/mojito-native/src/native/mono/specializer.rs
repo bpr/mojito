@@ -372,27 +372,38 @@ impl<'a> Specializer<'a> {
             .collect()
     }
 
-    /// The values of `target`'s own origin `mut=` binders its body reads,
-    /// in declared order: upstream's generator is keyed on every parameter
-    /// it keeps, so a body reading `mut` has one instance per mutability,
-    /// though no instance argument carries the binder.
+    /// The values of `target`'s own origin `mut=` binders its generator
+    /// keeps, in declared order: upstream's generator is keyed on every
+    /// parameter it keeps, so a body reading `mut` has one instance per
+    /// mutability, though no instance argument carries the binder. A kept
+    /// binder the call's arguments leave undecided (an argument over an
+    /// erased struct instance's `mut`) is erased
+    /// ([`CtValue::RemovedArg`]) and joins `bindings`' removed parameters,
+    /// as [`owner_argument`] erases a struct's.
     pub(super) fn mutability_arguments(
         &self,
         declaration: &MirFunctionDeclaration,
-        bindings: &Bindings,
+        bindings: &mut Bindings,
         target: &str,
     ) -> Result<Vec<InstanceArg>, MonoError> {
         let removed = self
             .functions
             .get(target)
             .map_or(&[][..], |function| function.removed_params.as_slice());
+        let decls = &declaration.param_decls;
         declaration
             .mutability_binders()
             .filter(|decl| {
                 !removed.contains(decl.id())
                     && mojito_symbol::symbol::owns_binder(target, &decl.id().owner)
             })
-            .map(|decl| bound_argument(decl, bindings, target))
+            .map(|decl| {
+                let binder = decl.binder();
+                if !bindings.values.contains_key(&binder) && !bindings.removed.contains(&binder) {
+                    bindings.removed.push(binder);
+                }
+                owner_argument(decl, decls, bindings, target)
+            })
             .collect()
     }
 
@@ -1707,6 +1718,11 @@ impl<'a> Specializer<'a> {
                 ParamDecl::Origin { .. } => {}
             }
         }
+        arguments.extend(self.mutability_arguments(
+            declaration,
+            &mut instance_bindings,
+            function,
+        )?);
         let name = self.enqueue(function, instance_bindings, arguments)?;
         if let Some(value) = self
             .evaluations
@@ -1716,12 +1732,20 @@ impl<'a> Specializer<'a> {
             return Ok(value.clone());
         }
         // The fragment an instance's applications run is built and verified
-        // once: its closure is complete when it is first demanded.
+        // once: its closure is complete when it is first demanded. Its
+        // struct table is the elaboration's as it stood then, so a value of
+        // a struct instance elaborated since (an erased `Span[_REMOVED_ARG,
+        // T]` where the first call passed `Span[False, T]`) rebuilds it.
         let fragment_key = std::iter::once(name.as_str())
             .chain(function_values.iter().map(String::as_str))
             .collect::<Vec<_>>()
             .join(" ");
-        let fragment = if let Some(fragment) = self.fragments.get(&fragment_key) {
+        let fragment = if let Some(fragment) =
+            self.fragments.get(&fragment_key).filter(|fragment| {
+                called
+                    .iter()
+                    .all(|value| value.all_structs(&|name| fragment.declares_struct(name)))
+            }) {
             Rc::clone(fragment)
         } else {
             let fragment = Rc::new(ConcreteProgram::new(&self.verified_fragment(
@@ -2980,7 +3004,11 @@ impl<'a> Specializer<'a> {
         apply_defaults(&decls, &[], &mut bindings)?;
         instance_arguments.extend(ordered_arguments(&decls, &bindings, target)?);
         if whole && let Some(declaration) = self.declarations.get(target) {
-            instance_arguments.extend(self.mutability_arguments(declaration, &bindings, target)?);
+            instance_arguments.extend(self.mutability_arguments(
+                declaration,
+                &mut bindings,
+                target,
+            )?);
         }
         self.enqueue(target, bindings, instance_arguments)
     }

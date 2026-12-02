@@ -55,6 +55,12 @@ impl ConcreteProgram {
             None => function.ret_ty.as_ref(),
         }
     }
+
+    /// Whether the fragment declares the struct instance `name`, whose
+    /// values it thaws at that declaration's fields.
+    pub fn declares_struct(&self, name: &str) -> bool {
+        self.0.structs.contains_key(name)
+    }
 }
 
 #[derive(Default)]

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2785**.
+Next free ID: **R2786**.
 
 ## Ordered Work
 
@@ -61,37 +61,6 @@ callee with the complete parameter application, which it substitutes.
 R2625–R2640 stage that, in
 [`docs/call-application-plan.md`](call-application-plan.md), one entry per
 slice.
-
-- [ ] **R2666 With the pre-elaboration pipeline off, an instance body's
-  implicit `mut=` binder of an unbound-origin parameter is unresolved**
-
-  The elaborator stops with "unsupported monomorphization cannot resolve
-  parameter `$mut_coefficients`" in `_horner_evaluate` when
-  `MOJITO_PRE_ELABORATION=0`, where the pipeline-on run and the pin print
-  the fixture's output.
-  - The binder is the implicit `mut=` R2376 declares for a parameter over
-    `Span[T, _]` or a bare `StringSpan`. Something in the instance body,
-    likely a lifted `comptime` evaluation whose applied binders leave out
-    origin and `mut=` binders (`binders_in_scope`), reads it unbound.
-  - Probe: `assets/ok/simd_pow_dunders.mojo` (`_horner_evaluate`'s
-    `len(coefficients)` application, "VM CTFE failed for `len$ov$T$Sized`:
-    frozen pointer", since R2640 reads `$mut_coefficients` in its type);
-    `assets/ok/comptime_pow_applies_dunder.mojo` runs since R2640.
-  - Probe: `assets/ok/string_span_literal.mojo` (`StringSpan.__ne__`'s
-    `$mut_rhs`).
-  - Probe: `assets/ok/comptime_application_string_float_argument.mojo`
-    (`String.__add__`'s `$mut_other`) and
-    `assets/ok/comptime_match_patterns.mojo` (`StringLiteral.__eq__`'s
-    `$mut_rhs`), both failing so in `scripts/focused`'s
-    `pre_elaboration` group at `ef9c511b5` too.
-  - Present at R2376's landing commit (028c53067), before R2639.
-  - A user `comptime` expression reading an origin's `mut=` binder fails
-    the same way at check time, and stays rejected (`docs/non-goals.md`,
-    "Rare origin-binder shapes stay rejected"). Fix the library's implicit
-    binders, not that shape.
-  - Found while landing R2639 (2026-11-27).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R2671 A subscript's analysis-layer readers re-derive the
   accessor's value arguments from its operand registers**
@@ -160,6 +129,29 @@ slice.
   - A pin probe must compile a fresh copy of the source: `mojo` caches
     compilations.
   - Found while landing R2160.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2785 With the pre-elaboration pipeline off, a `SIMD` splat of a
+  rebound scalar reaches Pliron without a scalar lane type**
+
+  With `MOJITO_PRE_ELABORATION=0`, `x ** Int(2)` over a
+  `SIMD[DType.float32, 4]` runs on the VM but fails natively: "unsupported
+  SIMD element without a scalar type" in `SIMD.__pow__`'s
+  `SIMD[exp.dtype, self.length](rebind[Scalar[exp.dtype]](exp))`
+  (`stdlib/std/simd.mojo`), where the pipeline-on run and the pin print
+  `[1.0, 4.0, 9.0, 16.0]`.
+  - `simd_constructor_lane` (`crates/mojito-pliron/src/lower/simd.rs`)
+    finds no concrete scalar type for the lane register, the `rebind`
+    result. With the pipeline on, the passes before the elaborator leave
+    that lane a scalar; find which type the pipeline-off concrete MIR
+    gives the register, and lower the lane as the pin lowers its
+    `Scalar` value, not by re-running those passes.
+  - Present before R2666, which only let the VM elaborate past it.
+  - Probe: `assets/ok/simd_pow_dunders.mojo` with
+    `MOJITO_PRE_ELABORATION=0 --backend pliron`, and the three-line
+    `main` above.
+  - Found while landing R2666 (2026-12-01).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

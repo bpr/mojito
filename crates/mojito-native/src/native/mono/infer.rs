@@ -350,7 +350,7 @@ impl Specializer<'_> {
             target,
             owner_covered,
         )?);
-        arguments.extend(self.mutability_arguments(declaration, &bindings, target)?);
+        arguments.extend(self.mutability_arguments(declaration, &mut bindings, target)?);
         Ok((target.to_string(), bindings, arguments))
     }
 
@@ -496,7 +496,7 @@ impl Specializer<'_> {
             target,
             owner_covered,
         )?);
-        arguments.extend(self.mutability_arguments(declaration, &bindings, target)?);
+        arguments.extend(self.mutability_arguments(declaration, &mut bindings, target)?);
         let result = substitute_ty(&declaration.ret_ty, &bindings).map_err(|e| {
             self.error(
                 Some(owner),

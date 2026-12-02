@@ -300,9 +300,10 @@ spelling that runs, given beside it.
 - A compile-time expression reading an origin's `mut=` binder (`comptime
   for i in range(Int(m) + 1)` over `o: Origin[mut=m]`) is "parameter
   constant names parameter `m` … that no enclosing declaration binds"
-  (formerly R2664). R2666 shares the cause for the implicit `mut=` binders
-  the library reads. If fixing it makes this shape run, the shape leaves
-  this list.
+  (formerly R2664). The library's implicit `mut=` binders, which R2666
+  found unresolved with the pre-elaboration pipeline off, were an
+  elaborator gap instead (an undecided binder is now erased) and leave
+  this shape as it was.
 - A result that is itself an associated application over an argument's
   place, where no call binds the member's arguments before it resolves,
   is unsupported at its declaration (`check_member_view_return`, R2653):

@@ -8,6 +8,18 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- With the pre-elaboration pipeline off (`MOJITO_PRE_ELABORATION=0`), the
+  elaborator erases an origin's `mut=` binder no argument decides, as it
+  erases a struct instance's, instead of stopping on it unresolved: a
+  function's own implicit `mut=` binder over a `Span[T, _]` or bare
+  `StringSpan` parameter called with an erased struct instance, and each
+  such binder of a compile-time application. A compile-time application's
+  cached VM fragment is rebuilt when a call passes a value of a struct
+  instance elaborated after the fragment was built. `StringSpan.__ne__`,
+  `String.__add__` at compile time, `StringLiteral.__eq__`, and
+  `_horner_evaluate`'s `len(coefficients)` now run with the pipeline off
+  (R2666).
+
 - A compile-time test's `Bool` parameter value is now an attribute of the
   op that tests it, as upstream's `hlcf.comptime.if` and
   `kgen.param.assert` take it, not an adjustment on its condition: a
