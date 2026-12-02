@@ -3656,14 +3656,16 @@ impl Checker {
             };
             self.record_declaration_verdict(site, verdict);
         }
+        // A body nested here is applied to the whole declared list, origins
+        // erased ([`Self::enter_nested_scope`]).
         let module_level = self.function_bases.is_empty() && !lambda;
         let (nested_symbol, nested_binders) = if module_level {
             (
                 Some(symbol.clone()),
-                Some(self.self_decls.iter().chain(&decls).cloned().collect()),
+                Some(self.self_decls.iter().chain(&declared).cloned().collect()),
             )
         } else {
-            self.nested_body_scope(name, lambda, captures.is_some(), &decls)
+            self.nested_body_scope(name, lambda, captures.is_some(), &declared)
                 .map_or((None, None), |(symbol, binders)| (symbol, Some(binders)))
         };
         self.enter_nested_scope(nested_symbol, nested_binders, body);

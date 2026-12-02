@@ -2573,9 +2573,6 @@ impl Checker {
             .map(|signature| self.body_interior_tags(signature, &self.enclosing_param_decls)),
             None => None,
         };
-        // A default may name the method's own value parameters
-        // (`x: Int = Self.n + j`), bound around the defaults as in the body.
-        let method_decls = ParamDecl::argument_decls(&declared);
         // The parameter types name the method's own origin binders past
         // its owner's, as its signature numbers them.
         let numbered = self.classify_param_list_after(
@@ -2626,7 +2623,7 @@ impl Checker {
             let binders = trait_self
                 .into_iter()
                 .chain(self.self_decls.iter().cloned())
-                .chain(method_decls.iter().cloned())
+                .chain(declared.iter().cloned())
                 .collect();
             self.enter_nested_scope(Some(effect_key.clone()), Some(binders), &m.body);
             let checked =

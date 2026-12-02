@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A compile-time application now binds its callee's origin `mut=`
+  binders, at the value the call solved, as upstream's application binds
+  the whole parameter list. `comptime r = reads(4)` over `def
+  reads[x_is_mut: Bool, x_is_origin: Origin[mut=x_is_mut], //, T:
+  AnyType](ref[x_is_origin] x: T) -> Bool` returning `x_is_mut` failed in
+  elaboration ("an instance that removed it erased its struct argument");
+  it prints `False`, as at the pin, and so do a static method, a method,
+  and an initializer declaring such a pair. A compile-time call of a
+  nested `def` now binds its enclosing function's `mut=` binders too, so
+  one reading the enclosing `m`, or declaring its own pair inside such a
+  function, no longer fails with "cannot resolve parameter `m`" (R2791).
 - A static method passed to a compile-time callable slot now solves the
   slot's open binders from its signature, as a module function does.
   `map[Scale.triple](l)` over `@staticmethod def triple(var x: Int) ->

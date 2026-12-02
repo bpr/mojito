@@ -4690,7 +4690,10 @@ pub enum ParamKind {
     /// it to. Only the elaborator decides one.
     PackQuery { pack: ParamExpr, query: PackQuery },
     /// A compile-time application of the callable symbol `function` to
-    /// `args`, in argument order. It is never folded: two applications are
+    /// `args`, in argument order: its compile-time parameters but its
+    /// origins first, in declared order, an origin's `mut=` binder among
+    /// them ([`crate::types::ParamDecl::instance_binders`]), as upstream's
+    /// application binds the whole list and origins are erased. It is never folded: two applications are
     /// one node by structure, as the pin keeps `f(Int(7))` symbolic through
     /// the check, so a type over one never matches the folded value. A
     /// call of an `@always_inline("builtin")` callable whose body folds is

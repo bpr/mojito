@@ -1463,7 +1463,10 @@ impl<'a> Specializer<'a> {
     /// Evaluate the application of `function` to `args` under `bindings` by
     /// demanding its instance: the instance's reference closure is
     /// materialized now and verified as the fragment the VM runs, and the
-    /// frozen result is cached by the instance's name. The
+    /// frozen result is cached by the instance's name. The leading
+    /// arguments bind the function's compile-time parameters but its
+    /// origins, in declared order ([`MirFunctionDeclaration::application_view`]),
+    /// an origin's `mut=` binder among them. The
     /// arguments past the function's compile-time parameters are the values
     /// of its runtime ones (`h(n)`, a `def` the check applied by name), which
     /// the call passes and the cache keys beside the name. A binder the
@@ -1523,19 +1526,24 @@ impl<'a> Specializer<'a> {
             .and_then(|(name, _)| self.structs.get(name).map(|owner| (name, owner)))
             .filter(|(name, owner)| {
                 owner.argument_binders().next().is_some()
-                    || (takes(&declaration.argument_view(), args.len().saturating_sub(1))
-                        && args.first().is_some_and(|arg| names_instance_of(arg, name)))
+                    || (takes(
+                        &declaration.application_view(),
+                        args.len().saturating_sub(1),
+                    ) && args.first().is_some_and(|arg| names_instance_of(arg, name)))
             })
             .map(|(_, owner)| owner);
         let (instance, args) = match (owner, args.split_first()) {
             (Some(owner), Some((instance, args))) => (Some((owner, instance)), args),
             _ => (None, args),
         };
-        // A generic struct's `__init__` restates its struct's parameters
+        // The application binds every binder but an origin, an origin's
+        // `mut=` binder among them, as upstream's binds the whole list. A
+        // generic struct's `__init__` restates its struct's parameters
         // first, which the instance binds and names, as a construction's
         // receiver does: no argument carries them.
-        let own_decls = &declaration.argument_view()[instance.map_or(0, |(owner, _)| {
-            owner_covered_prefix(&owner.argument_view(), &declaration.argument_view())
+        let view = declaration.application_view();
+        let own_decls = &view[instance.map_or(0, |(owner, _)| {
+            owner_covered_prefix(&owner.instance_view(), &view)
         })..];
         let parameters = arity(own_decls);
         if !takes(own_decls, args.len()) {
@@ -1652,6 +1660,9 @@ impl<'a> Specializer<'a> {
             instance_bindings.self_instance = Some((template_name, ty));
         }
         for ((decl, arg), value) in own_decls.iter().zip(args).zip(parameter_values) {
+            // An origin's `mut=` binder is bound here, and keyed with the
+            // instance's mutability tail ([`Self::mutability_arguments`]).
+            let mutability = decl.is_origin_mutability_binder(&declaration.param_decls);
             let keyed = !removed.contains(decl.id());
             let binder = decl.binder();
             let unresolved = |what: &str| unresolved(what, arg);
@@ -1705,12 +1716,12 @@ impl<'a> Specializer<'a> {
                 }
                 ParamDecl::Value { .. } => {
                     let Some(value) = value else {
-                        if keyed {
+                        if keyed && !mutability {
                             return Err(unresolved("an unresolved value"));
                         }
                         continue;
                     };
-                    if keyed {
+                    if keyed && !mutability {
                         arguments.push(InstanceArg::Value(value.clone()));
                     }
                     instance_bindings.values.insert(binder, value);
@@ -1834,7 +1845,9 @@ impl<'a> Specializer<'a> {
     /// The binders a compile-time application of the nested body
     /// `function` binds before its own parameters: the struct parameters of
     /// the method it is nested in, then its enclosing scope's binders
-    /// ([`Self::binder_scope`]), origins erased, each once.
+    /// ([`mojito_mir::mir::application_scope`]), each enclosing
+    /// declaration's own origin `mut=` binders among them, origins erased,
+    /// each once.
     fn nested_application_scope(&self, function: &str) -> Vec<ParamDecl> {
         let mut root = function;
         while let Some(enclosing) = self
@@ -1848,11 +1861,20 @@ impl<'a> Specializer<'a> {
             .and_then(|(owner, _)| self.structs.get(owner))
             .map(|owner| owner.argument_view().into_owned())
             .unwrap_or_default();
-        let mut scope = self.binder_scope(function);
-        let own = self
-            .declarations
-            .get(function)
-            .map_or(0, |declaration| declaration.argument_view().len());
+        let mut scope: Vec<ParamDecl> = self
+            .trait_owner_binders(function)
+            .unwrap_or_default()
+            .iter()
+            .chain(mojito_mir::mir::application_scope(
+                function,
+                |name| self.declarations.get(name),
+                |name| self.structs.get(name),
+            ))
+            .cloned()
+            .collect();
+        let own = self.declarations.get(function).map_or(0, |declaration| {
+            mojito_mir::mir::application_binders(declaration).len()
+        });
         scope.truncate(scope.len().saturating_sub(own));
         let mut seen = std::collections::HashSet::new();
         owner

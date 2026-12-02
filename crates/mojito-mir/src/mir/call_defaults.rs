@@ -2417,7 +2417,8 @@ fn omitted_argument(
             }
             let closed = if arguments.is_empty() {
                 thunk
-                    .argument_binders()
+                    .application_view()
+                    .iter()
                     .map(|decl| {
                         site.bound
                             .iter()

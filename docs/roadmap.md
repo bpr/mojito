@@ -5409,36 +5409,6 @@ Track: `comptime`.
 
 Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
 
-- [ ] **R2791 A compile-time application binds no origin `mut=` binder
-  of its callee**
-
-  `comptime r = reads(4)` over `def reads[x_is_mut: Bool, x_is_origin:
-  Origin[mut=x_is_mut], //, T: AnyType](ref[x_is_origin] x: T) -> Bool`,
-  whose body returns `x_is_mut`, fails in elaboration ("parameter
-  `x_is_mut` is read, but an instance that removed it erased its struct
-  argument"), where the pin prints `False`.
-  - Upstream's application binds the callee's whole parameter list.
-    `ParamKind::Apply` carries only the argument view
-    (`ParamDecl::argument_binders`: no origin and no `mut=` binder).
-  - `contract_selection` (`checker/comptime_validation.rs`) builds it by
-    filtering the contract's `instantiated_args`, which hold the solved
-    `mut=` value (`ct_bool(false)`) the run-time call passes.
-  - `Specializer::demand_application` aligns the application with the
-    argument view, so `mutability_arguments` finds the binder undecided
-    and erases it, and the instance fails once its body reads it.
-  - Lever: the application carries each own origin `mut=` binder's solved
-    value, and `demand_application` binds it. The builtin body slots
-    (`binder_slots`) and the lifted-function applications align with the
-    argument view too, so they move with it.
-  - Probe: declaring upstream's `iterable_is_mut`/`iterable_is_origin`
-    pair for `List.__init__`'s `ref iterable`
-    (`stdlib/std/collections/list.mojo`) fails `_exp_taylor`'s `comptime
-    coefficients = List([...])` (`std/math/math.mojo`) this way, so every
-    `exp` instance fails. The check of that call passes since R2651.
-  - Found while landing R2651 (2026-12-02).
-  - Depends on nothing.
-  - Model: Fable, Not Planned.
-
 - [ ] **R2022 A local `comptime` value does not shadow a module type of
   its name in a type annotation**
 

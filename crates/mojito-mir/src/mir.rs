@@ -1108,22 +1108,45 @@ pub fn binder_scope<'a>(
     lookup: impl Fn(&str) -> Option<&'a MirFunctionDeclaration>,
     structs: impl Fn(&str) -> Option<&'a MirStructDeclaration>,
 ) -> Vec<&'a ParamDecl> {
-    let mut chain: Vec<Vec<&ParamDecl>> = Vec::new();
-    let mut link = lookup(name);
-    while let Some(declaration) = link {
-        chain.push(declaration.argument_binders().collect());
-        chain.push(declaration.region_binders.iter().collect());
-        link = declaration.enclosing.as_deref().and_then(&lookup);
-        if link.is_none()
-            && declaration.is_closure_method()
-            && let Some((owner, _)) =
-                mojito_symbol::symbol::split_method_symbol(&declaration.lowered_name)
-            && let Some(storage) = structs(owner)
-        {
-            chain.push(storage.argument_binders().collect());
-        }
-    }
-    chain.into_iter().rev().flatten().collect()
+    scope_by(name, lookup, structs, |declaration| {
+        declaration.argument_binders().collect()
+    })
+}
+
+/// [`binder_scope`] as a compile-time application of the body `name`
+/// binds it.
+///
+/// Each declaration contributes its [`application_binders`], as upstream
+/// applies a nested generator to its enclosing declarations' whole lists,
+/// origins erased.
+pub fn application_scope<'a>(
+    name: &str,
+    lookup: impl Fn(&str) -> Option<&'a MirFunctionDeclaration>,
+    structs: impl Fn(&str) -> Option<&'a MirStructDeclaration>,
+) -> Vec<&'a ParamDecl> {
+    scope_by(name, lookup, structs, application_binders)
+}
+
+/// The binders of `declaration` an application of a body nested in it
+/// binds.
+///
+/// They are its argument binders and the origin `mut=` binders it owns
+/// ([`mojito_symbol::symbol::owns_binder`]), in declared order. A restated
+/// struct's `mut=` binder is its instance's, which the body reads through
+/// `Self`.
+pub fn application_binders(declaration: &MirFunctionDeclaration) -> Vec<&ParamDecl> {
+    let decls = &declaration.param_decls;
+    decls
+        .iter()
+        .filter(|decl| {
+            decl.is_argument_binder(decls)
+                || (decl.is_origin_mutability_binder(decls)
+                    && mojito_symbol::symbol::owns_binder(
+                        &declaration.lowered_name,
+                        &decl.id().owner,
+                    ))
+        })
+        .collect()
 }
 
 /// Lower `checked` to typed, verified MIR in upstream's structured `hlcf`
@@ -1496,6 +1519,32 @@ pub fn place_value_ty(place: &MirPlace, binds_root: bool) -> Option<&Ty> {
         TyKind::Ref(reference) if place_holds_reference(place, binds_root) => &reference.referent,
         _ => ty,
     })
+}
+
+/// The binders in scope of the body `name` ([`binder_scope`]), each
+/// declaration contributing the binders `view` gives of it.
+fn scope_by<'a>(
+    name: &str,
+    lookup: impl Fn(&str) -> Option<&'a MirFunctionDeclaration>,
+    structs: impl Fn(&str) -> Option<&'a MirStructDeclaration>,
+    view: impl Fn(&'a MirFunctionDeclaration) -> Vec<&'a ParamDecl>,
+) -> Vec<&'a ParamDecl> {
+    let mut chain: Vec<Vec<&ParamDecl>> = Vec::new();
+    let mut link = lookup(name);
+    while let Some(declaration) = link {
+        chain.push(view(declaration));
+        chain.push(declaration.region_binders.iter().collect());
+        link = declaration.enclosing.as_deref().and_then(&lookup);
+        if link.is_none()
+            && declaration.is_closure_method()
+            && let Some((owner, _)) =
+                mojito_symbol::symbol::split_method_symbol(&declaration.lowered_name)
+            && let Some(storage) = structs(owner)
+        {
+            chain.push(storage.argument_binders().collect());
+        }
+    }
+    chain.into_iter().rev().flatten().collect()
 }
 
 fn lower_program(
@@ -5888,7 +5937,7 @@ fn member_defaults(
             }) if arguments.is_empty() => {
                 let binders = declarations
                     .function(function)
-                    .map(|thunk| thunk.argument_view())
+                    .map(|thunk| thunk.application_view())
                     .unwrap_or_default();
                 let arguments = binders
                     .iter()

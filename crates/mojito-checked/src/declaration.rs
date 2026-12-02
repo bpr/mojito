@@ -782,6 +782,14 @@ impl FunctionDeclaration {
         ParamDecl::argument_view(&self.param_decls)
     }
 
+    /// The binders a compile-time application of the function binds by
+    /// position ([`ParamDecl::instance_view`]): every binder but an origin,
+    /// in declared order, an origin's `mut=` binder included, as upstream's
+    /// application binds the whole list and origins are erased.
+    pub fn application_view(&self) -> std::borrow::Cow<'_, [ParamDecl]> {
+        ParamDecl::instance_view(&self.param_decls)
+    }
+
     /// The `mut=` binders of the function's origin binders
     /// ([`ParamDecl::mutability_binders`]), in declared order.
     pub fn mutability_binders(&self) -> impl Iterator<Item = &ParamDecl> {

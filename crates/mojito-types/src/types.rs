@@ -4120,8 +4120,8 @@ impl ParamDecl {
     /// Whether an instance or a call's argument view binds this binder by
     /// its position in the argument list: a type or value binder that is
     /// not an origin's mutability. Instances carry their origins as a tail
-    /// after these; a call's recorded application binds the whole list in
-    /// declared order.
+    /// after these; a compile-time application binds every binder but an
+    /// origin in declared order ([`Self::instance_binders`]).
     pub fn is_argument_binder(&self, decls: &[Self]) -> bool {
         !self.is_origin() && !self.is_origin_mutability_binder(decls)
     }

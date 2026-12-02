@@ -431,7 +431,8 @@ pub(super) struct ApplicableDeclaration<'a> {
 
 /// The argument slots of a callable whose binders `owner` owns
 /// ([`Checker::registered_slots`]): its own compile-time binders
-/// `decls` (those a call binds by position), then `receiver`, then the
+/// `decls` (those its application binds by position, every binder but an
+/// origin, [`ParamDecl::instance_binders`]), then `receiver`, then the
 /// runtime `params`, with `collector` (its position among them, its name,
 /// and its element type) at its position, each slot declared as its own
 /// binder ([`super::annotations::builtin_body_binder`]) and every type
@@ -445,7 +446,7 @@ pub(super) fn binder_slots(
 ) -> Vec<ParamDecl> {
     let binder =
         |slot: usize, name: &str| super::annotations::builtin_body_binder(owner, slot, name);
-    let own: Vec<&ParamDecl> = ParamDecl::argument_binders(decls).collect();
+    let own: Vec<&ParamDecl> = ParamDecl::instance_binders(decls).collect();
     let subst: TySubst = own
         .iter()
         .enumerate()
@@ -555,11 +556,14 @@ pub(in crate::checker) struct NestedScope {
     /// is its generator applied to them: a type or value pack to its list,
     /// a callable binder to the enclosing instance's function.
     applicable: bool,
-    /// The binders in scope in the body, as the elaborator reads a nested
+    /// The binders in scope in the body, as the elaborator applies a nested
     /// body's generator: a method's struct's, then each enclosing
     /// declaration's `comptime for` indices and own binders, outermost
-    /// first, origins erased.
+    /// first, origins erased and their `mut=` binders kept.
     binders: Vec<ParamDecl>,
+    /// The origin `mut=` binders among [`Self::binders`], which a nested
+    /// body's function value is not keyed on.
+    mutability: HashSet<mojito_types::param_expr::ParamId>,
     /// How many times the body spells each nested `def`'s name.
     spellings: HashMap<String, usize>,
     /// The signatures of the nested `def`s bound so far in any block of
@@ -584,20 +588,33 @@ impl Checker {
         body: &[Stmt],
     ) {
         let applicable = binders.is_some();
-        let mut binders: Vec<ParamDecl> = binders
-            .into_iter()
-            .flatten()
+        let declared = binders.unwrap_or_default();
+        let mut binders: Vec<ParamDecl> = declared
+            .iter()
             .filter(|decl| !matches!(decl, ParamDecl::Origin { .. }))
+            .cloned()
             .collect();
         let mut seen = HashSet::new();
         binders.retain(|decl| seen.insert(decl.id().clone()));
         // A body a failed check left open is no longer being checked.
         let depth = self.function_bases.len();
         self.nested_scopes.retain(|scope| scope.depth <= depth);
+        // The enclosing body's `mut=` binders stay its, past their erased
+        // origins.
+        let mutability = self
+            .nested_scopes
+            .last()
+            .filter(|scope| scope.depth == depth)
+            .map(|scope| scope.mutability.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .chain(ParamDecl::mutability_binders(&declared).map(|decl| decl.id().clone()))
+            .collect();
         self.nested_scopes.push(NestedScope {
             symbol: symbol.filter(|_| applicable),
             applicable,
             binders,
+            mutability,
             spellings: nested_def_spellings(body),
             signatures: HashMap::new(),
             loops: Vec::new(),
@@ -690,6 +707,7 @@ impl Checker {
             arguments: parent
                 .binders
                 .iter()
+                .filter(|decl| !parent.mutability.contains(decl.id()))
                 .chain(&parent.loops)
                 .map(ParamDecl::own_argument)
                 .collect(),
@@ -2454,16 +2472,17 @@ impl Checker {
             });
         }
         // The constructor's own parameters lead, as the conversion solved
-        // them from the source (`length` of `Array[Self.T, _]`), and the
-        // argument builds at its parameter's type under them
+        // them from the source (`length` of `Array[Self.T, _]`), each
+        // origin's `mut=` binder at the value its origin's source gives it,
+        // and the argument builds at its parameter's type under them
         // (`IntLiteral[4]` for `value: IntLiteral`).
-        let decls: Vec<ParamDecl> = ParamDecl::argument_binders(&conversion.own_decls)
-            .cloned()
-            .collect();
-        let own = (!conversion.own_arguments.is_empty()).then(|| {
+        let Some((decls, own_arguments)) = conversion_own_arguments(&conversion) else {
+            return Ok(None);
+        };
+        let own = (!own_arguments.is_empty()).then(|| {
             (
-                struct_subst(&decls, &conversion.own_arguments),
-                DependentValues::own(&self.param_context, &decls, &conversion.own_arguments),
+                struct_subst(&decls, &own_arguments),
+                DependentValues::own(&self.param_context, &decls, &own_arguments),
             )
         });
         let resolve = |declared: &Ty| match &own {
@@ -2512,8 +2531,7 @@ impl Checker {
         };
         let mut arguments = match &own {
             Some(_) => {
-                let Some(own) =
-                    self.own_parameter_arguments(&decls, &conversion.own_arguments, resolve)
+                let Some(own) = self.own_parameter_arguments(&decls, &own_arguments, resolve)
                 else {
                     return Ok(None);
                 };
@@ -2984,13 +3002,16 @@ impl Checker {
         {
             return None;
         }
+        // The application binds every binder but an origin, each origin's
+        // `mut=` binder at the value the call solved it to, as upstream's
+        // binds the whole list.
         let declared = &contract.param_decls;
         let (decls, own): (Vec<ParamDecl>, Vec<TyArg>) =
             ParamDecl::aligned_pairs(declared, &contract.instantiated_args)
-                .filter(|(decl, _)| decl.is_argument_binder(declared))
+                .filter(|(decl, _)| !decl.is_origin())
                 .map(|(decl, argument)| (decl.clone(), argument.clone()))
                 .unzip();
-        if decls.len() != ParamDecl::argument_binders(declared).count() {
+        if decls.len() != ParamDecl::instance_binders(declared).count() {
             return None;
         }
         // A parameter typed by its struct's parameters (`v: Self.T`) is
@@ -3342,6 +3363,14 @@ impl Checker {
         signature: &super::MethodSig,
         ty: &Ty,
     ) -> Option<Result<Vec<ParamExpr>, ()>> {
+        // An origin's `mut=` binder, which an application binds, takes its
+        // value from a place no display lends.
+        if ParamDecl::mutability_binders(&signature.declared)
+            .next()
+            .is_some()
+        {
+            return None;
+        }
         let decls: Vec<ParamDecl> = ParamDecl::argument_binders(&signature.declared)
             .cloned()
             .collect();
@@ -7519,4 +7548,37 @@ fn nested_def_spellings(body: &[Stmt]) -> HashMap<String, usize> {
     };
     mojito_ast::visit::walk_block(&mut spellings, body);
     spellings.counts
+}
+
+/// The binders a compile-time application of `conversion`'s constructor
+/// binds of its own list and their arguments: every own binder but an
+/// origin ([`ParamDecl::instance_binders`]), the solved argument of each
+/// argument binder and the value an origin's `mut=` binder takes from its
+/// origin's source; none when the conversion solved none and the list
+/// declares no `mut=` binder. `None` when a `mut=` binder's origin is not
+/// bound.
+fn conversion_own_arguments(
+    conversion: &super::SelectedConversion,
+) -> Option<(Vec<ParamDecl>, Vec<TyArg>)> {
+    let decls = &conversion.own_decls;
+    if conversion.own_arguments.is_empty() && ParamDecl::mutability_binders(decls).next().is_none()
+    {
+        return Some((Vec::new(), Vec::new()));
+    }
+    let mut solved = conversion.own_arguments.iter();
+    ParamDecl::instance_binders(decls)
+        .map(|decl| {
+            let argument = if decl.is_origin_mutability_binder(decls) {
+                conversion
+                    .own_mutabilities
+                    .iter()
+                    .find(|(id, _)| id == decl.id())
+                    .map(|(_, value)| TyArg::expr(value.clone()))
+            } else {
+                solved.next().cloned()
+            };
+            Some((decl.clone(), argument?))
+        })
+        .collect::<Option<Vec<_>>>()
+        .map(|pairs| pairs.into_iter().unzip())
 }

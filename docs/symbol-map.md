@@ -3086,7 +3086,12 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `Checker::list_nested_application` lists a nested `def` as it is bound
   (`nested_applications`, under the body symbol and binder scope its
   `NestedScope` tracks; its `enclosing` binders lead the application,
-  bound by `Specializer::nested_application_scope`),
+  bound by `Specializer::nested_application_scope` over
+  `mir::application_scope`, which adds each enclosing declaration's own
+  origin `mut=` binders, `mir::application_binders`, to
+  `binder_scope`'s; an application binds its callee's
+  `FunctionDeclaration::application_view`, every binder but an origin,
+  in declared order),
   and `selected_application` applies a method call's, a static call's
   through a type, a direct call's, a construction's, or a subscript's
   `CheckedCallContract` when the call check recorded one

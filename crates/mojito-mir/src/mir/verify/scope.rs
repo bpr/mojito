@@ -824,7 +824,7 @@ impl ScopeCx<'_> {
             else {
                 return;
             };
-            for (arg, decl) in args.iter().zip(declaration.argument_binders()) {
+            for (arg, decl) in args.iter().zip(declaration.application_view().iter()) {
                 if removed.1.contains(decl.id()) {
                     arg.visit(&mut |inner| {
                         if let ParamKind::DeclRef(reference) = inner.kind() {
