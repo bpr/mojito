@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2801**.
+Next free ID: **R2802**.
 
 ## Ordered Work
 
@@ -2987,34 +2987,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Family C (`template_method_for_loop`, `pack_element_rebind`,
     `os_dir_operations`) passes under the same edit since R2794 landed.
   - Found while landing R2794 (2026-12-02).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R2795 A call through a declared `ref[o]` parameter types an
-  associated-type result at the argument's place, not at `o`**
-
-  `def my_iter[m: Bool, //, o: Origin[mut=m], IterableType:
-  Iterable](ref[o] iterable: IterableType) ->
-  IterableType.IteratorType[origin_of(iterable)]: return
-  iterable.__iter__()` is rejected ("cannot implicitly convert
-  'IterableType.IteratorType[m, origin_of(#334)]' value to
-  'IterableType.IteratorType[m, origin#1]'"), where the pin prints `1`
-  for `my_iter(xs).__next__()`.
-  - `rebase_self_struct_result` and `rebase_self_place_pointer`
-    (`method_calls/selection.rs`) rebase a struct or pointer result onto
-    the receiver's clause binder (`lookup_reference_parameter_binder`).
-  - An associated-type projection result, such as
-    `IterableType.IteratorType[…]` or an abstract receiver's
-    `Self.X[origin_of(self)]`, takes the receiver's place instead.
-  - Lever: give the projection result the same rebase.
-  - Under R2516 this is the bundled `iter` (`std/iter.mojo`), and it stops
-    the library packaging.
-  - Check: `for _ in xs` and `xs.__iter__()` over `ref[o] xs: T`, `T:
-    Iterable`, with `List.__iter__`'s receiver declared the same way (a
-    temporary library edit). If MIR verification names an
-    `Iterable.__iter__` binder that no enclosing declaration binds, file
-    that as its own entry.
-  - Found while planning R2516 (2026-12-02).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -10570,6 +10542,32 @@ retained on purpose and re-probed rather than fixed; they are listed in
   - Found while landing R2755 (2026-11-30).
   - Depends on nothing.
   - Model: Fable, Not Planned.
+
+- [ ] **R2801 A call through a `ref[o]` argument binds `origin_of(self)`
+  as `o`, where the pin binds the distinct `origin_of(o)`**
+
+  Mojito reads the call's `origin_of(self)` as the clause binder `o`. The
+  pin keeps `origin_of(o)` unsimplified inside an abstract
+  associated-type projection, so `T.IteratorType[origin_of(o)]` and
+  `T.IteratorType[o]` do not convert there. Mojito has no `origin_of(o)`
+  origin term (`Origin`, `mojito-types/src/origin.rs`).
+  - The pin's signature `origin_of(xs)` is also `origin_of(o)`, and a body
+    annotation's `origin_of(xs)` is `o`. A concrete projection
+    (`List[Int].IteratorType[o]`), a `Pointer[T, o]`, and a call through
+    `ref ys = xs` all accept `o` there.
+  - Probe: `-> T.IteratorType[o]: return xs.__iter__()` over `ref[o] xs:
+    T`, `T: Iterable`, runs here. The pin rejects it ("cannot implicitly
+    convert 'T.IteratorType[origin_of(o)]' value to 'T.IteratorType[o]'").
+  - Probe: `var it: T.IteratorType[o] = xs.__iter__()` in the same body.
+  - Probe: `var it: T.IteratorType[origin_of(xs)] = xs.__iter__()` in the
+    same body, rejected at the pin with the same message.
+  - Lever: an origin term for `origin_of` of an origin binder, which a
+    projection's argument comparison keeps apart from the binder, and
+    which a concrete projection's resolution and a pointer's origin
+    conversion reduce to it.
+  - Found while landing R2795 (2026-12-02).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 ### Mojito-Specific Shortcuts To Move Toward Mojo's Shape
 

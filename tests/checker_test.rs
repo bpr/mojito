@@ -1583,6 +1583,23 @@ fn a_declarations_own_parameters_shadow_module_bindings() {
 }
 
 #[test]
+fn an_abstract_call_through_a_ref_clause_binds_its_binder() {
+    // `origin_of(self)` in an associated-type result binds the declared
+    // `ref[o]` argument's `o`, as the signature reads `origin_of(xs)`.
+    ok_std(
+        "def first[m: Bool, //, o: Origin[mut=m], T: Iterable](ref[o] xs: T) -> T.IteratorType[origin_of(xs)]:\n    return xs.__iter__()\n\ndef main() raises:\n    var xs: List[Int] = [1, 2, 3]\n    var it = first(xs)\n    print(it.__next__())\n",
+    );
+    // Another argument's binder is a different origin.
+    let error = err_std(
+        "def first[m: Bool, //, o: Origin[mut=m], p: Origin[mut=m], T: Iterable](ref[o] xs: T, ref[p] ys: T) -> T.IteratorType[origin_of(ys)]:\n    return xs.__iter__()\n",
+    );
+    assert!(
+        matches!(&error, TypeError::TypeMismatch { .. }),
+        "got {error:?}"
+    );
+}
+
+#[test]
 fn struct_origin_keyword_after_a_pack_binds_its_declared_slot() {
     // A struct's origin binders bind against its checked list, where a
     // pack's implicit list binder shifts every later slot: `o=` after

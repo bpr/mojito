@@ -102,16 +102,8 @@ impl Checker {
         if ty.pointer_lit_ref().is_some() {
             return ty;
         }
-        let origin = match &receiver.kind {
-            ExprKind::Identifier(name)
-                if let Some((id, _)) = self.lookup_reference_parameter_binder(name) =>
-            {
-                mojito_types::origin::Origin::Param(id)
-            }
-            _ => match self.reference_actual(receiver) {
-                Ok(reference) => reference.origin,
-                Err(_) => return ty,
-            },
+        let Some(origin) = self.receiver_self_origin(receiver) else {
+            return ty;
         };
         // A module binding's owner is one check's numbering, which no
         // package declaration carries: its origin stays the callee's, and
@@ -121,6 +113,28 @@ impl Checker {
             mojito_types::origin::Origin::Place(place) if self.owner_scope(place.root) == Some(0)
         );
         self.rebase_self_origins(&ty, &origin, !module_root)
+    }
+
+    /// The origin a call's `origin_of(self)` binds for `receiver`: a
+    /// `ref[o]` parameter binding's clause binder `o`, as the binding's
+    /// `!lit.ref<T, o>` carries it, and otherwise the receiver's reference
+    /// origin. `None` for a temporary receiver, which keeps the abstract
+    /// origin.
+    pub(in crate::checker) fn receiver_self_origin(
+        &self,
+        receiver: &Expr,
+    ) -> Option<mojito_types::origin::Origin> {
+        match &receiver.kind {
+            ExprKind::Identifier(name)
+                if let Some((id, _)) = self.lookup_reference_parameter_binder(name) =>
+            {
+                Some(mojito_types::origin::Origin::Param(id))
+            }
+            _ => self
+                .reference_actual(receiver)
+                .ok()
+                .map(|reference| reference.origin),
+        }
     }
 
     /// `ty` with each struct instance's receiver-rooted origin argument

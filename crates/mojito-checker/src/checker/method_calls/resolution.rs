@@ -519,12 +519,7 @@ impl Checker {
                 method: method.to_string(),
             });
         }
-        // `origin_of(self)` in the result names the receiver's place; a
-        // temporary receiver keeps the abstract origin.
-        let receiver_origin = self
-            .reference_actual(object)
-            .ok()
-            .map(|reference| reference.origin);
+        let receiver_origin = self.receiver_self_origin(object);
         let single_candidate = signatures.len() == 1;
         let mut matches = Vec::new();
         let mut requirements = Vec::new();

@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A call through a declared `ref[o]` argument now binds the callee's
+  `origin_of(self)` at `o` for an abstract receiver's associated-type
+  result, as it already did for a struct or pointer result. `def
+  my_iter[m: Bool, //, o: Origin[mut=m], T: Iterable](ref[o] xs: T) ->
+  T.IteratorType[origin_of(xs)]: return xs.__iter__()` failed with
+  "cannot implicitly convert" and now runs as the pin does (R2795).
 - A signature now reads `origin_of(self)` of a declared `ref[o]` receiver,
   and `origin_of(x)` of a `ref[o]` parameter, as `o`, as the body does and
   as upstream types the argument. `def ptr[m: Bool, //, o:
