@@ -2538,9 +2538,9 @@ names whose `mut=` is a binder (`ref[o] x` over `o: Origin[mut=m]`, or the
 enclosing struct's `ref[Self.origin] to`). A `ref.make` of that parameter's
 storage, and a call's inlined body, read the handle's mutability as
 `mutability_param(N)`, as upstream types `x` as `!lit.ref<T, o>`; a bare
-`ref`'s handle keeps the binder it infers
-(`OriginParamId::reference_binder`). The writer omits the list when no
-parameter declares one, and the reader takes an absent list as empty.
+`ref` names its implicit `x_is_origin` binder here like any other. The
+writer omits the list when no parameter declares one, and the reader takes
+an absent list as empty.
 
 A declaration may end with `synthesized: true` after `inline` (schema
 1.70): the compiler synthesized the function for a struct that declares

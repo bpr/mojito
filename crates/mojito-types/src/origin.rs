@@ -63,29 +63,8 @@ pub fn encoding_packaged_owners<R>(f: impl FnOnce() -> R) -> R {
 pub struct OriginParamId(pub u32);
 
 impl OriginParamId {
-    /// The first id of the mutability binders a callable infers for its
-    /// bare `ref` parameters, above every declared binder's index.
-    const REFERENCE_BINDER_BASE: u32 = 1 << 16;
-
-    /// The `mut` binder upstream infers for the bare `ref` parameter at
-    /// `slot` (the receiver counted), as `ref self` is
-    /// `self: ref[origin_of(self)] Self` over an inferred
-    /// `Origin[mut=self_mut]`: a reference reached through the parameter
-    /// carries it, and a call binds it to its argument's mutability.
-    #[must_use]
-    pub const fn reference_binder(slot: u32) -> Self {
-        Self(Self::REFERENCE_BINDER_BASE + slot)
-    }
-
-    /// Whether this is a bare `ref` parameter's inferred binder
-    /// ([`Self::reference_binder`]).
-    #[must_use]
-    pub const fn is_reference_binder(self) -> bool {
-        self.0 >= Self::REFERENCE_BINDER_BASE && self.0 < Self::PACK_BINDER_ID
-    }
-
     /// The implicit origin upstream gives a callable's heterogeneous
-    /// collector (`*args: *Ts`), above every reference binder: the
+    /// collector (`*args: *Ts`), above every declared binder's index: the
     /// collector's `VariadicPack[origin=args, ...]` type carries it, so an
     /// element reference (`args[i]`, `ref[Self.origin]`) names it
     /// (`args.origin`) rather than any binder the callable declares. A

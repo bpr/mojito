@@ -450,10 +450,9 @@ impl Checker {
     /// (`bindings`), and each `mut=` binder's value, that origin's
     /// mutability. A mutability the caller's own `mut=` binder decides is
     /// a read of that binder, which the caller's instance closes. One an
-    /// implicit binder of the caller decides (its receiver's or a bare
-    /// `ref` parameter's reference binder, or a bare `o: Origin`'s own),
-    /// where upstream's call reads the caller's implicit `self_is_mut`,
-    /// is that binder's `$origin_mut` read ([`Mutability::mut_argument`]),
+    /// implicit binder of the caller decides (a bare `o: Origin`'s own,
+    /// upstream's inferred `Origin[mut=_]` parameter), is that binder's
+    /// `$origin_mut` read ([`Mutability::mut_argument`]),
     /// and only an undecided one is the callee's binder's own reference
     /// ([`TyArg::deferred`]). A raw origin binder no bracket or place binds takes the
     /// binding of the sibling whose `_mlir_origin=` names it
@@ -576,14 +575,10 @@ impl Checker {
             {
                 context.argument_node(read)
             }
-            // A bare `ref` argument's implicit binder, which no `mut=`
-            // binder in scope names, holds as its own read, as upstream's
-            // instance holds the argument's `self_is_mut`; so does a bare
-            // `o: Origin` binder's, upstream's inferred `Origin[mut=_]`
-            // parameter.
-            Some(Mutability::Param(id))
-                if id.is_reference_binder() || self.is_bare_origin_binder(id) =>
-            {
+            // A bare `o: Origin` binder's mutability, upstream's inferred
+            // `Origin[mut=_]` parameter that no `mut=` binder in scope
+            // names, holds as its own read.
+            Some(Mutability::Param(id)) if self.is_bare_origin_binder(id) => {
                 Mutability::Param(id).mut_argument()
             }
             Some(Mutability::Param(_)) | None => {
@@ -1344,8 +1339,8 @@ impl Checker {
     /// a mutability an implicit binder of the caller decides with no
     /// `mut=` binder in scope is that binder's `$origin_mut` read
     /// ([`Mutability::mut_argument`]), as upstream's call reads the
-    /// caller's implicit `self_is_mut`, rather than the callee's own
-    /// binder, which no caller binds. A type keeps the callee's binder, so
+    /// caller's inferred `mut`, rather than the callee's own binder, which
+    /// no caller binds. A type keeps the callee's binder, so
     /// it still compares equal to the declared type it instantiates.
     fn call_mutability_slot(
         &self,

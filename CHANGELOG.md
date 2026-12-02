@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A `for` loop over a generic `Iterable` now binds `__iter__`'s implicit
+  `self_is_mut` and `self_is_origin` from its iterable, as an explicit
+  `xs.__iter__()` call does. `inline-parametric` maps them onto the witness
+  it folds the dispatch to. An `@always_inline("nodebug")` `count[T:
+  Iterable](a: T)` called on a struct with `__iter__(ref self)` failed MIR
+  verification ("call of 'Cell.__iter__' carries 0 of its 2 compile-time
+  arguments"). It now runs. The synthetic per-slot `mut` binder a bare
+  `ref` once inferred is gone (R2797).
 - A bare `ref` argument, `ref[_]`, and `ref self` now declare upstream's
   implicit infer-only `x_is_mut` and `x_is_origin` binders, which each
   call binds from the place it lends. `Pointer(to=x).mut` in `def r(ref

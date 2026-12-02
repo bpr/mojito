@@ -304,7 +304,7 @@ impl Checker {
         let mut effective = conventions.to_vec();
         let mut origins = vec![None; slots.len()];
         let mut mutable = vec![false; slots.len()];
-        // The inferred binder of a bare `ref` parameter an argument is
+        // The `mut=` binder of a caller's `ref` parameter an argument is
         // reached through, which an `Infer` result inherits when no
         // contributing argument is mutable.
         let mut symbolic = vec![None; slots.len()];

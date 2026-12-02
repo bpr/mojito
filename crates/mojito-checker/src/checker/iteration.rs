@@ -1040,7 +1040,8 @@ impl Checker {
     /// (`C.IteratorType[origin_of(self)]` under `Iterable`,
     /// `C.IteratorOwnedType` under `IterableOwned`). A requirement that
     /// declares binders of its own (`ref self`'s `self_is_mut`) binds them
-    /// from `receiver`, as an explicit `xs.__iter__()` call does.
+    /// from `receiver` over its whole declared list, the implicit pair
+    /// included, as an explicit `xs.__iter__()` call does.
     fn generic_iterator_ty(
         &self,
         ty: &Ty,
@@ -1069,7 +1070,13 @@ impl Checker {
             &substitute(&result, &instantiated.subst),
             &instantiated.values,
         );
-        (self.resolve_assoc_ty(&result), instantiated.arguments)
+        let arguments = super::generics::method_declared_arguments(
+            iter,
+            &instantiated.arguments,
+            &instantiated.declared,
+        )
+        .unwrap_or(instantiated.arguments);
+        (self.resolve_assoc_ty(&result), arguments)
     }
 
     /// The `__iter__` requirement a loop over a generic iterable calls, with

@@ -2387,13 +2387,12 @@ fn lower_function(
     let effect = effect_or_record(signature, &format!("function '{name}'"), invariant_errors);
     let inferred: Vec<_> = caller_params
         .iter()
-        .enumerate()
-        .map(|(slot, p)| {
+        .map(|p| {
             let declared = regular
                 .iter()
                 .position(|candidate| std::ptr::eq(*candidate, *p))
                 .and_then(|index| effect.reference_binders.get(index).copied().flatten());
-            reference_handle_binder(slot, p.convention, declared)
+            reference_handle_binder(p.convention, declared)
         })
         .collect();
     let defaults = regular
@@ -2683,7 +2682,6 @@ fn lower_struct_member<P: DeclaredParam>(
     let mut inferred = Vec::new();
     if m.has_self {
         inferred.push(reference_handle_binder(
-            0,
             m.self_convention,
             declared_binder(0),
         ));
@@ -2726,12 +2724,12 @@ fn lower_struct_member<P: DeclaredParam>(
     owned.extend(caller_params().map(|(_, p)| is_owned(&p.convention())));
     deinit.extend(caller_params().map(|(_, p)| is_deinit(&p.convention())));
     refp.extend(caller_params().map(|(_, p)| is_ref(&p.convention())));
-    inferred.extend(caller_params().enumerate().map(|(index, (_, p))| {
+    inferred.extend(caller_params().map(|(_, p)| {
         let declared = regular
             .iter()
             .position(|candidate| std::ptr::eq(*candidate, p))
             .and_then(|position| declared_binder(receiver + position));
-        reference_handle_binder(receiver + index, p.convention(), declared)
+        reference_handle_binder(p.convention(), declared)
     }));
     lower_fn_nested(
         FunctionLowering {
@@ -3640,8 +3638,7 @@ struct Flatten<'a> {
     read_parameters: std::collections::HashSet<VarId>,
     /// The frame's `ref` parameters, each with the binder its storage
     /// lends a reference as mutable as: the origin binder its clause names,
-    /// else the one the frame infers for a bare `ref`
-    /// ([`mojito_types::origin::OriginParamId::reference_binder`]).
+    /// a bare `ref`'s implicit `x_is_origin` among them.
     handle_binders: HashMap<VarId, mojito_types::origin::OriginParamId>,
     /// Persistent owner loans carried by reference-bearing aggregate variables.
     /// The runtime value contains the handles; this map transfers their static

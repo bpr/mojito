@@ -3070,16 +3070,15 @@ fn bound_mutabilities<'t>(
 }
 
 /// The binder each `ref` parameter's handle is as mutable as
-/// (`handle_binders`: the origin binder its clause names, else
-/// [`OriginParamId::reference_binder`]) bound to the capability its
-/// argument lends, as upstream's solve binds `Origin[mut=m]`: a body
-/// reference reached through the parameter that its returned references
-/// do not spell still binds. A place rooted at one of `caller`'s slots that
-/// holds an address (a `ref` binding, a by-address parameter), or read
-/// through the reference its slot holds, lends that reference's
-/// mutability, a handle always does, and a place in any other slot lends
-/// the slot's own: immutable in a read parameter, mutable in an owned
-/// parameter or a local.
+/// (`handle_binders`: the origin binder its clause names) bound to the
+/// capability its argument lends, as upstream's solve binds `Origin[mut=m]`:
+/// a body reference reached through the parameter that its returned
+/// references do not spell still binds. A place rooted at one of
+/// `caller`'s slots that holds an address (a `ref` binding, a by-address
+/// parameter), or read through the reference its slot holds, lends that
+/// reference's mutability, a handle always does, and a place in any other
+/// slot lends the slot's own: immutable in a read parameter, mutable in an
+/// owned parameter or a local.
 fn argument_mutabilities(
     caller: &MirFunction,
     bindings: &[Binding],
@@ -3105,10 +3104,7 @@ fn argument_mutabilities(
                 Binding::Handle(source) => source.reference().mutability,
                 _ => return None,
             };
-            let id = match handle_binders.get(slot).copied().flatten() {
-                Some(id) => id,
-                None => OriginParamId::reference_binder(u32::try_from(slot).ok()?),
-            };
+            let id = handle_binders.get(slot).copied().flatten()?;
             (mutability != Mutability::Param(id)).then_some((id, mutability))
         })
         .collect()
@@ -4328,8 +4324,10 @@ fn instantiated<'c>(
 /// call's requirement, as upstream's substitution folds the witness lookup:
 /// a method call takes the member's own compile-time parameter
 /// declarations, which its arguments bind by position as they bound the
-/// requirement's. A call whose result the checker adapts, or whose result
-/// ABI or parameter count differs from the member's, keeps the dispatch,
+/// requirement's, the implicit pair of a `ref` argument by name
+/// ([`witness_instantiation`]). A call whose result the checker adapts, or
+/// whose result ABI or parameter count differs from the member's, keeps the
+/// dispatch,
 /// and so does a call on an inflated function type whose callee is a nested
 /// body: its leading arguments apply the body's generator to the instance
 /// it is declared in, which the elaborator names wherever the call lands.
@@ -4384,13 +4382,20 @@ fn fold_witnesses(block: &mut MirBlock, function: &MirFunction, declarations: &M
                 receiver_convention,
                 param_decls,
                 param_arg_regs,
+                instantiated_args,
                 ..
             } if result_adapter.as_ref().is_some_and(|adapter| {
                 adapter.kind == CheckedResultAdapter::CopyIteratorReference
             }) && declaration.argument_view().len()
-                == ParamDecl::argument_view(param_decls).len() =>
+                == ParamDecl::argument_view(param_decls).len()
+                && let Some(arguments) = witness_instantiation(
+                    param_decls,
+                    &declaration.param_decls,
+                    instantiated_args,
+                ) =>
             {
                 *resolved = Some(SymbolRef::new(member));
+                *instantiated_args = arguments;
                 mojito_mir::mir::witness_arguments(
                     param_decls,
                     &declaration.param_decls,
@@ -4410,12 +4415,19 @@ fn fold_witnesses(block: &mut MirBlock, function: &MirFunction, declarations: &M
                 result_adapter: None,
                 param_decls,
                 param_arg_regs,
+                instantiated_args,
                 ..
             } if declaration.returns_reference == reference_result.is_some()
                 && declaration.argument_view().len()
-                    == ParamDecl::argument_view(param_decls).len() =>
+                    == ParamDecl::argument_view(param_decls).len()
+                && let Some(arguments) = witness_instantiation(
+                    param_decls,
+                    &declaration.param_decls,
+                    instantiated_args,
+                ) =>
             {
                 *resolved = Some(SymbolRef::new(member));
+                *instantiated_args = arguments;
                 mojito_mir::mir::witness_arguments(
                     param_decls,
                     &declaration.param_decls,
@@ -4474,6 +4486,47 @@ fn fold_witnesses(block: &mut MirBlock, function: &MirFunction, declarations: &M
             }
         }
     }
+}
+
+/// The compile-time arguments a call through a requirement declaring
+/// `contract` gives the witness declaring `decls`, from the requirement's
+/// `arguments`: each binder the call binds by position takes the argument
+/// at its position among the requirement's, and the implicit pair of a
+/// `ref` argument (`$self_is_mut`, `$self_is_origin`) takes the
+/// requirement's binder of the same name, as each is solved from the same
+/// operand. A witness that does not take the argument by `ref` declares no
+/// pair, and its arguments leave the requirement's out. `None` when the
+/// witness declares a pair the requirement does not, which the elaborator
+/// solves where it resolves the dispatch. A list that does not cover
+/// `contract` is kept as it is.
+fn witness_instantiation(
+    contract: &[ParamDecl],
+    decls: &[ParamDecl],
+    arguments: &[TyArg],
+) -> Option<Vec<TyArg>> {
+    if arguments.len() != contract.len() {
+        return Some(arguments.to_vec());
+    }
+    let implicit = |decl: &ParamDecl| mojito_ast::ast::ref_binder_owner(decl.name()).is_some();
+    let mut positional = contract
+        .iter()
+        .zip(arguments)
+        .filter(|(decl, _)| !implicit(decl))
+        .map(|(_, argument)| argument);
+    decls
+        .iter()
+        .map(|decl| {
+            if implicit(decl) {
+                contract
+                    .iter()
+                    .position(|candidate| candidate.name() == decl.name())
+                    .and_then(|index| arguments.get(index))
+                    .cloned()
+            } else {
+                positional.next().cloned()
+            }
+        })
+        .collect()
 }
 
 /// Give each indirect call of `block` whose callee the substitution made a

@@ -8648,3 +8648,41 @@ fn copy_sources_are_references(
         })
         .collect()
 }
+
+#[test]
+fn a_generic_loop_binds_the_iter_requirements_implicit_pair() {
+    // A `for` loop over a generic `Iterable` calls `__iter__(ref self)`
+    // through the bound, binding its implicit `self_is_mut` and
+    // `self_is_origin` from the iterable as `a.__iter__()` does; inlined
+    // at a concrete struct, the call names the witness with the pair.
+    let source = "@fieldwise_init\nstruct CellIter[mut: Bool, //, origin: Origin[mut=mut]](Iterator):\n    comptime Element = Int\n    var src: Pointer[Cell, Self.origin]\n    var done: Bool\n\n    def __next__(mut self) raises StopIteration -> Int:\n        if self.done:\n            raise StopIteration()\n        self.done = True\n        return self.src[].x\n\n\n@fieldwise_init\nstruct Cell(Iterable, Movable):\n    comptime IteratorType[\n        iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]\n    ]: Iterator = CellIter[iterable_origin]\n    comptime Element = Int\n    var x: Int\n\n    def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:\n        return CellIter(Pointer(to=self), False)\n\n\ndef count[T: Iterable](a: T) -> Int:\n    var n = 0\n    for _ in a:\n        n += 1\n    return n\n\n\n@always_inline(\"nodebug\")\ndef count_inline[T: Iterable](a: T) -> Int:\n    var n = 0\n    for _ in a:\n        n += 1\n    return n\n\n\ndef main():\n    var c = Cell(7)\n    print(count(c), count_inline(c))\n";
+    let compiler = Compiler::default();
+    let compiled = compiler
+        .compile_source(source, Path::new("mir_test.mojo"))
+        .expect("compile a generic loop over a ref-self iterable");
+    let count = &compiled
+        .mir()
+        .functions
+        .iter()
+        .find(|(name, _)| name == "count")
+        .expect("count lowered")
+        .1;
+    let (decls, arguments) = count
+        .body
+        .instrs
+        .iter()
+        .find_map(|instruction| match instruction {
+            MirInstr::MethodCall {
+                method,
+                param_decls,
+                instantiated_args,
+                ..
+            } if method == "__iter__" => Some((param_decls, instantiated_args)),
+            _ => None,
+        })
+        .expect("count calls __iter__");
+    let names: Vec<&str> = decls.iter().map(|decl| decl.name()).collect();
+    assert_eq!(names, ["$self_is_mut", "$self_is_origin"]);
+    assert_eq!(arguments.len(), 2, "{arguments:?}");
+    assert_eq!(compiler.execute(&compiled).unwrap().output, "1 1\n");
+}

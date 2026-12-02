@@ -70,16 +70,6 @@ impl Checker {
             return ty;
         };
         match reference.origin {
-            // The receiver's own storage in a bare `ref self` body is its
-            // symbolic origin at its implicit binder's mutability, upstream's
-            // one `self_is_origin`, as `origin_of(self)` reads there.
-            Origin::Place(place)
-                if place.path.is_empty()
-                    && matches!(reference.mutability, Mutability::Param(id) if id.is_reference_binder())
-                    && self.lookup_owner("self") == Some(place.root) =>
-            {
-                rebased(Origin::SelfParam, reference.mutability)
-            }
             // A place below a `ref` argument keeps its binder's
             // mutability, as the argument's own origin does.
             origin @ (Origin::Place(_) | Origin::Param(_)) => rebased(origin, reference.mutability),

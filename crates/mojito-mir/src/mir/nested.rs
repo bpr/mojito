@@ -27,8 +27,7 @@ pub(super) struct FunctionLowering<'a> {
     pub(super) reference_parameters: Vec<bool>,
     /// Per parameter, the receiver counted, the binder a `ref`
     /// parameter's handle is as mutable as: the origin binder its clause
-    /// names, else the one the body infers for a bare `ref`
-    /// ([`mojito_types::origin::OriginParamId::reference_binder`]).
+    /// names, a bare `ref`'s implicit `x_is_origin` among them.
     pub(super) handle_binders: Vec<Option<mojito_types::origin::OriginParamId>>,
     pub(super) returns_reference: bool,
     /// Checked return type and raising contract of the declaration.
@@ -1915,7 +1914,7 @@ fn def_of(
 /// The binder each slot's `ref` handle of a nested function is as mutable
 /// as, its `leading` captures or storage first
 /// ([`reference_handle_binder`]): the origin binder `declared`, aligned with
-/// `regular`, names, else the one a bare `ref` infers.
+/// `regular`, names.
 fn nested_handle_binders(
     leading: usize,
     caller_params: &[(usize, &mojito_checked::checked::CheckedFnParam)],
@@ -1929,18 +1928,9 @@ fn nested_handle_binders(
             .and_then(|position| declared.get(position).copied().flatten())
     };
     std::iter::repeat_n(None, leading)
-        .chain(
-            caller_params
-                .iter()
-                .enumerate()
-                .map(|(index, (_, parameter))| {
-                    reference_handle_binder(
-                        leading + index,
-                        parameter.convention,
-                        declared(*parameter),
-                    )
-                }),
-        )
+        .chain(caller_params.iter().map(|(_, parameter)| {
+            reference_handle_binder(parameter.convention, declared(*parameter))
+        }))
         .collect()
 }
 

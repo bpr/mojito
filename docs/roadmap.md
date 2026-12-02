@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2813**.
+Next free ID: **R2814**.
 
 ## Ordered Work
 
@@ -4116,6 +4116,26 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
+- [ ] **R2813 A call cannot prove a `where` equality over an associated
+  projection applied to an origin binder**
+
+  `total(c)` over `def total[T: Iterable](ref a: T) -> Int where
+  T.IteratorType[origin_of(a)].Element == Int`, with `c` a struct whose
+  `IteratorType` yields `Int`, is rejected: "cannot prove constraint
+  'T.IteratorType[$a_is_mut, origin#1].Element == Int'". The pin accepts
+  the call; upstream's `Counter.__init__` and `List.__init__` from an
+  iterable spell this clause.
+  - The declared spelling `[T: Iterable, am: Bool, //, ao:
+    Origin[mut=am]](ref[ao] a: T) where T.IteratorType[ao].Element ==
+    Int` is rejected the same way, so the gap is the clause's projection
+    over a call-bound origin, not the implicit pair.
+  - The constraint compiler is `compile_generic_constraint`
+    (`checker/constraints.rs`); R792 owns the `conforms_to` spelling of
+    the same subject.
+  - Found while landing R2797 (2026-12-02).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 - [ ] **R726 A constructor with its own origin parameter matches no
   overload over a struct argument**
 
@@ -4758,6 +4778,12 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     (`template_facts/bound_dispatch.rs:witness_binders`), and must judge the
     receiver again once a `mut` witness conforms.
   - Pinned by `conformance/probes/mut_self_hash_witness.mojo`.
+  - Probe: a struct conforming to `Iterable` with `def __iter__(self) ->
+    Self.IteratorType[origin_of(self)]` (a read witness of the `ref self`
+    requirement) is rejected the same way, where the pin prints `6` for
+    `for x in Up(3): n += x` over an iterator counting to 3.
+    `inline-parametric`'s `witness_instantiation` already drops the
+    requirement's implicit pair for such a witness.
   - Depends on nothing.
   - Model: Opus, Planned.
 
@@ -9660,7 +9686,7 @@ retained on purpose and re-probed rather than fixed; they are listed in
     Origin[mut=Self.mut]` reads `True` here; `convert_bracket_origin`
     (`checker/generics.rs`) rejects only a statically immutable argument at
     a `mut=True` binder, never a symbolic one (`self_is_mut`, the `ref self`
-    reference binder `OriginParamId::reference_binder(0)`).
+    receiver's implicit `mut=` binder).
   - Adding that rejection breaks the bundled library's own casts of
     `origin_of(self)` from an untracked mutable pointer, which upstream
     spells `ref[origin] self` plus `unsafe_mut_cast[origin.mut]()` first:
@@ -10519,7 +10545,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Because a bare `o: Origin` binder declares no `mut` binder, a body
     cannot read its mutability: `Pointer(to=x).mut` in `def b[o:
     Origin](ref[o] x: Int)`, called on a `var` and from a read-only
-    caller, prints `False` twice, where the pin prints `True False`.
+    caller, stops at elaboration ("'mut' is not a compile-time constant
+    here"), where the pin prints `True False`.
   - Probe: `var g = b` for that `b` is accepted, where the pin rejects it
     as a parametric function naming its binder `mut`.
   - Probe: `return o.mut` in `def by[o: Origin](ref[o] x: S) -> Bool`,
@@ -11682,31 +11709,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     sites would let those rows go too.
   - Found while landing R630 (2026-10-13).
   - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R2797 The MIR keeps `OriginParamId::reference_binder`, a
-  synthetic `mut=` binder no declaration holds**
-
-  Once R2516 declares a bare `ref`'s implicit `x_is_mut` and origin,
-  every `ref` handle's mutability is a declared binder, as upstream's is.
-  The synthetic id and its fallbacks then have no producer left.
-  - Producers' fallbacks: `reference_handle_binder` and
-    `FunctionDeclaration::handle_binder` (`mojito-checked/src/declaration.rs`),
-    and `argument_mutabilities` (`analysis/inline_parametric.rs`).
-  - Readers: `rebase_self_place_pointer`'s `is_reference_binder` arm
-    (`method_calls/selection.rs`) and the `$origin_mut` arm of
-    `slot_mutability` (`origins/construct.rs`).
-  - Definitions: `REFERENCE_BINDER_BASE`, `reference_binder`, and
-    `is_reference_binder` (`mojito-types/src/origin.rs`).
-  - Re-express `tests/mir_passes/inline-parametric/bound_iteration.mir`
-    and
-    `tests/mir_passes/automatic-inline/ref_result_pointer_binder_inlined.mir`
-    with a declared `mut=` binder, as a desugared `ref self` lowers, and
-    regenerate their `.expected`.
-  - Check whether `reference_parameter_mutabilities` then folds into
-    `reference_parameter_binders`.
-  - Found while planning R2516 (2026-12-02).
-  - Depends on R2516.
   - Model: Opus, Not Planned.
 
 - [ ] **R2674 A loop over a temporary iterable leaves its iterator's

@@ -6693,11 +6693,13 @@ MIR spells both the same way: the `ref.make` that lowering
 (`Flatten::place_handle_ty`) forms for an operand
 rooted at the function's own `ref` parameter carries the binder its handle
 is as mutable as (`FunctionDeclaration::handle_binder`): the origin binder a
-declared clause names under a `mut=` binder, which the check records per
-parameter (`DeclarationEffect::reference_binders`, from
-`RefSig::mut_binder_origin` or a struct binder's `MethodSig::origin_binders`
-entry) and the declaration carries (`FunctionDeclaration::reference_binders`,
-MIR text 1.248), else a bare `ref`'s inferred binder. `inline-parametric` and
+declared clause names under a `mut=` binder, a bare `ref`'s implicit
+`x_is_origin` among them, which the check records per parameter
+(`DeclarationEffect::reference_binders`, from `RefSig::mut_binder_origin` or
+a struct binder's `MethodSig::origin_binders` entry) and the declaration
+carries (`FunctionDeclaration::reference_binders`, MIR text 1.248). A clause
+naming no such binder (`ref[MutAnyOrigin]`, a union) carries none, and its
+handle is as mutable as its declared type says. `inline-parametric` and
 `always-inline` bind it to the argument's mutability where the body is spliced
 (`argument_mutabilities`), as the check's solve binds `o`'s `mut=` binder to
 the lent capability, under an immutable receiver too: a place reached
@@ -8542,7 +8544,12 @@ point where a slot declared in a loop is uninitialized again.
   which the checker's `verify_conformance` records per declared
   conformance), a method call taking the member's own `param_decls` and an
   operator becoming the member's `MethodCall`, as a struct operator is, as
-  upstream's substitution folds the witness. `remove-unused-params` then
+  upstream's substitution folds the witness. The call's compile-time
+  arguments follow (`witness_instantiation`): a positional binder keeps its
+  position, and a `ref` argument's implicit pair (`$self_is_mut`,
+  `$self_is_origin`) takes the requirement's of the same name, or drops
+  out for a witness that takes the argument by `read`; a witness declaring
+  a pair the requirement lacks keeps the dispatch for the elaborator. `remove-unused-params` then
   reads only the struct arguments that member kept. An iteration step,
   which the checker adapts to copy its element out of a reference
   (`CopyIteratorReference`), folds too, keeping the adapter only when the

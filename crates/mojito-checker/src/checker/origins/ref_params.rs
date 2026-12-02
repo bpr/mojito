@@ -63,12 +63,12 @@ impl Checker {
     }
 
     /// Record the address space the `ref` parameter `name`'s clause names
-    /// on its handle, and its mutability binder: the one origin binder the
-    /// clause names when that binder's `mut=` binder is in scope (`ref[o]`
-    /// over `o: Origin[mut=m]`), the implicit `x_is_mut` of a clause
-    /// auto-parameterization completed among them. A reference reached
-    /// through it carries the binder ([`Checker::reference_actual`]), which
-    /// reads `m`.
+    /// on its handle, and the mutability of the one origin binder the clause
+    /// names alone ([`Self::register_reference_clause_binder`]) when that
+    /// binder's `mut` is open (`ref[o]` over `o: Origin[mut=m]`), the
+    /// implicit `x_is_origin` of a bare `ref` among them. A reference
+    /// reached through it carries the binder
+    /// ([`Checker::reference_actual`]), which reads `m`.
     pub(in crate::checker) fn register_reference_binder(
         &mut self,
         name: &str,
@@ -91,16 +91,13 @@ impl Checker {
         {
             handle.address_space = address_space;
         }
-        let Some(binder) = clause_origins(origin, &self.enclosing_param_decls)
-            .and_then(|origins| self.governed_clause_binder(&origins))
+        let Some(binder) = self
+            .lookup_reference_parameter_binder(name)
+            .map(|(_, mutability)| mutability)
+            .filter(|mutability| matches!(mutability, mojito_types::origin::Mutability::Param(_)))
         else {
             return;
         };
-        let Some(owner) = self.lookup_owner(name) else {
-            return;
-        };
-        let binder = mojito_types::origin::Mutability::Param(binder);
-        self.reference_parameter_mutabilities.insert(owner, binder);
         if let Some(handle) = self
             .binding_scope(name)
             .and_then(|scope| self.reference_parameter_scopes[scope].get_mut(name))
@@ -111,8 +108,9 @@ impl Checker {
     }
 
     /// The mutability of a reference rooted at `owner`: mutable over
-    /// writable storage, a `ref` parameter's `mut=` binder
-    /// ([`Self::register_reference_binder`]), immutable otherwise.
+    /// writable storage, the mutability of the origin binder a `ref`
+    /// parameter's clause names ([`Self::register_reference_clause_binder`]),
+    /// immutable otherwise.
     pub(in crate::checker) fn owner_reference_mutability(
         &self,
         owner: mojito_types::origin::OwnerId,
@@ -120,10 +118,10 @@ impl Checker {
         if self.owner_is_mutable(owner) {
             return mojito_types::origin::Mutability::Mutable;
         }
-        self.reference_parameter_mutabilities
-            .get(&owner)
-            .copied()
-            .unwrap_or(mojito_types::origin::Mutability::Immutable)
+        self.reference_parameter_binders.get(&owner).map_or(
+            mojito_types::origin::Mutability::Immutable,
+            |&(_, mutability)| mutability,
+        )
     }
 
     /// The enclosing struct's origin binder a `ref` parameter's clause names
@@ -947,19 +945,5 @@ impl Checker {
                 .pointer_lit_ref()
                 .map(|pointer| pointer.origin.pointer_loan_origin().into_iter().collect()),
         }
-    }
-
-    /// The one origin binder a `ref[o]` clause names, when its `mut=` binder
-    /// (`o: Origin[mut=m]`) is a value parameter in scope: the handle the
-    /// clause declares carries `m`, as upstream's `!lit.ref<T, o>` does.
-    fn governed_clause_binder(
-        &self,
-        origins: &[Expr],
-    ) -> Option<mojito_types::origin::OriginParamId> {
-        let [expression] = origins else {
-            return None;
-        };
-        let (_, id) = origin_decl(&self.enclosing_param_decls, origin_binder_name(expression)?)?;
-        self.origin_mutability_binder_read(id).map(|_| id)
     }
 }
