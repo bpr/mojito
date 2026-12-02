@@ -645,8 +645,10 @@ impl<'a> Seal<'a> {
                 value,
                 clauses,
                 result,
+                selected,
             } => CheckedOp::Comprehension {
                 result: *result,
+                selected: selected.clone(),
                 kind: *kind,
                 key: *key,
                 value: *value,
@@ -1186,7 +1188,7 @@ mod tests {
         CheckedNodeId, CheckedOp, CheckedParamArg, CheckedParameter, CheckedPathRead,
         CheckedPattern, CheckedPatternKind, CheckedStmtOp, CheckedTables, ConformanceFacts,
         DeclarationSites, ImplicitConstruct, ImplicitOp, MatchEmission, MatchPlan, NodeFacts,
-        ResultConvention, SemanticAdjustment, TransferVerdict,
+        ResultConvention, TransferVerdict,
     };
     use crate::emitted::Unsealed;
     use crate::emitted::{EmittedDesugar, EmittedExpr, EmittedNodes, EmittedSlot, EmittedStmt};
@@ -1467,9 +1469,7 @@ mod tests {
             (
                 sugar.source_span(),
                 NodeFacts {
-                    adjustment: Some(Box::new(SemanticAdjustment::SpelledConstruction {
-                        construction: construction_slot,
-                    })),
+                    spelled_construction: Some(construction_slot),
                     implicit_conversion: Some(Box::new(ImplicitConstruct::named("convert"))),
                     ..NodeFacts::default()
                 },
@@ -1811,9 +1811,7 @@ mod tests {
         let facts = HashMap::from([(
             sugar.source_span(),
             NodeFacts {
-                adjustment: Some(Box::new(SemanticAdjustment::SpelledConstruction {
-                    construction: construction_slot,
-                })),
+                spelled_construction: Some(construction_slot),
                 ..NodeFacts::default()
             },
         )]);

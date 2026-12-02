@@ -1389,21 +1389,6 @@ pub enum TransferVerdict {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
 pub enum SemanticAdjustment {
-    /// Construct the concrete runtime type bound to a checked type parameter.
-    ConstructTypeParam {
-        param: mojito_types::param_expr::ParamRef,
-    },
-    /// `Ts[i]()` / `Self.Ts[i]()` over a symbolic pack: construct the
-    /// element the bracket's index selects from the pack `pack` binds, through
-    /// its `Defaultable` initializer.
-    ConstructPackElement {
-        pack: mojito_types::param_expr::ParamRef,
-    },
-    /// `FT()` / `types[i]()` over `comptime types = reflect[T].field_types()`:
-    /// construct the type the compile-time expression `ty` denotes, through
-    /// the `Defaultable` initializer a `conforms_to` arm proved of it. The
-    /// elaborator writes the closed type's default construction.
-    ConstructType { ty: Ty },
     /// A conditional expression whose condition is a parameter value:
     /// lowering builds upstream's `hlcf.comptime.if`, its condition the
     /// recorded `ComptimeCondition`'s value, so the elaborator keeps the
@@ -1426,15 +1411,13 @@ pub enum SemanticAdjustment {
     /// over the binders in scope at the binding, and binds it at the head of
     /// each function lifted for a compile-time expression that reads it.
     ///
-    /// `construction` is the display's own checked construction, which this
-    /// record stands in for on the display's span. `sequence` is what the
-    /// binding denotes in the parameter domain, a list of its elements: the
+    /// `sequence` is what the binding denotes in the parameter domain, a
+    /// list of its elements: the
     /// application of the function MIR lifts, by the name the check gave
     /// it, to the binders in scope. A loop over the name iterates it, and a
     /// type or a parameter argument reading an element or the length
     /// carries it.
     ComptimeDisplay {
-        construction: Box<Self>,
         sequence: mojito_types::param_expr::ParamExpr,
     },
     /// A compile-time `Int` or `Bool` expression of a body that the check
@@ -1465,36 +1448,6 @@ pub enum SemanticAdjustment {
         /// conversion applies at the use, and the alias stays the literal.
         literal_target: Option<Ty>,
     },
-    /// A collection display/comprehension resolved to a nominal constructor and
-    /// insertion protocol. MIR lowers this as ordinary construction plus exact
-    /// method calls; it must not reconstruct a native collection from syntax.
-    ConstructCollection {
-        target: Ty,
-        /// A comprehension's insertion method (`append`, `add`, or
-        /// `__setitem__`), called once per element on the empty collection
-        /// `constructor` builds, as upstream's `emitComprehension` does.
-        insert: Option<String>,
-        /// The exact lowered `__init__` overload the construction calls:
-        /// a tuple display's collector (`var *args: *Ts`), a list or set
-        /// display's literal constructor (`__list_literal__`,
-        /// `__set_literal__`), or the empty one a comprehension, or an empty
-        /// `{}` whose literal constructor is unavailable, builds from.
-        /// `None` for a dictionary display built by `literal`.
-        constructor: Option<String>,
-        /// The marker keyword a literal `constructor` is called with, bound
-        /// to `None` after the display's elements (`__list_literal__`,
-        /// `__set_literal__`); `None` for any other constructor.
-        marker: Option<String>,
-        /// A dictionary display's literal constructor: the display is
-        /// `Dict(keys=[k…], values=[v…], __dict_literal__=None)`, built
-        /// from the key and value lists rather than by insertion.
-        literal: Option<Box<DictLiteral>>,
-    },
-    /// A fixed-size list display resolved to `Array`'s variadic literal
-    /// constructor. MIR lowers this as one nominal constructor call carrying
-    /// the element registers and the concrete `length` parameter argument;
-    /// `constructor` is the exact lowered overload symbol.
-    ConstructArrayLiteral { target: Ty, constructor: String },
     /// The `comptime assert` of the builtin `SIMD` dunder or constructor
     /// this node applies (`__lt__`'s `Self.length == 1`, or the implicit
     /// `Bool` to `SIMD[DType.bool, n]` conversion's), judged per reached
@@ -1506,17 +1459,6 @@ pub enum SemanticAdjustment {
         value: mojito_types::param_expr::ParamExpr,
         message: String,
     },
-    /// A sugar written as the construction it stands for: an initializer
-    /// list `{}` / `{a, b}` at the type its context expects (upstream's
-    /// set-initializer literal, emitted as the construction `T(a, b)` of that
-    /// type), or a template string `t"…"` (emitted as the call of the bundled
-    /// `__make_tstring` over its segments and interpolations). The checker
-    /// spells and checks the construction under an identity derived from
-    /// the sugar's, so the sugar keeps the type its context sees and the
-    /// construction its own facts; the checked arena hands HIR the
-    /// construction in the sugar's place. `construction` is the emitted
-    /// node of the construction, as an op names its operand's value.
-    SpelledConstruction { construction: CheckedNodeId },
     /// How each of a subscript's arguments is built. `None` denotes an
     /// ordinary index; `Some` denotes a slice literal and the parameter it
     /// binds ([`CheckedSliceLiteral`]).
@@ -1530,10 +1472,70 @@ pub enum SemanticAdjustment {
     },
 }
 
+/// What a construction applies: the type it builds and the initializer
+/// it builds the type through.
+///
+/// It is an attribute of the op's callee ([`CheckedCallee::construction`]),
+/// as upstream emits a display as its constructor's call
+/// (`List(a, b, __list_literal__=None)`) and `T()` over a type parameter as
+/// the call of the initializer `T`'s witness provides.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum CheckedConstruction {
+    /// A collection display or comprehension resolved to a nominal
+    /// constructor and insertion protocol. MIR lowers it as ordinary
+    /// construction plus exact method calls; it must not reconstruct a
+    /// native collection from syntax.
+    Collection(Box<CollectionConstruction>),
+    /// A fixed-size list display resolved to `Array`'s variadic literal
+    /// constructor. MIR lowers it as one nominal constructor call carrying
+    /// the element registers and the concrete `length` parameter argument;
+    /// `constructor` is the exact lowered overload symbol.
+    ArrayLiteral { target: Ty, constructor: String },
+    /// `T(…)` or `Self.T()`: construct the concrete type bound to the
+    /// checked type parameter `param`.
+    TypeParam(mojito_types::param_expr::ParamRef),
+    /// `Ts[i]()` / `Self.Ts[i]()` over a symbolic pack: construct the
+    /// element the bracket's index selects from the pack `pack` binds,
+    /// through its `Defaultable` initializer.
+    PackElement(mojito_types::param_expr::ParamRef),
+    /// `FT()` / `types[i]()` over `comptime types =
+    /// reflect[T].field_types()`: construct the type the compile-time
+    /// expression denotes, through the `Defaultable` initializer a
+    /// `conforms_to` arm proved of it. The elaborator writes the closed
+    /// type's default construction.
+    Type(Ty),
+}
+
+/// A collection display's or comprehension's construction
+/// ([`CheckedConstruction::Collection`]).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CollectionConstruction {
+    pub target: Ty,
+    /// A comprehension's insertion method (`append`, `add`, or
+    /// `__setitem__`), called once per element on the empty collection
+    /// `constructor` builds, as upstream's `emitComprehension` does.
+    pub insert: Option<String>,
+    /// The exact lowered `__init__` overload the construction calls: a
+    /// tuple display's collector (`var *args: *Ts`), a list or set
+    /// display's literal constructor (`__list_literal__`,
+    /// `__set_literal__`), or the empty one a comprehension, or an empty
+    /// `{}` whose literal constructor is unavailable, builds from. `None`
+    /// for a dictionary display built by `literal`.
+    pub constructor: Option<String>,
+    /// The marker keyword a literal `constructor` is called with, bound to
+    /// `None` after the display's elements (`__list_literal__`,
+    /// `__set_literal__`); `None` for any other constructor.
+    pub marker: Option<String>,
+    /// A dictionary display's literal constructor: the display is
+    /// `Dict(keys=[k…], values=[v…], __dict_literal__=None)`, built from
+    /// the key and value lists rather than by insertion.
+    pub literal: Option<Box<DictLiteral>>,
+}
+
 /// The constructors a dictionary display lowers through.
 ///
-/// See [`SemanticAdjustment::ConstructCollection`]: the exact lowered symbols
-/// of `Dict`'s `__dict_literal__` overload and of `List`'s `__list_literal__`
+/// See [`CollectionConstruction::literal`]: the exact lowered symbols of
+/// `Dict`'s `__dict_literal__` overload and of `List`'s `__list_literal__`
 /// overload, which builds the key and value lists.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DictLiteral {
@@ -1745,6 +1747,11 @@ pub struct CheckedCallee {
     /// origin of upstream's `!lit.ref` result. The full stable path is a
     /// checker fact; MIR does not reconstruct it from indexing syntax.
     pub interior_reference: Option<mojito_types::origin::OriginPlace>,
+    /// The type a construction builds and the initializer it builds it
+    /// through: a display's or comprehension's constructor, or a
+    /// construction of a type the check left symbolic (a type parameter, a
+    /// pack element, a reflected field type).
+    pub construction: Option<Box<CheckedConstruction>>,
 }
 
 impl CheckedCallee {
@@ -1915,12 +1922,15 @@ pub enum CheckedOp {
         kwargs: Vec<CheckedKwArg>,
         result: ResultConvention,
     },
+    /// A comprehension, how its constructed result returns, and the
+    /// constructor it builds the empty collection by.
     Comprehension {
         kind: CollectionKind,
         key: Option<CheckedNodeId>,
         value: CheckedNodeId,
         clauses: Vec<CheckedComprehensionClause>,
         result: ResultConvention,
+        selected: Option<Box<CheckedCallee>>,
     },
     Lambda {
         def: CheckedStmtId,
@@ -2104,6 +2114,7 @@ impl CheckedOp {
             | Self::ListLit(_, _, selected)
             | Self::BraceLit(_, _, selected)
             | Self::TupleLit(_, _, selected)
+            | Self::Comprehension { selected, .. }
             | Self::Call { selected, .. }
             | Self::Invoke { selected, .. }
             | Self::Member { selected, .. }
@@ -2125,6 +2136,7 @@ impl CheckedOp {
             | Self::ListLit(_, _, selected)
             | Self::BraceLit(_, _, selected)
             | Self::TupleLit(_, _, selected)
+            | Self::Comprehension { selected, .. }
             | Self::Call { selected, .. }
             | Self::Invoke { selected, .. }
             | Self::Member { selected, .. }
@@ -2589,6 +2601,7 @@ impl CheckedOp {
                 value,
                 clauses,
                 result,
+                selected,
             } => {
                 let clauses = clauses
                     .iter()
@@ -2600,6 +2613,7 @@ impl CheckedOp {
                     value: map.expression(*value),
                     clauses,
                     result: *result,
+                    selected: selected.clone(),
                 }
             }
             Self::IfExpr {
@@ -6599,28 +6613,28 @@ pub(crate) fn statement_node(
     }
 }
 
-/// The construction the check spelled for a sugar whose `facts` these are,
-/// and the lift its construction takes when the check lifted the sugar as
-/// a compile-time application.
+/// The construction the check spelled for a sugar whose `facts` these are
+/// ([`NodeFacts::spelled_construction`]), and the lift its construction
+/// takes when the check lifted the sugar as a compile-time application.
+/// An operation record the check made of the sugar after spelling it
+/// replaces the construction, as the sugar's one operation record.
 pub(crate) fn spelled_construction(
     facts: &NodeFacts,
 ) -> Option<(CheckedNodeId, Option<SemanticAdjustment>)> {
-    match facts.adjustment.as_deref()? {
-        SemanticAdjustment::SpelledConstruction { construction } => Some((*construction, None)),
-        SemanticAdjustment::ComptimeApplication {
-            operation: Some(operation),
+    let construction = facts.spelled_construction?;
+    match facts.adjustment.as_deref() {
+        None => Some((construction, None)),
+        Some(SemanticAdjustment::ComptimeApplication {
+            operation: None,
             application,
-        } => match &**operation {
-            SemanticAdjustment::SpelledConstruction { construction } => Some((
-                *construction,
-                Some(SemanticAdjustment::ComptimeApplication {
-                    operation: None,
-                    application: application.clone(),
-                }),
-            )),
-            _ => None,
-        },
-        _ => None,
+        }) => Some((
+            construction,
+            Some(SemanticAdjustment::ComptimeApplication {
+                operation: None,
+                application: application.clone(),
+            }),
+        )),
+        Some(_) => None,
     }
 }
 
@@ -6946,6 +6960,7 @@ fn node_callee(facts: &NodeFacts) -> Option<Box<CheckedCallee>> {
         borrowed_arguments: facts.borrowed_arguments.clone(),
         view_result: facts.view_result.clone(),
         interior_reference: facts.interior_reference.clone(),
+        construction: facts.construction.clone(),
     };
     (!callee.is_empty()).then(|| Box::new(callee))
 }
@@ -7070,6 +7085,21 @@ node_facts! {
         augmented_in_place: Box<CheckedCallContract>,
         /// The one operation record of the occurrence.
         adjustment: Box<SemanticAdjustment>,
+        /// See [`CheckedCallee::construction`]. Like the operation record
+        /// it stands beside, recording either replaces the other.
+        construction: Box<CheckedConstruction>,
+        /// The emitted node of the construction the check spelled for a
+        /// sugar: an initializer list `{}` / `{a, b}` at the type its
+        /// context expects (upstream's set-initializer literal, emitted as
+        /// the construction `T(a, b)` of that type), a template string
+        /// `t"…"` (emitted as the call of the bundled `__make_tstring` over
+        /// its segments and interpolations), or another spelling the check
+        /// rewrote to the call it stands for. The checker spells and checks
+        /// the construction under an identity derived from the sugar's, so
+        /// the sugar keeps the type its context sees and the construction
+        /// its own facts; the seal hands the construction's node over in
+        /// the sugar's place ([`spelled_construction`]).
+        spelled_construction: CheckedNodeId,
         /// The op the check decided the occurrence is, which the seal
         /// installs in place of its syntax op ([`DecidedOp`]).
         operation: Box<DecidedOp>,
@@ -7227,34 +7257,15 @@ impl NodeFacts {
     }
 
     /// Replace every node the facts name through `map`: a spelled sugar's
-    /// construction, nested in the operation records that hold one, and a
-    /// match plan's operands, as an op's operands are relocated with it.
+    /// construction, and a match plan's operands, as an op's operands are
+    /// relocated with it.
     pub fn map_operands(&mut self, map: &mut dyn NodeMap) {
-        if let Some(adjustment) = self.adjustment.as_deref_mut() {
-            map_adjustment_operands(adjustment, map);
+        if let Some(construction) = &mut self.spelled_construction {
+            *construction = map.expression(*construction);
         }
         if let Some(plan) = &self.match_plan {
             self.match_plan = Some(plan.map_operands(map));
         }
-    }
-}
-
-/// [`NodeFacts::map_operands`] for one operation record and the records
-/// nested in it.
-fn map_adjustment_operands(adjustment: &mut SemanticAdjustment, map: &mut dyn NodeMap) {
-    match adjustment {
-        SemanticAdjustment::SpelledConstruction { construction } => {
-            *construction = map.expression(*construction);
-        }
-        SemanticAdjustment::ComptimeApplication {
-            operation: Some(inner),
-            ..
-        }
-        | SemanticAdjustment::ComptimeDisplay {
-            construction: inner,
-            ..
-        } => map_adjustment_operands(inner, map),
-        _ => {}
     }
 }
 

@@ -8,6 +8,25 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- What a construction builds is now an attribute of its op's callee, not
+  an adjustment beside the op: `CheckedCallee::construction`, a
+  `CheckedConstruction`, holds a collection display's or comprehension's
+  constructor and insertion protocol (`Collection`), an `Array` literal's
+  constructor (`ArrayLiteral`), and the type a type parameter's `T()`, a
+  pack element's `Ts[i]()`, or a reflected field type's `FT()` builds
+  (`TypeParam`, `PackElement`, `Type`), as upstream emits a display as its
+  constructor's call and `T()` as the call of its witness's initializer.
+  `CheckedOp::Comprehension` carries a callee for it. A sugar the check
+  spells as a construction (an initializer list, a t-string, a scalar
+  `range`) names the construction's node by its own fact,
+  `NodeFacts::spelled_construction`, which the seal substitutes as before,
+  and a lifted display's `ComptimeDisplay` no longer wraps its
+  construction. The six adjustments `SpelledConstruction`,
+  `ConstructCollection`, `ConstructArrayLiteral`, `ConstructTypeParam`,
+  `ConstructPackElement`, and `ConstructType` are gone; `emit-mir` of the
+  whole corpus is unchanged. The package format is `mojito-package 313`
+  (R2722).
+
 - The calls and protocols a place-writing statement applies are now
   fields of its own op, not adjustments on an operand. A `for` loop's and
   a comprehension clause's iteration protocol is `protocol` on

@@ -4551,14 +4551,13 @@ impl Checker {
                 return Ok(true);
             }
         }
-        if let Some((element, ty, construction)) = self.evaluated_display_binding(value, annotation)
-        {
+        if let Some((element, ty)) = self.evaluated_display_binding(value, annotation) {
             // The name is typed for the compile-time expressions that read
             // it, and its statement binding is the one a lifted function
             // binds the display to.
             self.declare_immutable(name, ty.clone())?;
             self.record_statement_binding(stmt, name);
-            let display = self.record_display_binding(name, value, &element, ty, construction)?;
+            let display = self.record_display_binding(name, value, &element, ty)?;
             self.local_comptime_displays
                 .last_mut()
                 .ok_or_else(|| {
@@ -4991,8 +4990,8 @@ impl Checker {
     /// (`comptime L = [n, n + 1]`): a collection display of scalar elements,
     /// or a list display of closed aggregates (`[(1, n), (n, 2)]`),
     /// which the elaborator evaluates per instance. Gives the element its
-    /// sequence lists, the display's own type, and its checked construction;
-    /// `None` for any other binding, which the ordinary path types. A brace
+    /// sequence lists and the display's own type, once its construction is
+    /// checked; `None` for any other binding, which the ordinary path types. A brace
     /// annotated with any type but a set or dictionary is that type's
     /// initializer list (`comptime t: Tuple[Int, Int] = {1, 2}`), and a list
     /// display annotated with a type that takes it but `List` or `Array` is
@@ -5002,7 +5001,7 @@ impl Checker {
         &self,
         value: &Expr,
         annotation: Option<&Expr>,
-    ) -> Option<(Ty, Ty, mojito_checked::checked::SemanticAdjustment)> {
+    ) -> Option<(Ty, Ty)> {
         let annotated = || {
             annotation.and_then(|annotation| {
                 self.resolve_storage_annotation(annotation, super::StorageStrictness::AllowBare)
@@ -5028,8 +5027,12 @@ impl Checker {
             return None;
         }
         let ty = self.infer(value).ok()?;
-        let construction = self.fact(&value.source_span(), |facts| facts.adjustment.as_deref())?;
-        Some((element, ty, construction))
+        self.has_fact(&value.source_span(), |facts| {
+            facts.adjustment.is_some()
+                || facts.construction.is_some()
+                || facts.spelled_construction.is_some()
+        })
+        .then_some((element, ty))
     }
 
     /// Record the display the declared local `comptime` binding `name` holds
@@ -5051,7 +5054,6 @@ impl Checker {
         value: &Expr,
         element: &Ty,
         ty: Ty,
-        construction: mojito_checked::checked::SemanticAdjustment,
     ) -> Result<BoundDisplay, TypeError> {
         let owner = self.lookup_owner(name).ok_or_else(|| {
             TypeError::InvariantViolation(format!("comptime binding '{name}' has no owner"))
@@ -5059,7 +5061,6 @@ impl Checker {
         let sequence = self.display_sequence(owner, element);
         self.record_at(value.source_span()).adjustment = Some(Box::new(
             mojito_checked::checked::SemanticAdjustment::ComptimeDisplay {
-                construction: Box::new(construction),
                 sequence: sequence.clone(),
             },
         ));
@@ -5379,11 +5380,10 @@ impl Checker {
                 if mojito_types::types::is_symbolic(&element)
                     && let Some(pack) = reference.as_decl_ref()
                 {
-                    self.record_at(span).adjustment = Some(Box::new(
-                        mojito_checked::checked::SemanticAdjustment::ConstructPackElement {
-                            pack: pack.clone(),
-                        },
-                    ));
+                    self.record_construction(
+                        span,
+                        mojito_checked::checked::CheckedConstruction::PackElement(pack.clone()),
+                    );
                     self.record_element_index(index);
                 }
                 Ok(element)
@@ -5403,6 +5403,8 @@ impl Checker {
         };
         let mut record = self.record_at(index.source_span());
         if record.adjustment.is_none()
+            && record.construction.is_none()
+            && record.spelled_construction.is_none()
             && record.operation.is_none()
             && record.implicit_operation.is_none()
             && record.materialized_temporary.is_none()

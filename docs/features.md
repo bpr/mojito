@@ -116,7 +116,12 @@ protocol, a destructuring's per-element extraction, an augmented store's
 in-place dunder, and a name assignment's store invalidations are fields
 of the statement's own op, and a nominal subscript used as a place
 carries its `__getitem__`/`__setitem__` pair as its op's lvalue, as
-upstream's `SubscriptDLValue` does (R2721). No program's behavior depends on
+upstream's `SubscriptDLValue` does (R2721). What a display, a
+comprehension, or a construction of a type the check left symbolic (a type
+parameter's `T()`, a pack element's `Ts[i]()`, a reflected field type's
+`FT()`) builds is an attribute of its op's callee, as upstream emits each
+as its initializer's call, and a sugar the check spells as a construction
+(an initializer list, a t-string) names it by a fact of its own (R2722). No program's behavior depends on
 where the facts are kept. The supported CPU surface includes
 exact numeric literals, type/value/origin generics and heterogeneous packs,
 scope-stable and lexical nested-pack specialization, refined and conditional

@@ -2700,8 +2700,9 @@ impl Checker {
         (constructed == *target).then_some(bound)
     }
 
-    /// Set span's `ConstructCollection` to build `target` by `constructor`
-    /// (called with `marker`), then `insert` per element.
+    /// Record that the display or comprehension at `span` builds `target`
+    /// by `constructor` (called with `marker`), then `insert` per element
+    /// ([`mojito_checked::checked::CheckedConstruction::Collection`]).
     fn set_collection_construction(
         &self,
         span: SourceSpan,
@@ -2710,15 +2711,18 @@ impl Checker {
         constructor: Option<String>,
         marker: Option<String>,
     ) {
-        self.record_at(span).adjustment = Some(Box::new(
-            mojito_checked::checked::SemanticAdjustment::ConstructCollection {
-                target: target.clone(),
-                insert,
-                constructor,
-                marker,
-                literal: None,
-            },
-        ));
+        self.record_construction(
+            span,
+            mojito_checked::checked::CheckedConstruction::Collection(Box::new(
+                mojito_checked::checked::CollectionConstruction {
+                    target: target.clone(),
+                    insert,
+                    constructor,
+                    marker,
+                    literal: None,
+                },
+            )),
+        );
     }
 
     /// Check a dictionary display as upstream's
@@ -2727,7 +2731,7 @@ impl Checker {
     /// at that call. An `empty` display whose literal constructor is
     /// unavailable is upstream's initializer list `C()` instead. When
     /// `record`, also attach the exact lowered constructors to the display's
-    /// `ConstructCollection`, which MIR lowers as those calls.
+    /// collection construction, which MIR lowers as those calls.
     pub(super) fn record_dict_literal_construction(
         &self,
         span: SourceSpan,
@@ -2768,12 +2772,14 @@ impl Checker {
         }) else {
             return Ok(());
         };
-        if let Some(mojito_checked::checked::SemanticAdjustment::ConstructCollection {
-            literal,
-            constructor,
-            ..
-        }) = self.record_at(span).adjustment.as_deref_mut()
+        if let Some(mojito_checked::checked::CheckedConstruction::Collection(collection)) =
+            self.record_at(span).construction.as_deref_mut()
         {
+            let mojito_checked::checked::CollectionConstruction {
+                literal,
+                constructor,
+                ..
+            } = &mut **collection;
             match adjustment {
                 DisplayConstructor::Literal(dict) => *literal = Some(Box::new(dict)),
                 DisplayConstructor::Empty(empty) => *constructor = Some(empty),
@@ -2816,12 +2822,13 @@ impl Checker {
                 },
             );
         self.record_display_application(&span, target, &constructor);
-        self.record_at(span).adjustment = Some(Box::new(
-            mojito_checked::checked::SemanticAdjustment::ConstructArrayLiteral {
+        self.record_construction(
+            span,
+            mojito_checked::checked::CheckedConstruction::ArrayLiteral {
                 target: target.clone(),
                 constructor,
             },
-        ));
+        );
         Ok(())
     }
 

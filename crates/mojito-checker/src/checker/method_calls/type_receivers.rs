@@ -61,11 +61,10 @@ impl Checker {
             if !self.default_constructs(&ty) {
                 return Err(self.not_default_constructible(method, &ty));
             }
-            self.record_at(span.clone()).adjustment = Some(Box::new(
-                mojito_checked::checked::SemanticAdjustment::ConstructTypeParam {
-                    param: binder.clone(),
-                },
-            ));
+            self.record_construction(
+                span.clone(),
+                mojito_checked::checked::CheckedConstruction::TypeParam(binder.clone()),
+            );
             return Ok(Some(ty));
         }
         // `Self.width()`: a static method of the enclosing struct, called on

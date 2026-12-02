@@ -576,7 +576,8 @@ impl Checker {
     /// `T(copy=x)` on a type parameter: construction through the bound's
     /// `Copyable` initializer, `__init__(out self, *, copy: Self)`, which
     /// borrows a value of the parameter's own type. Recorded as the
-    /// `ConstructTypeParam` of the binder; its argument stays the call's own.
+    /// `CheckedConstruction::TypeParam` of the binder; its argument stays the
+    /// call's own.
     pub(super) fn infer_type_param_copy_construction(
         &self,
         span: SourceSpan,
@@ -645,11 +646,10 @@ impl Checker {
             None,
             self.memory_only(ty),
         );
-        self.record_at(span).adjustment = Some(Box::new(
-            mojito_checked::checked::SemanticAdjustment::ConstructTypeParam {
-                param: binder.clone(),
-            },
-        ));
+        self.record_construction(
+            span,
+            mojito_checked::checked::CheckedConstruction::TypeParam(binder.clone()),
+        );
         Ok(ty.clone())
     }
 
@@ -1034,11 +1034,10 @@ impl Checker {
                         kwargs,
                     );
                 }
-                self.record_at(span).adjustment = Some(Box::new(
-                    mojito_checked::checked::SemanticAdjustment::ConstructTypeParam {
-                        param: binder.clone(),
-                    },
-                ));
+                self.record_construction(
+                    span,
+                    mojito_checked::checked::CheckedConstruction::TypeParam(binder.clone()),
+                );
                 return Ok(ty.clone());
             }
         }

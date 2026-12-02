@@ -4,7 +4,8 @@
 first half (R764–R769, R2567–R2579) and Redesign B (B1–B3) landed. C2a
 (R2709), C2b (R2710), C2c (R2711), C2d (R2712), C2e (R2713), C2f
 (R2714), C2g (R2715), C2h (R2716), C2i (R2717), C2j (R2718), C2k
-(R2719), and C2l (R2720) landed 2026-12-01; no other slice has. The scheduled tasks are on
+(R2719), C2l (R2720), C2m (R2721), and C2n (R2722) landed 2026-12-01; no
+other slice has. The scheduled tasks are on
 [`docs/roadmap.md`](roadmap.md)'s `mojo-shape` track, R2709–R2723, one
 entry per slice below, chained by their Depends bullets. This document is
 their design record. Update it as slices land.
@@ -845,6 +846,36 @@ numbering (below). As built:
   and `unpack_assign_call_over_viewed_local.mojo`.
 
 ### C2n. Constructions (R2722)
+
+Landed 2026-12-01. `emit-mir` of all 3461 corpus fixtures is
+byte-identical. As built:
+
+- A display is the call of its constructor, so what it builds is an
+  attribute of the op's callee, as C2j made the constructor's symbol one:
+  `CheckedCallee::construction`, a `CheckedConstruction`, which the seal
+  folds from the `construction` fact (`node_callee`). `Collection` holds
+  a list, set, dict, or tuple display's or a comprehension's
+  `CollectionConstruction` (target, constructor, marker, insertion
+  method, dict literal); `ArrayLiteral` an `Array` literal's constructor.
+  `CheckedOp::Comprehension` gained the `selected` callee it lacked.
+- A type-parameter, pack-element, or reflected-type construction is the
+  call of the initializer the type's witness provides, so it is the same
+  attribute on the call's callee: `TypeParam`, `PackElement`, and `Type`.
+  The op stays the call; MIR reads the callee (`checked_construction`,
+  `type_param_construction`).
+- The construction replaces no op: the display and call ops already are
+  the constructor's call, and MIR lowers them unchanged. Replacing them by
+  a `Call` op of the constructor would change MIR, which is Redesign G's.
+- A spelled construction was never sealed as an adjustment: it is a
+  checker-to-seal fact, `NodeFacts::spelled_construction`. The single
+  adjustment slot made a later operation record (a parameter read, a
+  decided op, a lifted display) replace it, so `spelled_construction`
+  honors it only while the sugar's adjustment is empty or an unwrapped
+  lift, and `record_decided_op`, `record_param_read`, and
+  `record_construction` clear the facts the slot shared.
+- `ComptimeDisplay` lost its `construction` field: the display's
+  construction is its callee's.
+- The package format is `mojito-package 313`.
 
 - Deletes `SpelledConstruction`, `ConstructCollection`,
   `ConstructArrayLiteral`, `ConstructTypeParam`, `ConstructPackElement`,

@@ -6,8 +6,8 @@ use super::expr::OperatorDispatch;
 use super::*;
 use crate::mir::call_results::OperandBinding;
 use mojito_checked::checked::{
-    CheckedCallArgumentSource, CheckedComprehensionClause, CheckedExpr, CheckedOp, DictLiteral,
-    SemanticAdjustment,
+    CheckedCallArgumentSource, CheckedComprehensionClause, CheckedConstruction, CheckedExpr,
+    CheckedOp, DictLiteral,
 };
 use mojito_types::origin::Mutability;
 
@@ -27,47 +27,37 @@ pub(super) struct CollectionPlan<'n> {
 /// Return the collection construction the checker selected for display or
 /// comprehension `node`.
 pub(super) fn collection_plan(node: &CheckedExpr) -> Option<CollectionPlan<'_>> {
-    display_adjustments(node).find_map(|adjustment| match adjustment {
-        SemanticAdjustment::ConstructCollection {
-            target,
-            insert,
-            constructor,
-            marker,
-            ..
-        } => Some(CollectionPlan {
-            target,
-            constructor: constructor.as_deref(),
-            marker: marker.as_deref(),
-            insert: insert.as_deref(),
+    match construction(node)? {
+        CheckedConstruction::Collection(collection) => Some(CollectionPlan {
+            target: &collection.target,
+            constructor: collection.constructor.as_deref(),
+            marker: collection.marker.as_deref(),
+            insert: collection.insert.as_deref(),
         }),
         _ => None,
-    })
+    }
 }
 
 /// Return the literal constructors the checker selected for dictionary
 /// display `node`, when it is upstream's `__dict_literal__` construction.
 pub(super) fn dict_literal_plan(node: &CheckedExpr) -> Option<&DictLiteral> {
-    display_adjustments(node).find_map(|adjustment| match adjustment {
-        SemanticAdjustment::ConstructCollection {
-            literal: Some(literal),
-            ..
-        } => Some(literal.as_ref()),
+    match construction(node)? {
+        CheckedConstruction::Collection(collection) => collection.literal.as_deref(),
         _ => None,
-    })
+    }
 }
 
 /// Return the fixed-size array literal constructor the checker selected for
 /// list display `node`: the concrete target type and the exact lowered
 /// `__init__` overload symbol of the variadic literal constructor.
 pub(super) fn array_literal_plan(node: &CheckedExpr) -> Option<(Ty, String)> {
-    display_adjustments(node).find_map(|adjustment| match adjustment {
-        SemanticAdjustment::ConstructArrayLiteral {
+    match construction(node)? {
+        CheckedConstruction::ArrayLiteral {
             target,
             constructor,
-            ..
         } => Some((target.clone(), constructor.clone())),
         _ => None,
-    })
+    }
 }
 
 impl<'a> Flatten<'a> {
@@ -1560,13 +1550,10 @@ fn lends_argument(contract: &mojito_checked::checked::CheckedCallContract) -> bo
     })
 }
 
-/// The checked adjustments of a collection display. A local `comptime`
-/// binding's display carries its construction under the binding's record.
-fn display_adjustments(node: &CheckedExpr) -> impl Iterator<Item = &SemanticAdjustment> {
-    node.adjustments.iter().map(|adjustment| match adjustment {
-        SemanticAdjustment::ComptimeDisplay { construction, .. } => &**construction,
-        other => other,
-    })
+/// What the construction display or comprehension `node` applies, as its
+/// op's callee carries it.
+fn construction(node: &CheckedExpr) -> Option<&CheckedConstruction> {
+    node.op.callee()?.construction.as_deref()
 }
 
 /// Whether `node` is a named place, `x` or a field chain off one (`x.f.g`),

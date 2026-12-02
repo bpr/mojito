@@ -4243,14 +4243,14 @@ impl Checker {
                     };
                     // Contextual, against the slot this argument fills, as
                     // `record_selected_method_conversions` just typed it.
-                    // Inferring bare here re-records the argument's semantic
-                    // adjustment from scratch, and an occurrence holds one
-                    // adjustment: a display argument that had just resolved
-                    // to its parameter's collection (`ConstructCollection` for
-                    // a `List[Int]` parameter) was overwritten by the display's
-                    // own default (`ConstructArrayLiteral`), so a `var` or
-                    // `deinit` parameter received — and a field then stored —
-                    // an `Array` where a `List` was declared.
+                    // Inferring bare here re-records the argument's
+                    // construction from scratch, and an occurrence holds one:
+                    // a display argument that had just resolved to its
+                    // parameter's collection (a `List[Int]` parameter's) would
+                    // be overwritten by the display's own default (an `Array`
+                    // literal), so a `var` or `deinit` parameter would receive
+                    // — and a field then store — an `Array` where a `List` was
+                    // declared.
                     let ty = match selected.param_types.get(index) {
                         Some(expected) => self.infer_with_expected(argument, expected, true)?,
                         None => self.infer(argument)?,

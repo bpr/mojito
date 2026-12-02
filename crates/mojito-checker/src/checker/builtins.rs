@@ -386,7 +386,7 @@ impl Checker {
     /// selection found no match; returns `None` when no argument names a
     /// concrete non-Int scalar, so the ordinary no-match error stands. On
     /// success the call is spelled as the construction of the linked range
-    /// struct at the dtype (`SemanticAdjustment::SpelledConstruction`), typed
+    /// struct at the dtype (`NodeFacts::spelled_construction`), typed
     /// as any construction is, and the checked arena hands HIR that
     /// construction in the call's place.
     pub(super) fn infer_scalar_range(

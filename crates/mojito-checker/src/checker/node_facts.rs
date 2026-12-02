@@ -11,7 +11,9 @@
 use super::Checker;
 use super::emit::EvaluationMark;
 use mojito_ast::ast::InfixOp;
-use mojito_checked::checked::{AddressOp, DecidedOp, MlirOpKind, NodeFacts, VariantOp};
+use mojito_checked::checked::{
+    AddressOp, CheckedConstruction, DecidedOp, MlirOpKind, NodeFacts, VariantOp,
+};
 use mojito_common::token::SourceSpan;
 use std::cell::RefMut;
 
@@ -166,11 +168,23 @@ impl Checker {
             .is_some_and(|facts| std::mem::take(flag(facts)))
     }
 
+    /// Record `construction` as what the construction at `span` builds
+    /// and the initializer it builds it through, its one operation record,
+    /// replacing any recorded before.
+    pub(super) fn record_construction(&self, span: SourceSpan, construction: CheckedConstruction) {
+        let mut record = self.record_at(span);
+        record.adjustment = None;
+        record.spelled_construction = None;
+        record.construction = Some(Box::new(construction));
+    }
+
     /// Record `op` as the op the occurrence at `span` is, its one
-    /// operation record, replacing any adjustment recorded before.
+    /// operation record, replacing any recorded before.
     fn record_decided_op(&self, span: SourceSpan, op: DecidedOp) {
         let mut record = self.record_at(span);
         record.adjustment = None;
+        record.construction = None;
+        record.spelled_construction = None;
         record.operation = Some(Box::new(op));
     }
 }

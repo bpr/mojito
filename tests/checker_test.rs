@@ -4087,20 +4087,17 @@ fn display_argument_to_generic_constructor_constructs_its_parameter() {
     let display = own_expressions(&checked)
         .find(|expression| matches!(expression.op, mojito::checked::CheckedOp::ListLit(..)))
         .expect("the display argument is checked");
+    let construction = display
+        .op
+        .callee()
+        .and_then(|callee| callee.construction.as_deref());
     assert!(
-        display.adjustments.iter().any(|adjustment| matches!(
-            adjustment,
-            SemanticAdjustment::ConstructCollection { target, .. }
-                if target.to_string() == "List[String]"
-        )),
-        "{:#?}",
-        display.adjustments
-    );
-    assert!(
-        !display.adjustments.iter().any(|adjustment| matches!(
-            adjustment,
-            SemanticAdjustment::ConstructArrayLiteral { .. }
-        ))
+        matches!(
+            construction,
+            Some(mojito::checked::CheckedConstruction::Collection(collection))
+                if collection.target.to_string() == "List[String]"
+        ),
+        "{construction:#?}"
     );
 }
 

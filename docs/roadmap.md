@@ -10525,32 +10525,6 @@ new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
-- [ ] **R2722 A display or type construction is an adjustment naming
-  the construction**
-
-  A collection or array display, a spelled construction, and a
-  type-parameter, pack-element, or reflected-type construction carry one
-  of six adjustments that point lowering at the construction. Upstream
-  emits a display as its constructor's call.
-  - The lever: the construction's call op replaces the sugar's op. The
-    seal already substitutes spelled constructions (`emitted.rs`,
-    `substituted`) (plan C2n).
-  - Deletes `SpelledConstruction`, `ConstructCollection`,
-    `ConstructArrayLiteral`, `ConstructTypeParam`, `ConstructPackElement`,
-    and `ConstructType`.
-  - Sites:
-    - `checker/inference.rs` (5), `emit.rs` (3), `call_inference.rs`,
-      `initializer_list.rs`, and `builtins.rs`;
-    - `emitted/seal.rs`;
-    - `mir/lower_expr/expr_call.rs` (5), `ctrl.rs` (3), and
-      `expr_method.rs`.
-  - Done when the six variants are gone, and `emit-mir` of the list,
-    dict, and set display fixtures and the `field_types()` construction
-    fixtures is unchanged.
-  - Depends on R2717, which builds the replacing mechanism, and R2711,
-    which removes the displays' owner fields.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2723 Compile-time tests and constants are adjustments, and
   `SemanticAdjustment` still exists**
 

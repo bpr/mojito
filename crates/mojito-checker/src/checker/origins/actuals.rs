@@ -320,10 +320,14 @@ impl Checker {
         let Some(facts) = records.get_mut(&expr.source_span()) else {
             return;
         };
-        if matches!(
-            facts.adjustment.as_deref(),
-            None | Some(mojito_checked::checked::SemanticAdjustment::ParamValue { .. })
-        ) {
+        let parameter_value = match facts.adjustment.as_deref() {
+            None => facts.construction.is_none() && facts.spelled_construction.is_none(),
+            Some(adjustment) => matches!(
+                adjustment,
+                mojito_checked::checked::SemanticAdjustment::ParamValue { .. }
+            ),
+        };
+        if parameter_value {
             facts.materialized_temporary = None;
         }
     }
@@ -343,6 +347,8 @@ impl Checker {
         record.materialized_temporary = None;
         // The parameter read is the occurrence's one operation record.
         record.operation = None;
+        record.construction = None;
+        record.spelled_construction = None;
         record.adjustment = Some(Box::new(
             mojito_checked::checked::SemanticAdjustment::ParamValue {
                 value,
@@ -531,7 +537,9 @@ impl Checker {
         expr: &Expr,
         mutable: bool,
     ) -> Result<mojito_types::origin::OwnerId, TypeError> {
-        use mojito_checked::checked::{ImplicitOp, MaterializedTemporary, SemanticAdjustment};
+        use mojito_checked::checked::{
+            CheckedConstruction, ImplicitOp, MaterializedTemporary, SemanticAdjustment,
+        };
         // Sugar the checker spells as a construction (a value pack read as
         // its `ParameterList`) materializes that construction.
         if let Some(construction) = self.spelled_construction(expr) {
@@ -553,22 +561,21 @@ impl Checker {
                 Some(arguments.iter().any(|(_, mutable)| *mutable))
             }
             _ if record.view_result.is_some() => Some(true),
+            (None, _) if let Some(construction) = record.construction.as_deref() => {
+                match construction {
+                    CheckedConstruction::Collection(_)
+                    | CheckedConstruction::ArrayLiteral { .. } => Some(true),
+                    _ => return Err(non_place_reference()),
+                }
+            }
+            (None, _) if record.spelled_construction.is_some() => {
+                return Err(non_place_reference());
+            }
             (None, Some(ImplicitOp::Materialize { .. })) => Some(true),
             (None, _) if record.call_capture_accesses.is_some() => Some(true),
             (None, _) => None,
-            (
-                Some(
-                    SemanticAdjustment::ConstructCollection { .. }
-                    | SemanticAdjustment::ConstructArrayLiteral { .. },
-                ),
-                _,
-            ) => Some(true),
             (Some(SemanticAdjustment::ParamValue { .. }), _) => Some(false),
-            (Some(_), _) => {
-                return Err(TypeError::Unsupported(
-                    "reference binding to a non-place expression".to_string(),
-                ));
-            }
+            (Some(_), _) => return Err(non_place_reference()),
         };
         if let Some(temporary) = &mut record.materialized_temporary {
             temporary.mutable = lent.unwrap_or(temporary.mutable || mutable);
@@ -1271,4 +1278,10 @@ const fn is_fresh_temporary(expression: &Expr) -> bool {
             | ExprKind::Infix(..)
             | ExprKind::Prefix(..)
     )
+}
+
+/// A reference bound to an expression that is no place and holds no
+/// temporary.
+fn non_place_reference() -> TypeError {
+    TypeError::Unsupported("reference binding to a non-place expression".to_string())
 }

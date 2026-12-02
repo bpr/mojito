@@ -361,10 +361,12 @@ impl Checker {
             .ok_or_else(|| {
                 TypeError::InvariantViolation("a spelled construction has no node".into())
             })?;
-        self.record_at(expression.source_span()).ty = Some(ty.clone());
-        self.record_at(expression.source_span()).adjustment = Some(Box::new(
-            mojito_checked::checked::SemanticAdjustment::SpelledConstruction { construction: node },
-        ));
+        // The construction is the sugar's one operation record.
+        let mut record = self.record_at(expression.source_span());
+        record.ty = Some(ty.clone());
+        record.adjustment = None;
+        record.construction = None;
+        record.spelled_construction = Some(node);
         Ok(())
     }
 

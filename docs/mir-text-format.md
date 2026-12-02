@@ -1565,6 +1565,17 @@ format is unchanged (a store's invalidation markers, now emitted once
 after its value, shift register numbering); the package format moves to
 `mojito-package 312` (R2721).
 
+What a construction builds is an attribute of its op's callee,
+`CheckedCallee::construction` (`CheckedConstruction`): a collection
+display's or comprehension's constructor and insertion protocol, an
+`Array` literal's constructor, and the type a type parameter, a pack
+element, or a reflected field type's construction builds, where five
+checked adjustments held them; a comprehension's op carries a callee for
+it. A spelled sugar's construction is a fact of its own
+(`NodeFacts::spelled_construction`), never encoded, and a lifted display's
+`ComptimeDisplay` no longer wraps its construction. The text is unchanged;
+the package format moves to `mojito-package 313` (R2722).
+
 Schema 1.247 writes a binder no argument decides as its declaration
 reference, `ct_expr(param_decl_ref { … })`, as upstream's undecided
 parameter is its `#kgen.param.decl.ref`, where it was a `ct_deferred`

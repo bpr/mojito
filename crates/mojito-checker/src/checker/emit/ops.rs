@@ -191,6 +191,7 @@ impl Ops<'_> {
                     })
                     .collect::<Result<_, _>>()?,
                 result: ResultConvention::Direct,
+                selected: None,
             },
             ExprKind::IfExpr {
                 cond,

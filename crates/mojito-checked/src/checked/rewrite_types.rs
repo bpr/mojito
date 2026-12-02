@@ -15,15 +15,16 @@ use super::{
     AddressOp, CheckedCallArgument, CheckedCallArgumentBoundary, CheckedCallBoundary,
     CheckedCallContract, CheckedCallValueAdjustment, CheckedCallee, CheckedCapture,
     CheckedClosureStorage, CheckedClosureUses, CheckedCompareLink, CheckedComprehensionBinding,
-    CheckedComprehensionClause, CheckedComprehensionUnpack, CheckedDef, CheckedDefaultWrapper,
-    CheckedExpr, CheckedField, CheckedIterationBinding, CheckedIteratorCall, CheckedMethod,
-    CheckedOp, CheckedParamArg, CheckedParameter, CheckedProgram, CheckedSequenceTarget,
-    CheckedSignature, CheckedSliceLiteral, CheckedStmt, CheckedStmtOp, CheckedStorageField,
-    CheckedStruct, CheckedSubscriptLValue, CheckedSubscriptStore, CheckedSubscriptWriteBack,
-    CheckedTables, CheckedTarget, CheckedTargetKind, CheckedTruthinessCall,
-    CheckedTupleUnpackElement, ComptimeIteration, ConformanceFacts, ConversionMaterialization,
-    DeclarationEffect, EffectFacts, ImplicitConstruct, ImplicitOp, IterationProtocol, MlirOpKind,
-    OmittedSliceOperand, ReflectedFieldStep, SemanticAdjustment, VariantOp,
+    CheckedComprehensionClause, CheckedComprehensionUnpack, CheckedConstruction, CheckedDef,
+    CheckedDefaultWrapper, CheckedExpr, CheckedField, CheckedIterationBinding, CheckedIteratorCall,
+    CheckedMethod, CheckedOp, CheckedParamArg, CheckedParameter, CheckedProgram,
+    CheckedSequenceTarget, CheckedSignature, CheckedSliceLiteral, CheckedStmt, CheckedStmtOp,
+    CheckedStorageField, CheckedStruct, CheckedSubscriptLValue, CheckedSubscriptStore,
+    CheckedSubscriptWriteBack, CheckedTables, CheckedTarget, CheckedTargetKind,
+    CheckedTruthinessCall, CheckedTupleUnpackElement, ComptimeIteration, ConformanceFacts,
+    ConversionMaterialization, DeclarationEffect, EffectFacts, ImplicitConstruct, ImplicitOp,
+    IterationProtocol, MlirOpKind, OmittedSliceOperand, ReflectedFieldStep, SemanticAdjustment,
+    VariantOp,
 };
 use crate::declaration::{
     ParameterizedAssociatedType, ParameterizedAssociatedValue, TraitDeclaration, TraitRequirement,
@@ -491,17 +492,13 @@ impl RewriteTypes for ReflectedFieldStep {
 impl RewriteTypes for SemanticAdjustment {
     fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
         match self {
-            Self::ConstructType { ty } => ty.rewrite_types(rewrite),
             Self::ComptimeCondition { value } | Self::InstanceAssertion { value, message: _ } => {
                 value.rewrite_types(rewrite);
             }
             Self::ComptimeIteration(f0) => {
                 f0.rewrite_types(rewrite);
             }
-            Self::ComptimeDisplay {
-                construction: _,
-                sequence,
-            } => {
+            Self::ComptimeDisplay { sequence } => {
                 sequence.rewrite_types(rewrite);
             }
             Self::ComptimeApplication {
@@ -517,31 +514,13 @@ impl RewriteTypes for SemanticAdjustment {
                 value.rewrite_types(rewrite);
                 literal_target.rewrite_types(rewrite);
             }
-            Self::ConstructCollection {
-                target,
-                insert: _,
-                constructor: _,
-                marker: _,
-                literal: _,
-            } => {
-                target.rewrite_types(rewrite);
-            }
-            Self::ConstructArrayLiteral {
-                target,
-                constructor: _,
-            } => {
-                target.rewrite_types(rewrite);
-            }
             Self::SliceDescriptors {
                 descriptors,
                 set_value_keyword: _,
             } => {
                 descriptors.rewrite_types(rewrite);
             }
-            Self::ConstructTypeParam { param: _ }
-            | Self::ConstructPackElement { pack: _ }
-            | Self::ComptimeConditional
-            | Self::SpelledConstruction { construction: _ } => {}
+            Self::ComptimeConditional => {}
         }
     }
 }
@@ -649,8 +628,10 @@ impl RewriteTypes for CheckedOp {
                 value: _,
                 clauses,
                 result: _,
+                selected,
             } => {
                 clauses.rewrite_types(rewrite);
+                selected.rewrite_types(rewrite);
             }
             Self::Implicit { op, operand: _ } => op.rewrite_types(rewrite),
             Self::Compare {
@@ -768,7 +749,9 @@ impl RewriteTypes for CheckedCallee {
             borrowed_arguments: _,
             view_result: _,
             interior_reference: _,
+            construction,
         } = self;
+        construction.rewrite_types(rewrite);
         contract.rewrite_types(rewrite);
         instantiated_args.rewrite_types(rewrite);
         param_decls.rewrite_types(rewrite);
@@ -777,6 +760,20 @@ impl RewriteTypes for CheckedCallee {
             arguments.rewrite_types(rewrite);
         }
         raise_conversion.rewrite_types(rewrite);
+    }
+}
+
+impl RewriteTypes for CheckedConstruction {
+    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+        match self {
+            Self::Collection(collection) => collection.target.rewrite_types(rewrite),
+            Self::ArrayLiteral {
+                target,
+                constructor: _,
+            }
+            | Self::Type(target) => target.rewrite_types(rewrite),
+            Self::TypeParam(_) | Self::PackElement(_) => {}
+        }
     }
 }
 
@@ -1447,7 +1444,7 @@ mod tests {
             category: ValueCategory::Place,
             binding: None,
             effects: EffectFacts::default(),
-            adjustments: vec![SemanticAdjustment::ConstructType { ty: Ty::int() }],
+            adjustments: Vec::new(),
             comprehension_bindings: Vec::new(),
             call_transfers: Vec::new(),
         };
@@ -1464,9 +1461,18 @@ mod tests {
                 ..
             } if *target == Ty::bool()
         ));
+    }
+
+    #[test]
+    fn rewrites_the_type_a_callee_constructs() {
+        let mut callee = CheckedCallee {
+            construction: Some(Box::new(CheckedConstruction::Type(Ty::int()))),
+            ..CheckedCallee::default()
+        };
+        callee.rewrite_types(&mut IntToBool);
         assert!(matches!(
-            node.adjustments.as_slice(),
-            [SemanticAdjustment::ConstructType { ty }] if *ty == Ty::bool()
+            callee.construction.as_deref(),
+            Some(CheckedConstruction::Type(ty)) if *ty == Ty::bool()
         ));
     }
 }

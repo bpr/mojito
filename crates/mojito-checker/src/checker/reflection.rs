@@ -406,9 +406,10 @@ impl Checker {
                 ),
             });
         }
-        self.record_at(span).adjustment = Some(Box::new(
-            mojito_checked::checked::SemanticAdjustment::ConstructType { ty: ty.clone() },
-        ));
+        self.record_construction(
+            span,
+            mojito_checked::checked::CheckedConstruction::Type(ty.clone()),
+        );
         Ok(ty)
     }
 

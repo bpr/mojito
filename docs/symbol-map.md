@@ -441,7 +441,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   its row's linked name) under identities derived from
   the literal's, with the snapshot capture policy (a place that is not
   `ImplicitlyCopyable` wrapped in `String(...)`), and records
-  `SemanticAdjustment::SpelledConstruction`. `infer_variant_storage_method`
+  the literal's `NodeFacts::spelled_construction`. `infer_variant_storage_method`
   is the `__VariantStorage` primitive's operation dispatch (`isa`, `set`,
   `unwrap`/`unsafe_unwrap`, `replace`/`unsafe_replace`, and an `enum`'s
   `get_discriminant`), each recorded as the `VariantOp` the call is
@@ -573,7 +573,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   __list_literal__=None)`; `infer_initializer_list` checks it, a parameter
   argument resolves it in the display's place (`resolve_param_arg`), and it
   records
-  `SemanticAdjustment::SpelledConstruction`, naming the construction's
+  `NodeFacts::spelled_construction`, naming the construction's
   node (`record_spelled_construction`,
   shared with t-strings and with `infer_initializer_call`, which spells an
   explicit `T[ps].__init__[ks](…)` over a type-spelling receiver as the
@@ -680,7 +680,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   the tails of `infer_callable_ty` and `infer_generic_call`. A call whose callee
   is a struct value declaring `__call__`, or a value of a type parameter
   whose bounds declare it, is spelled as its `__call__` method call and
-  recorded as a `SpelledConstruction` (`infer_call_method`, reached by
+  recorded as a spelled construction (`infer_call_method`, reached by
   name through `infer_value_method_call`, through a field by
   `infer_field_call_method`, on an element by `infer_element_call_method`,
   and with a bracket binding `__call__`'s parameters by
@@ -696,7 +696,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   (`StructInfo::declares_member`, which `undeclared_struct_member` shares),
   or a type parameter's bounds do not require, is spelled
   `object.__getattr_param__["name"]()` when the struct or a bound declares
-  the hook. `infer`'s `Member` arm records it as a `SpelledConstruction`
+  the hook. `infer`'s `Member` arm records it as a spelled construction
   once `infer_member` fails, `build_ct` builds it in parameter expressions,
   and `check_place_impl` rejects it as an assignment target.
 - `checker/type_resolution.rs` resolves source annotations into checked `Ty`
@@ -1217,8 +1217,10 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `CheckedOp::map_operands`, `CheckedStmtOp::map_operands`,
   `MatchPlan::map_operands`, and `NodeFacts::map_operands` (`checked.rs`)
   are public for the emitter's relocation. A sugar's
-  `SpelledConstruction` names its construction's node, which the seal
-  seals in the sugar's place, and a spelled sugar the seal does not
+  `NodeFacts::spelled_construction` names its construction's node, which
+  the seal seals in the sugar's place (`checked::spelled_construction`,
+  unless an operation record the check made of the sugar later replaced
+  it), and a spelled sugar the seal does not
   replace (`emitted::substituted`) is `Unsealed`; a `MatchPlan`'s anchor,
   commands, reads, and conditions are emitted slots the seal takes as
   they are (`Seal::case_program`). The module's roots are
@@ -1336,13 +1338,14 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   bracket argument the builder reads it (`denoted_type`). `opaque_element` is the element's
   bounded `TyKind::Param` view and `restore_pack_elements` the way back,
   `infer_pack_element_construction` types an element's `Ts[i]()` and, over
-  a symbolic pack, records `SemanticAdjustment::ConstructPackElement`, which
+  a symbolic pack, records `CheckedConstruction::PackElement` on the call's
+  callee (`Checker::record_construction`), which
   `lower_expr/expr_call.rs:pack_element_construction` lowers as
   `MirInstr::ConstructTypeParam` with its `element` index (a reflected
   field type's `types[i]()` or `FT()`, typed by
   `checker/reflection.rs:construct_dependent`, records
-  `SemanticAdjustment::ConstructType` over the type expression instead,
-  which `Flatten::lower_call` lowers as `MirInstr::ConstructType`, a
+  `CheckedConstruction::Type` over the type expression instead,
+  which `Flatten::checked_construction` lowers as `MirInstr::ConstructType`, a
   template-only form the concrete verifier rejects) and
   `mir::construct_type_parameters` (`mojito-mir/src/mir/type_construction.rs`,
   over a `ConstructionTypes` answering the binder's bound type and the
@@ -2794,14 +2797,14 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   mono's `Array` parameter-value construction), its set counterpart
   `is_set_literal_constructor` (both read by the checker's
   `record_display_construction`, which records the literal constructor and
-  its marker keyword on a list or set display's `ConstructCollection`, and
+  its marker keyword on a list or set display's `CollectionConstruction`, and
   falls back to `Checker::empty_constructor`, upstream's `C()`, for an empty
   `{}` whose literal constructor is unavailable;
   `record_comprehension_construction` records that empty constructor and
   the insertion method for a comprehension), its dict counterpart
   `is_dict_literal_constructor` (the checker's
   `record_dict_literal_construction`, which records a `DictLiteral` on the
-  display's `ConstructCollection`, or the empty constructor for an empty
+  display's `CollectionConstruction`, or the empty constructor for an empty
   `{}` the literal cannot build), and
   `materialized_pack_element`, the spelling a type pack's inferred
   element takes, its origins kept (`Specializer::witness` reads the member a call or subscript through a
@@ -2942,7 +2945,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   declared parameter (`a.size`), is its type's parameter,
   `type_only_receivers` over `Checker::is_parameter_member`, and a name
   under a `type_of` operand is no read, `value_names_read`), records the call as the
-  iterable's `SpelledConstruction` and a `ComptimeIteration` in the
+  iterable's spelled construction and a `ComptimeIteration` in the
   iterable's `comptime_iteration` fact
   (the seal's `apply_spelled` pushes it onto the call's node),
   binds the iterator binder among the value binders in scope (so a function
@@ -3614,7 +3617,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   (`Checker::is_parameter_read`, `checker/places.rs`) is a `ParamValue`
   that `Checker::infer_member` records, its root kept from materializing
   (`consumed_parameter_reads`, which an owned consumer's operand joins); a borrowed one materializes through
-  `ParamValue.materialized`, as `ConstructCollection.materialized` does.
+  its `materialized_temporary` fact, as a collection display's does.
   Only a pack's or a raw
   list's read takes a slot (`types::binder_read_takes_slot`, shared with
   `Checker::value_binder_read`).

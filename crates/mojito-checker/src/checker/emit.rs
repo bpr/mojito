@@ -40,9 +40,7 @@ mod ops;
 
 use mojito_ast::ast::{Expr, Stmt};
 use mojito_ast::visit::{self, Visitor};
-use mojito_checked::checked::{
-    CheckedNodeId, CheckedStmtId, NodeFacts, NodeMap, SemanticAdjustment,
-};
+use mojito_checked::checked::{CheckedNodeId, CheckedStmtId, NodeFacts, NodeMap};
 use mojito_checked::emitted::{EmittedExpr, EmittedNodes, EmittedSlot, EmittedStmt};
 use mojito_checked::fact_store::{FactMap, ProbeMark};
 use mojito_common::timing;
@@ -173,12 +171,12 @@ impl Emitter {
     /// The syntax of the construction the check spelled for the sugar at
     /// `sugar`, when it spelled one.
     pub(super) fn construction(&self, sugar: &SourceSpan) -> Option<&Expr> {
-        match self.get(sugar)?.adjustment.as_deref()? {
-            SemanticAdjustment::SpelledConstruction { construction } => {
-                self.constructions.get(construction)
-            }
-            _ => None,
-        }
+        let facts = self.get(sugar)?;
+        facts
+            .adjustment
+            .is_none()
+            .then_some(facts.spelled_construction?)
+            .and_then(|construction| self.constructions.get(&construction))
     }
 
     /// The record at `at`, created if absent: the write path.
@@ -704,7 +702,7 @@ mod tests {
     };
     use mojito_checked::checked::{
         CheckedCommand, CheckedNodeId, CheckedOp, CheckedParamArg, CheckedStmtId, MatchEmission,
-        MatchPlan, SemanticAdjustment,
+        MatchPlan,
     };
     use mojito_checked::emitted::{EmittedNodes, EmittedSlot};
     use mojito_common::token::{SourceSpan, Span};
@@ -967,10 +965,7 @@ mod tests {
 
     /// Record at `sugar` that it spells the construction at `slot`.
     fn spell(emitter: &mut Emitter, sugar: &Expr, slot: CheckedNodeId) {
-        emitter.record(sugar.source_span()).adjustment =
-            Some(Box::new(SemanticAdjustment::SpelledConstruction {
-                construction: slot,
-            }));
+        emitter.record(sugar.source_span()).spelled_construction = Some(slot);
     }
 
     fn expression_node_of(emitter: &Emitter, expression: &Expr) -> Option<CheckedNodeId> {
@@ -1040,13 +1035,9 @@ mod tests {
         fresh.enter_statement(&statement());
         fresh.enter_statement(&entered);
         fresh.copy_window(&previous, &from, &to);
-        let spelled = match fresh
+        let spelled = fresh
             .get(&sugar.source_span())
-            .and_then(|facts| facts.adjustment.as_deref())
-        {
-            Some(SemanticAdjustment::SpelledConstruction { construction }) => Some(*construction),
-            _ => None,
-        };
+            .and_then(|facts| facts.spelled_construction);
         assert_eq!(spelled, expression_node_of(&fresh, &construction));
         assert_ne!(spelled, Some(slot));
         assert_eq!(

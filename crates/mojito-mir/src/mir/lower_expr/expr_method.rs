@@ -171,29 +171,12 @@ impl<'a> Flatten<'a> {
         kwargs: &[(&'a str, Node<'a>)],
     ) -> Option<Reg> {
         let node = call.checked;
-        if let Some(mojito_checked::checked::SemanticAdjustment::ConstructTypeParam { param }) =
-            node.adjustments
-                .iter()
-                .find(|adjustment| {
-                    matches!(
-                        adjustment,
-                        mojito_checked::checked::SemanticAdjustment::ConstructTypeParam { .. }
-                    )
-                })
-                .cloned()
+        if let Some(mojito_checked::checked::CheckedConstruction::TypeParam(param)) = node
+            .op
+            .callee()
+            .and_then(|callee| callee.construction.as_deref())
         {
-            self.bind_call_operands(call, 0, &[], kwargs);
-            let (kwargs, _) = self
-                .copy_construction_keywords(kwargs)
-                .unwrap_or_else(|| self.lower_call_keywords(kwargs));
-            let dest = self.fresh(call.location(), None);
-            self.emit(MirInstr::ConstructTypeParam {
-                dest,
-                param,
-                kwargs,
-                element: None,
-            });
-            return Some(dest);
+            return Some(self.type_param_construction(call, param.clone(), kwargs));
         }
         if args.is_empty()
             && kwargs.is_empty()

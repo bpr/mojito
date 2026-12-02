@@ -2,7 +2,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_checked::checked::CheckedExpr;
+use mojito_checked::checked::{CheckedConstruction, CheckedExpr};
 use mojito_types::types::TyKind;
 
 impl<'a> Flatten<'a> {
@@ -94,10 +94,10 @@ impl<'a> Flatten<'a> {
         dest
     }
 
-    /// A call the check recorded as a construction or an intrinsic by an
-    /// adjustment on its node (a copy, a scalar zero, a type parameter's or
-    /// a pack element's construction, a size, a type name): `None` for any
-    /// other call.
+    /// A call the check recorded as a construction or an intrinsic: a
+    /// scalar zero, or the construction of a type the check left symbolic,
+    /// which its callee carries (a type parameter's, a pack element's, a
+    /// reflected field type's): `None` for any other call.
     fn checked_construction(
         &mut self,
         call: Node<'a>,
@@ -107,49 +107,21 @@ impl<'a> Flatten<'a> {
         if let Some(zero) = self.default_scalar_construction(node) {
             return Some(zero);
         }
-        if let Some(mojito_checked::checked::SemanticAdjustment::ConstructTypeParam { param }) =
-            node.adjustments
-                .iter()
-                .find(|adjustment| {
-                    matches!(
-                        adjustment,
-                        mojito_checked::checked::SemanticAdjustment::ConstructTypeParam { .. }
-                    )
-                })
-                .cloned()
-        {
-            self.bind_call_operands(call, 0, &[], kwargs);
-            let (kwargs, _) = self
-                .copy_construction_keywords(kwargs)
-                .unwrap_or_else(|| self.lower_call_keywords(kwargs));
-            let dest = self.fresh(call.location(), None);
-            self.emit(MirInstr::ConstructTypeParam {
-                dest,
-                param,
-                kwargs,
-                element: None,
-            });
-            return Some(dest);
+        match node.op.callee()?.construction.as_deref()? {
+            CheckedConstruction::TypeParam(param) => {
+                Some(self.type_param_construction(call, param.clone(), kwargs))
+            }
+            CheckedConstruction::PackElement(_) => self.pack_element_construction(call),
+            CheckedConstruction::Type(ty) => {
+                let dest = self.fresh_typed(call.location(), None, ty.clone());
+                self.emit(MirInstr::ConstructType {
+                    dest,
+                    ty: ty.clone(),
+                });
+                Some(dest)
+            }
+            CheckedConstruction::Collection(_) | CheckedConstruction::ArrayLiteral { .. } => None,
         }
-        if let Some(dest) = self.pack_element_construction(call) {
-            return Some(dest);
-        }
-        if let Some(mojito_checked::checked::SemanticAdjustment::ConstructType { ty }) = node
-            .adjustments
-            .iter()
-            .find(|adjustment| {
-                matches!(
-                    adjustment,
-                    mojito_checked::checked::SemanticAdjustment::ConstructType { .. }
-                )
-            })
-            .cloned()
-        {
-            let dest = self.fresh_typed(call.location(), None, ty.clone());
-            self.emit(MirInstr::ConstructType { dest, ty });
-            return Some(dest);
-        }
-        None
     }
 
     pub(super) fn invoke_expr(&mut self, call: Node<'a>) -> Reg {
@@ -559,20 +531,38 @@ impl<'a> Flatten<'a> {
 }
 
 impl<'a> Flatten<'a> {
+    /// `T(…)` or `Self.T()`: the construction of the type the checked type
+    /// parameter `param` binds, its keywords the call's own.
+    pub(super) fn type_param_construction(
+        &mut self,
+        call: Node<'a>,
+        param: mojito_types::param_expr::ParamRef,
+        kwargs: &[(&'a str, Node<'a>)],
+    ) -> Reg {
+        self.bind_call_operands(call, 0, &[], kwargs);
+        let (kwargs, _) = self
+            .copy_construction_keywords(kwargs)
+            .unwrap_or_else(|| self.lower_call_keywords(kwargs));
+        let dest = self.fresh(call.location(), None);
+        self.emit(MirInstr::ConstructTypeParam {
+            dest,
+            param,
+            kwargs,
+            element: None,
+        });
+        dest
+    }
+
     /// `Ts[i]()` or `Self.Ts[i]()` over a symbolic pack: the element
     /// construction the checker recorded, its index the call's one
     /// parameter argument.
     fn pack_element_construction(&mut self, call: Node<'a>) -> Option<Reg> {
-        let node = call.checked;
-        let pack = node
-            .adjustments
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::ConstructPackElement { pack } => {
-                    Some(pack.clone())
-                }
-                _ => None,
-            })?;
+        let Some(CheckedConstruction::PackElement(pack)) =
+            call.checked.op.callee()?.construction.as_deref()
+        else {
+            return None;
+        };
+        let pack = pack.clone();
         // The elaborator selects the element by the index's expression,
         // a literal one included, which a forwarded argument leaves out.
         let element = self

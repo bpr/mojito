@@ -1584,8 +1584,10 @@ same way (below). A clone binds every pack before materialization
 and folds the same queries in the AST (`fold_pack_uses`). A pack element's
 default construction (`Ts[i]()`, `Self.Ts[i]()`) over a symbolic pack is
 `__init__` through the element's `Defaultable` witness, as `T()` is through
-the parameter's: the checker records `SemanticAdjustment::ConstructPackElement`
-and MIR lowers it as `ConstructTypeParam` with its `element` index (schema
+the parameter's: the checker records `CheckedConstruction::PackElement` on
+the call's callee (`CheckedCallee::construction`, the initializer the call
+applies, as `T()`'s `CheckedConstruction::TypeParam` and a reflected field
+type's `CheckedConstruction::Type` are) and MIR lowers it as `ConstructTypeParam` with its `element` index (schema
 1.21), so one instruction constructs a parameter or a pack element. The
 elaborator's `default_construct_parameters` (`mono/substitute.rs`) wraps
 `mir::construct_type_parameters` (`mojito-mir/src/mir/type_construction.rs`),
@@ -2246,8 +2248,8 @@ origin's mutability alone, so a plain `self` method writes through a
 A scalar `range(...)` the checker selects (`Checker::infer_scalar_range`,
 once no `Int` overload matches) is spelled in the same check as the
 construction of the linked range struct at the inferred dtype
-(`_ZeroStartingRange[DType.int32](…)`), a `SemanticAdjustment::SpelledConstruction`
-on the call typed as any generic construction, which the checked arena and
+(`_ZeroStartingRange[DType.int32](…)`), a spelled construction
+(`NodeFacts::spelled_construction`) on the call typed as any generic construction, which the checked arena and
 HIR lower in the call's place (the call's node operand is the
 construction) as they do an initializer list or a t-string.
 
@@ -3037,7 +3039,8 @@ are lifetime-check inputs `lower-lit` erases, so a list the elaborator builds
 the collector that a keyword fills moves to its position, so the shared
 matcher binds the collector operand alone (`call::bind_spread`). A tuple
 display names its variadic `__init__`, which the checker records on its
-`ConstructCollection` as it records a list or set display's literal
+op's callee (`CheckedConstruction::Collection`, the display being its
+constructor's call) as it records a list or set display's literal
 constructor (`List(a, b, __list_literal__=None)`, upstream's
 `InitializerUValue` lowering), and those, an
 array literal's, and a subscript (`index.multi` and `index.multi_set`,
@@ -3119,7 +3122,7 @@ beside its node for the check's own reads and never hands it off), and a
 match test's or `comptime match` condition's when the check plans it
 (`checker/patterns.rs`), and an index finds an occurrence's node. A fact
 naming another operation names its node, as an upstream op names its
-operands' values: a spelled sugar's `SpelledConstruction` record names
+operands' values: a spelled sugar's `spelled_construction` fact names
 its construction's node, and a `MatchPlan`'s anchor, commands
 (`CheckedCommand`), path reads (`CheckedPathRead`), and conditions name
 the nodes the check entered for them; `Emitter::copy_window` relocates
@@ -4957,15 +4960,16 @@ since the private storage would otherwise destroy the moved elements again.
 `TString` is a generator the same way. The checker writes a `t"…"`
 occurrence in one pass, as the pin does, as the call of the bundled entry
 point `__make_tstring` (named by its linked module path, never looked up in
-user scope) and records it as `SemanticAdjustment::SpelledConstruction`, the
-adjustment an initializer list's construction shares; the checked arena and
+user scope) and records it as the literal's spelled construction
+(`NodeFacts::spelled_construction`), the fact an initializer list's
+construction shares; the checked arena and
 HIR hand MIR the call in the literal's place, so MIR has no t-string form.
 A leading-dot chain (`.red`, `.of(7).brighten()`) is a spelled construction
 the same way: upstream emits it as the member of the base type's reference,
 so the checker checks the chain rooted at the expected type's base, every
 spine node under an identity derived from the written one
 (`with_contextual_root`), and records that resolution as the chain's
-`SpelledConstruction`; no `$contextual` sentinel reaches the arena. A
+spelled construction; no `$contextual` sentinel reaches the arena. A
 construction carries its sugar's `binding_ty`, so a binding the sugar
 initializes is initialized in place by the construction.
 
