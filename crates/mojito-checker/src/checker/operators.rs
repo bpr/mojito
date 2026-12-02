@@ -1182,6 +1182,10 @@ impl Checker {
                 .map_or_else(|| self.infer(value), |reference| Ok(reference.referent))?;
             return address(referent, Origin::Param(binder), mutability);
         }
+        // A lent receiver's origin is its own, `origin_of(self)`.
+        if let Some(mutability) = self.lent_receiver(value) {
+            return address(self.infer(value)?, Origin::SelfParam, mutability);
+        }
         if let ExprKind::Identifier(name) = &value.kind
             && (self.lookup_ref_binding(name).is_some()
                 || self.lookup_reference_parameter(name).is_some())

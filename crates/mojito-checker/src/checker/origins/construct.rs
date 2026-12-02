@@ -1309,6 +1309,10 @@ impl Checker {
         if let Some((id, _)) = self.clause_bound_place(expression) {
             return Some((Origin::Param(id), None));
         }
+        // A lent receiver lends `origin_of(self)` (`Pointer(to=self)`).
+        if let Some(mutability) = self.lent_receiver(expression) {
+            return Some((Origin::SelfParam, Some(mutability)));
+        }
         self.returned_reference_parameter_origin(expression)
             .map(|origin| (origin, None))
             .or_else(|| {

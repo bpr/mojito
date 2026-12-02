@@ -1048,7 +1048,10 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   binder. The struct rebase and a trait-bound call's associated-type result
   (`resolve_bound_method`), bind `origin_of(self)` to the origin
   `Checker::receiver_self_origin` gives: a `ref[o]` binding's clause
-  binder `o`, else the receiver's reference origin. An instance's
+  binder `o`, a lent receiver's own `origin_of(self)`
+  (`origins/ref_params.rs` `Checker::lent_receiver`, which
+  `Pointer(to=self)`, a `ref[o]` argument's solve, and the receiver check
+  read too), else the receiver's reference origin. An instance's
   `$origin_mut` slot read binds its governed origin
   binder's `mut` (`checker.rs` `StructInfo::instance_substitution`),
   and a view-returning call's recorded origins fill their governed `mut=`

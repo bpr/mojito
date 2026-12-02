@@ -808,6 +808,12 @@ pub struct Checker {
     /// a reference-valued field, assigning a reference here stores its handle;
     /// later assignments write through the established handle instead.
     self_initializing: bool,
+    /// Whether the method body being checked borrows its receiver (`imm`,
+    /// `mut`, or a bare `ref` `self`): upstream's argument then has one
+    /// origin, `self_is_origin`, which `origin_of(self)` names in the
+    /// signature and the body alike, so the body's whole-receiver address
+    /// is minted at `Origin::SelfParam` ([`Checker::lent_receiver`]).
+    self_lent: bool,
     /// Whether a parameter annotation is being resolved: the only position
     /// where a bare `Pointer[T, _]` placeholder is concrete (as the immutable
     /// alias; upstream infers the origin per call there and rejects the
@@ -1225,6 +1231,7 @@ impl Checker {
             origin_values: declaration_table::DeclarationTable::default(),
             self_mutable: false,
             self_initializing: false,
+            self_lent: false,
             bundled_stdlib_declaration: false,
             enum_declaration: false,
             emitter: RefCell::new(Emitter::default()),

@@ -4393,7 +4393,10 @@ whose `RefTy` holds an `Origin` beside a `Mutability`, and
 `TyKind::LitRefPack` holds the same pair. A producer builds those parts
 too: a `ref[o]` binding's origin in its body, the receiver's included,
 is the binder its clause names and its declared `mut`
-(`Checker::clause_bound_place`), a place's address is
+(`Checker::clause_bound_place`), a lent receiver's (`self`, `mut self`,
+or a bare `ref self`) is `Origin::SelfParam`, upstream's
+`self_is_origin`, at the convention's `mut` (`Checker::lent_receiver`),
+a place's address is
 the `RefTy` under the place's origin and `mut`
 (`Checker::infer_place_address`), and a fixed provenance is its `Origin`
 (`Origin::static_at` for static storage) beside a `Mutability`. MIR text

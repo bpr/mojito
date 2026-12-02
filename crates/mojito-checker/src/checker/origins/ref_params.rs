@@ -232,6 +232,29 @@ impl Checker {
         }
     }
 
+    /// The mutability of the method receiver `place` names whole, when the
+    /// body borrows it (`imm`, `mut`, or a bare `ref` `self`): upstream
+    /// types that argument `!lit.ref<Self, self_is_origin>`, so its address
+    /// is at `Origin::SelfParam`, the origin `origin_of(self)` names in the
+    /// signature, as a `ref[o]` binding's is at `o`
+    /// ([`Self::clause_bound_place`]). A body nested in the method has no
+    /// receiver of its own, so its `self` is the captured place.
+    pub(in crate::checker) fn lent_receiver(
+        &self,
+        place: &Expr,
+    ) -> Option<mojito_types::origin::Mutability> {
+        if !self.self_lent || !matches!(&place.kind, ExprKind::Identifier(name) if name == "self") {
+            return None;
+        }
+        let owner = self.lookup_owner("self")?;
+        let receiver = self
+            .transfer_frames
+            .borrow()
+            .last()
+            .and_then(|frame| frame.self_owner);
+        (receiver == Some(owner)).then(|| self.owner_reference_mutability(owner))
+    }
+
     /// `origin` with the clause binder of each `ref[o]` parameter among
     /// `owners` read at that parameter's place: inside the body the binding's
     /// origin is `o` ([`Self::register_reference_clause_binder`]), the one

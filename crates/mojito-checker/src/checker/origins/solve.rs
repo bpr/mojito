@@ -270,11 +270,15 @@ impl Checker {
             return Err(origin_mismatch(expected.to_string()));
         }
         // A binder the call left open (`ref[o] self` with no bracket) is
-        // the receiver's own origin.
+        // the receiver's own origin. A lent receiver's is `origin_of(self)`,
+        // which the call's solve binds ([`Self::solving_reference_actual`]).
         if sig_origin_has_bound(&signature.origin) && !sig_origin_has_open_binder(&signature.origin)
         {
             let allowed = substitute_sig_origin(&signature.origin, &[]);
-            if !origin_is_declared(&actual.origin, &allowed) {
+            let lent = self.lent_receiver(object).is_some_and(|_| {
+                origin_is_declared(&mojito_types::origin::Origin::SelfParam, &allowed)
+            });
+            if !lent && !origin_is_declared(&actual.origin, &allowed) {
                 return Err(origin_mismatch(self.display_origin_with_names(&allowed)));
             }
         }

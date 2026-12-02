@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1391
+# swept-count	1392
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/address_space_unknown_name.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/assoc_result_concrete_base_param_origin.mojo	runs	subset	the pin runs it; Mojito rejects: a result type that is a concrete base's associated member over a parameter's origin
@@ -1057,6 +1057,7 @@ assets/type_error/pointer_placeholder_immutable_write.mojo	compile-reject	agree	
 assets/type_error/pointer_placeholder_mutable_forward.mojo	compile-reject	agree	error: invalid call to 'w': value passed to 'q' cannot be converted from 'Pointer[Int, origin]' to 'MutPointer[Int, q.origin]'
 assets/type_error/pointer_placeholder_return.mojo	compile-reject	agree	error: 'Pointer[Int, _]' is not concrete, use '[]' to bind missing parameters
 assets/type_error/pointer_subtract_int_rejected.mojo	compile-reject	agree	error: invalid call to '__sub__': value passed to 'rhs' cannot be converted from 'IntLiteral[1]' to 'Pointer[Int, rhs.origin]', it depends on an unresolved parameter 'rhs.origin.mut'
+assets/type_error/pointer_to_read_receiver_write.mojo	compile-reject	agree	error: expression must be mutable in assignment
 assets/type_error/pointer_to_ref_param_write_rejected.mojo	compile-reject	agree	error: expression must be mutable in assignment
 assets/type_error/pointer_union_origin_aliasing.mojo	compile-reject	agree	error: aliasing values passed mutably to 'a' argument and passed mutably to 'b' argument in 'bump' call
 assets/type_error/pointer_union_origin_narrowing.mojo	compile-reject	agree	error: cannot implicitly convert 'Pointer[Int, origin_of(x, y)]' value to 'Pointer[Int, origin_of(x)]'

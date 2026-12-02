@@ -230,6 +230,15 @@ impl Checker {
                 ..reference
             });
         }
+        // A lent receiver lends its own origin (`ptr(self)` in an `imm
+        // self` body binds `o` to `origin_of(self)`).
+        if let Some(mutability) = self.lent_receiver(expr) {
+            return self.reference_actual(expr).ok().map(|reference| RefTy {
+                origin: Origin::SelfParam,
+                mutability,
+                ..reference
+            });
+        }
         if let Some(reference) = self.parameter_constant_reference(expr) {
             return reference.ok();
         }

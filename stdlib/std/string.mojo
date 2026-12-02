@@ -1202,13 +1202,10 @@ struct String(
     @inline(.nodebug)
     def unsafe_ptr(ref self) -> Pointer[Byte, origin_of(self)._get_owned_interior["bytes"]]:
         if self._is_inline():
-            # The string itself holds the data. Upstream returns the view at
-            # `origin_of(self)`, which `Pointer(to=self)` does not type as
-            # here (R2516), so it casts through the untracked origin.
-            var view = Pointer(to=self).unsafe_bitcast[Byte]()
-            return view.unsafe_mut_cast[True]().unsafe_origin_cast[
-                MutUntrackedOrigin
-            ]().unsafe_origin_cast[origin_of(self)._get_owned_interior["bytes"]]()
+            # The string itself holds the data.
+            return Pointer(to=self).unsafe_bitcast[Byte]().unsafe_origin_cast[
+                origin_of(self)._get_owned_interior["bytes"]
+            ]()
         return self._ptr_or_data.unsafe_origin_cast[origin_of(self)._get_owned_interior["bytes"]]()
 
     # Upstream's mutable byte pointer to bytes this String alone owns,

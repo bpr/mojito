@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A lent receiver (`self`, `mut self`, or a bare `ref self`) now lends
+  `origin_of(self)` itself in its method's body, as upstream's one
+  `self_is_origin` names it in the signature and the body alike:
+  `Pointer(to=self)`, a `ref[o]` call over `self`, and a method's
+  `origin_of(self)` result over `self` are at that origin. `def r(self)
+  -> Pointer[S, origin_of(self)]: return Pointer(to=self)` failed with
+  "type mismatch for return" under all three conventions and now runs as
+  the pin does, and the bundled `String.unsafe_ptr` reaches its inline
+  bytes through `Pointer(to=self)` without an untracked cast (R2786).
 - A tuple destructuring now binds the origin binders the tuple's index
   accessor declares on its receiver from the reference the unpacked
   place, temporary, or `for` element lends, as a direct `t[i]` call does.

@@ -19,7 +19,7 @@ pub(super) struct MethodBody<'a> {
     pub(super) name: &'a str,
     /// Every declared parameter but the receiver, in order.
     pub(super) params: Vec<BodyParam<'a>>,
-    pub(super) self_writable: bool,
+    pub(super) receiver: BodyReceiver,
     /// Whether the body initializes its `out self` receiver.
     pub(super) initializing: bool,
     /// The callable identity its transfer effects are committed under.
@@ -33,6 +33,17 @@ pub(super) struct MethodBody<'a> {
     pub(super) generic: bool,
     pub(super) ret_ty: &'a Ty,
     pub(super) body: &'a [Stmt],
+}
+
+/// A method's receiver as its body binds it.
+#[derive(Clone, Copy)]
+pub(super) struct BodyReceiver {
+    /// Whether the body may write `self`.
+    pub(super) writable: bool,
+    /// Whether the receiver is lent to the body (`imm`, `mut`, or a bare
+    /// `ref`), so its whole storage is the receiver's own origin
+    /// ([`receiver_is_lent`]).
+    pub(super) lent: bool,
 }
 
 /// A method parameter as its body binds it.
@@ -52,6 +63,22 @@ impl BodyParam<'_> {
 
 pub(super) fn definitely_returns(body: &[Stmt], reach: &dyn Fn(&Stmt) -> StmtReach) -> bool {
     body.iter().any(|stmt| stmt_returns(stmt, reach))
+}
+
+/// Whether a receiver of `convention` under the `ref` clause `origin` is
+/// lent to the body with an origin of its own, upstream's
+/// `self_is_origin`: an `imm` or `mut` receiver, or a bare `ref` one. A
+/// clause names the origin itself, and an owned or initialized receiver is
+/// the body's storage.
+pub(super) const fn receiver_is_lent(
+    convention: Option<ArgConvention>,
+    origin: Option<&[Expr]>,
+) -> bool {
+    match convention {
+        None | Some(ArgConvention::Imm | ArgConvention::Mut) => true,
+        Some(ArgConvention::Ref) => origin.is_none(),
+        Some(ArgConvention::Var | ArgConvention::Out | ArgConvention::Deinit) => false,
+    }
 }
 
 /// How many compile-time parameters a per-call clone of a declaration bakes,
@@ -2754,7 +2781,10 @@ impl Checker {
                     convention: param.convention,
                 })
                 .collect(),
-            self_writable,
+            receiver: BodyReceiver {
+                writable: self_writable,
+                lent: m.has_self && receiver_is_lent(m.self_convention, m.self_origin.as_deref()),
+            },
             initializing: matches!(m.self_convention, Some(mojito_ast::ast::ArgConvention::Out))
                 && matches!(
                     lifecycle_method_name(m),
@@ -2847,7 +2877,7 @@ impl Checker {
         let MethodBody {
             name,
             params,
-            self_writable,
+            receiver,
             initializing,
             effect_key,
             method_decls,
@@ -2859,8 +2889,9 @@ impl Checker {
         } = method;
         // `self` is writable in a `mut self` method, or an `out self` `__init__`
         // (which assigns its fields). Restored after the body.
-        let saved = std::mem::replace(&mut self.self_mutable, self_writable);
+        let saved = std::mem::replace(&mut self.self_mutable, receiver.writable);
         let saved_initializing = std::mem::replace(&mut self.self_initializing, initializing);
+        let saved_lent = std::mem::replace(&mut self.self_lent, receiver.lent);
         let regular = || {
             params.iter().filter(|param| {
                 param.kind == mojito_ast::ast::ParamKind::Regular && !param.is_named_result()
@@ -2983,6 +3014,7 @@ impl Checker {
         self.aggregate_escape_contexts.pop();
         self.self_mutable = saved;
         self.self_initializing = saved_initializing;
+        self.self_lent = saved_lent;
         result?;
         let reach = |stmt: &Stmt| self.stmt_reach(stmt);
         let completes = match named_result {

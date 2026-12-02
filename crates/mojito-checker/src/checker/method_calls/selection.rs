@@ -62,6 +62,10 @@ impl Checker {
         {
             return rebased(Origin::Param(id), mutability);
         }
+        // A lent receiver's origin is its own, `origin_of(self)`.
+        if let Some(mutability) = self.lent_receiver(receiver) {
+            return rebased(Origin::SelfParam, mutability);
+        }
         let Ok(reference) = self.reference_actual(receiver) else {
             return ty;
         };
@@ -117,7 +121,8 @@ impl Checker {
 
     /// The origin a call's `origin_of(self)` binds for `receiver`: a
     /// `ref[o]` parameter binding's clause binder `o`, as the binding's
-    /// `!lit.ref<T, o>` carries it, and otherwise the receiver's reference
+    /// `!lit.ref<T, o>` carries it, a lent receiver's own `origin_of(self)`
+    /// ([`Self::lent_receiver`]), and otherwise the receiver's reference
     /// origin. `None` for a temporary receiver, which keeps the abstract
     /// origin.
     pub(in crate::checker) fn receiver_self_origin(
@@ -129,6 +134,9 @@ impl Checker {
                 if let Some((id, _)) = self.lookup_reference_parameter_binder(name) =>
             {
                 Some(mojito_types::origin::Origin::Param(id))
+            }
+            _ if self.lent_receiver(receiver).is_some() => {
+                Some(mojito_types::origin::Origin::SelfParam)
             }
             _ => self
                 .reference_actual(receiver)

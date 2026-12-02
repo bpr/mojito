@@ -2990,35 +2990,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2786 A body's pointer to a `read`, `mut`, or bare `ref` receiver
-  is not at `origin_of(self)`**
-
-  `def r(self) -> Pointer[S, origin_of(self)]: return Pointer(to=self)` is
-  rejected ("expected Pointer[S, origin_of(self)], found Pointer[S,
-  ImmOrigin(origin@…)]"), under `read`, `mut`, and bare `ref` `self`
-  alike, where the pin runs all three.
-  - Upstream's argument has one origin, which `origin_of(self)` names in
-    the signature and the body alike.
-  - Mojito's signature reads `origin_of(self)` as `Origin::SelfParam`, but
-    `infer_place_address` (`checker/operators.rs`) mints the body's
-    pointer at the receiver's place.
-  - Lever: mint a whole-receiver address at `SelfParam`, at the
-    receiver's mutability, as a `ref[o]` binding's address is minted at
-    `Param(o)` (`clause_bound_place`, `origins/ref_params.rs`).
-    `solving_reference_actual` (`origins/actuals.rs`) lends the receiver
-    the same way.
-  - Probe: `Pointer(to=self).unsafe_bitcast[UInt8]()` returned at
-    `Pointer[UInt8, origin_of(self)]` fails the same way under all three
-    conventions.
-  - Probe: the bundled `String.unsafe_ptr` reaches its inline bytes
-    through a `MutUntrackedOrigin` cast. Upstream spells
-    `Pointer(to=self).unsafe_bitcast[Byte]().as_imm()`.
-  - A bare `ref self` also lacks upstream's implicit `self_is_mut` (R2516).
-    Check the two together.
-  - Found while landing R1300 (2026-12-01).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R1213 A method's pointer result over a field of `self` is rejected
   at every call**
 
@@ -11816,9 +11787,12 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   (`OriginParamId::reference_binder`), which no declared list holds, so
   no body reads it and no instance binds it.
   - Probe: `Pointer(to=self).mut` in a `ref self` method and
-    `Pointer(to=x).mut` in `def r(ref x: Int)`, called on a `var` and
-    from a read-only caller, print `False` four times, where the pin
-    prints `True True False False`.
+    `Pointer(to=x).mut` in `def r(ref x: Int)`, each called on a `var` and
+    from a read-only caller, where the pin prints `True True False False`.
+    The `ref x` pair prints `False` twice. Since R2786 the `ref self`
+    pointer is at `origin_of(self)` under the receiver's undeclared
+    binder, so its `.mut` stops with "not a compile-time Int constant:
+    'mut' is not a compile-time constant here".
   - Probe: the same over `def a(ref[_] x: Int)`, whose handle is even
     `Immutable` today, since `clause_origins` counts `_` as an origin.
   - Probe: `var p: Pointer[Int, origin_of(x)] = Pointer(to=x)` in `def

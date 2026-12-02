@@ -1203,6 +1203,7 @@ assets/ok/pointer_take_tracked_destructor.mojo	-	ineligible	no-scalar-entry-shap
 assets/ok/pointer_temp_argument_loan.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/pointer_temp_argument_loan_return.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/pointer_temporary_dereference_place.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/pointer_to_lent_receiver.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/pointer_to_owner_twice.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/pointer_to_place.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/pointer_to_ref_binding.mojo	-	ineligible	no-scalar-entry-shape

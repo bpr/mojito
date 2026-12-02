@@ -22,7 +22,7 @@ use mojito_common::token::{Span, SyntaxId};
 use mojito_symbol::symbol::OverloadLookup;
 use mojito_types::types::ParamDecl;
 
-use super::declarations::{BodyParam, MethodBody};
+use super::declarations::{BodyParam, BodyReceiver, MethodBody, receiver_is_lent};
 use super::origins::ref_binding_is_writable;
 use super::overload_support::method_lowered_name;
 use super::traits_support::same_resolved_shape;
@@ -981,7 +981,10 @@ impl Checker {
                         convention: param.convention,
                     })
                     .collect(),
-                self_writable,
+                receiver: BodyReceiver {
+                    writable: self_writable,
+                    lent: receiver_is_lent(signature.self_convention, None),
+                },
                 initializing: false,
                 effect_key,
                 method_decls: &signature.decls(),
