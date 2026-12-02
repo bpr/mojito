@@ -866,6 +866,25 @@ impl Checker {
         own.and_then(|own| find(&own))
             .or_else(|| find(&self.enclosing_type_params))
     }
+
+    /// Whether `name` is an in-scope `OriginSet` binder, which
+    /// [`Self::enclosing_origin_type_param`] leaves out.
+    pub(in crate::checker) fn enclosing_origin_set_binder(&self, name: &str) -> bool {
+        let is_set = |params: &[mojito_ast::ast::TypeParam]| {
+            self.origin_binder(params, name)
+                .is_some_and(|(decl, _)| decl.is_origin_set())
+        };
+        let own = self.callable_type_params.borrow().last().cloned();
+        own.map_or_else(
+            || is_set(&self.enclosing_type_params),
+            |own| {
+                self.origin_binder(&own, name).map_or_else(
+                    || is_set(&self.enclosing_type_params),
+                    |(decl, _)| decl.is_origin_set(),
+                )
+            },
+        )
+    }
 }
 
 /// The `Origin` construction whose raw attribute is `origin` at

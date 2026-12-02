@@ -481,7 +481,8 @@ impl Checker {
         // name: a static no argument of which names one fails to infer it.
         let bracket = info
             .origin_decls()
-            .any(|(_, decl)| !decl.is_origin_set())
+            .next()
+            .is_some()
             .then(|| self.struct_bracket(sname, &[]))
             .transpose()?;
         for sig in signatures.iter().filter(|sig| !sig.has_self) {

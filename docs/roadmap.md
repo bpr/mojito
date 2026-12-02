@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2793**.
+Next free ID: **R2794**.
 
 ## Ordered Work
 
@@ -3233,15 +3233,28 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on R2422, R2420 (the declared member resolves).
   - Model: Fable, Not Planned.
 
-- [ ] **R2383 An `OriginSet` binder supplied explicitly is rejected with
-  the wrong words**
+- [ ] **R2793 An `OriginSet` binder takes no raw origin or forwarded
+  set**
 
-  `f[origin_of(x)]()` over `def f[os: OriginSet]()` is rejected as
-  "semantic parameter 'os' is inferred and cannot be supplied
-  explicitly".
-  - The pin says "'f' parameter 'os' has 'OriginSet' type, but value has
-    type 'MutOrigin'", noting "'OriginSet' is aka 'LITOriginSet'".
-  - The verdict is right. Only the diagnostic differs.
+  `f[origin_of(x)._mlir_origin]()` over `def f[os: OriginSet]()` is
+  rejected as "an explicit 'OriginSet' argument for parameter 'os' of 'f'
+  (R2793)", where the pin prints.
+  - Cause: Mojito has no value an `OriginSet` binder holds, so
+    `bound_bracket_origins` (`generics.rs`) rejects every argument
+    supplied for one, and no type can name one (`C[os]`).
+  - Lever: bind it as an origin binder of set type. Convert a raw
+    `!lit.origin` or an in-scope `OriginSet` binder to its slot, and let
+    `declared_origin_binders` (`origins/construct.rs`) include it, so a
+    call binds it from an argument whose type names it, as the pin does.
+  - Probe: the call above.
+  - Probe: `C[origin_of(x)._mlir_origin]()` over `struct C[os:
+    OriginSet]` runs at the pin.
+  - Probe: `def g[os: OriginSet](c: C[os]): f(c)` checks at the pin.
+  - Probe: `f(c)` over `def f[os: OriginSet](c: C[os])`, with `c` the
+    construction above, infers `os` and prints at the pin.
+  - Upstream's `Coroutine[type, origins]` and `Task` are the library's
+    users.
+  - Found while landing R2647 (2026-12-02).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -9658,23 +9671,6 @@ retained on purpose and re-probed rather than fixed; they are listed in
     for by-value parameters.
   - Probe: the call above inside `def g(imm v: Int)`.
   - Found while landing R2428 (2026-11-20).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R2647 A call never binds or checks an `OriginSet` binder**
-
-  `f(1)` over `def f[o: OriginSet](x: Int)` prints `1`, where the pin
-  reports "invalid call to 'f': failed to infer parameter 'o'".
-  - Cause: Mojito models an `OriginSet` binder as a semantic parameter
-    only a capturing callable's environment fills, so
-    `declared_origin_binders` (`origins/construct.rs`) leaves it out of
-    the call's solve and `uninferred_origin_parameter` never reports it.
-  - Lever: bind it from the argument whose callable type names it, and
-    report it under its own name when none does, as the pin does.
-  - Probe: the call above.
-  - R2383 (an explicitly supplied one is rejected in the wrong words)
-    shares the cause.
-  - Found while landing R2439 (2026-11-26).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

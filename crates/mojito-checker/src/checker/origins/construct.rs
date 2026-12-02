@@ -165,8 +165,8 @@ pub(in crate::checker) fn bracket_mutable_binders<'a>(
 /// _lit_origin_type_of_mut[m]`) as `origin_of(r)`; and any other origin
 /// binder as its type's implicit `origin_of(_mlir_origin)`. An origin
 /// binder is bound when `origin_bound` holds of it, and a raw one also when
-/// the sibling naming it as its `_mlir_origin` is. An `OriginSet` binder,
-/// which a capturing callable's environment binds, is never reported.
+/// the sibling naming it as its `_mlir_origin` is. An `OriginSet` binder
+/// is reported by its name, as upstream infers it as any parameter.
 pub(in crate::checker) fn uninferred_origin_parameter(
     decls: &[ParamDecl],
     origin_bound: &dyn Fn(OriginParamId) -> bool,
@@ -197,11 +197,12 @@ pub(in crate::checker) fn uninferred_origin_parameter(
         } if decl.is_origin_mutability_binder(decls) => {
             (default.is_none() && !value_bound(id) && !governs_bound(id)).then(|| spelled(name))
         }
+        ParamDecl::Origin { origin, .. } if bound(*origin) => None,
         ParamDecl::Origin {
+            name,
             mutability: OriginMutability::Set,
             ..
-        } => None,
-        ParamDecl::Origin { origin, .. } if bound(*origin) => None,
+        } => Some(name.clone()),
         ParamDecl::Origin {
             name, lit: true, ..
         } => Some(format!(
@@ -803,10 +804,7 @@ impl Checker {
                                 slot == id && !matches!(origin, Origin::Unbound)
                             })
                 };
-                if let Some((_, decl)) = info
-                    .origin_decls()
-                    .find(|(id, decl)| !decl.is_origin_set() && !origin_bound(*id))
-                {
+                if let Some((_, decl)) = info.origin_decls().find(|(id, _)| !origin_bound(*id)) {
                     let parameter =
                         uninferred_origin_parameter(&info.params, &origin_bound, &|binder| {
                             bracket.mutabilities.iter().any(|(id, _)| id == binder)

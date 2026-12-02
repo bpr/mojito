@@ -567,6 +567,14 @@ pub enum TypeError {
         expected: String,
         found: String,
     },
+    /// [`Self::ParamValueType`] in a type's application rather than a
+    /// call's (`C[origin_of(x)]` for `struct C[os: OriginSet]`).
+    TypeParamValueType {
+        owner: String,
+        param: String,
+        expected: String,
+        found: String,
+    },
     /// A raw list argument whose element does not convert to its
     /// parameter's (`KGENParamList[AnyType]` for `KGENParamList[Tr]` over
     /// `Tr: type_of(Copyable)`, or a list of values for a list of types).
@@ -1283,6 +1291,15 @@ impl fmt::Display for TypeError {
                 f,
                 "invalid call to '{callee}': '{callee}' parameter '{param}' has '{expected}' \
                  type, but value has type '{found}'"
+            ),
+            Self::TypeParamValueType {
+                owner,
+                param,
+                expected,
+                found,
+            } => write!(
+                f,
+                "'{owner}' parameter '{param}' has '{expected}' type, but value has type '{found}'"
             ),
             Self::ParamListConversion { param, from, to } => write!(
                 f,

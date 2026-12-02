@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A call now reports an `OriginSet` binder no argument binds, by its own
+  name, as the pin infers it as any parameter. `f(1)` over `def f[o:
+  OriginSet](x: Int)` stopped at MIR verification with the binder left a
+  placeholder, where the pin reports "failed to infer parameter 'o'"; a
+  static through a struct over one ran (R2647). An `Origin` value supplied
+  for one is now the pin's "'f' parameter 'os' has 'OriginSet' type, but
+  value has type 'MutOrigin'" rather than "semantic parameter 'os' is
+  inferred and cannot be supplied explicitly" (R2383).
 - A compile-time value argument now keys its instance without the origins
   its type carries, as a type argument already did, so one value demanded
   directly and through a forwarding parameter is one instance.

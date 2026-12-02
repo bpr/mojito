@@ -1450,10 +1450,7 @@ impl Checker {
                     continue;
                 };
                 if *mutability == mojito_types::types::OriginMutability::Set {
-                    return Err(TypeError::Unsupported(format!(
-                        "semantic parameter '{}' is inferred and cannot be supplied explicitly",
-                        decl.name()
-                    )));
+                    return Err(self.origin_set_argument_error(name, decl, argument, use_));
                 }
                 if let Some(resolved) = explicit.origin(index, position) {
                     origins.push(resolved.clone());
@@ -2771,6 +2768,53 @@ impl Checker {
             origin,
             mutability,
         })
+    }
+
+    /// The rejection of `argument` supplied for the `OriginSet` binder
+    /// `decl` of `name`: an `Origin` value is no origin set, so its type
+    /// mismatches the binder's in upstream's words; a raw origin or an
+    /// `OriginSet`, which converts upstream, is not yet supported.
+    fn origin_set_argument_error(
+        &self,
+        name: &str,
+        decl: &ParamDecl,
+        argument: &mojito_ast::ast::ParamArg,
+        use_: BracketUse,
+    ) -> TypeError {
+        use mojito_types::origin::Mutability;
+        let mut value = argument;
+        while let mojito_ast::ast::ParamArg::Named { value: inner, .. } = value {
+            value = inner;
+        }
+        if self.origin_set_argument(value) {
+            return TypeError::Unsupported(format!(
+                "an explicit 'OriginSet' argument for parameter '{}' of '{name}' (R2793)",
+                decl.name()
+            ));
+        }
+        let fixed = match self.resolve_origin_param_arg(value) {
+            Ok((_, Some(Mutability::Mutable))) => Some(true),
+            Ok((_, Some(Mutability::Immutable))) => Some(false),
+            Ok(_) => None,
+            Err(error) => return error,
+        };
+        let param = decl.name().to_string();
+        let expected = LangItem::OriginSet.name().to_string();
+        let found = super::origin_value_type(fixed, false);
+        match use_ {
+            BracketUse::Call => TypeError::ParamValueType {
+                callee: name.to_string(),
+                param,
+                expected,
+                found,
+            },
+            BracketUse::Type(_) => TypeError::TypeParamValueType {
+                owner: name.to_string(),
+                param,
+                expected,
+                found,
+            },
+        }
     }
 
     /// The `mut=` argument `argument`, at source `position`, of the

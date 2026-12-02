@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1384
+# swept-count	1387
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/address_space_unknown_name.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/assoc_result_concrete_base_param_origin.mojo	runs	subset	the pin runs it; Mojito rejects: a result type that is a concrete base's associated member over a parameter's origin
@@ -49,6 +49,8 @@ assets/type_error/call_bare_origin_binder_uninferred.mojo	compile-reject	agree	e
 assets/type_error/call_bracket_mut_leaves_origin_uninferred.mojo	compile-reject	agree	error: invalid call to 'f': failed to infer parameter 'origin_of(_mlir_origin)'
 assets/type_error/call_imm_origin_binder_uninferred.mojo	compile-reject	agree	error: invalid call to 'h': failed to infer parameter 'origin_of(_mlir_origin)'
 assets/type_error/call_mut_binder_uninferred.mojo	compile-reject	agree	error: invalid call to 'f': failed to infer parameter 'm'
+assets/type_error/call_origin_set_binder_origin_value.mojo	compile-reject	agree	error: invalid call to 'f': 'f' parameter 'os' has 'OriginSet' type, but value has type 'MutOrigin'
+assets/type_error/call_origin_set_binder_uninferred.mojo	compile-reject	agree	error: invalid call to 'f': failed to infer parameter 'o'
 assets/type_error/call_raw_origin_binder_uninferred.mojo	compile-reject	agree	error: invalid call to 'by_r': failed to infer parameter 'origin_of(r)'
 assets/type_error/call_refined_conversion_origin_mutability.mojo	compile-reject	agree	error: invalid call to 'g': value passed to 's' cannot be converted from 'StringLiteral["xy"]' to 'StringSpan[origin_of(origin_of(o))]', it depends on an unresolved parameter 'origin_of(o)'
 assets/type_error/call_sibling_origin_binder_uninferred.mojo	compile-reject	agree	error: invalid call to 'f': failed to infer parameter 'origin_of(_mlir_origin)'
@@ -117,6 +119,7 @@ assets/type_error/pointer_write_immutable_rejected.mojo	compile-reject	agree	err
 assets/type_error/pointer_write_nontrivial_pointee.mojo	compile-reject	agree	error: invalid call to 'write': violated constraint
 assets/type_error/result_initializer_origin_mut_mismatch.mojo	compile-reject	agree	error: no matching function in initialization
 assets/type_error/result_initializer_parameter_mismatch.mojo	compile-reject	agree	error: no matching function in initialization
+assets/type_error/static_call_struct_origin_set_uninferred.mojo	compile-reject	agree	error: invalid call to 'k': failed to infer parameter 'os' of parent struct 'C'
 assets/type_error/static_call_struct_origin_uninferred.mojo	compile-reject	agree	error: invalid call to 'k': failed to infer parameter 'origin_of(_mlir_origin)' of parent struct 'V'
 assets/type_error/struct_comptime_mlir_origin_not_int.mojo	compile-reject	agree	error: cannot implicitly convert 'LITImmOrigin' value to 'Int'
 assets/type_error/struct_mutable_origin_without_converting_constructor.mojo	compile-reject	agree	error: invalid call to 'imm': value passed to 'v' cannot be converted from 'View[origin_of(x)]' to 'View[o]'

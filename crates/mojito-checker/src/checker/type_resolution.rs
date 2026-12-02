@@ -2590,6 +2590,18 @@ impl Checker {
         })
     }
 
+    /// Whether origin argument `value` converts to an `OriginSet`: a raw
+    /// `!lit.origin` ([`Self::origin_argument_is_raw`]), or a use of an
+    /// in-scope `OriginSet` binder.
+    pub(super) fn origin_set_argument(&self, value: &mojito_ast::ast::ParamArg) -> bool {
+        let binder = match value {
+            mojito_ast::ast::ParamArg::Value(expr) => super::origin_binder_name(expr),
+            mojito_ast::ast::ParamArg::Named { .. } => None,
+        };
+        self.origin_argument_is_raw(value)
+            || binder.is_some_and(|name| self.enclosing_origin_set_binder(name))
+    }
+
     /// Whether origin argument `value` is a raw `!lit.origin` rather than
     /// an `Origin` value: a raw read ([`super::reads_raw_origin`]), or a
     /// use of an in-scope origin binder (`r`, `Self.r`) declared raw.
