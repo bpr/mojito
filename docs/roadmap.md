@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2794**.
+Next free ID: **R2798**.
 
 ## Ordered Work
 
@@ -2945,6 +2945,112 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
+- [ ] **R2794 A declared `ref[o] self`'s signature reads `origin_of(self)`
+  as the receiver, not as `o`**
+
+  `def ptr[m: Bool, //, o: Origin[mut=m]](ref[o] self) -> Pointer[Int,
+  origin_of(self)]: return
+  Pointer(to=self.x).unsafe_origin_cast[origin_of(self)]()` is rejected
+  ("expected Pointer[Int, origin_of(self)], found Pointer[Int,
+  origin#1]"), where the pin prints `3` for `w.ptr()[]`.
+  - Upstream's `ref[o] self` has one origin, `o`, which `origin_of(self)`
+    names in the signature and the body alike.
+  - The body reads `origin_of(self)` as `Param(o)` since R1300
+    (`clause_bound_place`, `origins/ref_params.rs`), from the binding
+    `register_reference_clause_binder` makes at body check.
+  - The signature is lowered before that binding exists, so
+    `explicit_origin_argument` (`origins/binders.rs`) falls back to
+    `Origin::SelfParam`, and the `origin_of` mutability arm finds no
+    binder. A non-receiver parameter's `origin_of(x)` already reads its
+    clause binder in the signature.
+  - Lever: the signature reads `origin_of(self)` of a `ref[o]` receiver
+    as `o`, origin and mutability alike, whole and as an interior or
+    subtree base. A trait requirement's `origin_of(self)` and its
+    implementation's must lower to the same binder.
+    `Origin::SelfParam` stays for a `read` or `mut` receiver (R2786).
+  - Probe: the same under `._get_owned_interior["element"]` in result and
+    cast.
+  - Probe: `def whole[m: Bool, //, o: Origin[mut=m]](ref[o] self) ->
+    Pointer[W, origin_of(self)]: return Pointer(to=self)` fails the same
+    way. The pin runs it.
+  - Probe: `assets/ok/template_method_sibling_view.mojo` and
+    `template_method_immutable_sibling_view.mojo`, with `entries`'
+    receiver declared `[ms: Bool, //, os: Origin[mut=ms]](ref[os] self)`,
+    fail with "cannot implicitly convert 'EntryView[ms, T,
+    origin_of(self)]' value to 'EntryView[ms, T, origin#2]'". The pin
+    prints `2 1 …`. The sibling call's result keeps `Origin::SelfParam`
+    (`rebase_self_struct_result`, `method_calls/selection.rs`), while the
+    signature reads `Param(os)`.
+  - Under R2516 this shape reaches 55 of the library's 66 `ref self`
+    methods, which spell `origin_of(self)` in their result. With the
+    library's `List.__getitem__`, `Array.__getitem__`, and
+    `List.unsafe_get` receivers declared this way, rerun
+    `comptime_for_borrowing_iterator`, `reversed_list`,
+    `raising_iter_call_edge`, `template_method_for_loop`, and
+    `pack_element_rebind`, and file what still fails (plan
+    `R2516-a-bare-ref-parameter-declares-no-plan.md`, families A and C).
+  - Found while planning R2516 (2026-12-02).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2795 A call through a declared `ref[o]` parameter types an
+  associated-type result at the argument's place, not at `o`**
+
+  `def my_iter[m: Bool, //, o: Origin[mut=m], IterableType:
+  Iterable](ref[o] iterable: IterableType) ->
+  IterableType.IteratorType[origin_of(iterable)]: return
+  iterable.__iter__()` is rejected ("cannot implicitly convert
+  'IterableType.IteratorType[m, origin_of(#334)]' value to
+  'IterableType.IteratorType[m, origin#1]'"), where the pin prints `1`
+  for `my_iter(xs).__next__()`.
+  - `rebase_self_struct_result` and `rebase_self_place_pointer`
+    (`method_calls/selection.rs`) rebase a struct or pointer result onto
+    the receiver's clause binder (`lookup_reference_parameter_binder`).
+  - An associated-type projection result, such as
+    `IterableType.IteratorType[…]` or an abstract receiver's
+    `Self.X[origin_of(self)]`, takes the receiver's place instead.
+  - Lever: give the projection result the same rebase.
+  - Under R2516 this is the bundled `iter` (`std/iter.mojo`), and it stops
+    the library packaging.
+  - Check: `for _ in xs` and `xs.__iter__()` over `ref[o] xs: T`, `T:
+    Iterable`, with `List.__iter__`'s receiver declared the same way (a
+    temporary library edit). If MIR verification names an
+    `Iterable.__iter__` binder that no enclosing declaration binds, file
+    that as its own entry.
+  - Found while planning R2516 (2026-12-02).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2796 A tuple destructuring leaves a declared `ref[o] self`
+  accessor's origin pair unbound**
+
+  With the bundled `Tuple.__getitem_param__` declared as upstream's
+  `[sm: Bool, so: Origin[mut=sm], //, index: Int](ref[so] self) -> ref[so]
+  Self.Ts[index]`, `var name, length = pair(3)` fails MIR verification
+  ("instantiated argument names parameter `sm` of
+  `Tuple.__getitem_param__` that no enclosing declaration binds", and
+  "leaves its compile-time argument `so` a placeholder"). The pin prints
+  `n 3`.
+  - `tuple_unpack_plan` (`checker/statements.rs`) records each element's
+    accessor application from the index alone
+    (`declared_call_arguments(&accessor.declared, &[index], …)`).
+  - A direct `t[1]` solves the receiver's binders from the place it
+    lends. The destructuring never does, though it holds the lent
+    reference (`source`).
+  - Lever: bind the accessor's receiver origin and its `mut=` binder from
+    `source`'s origin and mutability, as the call's own solving does.
+  - Probe: the library edit above stops the packaging at every
+    destructuring in it: `expandvars`, `_makedirs`, `removedirs`,
+    `SIMD.__ceildiv__`, `_dynamic_shuffle`, `SIMD.reduce`,
+    `_powf_scalar`, `_log_accurate`, `source_location`,
+    `call_location`, and `List.__init__`.
+  - Check a `for` target's destructuring the same way.
+  - Under R2516 `Tuple.__getitem_param__(ref self)` and `Variant`'s
+    declare the pair implicitly, so this stops the packaging there.
+  - Found while planning R2516 (2026-12-02).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 - [ ] **R2786 A body's pointer to a `read`, `mut`, or bare `ref` receiver
   is not at `origin_of(self)`**
 
@@ -3214,9 +3320,39 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     `q.unsafe_ptr()._get_ref_with_unsafe_interior_origin["element"](l)`
     over two distinct lists, with `s += 5` through the result, prints `12
     12` for `q[0]` and the result, as at the pin.
+  - A declared `ref[xo] x: S` over `xo: Origin[mut=xm]` has the same gap.
+    The first probe fails the same way under it, since a field of `x`
+    stays a place at `xm`, which `canonical_pointer_parts` rejects. Only
+    the whole parameter reads as `Param(xo)` (`clause_bound_place`,
+    `origins/ref_params.rs`). After R2516 every bare `ref` takes this
+    path.
+  - Probe: `var q: Int = Pointer(to=x.a)` in that declared `def` reports
+    "found Pointer[xm, Int, AddressSpace(SIMDLength(0))]". The origin
+    slot is lost and `xm` sits in the `mut` slot.
+  - Probe: `Cursor(Pointer(to=x.a))` in that `def`, or in a declared
+    `ref[so] self` method over `self.a`, over `struct Cursor[mut: Bool,
+    //, o: Origin[mut=mut]]` holding `Pointer[Int, Self.o]`, is "no
+    constructor overload matches the supplied arguments". The pin prints
+    `Self.mut` as `True` from a `var`.
+  - Probe: `def view[ms: Bool, //, os: Origin[mut=ms]](ref[os] self) ->
+    Span[Int, origin_of(self.items)]`, returning `Span[Int,
+    origin_of(self.items)](unsafe_ptr=self.items.unsafe_ptr(),
+    length=len(self.items))`, fails concrete MIR verification ("binding
+    of Span$mono$Vfalse… to a slot of type Span$mono$Vtrue…"). The pin
+    prints `3 20`. `assets/ok/span_pointer_construction.mojo` with its
+    receiver declared that way fails the same way.
+  - Probe: `assets/ok/pointer_field_view_method_return.mojo`, with
+    `view`'s receiver declared as above, fails MIR verification ("return
+    type names parameter `view_mut` of `ViewType` that no enclosing
+    declaration binds"). The pin prints `1`. So do
+    `pointer_field_view_for_temporary` and `pointer_field_chained_view_call`
+    (`PaneType`'s `m`) declared the same way.
+  - The last two probes reach a field origin through a struct's `mut=`
+    binder rather than a pointer. If either has its own cause, file it
+    separately rather than widening this entry.
   - Found while landing R2478 (2026-11-22).
   - Depends on R2498 (the second probe's tag).
-  - Model: Opus, Not Planned.
+  - Model: Fable, Not Planned.
 
 - [ ] **R2384 A named origin whose `mut` is symbolic is rejected**
 
@@ -11716,21 +11852,26 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     and the free-call `overload_rank` callers). Counted, it made
     `xs.__iter__()` on a place prefer `__iter__(var self)`, which stops
     the library packaging. R2518 gives the pair its pin rank.
-  - `register_reference_binder`'s inferred half and
-    `reference_parameter_mutabilities` then go, and so do
-    `OriginParamId::reference_binder` and its MIR readers, which R2652
-    leaves serving bare `ref` alone.
-  - The hand-written MIR cases under `tests/mir_passes` and
-    `tests/snapshots` are inputs the desugaring never reaches, so they do
-    not change.
+  - `register_reference_binder`'s inferred (`None`) arm then goes, and
+    so does `convention_mutability`'s bare-`ref` arm.
+    `reference_parameter_mutabilities` stays: it also holds a declared
+    clause's `mut=` binder. Deleting `OriginParamId::reference_binder`
+    and its MIR readers is R2797.
+  - Respell the library bodies that lean on the bare receiver.
+    `String.__getitem__(ref self, *, byte:)` and its `codepoint:`
+    overload build `StringSpan(self)`, typed `StringSpan[o]` under the
+    declared receiver where the result is
+    `o._get_owned_interior["bytes"]`. The pin rejects that shape too.
+    Build the view from `self.unsafe_ptr()` at the result's origin.
   - A function type's `def(ref x: T)` is out of scope: it keeps
     `SigOrigin::Infer` and `SigMutability::Infer`.
   - Plan: `R2516-a-bare-ref-parameter-declares-no-plan.md` (repo root,
     untracked), with a prototype's site list.
-  - The prototype sent every bare `ref` down the declared `ref[o]` path,
-    whose open bugs then stopped the library packaging (R2650, R2651) and
-    failed 50 of a 387-fixture `assets/ok` sample (R2517, R1300, R2652).
-    R2515 is the same path through an implicit conversion.
+  - The prototype sends every bare `ref` down the declared `ref[o]` path.
+    On 2026-12-02 its open bugs stopped the library packaging (R2794,
+    R2795, R2796, R2791) and failed 32 of a 366-fixture `assets/ok`
+    sample (R2794, R2795, R2499). The plan's "Corpus sweep" lists them.
+    Rerun that list once the Depends land.
   - Probe: a view a `ref self` method constructs (`List.__iter__`'s
     `_ListIter`, `Array.__iter__`'s `_ArrayIter`, `Dict.items`'s
     `_DictEntryIter`, `String.as_bytes`'s `Span`,
@@ -11749,8 +11890,37 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     instance, as `inline_parametric`'s `argument_mutabilities` binds it
     at a caller today (found while landing R2628, 2026-11-27).
   - Found while landing R2375 (2026-11-21).
-  - Depends on R2650, R2651, R2517, R1300, R2652, R2515, R2791.
+  - Depends on R2650, R2651, R2517, R1300, R2652, R2515, R2791, R2794,
+    R2795, R2796, R2499.
   - Model: Fable, Planned.
+
+- [ ] **R2797 The MIR keeps `OriginParamId::reference_binder`, a
+  synthetic `mut=` binder no declaration holds**
+
+  Once R2516 declares a bare `ref`'s implicit `x_is_mut` and origin,
+  every `ref` handle's mutability is a declared binder, as upstream's is.
+  The synthetic id and its fallbacks then have no producer left.
+  - Producers' fallbacks: `reference_handle_binder` and
+    `FunctionDeclaration::handle_binder` (`mojito-checked/src/declaration.rs`),
+    and `argument_mutabilities` (`analysis/inline_parametric.rs`).
+  - Readers: `rebase_self_place_pointer`'s two `is_reference_binder` arms
+    (`method_calls/selection.rs`), `origins/construct.rs` (the
+    `pointer_binding` test and the `$origin_mut` arm of
+    `declared_call_arguments`), `origins/subst.rs` (the bare `ref`
+    argument's place arm), and `canonical_pointer_parts`'s `Place` arm
+    (`mojito-types/src/origin.rs`).
+  - Definitions: `REFERENCE_BINDER_BASE`, `reference_binder`, and
+    `is_reference_binder` (`mojito-types/src/origin.rs`).
+  - Re-express `tests/mir_passes/inline-parametric/bound_iteration.mir`
+    and
+    `tests/mir_passes/automatic-inline/ref_result_pointer_binder_inlined.mir`
+    with a declared `mut=` binder, as a desugared `ref self` lowers, and
+    regenerate their `.expected`.
+  - Check whether `reference_parameter_mutabilities` then folds into
+    `reference_parameter_binders`.
+  - Found while planning R2516 (2026-12-02).
+  - Depends on R2516.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2674 A loop over a temporary iterable leaves its iterator's
   `origin_of(self)` unbound**
