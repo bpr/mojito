@@ -3350,6 +3350,13 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - The last two probes reach a field origin through a struct's `mut=`
     binder rather than a pointer. If either has its own cause, file it
     separately rather than widening this entry.
+  - Probe: `Pointer(to=self.get())` in
+    `assets/ok/ref_clause_handle_mut_binder.mojo`'s `whole`, over
+    `ref[o] self` with `o: Origin[mut=m]`, is `Immutable` where the pin's
+    is `mut=m`. `inferred_mut_argument` (`origins/subst.rs`) collapses
+    the place's `Param` mutability to `Immutable` for want of the form.
+    No probe observes it until `unsafe_origin_cast`'s
+    `Origin[mut=Self.mut]` is enforced (R1215). Found while landing R2654.
   - Found while landing R2478 (2026-11-22).
   - Depends on R2498 (the second probe's tag).
   - Model: Fable, Not Planned.
@@ -11943,31 +11950,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Found while landing R2655 (2026-11-27).
   - Depends on nothing.
   - Model: Opus, Not Planned.
-
-- [ ] **R2654 `Mutability::RECEIVER` stands for the receiver's mutability
-  as `OriginParamId(0)`, the id a struct's first origin binder also takes**
-
-  A pointer over `origin_of(self)` whose `mut` no producer filled reads
-  `Param(OriginParamId(0))`, which a struct declaring an origin binder at
-  index 0 reads as its own binder's `mut`.
-  - The readers: `bound_origin_mutability` (`generics.rs`),
-    `pointer_origin_arg` (`type_resolution.rs`, two arms),
-    `inferred_mut_argument` (`origins/subst.rs`), and
-    `settle_symbolic_cast_pointers` and `canonical_pointer_application`
-    (`mojito-types/src/types.rs`).
-  - Lever: the checker readers read `argument_mutability("self")`
-    (`scopes.rs`), the receiver's convention in a signature and its
-    owner's in a body, as R2517 made `decided_origin_mutability` read it.
-    The two `mojito-types` canonicalizations then drop the fallback,
-    since every producer fills the pointer's `mut`, and the constant
-    goes.
-  - `inferred_mut_argument` still collapses a place's `Param` mutability
-    to `Immutable` when the origin names no binder and the mutability is
-    no bare `ref` argument's (a declared `ref[o]` argument's place).
-    Check it against the same rule.
-  - Found while landing R2517 (2026-11-27).
-  - Depends on nothing.
-  - Model: Opus, Planned.
 
 - [ ] **R2659 A spelled origin argument counts as supplied to a
   construction whatever it resolved to**

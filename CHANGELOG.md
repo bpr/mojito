@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A pointer over `origin_of(self)` now has the mutability the receiver's
+  convention gives, as upstream's signature fixes it: a read `self`
+  method's `Pointer[Int, origin_of(self)]` is read-only, a `mut self`
+  method's writable, and only a bare `ref self` method's takes the
+  receiver's at the call. `var q = h.iptr(); q[] = 9` over a read-`self`
+  `iptr` wrote through the pointer, where the pin rejects it with
+  "expression must be mutable in assignment". The receiver's mutability
+  no longer stands in as `OriginParamId(0)`, the id a struct's first
+  origin binder takes (R2654).
 - A declared `ref[o]` receiver or parameter over `o: Origin[mut=m]` now
   lends, in the MIR, a handle as mutable as `o`, as its checked body types
   it, where it lent the binder a bare `ref` infers; a call's inlined body

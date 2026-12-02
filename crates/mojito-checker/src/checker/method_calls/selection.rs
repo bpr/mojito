@@ -10,7 +10,11 @@ impl Checker {
     /// Rebase a symbolic `origin_of(self)` pointer origin in a method result
     /// onto the concrete receiver: the declared interior projection is
     /// appended to the receiver's place, so the returned pointer carries the
-    /// receiver's interior-generation loan. Non-pointer results and
+    /// receiver's interior-generation loan. The pointer keeps the `mut` its
+    /// receiver's convention fixed (a read `self`'s `False`, a `mut`
+    /// `self`'s `True`); only a symbolic one, a bare `ref self`'s
+    /// `self_is_mut`, takes the receiver's, as upstream's call rebinds only
+    /// that. Non-pointer results and
     /// unresolvable receivers pass through unchanged, as does a result
     /// whose `declared` type names no `origin_of(self)`: its symbolic
     /// receiver origin is the caller's, bound through the bracket
@@ -40,10 +44,13 @@ impl Checker {
         let (Some(pointer), Some(path)) = (ty.pointer_lit_ref(), self_place_path(&ty)) else {
             return ty;
         };
-        let rebased = |origin: Origin, mutability| {
+        let rebased = |origin: Origin, actual| {
             Ty::pointer_from_lit_ref(&RefTy {
                 origin: origin.reprojected(&path),
-                mutability,
+                mutability: match pointer.mutability {
+                    Mutability::Param(_) => actual,
+                    fixed => fixed,
+                },
                 ..pointer.clone()
             })
         };

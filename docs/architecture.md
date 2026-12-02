@@ -3867,7 +3867,17 @@ signature emits each argument at its convention's origin: `True` for a
 `mut` or owned argument, `False` for a read one, and a bare `ref`
 argument's implicit binder (`OriginParamId::reference_binder`), whose
 `$origin_mut` read a call substitutes with the receiver or argument origin
-it binds. A closure storage declares an
+it binds. A pointer over the receiver's origin (`Pointer[Int,
+origin_of(self)]`) takes the same mutability (`Checker::argument_mutability`
+through `pointer_origin_arg` and `bound_origin_mutability`), so a read
+`self` method returns a read-only pointer; a call rebases the pointer's
+origin onto the receiver but keeps a fixed `mut`, and rebinds only a bare
+`ref self`'s reference binder to the receiver's
+(`Checker::rebase_self_place_pointer`). Outside the declaring method, an
+instance's own governed `mut=` argument, closed or a caller's `$origin_mut`
+read, binds its origin binder's `mut` at substitution
+(`StructInfo::instance_substitution`), as upstream's instance carries it, so
+no caller's receiver stands in for it. A closure storage declares an
 origin binder per captured reference after the enclosing binders it is
 applied to (`CheckedClosureStorage::origin_parameters`), so its instance's
 captured origins sit at their binders as any struct's do. The checker builds an instance through `ParamDecl::place_origins_with`

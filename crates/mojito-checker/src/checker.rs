@@ -3555,18 +3555,20 @@ impl StructInfo {
     }
 
     /// [`Self::instance_origin_bindings`] with each origin binder's `mut`
-    /// the instance's closed argument for the `mut=` binder governing it
-    /// (`Span[True, Int, origin_of(xs)]` binds `origin`'s `mut` to `True`),
-    /// as upstream substitutes every parameter of the instance at once.
-    /// The caller decides the rest ([`origins::OriginBindings::infer_mutabilities`]).
+    /// the instance's argument for the `mut=` binder governing it, as
+    /// upstream's instance carries it and substitutes every parameter at
+    /// once: a closed `Bool` (`Span[True, Int, origin_of(xs)]` binds
+    /// `origin`'s `mut` to `True`) or a caller's `$origin_mut` read. The
+    /// caller decides the rest ([`origins::OriginBindings::infer_mutabilities`]).
     fn instance_substitution(&self, arguments: &[TyArg]) -> origins::OriginBindings {
         use mojito_types::types::OriginMutability;
         let values: Vec<_> = ParamDecl::aligned_pairs(&self.params, arguments)
-            .filter_map(|(decl, argument)| match decl {
-                ParamDecl::Value { .. } if argument.as_bool().is_some() => {
-                    Some((decl.binder().id, argument.as_expr()?.clone()))
-                }
-                _ => None,
+            .filter(|(decl, _)| matches!(decl, ParamDecl::Value { .. }))
+            .filter_map(|(decl, argument)| {
+                argument
+                    .as_expr()
+                    .filter(|value| value.as_bool().is_some() || value.as_mut_argument().is_some())
+                    .map(|value| (decl.binder().id, value.clone()))
             })
             .collect();
         let mut bindings =

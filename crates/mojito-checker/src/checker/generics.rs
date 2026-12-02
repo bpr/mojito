@@ -1301,10 +1301,10 @@ impl Checker {
 
     /// The mutability a parametric origin binder (`Origin[mut=mut]`) takes
     /// when bound to `origin`: an `ImmOrigin(...)` cast's `False`, a
-    /// place's owner's, the receiver's, a projection's base's, an untracked
-    /// or static origin's own, a caller's
-    /// own binder's declared one (itself, when that is parametric too), or
-    /// its pack origin's.
+    /// place's owner's, the one the receiver's convention gives
+    /// ([`Self::argument_mutability`]), a projection's base's, an untracked
+    /// or static origin's own, a caller's own binder's declared one
+    /// (itself, when that is parametric too), or its pack origin's.
     pub(super) fn bound_origin_mutability(
         &self,
         origin: &mojito_types::origin::Origin,
@@ -1313,7 +1313,7 @@ impl Checker {
         match origin {
             Origin::MutCast(..) => origin.static_mutability().map(Mutability::of),
             Origin::Place(place) => Some(self.owner_reference_mutability(place.root)),
-            Origin::SelfParam => Some(Mutability::RECEIVER),
+            Origin::SelfParam => self.argument_mutability("self"),
             // An interior or subtree projection keeps its base's `mut`.
             Origin::Projected(base, _) => self.bound_origin_mutability(base),
             Origin::Untracked { mutable } | Origin::UnsafeAny { mutable } => {

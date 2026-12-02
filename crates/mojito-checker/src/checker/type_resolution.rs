@@ -4416,22 +4416,24 @@ impl Checker {
         ),
         TypeError,
     > {
-        use mojito_types::origin::{Mutability, Origin};
+        use mojito_types::origin::Origin;
         let (origin, mutability) = self.resolve_origin_param_arg(argument)?;
-        // The receiver's origin has the receiver's symbolic capability, in
-        // the body as in the signature, unless a cast pins it.
-        let mutability = match mutability {
-            _ if matches!(origin.projection_base(), Origin::SelfParam) => Mutability::RECEIVER,
-            Some(mutability) => mutability,
-            None if matches!(origin.uncast().projection_base(), Origin::SelfParam) => {
-                Mutability::RECEIVER
-            }
-            None => {
-                return Err(TypeError::Unsupported(format!(
-                    "the origin {origin} of unknown mutability as a pointer's origin"
-                )));
-            }
-        };
+        // The receiver's origin has the mutability the receiver's convention
+        // gives, in the signature as in the body; a cast keeps its own, and
+        // one of unknown mutability falls back to the receiver's.
+        let receiver = matches!(origin.uncast().projection_base(), Origin::SelfParam)
+            .then(|| self.argument_mutability("self"))
+            .flatten();
+        let mutability = if matches!(origin.projection_base(), Origin::SelfParam) {
+            receiver.or(mutability)
+        } else {
+            mutability.or(receiver)
+        }
+        .ok_or_else(|| {
+            TypeError::Unsupported(format!(
+                "the origin {origin} of unknown mutability as a pointer's origin"
+            ))
+        })?;
         origin.canonical_pointer_parts(mutability).ok_or_else(|| {
             TypeError::Unsupported(if matches!(origin.uncast(), Origin::Union(_)) {
                 format!(

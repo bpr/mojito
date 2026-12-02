@@ -1038,6 +1038,11 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `origin_of(self)` instances and the `mut=` slots they govern onto the
   receiver (`method_calls/selection.rs`
   `Checker::rebase_self_struct_result`, `Checker::rebase_self_origins`),
+  and a pointer result's origin likewise
+  (`Checker::rebase_self_place_pointer`), keeping a `mut` the receiver's
+  convention fixed and rebinding only a bare `ref self`'s reference
+  binder; an instance's `$origin_mut` slot read binds its governed origin
+  binder's `mut` (`checker.rs` `StructInfo::instance_substitution`),
   and a view-returning call's recorded origins fill their governed `mut=`
   slots (`origins/actuals.rs` `bind_call_result_origins`). It also owns
   binding-identity allocation: `reserve_owners` hands out

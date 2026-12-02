@@ -953,11 +953,6 @@ pub enum Mutability {
 }
 
 impl Mutability {
-    /// The receiver's symbolic mutability, which its origin
-    /// (`origin_of(self)`) carries throughout a method, signature and body
-    /// alike; a call site rebases it onto the concrete receiver.
-    pub const RECEIVER: Self = Self::Param(OriginParamId(0));
-
     /// The closed mutability `mutable` says.
     #[must_use]
     pub const fn of(mutable: bool) -> Self {

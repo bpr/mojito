@@ -5851,8 +5851,8 @@ pub fn symbolic_cast_pointer(
 ///
 /// An `m` the substitution left symbolic (an argument over the caller's
 /// own binders) drops the cast, the pointer to `o` taking the mutability
-/// its binder or the receiver gives it: a pointer's `mut` names no value
-/// parameter. A cast over a place, which carries no binder, stays nominal.
+/// its binder gives it: a pointer's `mut` names no value parameter. A cast
+/// over a place or the receiver, which carries no binder, stays nominal.
 pub fn settle_symbolic_cast_pointers(ty: &Ty) -> Ty {
     struct Settle;
     impl TyRewrite for Settle {
@@ -5874,10 +5874,7 @@ pub fn settle_symbolic_cast_pointers(ty: &Ty) -> Ty {
             }
             origin.symbolic_cast_mutability()?;
             let base = origin.uncast();
-            let mutability = base.binder_mutability().or_else(|| {
-                matches!(base.projection_base(), crate::origin::Origin::SelfParam)
-                    .then_some(crate::origin::Mutability::RECEIVER)
-            })?;
+            let mutability = base.binder_mutability()?;
             let (origin, mutability) = base.canonical_pointer_parts(mutability)?;
             Some(Ty::pointer_from_lit_ref(&crate::origin::RefTy {
                 referent: settle_symbolic_cast_pointers(element),
@@ -6549,8 +6546,7 @@ fn canonical_simd_application(kind: &TyKind) -> Option<Ty> {
 /// The pointer type a `Pointer[mut, T, origin, address_space]` application
 /// denotes, closed or symbolic. A closed `mut` is the pointer's mutability;
 /// a symbolic one is the origin binder's, as upstream's
-/// `origin: Origin[mut=mut]` ties them, and over the receiver's origin the
-/// receiver's. Any other shape (the bare template, a short application, an
+/// `origin: Origin[mut=mut]` ties them. Any other shape (the bare template, a short application, an
 /// origin no pointer holds, a symbolic `mut` over a fixed origin) is not
 /// rewritten.
 fn canonical_pointer_application(kind: &TyKind) -> Option<Ty> {
@@ -6569,17 +6565,7 @@ fn canonical_pointer_application(kind: &TyKind) -> Option<Ty> {
     if name != LangItem::Pointer.linked() {
         return None;
     }
-    // The receiver's origin (`origin_of(self)`) has the receiver's
-    // symbolic `mut`.
-    let symbolic = || {
-        origin.binder_mutability().or_else(|| {
-            matches!(
-                origin.uncast().projection_base(),
-                crate::origin::Origin::SelfParam
-            )
-            .then_some(crate::origin::Mutability::RECEIVER)
-        })
-    };
+    let symbolic = || origin.binder_mutability();
     // A symbolic cast (`o.unsafe_mut_cast[m]()`) decides the pointer's
     // `mut` itself, so the application stays nominal until `m` folds.
     let symbolic = || {
