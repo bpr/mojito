@@ -3691,12 +3691,7 @@ impl Checker {
         } else {
             result = self.declare_value_parameters(&declared);
             if result.is_ok() {
-                for (slot, ((param, ty), opaque)) in params
-                    .iter()
-                    .zip(&param_tys)
-                    .zip(&opaque_params)
-                    .enumerate()
-                {
+                for ((param, ty), opaque) in params.iter().zip(&param_tys).zip(&opaque_params) {
                     let bind_ty = match param.kind {
                         mojito_ast::ast::ParamKind::Variadic => {
                             mojito_types::types::variadic_collector_type(
@@ -3741,7 +3736,6 @@ impl Checker {
                             &param.name,
                             param.convention,
                             param.origin.as_deref(),
-                            slot,
                         );
                     }
                     if result.is_ok()

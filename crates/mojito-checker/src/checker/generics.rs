@@ -2077,11 +2077,17 @@ impl Checker {
         let mut actuals = Vec::new();
         // The receiver is argument 0: its clause's binders (`ref[o] self`,
         // `ref[_, a] self`) are deduced from the reference it lends, as a
-        // `ref` parameter's are.
+        // `ref` parameter's are. Its type is the receiver's own instance,
+        // which names none of the method's binders: its origins are the
+        // caller's, whose ids may coincide with the method's, so its
+        // pattern leaves them unbound.
         if let (Some(self_ref), Some((receiver_ty, receiver))) = (&signature.self_ref, receiver) {
+            let receiver_pattern = mojito_types::types::map_origins(receiver_ty, &|_| {
+                mojito_types::origin::Origin::Unbound
+            });
             let (pattern, actual) = self.reference_solve_pair(
                 Some(self_ref),
-                (receiver_ty, receiver_ty),
+                (&receiver_pattern, receiver_ty),
                 receiver,
                 &signature.declared,
             );
@@ -2602,10 +2608,7 @@ impl Checker {
         // `__init__` is a function returning the struct it initializes; an
         // instance method's receiver is its first parameter.
         let instance = TyKind::Struct(SymbolRef::new(owner), receiver.to_vec()).into();
-        let statics = signatures
-            .iter()
-            .filter(|sig| !sig.takes_ref_receiver())
-            .collect::<Vec<_>>();
+        let statics = signatures.iter().collect::<Vec<_>>();
         let info = self.structs.get(owner);
         let mut types = statics
             .iter()
@@ -3065,7 +3068,7 @@ fn method_value_ty(sig: &MethodSig, owner: &Ty) -> Ty {
     } else if sig.has_self {
         func = with_receiver_parameter(func, sig.self_convention, sig.self_ref.as_ref(), owner);
     }
-    if sig.decls().is_empty() {
+    if sig.declared.is_empty() {
         return TyKind::Func(Box::new(func)).into();
     }
     TyKind::GenericFunc(Box::new(GenericFuncTy {

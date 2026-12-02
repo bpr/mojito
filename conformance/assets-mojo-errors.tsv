@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1400
+# swept-count	1402
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/address_space_unknown_name.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/assoc_result_concrete_base_param_origin.mojo	runs	subset	the pin runs it; Mojito rejects: a result type that is a concrete base's associated member over a parameter's origin
@@ -122,6 +122,8 @@ assets/type_error/pointer_write_generic_unproven.mojo	compile-reject	agree	error
 assets/type_error/pointer_write_immutable_pointer.mojo	compile-reject	agree	error: invalid call to 'write': violated constraint
 assets/type_error/pointer_write_immutable_rejected.mojo	compile-reject	agree	error: no matching method in call to 'unsafe_write'
 assets/type_error/pointer_write_nontrivial_pointee.mojo	compile-reject	agree	error: invalid call to 'write': violated constraint
+assets/type_error/ref_parameter_function_value.mojo	compile-reject	agree	error: cannot use parametric function as a runtime closure
+assets/type_error/ref_receiver_method_value.mojo	compile-reject	agree	error: cannot use parametric function as a runtime closure
 assets/type_error/result_initializer_origin_mut_mismatch.mojo	compile-reject	agree	error: no matching function in initialization
 assets/type_error/result_initializer_parameter_mismatch.mojo	compile-reject	agree	error: no matching function in initialization
 assets/type_error/static_call_struct_origin_set_uninferred.mojo	compile-reject	agree	error: invalid call to 'k': failed to infer parameter 'os' of parent struct 'C'

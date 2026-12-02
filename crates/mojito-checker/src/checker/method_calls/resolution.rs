@@ -265,6 +265,7 @@ impl Checker {
         let overloaded = sigs.len() > 1;
         let has_instance_candidate = sigs.iter().any(|sig| sig.has_self);
         let mut matches = Vec::new();
+        let mut matched = Vec::new();
         for sig in sigs
             .iter()
             .filter(|sig| sig.has_self || !has_instance_candidate)
@@ -286,17 +287,28 @@ impl Checker {
             // `def[index: Int](var element: Self.Ts[index])`) is judged at
             // the receiver's elements.
             let at_receiver = self.method_decls_at_receiver(sig, info, targs);
-            let instantiated = match self.instantiate_method_generics(
-                &format!("{sname}.{method}"),
-                at_receiver.as_ref().unwrap_or(sig),
-                &receiver_params,
-                receiver_variadic.as_ref(),
-                receiver_kw_variadic.as_ref(),
-                param_args,
-                args,
-                kwargs,
-                Some((obj_ty, object)),
-            ) {
+            let instantiate = move || {
+                self.instantiate_method_generics(
+                    &format!("{sname}.{method}"),
+                    at_receiver.as_ref().unwrap_or(sig),
+                    &receiver_params,
+                    receiver_variadic.as_ref(),
+                    receiver_kw_variadic.as_ref(),
+                    param_args,
+                    args,
+                    kwargs,
+                    Some((obj_ty, object)),
+                )
+            };
+            // Each overload's instantiation is a probe, which the selected
+            // one replays, so a candidate's solve (a `ref self`'s borrow of
+            // the receiver) leaves no fact behind.
+            let instantiation = if overloaded {
+                self.probe(&instantiate)
+            } else {
+                instantiate()
+            };
+            let instantiated = match instantiation {
                 Ok(instantiated) => instantiated,
                 // A runtime value where a subscript accessor takes a
                 // compile-time `Int` (`t[i]` over a runtime `i`) is the
@@ -478,14 +490,19 @@ impl Checker {
                     param_types: params,
                     param_decls: sig.declared.clone(),
                 });
+                matched.push(instantiate);
             }
         }
-        Ok(select_method_overload(
-            method,
-            matches,
+        let selected = select_method_overload_index(
+            &matches,
             Some(matches!(object.kind, ExprKind::Transfer(_))),
-        )
-        .map(Some))
+        );
+        Ok(selected.map(|index| {
+            if overloaded {
+                let _ = matched.swap_remove(index)();
+            }
+            Some(matches.swap_remove(index))
+        }))
     }
 
     /// A bounded type parameter's (or associated type's) trait requirement,

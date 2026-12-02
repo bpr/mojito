@@ -3864,10 +3864,9 @@ every type it substitutes, and defers a read of one the call leaves open
 An origin rooted at an argument (`origin_of(self)`, `origin_of(xs)`) has
 that argument's mutability in its signature as in its body, as upstream's
 signature emits each argument at its convention's origin: `True` for a
-`mut` or owned argument, `False` for a read one, and a bare `ref`
-argument's implicit binder (`OriginParamId::reference_binder`), whose
-`$origin_mut` read a call substitutes with the receiver or argument origin
-it binds. A pointer over the receiver's origin (`Pointer[Int,
+`mut` or owned argument, `False` for a read one, and a `ref` argument's
+clause binder's `mut=` binder (a bare `ref`'s implicit `x_is_mut`), which
+a call binds from the receiver or argument it lends. A pointer over the receiver's origin (`Pointer[Int,
 origin_of(self)]`) takes the same mutability (`Checker::argument_mutability`
 through `pointer_origin_arg` and `bound_origin_mutability`), so a read
 `self` method returns a read-only pointer; a call rebases the pointer's
@@ -6657,29 +6656,37 @@ capability into a reference result, but the body cannot assume write access.
 Writing requires an explicit `ref[origin]` whose `Origin` is mutable (or the
 ordinary `mut` convention). Call solving rejects any attempt to pass an
 immutable reference to that mutable contract, so capability cannot be escalated.
-That parametric mutability is upstream's inferred `Origin[mut=m]` binder, and
-the checker spells it as one: binding a bare `ref` parameter records
-`Mutability::Param(OriginParamId::reference_binder(slot))` for its owner
-(`register_reference_binder`, the receiver counted in `slot`, ids above every
-declared binder's index; a heterogeneous `read` collector's
+That parametric mutability is upstream's implicit `x_is_mut` and `x_is_origin:
+Origin[mut=x_is_mut]` pair, and Mojito declares it as upstream's
+`addImplicitTypeParams` does: `auto_parameterize` (`mojito-comptime`) gives
+every `ref` argument whose clause names no origin (`ref x`, `ref[_] x`,
+`ref[AddressSpace.GENERIC] x`, `ref self`) the infer-only binders
+`$x_is_mut` and `$x_is_origin` (`ast::ref_binder_names`), after the
+declaration's own infer-only binders in argument order, and rewrites its
+clause to name `$x_is_origin`, so the check sees a declared `ref[o]` and a
+diagnostic names the binder as the pin does (`x_is_mut`,
+`ast::ref_binder_display`). A function type's `def(ref x: T)` keeps an
+inferred clause. The overload rank leaves the pair out (R2518). A
+heterogeneous `read` collector's
 `VariadicPack[origin=args, ...]` type carries the callable's implicit pack
 origin `OriginParamId::pack_binder()` above those, so `args[i]` names it, as
 upstream's `args.origin`, never a declared binder; a ref-return clause names
 it as `args.origin` or `type_of(args).origin` (`lower_ref_sig_resolved`,
 `pack_collector`), and each call binds the callee's declared one to the
 collected arguments' places before substituting actuals with
-`bind_sig_pack_origin`), so a reference reached through it (`self.n`,
-`self.entries[i]`, `pick(x)`, `self._unsafe_unchecked_value()`) carries the
-binder, not `immutable` (`reference_actual`, and an `Infer`/`BoolParam` call
-result whose contributing arguments all carry one binder). A declared
-`ref[o]` over the callee's own `o: Origin[mut=m]` binds in the call's one
+`bind_sig_pack_origin`. A reference reached through a `ref` parameter
+(`self.n`, `self.entries[i]`, `pick(x)`, `self._unsafe_unchecked_value()`)
+carries its clause binder's `mut=` binder, not `immutable`
+(`reference_actual`, and an `Infer`/`BoolParam` call result whose
+contributing arguments all carry one binder). A `ref[o]` over the callee's
+own `o: Origin[mut=m]`, the implicit pair included, binds in the call's one
 solve instead: `reference_solve_pair` reads the argument as the `!lit.ref`
 it lends (`solving_reference_actual`: a temporary lends its materialized
 slot, immutably unless the clause is `mut`), so `o` binds to its place and
 `m` to its capability, which the
 recorded arguments carry, and the body's handle carries `Mutability::Param(o)`
 (`register_reference_binder`), which `origin_mutability_binder_read` reads
-as `m`. A bare `ref` declares no such pair yet (R2516). A write through it
+as `m`. A write through it
 is refused as through any function-own binder (`require_writable_reference`),
 and `automatic-inline`'s splice binds it to the call's mutability (R1339).
 MIR spells both the same way: the `ref.make` that lowering
@@ -6693,7 +6700,9 @@ entry) and the declaration carries (`FunctionDeclaration::reference_binders`,
 MIR text 1.248), else a bare `ref`'s inferred binder. `inline-parametric` and
 `always-inline` bind it to the argument's mutability where the body is spliced
 (`argument_mutabilities`), as the check's solve binds `o`'s `mut=` binder to
-the lent capability, under an immutable receiver too.
+the lent capability, under an immutable receiver too: a place reached
+through a reference lends that reference's, and one in a read parameter's
+slot lends immutably (`slot_capability`).
 
 ### Cross-call transfer effects
 
@@ -7054,8 +7063,11 @@ the loop (no `KeepAlive` needed) and rejects conflicting mutation of the source
 during iteration; the reference slot is read only by `GetIter` and dropped
 afterward as a no-op. Owned iteration keeps the
 single slot: `__iter__(var self)` consumes the source into the iterator.
-The checker selects it for a `^` transfer, and for a temporary whose borrowed
-`__iter__` does not apply (`loop_site_protocol`).
+The checker selects it for a `^` transfer, and for a temporary (no place
+expression) of a struct declaring it whenever its owned protocol applies, as
+the pin's `__iter__` call on an rvalue selects the consuming overload, else
+for a temporary whose borrowed `__iter__` does not apply
+(`loop_site_protocol`). A temporary borrowed instead lends immutably.
 Bundled borrowed paths cover List, Set, Dict, and Range; the bundled owned path
 is currently List-specific. For a current typed-raising iterator, the loop
 calls `__next__(mut self)` as a raising `MethodCall` on the iterator slot,

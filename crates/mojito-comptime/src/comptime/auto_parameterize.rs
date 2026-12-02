@@ -4,8 +4,11 @@
 //! included, becomes an infer-only parameter of the declaration that takes
 //! the argument.
 
-use mojito_ast::ast::{DeclaredParam, FnParam, ParamArg, auto_binder_name};
+use mojito_ast::ast::{
+    ArgConvention, DeclaredParam, FnParam, OriginSpec, ParamArg, auto_binder_name, ref_binder_names,
+};
 use mojito_ast::call::Unbound;
+use mojito_ast::lang_items::LangItem;
 use mojito_ast::visit::MutVisitor;
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
@@ -44,6 +47,12 @@ use super::*;
 /// keywords, the order the bracket binds them in; the argument
 /// solves each at each call, so the elaborator instantiates the declaration
 /// per argument type. `$` keeps the binders unspellable in source.
+///
+/// A `ref` argument whose clause names no origin (`ref x`, `ref[_] x`,
+/// `ref[AddressSpace.GENERIC] x`, `ref self`) declares the infer-only pair
+/// `$x_is_mut: Bool` and `$x_is_origin: Origin[mut=$x_is_mut]` beside its
+/// type's binders, and its clause names `$x_is_origin`, as upstream's
+/// `addImplicitTypeParams` declares `x_is_mut` and `x_is_origin`.
 pub(super) fn parameterize_unbound_arguments(
     program: &mut [Stmt],
     installed: Option<&InstalledInterfaces>,
@@ -183,34 +192,42 @@ impl<'a> Declared<'a> {
     }
 
     /// Parameterize one declaration's compile-time parameters
-    /// `type_params` and arguments `params`; `enclosing` names the
+    /// `type_params` and arguments `params`; `enclosing` holds the
     /// enclosing struct's parameters, which a bare name may also spell.
     fn parameterize(
         &self,
         type_params: &mut Vec<TypeParam>,
         params: &mut [FnParam],
-        enclosing: &[String],
+        enclosing: &[TypeParam],
         span: Span,
     ) {
-        self.parameterize_with_receiver(type_params, params, None, enclosing, span);
+        self.parameterize_with_receiver(type_params, params, Receiver::default(), enclosing, span);
     }
 
-    /// [`Self::parameterize`] with a method's custom receiver annotation
-    /// (`self: Pointer[U, _]` under `@__allow_legacy_custom_self_type`),
-    /// argument 0, parameterized first as upstream's `self.origin`.
+    /// [`Self::parameterize`] with a method's receiver, argument 0: its
+    /// custom annotation (`self: Pointer[U, _]` under
+    /// `@__allow_legacy_custom_self_type`), parameterized first as
+    /// upstream's `self.origin`, and a `ref self`'s clause.
     fn parameterize_with_receiver(
         &self,
         type_params: &mut Vec<TypeParam>,
         params: &mut [FnParam],
-        receiver: Option<&mut Expr>,
-        enclosing: &[String],
+        receiver: Receiver<'_>,
+        enclosing: &[TypeParam],
         span: Span,
     ) {
         let in_scope: HashSet<String> = type_params
             .iter()
-            .map(|parameter| &parameter.name)
             .chain(enclosing)
-            .map(|name| name.trim_start_matches('*').to_string())
+            .map(|parameter| parameter.name.trim_start_matches('*').to_string())
+            .collect();
+        let address_spaces: HashSet<String> = type_params
+            .iter()
+            .chain(enclosing)
+            .filter(|parameter| {
+                parameter.spelled_head().as_deref() == Some(LangItem::AddressSpace.linked())
+            })
+            .map(|parameter| parameter.name.clone())
             .collect();
         let mut binders = Vec::new();
         // Origin metadata the checker infers from places is not a
@@ -243,8 +260,18 @@ impl<'a> Declared<'a> {
                 _ => {}
             }
         }
-        if let Some(receiver) = receiver {
-            self.rebind(receiver, "self", &in_scope, &mut binders);
+        if let Some(annotation) = receiver.annotation {
+            self.rebind(annotation, "self", &in_scope, &mut binders);
+        }
+        if let Some(clause) = receiver.clause {
+            implicit_ref_pair(
+                receiver.convention,
+                clause,
+                "self",
+                &address_spaces,
+                &mut binders,
+                span,
+            );
         }
         // A named `out` result is the declaration's result, not an
         // argument: its type is never parameterized.
@@ -253,6 +280,14 @@ impl<'a> Declared<'a> {
             .filter(|parameter| !parameter.is_named_result())
         {
             self.rebind(&mut parameter.ty, &parameter.name, &in_scope, &mut binders);
+            implicit_ref_pair(
+                parameter.convention,
+                &mut parameter.origin,
+                &parameter.name,
+                &address_spaces,
+                &mut binders,
+                span,
+            );
         }
         let at = type_params
             .iter()
@@ -436,8 +471,8 @@ impl MutVisitor for Declared<'_> {
                 methods,
                 ..
             } => {
-                let enclosing: Vec<String> = type_params.iter().map(|p| p.name.clone()).collect();
                 self.parameterize(type_params, &mut [], &[], span);
+                let enclosing = type_params.clone();
                 for member in associated.iter_mut() {
                     self.parameterize(&mut member.params, &mut [], &enclosing, span);
                 }
@@ -445,10 +480,15 @@ impl MutVisitor for Declared<'_> {
                     let custom = method.has_self
                         && method.self_convention != Some(mojito_ast::ast::ArgConvention::Out)
                         && mojito_ast::ast::allows_custom_self_type(&method.decorators);
+                    let receiver = Receiver {
+                        annotation: method.self_type.as_mut().filter(|_| custom),
+                        convention: method.self_convention,
+                        clause: method.has_self.then_some(&mut method.self_origin),
+                    };
                     self.parameterize_with_receiver(
                         &mut method.type_params,
                         &mut method.params,
-                        method.self_type.as_mut().filter(|_| custom),
+                        receiver,
                         &enclosing,
                         span,
                     );
@@ -463,12 +503,87 @@ impl MutVisitor for Declared<'_> {
                     self.parameterize(&mut member.params, &mut [], &[], span);
                 }
                 for method in methods.iter_mut() {
-                    self.parameterize(&mut method.type_params, &mut method.params, &[], span);
+                    let receiver = Receiver {
+                        annotation: None,
+                        convention: method.self_convention,
+                        clause: Some(&mut method.self_origin),
+                    };
+                    self.parameterize_with_receiver(
+                        &mut method.type_params,
+                        &mut method.params,
+                        receiver,
+                        &[],
+                        span,
+                    );
                 }
             }
             _ => {}
         }
     }
+}
+
+/// A method's receiver, as [`Declared::parameterize_with_receiver`] reads
+/// it.
+#[derive(Default)]
+struct Receiver<'m> {
+    /// The custom receiver annotation, parameterized first.
+    annotation: Option<&'m mut Expr>,
+    convention: Option<ArgConvention>,
+    /// The receiver's `ref[...]` clause, `None` without a receiver.
+    clause: Option<&'m mut Option<OriginSpec>>,
+}
+
+/// Declare the implicit pair of the argument `owner` when its convention is
+/// `ref` and its clause names no origin: absent, `_`, or only an address
+/// space (`ref[AddressSpace.GENERIC]`, a parameter of `address_spaces`).
+/// The clause then names `$owner_is_origin`, in place of its `_` or ahead
+/// of its address space.
+fn implicit_ref_pair(
+    convention: Option<ArgConvention>,
+    clause: &mut Option<OriginSpec>,
+    owner: &str,
+    address_spaces: &HashSet<String>,
+    binders: &mut Vec<TypeParam>,
+    span: Span,
+) {
+    if convention != Some(ArgConvention::Ref) {
+        return;
+    }
+    let is_space = |operand: &Expr| {
+        mojito_ast::ast::is_address_space_operand(operand, |name| address_spaces.contains(name))
+    };
+    let is_hole =
+        |operand: &Expr| matches!(&operand.kind, ExprKind::Identifier(name) if name == "_");
+    let operands = clause.get_or_insert_with(Vec::new);
+    if !operands
+        .iter()
+        .all(|operand| is_hole(operand) || is_space(operand))
+        || operands.iter().filter(|operand| is_hole(operand)).count() > 1
+    {
+        return;
+    }
+    let (mutability, origin) = ref_binder_names(owner);
+    let named = |name: &str| Expr::new(ExprKind::Identifier(name.to_string()), span);
+    match operands.iter_mut().find(|operand| is_hole(operand)) {
+        Some(hole) => *hole = named(&origin),
+        None => operands.insert(0, named(&origin)),
+    }
+    let binder = |name: &str, bound: &str, origin_mutability: Option<Expr>| TypeParam {
+        name: name.to_string(),
+        bounds: vec![named(bound)],
+        value_type: None,
+        callable_bound: None,
+        origin_mutability,
+        infer_only: true,
+        keyword_only: false,
+        default: None,
+    };
+    binders.push(binder(&mutability, LangItem::Bool.linked(), None));
+    binders.push(binder(
+        &origin,
+        LangItem::Origin.linked(),
+        Some(named(&mutability)),
+    ));
 }
 
 /// What an application gives each declared parameter.
@@ -878,6 +993,77 @@ mod tests {
         );
         assert!(binders.is_empty(), "{binders:?}");
         assert!(spelled.starts_with("PL["), "{spelled}");
+    }
+
+    /// The binders `def f` declares and the clause of its first argument
+    /// after parameterization of `source`.
+    fn ref_clause(source: &str) -> (Vec<String>, Vec<String>) {
+        let mut program = Parser::new(Lexer::new(source))
+            .parse_program()
+            .expect("the snippet parses");
+        parameterize_unbound_arguments(&mut program, None);
+        program
+            .iter()
+            .find_map(|statement: &Stmt| match &statement.kind {
+                StmtKind::Def {
+                    name,
+                    type_params,
+                    params,
+                    ..
+                } if name == "f" => Some((
+                    type_params.iter().map(|p| p.name.clone()).collect(),
+                    params[0]
+                        .origin
+                        .iter()
+                        .flatten()
+                        .map(|operand| match &operand.kind {
+                            ExprKind::Identifier(name) => name.clone(),
+                            _ => "<space>".to_string(),
+                        })
+                        .collect(),
+                )),
+                _ => None,
+            })
+            .expect("the snippet declares `f`")
+    }
+
+    #[test]
+    fn a_ref_argument_naming_no_origin_declares_its_implicit_pair() {
+        let pair = || vec!["$x_is_mut".to_string(), "$x_is_origin".to_string()];
+        let origin = || vec!["$x_is_origin".to_string()];
+        assert_eq!(
+            ref_clause("def f(ref x: Int):\n    pass\n"),
+            (pair(), origin())
+        );
+        assert_eq!(
+            ref_clause("def f(ref[_] x: Int):\n    pass\n"),
+            (pair(), origin())
+        );
+        assert_eq!(
+            ref_clause("def f(ref[AddressSpace.GENERIC] x: Int):\n    pass\n"),
+            (
+                pair(),
+                vec!["$x_is_origin".to_string(), "<space>".to_string()]
+            )
+        );
+        // The pair follows the declaration's own infer-only binders.
+        let (binders, _) = ref_clause("def f[m: Bool, //, T: AnyType](ref x: T):\n    pass\n");
+        assert_eq!(binders, ["m", "$x_is_mut", "$x_is_origin", "T"]);
+    }
+
+    #[test]
+    fn a_ref_argument_naming_its_origin_declares_nothing() {
+        let (binders, clause) =
+            ref_clause("def f[m: Bool, //, o: Origin[mut=m]](ref[o] x: Int):\n    pass\n");
+        assert_eq!(
+            (binders, clause),
+            (
+                vec!["m".to_string(), "o".to_string()],
+                vec!["o".to_string()]
+            )
+        );
+        let (binders, clause) = ref_clause("def f(x: Int):\n    pass\n");
+        assert!(binders.is_empty() && clause.is_empty());
     }
 
     #[test]

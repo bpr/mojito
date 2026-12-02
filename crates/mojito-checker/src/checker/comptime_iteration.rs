@@ -159,7 +159,16 @@ impl Checker {
             },
             source.span,
         );
-        let iterator_ty = self.infer(&call)?;
+        // The iterator borrows the compile-time value, whose storage is
+        // static: no binding of the body it is checked in holds it.
+        let iterator_ty =
+            mojito_types::types::map_origins(&self.infer(&call)?, &|origin| match origin
+                .uncast()
+                .projection_base()
+            {
+                mojito_types::origin::Origin::Place(_) => mojito_types::origin::Origin::Static,
+                _ => origin.clone(),
+            });
         if let Some(element_ty) = self
             .comptime_iterator_elements
             .borrow()

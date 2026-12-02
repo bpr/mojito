@@ -1434,7 +1434,11 @@ struct String(
             _mojito_abort("String byte slice endpoint is not a codepoint boundary")
         if not self._is_codepoint_boundary(end):
             _mojito_abort("String byte slice endpoint is not a codepoint boundary")
-        var view = StringSpan(self)
+        var view = StringSpan[origin_of(self)._get_owned_interior["bytes"]](
+            unsafe_from_utf8=Span[Byte, origin_of(self)._get_owned_interior["bytes"]](
+                unsafe_ptr=self.unsafe_ptr(), length=self.byte_length()
+            )
+        )
         view._data = view._data.unsafe_offset(start)
         view._size = end - start
         return view^
@@ -1442,7 +1446,11 @@ struct String(
     @__unsafe_nested_origins_read_only
     @inline(.always)
     def __getitem__(ref self, *, codepoint: ContiguousSlice) -> StringSpan[origin_of(self)._get_owned_interior["bytes"]]:
-        var view = StringSpan(self)
+        var view = StringSpan[origin_of(self)._get_owned_interior["bytes"]](
+            unsafe_from_utf8=Span[Byte, origin_of(self)._get_owned_interior["bytes"]](
+                unsafe_ptr=self.unsafe_ptr(), length=self.byte_length()
+            )
+        )
         var total = view.count_codepoints()
         var start = codepoint.start.or_else(0)
         var end = codepoint.end.or_else(total)

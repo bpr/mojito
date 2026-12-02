@@ -63,18 +63,17 @@ impl Checker {
     }
 
     /// Record the address space the `ref` parameter `name`'s clause names
-    /// on its handle, and its mutability binder: an inferred one (bound at
-    /// `slot`, the receiver counted) when the clause names no origin, which
-    /// upstream gives an inferred `Origin[mut=m]` binder, or the one origin
-    /// binder it names when that binder's `mut=` binder is in scope
-    /// (`ref[o]` over `o: Origin[mut=m]`). A reference reached through it
-    /// carries the binder ([`Checker::reference_actual`]), which reads `m`.
+    /// on its handle, and its mutability binder: the one origin binder the
+    /// clause names when that binder's `mut=` binder is in scope (`ref[o]`
+    /// over `o: Origin[mut=m]`), the implicit `x_is_mut` of a clause
+    /// auto-parameterization completed among them. A reference reached
+    /// through it carries the binder ([`Checker::reference_actual`]), which
+    /// reads `m`.
     pub(in crate::checker) fn register_reference_binder(
         &mut self,
         name: &str,
         convention: Option<ArgConvention>,
         origin: Option<&[Expr]>,
-        slot: usize,
     ) {
         if convention != Some(ArgConvention::Ref) {
             return;
@@ -92,15 +91,10 @@ impl Checker {
         {
             handle.address_space = address_space;
         }
-        let binder = match clause_origins(origin, &self.enclosing_param_decls) {
-            Some(origins) => match self.governed_clause_binder(&origins) {
-                Some(id) => id,
-                None => return,
-            },
-            None => match u32::try_from(slot) {
-                Ok(slot) => mojito_types::origin::OriginParamId::reference_binder(slot),
-                Err(_) => return,
-            },
+        let Some(binder) = clause_origins(origin, &self.enclosing_param_decls)
+            .and_then(|origins| self.governed_clause_binder(&origins))
+        else {
+            return;
         };
         let Some(owner) = self.lookup_owner(name) else {
             return;
@@ -117,7 +111,7 @@ impl Checker {
     }
 
     /// The mutability of a reference rooted at `owner`: mutable over
-    /// writable storage, a bare `ref` parameter's inferred binder
+    /// writable storage, a `ref` parameter's `mut=` binder
     /// ([`Self::register_reference_binder`]), immutable otherwise.
     pub(in crate::checker) fn owner_reference_mutability(
         &self,
@@ -196,10 +190,11 @@ impl Checker {
     /// through a local `ref` rebinding of the whole binding (`ref source =
     /// self`), whose `!lit.ref<T, o>` keeps `o`. A field below one
     /// (`self.x`) is not `o`: upstream's `origin_of(self.x)` is the field
-    /// projection `o.x`. In a signature, which binds no place, a place
-    /// rooted at a `ref[o]` argument reads `o`
-    /// ([`Self::signature_argument_binder`]), a field below it widened to
-    /// the whole, as an `Origin::Param` carries no projection path.
+    /// projection `o.x`. In a signature, which binds no place, a `ref[o]`
+    /// argument reads `o` ([`Self::signature_argument_binder`]); a field
+    /// below it is the argument slot's projection, which each call binds to
+    /// its argument's place, since an `Origin::Param` carries no field path
+    /// (R1213).
     pub(in crate::checker) fn clause_bound_place(
         &self,
         place: &Expr,
@@ -209,6 +204,7 @@ impl Checker {
     )> {
         use mojito_types::origin::Origin;
         if let Some(binder) = crate::checker::places::place_path(place)
+            .filter(|(_, path)| path.is_empty())
             .and_then(|(root, _)| self.signature_argument_binder(root))
         {
             return Some(binder);

@@ -4065,7 +4065,9 @@ impl ParamDecl {
                 mutability, lit, ..
             } => mutability.binder_type(*lit),
         };
-        Some((decl.name().to_string(), declared))
+        let name = decl.name();
+        let name = mojito_ast::ast::ref_binder_display(name).unwrap_or(name);
+        Some((name.to_string(), declared))
     }
 
     /// Whether this is an origin binder ([`Self::Origin`]).

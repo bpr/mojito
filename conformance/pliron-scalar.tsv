@@ -1275,6 +1275,7 @@ assets/ok/ref_clause_handle_mut_binder.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/ref_clause_self_origin_in_signature.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/ref_keyword_constructor_keeps_owner.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/ref_param.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/ref_parameter_implicit_binders.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/ref_receiver_address_space.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/ref_receiver_own_origin_temporary.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/ref_result_field_value_copy.mojo	-	ineligible	no-scalar-entry-shape

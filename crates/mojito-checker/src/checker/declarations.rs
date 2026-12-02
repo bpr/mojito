@@ -2503,11 +2503,8 @@ impl Checker {
         let mut declared = self.classify_param_list(owner, &m.type_params)?;
         let ret_ty = self.in_signature_scope(m.has_self.then_some(self_ty), |this| {
             this.declare_signature_arguments(
-                m.has_self.then_some((
-                    m.self_convention,
-                    m.self_origin.as_deref(),
-                    m.receiver_index,
-                )),
+                m.has_self
+                    .then_some((m.self_convention, m.self_origin.as_deref())),
                 &m.params,
             );
             let generated = this.generated_declaration.get();
@@ -2701,11 +2698,6 @@ impl Checker {
             if index == m.receiver_index {
                 self.bind_method_receiver(self_ty, m, self_writable)?;
             }
-            let slot = if m.has_self && index >= m.receiver_index {
-                index + 1
-            } else {
-                index
-            };
             // Parameter annotations follow the initialized-local rule
             // (pin-attested): a bare origin-slotted generic infers per call,
             // a partial application that omits an origin slot rejects, and a
@@ -2752,7 +2744,7 @@ impl Checker {
                 writable,
                 binder,
             )?;
-            self.register_reference_binder(&p.name, p.convention, p.origin.as_deref(), slot);
+            self.register_reference_binder(&p.name, p.convention, p.origin.as_deref());
         }
         if m.receiver_index >= m.params.len() {
             self.bind_method_receiver(self_ty, m, self_writable)?;
@@ -3114,12 +3106,7 @@ impl Checker {
         {
             self.register_reference_clause_binder("self", binder);
         }
-        self.register_reference_binder(
-            "self",
-            m.self_convention,
-            m.self_origin.as_deref(),
-            m.receiver_index,
-        );
+        self.register_reference_binder("self", m.self_convention, m.self_origin.as_deref());
         Ok(())
     }
 

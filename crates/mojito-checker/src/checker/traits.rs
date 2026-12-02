@@ -671,7 +671,7 @@ impl Checker {
         self.enclosing_type_params.extend(m.type_params.clone());
         self.enclosing_param_decls.extend(declared.iter().cloned());
         let signature = self.in_signature_scope(Some(&Ty::self_type()), |this| {
-            this.declare_signature_arguments(Some((m.self_convention, m.self_origin.as_deref(), 0)), &m.params);
+            this.declare_signature_arguments(Some((m.self_convention, m.self_origin.as_deref())), &m.params);
             if let Some(annotation) = &m.self_type {
                 let ty = this.ty_from_anno(annotation)?;
                 if ty != Ty::self_type() {
@@ -1876,11 +1876,8 @@ impl Checker {
                 let receiver = self.signature_receiver(m)?;
                 let signature = self.in_signature_scope(receiver.as_ref(), |this| {
                     this.declare_signature_arguments(
-                        m.has_self.then_some((
-                            m.self_convention,
-                            m.self_origin.as_deref(),
-                            m.receiver_index,
-                        )),
+                        m.has_self
+                            .then_some((m.self_convention, m.self_origin.as_deref())),
                         &m.params,
                     );
                     let mut method_decls = method_decls;
@@ -5173,13 +5170,5 @@ fn unconverted_struct_default(decl: &ParamDecl) -> bool {
 /// The mutability an origin rooted at the receiver of the requirement
 /// `req_sig` has in its signature ([`super::scopes::signature_argument_mutabilities`]).
 fn requirement_receiver(req_sig: &MethodSig) -> HashMap<String, mojito_types::origin::Mutability> {
-    use mojito_types::origin::SigOrigin;
-    let clause = req_sig
-        .self_ref
-        .as_ref()
-        .is_some_and(|reference| !matches!(reference.origin, SigOrigin::Infer | SigOrigin::Self_));
-    super::scopes::signature_argument_mutabilities(
-        Some((req_sig.self_convention, clause, 0)),
-        std::iter::empty(),
-    )
+    super::scopes::signature_argument_mutabilities([("self", req_sig.self_convention)])
 }

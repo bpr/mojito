@@ -8,6 +8,18 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A bare `ref` argument, `ref[_]`, and `ref self` now declare upstream's
+  implicit infer-only `x_is_mut` and `x_is_origin` binders, which each
+  call binds from the place it lends. `Pointer(to=x).mut` in `def r(ref
+  x: Int)` and a `Cursor(Pointer(to=self.x))`'s `Self.mut` printed
+  `False` over a `var`; `var p: Pointer[Int, origin_of(x)] =
+  Pointer(to=x)` was rejected; and `var f = r` was accepted. They now
+  print `True`, check, and are rejected naming `x_is_mut`, as at the pin.
+  The bundled iterators drop their `unsafe_origin_cast` workarounds.
+  Along the way a method call's overloads solve in probes, a `for` loop
+  over a temporary takes its consuming `__iter__(var self)` where one
+  applies, as the pin does, and a member alias's parameter no longer
+  overrides a same-named struct parameter of its `Self` (R2516).
 - A subscript call's compile-time arguments now erase, as a method call's
   do, where they bind a parameter the accessor removed to a struct
   parameter the instance erased. With `List.__getitem__` or `Array`'s

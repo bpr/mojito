@@ -302,8 +302,7 @@ struct Array[T: AnyType, length: Int](
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)] where conforms_to(
         Self.T, Copyable
     ):
-        # The cast keeps `self`'s mutability until R2516 lands.
-        return _ArrayIter(Pointer(to=self).unsafe_origin_cast[origin_of(self)](), 0)
+        return _ArrayIter(Pointer(to=self), 0)
 
     def __iter__(var self) -> _ArrayOwnedIter[Self.T] where conforms_to(
         Self.T, Movable

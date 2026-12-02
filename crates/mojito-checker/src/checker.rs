@@ -1704,6 +1704,58 @@ impl Checker {
     /// immutable one only through a converting constructor, as upstream's
     /// `Span` view does.
     fn defer_bound_mutability(&self, from: &Ty, to: &Ty) -> (Ty, Ty) {
+        // A member application whose origin is unbound (`C.IteratorType[_]`,
+        // a signature's `origin_of(x.f)` each call binds) holds the `mut=`
+        // argument it governs open, at the member's own binder, which takes
+        // any value as the origin does.
+        if let (
+            TyKind::Assoc {
+                base,
+                name,
+                args: from_args,
+            },
+            TyKind::Assoc {
+                base: to_base,
+                name: to_name,
+                args: to_args,
+            },
+        ) = (from.kind(), to.kind())
+            && base == to_base
+            && name == to_name
+            && from_args.len() == to_args.len()
+            && to_args.iter().any(|argument| {
+                matches!(
+                    argument,
+                    TyArg::Origin(mojito_types::origin::Origin::Unbound)
+                )
+            })
+        {
+            let open = |index: usize, argument: &TyArg| {
+                matches!(argument, TyArg::Val(value) if value.as_decl_ref().is_some_and(|binder| {
+                    binder.id == annotations::member_binder(name, index, &binder.name).id
+                }))
+            };
+            let to_args = to_args
+                .iter()
+                .zip(from_args)
+                .enumerate()
+                .map(|(index, (target, source))| {
+                    if open(index, target) && matches!(source, TyArg::Val(_)) {
+                        source.clone()
+                    } else {
+                        target.clone()
+                    }
+                })
+                .collect();
+            return (
+                from.clone(),
+                to.reusing(TyKind::Assoc {
+                    base: to_base.clone(),
+                    name: to_name.clone(),
+                    args: to_args,
+                }),
+            );
+        }
         let (TyKind::Struct(name, from_args), TyKind::Struct(to_name, to_args)) =
             (from.kind(), to.kind())
         else {
@@ -3301,13 +3353,6 @@ impl MethodSig {
                 })
             });
         receiver.into_iter().chain(regular)
-    }
-
-    /// Whether this method takes `ref self`, which upstream makes generic
-    /// over the receiver's mutability (`self_is_mut`) and origin: its value
-    /// read through the struct binds neither.
-    fn takes_ref_receiver(&self) -> bool {
-        self.has_self && self.self_convention == Some(ArgConvention::Ref)
     }
 
     fn intrinsic(params: Vec<Ty>, ret: Ty) -> Self {

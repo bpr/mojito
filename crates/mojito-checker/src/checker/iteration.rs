@@ -53,6 +53,30 @@ impl Checker {
         source_mutable: bool,
     ) -> Result<(mojito_checked::checked::IterationProtocol, IteratorRaises), TypeError> {
         let mut raises = Vec::new();
+        // A temporary source of a struct declaring `__iter__(var self)` is
+        // consumed through it where its owned protocol applies, as the pin's
+        // `__iter__` call on an rvalue selects the consuming overload
+        // (`for ref x in make()` writes the owned elements); else it is
+        // borrowed.
+        let owned = source.is_none()
+            && mode == mojito_checked::checked::IterationMode::Borrowed
+            && !crate::checker::places::is_place_expr(iter)
+            && self.declares_consuming_iter(iter_ty)
+            && self
+                .probe(|| {
+                    self.iteration_protocol(
+                        iter_ty,
+                        Some(iter),
+                        mojito_checked::checked::IterationMode::Owned,
+                        &mut Vec::new(),
+                    )
+                })
+                .is_ok();
+        let mode = if owned {
+            mojito_checked::checked::IterationMode::Owned
+        } else {
+            mode
+        };
         let (mut yielded_ty, mut protocol) =
             match self.iteration_protocol(iter_ty, Some(iter), mode, &mut raises) {
                 // A temporary takes `__iter__(var self)` where no borrowed
@@ -465,7 +489,7 @@ impl Checker {
                 });
                 let exhaustion = self.generic_iterator_exhaustion(bounds)?;
                 let (iter, iter_bound) = self.generic_iter_requirement(ty, bounds, mode)?;
-                let iterator_ty = self.generic_iterator_ty(ty, &iter);
+                let (iterator_ty, iter_arguments) = self.generic_iterator_ty(ty, &iter, receiver);
                 let (next, next_bound) = self.generic_next_requirement(&iterator_ty)?;
                 Ok((
                     element.clone(),
@@ -480,8 +504,8 @@ impl Checker {
                         prepare_receiver: (!owned && self.memory_only(ty))
                             .then_some(mojito_types::origin::Mutability::Immutable),
                         prepare_refined_bound: recorded_selecting_bound(ty, iter_bound),
-                        prepare_param_decls: Vec::new(),
-                        prepare_instantiated_args: Vec::new(),
+                        prepare_param_decls: declared_call_list(&iter, &iter_arguments),
+                        prepare_instantiated_args: iter_arguments,
                         next: Some(Box::new(mojito_checked::checked::CheckedIteratorCall {
                             target: SymbolRef::new(method_lowered_name(TRAIT_DISPATCH, "__next__", &next, None)),
                             result_ty: element,
@@ -998,11 +1022,54 @@ impl Checker {
         });
     }
 
-    /// The iterator a generic iterable's loop holds: the `__iter__`
-    /// requirement's result read at `ty` (`C.IteratorType[origin_of(self)]`
-    /// under `Iterable`, `C.IteratorOwnedType` under `IterableOwned`).
-    fn generic_iterator_ty(&self, ty: &Ty, iter: &MethodSig) -> Ty {
-        self.resolve_assoc_ty(&substitute_self(&iter.ret, ty))
+    /// Whether the struct `ty` declares a consuming `__iter__(var self)`.
+    fn declares_consuming_iter(&self, ty: &Ty) -> bool {
+        ty.kind()
+            .as_non_pointer_struct()
+            .and_then(|(name, _)| self.structs.get(name))
+            .and_then(|info| info.methods.get("__iter__"))
+            .is_some_and(|candidates| {
+                candidates.iter().any(|sig| {
+                    sig.has_self && sig.self_convention == Some(mojito_ast::ast::ArgConvention::Var)
+                })
+            })
+    }
+
+    /// The iterator a generic iterable's loop holds, with the arguments its
+    /// `__iter__` call binds: the requirement's result read at `ty`
+    /// (`C.IteratorType[origin_of(self)]` under `Iterable`,
+    /// `C.IteratorOwnedType` under `IterableOwned`). A requirement that
+    /// declares binders of its own (`ref self`'s `self_is_mut`) binds them
+    /// from `receiver`, as an explicit `xs.__iter__()` call does.
+    fn generic_iterator_ty(
+        &self,
+        ty: &Ty,
+        iter: &MethodSig,
+        receiver: Option<&Expr>,
+    ) -> (Ty, Vec<TyArg>) {
+        let declared = || self.resolve_assoc_ty(&substitute_self(&iter.ret, ty));
+        let Some(receiver) = receiver.filter(|_| !iter.declared.is_empty()) else {
+            return (declared(), Vec::new());
+        };
+        let Ok(instantiated) = self.instantiate_method_generics(
+            &format!("{ty}.__iter__"),
+            iter,
+            &[],
+            None,
+            None,
+            &[],
+            &[],
+            &[],
+            Some((ty, receiver)),
+        ) else {
+            return (declared(), Vec::new());
+        };
+        let result = instantiated.bound_result(self, &self.substitute_self_members(&iter.ret, ty));
+        let result = self.close_method_values(
+            &substitute(&result, &instantiated.subst),
+            &instantiated.values,
+        );
+        (self.resolve_assoc_ty(&result), instantiated.arguments)
     }
 
     /// The `__iter__` requirement a loop over a generic iterable calls, with

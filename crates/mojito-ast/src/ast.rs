@@ -35,6 +35,69 @@ pub fn auto_binder_owner<'a>(name: &'a str, parameter: &str) -> Option<&'a str> 
         .strip_prefix('_')
 }
 
+/// The implicit binders of the `ref` argument `owner`: upstream's
+/// `x_is_mut` and `x_is_origin`.
+///
+/// Auto-parameterization declares `$x_is_mut` and `$x_is_origin:
+/// Origin[mut=$x_is_mut]`, both infer-only, for a `ref` argument whose
+/// clause names no origin (`ref x`, `ref[_] x`, `ref self`).
+pub fn ref_binder_names(owner: &str) -> (String, String) {
+    (format!("${owner}_is_mut"), format!("${owner}_is_origin"))
+}
+
+/// The name the pin spells the [`ref_binder_names`] binder `name` by
+/// (`x_is_mut` for `$x_is_mut`); `None` for any other name.
+pub fn ref_binder_display(name: &str) -> Option<&str> {
+    ref_binder_owner(name).and_then(|_| name.strip_prefix('$'))
+}
+
+/// The argument `x` the [`ref_binder_names`] binder `name` belongs to;
+/// `None` for any other name.
+pub fn ref_binder_owner(name: &str) -> Option<&str> {
+    let spelled = name.strip_prefix('$')?;
+    spelled
+        .strip_suffix("_is_mut")
+        .or_else(|| spelled.strip_suffix("_is_origin"))
+        .filter(|owner| !owner.is_empty())
+}
+
+/// Whether the `ref[...]` clause operand `operand` names an address space
+/// rather than an origin.
+///
+/// It is an `AddressSpace(...)` value, a member of `AddressSpace`
+/// (`AddressSpace.GENERIC`), a leading-dot member (`.GENERIC`), or a
+/// parameter `is_space_parameter` says is declared `AddressSpace`
+/// (`space`, `Self.space`).
+pub fn is_address_space_operand(operand: &Expr, is_space_parameter: impl Fn(&str) -> bool) -> bool {
+    let space = LangItem::AddressSpace.linked();
+    match &operand.kind {
+        ExprKind::Call { name, .. } => name == space,
+        ExprKind::Member { object, .. } if matches!(&object.kind, ExprKind::Identifier(name) if name == space) => {
+            true
+        }
+        _ if contextual_root(operand).is_some() => true,
+        ExprKind::Identifier(name) => is_space_parameter(name),
+        _ => operand.self_member().is_some_and(is_space_parameter),
+    }
+}
+
+/// The contextual sentinel a leading-dot member chain roots at (`.red`,
+/// `.GENERIC.value`), through members, calls, and subscripts; `None` for
+/// any other expression.
+pub fn contextual_root(expression: &Expr) -> Option<&Expr> {
+    let mut current = expression;
+    loop {
+        match &current.kind {
+            ExprKind::Identifier(name) if name == CONTEXTUAL_SENTINEL => return Some(current),
+            ExprKind::Member { object, .. }
+            | ExprKind::MethodCall { object, .. }
+            | ExprKind::Index { object, .. } => current = object,
+            ExprKind::Invoke { callee, .. } => current = callee,
+            _ => return None,
+        }
+    }
+}
+
 /// Whether a declaration carries `@__unsafe_nested_origins_read_only`: the
 /// callee promises to only read the origins its argument types carry, so a
 /// call's exclusivity check counts them as immutable paths.

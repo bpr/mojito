@@ -1276,6 +1276,7 @@ assets/ok/ref_clause_handle_mut_binder.mojo	main	exe-differential	sanitized
 assets/ok/ref_clause_self_origin_in_signature.mojo	main	exe-differential	sanitized
 assets/ok/ref_keyword_constructor_keeps_owner.mojo	main	exe-differential	sanitized
 assets/ok/ref_param.mojo	main	exe-differential	sanitized
+assets/ok/ref_parameter_implicit_binders.mojo	main	exe-differential	sanitized
 assets/ok/ref_receiver_address_space.mojo	main	exe-differential	sanitized
 assets/ok/ref_receiver_own_origin_temporary.mojo	main	exe-differential	sanitized
 assets/ok/ref_result_field_value_copy.mojo	main	exe-differential	sanitized

@@ -6843,7 +6843,19 @@ fn write_operator_application(
         return Ok(false);
     };
     let postfix = precedence(ParamOp::CastToBuiltin);
-    match (method, values) {
+    // A `ref self` accessor's application leads with its implicit
+    // `self_is_mut`, which the pin's subscript spelling leaves out.
+    let implicit_mutability = |value: &&ParamExpr| {
+        matches!(value.kind(), ParamKind::Constant(CtValue::Bool(_)))
+            || value
+                .as_decl_ref()
+                .is_some_and(|binder| mojito_ast::ast::ref_binder_display(&binder.name).is_some())
+    };
+    let subscript = match (method, values) {
+        ("__getitem__", [first, _, _, ..]) if implicit_mutability(first) => &values[1..],
+        _ => values,
+    };
+    match (method, subscript) {
         ("__getitem__", [receiver, indices @ ..]) if !indices.is_empty() => {
             write_expr(f, receiver, postfix)?;
             write!(f, "[")?;

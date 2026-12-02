@@ -647,12 +647,15 @@ impl Checker {
         // not make the candidate generic. Its origin binders count too,
         // the implicit one a `Pointer[T, _]` parameter declares among them,
         // so `p == q` over two pointers of one origin selects `__eq__(self,
-        // rhs: Self)` beside `__eq__(self, rhs: Pointer[Self.T, _])`.
+        // rhs: Self)` beside `__eq__(self, rhs: Pointer[Self.T, _])`. The
+        // implicit pair of a bare `ref` argument is left out (R2518).
         let baked = baked_decl_count(&signature.decls())
             + signature
                 .declared
                 .iter()
-                .filter(|decl| decl.is_origin())
+                .filter(|decl| {
+                    decl.is_origin() && mojito_ast::ast::ref_binder_display(decl.name()).is_none()
+                })
                 .count()
             + inferred_origin_count(&signature.params);
         Ok(MethodCallScore {

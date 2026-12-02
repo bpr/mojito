@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2812**.
+Next free ID: **R2813**.
 
 ## Ordered Work
 
@@ -10399,6 +10399,23 @@ retained on purpose and re-probed rather than fixed; they are listed in
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
+- [ ] **R2812 A `ref` argument's implicit `x_is_mut` is typed `Bool`, where
+  the pin's is a raw `!kgen.scalar<bool>`**
+
+  `var f = r` over `def r(ref x: Int)` is rejected naming "parameter
+  'x_is_mut' of type 'Bool'", where the pin names "of type
+  '__mlir_type.`!kgen.scalar<bool>`'".
+  - `auto_parameterize` (`mojito-comptime`) declares the pair as
+    `$x_is_mut: Bool` and `$x_is_origin: Origin[mut=$x_is_mut]`, since a
+    parameter list cannot spell upstream's `!kgen.scalar<bool>` and
+    `!lit.origin` binders.
+  - Probe: `assets/type_error/ref_parameter_function_value.mojo` and
+    `assets/type_error/ref_receiver_method_value.mojo`, whose `# expect:`
+    lines pin the `Bool` spelling.
+  - Found while landing R2516 (2026-12-02).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 ### Mojito-Specific Shortcuts To Move Toward Mojo's Shape
 
 Track: `mojo-shape`.
@@ -11666,101 +11683,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Found while landing R630 (2026-10-13).
   - Depends on nothing.
   - Model: Opus, Not Planned.
-
-- [ ] **R2516 A bare `ref` parameter declares no implicit `x_is_mut` and
-  origin binders**
-
-  Upstream's `ref x: T`, `ref[_] x: T`, and `ref self` declare an
-  infer-only `x_is_mut` and an origin over it, which the clause names.
-  Mojito instead gives the handle `Mutability::Param` over a synthetic id
-  (`OriginParamId::reference_binder`), which no declared list holds, so
-  no body reads it and no instance binds it.
-  - Probe: `Pointer(to=self).mut` in a `ref self` method and
-    `Pointer(to=x).mut` in `def r(ref x: Int)`, each called on a `var` and
-    from a read-only caller, where the pin prints `True True False False`.
-    The `ref x` pair prints `False` twice. Since R2786 the `ref self`
-    pointer is at `origin_of(self)` under the receiver's undeclared
-    binder, so its `.mut` stops with "not a compile-time Int constant:
-    'mut' is not a compile-time constant here".
-  - Probe: the same over `def a(ref[_] x: Int)`, whose handle is even
-    `Immutable` today, since `clause_origins` counts `_` as an origin.
-  - Probe: `var p: Pointer[Int, origin_of(x)] = Pointer(to=x)` in `def
-    f(ref x: Int)` is "type mismatch for variable 'p'" naming two origins
-    that print alike, where the pin returns `p[]`. `Pointer(to=)` over a
-    bare `ref` takes the subtree of its place at an immutable cast. A
-    declared `ref[o] x` mints `Pointer[Int, o]` and reads `origin_of(x)`
-    as `o` since R1300, so the declared binder closes it.
-  - Probe: the same over a field, `var p: Pointer[Int, origin_of(x.a)] =
-    Pointer(to=x.a)` in `def g(ref x: S)`, is "type mismatch" against
-    `ImmOrigin(...)`. Under a declared `ref[o] x` it prints the field,
-    and `p.mut` is `True` on a `var`, as at the pin.
-  - Probe: the bundled `List`, `Array`, and `Optional` `__iter__(ref
-    self)` and `List.__reversed__` build their iterator's source as
-    `Pointer(to=self).unsafe_origin_cast[origin_of(self)]()`. A bare
-    `Pointer(to=self)`, upstream's spelling, types the iterator `mut=False`
-    on a `var` receiver, and `assets/ok/iterator_bounds.mojo` then fails
-    MIR verification. Drop the casts once this lands.
-  - Probe: `Cursor(Pointer(to=self.x))` in a `ref self` method, and
-    `Cursor(Pointer(to=x))` in `def r(ref x: Int)`, over `struct
-    Cursor[mut: Bool, //, o: Origin[mut=mut]]`, record `ct_bool(false)`
-    in the call's `mut` slot. Printing `Self.mut` gives `False` four
-    times, where the pin prints `True True False False`.
-  - Probe: `var f = r` for that `r` (and for `a`) is accepted, where the
-    pin rejects it with "parameter 'x_is_mut' … is not bound".
-  - Lever: `auto_parameterize` (`mojito-comptime`) appends the pair
-    (`$x_is_mut: Bool`, `$x_is_origin: Origin[mut=$x_is_mut]`, both
-    infer-only) after the declaration's own infer-only binders, per
-    argument in argument order beside its `Pointer[_, _]` binders, as
-    upstream's `addImplicitTypeParams` does. The clause names the origin,
-    replacing a `_` and keeping an address-space operand.
-  - The binders display as the pin names them (`x_is_mut`,
-    `self_is_mut`), and the hard-coded `self_is_mut` rejection in
-    `method_calls/type_receivers.rs` goes.
-  - Leave the pair out of the overload rank (`method_calls/selection.rs`
-    and the free-call `overload_rank` callers). Counted, it made
-    `xs.__iter__()` on a place prefer `__iter__(var self)`, which stops
-    the library packaging. R2518 gives the pair its pin rank.
-  - `register_reference_binder`'s inferred (`None`) arm then goes, and
-    so does `convention_mutability`'s bare-`ref` arm.
-    `reference_parameter_mutabilities` stays: it also holds a declared
-    clause's `mut=` binder. Deleting `OriginParamId::reference_binder`
-    and its MIR readers is R2797.
-  - Respell the library bodies that lean on the bare receiver.
-    `String.__getitem__(ref self, *, byte:)` and its `codepoint:`
-    overload build `StringSpan(self)`, typed `StringSpan[o]` under the
-    declared receiver where the result is
-    `o._get_owned_interior["bytes"]`. The pin rejects that shape too.
-    Build the view from `self.unsafe_ptr()` at the result's origin.
-  - A function type's `def(ref x: T)` is out of scope: it keeps
-    `SigOrigin::Infer` and `SigMutability::Infer`.
-  - Plan: `R2516-a-bare-ref-parameter-declares-no-plan.md` (repo root,
-    untracked), with a prototype's site list.
-  - The prototype sends every bare `ref` down the declared `ref[o]` path.
-    On 2026-12-02 its open bugs stopped the library packaging (R2794,
-    R2795, R2796, R2791) and failed 32 of a 366-fixture `assets/ok`
-    sample (R2794, R2795, R2499). The plan's "Corpus sweep" lists them.
-    Rerun that list once the Depends land.
-  - Probe: a view a `ref self` method constructs (`List.__iter__`'s
-    `_ListIter`, `Array.__iter__`'s `_ArrayIter`, `Dict.items`'s
-    `_DictEntryIter`, `String.as_bytes`'s `Span`,
-    `StaticTuple._unsafe_ref`'s `Pointer`, `String.__getitem__`'s and
-    `String.__iter__`'s `StringSpan`, and the `View`, `Pane`, `Cursor`,
-    `Counted`, `Offset`, and `EntryIter` constructors of `assets/ok`)
-    records `$origin_mut` of `OriginParamId::reference_binder(0)` in its
-    `mut=` slot (`emit-mir`: `ct_deferred(binder { owner: "$origin_mut",
-    slot: 65536 })`), an id no declared list holds, so the elaborator
-    binds nothing for it and the instance erases the slot
-    (`unify::owner_argument`). A body such a method inlines into carries
-    the slot in its register types too: `$comptime$main$c2` of
-    `assets/ok/comptime_struct_value_field_arguments.mojo` types its
-    `_DictEntryIter.__iter__` receiver over it where the body's result
-    spells `false`. Declaring `self_is_mut` closes both from the caller's
-    instance, as `inline_parametric`'s `argument_mutabilities` binds it
-    at a caller today (found while landing R2628, 2026-11-27).
-  - Found while landing R2375 (2026-11-21).
-  - Depends on R2650, R2651, R2517, R1300, R2652, R2515, R2791, R2794,
-    R2795, R2796, R2499, R2800.
-  - Model: Fable, Planned.
 
 - [ ] **R2797 The MIR keeps `OriginParamId::reference_binder`, a
   synthetic `mut=` binder no declaration holds**

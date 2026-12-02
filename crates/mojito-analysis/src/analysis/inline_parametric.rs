@@ -3071,12 +3071,15 @@ fn bound_mutabilities<'t>(
 
 /// The binder each `ref` parameter's handle is as mutable as
 /// (`handle_binders`: the origin binder its clause names, else
-/// [`OriginParamId::reference_binder`]) bound to the mutability of the
-/// reference its argument is reached through, as upstream's solve binds
-/// `Origin[mut=m]` from the capability the argument lends: a body
+/// [`OriginParamId::reference_binder`]) bound to the capability its
+/// argument lends, as upstream's solve binds `Origin[mut=m]`: a body
 /// reference reached through the parameter that its returned references
-/// do not spell still binds. A place is reached through a reference when
-/// its root is one of `caller`'s `ref` bindings, and a handle always is.
+/// do not spell still binds. A place rooted at one of `caller`'s slots that
+/// holds an address (a `ref` binding, a by-address parameter), or read
+/// through the reference its slot holds, lends that reference's
+/// mutability, a handle always does, and a place in any other slot lends
+/// the slot's own: immutable in a read parameter, mutable in an owned
+/// parameter or a local.
 fn argument_mutabilities(
     caller: &MirFunction,
     bindings: &[Binding],
@@ -3086,25 +3089,40 @@ fn argument_mutabilities(
         .iter()
         .enumerate()
         .filter_map(|(slot, binding)| {
-            let reference = match binding {
-                Binding::Place(place) | Binding::Part { place, .. }
-                    if caller.binds_reference(place.root) =>
-                {
+            let mutability = match binding {
+                Binding::Place(place) | Binding::Part { place, .. } => {
                     match place.root_ty.as_ref()?.kind() {
-                        TyKind::Ref(reference) => reference,
-                        _ => return None,
+                        TyKind::Ref(reference)
+                            if caller.binds_address(place.root)
+                                || place.through == Some(place.root) =>
+                        {
+                            reference.mutability
+                        }
+                        TyKind::Ref(_) => return None,
+                        _ => slot_capability(caller, place.root)?,
                     }
                 }
-                Binding::Handle(source) => source.reference(),
+                Binding::Handle(source) => source.reference().mutability,
                 _ => return None,
             };
             let id = match handle_binders.get(slot).copied().flatten() {
                 Some(id) => id,
                 None => OriginParamId::reference_binder(u32::try_from(slot).ok()?),
             };
-            (reference.mutability != Mutability::Param(id)).then_some((id, reference.mutability))
+            (mutability != Mutability::Param(id)).then_some((id, mutability))
         })
         .collect()
+}
+
+/// The capability the value slot `var` of `function` lends where its
+/// declaration decides it: immutable in a read parameter.
+fn slot_capability(function: &MirFunction, var: VarId) -> Option<Mutability> {
+    let index = var as usize;
+    (index < function.n_params
+        && !function.owned_params.get(index).copied().unwrap_or(false)
+        && !function.deinit_params.get(index).copied().unwrap_or(false)
+        && !function.ref_params.get(index).copied().unwrap_or(false))
+    .then_some(Mutability::Immutable)
 }
 
 /// The `mut` binder each pointer-typed parameter of `callee` spells its

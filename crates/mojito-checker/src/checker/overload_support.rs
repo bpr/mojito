@@ -1065,9 +1065,19 @@ pub(super) fn owned_arguments(
 
 pub(super) fn select_method_overload(
     _method: &str,
-    matches: Vec<MethodCallResolution>,
+    mut matches: Vec<MethodCallResolution>,
     receiver_transferred: Option<bool>,
 ) -> Result<MethodCallResolution, OverloadSelect> {
+    select_method_overload_index(&matches, receiver_transferred)
+        .map(|index| matches.swap_remove(index))
+}
+
+/// The position in `matches` of the candidate [`select_method_overload`]
+/// selects.
+pub(super) fn select_method_overload_index(
+    matches: &[MethodCallResolution],
+    receiver_transferred: Option<bool>,
+) -> Result<usize, OverloadSelect> {
     let best = matches
         .iter()
         .map(|candidate| candidate.conversion_score)
@@ -1079,21 +1089,25 @@ pub(super) fn select_method_overload(
     ) {
         return Err(OverloadSelect::Ambiguous);
     }
-    let mut best_matches = matches
-        .into_iter()
-        .filter(|candidate| candidate.conversion_score == best)
-        .collect::<Vec<_>>();
     // The `SIMD`-pattern tie-break of `select_callable_overload`, for methods:
     // `s.kind(x)` over a `Float64` selects `kind[dt: DType](self, a:
     // Scalar[dt])` beside `kind[T: Copyable](self, a: T)`.
-    let fewest_erasures = best_matches
+    let fewest_erasures = matches
         .iter()
+        .filter(|candidate| candidate.conversion_score == best)
         .map(|candidate| candidate.simd_erasures)
         .min()
         .unwrap_or(0);
-    best_matches.retain(|candidate| candidate.simd_erasures == fewest_erasures);
-    if best_matches.len() == 1 {
-        return Ok(best_matches.remove(0));
+    let best_matches: Vec<usize> = matches
+        .iter()
+        .enumerate()
+        .filter(|(_, candidate)| {
+            candidate.conversion_score == best && candidate.simd_erasures == fewest_erasures
+        })
+        .map(|(index, _)| index)
+        .collect();
+    if let [index] = best_matches.as_slice() {
+        return Ok(*index);
     }
     // Current Mojo overloads some methods purely on the receiver convention
     // (a consuming `x^.m()` beside a borrowing `x.m()` — see
@@ -1104,13 +1118,11 @@ pub(super) fn select_method_overload(
     // deinit overload is unaffected — that path never reaches a tie.
     if let Some(transferred) = receiver_transferred {
         let survivors: Vec<usize> = best_matches
-            .iter()
-            .enumerate()
-            .filter(|(_, candidate)| candidate.consumes_receiver == transferred)
-            .map(|(index, _)| index)
+            .into_iter()
+            .filter(|index| matches[*index].consumes_receiver == transferred)
             .collect();
         if let [index] = survivors.as_slice() {
-            return Ok(best_matches.remove(*index));
+            return Ok(*index);
         }
     }
     Err(OverloadSelect::Ambiguous)

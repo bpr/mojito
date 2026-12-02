@@ -3290,7 +3290,13 @@ impl Checker {
         // `SIMDLength.__init__(Int)` applied to it). Origin
         // parameters are keyed by the id assigned while the template was
         // lowered (their position in `enclosing_type_params`).
+        let struct_names: HashSet<&str> = self
+            .nominal_struct(base)
+            .and_then(|(struct_name, _)| self.structs.get(struct_name))
+            .map(|info| info.params.iter().map(ParamDecl::name).collect())
+            .unwrap_or_default();
         let mut origins = HashMap::new();
+        let mut supplied = HashSet::new();
         for (index, (param, arg)) in member.params.iter().zip(args).enumerate() {
             match arg {
                 TyArg::Ty(ty) => {
@@ -3313,9 +3319,19 @@ impl Checker {
                     {
                         // A pack's arguments are its list binder's.
                         let id = ParamDecl::pack_list(declared, decl).unwrap_or(decl).id();
+                        if !bound.is_placeholder() {
+                            supplied.insert(id.clone());
+                        }
                         ids.bind(id.clone(), bound);
                     }
-                    if let Some(value) = value.as_expr() {
+                    // A member parameter its declaration binds by identity
+                    // above never binds by name where the struct declares
+                    // that name too (`IteratorType[iterable_mut: Bool, //,
+                    // …] = Self` over the struct's own `iterable_mut`): the
+                    // name is `Self`'s.
+                    if let Some(value) = value.as_expr()
+                        && !(decl.is_some() && struct_names.contains(param.name.as_str()))
+                    {
                         values.insert(param.name.clone(), value.clone());
                     }
                 }
@@ -3360,6 +3376,11 @@ impl Checker {
         let mut open = Vec::new();
         let mut argument_reads = Vec::new();
         for decl in ParamDecl::mutability_binders(declared) {
+            // A `mut=` binder the application binds (a requirement's
+            // `IteratorType[self_is_mut, o]`) keeps that argument.
+            if supplied.contains(decl.id()) {
+                continue;
+            }
             let governed = declared.iter().find_map(|candidate| match candidate {
                 ParamDecl::Origin {
                     origin,
@@ -4897,6 +4918,21 @@ impl Checker {
                 }
                 format!("origin_of({text})")
             }
+            // A `ref` argument's implicit origin spells as the argument's
+            // (`origin_of(self)`), as upstream prints it.
+            Origin::Param(id)
+                if let Some(owner) =
+                    self.enclosing_param_decls
+                        .iter()
+                        .find_map(|decl| match decl {
+                            ParamDecl::Origin { origin, name, .. } if origin == id => {
+                                mojito_ast::ast::ref_binder_owner(name)
+                            }
+                            _ => None,
+                        }) =>
+            {
+                format!("origin_of({owner})")
+            }
             // The enclosing struct's own binder spells as its name
             // (`RefBox[origin]`), as upstream prints it.
             Origin::Param(id) => self
@@ -4931,9 +4967,17 @@ impl Checker {
                     name.clone(),
                     Vec::new(),
                 )));
+                // An origin's infer-only `mut=` argument is left out, as
+                // upstream prints the type.
+                let params = self.struct_params(name);
                 let arguments = args
                     .iter()
-                    .map(|argument| match argument {
+                    .enumerate()
+                    .filter(|(index, _)| {
+                        params.len() != args.len()
+                            || !params[*index].is_origin_mutability_binder(params)
+                    })
+                    .map(|(_, argument)| match argument {
                         TyArg::Ty(ty) => self.display_ty_with_origin_names(ty),
                         TyArg::Val(_) => argument.to_string(),
                         TyArg::Origin(origin) => origin_text(origin),

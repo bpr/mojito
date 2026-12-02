@@ -820,8 +820,14 @@ impl Checker {
                 // is; a symbolic constituent leaves the union unknown.
                 let mut union: Option<Mutability> = None;
                 for place in args {
+                    // A place below a `ref[o]` argument of the signature
+                    // is as mutable as `o`.
                     let Some(mutability) = self
                         .clause_bound_place(place)
+                        .or_else(|| {
+                            crate::checker::places::place_path(place)
+                                .and_then(|(root, _)| self.signature_argument_binder(root))
+                        })
                         .map(|(_, mutability)| mutability)
                         .or_else(|| {
                             self.reference_actual(place)

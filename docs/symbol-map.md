@@ -2798,6 +2798,17 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   (`Checker::bracket_origin_places`). An alias-typed origin binder is not
   recognized before the check, so it gains upstream's implicit binders
   (R2396).
+  A `ref` argument whose clause names no origin (`ref x`, `ref[_] x`, an
+  address-space-only clause, `ref self`, read off `Method::self_origin` and
+  `TraitMethod::self_origin` through `Receiver`) gains upstream's implicit
+  `$x_is_mut: Bool` and `$x_is_origin: Origin[mut=$x_is_mut]` beside its
+  type's binders (`implicit_ref_pair`, `mojito_ast::ast::ref_binder_names`;
+  `ref_binder_display` gives the pin's `x_is_mut` spelling, which
+  `ParamDecl::first_unbound` and the method overload rank read, and
+  `ref_binder_owner` the argument a mismatch prints the origin of), and its
+  clause names `$x_is_origin`; an address-space operand is recognized by
+  `mojito_ast::ast::is_address_space_operand`, which the checker's
+  `origins::is_address_space_operand` also calls.
   The check solves an infer-only value binder from a later bracket
   argument's type or its default's (`Checker::resolve_use_params`,
   `with_earlier_arguments`), reports a binder no argument solves as

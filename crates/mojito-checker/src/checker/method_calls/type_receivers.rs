@@ -184,20 +184,6 @@ impl Checker {
         } else {
             Vec::new()
         };
-        // A `ref self` method is generic over its receiver's mutability
-        // and origin, which the read binds neither of.
-        if self.structs.get(&owner).is_some_and(|info| {
-            info.methods
-                .get(method)
-                .is_some_and(|signatures| signatures.iter().all(MethodSig::takes_ref_receiver))
-        }) {
-            return Err(TypeError::ParametricRuntimeClosure {
-                unbound: Some((
-                    "self_is_mut".to_string(),
-                    ScalarKind::Bool.name().to_string(),
-                )),
-            });
-        }
         // A movable struct's `__init__` overload set holds the move
         // initializer upstream synthesizes beside its declared ones, so
         // only an expected type or a bracket's operands select one.

@@ -71,21 +71,12 @@ pub(in crate::checker) struct OriginProjection<'e> {
 /// binder `decls` declares of type `AddressSpace` (`a`, `Self.a`) — is the
 /// address space, in any position; every other operand is an origin.
 pub(in crate::checker) fn is_address_space_operand(expr: &Expr, decls: &[ParamDecl]) -> bool {
-    let names_type = |expression: &Expr| {
-        matches!(&expression.kind, ExprKind::Identifier(name)
-            if name == LangItem::AddressSpace.linked())
-    };
-    match &expr.kind {
-        ExprKind::Call { name, .. } => name == LangItem::AddressSpace.linked(),
-        ExprKind::Member { object, .. } if names_type(object) => true,
-        _ if super::super::inference::contextual_root_span(expr).is_some() => true,
-        _ => origin_binder_name(expr).is_some_and(|name| {
-            decls.iter().any(|decl| {
-                matches!(decl, ParamDecl::Value { name: declared, ty, .. }
-                    if declared == name && mojito_types::types::is_address_space(ty))
-            })
-        }),
-    }
+    mojito_ast::ast::is_address_space_operand(expr, |name| {
+        decls.iter().any(|decl| {
+            matches!(decl, ParamDecl::Value { name: declared, ty, .. }
+                if declared == name && mojito_types::types::is_address_space(ty))
+        })
+    })
 }
 
 /// The origin operands of the `ref[...]` clause `spec`, its address-space

@@ -5026,9 +5026,10 @@ fn automatic_inline_inlines_an_undecorated_capturing_nested_def() {
 
 #[test]
 fn a_reference_reached_through_a_bare_ref_parameter_carries_its_binder() {
-    // Upstream's bare `ref` parameter infers an `Origin[mut=m]` binder; a
-    // reference reached through it is `mut=m`, which a call binds, not
-    // `immutable`. A read receiver's reference stays `immutable`.
+    // Upstream's bare `ref` parameter declares an infer-only `x_is_mut` and
+    // an origin over it; a reference reached through it is `mut=x_is_mut`,
+    // which a call binds, not `immutable`. A read receiver's reference
+    // stays `immutable`.
     use mojito::origin::{Mutability, OriginParamId};
     let src = "struct T:\n    var entries: List[Int]\n\n    def __init__(out self):\n        self.entries = [1, 2]\n\n    \
                def at(ref self, i: Int) -> ref[self.entries[0]] Int:\n        return self.entries[i]\n\n    \
@@ -5060,15 +5061,9 @@ fn a_reference_reached_through_a_bare_ref_parameter_carries_its_binder() {
             other => panic!("{name} returns a reference, not {other:?}"),
         }
     };
-    assert_eq!(
-        returned("T.at"),
-        Mutability::Param(OriginParamId::reference_binder(0))
-    );
+    assert_eq!(returned("T.at"), Mutability::Param(OriginParamId(1)));
     assert_eq!(returned("T.peek"), Mutability::Immutable);
-    assert_eq!(
-        returned("through"),
-        Mutability::Param(OriginParamId::reference_binder(1))
-    );
+    assert_eq!(returned("through"), Mutability::Param(OriginParamId(1)));
 }
 
 #[test]

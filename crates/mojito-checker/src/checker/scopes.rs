@@ -30,8 +30,8 @@ pub(super) struct SignatureArguments {
 }
 
 /// A signature's receiver as [`Checker::declare_signature_arguments`]
-/// reads it: its convention, its `ref[...]` clause, and its slot.
-pub(super) type SignatureReceiver<'a> = (Option<ArgConvention>, Option<&'a [Expr]>, usize);
+/// reads it: its convention and its `ref[...]` clause.
+pub(super) type SignatureReceiver<'a> = (Option<ArgConvention>, Option<&'a [Expr]>);
 
 impl Checker {
     /// Allocate a stable identity for a source binding's storage (or for a
@@ -211,7 +211,7 @@ impl Checker {
         params: &[mojito_ast::ast::FnParam],
     ) {
         let binders: HashMap<_, _> = receiver
-            .map(|(convention, clause, _)| ("self", convention, clause))
+            .map(|(convention, clause)| ("self", convention, clause))
             .into_iter()
             .chain(params.iter().map(|param| {
                 (
@@ -228,15 +228,21 @@ impl Checker {
             .collect();
         if let Some(scope) = self.signature_arguments.borrow_mut().last_mut() {
             scope.mutabilities.extend(signature_argument_mutabilities(
-                receiver.map(|(convention, clause, slot)| (convention, clause.is_some(), slot)),
-                params.iter().map(|param| {
-                    (
-                        param.name.as_str(),
-                        param.convention,
-                        param.origin.is_some(),
-                    )
-                }),
+                receiver
+                    .map(|(convention, _)| ("self", convention))
+                    .into_iter()
+                    .chain(
+                        params
+                            .iter()
+                            .map(|param| (param.name.as_str(), param.convention)),
+                    ),
             ));
+            // A `ref[o]` argument is as mutable as `o`.
+            scope.mutabilities.extend(
+                binders
+                    .iter()
+                    .map(|(name, (_, mutability))| (name.clone(), *mutability)),
+            );
             scope.binders.extend(binders);
         }
     }
@@ -975,51 +981,30 @@ impl Drop for ComptimePosition {
 }
 
 /// The mutability an origin rooted at each argument of a signature has, by
-/// name: the receiver's (`receiver`, its convention, whether a clause
-/// names its origin, and its slot) and each of `params` (its name,
-/// convention, and whether a clause names its origin), counted after the
-/// receiver from its slot ([`convention_mutability`]).
+/// name, from each argument's name and convention, the receiver's as
+/// `self` ([`convention_mutability`]).
 pub(super) fn signature_argument_mutabilities<'a>(
-    receiver: Option<(Option<ArgConvention>, bool, usize)>,
-    params: impl IntoIterator<Item = (&'a str, Option<ArgConvention>, bool)>,
+    arguments: impl IntoIterator<Item = (&'a str, Option<ArgConvention>)>,
 ) -> HashMap<String, mojito_types::origin::Mutability> {
-    let receiver_slot = receiver.map(|(_, _, slot)| slot);
-    let receiver = receiver.and_then(|(convention, clause, slot)| {
-        convention_mutability(convention, clause, slot).map(|mutability| ("self", mutability))
-    });
-    params
+    arguments
         .into_iter()
-        .enumerate()
-        .filter_map(|(index, (name, convention, clause))| {
-            let slot = match receiver_slot {
-                Some(receiver) if index >= receiver => index + 1,
-                _ => index,
-            };
-            convention_mutability(convention, clause, slot).map(|mutability| (name, mutability))
+        .filter_map(|(name, convention)| {
+            convention_mutability(convention).map(|mutability| (name.to_string(), mutability))
         })
-        .chain(receiver)
-        .map(|(name, mutability)| (name.to_string(), mutability))
         .collect()
 }
 
 /// The mutability an origin rooted at an argument of `convention` has in
-/// its signature, at `slot` (the receiver counted): `True` for a `mut` or
-/// owned (`var`, `out`, `deinit`) argument, `False` for a read one, and a
-/// bare `ref`'s own implicit binder, which each call binds to its
-/// argument's ([`mojito_types::origin::OriginParamId::reference_binder`]).
-/// A `ref` whose clause names its origin (`clause`) leaves it to that
-/// origin.
-fn convention_mutability(
+/// its signature: `True` for a `mut` or owned (`var`, `out`, `deinit`)
+/// argument and `False` for a read one. A `ref` argument's is its clause
+/// origin's ([`Checker::declare_signature_arguments`]), the `x_is_mut`
+/// auto-parameterization declares when the clause names none.
+const fn convention_mutability(
     convention: Option<ArgConvention>,
-    clause: bool,
-    slot: usize,
 ) -> Option<mojito_types::origin::Mutability> {
-    use mojito_types::origin::{Mutability, OriginParamId};
+    use mojito_types::origin::Mutability;
     match convention {
-        Some(ArgConvention::Ref) if clause => None,
-        Some(ArgConvention::Ref) => u32::try_from(slot)
-            .ok()
-            .map(|slot| Mutability::Param(OriginParamId::reference_binder(slot))),
+        Some(ArgConvention::Ref) => None,
         Some(
             ArgConvention::Mut | ArgConvention::Var | ArgConvention::Out | ArgConvention::Deinit,
         ) => Some(Mutability::Mutable),
