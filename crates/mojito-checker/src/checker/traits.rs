@@ -4307,7 +4307,9 @@ impl Checker {
         }
         // A transfer of a Movable value and a fresh temporary (a call result,
         // a literal, an operator) move freely; a *place* must be Copyable.
-        if self.designates_place(expr) {
+        // A place an implicit conversion borrows or reads is no consumed
+        // value: the position takes the temporary the conversion builds.
+        if self.designates_place(expr) && !self.converted_without_consuming(expr) {
             if !self.is_copyable(ty) {
                 return Err(TypeError::NonCopyable {
                     ty: ty.to_string(),
@@ -4798,6 +4800,22 @@ impl Checker {
                     ..param.clone()
                 })
                 .collect()
+        })
+    }
+
+    /// Whether the implicit conversion recorded at `expr` builds its result
+    /// without consuming the source, borrowing it through a `ref [origin]`
+    /// parameter (a view) or reading it in place, as upstream passes a
+    /// `read` or `ref` source to the `@implicit` initializer and binds the
+    /// position to the initializer's result.
+    fn converted_without_consuming(&self, expr: &Expr) -> bool {
+        self.has_fact(&expr.source_span(), |facts| {
+            facts
+                .implicit_conversion
+                .as_deref()
+                .is_some_and(|conversion| {
+                    conversion.source != mojito_checked::checked::ConversionSource::Owned
+                })
         })
     }
 

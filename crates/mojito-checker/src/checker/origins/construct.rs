@@ -1080,7 +1080,9 @@ impl Checker {
     /// Bind the struct origin binders a `@fieldwise_init` construction's
     /// field types name from the arguments filling those fields, checking
     /// them against the explicitly applied origins like a hand-written
-    /// constructor's parameters.
+    /// constructor's parameters. `arg_tys` are the types the arguments
+    /// solve as: a view conversion's result where one converts the argument
+    /// to its field ([`Self::view_conversion_actual`]).
     pub(in crate::checker) fn bind_fieldwise_origins(
         &self,
         struct_name: &str,

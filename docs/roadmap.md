@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2790**.
+Next free ID: **R2791**.
 
 ## Ordered Work
 
@@ -4410,29 +4410,29 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2660 A `@fieldwise_init` construction does not convert its
-  arguments to its fields' view types as an initializer call does**
+- [ ] **R2790 An implicit view conversion binds a `MutOrigin` binder to
+  an immutable place's origin**
 
-  `F(bs)` over `@fieldwise_init struct F[m: Bool, //, o: Origin[mut=m]]`
-  with one field `s: Span[Byte, Self.o]` and a `var bs: List[Byte]` is
-  rejected ("value of type 'List[UInt8]' cannot be implicitly copied …
-  (field 1 of 'F')"), where the pin prints `True` for `F(bs)` reading
-  `Self.m`. `F(Span(bs))` runs.
-  - Upstream synthesizes `__init__(out self, var s: Span[Byte, Self.o])`
-    and calls it like any initializer: the argument converts to the
-    parameter type, and its conversion's result type solves `o` and `m`.
-  - The fieldwise arm of `Checker::infer_construction_ranked`
-    (`checker/declarations.rs`) types the source with
-    `infer_storage_value` and checks the source itself for consumption
-    (`check_consuming`), not the conversion's temporary.
-  - `bind_fieldwise_origins` (`checker/origins/construct.rs`) reads the
-    source type, so no view conversion binds the struct's origin binder
-    there. A declared initializer solves it through
-    `view_conversion_actual` (`checker/call_inference.rs`).
-  - Probe: `len(G(bs).s)` over `@fieldwise_init struct G[o: ImmOrigin]`
-    with the same field fails ("no overload matches" for `len`), where
-    the pin prints `3`.
-  - Found while landing R2656 (2026-11-27).
+  `h(bs)` over `def h[o: MutOrigin](s: Span[Byte, o])`, with `bs` a read
+  parameter `List[Byte]`, runs here; the pin rejects it ("cannot be
+  converted from 'List[UInt8]' to 'Span[UInt8, o]', it depends on an
+  unresolved parameter").
+  - Upstream unifies the parameter with the converted value's type, so
+    the conversion's `mut=False` cannot meet the binder's fixed
+    `mut=True`, and the call has no solution.
+  - `view_conversion_actual` and `converted_instance`
+    (`checker/call_inference.rs`) build the converted instance at the
+    place's own mutability, and the origin binding that reads it
+    (`bind_origin_pattern`, `checker/origins/construct.rs`) binds the
+    origin without comparing the instance's `mut` slot to the
+    binder's.
+  - Probe: `K(bs)` over `struct K[o: MutOrigin]` with `__init__(out
+    self, s: Span[Byte, Self.o])`, in the same read-parameter context:
+    accepted, where the pin finds no matching initializer.
+  - Probe: `W(bs)` over `@fieldwise_init struct W[o: MutOrigin]` with a
+    field `s: Span[Byte, Self.o]`: accepted, where the pin rejects it
+    ("no matching function in initialization").
+  - Found while landing R2660 (2026-12-01).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

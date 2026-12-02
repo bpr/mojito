@@ -5105,11 +5105,33 @@ impl Checker {
                 got: args.len(),
             });
         }
-        let arg_tys = args
+        // A field of a view type naming the struct's origin binders takes
+        // its argument through the view's implicit conversion, as the
+        // synthesized initializer's parameter does: the argument keeps its
+        // own type, converted once the field is solved, and the conversion's
+        // result solves the binders ([`Self::view_conversion_actual`]).
+        let own = |id| super::origins::declared_origin_binders(&info.params).any(|own| own == id);
+        let conversions: Vec<Option<(Ty, Ty)>> = args
             .iter()
             .zip(&field_tys)
             .map(|(argument, field)| {
-                if self.type_contains_reference(field) {
+                super::origins::names_origin_binder_in(field, &own)
+                    .then(|| self.infer(argument).ok())
+                    .flatten()
+                    .and_then(|source| {
+                        self.view_conversion_actual((field, &source), argument, &info.params)
+                            .map(|converted| (source, converted))
+                    })
+            })
+            .collect();
+        let arg_tys = args
+            .iter()
+            .zip(&field_tys)
+            .zip(&conversions)
+            .map(|((argument, field), conversion)| {
+                if let Some((source, _)) = conversion {
+                    Ok(source.clone())
+                } else if self.type_contains_reference(field) {
                     self.infer_storage_value(argument, field)
                 } else if matches!(field.kind(), TyKind::Func(_) | TyKind::GenericFunc(_)) {
                     // Callable fields keep uncontextualized inference: the
@@ -5128,11 +5150,18 @@ impl Checker {
                 }
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let solving_tys: Vec<Ty> = arg_tys
+            .iter()
+            .zip(conversions)
+            .map(|(actual, conversion)| {
+                conversion.map_or_else(|| actual.clone(), |(_, converted)| converted)
+            })
+            .collect();
         // The field types bind the origin binders the bracket leaves open
         // from the arguments.
         Self::reject_unconstrained_pack(name, &decls, param_args, constructed, &field_tys)?;
         let (instance_patterns, instance_actuals) =
-            self.constructed_unification(name, constructed, &field_tys, &arg_tys);
+            self.constructed_unification(name, constructed, &field_tys, &solving_tys);
         let BoundParameters {
             subst,
             arguments: tyargs,
@@ -5164,7 +5193,8 @@ impl Checker {
             &[],
             (&tyargs, &[]),
         );
-        let origin_bindings = self.bind_fieldwise_origins(name, info, &arg_tys, &bracket.bound)?;
+        let origin_bindings =
+            self.bind_fieldwise_origins(name, info, &solving_tys, &bracket.bound)?;
         // A field type names the struct's own value parameters; the resolved
         // application binds them beside its type parameters, each origin's
         // `mut=` binder to the mutability its bound origin decides, as

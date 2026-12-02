@@ -488,6 +488,7 @@ assets/ok/field_store_overwrite_drop_shapes.mojo	main	exe-differential	sanitized
 assets/ok/field_view_beside_field_store.mojo	main	exe-differential	sanitized
 assets/ok/fieldwise_constructor_instances.mojo	main	exe-differential	sanitized
 assets/ok/fieldwise_init_owned_arguments.mojo	main	exe-differential	sanitized
+assets/ok/fieldwise_init_view_conversion.mojo	main	exe-differential	sanitized
 assets/ok/fieldwise_init_with_spelled_copy_constructor.mojo	main	exe-differential	sanitized
 assets/ok/fieldwise_keyword_construction.mojo	main	exe-differential	sanitized
 assets/ok/file_descriptor_stdout_order.mojo	main	exe-differential	sanitized

@@ -8,6 +8,18 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A `@fieldwise_init` construction converts each argument to its field's
+  view type as the synthesized initializer's parameter does, and the
+  conversion's result solves the struct's origin binders. `F(bs)` over
+  `@fieldwise_init struct F[m: Bool, //, o: Origin[mut=m]]` with a field
+  `s: Span[Byte, Self.o]` was rejected as an implicit copy of the
+  `List[Byte]`, and `len(G(bs).s)` over `G[o: ImmOrigin]` found no `len`,
+  where the pin prints `True` and `3`. A `var` parameter fed through a
+  conversion that borrows or reads its source now consumes the converted
+  value instead of copying the place, so `K(bs)` over `__init__(out self,
+  var s: Span[Byte, Self.o])` and a free `f(bs)` over `var s: Span[Byte,
+  o]` run too (R2660).
+
 - An `@implicit` initializer whose `ref[o]` parameter names its own
   origin binder converts as the initializer's call on the source
   expression: `o` binds to the source's place and its `mut=` binder to the
