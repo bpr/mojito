@@ -1083,7 +1083,10 @@ impl Checker {
         expr: &Expr,
     ) -> Option<Result<mojito_types::origin::RefTy, TypeError>> {
         use mojito_types::origin::{Mutability, Origin, OriginPlace, RefTy};
-        if !(self.is_parameter_read(expr) || self.is_parameter_value_read(expr)) {
+        if !(self.is_parameter_read(expr)
+            || self.is_parameter_value_read(expr)
+            || self.is_local_comptime_read(expr))
+        {
             return None;
         }
         let referent = match self.infer(expr) {
@@ -1101,6 +1104,14 @@ impl Checker {
                 address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
             })
         })
+    }
+
+    /// Whether `expr` reads a local `comptime` binding by name: a parameter
+    /// alias with no storage of its own, which every read materializes as
+    /// upstream's `kgen.param.constant`.
+    fn is_local_comptime_read(&self, expr: &Expr) -> bool {
+        matches!(&expr.kind, ExprKind::Identifier(name)
+            if self.lookup_owner(name).is_some_and(|owner| self.comptime_binding_owners.contains(&owner)))
     }
 
     /// [`Self::materialized_reference_actual`] with a non-place expression's

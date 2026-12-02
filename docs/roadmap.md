@@ -3703,6 +3703,12 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     o: Self)` fail MIR verification ("argument 0 of 'S.__lt__' is
     received by address but passes a S value"); the pin rejects both
     ("value passed to mutable argument 'o' must be mutable").
+  - Probe: `m(c)`, `m(d)`, `m(M)`, and `m(5)` over `def m(mut x: Int)`,
+    with a local `comptime c = 5`, a local `comptime d: Int = 5`, and a
+    module `comptime M = 5`: `m(c)` and `m(5)` fail MIR verification
+    ("received by address but passes a Int value"), `m(d)` and `m(M)`
+    run; the pin rejects all four. A compile-time binding's read is a
+    parameter constant, a temporary like any other.
   - Found while landing R1503 (2026-10-29).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -4472,35 +4478,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     (`view_conversion_actual`, `checker/call_inference.rs`).
   - Depends on nothing.
   - Model: Opus, Planned.
-
-- [ ] **R2789 A local untyped `comptime` literal passed to a `ref`
-  parameter reaches MIR as a place it does not have**
-
-  `g(c)` over `def g(ref x: Int)` and a local `comptime c = 5` fails MIR
-  verification ("argument 0 of 'g' is received by address but passes a
-  Int value"), where the pin prints `5`.
-  - A literal `g(5)`, a typed local `comptime c: Int = 5`, and a module
-    `comptime M = 6` all run.
-  - The module alias's argument node carries a materialized owner and a
-    `ParamValue` literal target, so MIR stores the converted `Int` in a
-    hidden slot and lends it.
-  - The local alias's node carries neither and claims to retain a place
-    (`retains_place`), so MIR passes the converted register where the
-    callee takes an address. The lever is the check's borrow of a local
-    alias read (`materialize_borrow_owner`, `checker/origins/actuals.rs`,
-    and `record_literal_materializations`, `checker.rs`).
-  - Probe: `f(c)` over `def f[m: Bool, //, o: Origin[mut=m]](ref[o] x:
-    Int) -> Bool` and `V(c)` over `V.__init__(out self, ref x: Int)` fail
-    the same way.
-  - Probe: `take(c)` through `W`'s `@implicit` initializer of
-    `assets/ok/implicit_conversion_ref_own_origin.mojo` fails ("argument
-    0 of 'W.__init__' has type IntLiteral[5], declared Int"): the
-    conversion's borrowed source skips the literal's materialization when
-    it has no materialized owner (`construct_value`,
-    `mir/lower_expr/entry.rs`).
-  - Found while landing R2515 (2026-12-01).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R2790 An implicit view conversion binds a `MutOrigin` binder to
   an immutable place's origin**

@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A read of a local `comptime` binding passed to a `ref` parameter now
+  borrows the slot its parameter constant materializes into, as at the
+  pin, never the binding itself. `g(c)` over `def g(ref x: Int)` and a
+  local `comptime c = 5` failed MIR verification ("argument 0 of 'g' is
+  received by address but passes a Int value"), as did `f(c)` over a
+  `ref[o]` parameter, `V(c)` over a `ref` initializer, `Pointer(to=c)`,
+  and `take(c)` through an `@implicit` initializer's `ref[o]` source; all
+  now run, the borrow immutable (R2789).
 - An `OriginSet` binder now takes a raw origin, which converts to the set
   of its one origin, or a forwarded `OriginSet` binder, as at the pin.
   `f[origin_of(x)._mlir_origin]()` over `def f[os: OriginSet]()` and
