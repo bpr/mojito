@@ -3207,10 +3207,22 @@ impl ComptimeThunks {
         // them: its function returns the outermost one's value, which the
         // walk reaches first.
         let mut wrapped = HashSet::new();
+        // A `comptime for`'s iterator starts with its iteration's initial
+        // application, requested where the walk reaches the construction
+        // spelled for the iterable.
+        let mut iterations = HashMap::new();
         tables.walk(body, &mut |reached| match reached {
-            Walked::Statement(statement) => match statement.op {
+            Walked::Statement(statement) => match &statement.op {
                 CheckedStmtOp::Def(_) | CheckedStmtOp::Struct(_) | CheckedStmtOp::Trait(_) => {
                     WalkResult::SkipBodies
+                }
+                CheckedStmtOp::ComptimeFor {
+                    iter,
+                    iteration: Some(iteration),
+                    ..
+                } => {
+                    iterations.insert(tables.core(*iter), iteration.initial.clone());
+                    WalkResult::Advance
                 }
                 _ => WalkResult::Advance,
             },
@@ -3231,7 +3243,7 @@ impl ComptimeThunks {
                 found.extend(
                     lifted
                         .into_iter()
-                        .chain(iteration_initial(&node.adjustments))
+                        .chain(iterations.remove(&node.id))
                         .map(|found| (node.id, found)),
                 );
                 WalkResult::Advance
@@ -3449,19 +3461,6 @@ fn lifted_application(
     })
 }
 
-/// The application a `comptime for`'s iterable starts its iterator with,
-/// among the iterable's `adjustments`.
-fn iteration_initial(
-    adjustments: &[mojito_checked::checked::SemanticAdjustment],
-) -> Option<ParamExpr> {
-    adjustments.iter().find_map(|adjustment| match adjustment {
-        mojito_checked::checked::SemanticAdjustment::ComptimeIteration(iteration) => {
-            Some(iteration.initial.clone())
-        }
-        _ => None,
-    })
-}
-
 /// The checked bindings the name nodes at and under node `node` read.
 fn bindings_read(
     tables: &mojito_checked::checked::CheckedTables,
@@ -3666,24 +3665,6 @@ fn comptime_binding_value(
         .iter()
         .find(|(binding, _)| *binding == owner)
         .map(|(_, value)| value.clone())
-}
-
-/// The iterator protocol a `comptime for` iterable was checked by, when the
-/// checker recorded one (`SemanticAdjustment::ComptimeIteration`).
-fn comptime_iteration(
-    checked: &mojito_checked::checked::CheckedTables,
-    iter: &hir::HirExpr,
-) -> Option<mojito_checked::checked::ComptimeIteration> {
-    checked
-        .expression(checked.held(iter.node))?
-        .adjustments
-        .iter()
-        .find_map(|adjustment| match adjustment {
-            mojito_checked::checked::SemanticAdjustment::ComptimeIteration(iteration) => {
-                Some((**iteration).clone())
-            }
-            _ => None,
-        })
 }
 
 impl<'a> Flatten<'a> {

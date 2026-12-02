@@ -338,7 +338,10 @@ mod tests {
                 diverges: false,
                 invalidations: Vec::new(),
             },
-            adjustments: vec![SemanticAdjustment::ComptimeConditional],
+            adjustments: vec![SemanticAdjustment::ParamValue {
+                value: mojito_types::param_expr::ParamContext::detached().boolean(true),
+                literal_target: None,
+            }],
             ..node()
         };
         let bytes = assert_round_trips(&node);

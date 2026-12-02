@@ -200,23 +200,23 @@ pub enum HirInstr {
         elifs: Vec<HirElif>,
         orelse: HirRegion,
     },
-    /// `hlcf.comptime.if`: one arm per condition in `conds`, then `orelse`.
-    /// Conditions are compile-time expressions MIR lowers as parameter
-    /// expressions, not values; every arm that completes ends in
-    /// [`Terminator::ComptimeYield`]. The elaborator keeps one arm, after
-    /// ownership has decided all of them.
+    /// `hlcf.comptime.if`: one arm per condition in `values`, then
+    /// `orelse`. Each condition is the `Bool` parameter value the check
+    /// recorded, the op's `i1` attribute (`None` where it recorded none);
+    /// every arm that completes ends in [`Terminator::ComptimeYield`]. The
+    /// elaborator keeps one arm, after ownership has decided all of them.
     ComptimeIf {
-        conds: Vec<HirExpr>,
+        values: Vec<Option<mojito_types::param_expr::ParamExpr>>,
         arms: Vec<HirRegion>,
         orelse: HirRegion,
     },
-    /// `kgen.param.assert`: a compile-time assertion, its condition a
-    /// compile-time expression MIR lowers as a parameter expression, and its
-    /// message the parameter expression the check recorded. The elaborator
-    /// judges it per reached instance. One the check proved to fail ends
-    /// its block in [`Terminator::Unreachable`].
+    /// `kgen.param.assert`: a compile-time assertion, its condition the
+    /// `Bool` parameter value the check recorded (`None` where it recorded
+    /// none), and its message the parameter expression the check recorded.
+    /// The elaborator judges it per reached instance. One the check proved
+    /// to fail ends its block in [`Terminator::Unreachable`].
     ComptimeAssert {
-        cond: HirExpr,
+        value: Option<mojito_types::param_expr::ParamExpr>,
         message: Option<mojito_types::param_expr::ParamExpr>,
     },
     /// `hlcf.loop`, labelled `label` (unique in its function, as
@@ -227,7 +227,9 @@ pub enum HirInstr {
     /// `else` body and then breaks.
     Loop { label: u32, body: HirRegion },
     /// `hlcf.comptime.for`: the iterable is a compile-time sequence MIR
-    /// lowers as parameter expressions; the loop variable `var` is the
+    /// lowers as parameter expressions, stepped by the iterator protocol
+    /// `iteration` the check recorded, the op's attributes (`None` where it
+    /// recorded none); the loop variable `var` is the
     /// checked binding `binding`, an alias of the element over the loop's
     /// iterator with no slot. `body` ends an iteration
     /// with [`Terminator::ComptimeContinue`] and leaves the loop with
@@ -237,6 +239,7 @@ pub enum HirInstr {
     /// The elaborator unrolls it.
     ComptimeFor {
         iter: HirExpr,
+        iteration: Option<Box<mojito_checked::checked::ComptimeIteration>>,
         var: String,
         binding: Option<mojito_types::origin::OwnerId>,
         body: HirRegion,
@@ -543,7 +546,9 @@ fn collect_function_implicit_names(
                 Vec::new()
             }
             CheckedStmtOp::If { branches, orelse }
-            | CheckedStmtOp::ComptimeIf { branches, orelse } => branches
+            | CheckedStmtOp::ComptimeIf {
+                branches, orelse, ..
+            } => branches
                 .iter()
                 .map(|(_, body)| body.as_slice())
                 .chain(orelse.as_deref())
@@ -937,27 +942,35 @@ impl Lower {
             CheckedStmtOp::If { branches, orelse } => {
                 self.if_statement(id, branches, orelse.as_deref());
             }
-            CheckedStmtOp::ComptimeIf { branches, orelse } => {
-                self.comptime_if(id, branches, orelse.as_deref());
+            CheckedStmtOp::ComptimeIf {
+                branches,
+                values,
+                orelse,
+            } => {
+                self.comptime_if(id, branches, values, orelse.as_deref());
             }
             CheckedStmtOp::Scope(body) => self.scoped_block(body),
             CheckedStmtOp::ComptimeAssert {
-                cond,
+                value,
                 denotes,
                 fails,
                 ..
             } => {
-                let cond = self.expr(*cond);
                 self.push(HirInstr::ComptimeAssert {
-                    cond,
+                    value: value.clone(),
                     message: denotes.clone(),
                 });
                 if *fails {
                     self.seal(Terminator::Unreachable);
                 }
             }
-            CheckedStmtOp::ComptimeFor { var, iter, body } => {
-                self.comptime_for(var, *iter, s.binding, body);
+            CheckedStmtOp::ComptimeFor {
+                var,
+                iter,
+                body,
+                iteration,
+            } => {
+                self.comptime_for(var, (*iter, iteration.clone()), s.binding, body);
             }
             CheckedStmtOp::While { cond, body, orelse } => {
                 self.while_loop(cond, body, orelse.as_deref());
@@ -1633,18 +1646,14 @@ impl Lower {
         &mut self,
         id: CheckedStmtId,
         branches: &[(CheckedCondition, Vec<CheckedStmtId>)],
+        values: &[Option<mojito_types::param_expr::ParamExpr>],
         orelse: Option<&[CheckedStmtId]>,
     ) {
-        let Some(conds) = branches
-            .iter()
-            .map(|(cond, _)| cond.boolean())
-            .collect::<Option<Vec<_>>>()
-        else {
+        if branches.iter().any(|(cond, _)| cond.boolean().is_none()) {
             self.push(HirInstr::Stmt(self.statement(id)));
             return;
-        };
-        let conds = conds.into_iter().map(|cond| self.expr(cond)).collect();
-        let (taken, orelse_taken) = self.checked.comptime_arms_taken(branches);
+        }
+        let (taken, orelse_taken) = CheckedTables::comptime_arms_taken(values);
         let arms = branches
             .iter()
             .zip(taken)
@@ -1652,7 +1661,7 @@ impl Lower {
             .collect();
         let orelse = self.taken_comptime_arm(orelse_taken, orelse);
         self.push(HirInstr::ComptimeIf {
-            conds,
+            values: values.to_vec(),
             arms,
             orelse,
         });
@@ -1684,10 +1693,10 @@ impl Lower {
             }
             return;
         }
-        let conds = tested
+        let values = tested
             .iter()
-            .filter_map(|case| case.condition)
-            .map(|condition| self.expr(condition))
+            .filter(|case| case.condition.is_some())
+            .map(|case| case.condition_value.clone())
             .collect();
         let arms = tested
             .iter()
@@ -1695,7 +1704,7 @@ impl Lower {
             .collect();
         let orelse = self.comptime_case_arm(orelse);
         self.push(HirInstr::ComptimeIf {
-            conds,
+            values,
             arms,
             orelse,
         });
@@ -1748,7 +1757,10 @@ impl Lower {
     fn comptime_for(
         &mut self,
         var: &str,
-        iter: CheckedNodeId,
+        (iter, iteration): (
+            CheckedNodeId,
+            Option<Box<mojito_checked::checked::ComptimeIteration>>,
+        ),
         binding: Option<OwnerId>,
         body: &[CheckedStmtId],
     ) {
@@ -1767,6 +1779,7 @@ impl Lower {
         let orelse = self.region(|_| Terminator::ComptimeBreak);
         self.push(HirInstr::ComptimeFor {
             iter,
+            iteration,
             var: var.to_string(),
             binding,
             body,
@@ -2067,7 +2080,9 @@ fn explicit_local_names(checked: &CheckedTables, body: &[CheckedStmtId]) -> Hash
                     names.insert(name.clone());
                 }
                 CheckedStmtOp::If { branches, orelse }
-                | CheckedStmtOp::ComptimeIf { branches, orelse } => {
+                | CheckedStmtOp::ComptimeIf {
+                    branches, orelse, ..
+                } => {
                     for (_, body) in branches {
                         walk(checked, body, names);
                     }

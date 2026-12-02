@@ -9,6 +9,7 @@ use mojito_checked::checked::{
 use mojito_common::token::SourceSpan;
 use mojito_hir::hir::HirExpr;
 use mojito_types::origin::RefTy;
+use mojito_types::param_expr::ParamExpr;
 
 /// One checked expression as MIR lowers it: HIR's tree for it (its operands'
 /// trees and the storage it denotes) and its checked node. Operand `i` is
@@ -23,8 +24,11 @@ use mojito_types::origin::RefTy;
 /// the consumer reads the operand ([`Node::uses`]); a reference result's
 /// referent ([`ImplicitOp::ReadReference`]) is its call's handle carrying
 /// the reference, which a value consumer reads through and a reference
-/// consumer keeps ([`Node::read_reference`]). An implicit operation's
-/// operand carries the uses of the operations over it.
+/// consumer keeps ([`Node::read_reference`]); an assertion ahead of the
+/// operand's op ([`ImplicitOp::ParamAssert`]) is its operand's handle,
+/// which emits it where it lowers its own op ([`Node::assertions`]). An
+/// implicit operation's operand carries the uses of the operations over
+/// it.
 #[derive(Clone, Copy)]
 pub(super) struct Node<'a> {
     pub(super) hir: &'a HirExpr,
@@ -32,6 +36,8 @@ pub(super) struct Node<'a> {
     tables: &'a CheckedTables,
     temporary: Option<MaterializedTemporary>,
     reference: Option<&'a RefTy>,
+    /// The outermost of the assertions over this node's op.
+    asserted: Option<&'a HirExpr>,
     uses: Uses,
 }
 
@@ -53,6 +59,12 @@ impl<'a> Node<'a> {
             if let ImplicitOp::ReadReference { reference } = op {
                 return Self {
                     reference: Some(reference),
+                    ..Self::new(operand, tables)
+                };
+            }
+            if let ImplicitOp::ParamAssert { .. } = op {
+                return Self {
+                    asserted: Some(hir),
                     ..Self::new(operand, tables)
                 };
             }
@@ -78,6 +90,7 @@ impl<'a> Node<'a> {
             tables,
             temporary: None,
             reference: None,
+            asserted: None,
             uses: Uses::default(),
         }
     }
@@ -157,6 +170,29 @@ impl<'a> Node<'a> {
     /// ([`Self::materialized`]).
     pub(super) fn materialized_owner(self) -> Option<mojito_types::origin::OwnerId> {
         self.materialized().map(|temporary| temporary.owner)
+    }
+
+    /// The `kgen.param.assert`s ahead of this node's own op, innermost
+    /// first, each its `Bool` parameter value and message
+    /// ([`ImplicitOp::ParamAssert`]).
+    pub(super) fn assertions(self) -> Vec<(&'a ParamExpr, &'a str)> {
+        let mut assertions = Vec::new();
+        let mut wrapper = self.asserted;
+        while let Some(hir) = wrapper
+            && let Some(CheckedExpr {
+                op:
+                    CheckedOp::Implicit {
+                        op: ImplicitOp::ParamAssert { value, message },
+                        ..
+                    },
+                ..
+            }) = self.tables.expression(hir.node)
+        {
+            assertions.push((value, message.as_str()));
+            wrapper = hir.children.first();
+        }
+        assertions.reverse();
+        assertions
     }
 
     /// The node this node's implicit operations apply to: itself when it

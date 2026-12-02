@@ -4,10 +4,11 @@
 first half (R764–R769, R2567–R2579) and Redesign B (B1–B3) landed. C2a
 (R2709), C2b (R2710), C2c (R2711), C2d (R2712), C2e (R2713), C2f
 (R2714), C2g (R2715), C2h (R2716), C2i (R2717), C2j (R2718), C2k
-(R2719), C2l (R2720), C2m (R2721), and C2n (R2722) landed 2026-12-01; no
-other slice has. The scheduled tasks are on
-[`docs/roadmap.md`](roadmap.md)'s `mojo-shape` track, R2709–R2723, one
-entry per slice below, chained by their Depends bullets. This document is
+(R2719), C2l (R2720), C2m (R2721), C2n (R2722), and C2o's first two
+parts (S1 and S2, R2723) landed 2026-12-01. C2o's remaining parts are
+[`docs/roadmap.md`](roadmap.md)'s `mojo-shape` entries R2782 (S3), R2783
+(S4), and R2784 (S5), chained by their Depends bullets; the earlier
+slices were R2709–R2723, one entry per slice below. This document is
 their design record. Update it as slices land.
 
 **Scope rule.** A slice covers the shapes the corpus and the bundled
@@ -892,26 +893,61 @@ byte-identical. As built:
 - Fixtures: the list, dict, and set display fixtures, and the
   `comptime for` over `field_types()` fixtures.
 
-### C2o. Compile-time ops, and the enum's deletion (R2723)
+### C2o. Compile-time ops, and the enum's deletion (R2723, R2782–R2784)
 
-- Deletes `ParamValue`, `ComptimeConditional`, `ComptimeCondition`,
-  `ComptimeIteration`, `ComptimeDisplay`, `ComptimeApplication`, and
-  `InstanceAssertion`. They become:
-  - a `ParamConstant(value)` op;
-  - `IfExpr` and `if`/`for`/`assert` ops whose compile-time value or
-    range is a field, as upstream's `hlcf.comptime.if` and
-    `kgen.param.assert` take it;
-  - a `ParamAssert` op.
-- Then deletes `SemanticAdjustment`, `CheckedExpr::adjustments`, its
-  encoding attribute, `NodeFacts::adjustment`, and `node_adjustments`.
-- Sites:
-  - `checker/comptime_validation.rs` (10);
-  - `mir.rs` (7);
-  - `closure_uses.rs` (5);
-  - `checked.rs` (17);
-  - the 20 checker `ParamValue` builders.
-- Waits for Redesign D's plan, which decides whether the checker keeps
-  `ComptimeApplication` and `ComptimeDisplay` as lifted functions at all.
+C2o covers changes of different kinds, so it lands in five parts:
+
+| Part | Content | Entry |
+|---|---|---|
+| S1 | Compile-time tests as op fields (`ComptimeConditional`, `ComptimeCondition`, `ComptimeIteration`) | R2723, landed |
+| S2 | Instance assertions as `ImplicitOp::ParamAssert` (`InstanceAssertion`) | R2723, landed |
+| S3 | `ParamValue` as upstream's `kgen.param.constant`, a `CheckedOp::ParamConstant` | R2782 |
+| S4 | `ComptimeApplication` and `ComptimeDisplay` as ops, then the enum, `CheckedExpr::adjustments`, `NodeFacts::adjustment`, `node_adjustments`, and `Node::adjustments` go | R2783 |
+| S5 | MIR types a wrapper by its own type, not its core's (`Node::ty`, `expr_unconverted`) | R2784 |
+
+The detailed plan for each of S3–S5 is its entry's plan file at the
+repository root (`R2782-…-plan.md`, `R2783-…-plan.md`,
+`R2784-…-plan.md`). Redesign D kept the lifted thunks (`docs/comptime-evaluator-plan.md`
+§Out of scope), so S4 makes a lifted application an op and does not
+remove the lift.
+
+S1 and S2 landed 2026-12-01. `emit-mir` of all 3461 corpus fixtures is
+byte-identical. As built:
+
+- A compile-time test's `Bool` parameter value is the attribute of the op
+  testing it, upstream's `i1` on `hlcf.comptime.if` and
+  `kgen.param.assert`: `CheckedStmtOp::ComptimeIf::values` (one per
+  branch), `CheckedMatchCase::condition_value` (a `comptime match`
+  case's), `CheckedStmtOp::ComptimeAssert::value`, and
+  `CheckedOp::IfExpr::comptime` (`None` for a run-time `hlcf.if`). The
+  seal reads each from the written condition's `comptime_condition`
+  fact, and the `IfExpr` one only where the `comptime_conditional` fact
+  holds.
+- The check records the whole condition's value alone, on the condition
+  as written. The leaf records `check_ct_bool` made, and their propagation
+  through a respelled condition's spellings
+  (`record_condition_through_spellings`), had no reader once the seal
+  read the written condition.
+- `CheckedStmtOp::ComptimeFor::iteration` is the loop's iterator
+  protocol, upstream's `hlcf.comptime.for` attributes, sealed from the
+  written iterable's `comptime_iteration` fact. MIR's
+  `request_applications` requests its `initial` where the walk reaches
+  the core of the iterable's construction, the node that held it, so the
+  lifted functions keep their order.
+- HIR's `ComptimeIf` and `ComptimeAssert` carry the values, not the
+  condition nodes, which MIR never lowered; `ComptimeFor` carries the
+  iteration beside its iterable. `CheckedTables::comptime_arms_taken`
+  reads the values.
+- An instance assertion is `ImplicitOp::ParamAssert { value, message }`,
+  wrapped innermost over the node, one per assertion in application
+  order, as the pin's folded builtin body emits `kgen.param.assert` ahead
+  of the op. It keeps its operand's value where it lies
+  (`ImplicitOp::is_use`), so the node's category, place, and `held` are
+  its operand's. MIR's `Node::new` folds it onto its operand's handle as
+  it folds the other where-it-lies wrappers, and `expr_unconverted` emits
+  the `comptime.assert`s ahead of the op (`Node::assertions`), where the
+  adjustment loop emitted them.
+- The package format is `mojito-package 315`.
 
 ## Order
 
@@ -922,7 +958,8 @@ byte-identical. As built:
   `materialized` fields.
 - C2j depends on nothing. C2m follows it, C2k follows it and C2c, and C2l
   follows it and C2i.
-- C2o is last.
+- C2o is last, as the chain S1/S2 (R2723) → S3 (R2782) → S4 (R2783) →
+  S5 (R2784).
 - The two chains touch different lowering entry points (`entry.rs` and
   `calls.rs` for wrapping, `expr_call.rs` and `mlir_op.rs` for
   replacing), so they can interleave.

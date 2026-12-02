@@ -464,6 +464,7 @@ impl RewriteTypes for ImplicitOp {
             Self::Truthy(call) => call.rewrite_types(rewrite),
             Self::Construct(conversion) => conversion.rewrite_types(rewrite),
             Self::ReadReference { reference } => reference.rewrite_types(rewrite),
+            Self::ParamAssert { value, message: _ } => value.rewrite_types(rewrite),
             Self::IndexOf { method: _ }
             | Self::MaterializeTemporary(_)
             | Self::Borrow { mutable: _ }
@@ -493,12 +494,6 @@ impl RewriteTypes for ReflectedFieldStep {
 impl RewriteTypes for SemanticAdjustment {
     fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
         match self {
-            Self::ComptimeCondition { value } | Self::InstanceAssertion { value, message: _ } => {
-                value.rewrite_types(rewrite);
-            }
-            Self::ComptimeIteration(f0) => {
-                f0.rewrite_types(rewrite);
-            }
             Self::ComptimeDisplay { sequence } => {
                 sequence.rewrite_types(rewrite);
             }
@@ -515,7 +510,6 @@ impl RewriteTypes for SemanticAdjustment {
                 value.rewrite_types(rewrite);
                 literal_target.rewrite_types(rewrite);
             }
-            Self::ComptimeConditional => {}
         }
     }
 }
@@ -716,13 +710,16 @@ impl RewriteTypes for CheckedOp {
                 target: _,
                 value: _,
             }
-            | Self::IfExpr {
+            | Self::TString { parts: _, raw: _ } => {}
+            Self::IfExpr {
                 cond: _,
                 then_branch: _,
                 else_branch: _,
                 result: _,
+                comptime,
+            } => {
+                comptime.rewrite_types(rewrite);
             }
-            | Self::TString { parts: _, raw: _ } => {}
         }
     }
 }
@@ -989,10 +986,32 @@ impl RewriteTypes for CheckedStmtOp {
             Self::ComptimeAssert {
                 cond: _,
                 message: _,
+                value,
                 denotes,
                 fails: _,
             } => {
+                value.rewrite_types(rewrite);
                 denotes.rewrite_types(rewrite);
+            }
+            Self::ComptimeIf {
+                branches: _,
+                values,
+                orelse: _,
+            } => {
+                values.rewrite_types(rewrite);
+            }
+            Self::ComptimeFor {
+                var: _,
+                iter: _,
+                body: _,
+                iteration,
+            } => {
+                iteration.rewrite_types(rewrite);
+            }
+            Self::ComptimeMatch { anchor: _, cases } => {
+                for case in cases {
+                    case.condition_value.rewrite_types(rewrite);
+                }
             }
             Self::VarDecl {
                 name: _,
@@ -1006,19 +1025,6 @@ impl RewriteTypes for CheckedStmtOp {
                 invalidations: _,
             }
             | Self::SetPlace { place: _, value: _ }
-            | Self::ComptimeIf {
-                branches: _,
-                orelse: _,
-            }
-            | Self::ComptimeFor {
-                var: _,
-                iter: _,
-                body: _,
-            }
-            | Self::ComptimeMatch {
-                anchor: _,
-                cases: _,
-            }
             | Self::If {
                 branches: _,
                 orelse: _,

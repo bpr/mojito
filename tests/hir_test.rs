@@ -287,17 +287,18 @@ fn a_comptime_if_is_one_comptime_if_op() {
         .iter()
         .filter_map(|instruction| match instruction {
             HirInstr::ComptimeIf {
-                conds,
+                values,
                 arms,
                 orelse,
-            } => Some((conds, arms, orelse)),
+            } => Some((values, arms, orelse)),
             _ => None,
         })
         .collect();
-    let [(conds, arms, orelse)] = ops.as_slice() else {
+    let [(values, arms, orelse)] = ops.as_slice() else {
         panic!("expected one `comptime if` op");
     };
-    assert_eq!(conds.len(), 2);
+    assert_eq!(values.len(), 2);
+    assert!(values.iter().all(Option::is_some));
     assert_eq!(arms.len(), 2);
     for region in arms.iter().chain([*orelse]) {
         assert!(matches!(last_term(&c, region), Terminator::ComptimeYield));

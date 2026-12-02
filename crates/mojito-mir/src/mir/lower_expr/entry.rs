@@ -25,20 +25,18 @@ impl<'a> Flatten<'a> {
         self.with_statement_loans(|this| this.condition_value(this.handle(expression)))
     }
 
-    /// A compile-time test's `Bool` parameter value, the `i1` attribute
-    /// its `hlcf.comptime.if` or `kgen.param.assert` takes, as the checker
-    /// recorded it on the condition
-    /// ([`Self::comptime_condition_value_of`]). A condition with no record
-    /// is the explicit boundary: the check records every one.
+    /// A compile-time test's `Bool` parameter value `value`, the `i1`
+    /// attribute its `hlcf.comptime.if` or `kgen.param.assert` takes, as
+    /// the check recorded it on the test's op ([`Self::comptime_test_value`]).
+    /// A test with no value is the explicit boundary: the check records
+    /// every one.
     pub(in crate::mir) fn comptime_condition(
         &mut self,
-        expression: &'a mojito_hir::hir::HirExpr,
+        value: Option<&mojito_types::param_expr::ParamExpr>,
     ) -> Const {
-        self.with_statement_loans(|this| {
-            let node = this.handle(expression);
-            this.comptime_condition_value_of(node)
-                .unwrap_or_else(|| this.unrecorded_comptime_condition())
-        })
+        value
+            .and_then(|value| self.comptime_test_value(value))
+            .unwrap_or_else(|| self.unrecorded_comptime_condition())
     }
 
     /// The boundary a compile-time test the check recorded no value for
@@ -75,28 +73,6 @@ impl<'a> Flatten<'a> {
         name: &str,
     ) -> String {
         name_spelling(&self.slots, &self.vars, node).unwrap_or_else(|| name.to_owned())
-    }
-
-    /// The `Bool` parameter value the checker recorded for the compile-time
-    /// test `expression`, the `i1` attribute its `hlcf.comptime.if` takes: a
-    /// [`Const::Bool`] once closed, else a [`Const::Param`]. A binder it
-    /// names that no enclosing declaration is, a fact carried from an
-    /// earlier discovery round under an overload-qualified symbol, is
-    /// respelled as the enclosing declaration's of that spelling.
-    pub(in crate::mir) fn comptime_condition_value_of(
-        &self,
-        expression: Node<'a>,
-    ) -> Option<Const> {
-        let value = expression
-            .adjustments()
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::ComptimeCondition { value } => {
-                    Some(value)
-                }
-                _ => None,
-            })?;
-        self.comptime_test_value(value)
     }
 
     /// The `Bool` parameter value `value` of a compile-time test as its
@@ -201,10 +177,11 @@ impl<'a> Flatten<'a> {
             }
             ImplicitOp::Truthy(_) => self.condition_value(e),
             // A handle folds a temporary's slot, a borrow, a copy, an
-            // uncopied load, an argument's passing, and a reference
-            // result's read onto its operand ([`Node::new`]), whose
+            // uncopied load, an argument's passing, a reference result's
+            // read, and an assertion onto its operand ([`Node::new`]), whose
             // consumer applies each.
             ImplicitOp::MaterializeTemporary(_)
+            | ImplicitOp::ParamAssert { .. }
             | ImplicitOp::ReadReference { .. }
             | ImplicitOp::Borrow { .. }
             | ImplicitOp::Copy

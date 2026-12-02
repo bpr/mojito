@@ -8,6 +8,25 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A compile-time test's `Bool` parameter value is now an attribute of the
+  op that tests it, as upstream's `hlcf.comptime.if` and
+  `kgen.param.assert` take it, not an adjustment on its condition: a
+  `comptime if`'s per-branch `values`, a `comptime match` case's
+  `condition_value`, a `comptime assert`'s `value`, and a
+  parameter-valued conditional expression's `IfExpr::comptime`. A
+  `comptime for`'s iterator protocol is its loop op's `iteration`, as
+  upstream's `hlcf.comptime.for` carries it, and HIR's compile-time ops
+  carry the values rather than the condition nodes. A builtin's
+  per-instance assertion (the implicit `Bool` to `SIMD` mask conversion's
+  one-lane `comptime assert`, a `pop` op's verifier over a symbolic dtype)
+  is an `ImplicitOp::ParamAssert` node ahead of the op it guards, as the
+  pin's folded builtin body emits `kgen.param.assert` before the call. The
+  check records only a whole condition's value, on the condition as
+  written. The adjustments `ComptimeConditional`, `ComptimeCondition`,
+  `ComptimeIteration`, and `InstanceAssertion` are gone; `emit-mir` of the
+  whole corpus is unchanged. The package format is `mojito-package 315`
+  (R2723).
+
 - A slice literal is now one expression, `ExprKind::SliceLiteral`, an
   operand of its subscript as upstream's `SliceLiteralNode` is: `xs[a:b]`
   is an `Index` whose index is the literal, and a positional or keyword

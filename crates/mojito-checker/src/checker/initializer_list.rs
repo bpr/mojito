@@ -347,13 +347,6 @@ impl Checker {
         construction: Expr,
         ty: &Ty,
     ) -> Result<(), TypeError> {
-        let value = self
-            .record_at(expression.source_span())
-            .comptime_condition
-            .clone();
-        if let Some(value) = value {
-            self.record_condition_through_spellings(&construction, &value);
-        }
         let node = self
             .emitter
             .borrow_mut()

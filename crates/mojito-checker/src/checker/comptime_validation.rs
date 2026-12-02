@@ -1330,12 +1330,11 @@ impl Checker {
     /// `conforms_to(T, Copyable)`, a `TypeList` proposition, a predicate
     /// alias), or an ordinary `Bool` expression over compile-time bindings
     /// (a `comptime for` variable, a `Bool` parameter). It is typed, never
-    /// evaluated: selection is the elaborator's. Every leaf under
-    /// `not`/`and`/`or`, and the whole condition, is recorded on its span
-    /// (`SemanticAdjustment::ComptimeCondition`) for the MIR branch: a leaf
-    /// the constraint compiler does not close — an application, a `Bool`
-    /// binding — is its parameter expression compared with `True`
-    /// ([`Self::evaluated_condition`]). What is recorded is the
+    /// evaluated: selection is the elaborator's. The whole condition is
+    /// recorded on its span, for the seal to install as the attribute of the
+    /// op testing it: a leaf the constraint compiler does not close — an
+    /// application, a `Bool` binding — is its parameter expression compared
+    /// with `True` ([`Self::evaluated_condition`]). What is recorded is the
     /// condition's `Bool` parameter value, the one `i1` attribute upstream's
     /// `hlcf.comptime.if` takes, composed leaf by leaf
     /// ([`Self::check_ct_bool`]). The constraint the condition compiles to
@@ -1359,7 +1358,7 @@ impl Checker {
         let _position = self.comptime_position();
         let inlined = self.inline_local_comptime_values(cond);
         let condition = self.check_ct_bool(&inlined, test)?;
-        self.record_comptime_condition(cond, &condition);
+        self.record_at(cond.source_span()).comptime_condition = Some(condition.value.clone());
         Ok(condition)
     }
 
@@ -1528,24 +1527,6 @@ impl Checker {
         }
     }
 
-    /// Record the `Bool` parameter value `value` of a compile-time test at
-    /// `cond` and at each spelling the check gave it: a condition the check
-    /// respelled (`Cur.lowers` over a type alias `Cur`, then the alias's own
-    /// member read) reaches HIR as its last spelling, which holds the
-    /// value.
-    pub(super) fn record_condition_through_spellings(&self, cond: &Expr, value: &ParamExpr) {
-        let mut spelled = Some(cond.clone());
-        while let Some(expression) = spelled {
-            self.record_at(expression.source_span()).comptime_condition = Some(value.clone());
-            spelled = self.spelled_construction(&expression);
-        }
-    }
-
-    /// Record `condition`'s value as the compile-time reading of `cond`.
-    fn record_comptime_condition(&self, cond: &Expr, condition: &CompiledCondition) {
-        self.record_condition_through_spellings(cond, &condition.value);
-    }
-
     /// Whether `operand` of a comparison is a parameter value whose builtin
     /// operators fold at compile time: an integer or `Bool` literal, or a
     /// `Bool` or integral scalar (`Int`, `UInt8`, ...) parameter value,
@@ -1698,7 +1679,6 @@ impl Checker {
                             .map_err(param_error)?,
                     }
                 };
-                self.record_comptime_condition(cond, &condition);
                 return Ok(condition);
             }
             // An application of an undeclared name (`TriviallyCopyable[Int]`)
@@ -1736,12 +1716,10 @@ impl Checker {
                         test.context()
                     ))
                 })?;
-                let condition = CompiledCondition {
+                Ok(CompiledCondition {
                     constraint: self.fold_closed_constraint(constraint),
                     value,
-                };
-                self.record_comptime_condition(cond, &condition);
-                Ok(condition)
+                })
             }
             Err(constraint_error) => match self.expect_evaluated_bool(cond, test) {
                 Ok(()) => self.evaluated_condition(cond, test),
@@ -1816,12 +1794,10 @@ impl Checker {
                 test.context()
             ))
         })?;
-        let condition = CompiledCondition {
+        Ok(CompiledCondition {
             constraint: self.fold_closed_constraint(condition.constraint),
             value: condition.value,
-        };
-        self.record_comptime_condition(cond, &condition);
-        Ok(condition)
+        })
     }
 
     /// The application of the function lifted for the `Bool(x)` conversion

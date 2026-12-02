@@ -750,17 +750,6 @@ impl<'a> Node<'a> {
         self.selected_callee()?.raise_conversion.as_deref().cloned()
     }
 
-    /// Whether this conditional expression's condition is a parameter
-    /// value, so it lowers as `hlcf.comptime.if`.
-    pub(super) fn comptime_conditional(self) -> bool {
-        self.adjustments().iter().any(|adjustment| {
-            matches!(
-                adjustment,
-                mojito_checked::checked::SemanticAdjustment::ComptimeConditional
-            )
-        })
-    }
-
     /// The type this node materializes its literal operand to, and the
     /// operand ([`ImplicitOp::Materialize`]).
     pub(super) fn literal_materialization(self) -> Option<(&'a Ty, Self)> {

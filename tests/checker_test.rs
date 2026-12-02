@@ -4028,12 +4028,9 @@ fn parameter_valued_conditions_mark_their_conditionals_comptime() {
     let source = "def is_zero(n: Int) -> Bool:\n    return n == 0\n\ndef pick[flag: Bool, n: Int]() -> Int:\n    var a = 1 if flag else 2\n    var b = 3 if n > 0 else 4\n    var c = 5 if is_zero(n) else 6\n    var d = 7 if flag and n > 0 else 8\n    return a + b + c + d\n\ndef main():\n    print(pick[True, 1]())\n";
     let checked = checked_with_std(source).expect("check");
     let marked: Vec<bool> = own_expressions(&checked)
-        .filter(|expression| matches!(expression.op, mojito::checked::CheckedOp::IfExpr { .. }))
-        .map(|expression| {
-            expression
-                .adjustments
-                .iter()
-                .any(|adjustment| matches!(adjustment, SemanticAdjustment::ComptimeConditional))
+        .filter_map(|expression| match &expression.op {
+            mojito::checked::CheckedOp::IfExpr { comptime, .. } => Some(comptime.is_some()),
+            _ => None,
         })
         .collect();
     assert_eq!(marked, [true, true, false, false]);

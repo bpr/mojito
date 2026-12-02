@@ -28,6 +28,7 @@ use crate::checked::{
 };
 use mojito_ast::ast::BindingMode;
 use mojito_common::token::{SourceSpan, Span, SyntaxId};
+use mojito_types::param_expr::ParamExpr;
 use mojito_types::types::TyArg;
 use std::cell::RefCell;
 
@@ -630,6 +631,22 @@ impl<'a> Seal<'a> {
                     }
                 }),
             },
+            CheckedOp::IfExpr {
+                cond,
+                then_branch,
+                else_branch,
+                result,
+                ..
+            } => CheckedOp::IfExpr {
+                cond: *cond,
+                then_branch: *then_branch,
+                else_branch: *else_branch,
+                result: *result,
+                comptime: facts
+                    .comptime_conditional
+                    .then(|| self.comptime_condition(*cond))
+                    .flatten(),
+            },
             CheckedOp::Compare { first, rest, .. } => CheckedOp::Compare {
                 first: *first,
                 rest: rest.clone(),
@@ -833,6 +850,7 @@ impl<'a> Seal<'a> {
             CheckedStmtOp::ComptimeAssert { cond, message, .. } => CheckedStmtOp::ComptimeAssert {
                 cond: *cond,
                 message: *message,
+                value: self.comptime_condition(*cond),
                 denotes: message.and_then(|message| {
                     self.expression_facts(message)
                         .comptime_value
@@ -845,8 +863,18 @@ impl<'a> Seal<'a> {
                 branches: self.branches(branches),
                 orelse: optional(orelse),
             },
-            CheckedStmtOp::ComptimeIf { branches, orelse } => CheckedStmtOp::ComptimeIf {
+            CheckedStmtOp::ComptimeIf {
+                branches, orelse, ..
+            } => CheckedStmtOp::ComptimeIf {
                 branches: self.branches(branches),
+                values: branches
+                    .iter()
+                    .map(|(condition, _)| {
+                        condition
+                            .boolean()
+                            .and_then(|cond| self.comptime_condition(cond))
+                    })
+                    .collect(),
                 orelse: optional(orelse),
             },
             CheckedStmtOp::While { cond, body, orelse } => CheckedStmtOp::While {
@@ -854,10 +882,13 @@ impl<'a> Seal<'a> {
                 body: self.spliced(body),
                 orelse: optional(orelse),
             },
-            CheckedStmtOp::ComptimeFor { var, iter, body } => CheckedStmtOp::ComptimeFor {
+            CheckedStmtOp::ComptimeFor {
+                var, iter, body, ..
+            } => CheckedStmtOp::ComptimeFor {
                 var: var.clone(),
                 iter: *iter,
                 body: self.spliced(body),
+                iteration: self.expression_facts(*iter).comptime_iteration.clone(),
             },
             CheckedStmtOp::Match { cases, .. } => {
                 let plan = facts.match_plan.as_ref();
@@ -922,6 +953,13 @@ impl<'a> Seal<'a> {
             CheckedStmtOp::Scope(body) => CheckedStmtOp::Scope(self.spliced(body)),
             op => op.clone(),
         }
+    }
+
+    /// The `Bool` parameter value the check recorded for the compile-time
+    /// test whose condition is the emitted node `slot`: the `i1` attribute
+    /// of the op testing it.
+    fn comptime_condition(&self, slot: CheckedNodeId) -> Option<ParamExpr> {
+        self.expression_facts(slot).comptime_condition.clone()
     }
 
     fn expression_facts(&self, slot: CheckedNodeId) -> &'a NodeFacts {
@@ -991,14 +1029,16 @@ impl<'a> Seal<'a> {
             .enumerate()
             .map(|(index, case)| {
                 let (commands, reads) = Self::case_program(plan, index);
+                let condition = plan
+                    .and_then(|plan| plan.conditions.get(index).copied())
+                    .flatten();
                 CheckedMatchCase {
                     pattern: case.pattern.clone(),
                     commands,
                     reads,
                     guard: case.guard.filter(|_| !comptime),
-                    condition: plan
-                        .and_then(|plan| plan.conditions.get(index).copied())
-                        .flatten(),
+                    condition,
+                    condition_value: condition.and_then(|cond| self.comptime_condition(cond)),
                     body: self.spliced(&case.body),
                     unreachable: plan
                         .and_then(|plan| plan.unreachable.get(index).copied())
@@ -1857,6 +1897,7 @@ mod tests {
                     reads: Vec::new(),
                     guard: None,
                     condition: None,
+                    condition_value: None,
                     body: vec![body_slot],
                     unreachable: false,
                 }],
@@ -2060,6 +2101,7 @@ mod tests {
                 then_branch: then_slot,
                 else_branch: else_slot,
                 result: ResultConvention::Direct,
+                comptime: None,
             },
             Vec::new(),
         );

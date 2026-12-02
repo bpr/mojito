@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2782**.
+Next free ID: **R2785**.
 
 ## Ordered Work
 
@@ -10526,38 +10526,71 @@ new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
-- [ ] **R2723 Compile-time tests and constants are adjustments, and
-  `SemanticAdjustment` still exists**
+- [ ] **R2782 A parameter-value read is still an adjustment beside its
+  syntax op, where upstream emits `kgen.param.constant`**
 
-  A parameter constant, a compile-time `if` or assertion's value, a
-  `comptime for` range, a lifted display or application, and an instance
-  assertion are the last seven adjustments. Upstream's are
-  `hlcf.comptime.if`, `kgen.param.assert`, and parameter-constant ops.
-  - The lever (plan C2o):
-    - a `ParamConstant` op;
-    - compile-time value fields on `IfExpr` and the `if`/`for`/`assert`
-      statement ops;
-    - a `ParamAssert` op.
-  - Deletes `ParamValue`, `ComptimeConditional`, `ComptimeCondition`,
-    `ComptimeIteration`, `ComptimeDisplay`, `ComptimeApplication`, and
-    `InstanceAssertion`.
+  `Ts.length`, `len(Ts)`, a module constant read at run time, and a field
+  chain of a compile-time binding keep their `Identifier`/`Member`/call op
+  and carry `SemanticAdjustment::ParamValue`. Upstream's `IREmitter`
+  materializes such a value as one `ParamConstantOp` with no operands.
+  - The lever (`docs/implicit-operations-plan.md` §C2o, slice S3):
+    `DecidedOp::ParamConstant { value, literal_target }` in the
+    `NodeFacts::operation` slot, installed as
+    `CheckedOp::ParamConstant`.
+  - Builders: `record_param_read` (`origins/actuals.rs`) and its ten
+    callers, `mlir_op.rs`, and `record_element_index`
+    (`comptime_validation.rs`).
+  - Readers: `mir.rs` (`recorded_param_value`, `param_value`,
+    `name_place_root`, `value_binder_node`), `mir/facts.rs`
+    (`recorded_value`, `param_literal_target`, `constant_param_value`),
+    their callers in `calls.rs`, `lower_stmt.rs`, `expr.rs`, and
+    `expr_access.rs`, and `closure_uses.rs`.
+  - Reword R788's "makes each read a `ParamValue`".
+  - Acceptance: the `emit-mir` sweep of the corpus is numbering-only.
+  - Plan: `R2782-a-parameter-value-read-is-still-plan.md` (repository root).
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R2783 Lifted applications and display bindings are still
+  adjustments, and `SemanticAdjustment` still exists**
+
+  A compile-time expression the check lifts to a thunk carries
+  `ComptimeApplication`, and a local display binding's value carries
+  `ComptimeDisplay`. Upstream composes the first into a
+  `kgen.param.constant` of a `#pop.apply`, and the second is the alias
+  op's attribute.
+  - The lever (§C2o, slice S4): `ParamConstant`'s `lifted` operand,
+    pushed outermost by the seal, and `CheckedStmtOp::Comptime`'s
+    `display`.
+  - Producers: `record_lifted_applications`, `record_display_binding`,
+    and the seal's `spelled_construction`, `apply_spelled`, `lifted`,
+    `Outermost`, and `outermost`.
+  - Readers: `request_applications`, `lifted_application`, `applied`,
+    `lower_comptime_binding`, `closure_uses::lifted_function` and
+    `lifted_parameters`, and `tests/hir_test.rs`.
   - Then deletes `SemanticAdjustment`, `CheckedExpr::adjustments` and its
-    encoding attribute, `NodeFacts::adjustment`, and `node_adjustments`.
-  - With them goes MIR's reading of an implicit operation's facts and
-    type off its operand (`Node::adjustments` and `Node::ty` through
-    `Node::core`, and `expr_unconverted` lowering the core), which keeps
-    MIR unchanged while the operand's remaining facts are adjustments.
-  - Sites:
-    - `checker/comptime_validation.rs` (10);
-    - `mir.rs` (7);
-    - `checked/closure_uses.rs` (5);
-    - `checked.rs` (17);
-    - the checker's 20 `ParamValue` builders.
-  - Planned because Redesign D decides whether the lifted applications
-    stay as lifted functions.
-  - Depends on R2709, R2710, R2711, R2712, R2713, R2714, R2715, R2716,
-    R2717, R2718, R2719, R2720, R2721, and R2722, which delete every
-    other variant. Also on R1422, which deletes `SliceDescriptors`.
+    encoding attribute, `NodeFacts::adjustment`, `node_adjustments`,
+    `Node::adjustments`, and the `src/lib.rs` re-export, and corrects
+    R2623's "`SemanticAdjustment::UninitStorage*` records".
+  - Acceptance: the `emit-mir` sweep is numbering-only.
+  - Plan: `R2783-lifted-applications-and-display-bindings-are-plan.md` (repository root).
+  - Depends on R2782.
+  - Model: Opus, Planned.
+
+- [ ] **R2784 MIR types an implicit operation by its core's type**
+
+  `Node::ty` reads `Node::core`'s checked type, so a conversion's node
+  answers its source's type, and `expr_unconverted` lowers the core of
+  whatever node it is given. Upstream types each op by its own result.
+  - The lever (§C2o, slice S5): `Node::ty` returns the node's own type,
+    and each caller that meant the source asks for `unconverted()` or
+    `core()` by name.
+  - About 110 `.ty()` calls in `crates/mojito-mir/src`, audited by the
+    `emit-mir` sweep.
+  - Delete the forwarding notes in `docs/implicit-operations-plan.md` and
+    in `Node::ty`'s doc.
+  - Plan: `R2784-mir-types-an-implicit-operation-by-plan.md` (repository root).
+  - Depends on R2783.
   - Model: Opus, Planned.
 
 - [ ] **R2396 Pre-check auto-parameterization reads an origin binder by

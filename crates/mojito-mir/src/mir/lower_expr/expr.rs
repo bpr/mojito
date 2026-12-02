@@ -61,22 +61,14 @@ impl<'a> Flatten<'a> {
     /// lowered.
     pub(in crate::mir) fn expr_unconverted(&mut self, node: Node<'a>) -> Reg {
         let node = node.core();
-        // The `comptime assert`s of the builtin dunders and constructors
-        // `node` applies, for each reached instance to judge.
-        for adjustment in node.adjustments() {
-            if let mojito_checked::checked::SemanticAdjustment::InstanceAssertion {
+        // The `kgen.param.assert`s of the builtins `node` applies, ahead of
+        // its op, for each reached instance to judge.
+        for (value, message) in node.assertions() {
+            let value = self.comptime_condition(Some(value));
+            self.emit(MirInstr::ComptimeAssert {
                 value,
-                message,
-            } = adjustment
-            {
-                let value = self
-                    .comptime_test_value(value)
-                    .unwrap_or_else(|| self.unrecorded_comptime_condition());
-                self.emit(MirInstr::ComptimeAssert {
-                    value,
-                    message: Some(Const::Str(message.clone())),
-                });
-            }
+                message: Some(Const::Str(message.to_owned())),
+            });
         }
         if let Some(value) = self
             .literal_or_name(node)

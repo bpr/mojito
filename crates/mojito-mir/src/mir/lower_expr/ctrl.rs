@@ -282,13 +282,12 @@ impl<'a> Flatten<'a> {
     /// How conditional expression `node` tests `cond`: by the parameter
     /// condition the elaborator decides, or by its run-time `Bool`.
     fn arm_test(&mut self, node: Node<'a>, cond: Node<'a>) -> ArmTest {
-        if node.comptime_conditional() {
-            ArmTest::Comptime(
-                self.comptime_condition_value_of(cond)
-                    .unwrap_or_else(|| self.unrecorded_comptime_condition()),
-            )
-        } else {
-            ArmTest::Run(self.condition_value(cond))
+        match node.op() {
+            CheckedOp::IfExpr {
+                comptime: Some(value),
+                ..
+            } => ArmTest::Comptime(self.comptime_condition(Some(value))),
+            _ => ArmTest::Run(self.condition_value(cond)),
         }
     }
 

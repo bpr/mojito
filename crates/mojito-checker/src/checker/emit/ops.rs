@@ -202,6 +202,7 @@ impl Ops<'_> {
                 then_branch: self.expr(then_branch)?,
                 else_branch: self.expr(else_branch)?,
                 result: ResultConvention::Direct,
+                comptime: None,
             },
             ExprKind::Compare { first, rest } => CheckedOp::Compare {
                 first: self.expr(first)?,
@@ -283,6 +284,7 @@ impl Ops<'_> {
                 CheckedStmtOp::ComptimeAssert {
                     cond: self.expr(cond)?,
                     message: Some(self.expr(message)?),
+                    value: None,
                     denotes: None,
                     fails: false,
                 }
@@ -317,6 +319,7 @@ impl Ops<'_> {
             StmtKind::Assert { .. } => CheckedStmtOp::Pass,
             StmtKind::ComptimeIf { branches, orelse } => CheckedStmtOp::ComptimeIf {
                 branches: self.branches(branches)?,
+                values: Vec::new(),
                 orelse: self.optional_block(orelse.as_deref())?,
             },
             StmtKind::If { branches, orelse } => CheckedStmtOp::If {
@@ -327,10 +330,12 @@ impl Ops<'_> {
                 var: var.clone(),
                 iter: self.expr(iter)?,
                 body: self.block(body)?,
+                iteration: None,
             },
             StmtKind::ComptimeAssert { cond, message } => CheckedStmtOp::ComptimeAssert {
                 cond: self.expr(cond)?,
                 message: self.optional(message.as_ref())?,
+                value: None,
                 denotes: None,
                 fails: false,
             },
@@ -566,6 +571,7 @@ impl Ops<'_> {
                     reads: Vec::new(),
                     guard: self.optional(case.guard.as_ref())?,
                     condition: None,
+                    condition_value: None,
                     body: self.block(&case.body)?,
                     unreachable: false,
                 })

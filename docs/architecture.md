@@ -1122,8 +1122,10 @@ HIR, MIR, and VM do not need to carry special semantics for most of them. A
 `comptime if` and a `comptime for` in a generic `def`'s body are the
 exceptions, the constructs that cross the waist as themselves. The template
 keeps a `comptime if`, the checker types every arm with the binders symbolic
-and records each condition's `Bool` parameter value
-(`SemanticAdjustment::ComptimeCondition`), HIR and MIR lower it as the
+and records each condition's `Bool` parameter value, which the seal installs
+as the op's attribute (`CheckedStmtOp::ComptimeIf::values`,
+`CheckedMatchCase::condition_value`, `CheckedStmtOp::ComptimeAssert::value`,
+`CheckedOp::IfExpr::comptime`), HIR and MIR lower it as the
 `ComptimeIf` region op (`hlcf.comptime.if`), every value first, then one
 region per arm, each value the `i1` attribute upstream's op takes — a
 `Bool` constant or a parameter expression over the function's binders
@@ -1148,7 +1150,7 @@ evaluated leaf is the expression its truthiness test reads. A leaf the one
 builder does not read is an explicit checker error. The constraint the
 check also compiles never crosses the waist: it is the knowledge the arm
 assumes. MIR mints no function for a condition
-(`Flatten::comptime_condition_value_of` reads the recorded value, the
+(`Flatten::comptime_condition` reads the op's value into the
 `values` of `ComptimeIf` and the `value` of `ComptimeAssert`; a `comptime
 for` stop test's value is its sequence's `has_next`); the
 elaborator evaluates an application on the VM
@@ -1201,8 +1203,8 @@ handoff carries `CheckedStmtOp::ComptimeMatch` with each case's
 (`hir::Lower::comptime_match`), so MIR and below see only the existing op.
 The template keeps every `comptime for` in a generic body, as upstream keeps its
 parameter `for` (`comptime/elab.rs::elaborated_stmt`): the checker types the body
-once and records how the loop iterates
-(`SemanticAdjustment::ComptimeIteration`). Every iterable — a collection
+once and records how the loop iterates, the loop op's attributes
+(`CheckedStmtOp::ComptimeFor::iteration`). Every iterable — a collection
 display, a display binding, a module constant, an application, `range(...)`,
 a value pack, a reflected field-name list — is iterated by upstream's
 iterator protocol (`Checker::check_comptime_iterator_for`,
@@ -6468,7 +6470,7 @@ site through, so no mode keeps a narrower list of its own.
 MIR lowering builds `and`/`or`, conditional expressions, comparison
 chains, and comprehensions as `If`/`Loop`, each region one block (a
 conditional expression whose condition the checker found a parameter value,
-`SemanticAdjustment::ComptimeConditional`, is a `ComptimeIf` with results,
+`CheckedOp::IfExpr::comptime`, is a `ComptimeIf` with results,
 as upstream's `IfElseOpNode` emits `hlcf.comptime.if`), and every MIR
 phase reads those region ops: the VM runs them as they stand, and Pliron's
 `lower/regions.rs` is the only lowering to blocks, as upstream's

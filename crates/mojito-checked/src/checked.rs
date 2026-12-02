@@ -758,6 +758,20 @@ pub enum ImplicitOp {
     /// consumes, else an owned value taken out of its storage. The value
     /// keeps its operand's type and place.
     Consume { by_address: bool },
+    /// Upstream's `kgen.param.assert` of a builtin the operand applies,
+    /// judged per reached instance, ahead of the operand's own op: the
+    /// `comptime assert` of a builtin `SIMD` dunder or constructor's body
+    /// as the pin folds it inline at the call (the implicit `Bool` to
+    /// `SIMD[DType.bool, n]` conversion's one-lane assertion), or a `pop`
+    /// op's verifier over a dtype still a parameter. `value` is the
+    /// assertion's `Bool` parameter value, its `i1` attribute, and
+    /// `message` the string it fails with. A compile-time position folds
+    /// the application and drops it, so the check records none there. The
+    /// value is its operand's, where it lies.
+    ParamAssert {
+        value: mojito_types::param_expr::ParamExpr,
+        message: String,
+    },
 }
 
 impl ImplicitOp {
@@ -777,15 +791,17 @@ impl ImplicitOp {
             | Self::Read { .. }
             | Self::Retain
             | Self::Consume { .. }
-            | Self::ReadReference { .. } => None,
+            | Self::ReadReference { .. }
+            | Self::ParamAssert { .. } => None,
         }
     }
 
     /// Whether the operation denotes its operand's value where it lies,
     /// so the node keeps its operand's category and place: a borrow, a
     /// copy, an uncopied load, a temporary's slot, how a call passes an
-    /// argument, or a reference result's referent. MIR lowers each where
-    /// its consumer takes the operand.
+    /// argument, a reference result's referent, or an assertion ahead of
+    /// the operand. MIR lowers each where its consumer takes the operand,
+    /// and an assertion where the operand's own op is lowered.
     pub const fn is_use(&self) -> bool {
         matches!(
             self,
@@ -797,6 +813,7 @@ impl ImplicitOp {
                 | Self::Retain
                 | Self::Consume { .. }
                 | Self::ReadReference { .. }
+                | Self::ParamAssert { .. }
         )
     }
 }
@@ -1404,22 +1421,6 @@ pub enum TransferVerdict {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
 pub enum SemanticAdjustment {
-    /// A conditional expression whose condition is a parameter value:
-    /// lowering builds upstream's `hlcf.comptime.if`, its condition the
-    /// recorded `ComptimeCondition`'s value, so the elaborator keeps the
-    /// live arm alone.
-    ComptimeConditional,
-    /// A compile-time test's `Bool` parameter value over the binders in
-    /// scope, the `i1` attribute upstream's `hlcf.comptime.if` and
-    /// `kgen.param.assert` take: MIR carries it on the branch or the
-    /// assertion, and the elaborator decides it per instance.
-    ComptimeCondition {
-        value: mojito_types::param_expr::ParamExpr,
-    },
-    /// A `comptime for` iterable the checker compiled as a range over the
-    /// binders in scope, recorded on the iterable: MIR carries it on the
-    /// loop header, and the elaborator unrolls it.
-    ComptimeIteration(Box<ComptimeIteration>),
     /// The display a local `comptime` binding of a template body holds
     /// (`comptime L = [n, n + 1]`), typed and not closed by the check. The
     /// binding has no runtime form: MIR lifts the display as a function
@@ -1462,17 +1463,6 @@ pub enum SemanticAdjustment {
         /// is used (`SIMD[dt, w](1) * K`): upstream's implicit literal
         /// conversion applies at the use, and the alias stays the literal.
         literal_target: Option<Ty>,
-    },
-    /// The `comptime assert` of the builtin `SIMD` dunder or constructor
-    /// this node applies (`__lt__`'s `Self.length == 1`, or the implicit
-    /// `Bool` to `SIMD[DType.bool, n]` conversion's), judged per reached
-    /// instance. A compile-time position folds the application and drops
-    /// it, so the check records none there. `value` is the assertion's
-    /// `Bool` parameter value, the `i1` attribute upstream's
-    /// `kgen.param.assert` takes, and `message` the string it fails with.
-    InstanceAssertion {
-        value: mojito_types::param_expr::ParamExpr,
-        message: String,
     },
 }
 
@@ -1952,11 +1942,16 @@ pub enum CheckedOp {
     /// A conditional expression. Its `result` is [`ResultConvention::Direct`]
     /// when the check proved it register-passable, so the arms yield it as
     /// the `if`'s value, as upstream's `mergeCValuesAcrossIfLikeOp` does.
+    /// `comptime` is the `Bool` parameter value of a parameter-valued
+    /// condition, the `i1` attribute of upstream's `hlcf.comptime.if`, so
+    /// the elaborator keeps the live arm alone; `None` for a run-time
+    /// `hlcf.if` on `cond`'s value.
     IfExpr {
         cond: CheckedNodeId,
         then_branch: CheckedNodeId,
         else_branch: CheckedNodeId,
         result: ResultConvention,
+        comptime: Option<mojito_types::param_expr::ParamExpr>,
     },
     /// A chained comparison `a < b < c`, and the dunder each link calls,
     /// in link order, as the check selected it: each link is its lone
@@ -2608,11 +2603,13 @@ impl CheckedOp {
                 then_branch,
                 else_branch,
                 result,
+                comptime,
             } => Self::IfExpr {
                 cond: map.expression(*cond),
                 then_branch: map.expression(*then_branch),
                 else_branch: map.expression(*else_branch),
                 result: *result,
+                comptime: comptime.clone(),
             },
             Self::Compare { first, rest, links } => Self::Compare {
                 first: map.expression(*first),
@@ -3061,18 +3058,30 @@ pub enum CheckedStmtOp {
         /// materialization of it.
         denotes: Option<mojito_types::param_expr::ParamExpr>,
     },
+    /// `comptime if`, upstream's `hlcf.comptime.if`: `values` holds each
+    /// branch's `Bool` parameter value, in branch order, the `i1` attribute
+    /// its case takes, which the elaborator decides per instance (`None`
+    /// for a condition the check recorded no value for).
     ComptimeIf {
         branches: Vec<(CheckedCondition, Vec<CheckedStmtId>)>,
+        values: Vec<Option<mojito_types::param_expr::ParamExpr>>,
         orelse: Option<Vec<CheckedStmtId>>,
     },
+    /// `comptime for`, upstream's `hlcf.comptime.for`: `iteration` is the
+    /// iterator protocol the check stepped the construction spelled for
+    /// `iter` by, the loop op's attributes, which the elaborator unrolls
+    /// (`None` for an iterable the check recorded no protocol for).
     ComptimeFor {
         var: String,
         iter: CheckedNodeId,
         body: Vec<CheckedStmtId>,
+        iteration: Option<Box<ComptimeIteration>>,
     },
-    /// `comptime assert cond[, message]`: the condition's node carries its
-    /// [`SemanticAdjustment::ComptimeCondition`], judged per instance by the
-    /// elaborator. `denotes` is the parameter expression the message's node
+    /// `comptime assert cond[, message]`, upstream's `kgen.param.assert`:
+    /// `value` is the condition's `Bool` parameter value, the op's `i1`
+    /// attribute, judged per instance by the elaborator (`None` for a
+    /// condition the check recorded no value for). `denotes` is the
+    /// parameter expression the message's node
     /// denotes, its constant or the application of the function lifted for
     /// it, which the elaborator evaluates for an instance the assertion
     /// fails. `fails` is the check's verdict that the condition folds to
@@ -3082,6 +3091,7 @@ pub enum CheckedStmtOp {
     ComptimeAssert {
         cond: CheckedNodeId,
         message: Option<CheckedNodeId>,
+        value: Option<mojito_types::param_expr::ParamExpr>,
         denotes: Option<mojito_types::param_expr::ParamExpr>,
         fails: bool,
     },
@@ -3257,7 +3267,10 @@ impl CheckedStmtOp {
                 .iter()
                 .filter_map(|method| Some(method.default.as_ref()?.body.as_slice()))
                 .collect(),
-            Self::ComptimeIf { branches, orelse } | Self::If { branches, orelse } => branches
+            Self::ComptimeIf {
+                branches, orelse, ..
+            }
+            | Self::If { branches, orelse } => branches
                 .iter()
                 .flat_map(|(condition, body)| {
                     condition
@@ -3465,9 +3478,11 @@ impl CheckedStmtOp {
             },
             Self::ComptimeIf {
                 branches: arms,
+                values,
                 orelse,
             } => Self::ComptimeIf {
                 branches: branches(map, arms),
+                values: values.clone(),
                 orelse: optional_block(map, orelse),
             },
             Self::If {
@@ -3477,19 +3492,27 @@ impl CheckedStmtOp {
                 branches: branches(map, arms),
                 orelse: optional_block(map, orelse),
             },
-            Self::ComptimeFor { var, iter, body } => Self::ComptimeFor {
+            Self::ComptimeFor {
+                var,
+                iter,
+                body,
+                iteration,
+            } => Self::ComptimeFor {
                 var: var.clone(),
                 iter: map.expression(*iter),
                 body: block(map, body),
+                iteration: iteration.clone(),
             },
             Self::ComptimeAssert {
                 cond,
                 message,
+                value,
                 denotes,
                 fails,
             } => Self::ComptimeAssert {
                 cond: map.expression(*cond),
                 message: message.map(|message| map.expression(message)),
+                value: value.clone(),
                 denotes: denotes.clone(),
                 fails: *fails,
             },
@@ -3994,6 +4017,10 @@ pub struct CheckedMatchCase {
     /// its tests and its guard, recorded as a `comptime if` condition is;
     /// none for a runtime case and for one that always matches.
     pub condition: Option<CheckedNodeId>,
+    /// The `Bool` parameter value of `condition`, the `i1` attribute
+    /// upstream's `hlcf.comptime.if` takes for the case: none when the case
+    /// has no compile-time condition or the check recorded no value for it.
+    pub condition_value: Option<mojito_types::param_expr::ParamExpr>,
     pub body: Vec<CheckedStmtId>,
     /// Whether earlier cases cover every value the case matches: it is
     /// checked, and sealed unreached, as upstream's `hlcf.unreachable`.
@@ -4051,6 +4078,7 @@ impl CheckedMatchCase {
             reads,
             guard,
             condition,
+            condition_value: self.condition_value.clone(),
             body,
             unreachable: self.unreachable,
         }
@@ -5012,21 +5040,23 @@ impl CheckedTables {
             .map_or(body, |last| &body[..=last])
     }
 
-    /// Which arms of a `comptime if` over `branches` some instance can take,
-    /// each branch's in order and then the else arm's. A condition the check
-    /// closed decides its arm before lowering, as `LowerSemanticCF`'s
+    /// Which arms of a `comptime if` whose branch conditions have the
+    /// parameter `values` some instance can take, each branch's in order
+    /// and then the else arm's. A condition the check closed decides its
+    /// arm before lowering, as `LowerSemanticCF`'s
     /// `markRegionDeadDueToConstantCond` does: one closed `False` is dead,
     /// and one closed `True` leaves every later arm dead. An arm over open
     /// conditions stays for the elaborator.
     pub fn comptime_arms_taken(
-        &self,
-        branches: &[(CheckedCondition, Vec<CheckedStmtId>)],
+        values: &[Option<mojito_types::param_expr::ParamExpr>],
     ) -> (Vec<bool>, bool) {
         let mut decided = false;
-        let taken = branches
+        let taken = values
             .iter()
-            .map(|(cond, _)| {
-                let closed = self.closed_comptime_condition(cond);
+            .map(|value| {
+                let closed = value
+                    .as_ref()
+                    .and_then(mojito_types::param_expr::ParamExpr::as_bool);
                 let taken = !decided && closed != Some(false);
                 decided |= closed == Some(true);
                 taken
@@ -5135,7 +5165,9 @@ impl CheckedTables {
                 }
             }
             CheckedStmtOp::If { branches, orelse }
-            | CheckedStmtOp::ComptimeIf { branches, orelse } => {
+            | CheckedStmtOp::ComptimeIf {
+                branches, orelse, ..
+            } => {
                 for (condition, body) in branches {
                     for node in condition.expressions() {
                         self.walk_expression(node, visit);
@@ -5230,8 +5262,12 @@ impl CheckedTables {
                     self.body_ends_block(orelse)
                         && branches.iter().all(|(_, body)| self.body_ends_block(body))
                 }),
-                CheckedStmtOp::ComptimeIf { branches, orelse } => {
-                    let (taken, orelse_taken) = self.comptime_arms_taken(branches);
+                CheckedStmtOp::ComptimeIf {
+                    branches,
+                    values,
+                    orelse,
+                } => {
+                    let (taken, orelse_taken) = Self::comptime_arms_taken(values);
                     branches
                         .iter()
                         .zip(taken)
@@ -5242,19 +5278,6 @@ impl CheckedTables {
                                 .is_some_and(|orelse| self.body_ends_block(orelse)))
                 }
                 _ => false,
-            })
-    }
-
-    /// The `Bool` a `comptime if` condition folds to over no parameter, read
-    /// from the value the check recorded on it, on the node its truthiness
-    /// test applies to.
-    fn closed_comptime_condition(&self, cond: &CheckedCondition) -> Option<bool> {
-        self.expression(self.core(cond.boolean()?))?
-            .adjustments
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                SemanticAdjustment::ComptimeCondition { value } => value.as_bool(),
-                _ => None,
             })
     }
 
@@ -6389,7 +6412,9 @@ pub(crate) fn expression_node(
 }
 
 /// The implicit operations the check's `facts` at a node apply to its
-/// value, innermost first: a reference result's referent, read through
+/// value, innermost first: the `kgen.param.assert` of each builtin the node
+/// applies, ahead of its own op, in application order; a reference
+/// result's referent, read through
 /// the reference its call returns; a literal's materialization; then the hidden
 /// slot a borrowed temporary is held in; then an uncopied compile-time
 /// load, a copy, or a borrow of the value; then an `@implicit` constructor's
@@ -6448,7 +6473,16 @@ pub(crate) fn implicit_ops(facts: &NodeFacts) -> Vec<ImplicitOp> {
         .reference_result
         .clone()
         .map(|reference| ImplicitOp::ReadReference { reference });
-    read.into_iter()
+    let assertions = facts
+        .instance_assertions
+        .iter()
+        .flatten()
+        .map(|(value, message)| ImplicitOp::ParamAssert {
+            value: value.clone(),
+            message: message.clone(),
+        });
+    assertions
+        .chain(read)
         .chain(materialization)
         .chain(temporary)
         .chain(load)
@@ -6604,22 +6638,17 @@ pub(crate) fn spelled_construction(
 }
 
 /// Give the node of a spelled sugar's construction what the sugar's
-/// `facts` record of its use, and the sugar's `lifted` lift. A `comptime
-/// for` steps the construction it spells. A binding the sugar initializes
-/// is initialized by its construction.
+/// `facts` record of its use, and the sugar's `lifted` lift. A binding the
+/// sugar initializes is initialized by its construction.
 pub(crate) fn apply_spelled(
     constructed: &mut CheckedExpr,
     facts: &NodeFacts,
     lifted: Option<SemanticAdjustment>,
 ) {
-    let loops = facts
-        .comptime_iteration
-        .iter()
-        .map(|iteration| SemanticAdjustment::ComptimeIteration(iteration.clone()));
     if constructed.binding_ty.is_none() {
         constructed.binding_ty.clone_from(&facts.binding_ty);
     }
-    constructed.adjustments.extend(loops.chain(lifted));
+    constructed.adjustments.extend(lifted);
 }
 
 /// A call's compile-time parameters as the binder `binding` laid out its
@@ -6872,20 +6901,6 @@ fn map_ids(map: &mut dyn NodeMap, ids: &[CheckedNodeId]) -> Vec<CheckedNodeId> {
 /// in the order lowering applies them.
 fn node_adjustments(facts: &NodeFacts) -> Vec<SemanticAdjustment> {
     let mut adjustments = Vec::new();
-    if facts.comptime_conditional {
-        adjustments.push(SemanticAdjustment::ComptimeConditional);
-    }
-    if let Some(value) = &facts.comptime_condition {
-        adjustments.push(SemanticAdjustment::ComptimeCondition {
-            value: value.clone(),
-        });
-    }
-    for (value, message) in facts.instance_assertions.iter().flatten() {
-        adjustments.push(SemanticAdjustment::InstanceAssertion {
-            value: value.clone(),
-            message: message.clone(),
-        });
-    }
     if let Some(operation) = facts.adjustment.as_deref() {
         adjustments.push(operation.clone());
         if let SemanticAdjustment::ComptimeApplication {
@@ -7042,7 +7057,8 @@ node_facts! {
         /// See [`CheckedStmtOp::For`]'s `protocol`.
         iteration_protocol: Box<IterationProtocol>,
         /// The protocol a `comptime for` steps the construction spelled
-        /// for its iterable by (`seq.__iter__()`).
+        /// for its iterable by (`seq.__iter__()`), recorded on the iterable
+        /// as written ([`CheckedStmtOp::ComptimeFor`]'s `iteration`).
         comptime_iteration: Box<ComptimeIteration>,
         /// See [`CheckedSubscriptLValue::WriteBack`].
         subscript_write_back: Box<CheckedSubscriptWriteBack>,
@@ -7108,15 +7124,16 @@ node_facts! {
         /// ([`ImplicitOp::Borrow`]).
         reference_value_use: bool,
         rebind_assertion: RebindAssertion,
-        /// The `Bool` parameter value of a compile-time test or one of its
-        /// leaves ([`SemanticAdjustment::ComptimeCondition`]), beside the
-        /// leaf's own operation record: a bare name keeps its parameter
-        /// value.
+        /// The `Bool` parameter value of a compile-time test's condition,
+        /// which the seal installs as its op's attribute
+        /// ([`CheckedStmtOp::ComptimeIf`]'s `values`,
+        /// [`CheckedStmtOp::ComptimeAssert`]'s `value`,
+        /// [`CheckedMatchCase::condition_value`], [`CheckedOp::IfExpr`]'s
+        /// `comptime`), beside the condition's own operation record.
         comptime_condition: mojito_types::param_expr::ParamExpr,
-        /// The `comptime assert`s of the builtin dunders and constructors
-        /// the occurrence applies, in application order, each its `Bool`
-        /// parameter value and message
-        /// ([`SemanticAdjustment::InstanceAssertion`]).
+        /// The `comptime assert`s of the builtins the occurrence applies, in
+        /// application order, each its `Bool` parameter value and message
+        /// ([`ImplicitOp::ParamAssert`]).
         instance_assertions: Vec<(mojito_types::param_expr::ParamExpr, String)>,
         /// What the binder of a call or type application bound each bracket
         /// argument to, keyed by declaration: an attribute for a
@@ -7193,6 +7210,9 @@ node_facts! {
         register_passable_consume,
         /// See [`ResultConvention`].
         indirect_result,
+        /// A conditional expression whose condition is a parameter value:
+        /// the seal installs its condition's value as the op's `comptime`
+        /// ([`CheckedOp::IfExpr`]).
         comptime_conditional,
         /// An instance method called through its type with the receiver as
         /// its first argument (`List[Int].__len__(xs)`, current Mojo's

@@ -144,17 +144,13 @@ impl CheckedTables {
     /// iteration on.
     pub fn comptime_loop_index(&self, id: CheckedStmtId) -> Option<LoopIndex> {
         let node = self.statement(id)?;
-        let CheckedStmtOp::ComptimeFor { iter, .. } = &node.op else {
+        let CheckedStmtOp::ComptimeFor {
+            iteration: Some(iteration),
+            ..
+        } = &node.op
+        else {
             return None;
         };
-        let iteration = self
-            .expression(*iter)?
-            .adjustments
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                SemanticAdjustment::ComptimeIteration(iteration) => Some(iteration),
-                _ => None,
-            })?;
         Some(LoopIndex::of(iteration, node.binding))
     }
 

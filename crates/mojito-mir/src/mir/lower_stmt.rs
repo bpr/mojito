@@ -220,11 +220,14 @@ impl<'a> Flatten<'a> {
                 });
             }
             HirInstr::ComptimeIf {
-                conds,
+                values,
                 arms,
                 orelse,
             } => {
-                let values = conds.iter().map(|c| self.comptime_condition(c)).collect();
+                let values = values
+                    .iter()
+                    .map(|value| self.comptime_condition(value.as_ref()))
+                    .collect();
                 let arms = arms.iter().map(|arm| self.hir_region(arm)).collect();
                 let orelse = self.hir_region(orelse);
                 self.emit(MirInstr::ComptimeIf {
@@ -234,8 +237,8 @@ impl<'a> Flatten<'a> {
                     orelse: Box::new(orelse),
                 });
             }
-            HirInstr::ComptimeAssert { cond, message } => {
-                let value = self.comptime_condition(cond);
+            HirInstr::ComptimeAssert { value, message } => {
+                let value = self.comptime_condition(value.as_ref());
                 let message = message.as_ref().map(|message| match message.as_constant() {
                     Some(mojito_types::ct::CtValue::Str(text)) => Const::Str(text.clone()),
                     _ => Const::Param(message.clone()),
@@ -270,11 +273,12 @@ impl<'a> Flatten<'a> {
             }
             HirInstr::ComptimeFor {
                 iter,
+                iteration,
                 binding,
                 body,
                 orelse,
                 ..
-            } => self.lower_comptime_for(iter, *binding, body, orelse),
+            } => self.lower_comptime_for((iter, iteration.as_deref()), *binding, body, orelse),
             // Iterator protocol: compute into a register, then store to the target
             // variable (so the header's branch can read `has_next` as a `UseVar`,
             // and the body binds the loop variable).
@@ -4117,12 +4121,15 @@ impl<'a> Flatten<'a> {
     /// check kept.
     fn lower_comptime_for(
         &mut self,
-        iter: &'a hir::HirExpr,
+        (iter, iteration): (
+            &'a hir::HirExpr,
+            Option<&mojito_checked::checked::ComptimeIteration>,
+        ),
         binding: Option<mojito_types::origin::OwnerId>,
         body: &'a hir::HirRegion,
         orelse: &'a hir::HirRegion,
     ) {
-        let iteration = comptime_iteration(self.checked, iter);
+        let iteration = iteration.cloned();
         let sequence = iteration.clone().map(|iteration| {
             // The variable is an alias of the element over the iterator,
             // which the body's parameter arguments and the thunks lifted in
