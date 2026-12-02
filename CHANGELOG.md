@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The native backend now materializes an integer literal at a multi-lane
+  `SIMD` by converting it at the lane and splatting it, and at a `bool`
+  lane as whether it is nonzero, as the VM does. With
+  `MOJITO_PRE_ELABORATION=0`, `x ** Int(2)` over a
+  `SIMD[DType.float32, 4]` failed natively with "unsupported SIMD element
+  without a scalar type" at `_pow`'s `exp == 2`, and `~` over a `bool`
+  scalar with "integer literal `-1` used as Bool"; both now print what
+  the VM prints (R2785).
 - A construction's spelled origin argument now counts as supplying its
   slot only when it resolves to an origin, as upstream infers a parent
   struct's parameter: one that resolves to none leaves the slot to the

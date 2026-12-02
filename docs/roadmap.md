@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2799**.
+Next free ID: **R2800**.
 
 ## Ordered Work
 
@@ -105,32 +105,44 @@ slice.
   - Probe: the fixture above with `MOJITO_PRE_ELABORATION=0` and
     `--backend pliron`, or `mojito compile --backend pliron --emit ll`,
     whose verifier error lists each failing call.
+  - Probe: `assets/ok/simd_abi_crossings.mojo`,
+    `simd_bitwise_reductions.mojo`, and `simd_dynamic_shuffle.mojo` fail
+    the same way, as does `simd_pow_dunders.mojo` (`llvm.is.fpclass`)
+    once R2799 lands.
   - A pin probe must compile a fresh copy of the source: `mojo` caches
     compilations.
   - Found while landing R2160.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2785 With the pre-elaboration pipeline off, a `SIMD` splat of a
-  rebound scalar reaches Pliron without a scalar lane type**
+- [ ] **R2799 With the pre-elaboration pipeline off, the concrete
+  program keeps the instances only a compile-time application reached**
 
-  With `MOJITO_PRE_ELABORATION=0`, `x ** Int(2)` over a
-  `SIMD[DType.float32, 4]` runs on the VM but fails natively: "unsupported
-  SIMD element without a scalar type" in `SIMD.__pow__`'s
-  `SIMD[exp.dtype, self.length](rebind[Scalar[exp.dtype]](exp))`
-  (`stdlib/std/simd.mojo`), where the pipeline-on run and the pin print
-  `[1.0, 4.0, 9.0, 16.0]`.
-  - `simd_constructor_lane` (`crates/mojito-pliron/src/lower/simd.rs`)
-    finds no concrete scalar type for the lane register, the `rebind`
-    result. With the pipeline on, the passes before the elaborator leave
-    that lane a scalar; find which type the pipeline-off concrete MIR
-    gives the register, and lower the lane as the pin lowers its
-    `Scalar` value, not by re-running those passes.
-  - Present before R2666, which only let the VM elaborate past it.
-  - Probe: `assets/ok/simd_pow_dunders.mojo` with
-    `MOJITO_PRE_ELABORATION=0 --backend pliron`, and the three-line
-    `main` above.
-  - Found while landing R2666 (2026-12-01).
+  With `MOJITO_PRE_ELABORATION=0`, `print(Float64(2) ** Float64(0.5))`
+  runs on the VM but fails natively: "unsupported pointer element layout"
+  in the `__deinit__` of an `Optional` over
+  `def[dtype: DType, width: SIMDLength](SIMD[dtype, width], SIMD[dtype,
+  width]) thin -> SIMD[dtype, width]`, the type of `_pow`'s `comptime
+  hook` (`stdlib/std/simd.mojo`). Upstream runs `EliminateDeadSymbols`
+  straight out of the elaborator (`docs/architecture.md` §Dead symbols),
+  so no compile-time-only instance reaches its backend.
+  - `Compiler::concrete_mir` (`src/compiler.rs`) runs
+    `analysis::eliminate_elaborated_symbols` only with the pipeline on,
+    and Pliron lowers every concrete function it is handed.
+  - Measured 2026-12-02: adding that pruning to the pipeline-off branch
+    removes the failure, and the run then stops at R2167's immarg
+    failure (`llvm.is.fpclass`).
+  - First confirm from a fresh pin `mojo build -O0 --mlir-timing
+    --mlir-timing-display=tree` that the post-elaboration
+    `EliminateDuplicateFunctions` and `EliminateDeadSymbols` run at `-O0`.
+    If they do, run them in the pipeline-off branch, and update
+    `compile_time_only_instances_leave_the_concrete_program` and
+    `identical_instances_merge_into_one` (`tests/compiler_test.rs`),
+    which pin that the switch keeps those instances.
+  - Probe: the one-line `main` above, and `assets/ok/simd_pow_dunders.mojo`,
+    with `MOJITO_PRE_ELABORATION=0 --backend pliron`, reach R2167's
+    failure instead.
+  - Found while landing R2785 (2026-12-02).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

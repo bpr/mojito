@@ -293,16 +293,19 @@ impl FnLowering<'_> {
                 ),
                 self.reg_span(span_reg),
             )),
-            (ExactNum::Int(literal), ScalarTy::Bool | ScalarTy::Ptr(_) | ScalarTy::Dtype) => {
-                Err(self.unsupported(
-                    format!(
-                        "integer literal `{}` used as {}",
-                        literal.as_bigint(),
-                        expected.name()
-                    ),
-                    self.reg_span(span_reg),
-                ))
+            // `#pop.int_literal_convert` at a `bool` lane is whether the
+            // literal is nonzero, as `CtLane::of_int_literal` folds it.
+            (ExactNum::Int(literal), ScalarTy::Bool) => {
+                Ok(self.bool_constant(ctx, !literal.is_zero()))
             }
+            (ExactNum::Int(literal), ScalarTy::Ptr(_) | ScalarTy::Dtype) => Err(self.unsupported(
+                format!(
+                    "integer literal `{}` used as {}",
+                    literal.as_bigint(),
+                    expected.name()
+                ),
+                self.reg_span(span_reg),
+            )),
         }
     }
 

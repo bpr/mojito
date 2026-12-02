@@ -677,16 +677,20 @@ impl FnLowering<'_> {
     ) -> Result<(), PlironError> {
         // A vector storage converts the literal at its lane and splats it,
         // as `#pop.int_literal_convert` at a `!kgen.simd<w, dt>` folds.
-        if let Some((dtype, width)) = simd_dims(target_ty)
-            && let Some(width) = usize::try_from(width).ok().filter(|width| *width > 1)
-        {
-            return self.lower_make_simd(ctx, dest, dtype, width, &[value]);
-        }
-        let target = match storage_simd(target_ty).as_ref().map(Ty::kind) {
-            Some(kind) if kind.is_int() => ScalarTy::Int,
-            Some(kind) if kind.is_uint() => ScalarTy::UInt,
-            Some(kind) if kind.is_float64() => ScalarTy::Float64,
-            Some(ty) if let Some(dtype) = scalar_simd_dtype(ty) => ScalarTy::of_dtype(dtype),
+        let vector = simd_dims(target_ty).and_then(|(dtype, width)| {
+            usize::try_from(width)
+                .ok()
+                .filter(|width| *width > 1)
+                .map(|width| (dtype, width))
+        });
+        let target = match (vector, storage_simd(target_ty).as_ref().map(Ty::kind)) {
+            (Some((dtype, _)), _) => ScalarTy::of_dtype(dtype),
+            (None, Some(kind)) if kind.is_int() => ScalarTy::Int,
+            (None, Some(kind)) if kind.is_uint() => ScalarTy::UInt,
+            (None, Some(kind)) if kind.is_float64() => ScalarTy::Float64,
+            (None, Some(ty)) if let Some(dtype) = scalar_simd_dtype(ty) => {
+                ScalarTy::of_dtype(dtype)
+            }
             _ => {
                 return Err(
                     self.unsupported_reg(format!("literal materialization to `{target_ty}`"), dest)
@@ -700,7 +704,15 @@ impl FnLowering<'_> {
             )
         })?;
         let constant = self.materialize_exact(ctx, &literal, target, dest)?;
-        self.reg_values.insert(dest.0, constant);
+        match vector {
+            Some((dtype, width)) => {
+                let splat = self.simd_splat_value(ctx, constant, width, dest);
+                self.simd_store_vector(ctx, dest, dtype, width, splat);
+            }
+            None => {
+                self.reg_values.insert(dest.0, constant);
+            }
+        }
         Ok(())
     }
 
