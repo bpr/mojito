@@ -23,7 +23,8 @@
 #   still answers `unsafe_free`, and the rest are not yet declared
 #   (R2495, R2496).
 # - the `ref base` overload of `_get_ref_with_unsafe_interior_origin`: its
-#   pointer origin is a place of inferred mutability (R2499).
+#   body's `comptime res_origin = origin_of(base)...` reads `origin_of` as
+#   a compile-time value (R2392).
 # - `unsafe_as_noalias` and `_as_origin_superset`: `where O.contains[…]`
 #   (R2381); `unsafe_dangling`: the plugin hook.
 # - `NicheStorage`, `write_niche`, `isa_niche`, the `DevicePassable`

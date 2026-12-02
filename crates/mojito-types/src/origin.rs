@@ -723,9 +723,11 @@ impl Origin {
     /// `mutability`. `None` for an origin no pointer holds (an unbound
     /// slot, a projection other than interior tags and a trailing
     /// `._subtree` below a binder or the receiver, a union with a binder or
-    /// receiver member) and for a mutability its origin contradicts: a
-    /// place under a symbolic one, the static origin under any but
-    /// immutable, an untracked or unsafe-any origin under any but its own.
+    /// receiver member) and for a mutability its origin contradicts: the
+    /// static origin under any but immutable, an untracked or unsafe-any
+    /// origin under any but its own. A place holds any mutability: below a
+    /// `ref` parameter it is the parameter's binder's (`origin_of(x.a)` in
+    /// `def g[m: Bool, //, o: Origin[mut=m]](ref[o] x: S)` is at `m`).
     #[must_use]
     pub fn canonical_pointer_parts(&self, mutability: Mutability) -> Option<(Self, Mutability)> {
         let held = || (self.clone(), mutability);
@@ -743,12 +745,7 @@ impl Origin {
                 inner.canonical_pointer_parts(mutability)
             }
             Self::Union(members) => members.iter().all(concrete_union_member).then(held),
-            // A place below a bare `ref` argument has the argument's
-            // implicit mutability, which each call binds.
-            Self::Place(_) => (mutability.known().is_some()
-                || matches!(mutability, Mutability::Param(binder) if binder.is_reference_binder()))
-            .then(held),
-            Self::Param(_) | Self::SelfParam => Some(held()),
+            Self::Place(_) | Self::Param(_) | Self::SelfParam => Some(held()),
             Self::Projected(base, path) => {
                 let projection = path
                     .strip_suffix(&[OriginSeg::Subtree])
@@ -1723,10 +1720,6 @@ mod tests {
         for mutable in [false, true] {
             let mutability = Mutability::of(mutable);
             canonical.push((
-                place(1, &[OriginSeg::Field("a".into()), OriginSeg::Subtree]),
-                mutability,
-            ));
-            canonical.push((
                 Origin::mut_cast(Origin::Static, LitOriginMut::Known(mutable)),
                 mutability,
             ));
@@ -1734,6 +1727,10 @@ mod tests {
             canonical.push((Origin::UnsafeAny { mutable }, mutability));
         }
         for mutability in [Mutability::Mutable, Mutability::Immutable, symbolic] {
+            canonical.push((
+                place(1, &[OriginSeg::Field("a".into()), OriginSeg::Subtree]),
+                mutability,
+            ));
             for base in [Origin::Param(id), Origin::SelfParam] {
                 canonical.push((base.clone(), mutability));
                 for path in projections {
@@ -1757,7 +1754,6 @@ mod tests {
         );
         for (origin, mutability) in [
             (Origin::Unbound, Mutability::Immutable),
-            (place(1, &[]), symbolic),
             (Origin::Static, Mutability::Mutable),
             (Origin::Untracked { mutable: true }, Mutability::Immutable),
             (
@@ -1901,7 +1897,7 @@ mod tests {
         );
         assert_eq!(
             place(1, &[]).canonical_pointer_parts(binder_mutability),
-            None
+            Some((place(1, &[]), binder_mutability))
         );
     }
 

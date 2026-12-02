@@ -1266,6 +1266,7 @@ assets/ok/ref_binding_projected_field_offset.mojo	main	exe-differential	sanitize
 assets/ok/ref_binding_temporary_source.mojo	main	exe-differential	sanitized
 assets/ok/ref_binding_to_pointer_reads_pointer.mojo	main	exe-differential	sanitized
 assets/ok/ref_clause_binder_body_origin.mojo	main	exe-differential	sanitized
+assets/ok/ref_clause_field_pointer_mut_binder.mojo	main	exe-differential	sanitized
 assets/ok/ref_clause_handle_mut_binder.mojo	main	exe-differential	sanitized
 assets/ok/ref_clause_self_origin_in_signature.mojo	main	exe-differential	sanitized
 assets/ok/ref_keyword_constructor_keeps_owner.mojo	main	exe-differential	sanitized

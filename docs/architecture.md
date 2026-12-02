@@ -3872,8 +3872,8 @@ origin_of(self)]`) takes the same mutability (`Checker::argument_mutability`
 through `pointer_origin_arg` and `bound_origin_mutability`), so a read
 `self` method returns a read-only pointer; a call rebases the pointer's
 origin onto the receiver but keeps a fixed `mut`, and rebinds only a bare
-`ref self`'s reference binder to the receiver's
-(`Checker::rebase_self_place_pointer`). Outside the declaring method, an
+`ref self`'s reference binder to the receiver's, a field of a declared
+`ref[o]` argument's being `o`'s (`Checker::rebase_self_place_pointer`). Outside the declaring method, an
 instance's own governed `mut=` argument, closed or a caller's `$origin_mut`
 read, binds its origin binder's `mut` at substitution
 (`StructInfo::instance_substitution`), as upstream's instance carries it, so
@@ -4371,8 +4371,9 @@ pointer's `!lit.ref` record (`TyKind::pointer_lit_ref`, or
 asks the `Origin` and `Mutability` themselves:
 `Origin::canonical_pointer_parts` is the one rule saying which origin and
 `mut` a pointer holding them is spelled with (a known cast over non-static
-storage is that storage at the cast's mutability; `holdable_by_pointer`
-asks only whether one exists), which the decode, `Ty::new`'s canonical
+storage is that storage at the cast's mutability, and a place holds any
+mutability, a field below a `ref[o]` parameter or receiver its binder's;
+`holdable_by_pointer` asks only whether one exists), which the decode, `Ty::new`'s canonical
 fold, the bracket, the origin-binding solvers, coercion, the type display,
 and the specialization-key respell all ask;
 `Origin::binder_projection` is the origin binder a pointer origin is rooted
@@ -4411,7 +4412,9 @@ compiler's pointer type is that struct's application
 `Pointer[mut, T, origin, address_space]` in one canonical form
 (`Ty::pointer`, over an `Origin` and a `Mutability`): the `mut` argument
 is a `Bool` or, when an origin binder decides it, that binder's implicit
-`mut` value binder (`Mutability::mut_argument`). `Ty::new` folds every other spelling into it,
+`mut` value binder (`Mutability::mut_argument`), which a construction
+records even where a declared `mut=` binder reads it, as for a place
+below a `ref[o]` parameter (`Checker::constructed_type`). `Ty::new` folds every other spelling into it,
 `TyKind::pointer_lit_ref` reads its arguments back as the `RefTy` it is
 built from, and `Ty::pointer_from_lit_ref` builds the canonical pointer back
 from one (through `Ty::new`'s fold); an application no pointer holds

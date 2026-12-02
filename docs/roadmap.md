@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2808**.
+Next free ID: **R2809**.
 
 ## Ordered Work
 
@@ -145,6 +145,35 @@ slice.
   - Found while landing R2785 (2026-12-02).
   - Depends on nothing.
   - Model: Opus, Not Planned.
+
+- [ ] **R2808 A struct instance over a pointer at a function's origin
+  binder is spelled two ways, so concrete MIR fails to verify**
+
+  `var q = List[Pointer[Int, o]]()` in `def k[m: Bool, //, o:
+  Origin[mut=m]](ref[o] x: Int)` stops at the post-elaboration verifier,
+  where the pin prints `1` after `q.append(Pointer(to=x))`.
+  - The caller's slot is `List$mono$TPointer$Int[Pointer[Int, origin#1]]`:
+    the binder kept, the nested pointer's `mut` slot erased.
+  - The constructor's result is
+    `List$mono$TPointer$Vfalse$Int[Pointer[Int, ImmStaticOrigin]]`: the
+    callee instance's `T` binding with its origin erased
+    (`Bindings::erase_origins`, `mono.rs`) and `mut` closed `false`.
+  - Lever: settle which spelling an instance keys by when a type argument
+    names the caller's origin binder, and spell the caller's register
+    types that way too. R2167 asks the same question for a pointer an
+    `ImmStaticOrigin` decides.
+  - Probe: the line above, and the same with a bare `o: Origin`.
+  - Probe: `var q: Optional[Pointer[Int, o]] = None` in `def k[o:
+    Origin](ref[o] x: Int)`, and over `Pointer[Int, origin_of(x.a)]` in
+    `def g(ref x: S)` or under a declared `ref[xo] x: S`, each with
+    `print(q.__bool__())`. The pin prints `False`.
+  - The pin rejects the same `Optional` over
+    `origin_of(x)._get_owned_interior["e"]` in `def f(ref x: Int)` with
+    "use of a never-initialized interior reference", so that is no pass
+    target.
+  - Found while landing R2499 (2026-12-02).
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
 
 - [ ] **R2777 A module constant the check lifts is classified by its
   spelling, not by the typing that binds it**
@@ -3234,65 +3263,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on R2371, R2807.
   - Model: Fable, Not Planned.
 
-- [ ] **R2499 A pointer over a place below a `ref` parameter of inferred
-  mutability is rejected**
-
-  `var q: Optional[Pointer[Int, origin_of(x.a)]] = None` in `def g(ref x:
-  S)` is "the origin origin_of(#323.a) as a pointer's origin", where the
-  pin accepts it.
-  - The place's mutability is the `ref` parameter's binder, and
-    `Origin::canonical_pointer_parts` (`mojito-types/origin.rs`) holds no
-    place under a symbolic `mut`, so a pointer has no form for it.
-  - `origin_of(x)` itself resolves to the binder and is accepted.
-  - Probe: the line above, and the same over
-    `origin_of(x)._get_owned_interior["e"]` in `def f(ref x: Int)`.
-  - Probe: declare upstream's second
-    `Pointer._get_ref_with_unsafe_interior_origin[name](self, ref base:
-    Some[AnyType])` overload verbatim. Then
-    `q.unsafe_ptr()._get_ref_with_unsafe_interior_origin["element"](l)`
-    over two distinct lists, with `s += 5` through the result, prints `12
-    12` for `q[0]` and the result, as at the pin.
-  - A declared `ref[xo] x: S` over `xo: Origin[mut=xm]` has the same gap.
-    The first probe fails the same way under it, since a field of `x`
-    stays a place at `xm`, which `canonical_pointer_parts` rejects. Only
-    the whole parameter reads as `Param(xo)` (`clause_bound_place`,
-    `origins/ref_params.rs`). After R2516 every bare `ref` takes this
-    path.
-  - Probe: `var q: Int = Pointer(to=x.a)` in that declared `def` reports
-    "found Pointer[xm, Int, AddressSpace(SIMDLength(0))]". The origin
-    slot is lost and `xm` sits in the `mut` slot.
-  - Probe: `Cursor(Pointer(to=x.a))` in that `def`, or in a declared
-    `ref[so] self` method over `self.a`, over `struct Cursor[mut: Bool,
-    //, o: Origin[mut=mut]]` holding `Pointer[Int, Self.o]`, is "no
-    constructor overload matches the supplied arguments". The pin prints
-    `Self.mut` as `True` from a `var`.
-  - Probe: `def view[ms: Bool, //, os: Origin[mut=ms]](ref[os] self) ->
-    Span[Int, origin_of(self.items)]`, returning `Span[Int,
-    origin_of(self.items)](unsafe_ptr=self.items.unsafe_ptr(),
-    length=len(self.items))`, fails concrete MIR verification ("binding
-    of Span$mono$Vfalse… to a slot of type Span$mono$Vtrue…"). The pin
-    prints `3 20`. `assets/ok/span_pointer_construction.mojo` with its
-    receiver declared that way fails the same way.
-  - Probe: `assets/ok/pointer_field_view_method_return.mojo`, with
-    `view`'s receiver declared as above, fails MIR verification ("return
-    type names parameter `view_mut` of `ViewType` that no enclosing
-    declaration binds"). The pin prints `1`. So do
-    `pointer_field_view_for_temporary` and `pointer_field_chained_view_call`
-    (`PaneType`'s `m`) declared the same way.
-  - The last two probes reach a field origin through a struct's `mut=`
-    binder rather than a pointer. If either has its own cause, file it
-    separately rather than widening this entry.
-  - Probe: `Pointer(to=self.get())` in
-    `assets/ok/ref_clause_handle_mut_binder.mojo`'s `whole`, over
-    `ref[o] self` with `o: Origin[mut=m]`, is `Immutable` where the pin's
-    is `mut=m`. `inferred_mut_argument` (`origins/subst.rs`) collapses
-    the place's `Param` mutability to `Immutable` for want of the form.
-    No probe observes it until `unsafe_origin_cast`'s
-    `Origin[mut=Self.mut]` is enforced (R1215). Found while landing R2654.
-  - Found while landing R2478 (2026-11-22).
-  - Depends on R2802 (the second probe's tag), R2804 (the first overload).
-  - Model: Fable, Not Planned.
-
 - [ ] **R2384 A named origin whose `mut` is symbolic is rejected**
 
   `S[UntrackedOrigin[mut=m]]()` inside `def f[m: Bool]()` is rejected ("a
@@ -3366,6 +3336,15 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     mutability>, _mlir_origin=<the place's origin>]`; it lowers to
     `struct.create` like any `Origin` value.
   - Probe: the line above in `main` over `var x = 1`.
+  - Probe: declare upstream's second
+    `Pointer._get_ref_with_unsafe_interior_origin[name](self, ref base:
+    Some[AnyType])` overload verbatim in `std/memory/pointer.mojo`. Its
+    body's `comptime res_origin =
+    origin_of(base)._get_owned_interior[name]` stops the library
+    packaging with this error. Then
+    `q.unsafe_ptr()._get_ref_with_unsafe_interior_origin["element"](l)`
+    over two distinct lists, with `s += 5` through the result, prints `12
+    12` for `q[0]` and the result, as at the pin.
   - Found while landing R2344 (2026-11-19).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -11838,6 +11817,10 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     bare `ref` takes the subtree of its place at an immutable cast. A
     declared `ref[o] x` mints `Pointer[Int, o]` and reads `origin_of(x)`
     as `o` since R1300, so the declared binder closes it.
+  - Probe: the same over a field, `var p: Pointer[Int, origin_of(x.a)] =
+    Pointer(to=x.a)` in `def g(ref x: S)`, is "type mismatch" against
+    `ImmOrigin(...)`. Under a declared `ref[o] x` it prints the field,
+    and `p.mut` is `True` on a `var`, as at the pin.
   - Probe: the bundled `List`, `Array`, and `Optional` `__iter__(ref
     self)` and `List.__reversed__` build their iterator's source as
     `Pointer(to=self).unsafe_origin_cast[origin_of(self)]()`. A bare
@@ -11915,12 +11898,9 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Producers' fallbacks: `reference_handle_binder` and
     `FunctionDeclaration::handle_binder` (`mojito-checked/src/declaration.rs`),
     and `argument_mutabilities` (`analysis/inline_parametric.rs`).
-  - Readers: `rebase_self_place_pointer`'s two `is_reference_binder` arms
-    (`method_calls/selection.rs`), `origins/construct.rs` (the
-    `pointer_binding` test and the `$origin_mut` arm of
-    `declared_call_arguments`), `origins/subst.rs` (the bare `ref`
-    argument's place arm), and `canonical_pointer_parts`'s `Place` arm
-    (`mojito-types/src/origin.rs`).
+  - Readers: `rebase_self_place_pointer`'s `is_reference_binder` arm
+    (`method_calls/selection.rs`) and the `$origin_mut` arm of
+    `slot_mutability` (`origins/construct.rs`).
   - Definitions: `REFERENCE_BINDER_BASE`, `reference_binder`, and
     `is_reference_binder` (`mojito-types/src/origin.rs`).
   - Re-express `tests/mir_passes/inline-parametric/bound_iteration.mir`

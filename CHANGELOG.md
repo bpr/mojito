@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A pointer over a field of a declared `ref[o]` parameter or receiver
+  over `o: Origin[mut=m]` is now at `m`, as at the pin. `var p:
+  Pointer[Int, origin_of(x.a)] = Pointer(to=x.a)` failed with "the origin
+  origin_of(...) as a pointer's origin", and `Pointer(to=x.a)` lost its
+  origin slot ("found Pointer[xm, Int, ...]"). Both now check, and
+  `p.mut` reads `True` from a `var` and `False` from a read caller.
+  `Cursor(Pointer(to=self.a))` over `struct Cursor[mut: Bool, //, o:
+  Origin[mut=mut]]` was "no constructor overload matches" and now records
+  `m`. `Span[Int, origin_of(self.items)](unsafe_ptr=self.items.unsafe_ptr(),
+  ...)` failed concrete MIR verification, because the field's
+  `unsafe_ptr()` came back immutable; it now runs (R2499).
 - The bundled `Pointer` now declares upstream's
   `_get_ref_with_unsafe_interior_origin[name, base_origin]()`, which
   vends the pointee as a reference at

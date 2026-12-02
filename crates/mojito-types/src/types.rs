@@ -5925,8 +5925,15 @@ pub fn bind_origin_params<S: std::hash::BuildHasher>(
             },
             fixed => fixed,
         };
-        origin
-            .substitute_params(origins)
+        let substituted = origin.substitute_params(origins);
+        // A place bound under the mutability of a binder this substitution
+        // removes would name that binder, which no longer binds anything.
+        if matches!(substituted, Origin::Place(_))
+            && matches!(bound_mutability, Mutability::Param(binder) if origins.contains_key(&binder.0))
+        {
+            return (origin, own);
+        }
+        substituted
             .canonical_pointer_parts(bound_mutability)
             .unwrap_or((origin, own))
     };

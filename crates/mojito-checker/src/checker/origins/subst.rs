@@ -1273,10 +1273,10 @@ pub(in crate::checker) fn callable_value_argument(
 
 /// The `mut` an `Origin[mut=m]` binder `id` takes bound to `origin`, as
 /// upstream infers `m` from the bound origin's type: a symbolic cast's
-/// own expression, else `binder_mutability`'s answer (a place's storage
-/// never takes a binder's), else the binder the origin is rooted in,
-/// else the mutability the origin alone decides. An unbound slot decides
-/// none.
+/// own expression, else `binder_mutability`'s answer (a place below a
+/// `ref` parameter at that parameter's binder), else the binder the
+/// origin is rooted in, else the mutability the origin alone decides. An
+/// unbound slot decides none.
 fn inferred_mut_argument(
     id: mojito_types::origin::OriginParamId,
     origin: &mojito_types::origin::Origin,
@@ -1292,10 +1292,6 @@ fn inferred_mut_argument(
     }
     let symbolic = origin.uncast().binder_mutability();
     let mutability = match binder_mutability(id, origin) {
-        // A bare `ref` argument's place keeps its implicit binder.
-        Some(Mutability::Param(binder)) if symbolic.is_none() && !binder.is_reference_binder() => {
-            Mutability::Immutable
-        }
         Some(mutability) => mutability,
         None => symbolic.or_else(|| origin.static_mutability().map(Mutability::of))?,
     };

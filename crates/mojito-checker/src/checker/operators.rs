@@ -1197,7 +1197,7 @@ impl Checker {
             // the base, and the first-write rule) replaces the exact-place
             // loan the owned case gets.
             let reference = self.reference_actual(value)?;
-            let held = Mutability::of(reference.mutability == Mutability::Mutable);
+            let held = reference.mutability;
             let (origin, mutability) = match reference.origin {
                 Origin::Place(mut place) => {
                     place.path.push(OriginSeg::Subtree);
@@ -1246,7 +1246,7 @@ impl Checker {
             self.record_at(value.source_span()).reference_value_use =
                 Some(reference.mutability == Mutability::Mutable);
         }
-        let mutability = Mutability::of(self.owner_is_mutable(place.root));
+        let mutability = self.owner_reference_mutability(place.root);
         // A call's reference result is the `!lit.ref` itself, under the
         // origin its callee declares (`p[]` over `Pointer[T, o]` is
         // `ref[o] T`), as upstream's builtin gives an mvalue that already

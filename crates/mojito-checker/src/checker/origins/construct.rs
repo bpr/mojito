@@ -353,14 +353,8 @@ impl ConstructorOriginBindings {
         {
             return Some(Mutability::of(mutable));
         }
-        if let Some((origin, mutability)) = self.pointer_binding(id) {
-            return mutability.known().map(Mutability::of).or_else(|| {
-                (matches!(
-                    origin.projection_base(),
-                    Origin::Param(_) | Origin::SelfParam
-                ) || matches!(mutability, Mutability::Param(binder) if binder.is_reference_binder()))
-                .then_some(mutability)
-            });
+        if let Some((_, mutability)) = self.pointer_binding(id) {
+            return Some(mutability);
         }
         if let Some(mutability) = self.references.get(&id) {
             return Some(*mutability);
@@ -841,6 +835,15 @@ impl Checker {
                                     self.owner_reference_mutability(owner)
                                 })
                             });
+                        // A pointer's `mut` is its canonical form's: the
+                        // mutability binder's own read where one decides it,
+                        // which a place below a `ref[o]` parameter carries.
+                        if name == LangItem::Pointer.linked()
+                            && let Some(mutability @ Mutability::Param(_)) =
+                                self.decided_slot_mutability(origin, bound)
+                        {
+                            return TyArg::expr(mutability.mut_argument());
+                        }
                         TyArg::expr(self.origin_mutability_slot(decl, origin, bound))
                     },
                 )

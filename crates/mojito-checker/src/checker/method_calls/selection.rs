@@ -80,16 +80,9 @@ impl Checker {
             {
                 rebased(Origin::SelfParam, reference.mutability)
             }
-            // A place below a bare `ref` argument keeps its binder's
+            // A place below a `ref` argument keeps its binder's
             // mutability, as the argument's own origin does.
-            place @ Origin::Place(_) if matches!(reference.mutability, Mutability::Param(id) if id.is_reference_binder()) => {
-                rebased(place, reference.mutability)
-            }
-            place @ Origin::Place(_) => rebased(
-                place,
-                Mutability::of(reference.mutability == Mutability::Mutable),
-            ),
-            binder @ Origin::Param(_) => rebased(binder, reference.mutability),
+            origin @ (Origin::Place(_) | Origin::Param(_)) => rebased(origin, reference.mutability),
             _ => ty,
         }
     }

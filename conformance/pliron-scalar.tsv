@@ -1265,6 +1265,7 @@ assets/ok/ref_binding_projected_field_offset.mojo	-	ineligible	no-scalar-entry-s
 assets/ok/ref_binding_temporary_source.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/ref_binding_to_pointer_reads_pointer.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/ref_clause_binder_body_origin.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/ref_clause_field_pointer_mut_binder.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/ref_clause_handle_mut_binder.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/ref_clause_self_origin_in_signature.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/ref_keyword_constructor_keeps_owner.mojo	-	ineligible	no-scalar-entry-shape
