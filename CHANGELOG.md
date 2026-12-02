@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- An initializer whose `out self` refines its result (`out self:
+  Tally[IterableType.IteratorType[o].Element]`) now binds a declared
+  `ref[o]` parameter's origin and `mut=` binder from the argument it lends,
+  as every other construction does. `Tally(xs)` over upstream's
+  `iterable_is_mut`/`iterable_is_origin` pair was rejected with "failed to
+  infer parameter 'iterable_is_mut'", where the pin binds `True` over a
+  `var` and `False` over a temporary (R2651).
 - A `@fieldwise_init` construction converts each argument to its field's
   view type as the synthesized initializer's parameter does, and the
   conversion's result solves the struct's origin binders. `F(bs)` over

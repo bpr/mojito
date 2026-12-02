@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2791**.
+Next free ID: **R2792**.
 
 ## Ordered Work
 
@@ -4436,42 +4436,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2651 A `ref[o]` parameter whose type names no origin binder
-  leaves that binder's `mut=` uninferred in the library's own check**
-
-  Declaring `List.__init__[iterable_is_mut: Bool, iterable_is_origin:
-  Origin[mut=iterable_is_mut], //, IterableType: Iterable](ref[
-  iterable_is_origin] iterable: IterableType, out self)` in
-  `stdlib/std/collections/list.mojo` stops the library from packaging:
-  "invalid call to 'List.__init__': failed to infer parameter
-  'iterable_is_mut'". The pin declares exactly this pair for its bare `ref
-  iterable`.
-  - The failing call is `_exp_taylor`'s `comptime coefficients =
-    List([Scalar[dtype](1.0), …])` (`std/math/math.mojo`), in about forty
-    instances.
-  - At `reject_uninferred_origins`'s caller (`call_inference.rs`) the
-    parameter's pattern is `IterableType`, which names no origin binder,
-    and the call has no place, so `bind_callee_origins` never runs. The
-    `named` search reads parameter types only, never the parameter's `ref`
-    clause.
-  - Unisolated: user copies of the call pass with the declared `List`,
-    over runtime places and literals, as `comptime ws = List([6, 7])`,
-    generic over `dtype`, and as a verbatim copy of `_exp_taylor`. Only
-    the library's own check of `math.mojo` fails.
-  - Lever: find what differs in the library's check (its in-package
-    resolution of `List`, or its generic-body check), then have
-    `resolve_call_params` bind a `ref[o]` parameter's binders from its
-    clause as well as from its type.
-  - Probe: `assets/ok/list_from_iterable.mojo` makes the call at run time.
-    With the library's failure bypassed, a prototype failed it in
-    elaboration ("monomorphization cannot resolve parameter
-    `$iterable_is_mut`").
-  - R2516 declares this pair for every bare `ref`, so the edit is its
-    library's state.
-  - Found while planning R2516 (2026-11-26).
-  - Depends on nothing.
-  - Model: Fable, Not Planned.
-
 - [ ] **R1774 An `@implicit` initializer over a type pack does not
   convert**
 
@@ -5375,6 +5339,36 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
 Track: `comptime`.
 
 Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
+
+- [ ] **R2791 A compile-time application binds no origin `mut=` binder
+  of its callee**
+
+  `comptime r = reads(4)` over `def reads[x_is_mut: Bool, x_is_origin:
+  Origin[mut=x_is_mut], //, T: AnyType](ref[x_is_origin] x: T) -> Bool`,
+  whose body returns `x_is_mut`, fails in elaboration ("parameter
+  `x_is_mut` is read, but an instance that removed it erased its struct
+  argument"), where the pin prints `False`.
+  - Upstream's application binds the callee's whole parameter list.
+    `ParamKind::Apply` carries only the argument view
+    (`ParamDecl::argument_binders`: no origin and no `mut=` binder).
+  - `contract_selection` (`checker/comptime_validation.rs`) builds it by
+    filtering the contract's `instantiated_args`, which hold the solved
+    `mut=` value (`ct_bool(false)`) the run-time call passes.
+  - `Specializer::demand_application` aligns the application with the
+    argument view, so `mutability_arguments` finds the binder undecided
+    and erases it, and the instance fails once its body reads it.
+  - Lever: the application carries each own origin `mut=` binder's solved
+    value, and `demand_application` binds it. The builtin body slots
+    (`binder_slots`) and the lifted-function applications align with the
+    argument view too, so they move with it.
+  - Probe: declaring upstream's `iterable_is_mut`/`iterable_is_origin`
+    pair for `List.__init__`'s `ref iterable`
+    (`stdlib/std/collections/list.mojo`) fails `_exp_taylor`'s `comptime
+    coefficients = List([...])` (`std/math/math.mojo`) this way, so every
+    `exp` instance fails. The check of that call passes since R2651.
+  - Found while landing R2651 (2026-12-02).
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
 
 - [ ] **R2022 A local `comptime` value does not shadow a module type of
   its name in a type annotation**
@@ -11823,7 +11817,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     instance, as `inline_parametric`'s `argument_mutabilities` binds it
     at a caller today (found while landing R2628, 2026-11-27).
   - Found while landing R2375 (2026-11-21).
-  - Depends on R2650, R2651, R2517, R1300, R2652, R2515.
+  - Depends on R2650, R2651, R2517, R1300, R2652, R2515, R2791.
   - Model: Fable, Planned.
 
 - [ ] **R2674 A loop over a temporary iterable leaves its iterator's

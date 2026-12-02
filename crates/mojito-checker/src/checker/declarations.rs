@@ -4651,9 +4651,9 @@ impl Checker {
                 )
                 .and_then(|()| match &sig.refined_self {
                     Some(refined) => {
-                        let bound = patterns
+                        let bound = solve_patterns
                             .iter()
-                            .zip(&arg_tys)
+                            .zip(&solve_actuals)
                             .enumerate()
                             .filter(|(index, _)| Some(*index) != forwarded_index)
                             .map(|(_, (pattern, actual))| (pattern.clone(), actual.clone()))
@@ -6715,6 +6715,9 @@ impl Checker {
     /// result is the refinement. The bracket instance the call spells (or
     /// `constructed`, an alias's) solves the own parameters a refinement
     /// names, and must agree with every position the refinement defines.
+    /// `bound` pairs each argument's solve pattern with its actual as
+    /// [`Self::reference_solve_pairs`] gives them, so a `ref[o]` parameter
+    /// binds `o` and its `mut=` binder from the place it lends.
     fn solve_refined_construction(
         &self,
         name: &str,
