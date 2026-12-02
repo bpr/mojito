@@ -975,10 +975,6 @@ pub struct Checker {
     /// convention (consuming receivers are gated separately), so the result
     /// is never read out as a value.
     borrowed_reference_receivers: RefCell<FactSet<SourceSpan>>,
-    /// Each slice literal's operands (lower, upper, stride), by the
-    /// checker-only argument standing for it while its subscript's overload
-    /// is selected (`synthetic_slice_descriptor`).
-    slice_literals: RefCell<HashMap<SourceSpan, [Option<Expr>; 3]>>,
     /// The instance each construction the checker spelled for an
     /// initializer list or a `type_of` call constructs, by the spelled call,
     /// when no source spelling names it (`It[T]`, `Scalar[dt]`, a raw list's
@@ -1267,7 +1263,6 @@ impl Checker {
             storage_contexts: RefCell::new(FactMap::default()),
             discarded_reference_results: RefCell::new(FactSet::default()),
             borrowed_reference_receivers: RefCell::new(FactSet::default()),
-            slice_literals: RefCell::new(HashMap::new()),
             spelled_instances: RefCell::new(HashMap::new()),
             spelled_initializer_args: RefCell::new(HashMap::new()),
             consumed_parameter_reads: RefCell::new(FactSet::default()),

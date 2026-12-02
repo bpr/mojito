@@ -117,17 +117,19 @@ pub fn subscript_param_args(index: &Expr) -> Vec<ParamArg> {
     }
 }
 
-/// The compile-time arguments a multi-argument subscript spells, a keyword
-/// argument (`plus_one[n=3]`) as a named one. `None` when one is a slice.
+/// The compile-time arguments a multi-argument subscript spells.
+///
+/// A keyword argument (`plus_one[n=3]`) is a named one. `None` when one is
+/// a slice literal, which binds only a run-time `__getitem__` parameter.
 pub fn multi_subscript_param_args(args: &[SubscriptArg]) -> Option<Vec<ParamArg>> {
     args.iter()
         .map(|argument| match argument {
+            _ if argument.value().is_slice_literal() => None,
             SubscriptArg::Index(value) => Some(subscript_param_arg(value)),
             SubscriptArg::Keyword { name, value } => Some(ParamArg::Named {
                 name: name.clone(),
                 value: Box::new(subscript_param_arg(value)),
             }),
-            SubscriptArg::Slice { .. } | SubscriptArg::KeywordSlice { .. } => None,
         })
         .collect()
 }
@@ -1028,33 +1030,37 @@ pub struct KwArg {
     pub value: Expr,
 }
 
-/// One argument inside a multi-dimensional subscript. Slice arguments remain
-/// structured until checking selects their concrete descriptor type.
+/// One argument inside a multi-dimensional subscript: an index
+/// expression, positional or by keyword. A slice literal is one such
+/// expression ([`ExprKind::SliceLiteral`]).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum SubscriptArg {
     Index(Expr),
-    /// `name=value` — a keyword subscript argument (`s[byte=i]`), dispatched
-    /// to a keyword-only `__getitem__`/`__setitem__` parameter, or a keyword
-    /// parameter argument (`Origin[mut=True]`) when the checker classifies
-    /// the bracket's base as a type or callable.
+    /// `name=value` — a keyword subscript argument (`s[byte=i]`,
+    /// `s[byte=a:b]`), dispatched to a keyword-only
+    /// `__getitem__`/`__setitem__` parameter, or a keyword parameter
+    /// argument (`Origin[mut=True]`) when the checker classifies the
+    /// bracket's base as a type or callable.
     Keyword {
         name: String,
         value: Expr,
     },
-    Slice {
-        lower: Option<Box<Expr>>,
-        upper: Option<Box<Expr>>,
-        step: Option<Box<Expr>>,
-    },
-    /// `name=lower:upper[:step]` — a keyword slice argument (`s[byte=a:b]`),
-    /// dispatched like [`SubscriptArg::Keyword`] with the value of the slice
-    /// literal. Read-only, like every keyword subscript.
-    KeywordSlice {
-        name: String,
-        lower: Option<Box<Expr>>,
-        upper: Option<Box<Expr>>,
-        step: Option<Box<Expr>>,
-    },
+}
+
+impl SubscriptArg {
+    /// The argument's index expression.
+    pub const fn value(&self) -> &Expr {
+        match self {
+            Self::Index(value) | Self::Keyword { value, .. } => value,
+        }
+    }
+
+    /// The argument's index expression, mutably.
+    pub const fn value_mut(&mut self) -> &mut Expr {
+        match self {
+            Self::Index(value) | Self::Keyword { value, .. } => value,
+        }
+    }
 }
 
 /// Internal call-AST marker for current Mojo's moved keyword-dictionary
@@ -2220,6 +2226,11 @@ impl Expr {
         )
     }
 
+    /// Whether this is a slice literal ([`ExprKind::SliceLiteral`]).
+    pub const fn is_slice_literal(&self) -> bool {
+        matches!(self.kind, ExprKind::SliceLiteral { .. })
+    }
+
     /// The name this expression is, when it is a bare identifier.
     pub fn identifier(&self) -> Option<&str> {
         match &self.kind {
@@ -2322,7 +2333,9 @@ impl Expr {
     /// `SubscriptNode` before its base is classified.
     pub fn bracket_operands(&self) -> Option<(&Self, Vec<ParamArg>)> {
         match &self.kind {
-            ExprKind::Index { object, index } => Some((object, subscript_param_args(index))),
+            ExprKind::Index { object, index } if !index.is_slice_literal() => {
+                Some((object, subscript_param_args(index)))
+            }
             ExprKind::MultiIndex { object, args } => {
                 Some((object, multi_subscript_param_args(args)?))
             }
@@ -2521,10 +2534,12 @@ pub enum ExprKind {
         first: Box<Expr>,
         rest: Vec<(InfixOp, Expr)>,
     },
-    /// A slice subscript `object[lower:upper:step]`, each bound optional
-    /// (`a[1:2]`, `a[:j]`, `a[::2]`). Supported for lists and strings.
-    Slice {
-        object: Box<Expr>,
+    /// A slice literal `lower:upper:step`, each operand optional (`1:2`,
+    /// `:j`, `::2`): upstream's `SliceLiteralNode`, an operand of the
+    /// subscript that spells it. The check binds it as an initializer of
+    /// its parameter's type `T`, `T(lower, upper, stride,
+    /// __slice_literal__=None)`, an omitted operand passing `None`.
+    SliceLiteral {
         lower: Option<Box<Expr>>,
         upper: Option<Box<Expr>>,
         step: Option<Box<Expr>>,
@@ -2964,14 +2979,7 @@ pub fn lambdas_in_expr<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
                 lambdas_in_expr(value, out);
             }
         }
-        ExprKind::Slice {
-            object,
-            lower,
-            upper,
-            step,
-            ..
-        } => {
-            lambdas_in_expr(object, out);
+        ExprKind::SliceLiteral { lower, upper, step } => {
             for value in [lower, upper, step].into_iter().flatten() {
                 lambdas_in_expr(value, out);
             }
@@ -2979,21 +2987,7 @@ pub fn lambdas_in_expr<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
         ExprKind::MultiIndex { object, args } => {
             lambdas_in_expr(object, out);
             for argument in args {
-                match argument {
-                    SubscriptArg::Index(value) | SubscriptArg::Keyword { value, .. } => {
-                        lambdas_in_expr(value, out);
-                    }
-                    SubscriptArg::Slice {
-                        lower, upper, step, ..
-                    }
-                    | SubscriptArg::KeywordSlice {
-                        lower, upper, step, ..
-                    } => {
-                        for value in [lower, upper, step].into_iter().flatten() {
-                            lambdas_in_expr(value, out);
-                        }
-                    }
-                }
+                lambdas_in_expr(argument.value(), out);
             }
         }
         ExprKind::TString { parts, .. } => {
@@ -3340,14 +3334,7 @@ pub fn rekey_syntax(statements: &mut [Stmt]) {
                         self.expr(value);
                     }
                 }
-                ExprKind::Slice {
-                    object,
-                    lower,
-                    upper,
-                    step,
-                    ..
-                } => {
-                    self.expr(object);
+                ExprKind::SliceLiteral { lower, upper, step } => {
                     for value in [lower, upper, step].into_iter().flatten() {
                         self.expr(value);
                     }
@@ -3355,21 +3342,7 @@ pub fn rekey_syntax(statements: &mut [Stmt]) {
                 ExprKind::MultiIndex { object, args } => {
                     self.expr(object);
                     for argument in args {
-                        match argument {
-                            SubscriptArg::Index(value) | SubscriptArg::Keyword { value, .. } => {
-                                self.expr(value);
-                            }
-                            SubscriptArg::Slice {
-                                lower, upper, step, ..
-                            }
-                            | SubscriptArg::KeywordSlice {
-                                lower, upper, step, ..
-                            } => {
-                                for value in [lower, upper, step].into_iter().flatten() {
-                                    self.expr(value);
-                                }
-                            }
-                        }
+                        self.expr(argument.value_mut());
                     }
                 }
                 ExprKind::TString { parts, .. } => {

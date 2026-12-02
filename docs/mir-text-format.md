@@ -1576,6 +1576,16 @@ it. A spelled sugar's construction is a fact of its own
 `ComptimeDisplay` no longer wraps its construction. The text is unchanged;
 the package format moves to `mojito-package 313` (R2722).
 
+A slice literal is a checked node of its own, `CheckedOp::SliceLiteral`,
+an operand of its subscript as upstream's `SliceLiteralNode` is: its op
+carries the initializer it calls (`CheckedSliceLiteral`) and how that call
+returns (its `ResultConvention`, where `CheckedSliceLiteral` recorded an
+`indirect_result` flag). `CheckedOp::Slice`, the slice and keyword-slice
+`CheckedSubscriptArg`s, and the `SliceDescriptors` adjustment are gone; a
+store through `__setitem__` is the subscript's `CheckedSubscriptLValue::Set`.
+The text is unchanged; the package format moves to `mojito-package 314`
+(R1422).
+
 Schema 1.247 writes a binder no argument decides as its declaration
 reference, `ct_expr(param_decl_ref { … })`, as upstream's undecided
 parameter is its `#kgen.param.decl.ref`, where it was a `ct_deferred`

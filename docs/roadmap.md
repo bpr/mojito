@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2781**.
+Next free ID: **R2782**.
 
 ## Ordered Work
 
@@ -3680,9 +3680,10 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   '__setitem__'"), where the pin loads it, modifies it, and stores it back.
   - Cause: the checker's `record_subscript_write_back`
     (`checker/indexing.rs`) and `materialize_write_back_place`
-    (`mir/write_back.rs`) take index arguments only; a slice literal is
-    rebuilt per accessor, as the augmented store's `slice_set_argument`
-    does.
+    (`mir/write_back.rs`) take index operands other than a slice literal
+    only; a slice literal's value is built once and shared by both
+    accessors, as the augmented store's `slice_set_argument` and
+    `share_augmented_slice` do, which the write-back does not.
   - Probe: `s[0:2].bump()` with `__getitem__(self, sl: Slice) -> W` and
     `__setitem__(mut self, sl: Slice, value: W)`.
   - Probe: `bump(s[1:])`, a `mut` argument over the same accessors.
@@ -10993,33 +10994,33 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     frees `Display` to stay identity text, and R592.
   - Model: Opus, Not Planned.
 
-- [ ] **R1422 A slice literal is not an expression node**
+- [ ] **R2781 A slice literal's initializer call is rebuilt in MIR, not
+  checked as a call**
 
-  Mojito's parser spreads a slice literal over `ExprKind::Slice`,
-  `SubscriptArg::Slice`, and `SubscriptArg::KeywordSlice`, where upstream's
-  `SliceLiteralNode` is one expression, an operand of its subscript, that
-  becomes `T(lower, upper, stride, __slice_literal__=None)` once its
-  parameter type is known (`SliceLiteralNode::emitIR`).
-  - So the checker stands a literal in with a checker-only `ExprKind::None`
-    argument keyed by a derived syntax id, and keeps its operands in a side
-    table (`Checker::slice_literals`, `synthetic_slice_descriptor`).
-  - MIR rebuilds the constructor call from the recorded
-    `CheckedSliceLiteral` (`slice_literal_argument`), where upstream's call
-    is an ordinary checked node.
-  - The lever: one `ExprKind::SliceLiteral { lower, upper, step }` operand,
-    checked against its expected type as an initializer, so the subscript
-    forms keep plain `Index` and keyword arguments.
-  - The side table's names (`SliceDescriptors`, `subscript_descriptor`,
-    `synthetic_slice_descriptor`) still say "descriptor", from before
-    `Slice` was a library struct; they go with it.
-  - `CheckedSliceLiteral::indirect_result` goes with it too: the literal's
-    node then carries its own `ResultConvention`.
-  - Probe: the rebuilt constructor's `Optional` operands carry no
-    checked node, so `xs[::2]` keeps each `Optional.__init__` result in a
-    register a `drop.reg` destroys, where upstream reads it in a
-    `__call_result_tmp__` (`assets/ok/slice.mojo`,
+  A slice literal's checked op carries its `__slice_literal__` initializer
+  as an attribute (`CheckedSliceLiteral`), and MIR builds the call from it
+  (`slice_literal_argument`), where upstream's `SliceLiteralNode::emitIR`
+  emits `T(lower, upper, stride, __slice_literal__=None)` as an ordinary
+  call of its operands.
+  - So the call's operands never take the call-operand path: an omitted
+    operand's `None` has no checked node (`OmittedSliceOperand`), and no
+    converted operand is read from a `__call_result_tmp__`.
+  - The lever: the checker spells the literal as the construction it is
+    (`NodeFacts::spelled_construction`, the call `slice_literal_spelling`
+    already spells for a compile-time position), checked at the bound
+    parameter's type, and the seal hands that call's node over in the
+    literal's place.
+  - `CheckedSliceLiteral`, `OmittedSliceOperand`, `slice_literal_argument`,
+    and MIR's slice-only operand paths (`share_augmented_slice`,
+    `augmented_slice_operand`, `address_subscript_argument`) then go, and a
+    slice operand lowers like any index.
+  - Probe: `xs[::2]` and `xs[1::2]` keep each `Optional.__init__` result
+    in a register a `drop.reg` destroys, where upstream reads it in a
+    `__call_result_tmp__`, as Mojito's own `f(1, None)` over two
+    `Optional[Int]` parameters does (`assets/ok/slice.mojo`,
     `list_strided_slice_normalizes.mojo`).
-  - Depends on R1514, which makes every bracket an index of expressions.
+  - Found while landing R1422 (2026-12-01).
+  - Depends on nothing.
   - Model: Fable, Not Planned.
 
 - [ ] **R1423 MIR wraps each subscript argument in a one-variant

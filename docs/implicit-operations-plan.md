@@ -912,8 +912,6 @@ byte-identical. As built:
   - the 20 checker `ParamValue` builders.
 - Waits for Redesign D's plan, which decides whether the checker keeps
   `ComptimeApplication` and `ComptimeDisplay` as lifted functions at all.
-- Waits for R1422 too, which deletes the last variant outside this plan,
-  `SliceDescriptors`.
 
 ## Order
 
@@ -941,8 +939,6 @@ byte-identical. As built:
   methods ops in the checked tree. Moving them into the library is
   E/G-scale, and is planned with G, beside the scalar kinds (`redesign.md`
   §12 step 4(b)).
-- **The slice literal** (R1422), which deletes `SliceDescriptors` with
-  its side table.
 
 ## What would stop a slice
 

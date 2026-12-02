@@ -26,82 +26,48 @@ impl<I: Iterator<Item = Result<(Token, Span), LexError>>> Parser<I> {
             ));
         }
 
+        // Each operand is an expression, a slice literal among them
+        // (upstream's `SliceLiteralNode`), positional or by keyword.
         let mut items = Vec::new();
         loop {
+            let item_start = self.peek_start();
             if matches!(self.peek_token()?, Some(Token::Colon)) {
-                let (upper, step) = self.parse_slice_components()?;
-                items.push(ParsedBracketItem::Slice {
-                    lower: None,
-                    upper,
-                    step,
-                });
+                items.push(mojito_ast::ast::ParamArg::Value(
+                    self.parse_slice_literal(None, item_start)?,
+                ));
             } else {
                 let mut argument = self.parse_param_arg()?;
                 if matches!(self.peek_token()?, Some(Token::Assign)) {
                     let name = param_argument_name(&argument)?;
                     self.next_token()?;
-                    // A ':' directly after '=' is a keyword slice with an
-                    // omitted lower bound (`s[byte=:b]`).
-                    if matches!(self.peek_token()?, Some(Token::Colon)) {
-                        let (upper, step) = self.parse_slice_components()?;
-                        items.push(ParsedBracketItem::KeywordSlice {
-                            name,
-                            lower: None,
-                            upper,
-                            step,
-                        });
-                        if !matches!(self.peek_token()?, Some(Token::Comma)) {
-                            break;
+                    // `s[byte=a:b]` and `s[byte=:b]` are keyword slices.
+                    let value_start = self.peek_start();
+                    let value = if matches!(self.peek_token()?, Some(Token::Colon)) {
+                        self.parse_slice_literal(None, value_start)?
+                    } else {
+                        let value = self.parse_expression(Precedence::Lowest)?;
+                        if matches!(self.peek_token()?, Some(Token::Colon)) {
+                            self.parse_slice_literal(Some(value), value_start)?
+                        } else {
+                            value
                         }
-                        self.next_token()?;
-                        if matches!(self.peek_token()?, Some(Token::RBracket)) {
-                            break;
-                        }
-                        continue;
-                    }
+                    };
                     argument = mojito_ast::ast::ParamArg::Named {
                         name,
-                        value: Box::new(mojito_ast::ast::ParamArg::Value(
-                            self.parse_expression(Precedence::Lowest)?,
-                        )),
+                        value: Box::new(mojito_ast::ast::ParamArg::Value(value)),
                     };
+                } else if matches!(self.peek_token()?, Some(Token::Colon)) {
+                    let mojito_ast::ast::ParamArg::Value(lower) = argument else {
+                        return Err(ParseError::UnexpectedToken(
+                            Token::Colon,
+                            "a slice bound must be an expression".into(),
+                        ));
+                    };
+                    argument = mojito_ast::ast::ParamArg::Value(
+                        self.parse_slice_literal(Some(lower), item_start)?,
+                    );
                 }
-                if matches!(self.peek_token()?, Some(Token::Colon)) {
-                    match argument {
-                        mojito_ast::ast::ParamArg::Value(value) => {
-                            let (upper, step) = self.parse_slice_components()?;
-                            items.push(ParsedBracketItem::Slice {
-                                lower: Some(Box::new(value)),
-                                upper,
-                                step,
-                            });
-                        }
-                        // `s[byte=a:b]` — a keyword slice whose lower bound
-                        // was parsed as the keyword argument's value.
-                        mojito_ast::ast::ParamArg::Named { name, value }
-                            if matches!(value.as_ref(), mojito_ast::ast::ParamArg::Value(_)) =>
-                        {
-                            let mojito_ast::ast::ParamArg::Value(lower) = *value else {
-                                unreachable!("guard established a value argument");
-                            };
-                            let (upper, step) = self.parse_slice_components()?;
-                            items.push(ParsedBracketItem::KeywordSlice {
-                                name,
-                                lower: Some(Box::new(lower)),
-                                upper,
-                                step,
-                            });
-                        }
-                        mojito_ast::ast::ParamArg::Named { .. } => {
-                            return Err(ParseError::UnexpectedToken(
-                                Token::Colon,
-                                "a slice bound must be an expression".into(),
-                            ));
-                        }
-                    }
-                } else {
-                    items.push(ParsedBracketItem::Param(argument));
-                }
+                items.push(argument);
             }
 
             if !matches!(self.peek_token()?, Some(Token::Comma)) {
@@ -114,41 +80,26 @@ impl<I: Iterator<Item = Result<(Token, Span), LexError>>> Parser<I> {
         }
         self.expect(&Token::RBracket, "expected ']' in call argument list")?;
 
-        let contains_slice = items.iter().any(|item| {
-            matches!(
-                item,
-                ParsedBracketItem::Slice { .. } | ParsedBracketItem::KeywordSlice { .. }
-            )
-        });
         if matches!(self.peek_token()?, Some(Token::LParen)) {
-            if contains_slice {
+            if items.iter().any(spells_slice_literal) {
                 return Err(ParseError::UnexpectedToken(
                     Token::LParen,
                     "slice expressions cannot be compile-time call parameters".into(),
                 ));
             }
-            let param_args = items
-                .into_iter()
-                .map(|item| match item {
-                    ParsedBracketItem::Param(argument) => argument,
-                    ParsedBracketItem::Slice { .. } | ParsedBracketItem::KeywordSlice { .. } => {
-                        unreachable!()
-                    }
-                })
-                .collect();
             self.next_token()?;
             let (args, kwargs) = self.parse_call_args()?;
             self.expect(&Token::RParen, "Expected ')' after arguments")?;
             let kind = match object.kind {
                 ExprKind::Identifier(name) => ExprKind::Call {
                     name,
-                    param_args,
+                    param_args: items,
                     args,
                     kwargs,
                 },
                 _ => ExprKind::Invoke {
                     callee: Box::new(object),
-                    param_args,
+                    param_args: items,
                     args,
                     kwargs,
                 },
@@ -156,65 +107,10 @@ impl<I: Iterator<Item = Result<(Token, Span), LexError>>> Parser<I> {
             return Ok(self.node(kind, start));
         }
 
-        if contains_slice {
-            let mut arguments = Vec::with_capacity(items.len());
-            for item in items {
-                arguments.push(match item {
-                    ParsedBracketItem::Param(mojito_ast::ast::ParamArg::Value(value)) => {
-                        SubscriptArg::Index(value)
-                    }
-                    ParsedBracketItem::Param(..) => {
-                        return Err(ParseError::UnexpectedToken(
-                            Token::RBracket,
-                            "a mixed subscript argument must be an expression".into(),
-                        ));
-                    }
-                    ParsedBracketItem::Slice { lower, upper, step } => {
-                        SubscriptArg::Slice { lower, upper, step }
-                    }
-                    ParsedBracketItem::KeywordSlice {
-                        name,
-                        lower,
-                        upper,
-                        step,
-                    } => SubscriptArg::KeywordSlice {
-                        name,
-                        lower,
-                        upper,
-                        step,
-                    },
-                });
-            }
-            if let [SubscriptArg::Slice { lower, upper, step }] = arguments.as_slice() {
-                return Ok(self.node(
-                    ExprKind::Slice {
-                        object: Box::new(object),
-                        lower: lower.clone(),
-                        upper: upper.clone(),
-                        step: step.clone(),
-                    },
-                    start,
-                ));
-            }
-            return Ok(self.node(
-                ExprKind::MultiIndex {
-                    object: Box::new(object),
-                    args: arguments,
-                },
-                start,
-            ));
-        }
-
         // Every other bracket is one subscript node, as upstream's
         // `SubscriptNode`: sema classifies it by its base (a parameter
         // application, a callable's binding, or `__getitem__`).
-        let operands = items.into_iter().map(|item| {
-            let ParsedBracketItem::Param(argument) = item else {
-                unreachable!("slices were handled above")
-            };
-            argument
-        });
-        let kind = mojito_ast::ast::subscript_application(object, operands, self.last_span)
+        let kind = mojito_ast::ast::subscript_application(object, items, self.last_span)
             .ok_or_else(|| {
                 ParseError::UnexpectedToken(
                     Token::RBracket,
@@ -222,6 +118,24 @@ impl<I: Iterator<Item = Result<(Token, Span), LexError>>> Parser<I> {
                 )
             })?;
         Ok(self.node(kind, start))
+    }
+
+    /// Parse the rest of a slice literal whose lower bound, if written, is
+    /// `lower`, from its first `:`; the literal starts at `start`.
+    fn parse_slice_literal(
+        &mut self,
+        lower: Option<Expr>,
+        start: usize,
+    ) -> Result<Expr, ParseError> {
+        let (upper, step) = self.parse_slice_components()?;
+        Ok(self.node(
+            ExprKind::SliceLiteral {
+                lower: lower.map(Box::new),
+                upper,
+                step,
+            },
+            start,
+        ))
     }
 
     /// Parse the tail after the first `:` of one slice item. Comma ends the item
@@ -425,5 +339,14 @@ impl<I: Iterator<Item = Result<(Token, Span), LexError>>> Parser<I> {
                 "Expected newline, ';', or EOF at the end of statement".into(),
             )),
         }
+    }
+}
+
+/// Whether the bracket operand `argument` is a slice literal, positional or
+/// by keyword.
+fn spells_slice_literal(argument: &mojito_ast::ast::ParamArg) -> bool {
+    match argument {
+        mojito_ast::ast::ParamArg::Value(value) => value.is_slice_literal(),
+        mojito_ast::ast::ParamArg::Named { value, .. } => spells_slice_literal(value),
     }
 }

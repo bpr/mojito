@@ -493,14 +493,7 @@ fn rewrite_expr(
                 rewrite_expr(value, names, namespaces);
             }
         }
-        ExprKind::Slice {
-            object,
-            lower,
-            upper,
-            step,
-            ..
-        } => {
-            rewrite_expr(object, names, namespaces);
+        ExprKind::SliceLiteral { lower, upper, step } => {
             for value in [lower, upper, step].into_iter().flatten() {
                 rewrite_expr(value, names, namespaces);
             }
@@ -508,22 +501,7 @@ fn rewrite_expr(
         ExprKind::MultiIndex { object, args } => {
             rewrite_expr(object, names, namespaces);
             for argument in args {
-                match argument {
-                    mojito_ast::ast::SubscriptArg::Index(value)
-                    | mojito_ast::ast::SubscriptArg::Keyword { value, .. } => {
-                        rewrite_expr(value, names, namespaces);
-                    }
-                    mojito_ast::ast::SubscriptArg::Slice {
-                        lower, upper, step, ..
-                    }
-                    | mojito_ast::ast::SubscriptArg::KeywordSlice {
-                        lower, upper, step, ..
-                    } => {
-                        for value in [lower, upper, step].into_iter().flatten() {
-                            rewrite_expr(value, names, namespaces);
-                        }
-                    }
-                }
+                rewrite_expr(argument.value_mut(), names, namespaces);
             }
         }
         ExprKind::TString { parts, .. } => {

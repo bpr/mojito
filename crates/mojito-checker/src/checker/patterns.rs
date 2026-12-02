@@ -1930,11 +1930,13 @@ fn spell(synth: &Synth, name: &str, base: Option<&Expr>, steps: &[Step]) -> Expr
                 object,
                 index: Box::new(length_minus(at, *offset)),
             }),
-            Step::SequenceSlice { start, end_offset } => synth.expr(ExprKind::Slice {
+            Step::SequenceSlice { start, end_offset } => synth.expr(ExprKind::Index {
                 object,
-                lower: Some(Box::new(synth.int(*start))),
-                upper: (*end_offset != 0).then(|| Box::new(length_minus(at, *end_offset))),
-                step: None,
+                index: Box::new(synth.expr(ExprKind::SliceLiteral {
+                    lower: Some(Box::new(synth.int(*start))),
+                    upper: (*end_offset != 0).then(|| Box::new(length_minus(at, *end_offset))),
+                    step: None,
+                })),
             }),
             Step::Field(field) => synth.expr(ExprKind::Member {
                 object,

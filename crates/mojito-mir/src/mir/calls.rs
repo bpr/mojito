@@ -2765,7 +2765,7 @@ impl<'a> Flatten<'a> {
         let source = expression.unconverted();
         let subscript_view = matches!(
             source.op(),
-            CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. } | CheckedOp::Slice { .. }
+            CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }
         ) || source.variant_projection().is_some();
         let call_temporary = self.allow_argument_anchors
             && matches!(

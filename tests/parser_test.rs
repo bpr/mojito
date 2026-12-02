@@ -3461,11 +3461,11 @@ fn parses_augmented_assignment() {
         &parse("window[1:4] += 2\n")[0].kind,
         StmtKind::AugAssign {
             place: Expr {
-                kind: ExprKind::Slice { .. },
+                kind: ExprKind::Index { index, .. },
                 ..
             },
             ..
-        }
+        } if index.is_slice_literal()
     ));
     for (source, expected) in [
         ("x &= 1\n", InfixOp::BitAnd),
@@ -4368,45 +4368,43 @@ fn single_comparison_stays_infix() {
     );
 }
 
+/// The slice literal `lower:upper:step`.
+fn slice_literal(
+    lower: Option<Box<Expr>>,
+    upper: Option<Box<Expr>>,
+    step: Option<Box<Expr>>,
+) -> Expr {
+    Expr::from(ExprKind::SliceLiteral { lower, upper, step })
+}
+
 #[test]
 fn parses_keyword_slice_subscripts() {
-    // A named bracket argument whose value is a slice is a keyword slice
-    // (a MultiIndex with one KeywordSlice argument), preserving omitted
-    // bounds and the explicit-stride marker.
+    // A named bracket argument whose value is a slice literal is a keyword
+    // argument (a MultiIndex with one Keyword argument), preserving omitted
+    // operands and the explicit-stride marker.
+    let keyword = |lower, upper, step| mojito::ast::SubscriptArg::Keyword {
+        name: "byte".to_string(),
+        value: slice_literal(lower, upper, step),
+    };
     assert_eq!(
         parse_expr("s[byte=1:3]"),
         Expr::from(ExprKind::MultiIndex {
             object: ident("s"),
-            args: vec![mojito::ast::SubscriptArg::KeywordSlice {
-                name: "byte".to_string(),
-                lower: Some(int(1)),
-                upper: Some(int(3)),
-                step: None,
-            }],
+            args: vec![keyword(Some(int(1)), Some(int(3)), None)],
         })
     );
     assert_eq!(
         parse_expr("s[byte=:3]"),
         Expr::from(ExprKind::MultiIndex {
             object: ident("s"),
-            args: vec![mojito::ast::SubscriptArg::KeywordSlice {
-                name: "byte".to_string(),
-                lower: None,
-                upper: Some(int(3)),
-                step: None,
-            }],
+            args: vec![keyword(None, Some(int(3)), None)],
         })
     );
     assert_eq!(
         parse_expr("s[byte=::2]"),
         Expr::from(ExprKind::MultiIndex {
             object: ident("s"),
-            args: vec![mojito::ast::SubscriptArg::KeywordSlice {
-                name: "byte".to_string(),
-                lower: None,
-                upper: None,
-                step: Some(int(2)),
-            }],
+            args: vec![keyword(None, None, Some(int(2)))],
         })
     );
     // Mixed with a positional index the subscript stays a MultiIndex in
@@ -4417,12 +4415,7 @@ fn parses_keyword_slice_subscripts() {
             object: ident("s"),
             args: vec![
                 mojito::ast::SubscriptArg::Index(*int(0)),
-                mojito::ast::SubscriptArg::KeywordSlice {
-                    name: "byte".to_string(),
-                    lower: Some(int(1)),
-                    upper: None,
-                    step: None,
-                },
+                keyword(Some(int(1)), None, None),
             ],
         })
     );
@@ -4430,42 +4423,30 @@ fn parses_keyword_slice_subscripts() {
 
 #[test]
 fn parses_slice_subscripts() {
+    // A slice literal is one expression, the index of its subscript.
+    let sliced = |lower, upper, step| {
+        Expr::from(ExprKind::Index {
+            object: ident("xs"),
+            index: Box::new(slice_literal(lower, upper, step)),
+        })
+    };
     assert_eq!(
         parse_expr("xs[1:2]"),
-        Expr::from(ExprKind::Slice {
-            object: ident("xs"),
-            lower: Some(int(1)),
-            upper: Some(int(2)),
-            step: None,
-        })
+        sliced(Some(int(1)), Some(int(2)), None)
     );
-    assert_eq!(
-        parse_expr("xs[::2]"),
-        Expr::from(ExprKind::Slice {
-            object: ident("xs"),
-            lower: None,
-            upper: None,
-            step: Some(int(2)),
-        })
-    );
+    assert_eq!(parse_expr("xs[::2]"), sliced(None, None, Some(int(2))));
     assert_eq!(
         parse_expr("xs[i:]"),
-        Expr::from(ExprKind::Slice {
-            object: ident("xs"),
-            lower: Some(bx(ExprKind::Identifier("i".into()))),
-            upper: None,
-            step: None,
-        })
+        sliced(Some(bx(ExprKind::Identifier("i".into()))), None, None)
     );
-    // `None` is a bound like any expression, the lower one included.
+    // `None` is an operand like any expression, the lower one included.
     assert_eq!(
         parse_expr("xs[None:2:None]"),
-        Expr::from(ExprKind::Slice {
-            object: ident("xs"),
-            lower: Some(bx(ExprKind::None)),
-            upper: Some(int(2)),
-            step: Some(bx(ExprKind::None)),
-        })
+        sliced(
+            Some(bx(ExprKind::None)),
+            Some(int(2)),
+            Some(bx(ExprKind::None))
+        )
     );
 
     assert_eq!(
@@ -4474,11 +4455,11 @@ fn parses_slice_subscripts() {
             object: ident("grid"),
             args: vec![
                 mojito::ast::SubscriptArg::Index(Expr::from(ExprKind::Identifier("row".into(),))),
-                mojito::ast::SubscriptArg::Slice {
-                    lower: Some(Box::new(int_expr(1))),
-                    upper: Some(Box::new(int_expr(5))),
-                    step: Some(Box::new(int_expr(2))),
-                },
+                mojito::ast::SubscriptArg::Index(slice_literal(
+                    Some(Box::new(int_expr(1))),
+                    Some(Box::new(int_expr(5))),
+                    Some(Box::new(int_expr(2))),
+                )),
             ],
         })
     );

@@ -83,7 +83,7 @@ impl<'a> Node<'a> {
             )
             || (matches!(
                 self.op(),
-                CheckedOp::Index { .. } | CheckedOp::Slice { .. } | CheckedOp::MultiIndex { .. }
+                CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }
             ) && self
                 .call_contract()
                 .is_some_and(|contract| contract.reference_result.is_none()))
@@ -292,7 +292,8 @@ impl<'a> Node<'a> {
     ) -> Option<mojito_checked::checked::CheckedSubscriptWriteBack> {
         match self.core().checked.op.subscript_lvalue()? {
             mojito_checked::checked::CheckedSubscriptLValue::WriteBack(plan) => Some(plan.clone()),
-            mojito_checked::checked::CheckedSubscriptLValue::Store(_) => None,
+            mojito_checked::checked::CheckedSubscriptLValue::Store(_)
+            | mojito_checked::checked::CheckedSubscriptLValue::Set { .. } => None,
         }
     }
 
@@ -301,7 +302,8 @@ impl<'a> Node<'a> {
     pub(super) fn subscript_store(self) -> Option<mojito_checked::checked::CheckedSubscriptStore> {
         match self.core().checked.op.subscript_lvalue()? {
             mojito_checked::checked::CheckedSubscriptLValue::Store(plan) => Some(plan.clone()),
-            mojito_checked::checked::CheckedSubscriptLValue::WriteBack(_) => None,
+            mojito_checked::checked::CheckedSubscriptLValue::WriteBack(_)
+            | mojito_checked::checked::CheckedSubscriptLValue::Set { .. } => None,
         }
     }
 
@@ -1578,8 +1580,10 @@ impl<'a> Flatten<'a> {
                 .collect(),
             // A view-typed subscript result (a Span sub-slice or a
             // StringSpan keyword slice) inherits its receiver's loans.
-            CheckedOp::Index { .. } | CheckedOp::Slice { .. } | CheckedOp::MultiIndex { .. }
-                if !matches!(node.op(), CheckedOp::Index { .. }) || node.borrows_view_result() =>
+            CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }
+                if node.slice_index().is_some()
+                    || !matches!(node.op(), CheckedOp::Index { .. })
+                    || node.borrows_view_result() =>
             {
                 if let Some(object) = node.object()
                     && node.borrows_view_result()

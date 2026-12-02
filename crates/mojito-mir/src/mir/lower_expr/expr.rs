@@ -716,7 +716,6 @@ impl<'a> Flatten<'a> {
     /// field reference: `None` for any other op, which another family
     /// lowers.
     fn access_family(&mut self, node: Node<'a>) -> Option<Reg> {
-        let bound = |id: &Option<CheckedNodeId>| id.and_then(|id| node.operand_of(id));
         // A static read through its struct (`S.st`, `S.gst[10]`) or a
         // bracket binding a function's parameters (`twice[4]`) is the
         // function constant the check resolved it to; its base is never
@@ -748,18 +747,13 @@ impl<'a> Flatten<'a> {
             CheckedOp::Index { .. } if let Some(contract) = node.type_keyed_accessor_call() => {
                 self.type_keyed_accessor_read(node, node.object()?, contract)
             }
+            // `object[lower:upper:step]` → the selected `__getitem__`'s
+            // result over the slice literal's value.
+            CheckedOp::Index { .. } if let Some(literal) = node.slice_index() => {
+                self.slice_expr(node, node.object()?, literal)
+            }
             CheckedOp::Index { .. } => self.index_expr(node, node.object()?, node.index()?),
-            // Slice `object[lower:upper:step]` → the selected `__getitem__`'s
-            // result.
-            CheckedOp::Slice {
-                lower, upper, step, ..
-            } => self.slice_expr(
-                node,
-                node.object()?,
-                bound(lower),
-                bound(upper),
-                bound(step),
-            ),
+            CheckedOp::SliceLiteral { .. } => self.slice_literal_expr(node),
             CheckedOp::MultiIndex { args, .. } => self.multi_index_expr(node, node.object()?, args),
             // `reflect[T].field_ref[idx](s)` is its reference into `s`.
             CheckedOp::FieldRef { .. } => self.reference_handle(node),

@@ -298,13 +298,17 @@ impl Checker {
             let anchor = Box::new(synth.identifier(&anchor_name));
             let (read, target) = match (item, &suffix) {
                 (SequenceTarget::Star(target), _) => (
-                    synth.expr(ExprKind::Slice {
+                    synth.expr(ExprKind::Index {
                         object: anchor,
-                        lower: Some(Box::new(synth.int(index))),
-                        upper: suffix
-                            .as_ref()
-                            .map(|(_, name)| Box::new(synth.identifier(name))),
-                        step: None,
+                        index: Box::new(
+                            synth.expr(ExprKind::SliceLiteral {
+                                lower: Some(Box::new(synth.int(index))),
+                                upper: suffix
+                                    .as_ref()
+                                    .map(|(_, name)| Box::new(synth.identifier(name))),
+                                step: None,
+                            }),
+                        ),
                     }),
                     target,
                 ),

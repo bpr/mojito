@@ -802,20 +802,16 @@ impl<'a> Flatten<'a> {
         let plan = target.subscript_store()?;
         let bracket = match target.op() {
             CheckedOp::MultiIndex { args, .. } => Some(args.clone()),
-            CheckedOp::Slice {
-                lower, upper, step, ..
-            } => Some(vec![mojito_checked::checked::CheckedSubscriptArg::Slice {
-                lower: *lower,
-                upper: *upper,
-                step: *step,
-            }]),
+            CheckedOp::Index { .. } if let Some(literal) = target.slice_index() => {
+                Some(vec![mojito_checked::checked::CheckedSubscriptArg::Index(
+                    literal.id(),
+                )])
+            }
             _ => None,
         };
         if let Some(source) = bracket {
             let object = target.object()?;
-            let descriptors = subscript_slice_descriptors(target);
-            let handle =
-                self.multi_index_reference_handle(target, &plan, object, &source, &descriptors);
+            let handle = self.multi_index_reference_handle(target, &plan, object, &source);
             let handle =
                 self.peel_reference_handle_to(handle, &plan.operand_ty, &target.location());
             return Some(self.write_subscript_reference(target, &plan, handle, rhs_expression));
@@ -889,17 +885,6 @@ impl<'a> Flatten<'a> {
         let Some(plan) = target.subscript_store() else {
             return false;
         };
-        let descriptors = target
-            .adjustments()
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::SliceDescriptors {
-                    descriptors,
-                    ..
-                } => Some(descriptors.clone()),
-                _ => None,
-            })
-            .expect("checked augmented subscript has descriptor metadata");
 
         let store = AugmentedStore {
             target,
@@ -910,9 +895,13 @@ impl<'a> Flatten<'a> {
         };
         match target.op() {
             CheckedOp::Index { .. }
+                if let Some((object, literal)) = target.object().zip(target.slice_index()) =>
+            {
+                self.lower_augmented_slice(&store, object, literal);
+            }
+            CheckedOp::Index { .. }
                 if let Some((object, index)) = target.object().zip(target.index()) =>
             {
-                debug_assert_eq!(descriptors, vec![None]);
                 self.lower_augmented_index(&store, object, index);
             }
             // An element a compile-time index selects (`t[0]` of a `Tuple`)
@@ -927,14 +916,8 @@ impl<'a> Flatten<'a> {
                 self.emit_interior_invalidations(target, None);
                 self.emit_in_place_dunder(target, receiver, inplace, op, operand);
             }
-            CheckedOp::Slice {
-                lower, upper, step, ..
-            } if let Some(object) = target.object() => {
-                let descriptor = descriptors.first().cloned().flatten();
-                self.lower_augmented_slice(&store, object, [*lower, *upper, *step], descriptor);
-            }
             CheckedOp::MultiIndex { args: source, .. } if let Some(object) = target.object() => {
-                self.lower_augmented_multi_index(&store, object, source, &descriptors);
+                self.lower_augmented_multi_index(&store, object, source);
             }
             _ => return false,
         }
@@ -1101,13 +1084,13 @@ impl<'a> Flatten<'a> {
         });
     }
 
-    /// [`Self::lower_augmented_subscript`] for one slice, `object[a:b:c]`.
+    /// [`Self::lower_augmented_subscript`] for one slice literal,
+    /// `object[a:b:c]`.
     fn lower_augmented_slice(
         &mut self,
         store: &AugmentedStore<'a>,
         object: Node<'a>,
-        bounds: [Option<mojito_checked::checked::CheckedNodeId>; 3],
-        descriptor: Option<mojito_checked::checked::CheckedSliceLiteral>,
+        literal: Node<'a>,
     ) {
         let AugmentedStore {
             target,
@@ -1118,7 +1101,7 @@ impl<'a> Flatten<'a> {
         let (receiver, receiver_place) = self.lower_call_receiver(object);
         let (receiver, receiver_place) =
             self.address_receiver(&plan.getter, object, (receiver, receiver_place));
-        let sliced = self.slice_set_argument(target, descriptor, bounds);
+        let sliced = self.slice_set_argument(literal);
         let slice_source = mojito_checked::checked::CheckedCallArgumentSource::Positional(0);
         let (argument, argument_place) =
             self.share_augmented_slice(target.location(), plan, slice_source, sliced);
@@ -1189,9 +1172,8 @@ impl<'a> Flatten<'a> {
         store: &AugmentedStore<'a>,
         object: Node<'a>,
         source: &[mojito_checked::checked::CheckedSubscriptArg],
-        descriptors: &[Option<mojito_checked::checked::CheckedSliceLiteral>],
     ) {
-        use mojito_checked::checked::{CheckedCallArgumentSource, CheckedSubscriptArg};
+        use mojito_checked::checked::CheckedCallArgumentSource;
         let AugmentedStore {
             target,
             ref plan,
@@ -1201,8 +1183,7 @@ impl<'a> Flatten<'a> {
         // A mutable-reference getter establishes the lvalue before the RHS
         // and updates the referent through its handle.
         let Some(setter) = plan.setter.as_ref() else {
-            let handle =
-                self.multi_index_reference_handle(target, plan, object, source, descriptors);
+            let handle = self.multi_index_reference_handle(target, plan, object, source);
             self.finish_reference_augmented_store(store, handle);
             return;
         };
@@ -1214,54 +1195,39 @@ impl<'a> Flatten<'a> {
         // keyword it is passed under; every source is evaluated once here.
         let mut raw = Vec::with_capacity(source.len());
         let (mut positional, mut keyword) = (0, 0);
-        for (argument, descriptor) in source.iter().zip(descriptors) {
-            let (call_source, by_keyword) = match argument {
-                CheckedSubscriptArg::Index(_) | CheckedSubscriptArg::Slice { .. } => {
-                    positional += 1;
-                    (CheckedCallArgumentSource::Positional(positional - 1), false)
-                }
-                CheckedSubscriptArg::Keyword { .. } | CheckedSubscriptArg::KeywordSlice { .. } => {
-                    keyword += 1;
-                    (CheckedCallArgumentSource::Keyword(keyword - 1), true)
-                }
+        for argument in source {
+            let by_keyword = argument.is_keyword();
+            let call_source = if by_keyword {
+                keyword += 1;
+                CheckedCallArgumentSource::Keyword(keyword - 1)
+            } else {
+                positional += 1;
+                CheckedCallArgumentSource::Positional(positional - 1)
             };
-            match argument {
-                CheckedSubscriptArg::Index(value) | CheckedSubscriptArg::Keyword { value, .. } => {
-                    debug_assert!(descriptor.is_none());
-                    let index = Self::subscript_operand(target, *value);
-                    let retain_place =
-                        Self::checked_call_source_requires_place(&plan.getter, call_source)
-                            || Self::checked_call_source_requires_place(setter, call_source);
-                    let (register, place) =
-                        self.lower_augmented_argument_source(index, retain_place);
-                    raw.push(AugmentedSubscriptOperand {
-                        source: call_source,
-                        argument: MirSubscriptArg::Index(register),
-                        place,
-                        span: Some(index.location()),
-                        keyword: by_keyword,
-                    });
-                }
-                CheckedSubscriptArg::Slice { lower, upper, step }
-                | CheckedSubscriptArg::KeywordSlice {
-                    lower, upper, step, ..
-                } => {
-                    let sliced = self.slice_set_argument(
-                        target,
-                        descriptor.clone(),
-                        [*lower, *upper, *step],
-                    );
-                    let (argument, place) =
-                        self.share_augmented_slice(target.location(), plan, call_source, sliced);
-                    raw.push(AugmentedSubscriptOperand {
-                        source: call_source,
-                        argument,
-                        place,
-                        span: None,
-                        keyword: by_keyword,
-                    });
-                }
+            let index = Self::subscript_operand(target, argument.value());
+            if index.is_slice_literal() {
+                let sliced = self.slice_set_argument(index);
+                let (argument, place) =
+                    self.share_augmented_slice(target.location(), plan, call_source, sliced);
+                raw.push(AugmentedSubscriptOperand {
+                    source: call_source,
+                    argument,
+                    place,
+                    span: None,
+                    keyword: by_keyword,
+                });
+                continue;
             }
+            let retain_place = Self::checked_call_source_requires_place(&plan.getter, call_source)
+                || Self::checked_call_source_requires_place(setter, call_source);
+            let (register, place) = self.lower_augmented_argument_source(index, retain_place);
+            raw.push(AugmentedSubscriptOperand {
+                source: call_source,
+                argument: MirSubscriptArg::Index(register),
+                place,
+                span: Some(index.location()),
+                keyword: by_keyword,
+            });
         }
         // Value getters defer every call-local argument adaptation
         // until after the RHS. Building the raw descriptor/index list
@@ -1372,9 +1338,8 @@ impl<'a> Flatten<'a> {
         plan: &mojito_checked::checked::CheckedSubscriptStore,
         object: Node<'a>,
         source: &[mojito_checked::checked::CheckedSubscriptArg],
-        descriptors: &[Option<mojito_checked::checked::CheckedSliceLiteral>],
     ) -> Reg {
-        use mojito_checked::checked::{CheckedCallArgumentSource, CheckedSubscriptArg};
+        use mojito_checked::checked::CheckedCallArgumentSource;
         let getter = &plan.getter;
         let (receiver, receiver_place) = self.lower_call_receiver(object);
         let (receiver, _) = self.address_receiver(getter, object, (receiver, receiver_place));
@@ -1383,45 +1348,32 @@ impl<'a> Flatten<'a> {
         // keyword it is passed under.
         let mut raw = Vec::with_capacity(source.len());
         let (mut positional, mut keyword) = (0, 0);
-        for (argument, descriptor) in source.iter().zip(descriptors) {
-            let (call_source, by_keyword) = match argument {
-                CheckedSubscriptArg::Index(_) | CheckedSubscriptArg::Slice { .. } => {
-                    positional += 1;
-                    (CheckedCallArgumentSource::Positional(positional - 1), false)
-                }
-                CheckedSubscriptArg::Keyword { .. } | CheckedSubscriptArg::KeywordSlice { .. } => {
-                    keyword += 1;
-                    (CheckedCallArgumentSource::Keyword(keyword - 1), true)
-                }
+        for argument in source {
+            let by_keyword = argument.is_keyword();
+            let call_source = if by_keyword {
+                keyword += 1;
+                CheckedCallArgumentSource::Keyword(keyword - 1)
+            } else {
+                positional += 1;
+                CheckedCallArgumentSource::Positional(positional - 1)
             };
-            match argument {
-                CheckedSubscriptArg::Index(value) | CheckedSubscriptArg::Keyword { value, .. } => {
-                    debug_assert!(descriptor.is_none());
-                    let index = Self::subscript_operand(target, *value);
-                    let retain = Self::checked_call_source_requires_place(getter, call_source);
-                    let (register, place) = self.lower_augmented_argument_source(index, retain);
-                    raw.push((
-                        call_source,
-                        MirSubscriptArg::Index(register),
-                        place,
-                        Some(index.location()),
-                        by_keyword,
-                    ));
-                }
-                CheckedSubscriptArg::Slice { lower, upper, step }
-                | CheckedSubscriptArg::KeywordSlice {
-                    lower, upper, step, ..
-                } => {
-                    let sliced = self.slice_set_argument(
-                        target,
-                        descriptor.clone(),
-                        [*lower, *upper, *step],
-                    );
-                    let (argument, place) =
-                        self.share_augmented_slice(target.location(), plan, call_source, sliced);
-                    raw.push((call_source, argument, place, None, by_keyword));
-                }
+            let index = Self::subscript_operand(target, argument.value());
+            if index.is_slice_literal() {
+                let sliced = self.slice_set_argument(index);
+                let (argument, place) =
+                    self.share_augmented_slice(target.location(), plan, call_source, sliced);
+                raw.push((call_source, argument, place, None, by_keyword));
+                continue;
             }
+            let retain = Self::checked_call_source_requires_place(getter, call_source);
+            let (register, place) = self.lower_augmented_argument_source(index, retain);
+            raw.push((
+                call_source,
+                MirSubscriptArg::Index(register),
+                place,
+                Some(index.location()),
+                by_keyword,
+            ));
         }
         let mut args = Vec::new();
         let mut keywords = Vec::new();
@@ -1900,12 +1852,10 @@ impl<'a> Flatten<'a> {
                 this.converted_store_value(target, value)
             })
         }) else {
-            if matches!(
-                target.op(),
-                CheckedOp::Slice { .. } | CheckedOp::MultiIndex { .. }
-            ) {
+            if target.slice_index().is_some() || matches!(target.op(), CheckedOp::MultiIndex { .. })
+            {
                 self.emit(MirInstr::Unsupported(
-                    "checked subscript assignment lacks descriptor metadata".to_string(),
+                    "checked subscript assignment lacks its setter".to_string(),
                 ));
                 return true;
             }
@@ -2131,39 +2081,28 @@ impl<'a> Flatten<'a> {
         target: Node<'a>,
         between: impl FnOnce(&mut Self) -> R,
     ) -> Option<(SubscriptSetter<'a>, R)> {
-        let descriptors = target
-            .adjustments()
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::SliceDescriptors {
-                    descriptors,
-                    set_value_keyword: Some(_),
-                } => Some(descriptors.clone()),
-                _ => None,
-            })?;
+        if !target
+            .op()
+            .subscript_lvalue()
+            .is_some_and(mojito_checked::checked::CheckedSubscriptLValue::stores_through_setter)
+        {
+            return None;
+        }
         let (object, source_arguments) = match target.op() {
-            CheckedOp::Slice {
-                object,
-                lower,
-                upper,
-                step,
-                ..
-            } => (
-                Self::subscript_operand(target, *object),
-                SetArguments::Slice([*lower, *upper, *step]),
-            ),
+            CheckedOp::Index { .. } if let Some(literal) = target.slice_index() => {
+                (target.object()?, SetArguments::Slice(literal))
+            }
             CheckedOp::MultiIndex { object, args, .. } => (
                 Self::subscript_operand(target, *object),
                 SetArguments::Multi(args),
             ),
-            _ if descriptors.as_slice() == [None] => {
+            _ => {
                 let (object, index) = target
                     .index_operands()
                     .map(|(object, _)| object)
                     .zip(target.index())?;
                 (object, SetArguments::Index(index))
             }
-            _ => return None,
         };
         let (receiver, receiver_place) = self.lower_setup_receiver_with(target, object, |this| {
             this.lower_receiver_value(target, object, false)
@@ -2181,64 +2120,40 @@ impl<'a> Flatten<'a> {
                 vec![MirSubscriptArg::Index(register)]
             }
             SetArguments::Multi(arguments) => {
-                use mojito_checked::checked::{CheckedCallArgumentSource, CheckedSubscriptArg};
+                use mojito_checked::checked::CheckedCallArgumentSource;
                 self.bind_subscript_operands(target, arguments, |value| {
                     Self::subscript_operand(target, value)
                 });
                 let mut args = Vec::new();
-                for (argument, descriptor) in arguments.iter().zip(descriptors) {
-                    let lowered = match argument {
-                        CheckedSubscriptArg::Index(value)
-                        | CheckedSubscriptArg::Keyword { value, .. } => {
-                            debug_assert!(descriptor.is_none());
-                            let index = Self::subscript_operand(target, *value);
-                            let (register, _) = self.lower_call_argument(index);
-                            indices.push(index);
-                            evaluated
-                                .push((Some(index.location()), MirSubscriptArg::Index(register)));
-                            MirSubscriptArg::Index(register)
-                        }
-                        CheckedSubscriptArg::Slice {
-                            lower, upper, step, ..
-                        }
-                        | CheckedSubscriptArg::KeywordSlice {
-                            lower, upper, step, ..
-                        } => {
-                            let source = match argument {
-                                CheckedSubscriptArg::KeywordSlice { .. } => {
-                                    CheckedCallArgumentSource::Keyword(keyword)
-                                }
-                                _ => CheckedCallArgumentSource::Positional(positional),
-                            };
-                            let sliced = self.slice_set_argument(
-                                target,
-                                descriptor,
-                                [*lower, *upper, *step],
-                            );
-                            self.address_subscript_argument(target, source, sliced).0
-                        }
+                for argument in arguments {
+                    let index = Self::subscript_operand(target, argument.value());
+                    let lowered = if index.is_slice_literal() {
+                        let source = if argument.is_keyword() {
+                            CheckedCallArgumentSource::Keyword(keyword)
+                        } else {
+                            CheckedCallArgumentSource::Positional(positional)
+                        };
+                        let sliced = self.slice_set_argument(index);
+                        self.address_subscript_argument(target, source, sliced).0
+                    } else {
+                        let (register, _) = self.lower_call_argument(index);
+                        indices.push(index);
+                        evaluated.push((Some(index.location()), MirSubscriptArg::Index(register)));
+                        MirSubscriptArg::Index(register)
                     };
-                    match argument {
-                        CheckedSubscriptArg::Keyword { .. }
-                        | CheckedSubscriptArg::KeywordSlice { .. } => {
-                            keyword += 1;
-                            kwargs.push(lowered);
-                        }
-                        CheckedSubscriptArg::Index(_) | CheckedSubscriptArg::Slice { .. } => {
-                            positional += 1;
-                            args.push(lowered);
-                        }
+                    if argument.is_keyword() {
+                        keyword += 1;
+                        kwargs.push(lowered);
+                    } else {
+                        positional += 1;
+                        args.push(lowered);
                     }
                 }
                 args.append(&mut kwargs);
                 args
             }
-            SetArguments::Slice([lower, upper, step]) => {
-                let sliced = self.slice_set_argument(
-                    target,
-                    descriptors.first().cloned().flatten(),
-                    [lower, upper, step],
-                );
+            SetArguments::Slice(literal) => {
+                let sliced = self.slice_set_argument(literal);
                 let (argument, _) = self.address_subscript_argument(
                     target,
                     mojito_checked::checked::CheckedCallArgumentSource::Positional(0),
@@ -2300,21 +2215,14 @@ impl<'a> Flatten<'a> {
             .expect("a subscript argument's node is its operand")
     }
 
-    /// The subscript argument the slice literal `descriptor` of subscript
-    /// `subscript` passes, whose operand nodes are `operands`, evaluated
-    /// outside the subscript call's setup, with the place it is read from
-    /// ([`Self::slice_literal_argument`]).
-    fn slice_set_argument(
-        &mut self,
-        subscript: Node<'a>,
-        descriptor: Option<mojito_checked::checked::CheckedSliceLiteral>,
-        operands: [Option<mojito_checked::checked::CheckedNodeId>; 3],
-    ) -> (MirSubscriptArg, Option<MirPlace>) {
-        let descriptor = descriptor.expect("a slice argument has a bound literal");
-        let operands = operands.map(|id| id.map(|id| self.slice_bound(subscript, id)));
-        self.outside_call_setup(|this| {
-            this.slice_literal_argument(subscript, &descriptor, operands)
-        })
+    /// The subscript argument slice literal `literal` passes, its operands
+    /// and initializer evaluated outside the subscript call's setup, with
+    /// the place it is read from ([`Self::slice_literal_argument`]).
+    fn slice_set_argument(&mut self, literal: Node<'a>) -> (MirSubscriptArg, Option<MirPlace>) {
+        let operands = self.slice_literal_operands(literal, |this, bound| {
+            this.outside_call_setup(|this| this.expr(bound))
+        });
+        self.outside_call_setup(|this| this.slice_literal_argument(literal, operands))
     }
 
     /// The slice literal argument `sliced` an augmented store's getter and
@@ -2421,15 +2329,6 @@ impl<'a> Flatten<'a> {
             }
             _ => argument.clone(),
         }
-    }
-
-    /// The value of slice bound node `id` of subscript `subscript`.
-    fn slice_bound(
-        &mut self,
-        subscript: Node<'a>,
-        id: mojito_checked::checked::CheckedNodeId,
-    ) -> Reg {
-        self.outside_call_setup(|this| this.expr(Self::subscript_operand(subscript, id)))
     }
 
     /// Like [`place`](Self::place), but returns `None` for a non-place expression
@@ -4509,7 +4408,7 @@ impl<'a> Flatten<'a> {
 #[derive(Clone, Copy)]
 enum SetArguments<'a> {
     Index(Node<'a>),
-    Slice([Option<mojito_checked::checked::CheckedNodeId>; 3]),
+    Slice(Node<'a>),
     Multi(&'a [mojito_checked::checked::CheckedSubscriptArg]),
 }
 
@@ -4534,16 +4433,13 @@ fn pointer_field_store_object(place: Node<'_>) -> Option<Node<'_>> {
 /// `__setitem__` (upstream's `SubscriptDLValue`), which leaves no memory
 /// lvalue for the walrus to yield ([`Flatten::walrus_destination`]).
 fn stores_through_setter(node: Node<'_>) -> bool {
-    node.subscript_store().is_none()
-        && node.adjustments().iter().any(|adjustment| {
-            matches!(
-                adjustment,
-                mojito_checked::checked::SemanticAdjustment::SliceDescriptors {
-                    set_value_keyword: Some(_),
-                    ..
-                }
-            )
-        })
+    matches!(
+        node.op().subscript_lvalue(),
+        Some(
+            mojito_checked::checked::CheckedSubscriptLValue::Set { .. }
+                | mojito_checked::checked::CheckedSubscriptLValue::WriteBack(_)
+        )
+    )
 }
 
 fn reference_binding_loans(loans: &[MirLoan]) -> Vec<MirLoan> {
@@ -4557,37 +4453,13 @@ fn reference_binding_loans(loans: &[MirLoan]) -> Vec<MirLoan> {
         .collect()
 }
 
-/// The slice literals the checker bound for subscript `target`'s
-/// arguments, one per argument (`None` for an index).
-fn subscript_slice_descriptors(
-    target: Node<'_>,
-) -> Vec<Option<mojito_checked::checked::CheckedSliceLiteral>> {
-    target
-        .adjustments()
-        .iter()
-        .find_map(|adjustment| match adjustment {
-            mojito_checked::checked::SemanticAdjustment::SliceDescriptors {
-                descriptors, ..
-            } => Some(descriptors.clone()),
-            _ => None,
-        })
-        .expect("a checked subscript store has descriptor metadata")
-}
-
 /// The source of the value a store through subscript `target`'s setter
 /// passes: its last keyword, after any keyword index.
 fn setter_value_source(target: Node<'_>) -> mojito_checked::checked::CheckedCallArgumentSource {
-    use mojito_checked::checked::CheckedSubscriptArg;
     let keywords = match target.op() {
-        CheckedOp::MultiIndex { args, .. } => args
-            .iter()
-            .filter(|argument| {
-                matches!(
-                    argument,
-                    CheckedSubscriptArg::Keyword { .. } | CheckedSubscriptArg::KeywordSlice { .. }
-                )
-            })
-            .count(),
+        CheckedOp::MultiIndex { args, .. } => {
+            args.iter().filter(|argument| argument.is_keyword()).count()
+        }
         _ => 0,
     };
     mojito_checked::checked::CheckedCallArgumentSource::Keyword(keywords)

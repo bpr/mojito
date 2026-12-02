@@ -39,20 +39,22 @@ pub(super) enum SubscriptGetter {
 }
 
 /// The source operands a nominal subscript's getter and setter share: its
-/// positional and keyword index expressions. Slice literals are rebuilt per
-/// accessor and are not listed.
+/// positional and keyword index expressions other than slice literals,
+/// whose operands' conversions their binding records.
 pub(super) fn subscript_argument_sources(place: &Expr) -> Vec<SourceSpan> {
+    subscript_indices(place)
+        .into_iter()
+        .filter(|index| !index.is_slice_literal())
+        .map(Expr::source_span)
+        .collect()
+}
+
+/// The index expressions of the subscript `place`, in source order,
+/// positional and keyword alike; empty for any other expression.
+pub(super) fn subscript_indices(place: &Expr) -> Vec<&Expr> {
     match &place.kind {
-        ExprKind::Index { index, .. } => vec![index.source_span()],
-        ExprKind::MultiIndex { args, .. } => args
-            .iter()
-            .filter_map(|argument| match argument {
-                SubscriptArg::Index(index) | SubscriptArg::Keyword { value: index, .. } => {
-                    Some(index.source_span())
-                }
-                SubscriptArg::Slice { .. } | SubscriptArg::KeywordSlice { .. } => None,
-            })
-            .collect(),
+        ExprKind::Index { index, .. } => vec![index],
+        ExprKind::MultiIndex { args, .. } => args.iter().map(SubscriptArg::value).collect(),
         _ => Vec::new(),
     }
 }
@@ -222,6 +224,13 @@ impl Checker {
             // `v[List[Int]][0] = x`): the accessor call's mutable reference
             // result is the place; its contract and reference are recorded
             // at this expression by the value-position inference.
+            ExprKind::Index { object, index } if index.is_slice_literal() => {
+                let object_type = self.check_place(object)?;
+                match self.subscript_lvalue(place)? {
+                    Some(lvalue) => self.subscript_reference_place(place, &object_type, &lvalue),
+                    None => Err(TypeError::NotIndexable(object_type.to_string())),
+                }
+            }
             ExprKind::Index { object, index } if self.type_keyed_projection(object, index) => {
                 let ExprKind::Identifier(name) = &object.kind else {
                     unreachable!("type-keyed projection roots at an identifier")
@@ -358,13 +367,6 @@ impl Checker {
                 }
                 Err(TypeError::NotIndexable(obj_ty.to_string()))
             }
-            ExprKind::Slice { object, .. } => {
-                let object_type = self.check_place(object)?;
-                match self.subscript_lvalue(place)? {
-                    Some(lvalue) => self.subscript_reference_place(place, &object_type, &lvalue),
-                    None => Err(TypeError::NotIndexable(object_type.to_string())),
-                }
-            }
             ExprKind::MultiIndex { object, .. } => {
                 // A pointer is a value, written through its getter's
                 // reference rather than as a place of its own.
@@ -422,63 +424,17 @@ impl Checker {
         }
     }
 
-    /// The checker-only argument standing for a slice literal with
-    /// `operands` (lower, upper, stride) while selecting
-    /// `__getitem__`/`__setitem__`: upstream's slice literal, an initializer
-    /// that becomes a call of its parameter type's `__slice_literal__`
-    /// constructor once overload resolution binds it
-    /// ([`Self::slice_literal_binding`]). It is typed as the literal's
-    /// default type, which an inferred parameter takes.
-    ///
-    /// The argument's identity is derived from the subscript's and the
-    /// literal's position in it, so every check of one subscript keys the
-    /// literal alike, and a clone's copy of it traces to the template's.
-    pub(super) fn synthetic_slice_descriptor(
-        &self,
-        span: &SourceSpan,
-        position: usize,
-        operands: [Option<&Expr>; 3],
-    ) -> Result<Expr, TypeError> {
-        for operand in operands.into_iter().flatten() {
-            self.infer(operand)?;
-        }
-        let mut expression = Expr::new(ExprKind::None, span.span);
-        expression.source.clone_from(&span.source);
-        if let Some(subscript) = span.syntax {
-            expression.syntax_id = mojito_common::token::SyntaxId::derived(
-                subscript,
-                u32::try_from(position).unwrap_or(u32::MAX),
-            );
-        }
-        self.slice_literals.borrow_mut().insert(
-            expression.source_span(),
-            operands.map(Option::<&Expr>::cloned),
-        );
-        Ok(expression)
-    }
-
-    /// Whether `expression` is the checker-only value standing in for a
-    /// slice literal ([`Self::synthetic_slice_descriptor`]). It binds a
-    /// parameter only through that parameter type's `__slice_literal__`
-    /// constructor, never through a user `@implicit` constructor of its
-    /// default type, and no conversion is recorded on it.
-    pub(super) fn is_synthetic_slice_descriptor(&self, expression: &Expr) -> bool {
-        self.slice_literal_type(expression).is_some()
-    }
-
-    /// The type of the checker-only value standing in for a slice literal
-    /// ([`Self::synthetic_slice_descriptor`]): the literal's default type,
-    /// which an inferred parameter takes. `None` for any other expression.
-    pub(super) fn slice_literal_type(&self, expression: &Expr) -> Option<Ty> {
-        if !matches!(expression.kind, ExprKind::None) {
+    /// The type of the slice literal `expression` where no parameter type
+    /// is in play, which an inferred parameter takes: `None` for any other
+    /// expression. A slice literal binds a parameter only through that
+    /// parameter type's `__slice_literal__` constructor
+    /// ([`Self::slice_literal_binding`]), never through a user `@implicit`
+    /// constructor of its default type, and no conversion is recorded on it.
+    pub(super) fn slice_literal_type(expression: &Expr) -> Option<Ty> {
+        let ExprKind::SliceLiteral { step, .. } = &expression.kind else {
             return None;
-        }
-        let stride = self
-            .slice_literals
-            .borrow()
-            .get(&expression.source_span())?[2]
-            .clone();
-        Some(Self::slice_literal_default_type(stride.as_ref()))
+        };
+        Some(Self::slice_literal_default_type(step.as_deref()))
     }
 
     /// How the slice literal `literal` binds a parameter of type `expected`,
@@ -493,17 +449,13 @@ impl Checker {
         expected: &Ty,
         record: bool,
     ) -> Result<Option<mojito_checked::checked::CheckedSliceLiteral>, TypeError> {
-        let Some(operands) = self
-            .slice_literals
-            .borrow()
-            .get(&literal.source_span())
-            .cloned()
-        else {
+        let ExprKind::SliceLiteral { lower, upper, step } = &literal.kind else {
             return Ok(None);
         };
+        let operands = [lower.as_deref(), upper.as_deref(), step.as_deref()];
         let target = match expected.kind() {
             TyKind::Param { .. } => {
-                let default = Self::slice_literal_default_type(operands[2].as_ref());
+                let default = Self::slice_literal_default_type(operands[2]);
                 if !self.value_coerces(&default, expected) {
                     return Ok(None);
                 }
@@ -514,29 +466,24 @@ impl Checker {
         self.slice_literal_construction(&target, &operands, record)
     }
 
-    /// The slice subscript `subscript`'s slice literal as upstream's parser
-    /// desugars it, `T(lower, upper, stride, __slice_literal__=None)`, an
-    /// omitted operand passing `None`. `T` is the type the subscript's
-    /// selected `__getitem__` bound the literal to, read from its
-    /// `subscript_descriptor` fact, and is named by its linked name, which
-    /// resolves without the source importing it. `None` until the subscript
-    /// is typed.
-    pub(super) fn slice_literal_spelling(&self, subscript: &Expr) -> Option<Expr> {
-        let ExprKind::Slice {
-            lower, upper, step, ..
-        } = &subscript.kind
-        else {
+    /// The slice literal `literal` as the initializer call it emits,
+    /// `T(lower, upper, stride, __slice_literal__=None)`, an omitted
+    /// operand passing `None`. `T` is the type the selected accessor bound
+    /// the literal to, read from its own `slice_literal` fact, and is named
+    /// by its linked name, which resolves without the source importing it.
+    /// `None` until the literal is bound.
+    pub(super) fn slice_literal_spelling(&self, literal: &Expr) -> Option<Expr> {
+        let ExprKind::SliceLiteral { lower, upper, step } = &literal.kind else {
             return None;
         };
-        let span = subscript.source_span();
-        let (descriptors, _) = self.fact(&span, |facts| facts.subscript_descriptor.as_ref())?;
-        let target = descriptors.into_iter().next()??.target;
+        let span = literal.source_span();
+        let target = self
+            .fact(&span, |facts| facts.slice_literal.as_deref())?
+            .target;
         let (name, _) = target.kind().as_non_pointer_struct()?;
-        // Identities past every position `synthetic_slice_descriptor`
-        // derives, so no synthetic operand is taken for the descriptor.
         let synthetic = |kind: ExprKind, ordinal: u32| {
-            let mut expression = Expr::new(kind, subscript.span);
-            expression.source.clone_from(&subscript.source);
+            let mut expression = Expr::new(kind, literal.span);
+            expression.source.clone_from(&literal.source);
             if let Some(parent) = span.syntax {
                 expression.syntax_id =
                     mojito_common::token::SyntaxId::derived(parent, u32::MAX - ordinal);
@@ -580,9 +527,7 @@ impl Checker {
             ExprKind::Index { object, index } if self.type_keyed_projection(object, index) => {
                 return Ok(None);
             }
-            ExprKind::Index { object, .. }
-            | ExprKind::Slice { object, .. }
-            | ExprKind::MultiIndex { object, .. } => object,
+            ExprKind::Index { object, .. } | ExprKind::MultiIndex { object, .. } => object,
             _ => return Ok(None),
         };
         let receiver = self.infer(object)?;
@@ -698,7 +643,11 @@ impl Checker {
         value_name: &str,
         value: &Expr,
     ) -> Result<mojito_checked::checked::CheckedCallContract, TypeError> {
-        let (object, arguments, mut kwargs, descriptors) = match &target.kind {
+        let (object, arguments, mut kwargs) = match &target.kind {
+            ExprKind::Index { object, index } if index.is_slice_literal() => {
+                self.infer(index)?;
+                (object.as_ref(), vec![index.as_ref().clone()], Vec::new())
+            }
             ExprKind::Index { object, index } => {
                 let object_ty = self.infer(object)?;
                 // A base that is itself a reference result (`v[List[Int]][0]
@@ -711,92 +660,16 @@ impl Checker {
                 }
                 self.prepare_index_argument(&object_ty, index, "__setitem__", 0)?;
                 self.infer(index)?;
-                (
-                    object.as_ref(),
-                    vec![index.as_ref().clone()],
-                    Vec::new(),
-                    vec![None],
-                )
-            }
-            ExprKind::Slice {
-                object,
-                lower,
-                upper,
-                step,
-            } => {
-                let descriptor = self.synthetic_slice_descriptor(
-                    &target.source_span(),
-                    0,
-                    [lower.as_deref(), upper.as_deref(), step.as_deref()],
-                )?;
-                (
-                    object.as_ref(),
-                    vec![descriptor.clone()],
-                    Vec::new(),
-                    vec![Some(descriptor)],
-                )
+                (object.as_ref(), vec![index.as_ref().clone()], Vec::new())
             }
             ExprKind::MultiIndex {
                 object,
                 args: source,
             } => {
                 let object_ty = self.infer(object)?;
-                let mut arguments = Vec::with_capacity(source.len());
-                let mut keyword_arguments = Vec::new();
-                let mut descriptors = Vec::with_capacity(source.len());
-                for (position, argument) in source.iter().enumerate() {
-                    match argument {
-                        SubscriptArg::Index(index) => {
-                            self.prepare_index_argument(
-                                &object_ty,
-                                index,
-                                "__setitem__",
-                                position,
-                            )?;
-                            self.infer(index)?;
-                            arguments.push(index.clone());
-                            descriptors.push(None);
-                        }
-                        // A keyword index binds a keyword-only `__setitem__`
-                        // parameter by structural call binding, as the
-                        // getter's does.
-                        SubscriptArg::Keyword { name, value } => {
-                            self.infer(value)?;
-                            keyword_arguments.push(mojito_ast::ast::KwArg {
-                                name: name.clone(),
-                                value: value.clone(),
-                            });
-                            descriptors.push(None);
-                        }
-                        SubscriptArg::Slice { lower, upper, step } => {
-                            let descriptor = self.synthetic_slice_descriptor(
-                                &target.source_span(),
-                                position,
-                                [lower.as_deref(), upper.as_deref(), step.as_deref()],
-                            )?;
-                            arguments.push(descriptor.clone());
-                            descriptors.push(Some(descriptor));
-                        }
-                        SubscriptArg::KeywordSlice {
-                            name,
-                            lower,
-                            upper,
-                            step,
-                        } => {
-                            let descriptor = self.synthetic_slice_descriptor(
-                                &target.source_span(),
-                                position,
-                                [lower.as_deref(), upper.as_deref(), step.as_deref()],
-                            )?;
-                            keyword_arguments.push(mojito_ast::ast::KwArg {
-                                name: name.clone(),
-                                value: descriptor.clone(),
-                            });
-                            descriptors.push(Some(descriptor));
-                        }
-                    }
-                }
-                (object.as_ref(), arguments, keyword_arguments, descriptors)
+                let (arguments, keyword_arguments) =
+                    self.subscript_call_arguments(&object_ty, source, "__setitem__")?;
+                (object.as_ref(), arguments, keyword_arguments)
             }
             _ => {
                 return Err(TypeError::InvariantViolation(
@@ -840,11 +713,8 @@ impl Checker {
             Some(ty) => ty,
             None => self.infer(value)?,
         };
-        let keyword = subscript_keyword_marks(target);
-        let descriptors =
-            self.bind_selected_slice_literals(&target.source_span(), &keyword, &descriptors)?;
-        self.record_at(target.source_span()).subscript_descriptor =
-            Some((descriptors, Some(value_name.to_string())));
+        self.bind_selected_slice_literals(&target.source_span(), target)?;
+        self.record_at(target.source_span()).setter_value_keyword = Some(value_name.to_string());
         self.record_at(target.source_span()).ty = Some(element.clone());
         self.record_at(target.source_span()).place_ty = Some(element);
         Ok(contract)
@@ -958,16 +828,9 @@ impl Checker {
         element: &Ty,
         value_name: &str,
     ) -> Result<Ty, TypeError> {
-        let indices_only = match &place.kind {
-            ExprKind::Index { .. } => true,
-            ExprKind::MultiIndex { args, .. } => args.iter().all(|argument| {
-                matches!(
-                    argument,
-                    SubscriptArg::Index(_) | SubscriptArg::Keyword { .. }
-                )
-            }),
-            _ => false,
-        };
+        let indices_only = subscript_indices(place)
+            .iter()
+            .all(|index| !index.is_slice_literal());
         if !indices_only {
             return Err(TypeError::Unsupported(
                 "a sliced value '__getitem__' result used as a mutable place is written back \
@@ -1014,9 +877,7 @@ impl Checker {
         target: &Expr,
         value: &Expr,
     ) -> Result<Ty, TypeError> {
-        let (ExprKind::Index { object, .. }
-        | ExprKind::Slice { object, .. }
-        | ExprKind::MultiIndex { object, .. }) = &target.kind
+        let (ExprKind::Index { object, .. } | ExprKind::MultiIndex { object, .. }) = &target.kind
         else {
             return Err(TypeError::InvariantViolation(
                 "a subscript reference store's target is not a subscript".to_string(),
@@ -1053,9 +914,6 @@ impl Checker {
             });
         }
         self.check_consuming(value, &found, "index assignment")?;
-        self.record_at(site.clone())
-            .subscript_descriptor
-            .get_or_insert_with(|| (vec![None], None));
         self.record_at(site.clone()).ty = Some(element.clone());
         self.record_at(site.clone()).place_ty = Some(element.clone());
         // The occurrence is the accessor pair, whose getter's contract
@@ -1071,16 +929,17 @@ impl Checker {
         Ok(element)
     }
 
+    /// Type the subscript `object[literal]` of one slice literal: its
+    /// receiver's `__getitem__` binding the literal.
     pub(super) fn infer_slice_subscript(
         &self,
-        span: SourceSpan,
+        subscript: &Expr,
         object: &Expr,
-        lower: Option<&Expr>,
-        upper: Option<&Expr>,
-        step: Option<&Expr>,
+        literal: &Expr,
     ) -> Result<Ty, TypeError> {
+        let span = subscript.source_span();
         let object_type = self.infer(object)?;
-        let (result, literal) = match object_type.kind() {
+        let result = match object_type.kind() {
             // Positional slicing on a StringLiteral value is gone at the
             // audited head along with nominal String positional slicing;
             // only the keyword-unit spellings remain.
@@ -1108,29 +967,28 @@ impl Checker {
             TyKind::Struct(..) | TyKind::Param { .. }
                 if !object_type.is_simd() && !object_type.is_pointer() =>
             {
-                let descriptor = self.synthetic_slice_descriptor(&span, 0, [lower, upper, step])?;
-                let result = self.infer_method_call(
+                self.infer(literal)?;
+                self.infer_method_call(
                     &span,
                     object,
                     "__getitem__",
-                    MethodCallArguments::ordinary(std::slice::from_ref(&descriptor), &[]),
-                )?;
-                (result, descriptor)
+                    MethodCallArguments::ordinary(std::slice::from_ref(literal), &[]),
+                )?
             }
             _ => return Err(TypeError::NotIndexable(object_type.to_string())),
         };
         self.record_borrowed_view_result(&span, &result);
-        let descriptors = self.bind_selected_slice_literals(&span, &[], &[Some(literal)])?;
-        self.record_at(span).subscript_descriptor = Some((descriptors, None));
+        self.bind_selected_slice_literals(&span, subscript)?;
         Ok(result)
     }
 
     pub(super) fn infer_multi_subscript(
         &self,
-        span: SourceSpan,
+        subscript: &Expr,
         object: &Expr,
         arguments: &[SubscriptArg],
     ) -> Result<Ty, TypeError> {
+        let span = subscript.source_span();
         let object_type = self.infer(object)?;
         if !object_type.is_non_pointer_struct()
             && !object_type.is_pointer()
@@ -1138,59 +996,8 @@ impl Checker {
         {
             return Err(TypeError::NotIndexable(object_type.to_string()));
         }
-        let mut actual_arguments = Vec::with_capacity(arguments.len());
-        let mut keyword_arguments = Vec::new();
-        let mut descriptors = Vec::with_capacity(arguments.len());
-        for (position, argument) in arguments.iter().enumerate() {
-            match argument {
-                SubscriptArg::Index(value) => {
-                    self.prepare_index_argument(&object_type, value, "__getitem__", position)?;
-                    self.infer(value)?;
-                    actual_arguments.push(value.clone());
-                    descriptors.push(None);
-                }
-                SubscriptArg::Keyword { name, value } => {
-                    // A keyword subscript binds a keyword-only `__getitem__`
-                    // parameter through ordinary structural call binding; the
-                    // index-normalization coercion stays positional-only.
-                    self.infer(value)?;
-                    keyword_arguments.push(mojito_ast::ast::KwArg {
-                        name: name.clone(),
-                        value: value.clone(),
-                    });
-                    descriptors.push(None);
-                }
-                SubscriptArg::Slice { lower, upper, step } => {
-                    let descriptor = self.synthetic_slice_descriptor(
-                        &span,
-                        position,
-                        [lower.as_deref(), upper.as_deref(), step.as_deref()],
-                    )?;
-                    actual_arguments.push(descriptor.clone());
-                    descriptors.push(Some(descriptor));
-                }
-                // A keyword slice (`s[byte=a:b]`) binds a keyword-only
-                // `__getitem__` parameter through the same structural call
-                // binding as a keyword subscript.
-                SubscriptArg::KeywordSlice {
-                    name,
-                    lower,
-                    upper,
-                    step,
-                } => {
-                    let descriptor = self.synthetic_slice_descriptor(
-                        &span,
-                        position,
-                        [lower.as_deref(), upper.as_deref(), step.as_deref()],
-                    )?;
-                    keyword_arguments.push(mojito_ast::ast::KwArg {
-                        name: name.clone(),
-                        value: descriptor.clone(),
-                    });
-                    descriptors.push(Some(descriptor));
-                }
-            }
-        }
+        let (actual_arguments, keyword_arguments) =
+            self.subscript_call_arguments(&object_type, arguments, "__getitem__")?;
         let result = self.infer_method_call(
             &span,
             object,
@@ -1198,10 +1005,43 @@ impl Checker {
             MethodCallArguments::ordinary(&actual_arguments, &keyword_arguments),
         )?;
         self.record_borrowed_view_result(&span, &result);
-        let keyword = keyword_marks(arguments);
-        let descriptors = self.bind_selected_slice_literals(&span, &keyword, &descriptors)?;
-        self.record_at(span).subscript_descriptor = Some((descriptors, None));
+        self.bind_selected_slice_literals(&span, subscript)?;
         Ok(result)
+    }
+
+    /// The positional and keyword call arguments a multi-argument
+    /// subscript's `arguments` pass to the accessor `accessor` of a receiver
+    /// of type `object_type`, each typed. A positional index other than a
+    /// slice literal is prepared for index normalization; a keyword one
+    /// binds a keyword-only accessor parameter through ordinary structural
+    /// call binding, as does a keyword slice (`s[byte=a:b]`).
+    fn subscript_call_arguments(
+        &self,
+        object_type: &Ty,
+        arguments: &[SubscriptArg],
+        accessor: &str,
+    ) -> Result<(Vec<Expr>, Vec<mojito_ast::ast::KwArg>), TypeError> {
+        let mut positional = Vec::with_capacity(arguments.len());
+        let mut keyword = Vec::new();
+        for (position, argument) in arguments.iter().enumerate() {
+            match argument {
+                SubscriptArg::Index(value) => {
+                    if !value.is_slice_literal() {
+                        self.prepare_index_argument(object_type, value, accessor, position)?;
+                    }
+                    self.infer(value)?;
+                    positional.push(value.clone());
+                }
+                SubscriptArg::Keyword { name, value } => {
+                    self.infer(value)?;
+                    keyword.push(mojito_ast::ast::KwArg {
+                        name: name.clone(),
+                        value: value.clone(),
+                    });
+                }
+            }
+        }
+        Ok((positional, keyword))
     }
 
     /// Type a subscript over tuples, SIMD, lists, pointers, or a user-defined
@@ -2283,67 +2123,77 @@ impl Checker {
         self.record_at(span.clone()).view_result = Some(Vec::new());
     }
 
-    /// `literals`, a subscript's per-argument slice literals (`None` for an
-    /// ordinary index), as the call selected at `span` binds them, with
-    /// their operand conversions recorded. `keyword` marks the arguments
-    /// spelled by keyword, in source order; a missing entry is positional.
-    /// Without a selected call a literal builds its default type.
+    /// Bind each slice literal among the subscript `subscript`'s indices
+    /// as the call selected at `span` binds it, recording its operand
+    /// conversions and its initializer on its own node. Without a selected
+    /// call a literal builds its default type.
     fn bind_selected_slice_literals(
         &self,
         span: &SourceSpan,
-        keyword: &[bool],
-        literals: &[Option<Expr>],
-    ) -> Result<Vec<Option<mojito_checked::checked::CheckedSliceLiteral>>, TypeError> {
+        subscript: &Expr,
+    ) -> Result<(), TypeError> {
         let contract = self.fact(span, |facts| facts.selected_call.as_deref());
-        let spelled_by_keyword = |position: usize| keyword.get(position).copied().unwrap_or(false);
-        let parameter = |position: usize| {
-            let by_keyword = spelled_by_keyword(position);
-            let index = (0..position)
-                .filter(|earlier| spelled_by_keyword(*earlier) == by_keyword)
-                .count();
-            let source = if by_keyword {
-                mojito_checked::checked::CheckedCallArgumentSource::Keyword(index)
-            } else {
-                mojito_checked::checked::CheckedCallArgumentSource::Positional(index)
-            };
-            contract.as_ref().and_then(|contract| {
-                contract
-                    .arguments
-                    .iter()
-                    .find(|argument| argument.source == source)
-                    .map(|argument| argument.parameter_ty.clone())
-            })
+        let (mut positional, mut keyword) = (0, 0);
+        let by_keyword = match &subscript.kind {
+            ExprKind::MultiIndex { args, .. } => args
+                .iter()
+                .map(|argument| matches!(argument, SubscriptArg::Keyword { .. }))
+                .collect(),
+            _ => Vec::new(),
         };
-        literals
-            .iter()
-            .enumerate()
-            .map(|(position, literal)| {
-                literal
-                    .as_ref()
-                    .map(|literal| {
-                        let parameter = parameter(position).unwrap_or_else(|| {
-                            self.slice_literal_type(literal).unwrap_or_else(Ty::error)
-                        });
-                        self.bound_slice_literal(literal, &parameter)
-                    })
-                    .transpose()
-            })
-            .collect()
+        for (position, literal) in subscript_indices(subscript).into_iter().enumerate() {
+            let source = if by_keyword.get(position).copied().unwrap_or(false) {
+                keyword += 1;
+                mojito_checked::checked::CheckedCallArgumentSource::Keyword(keyword - 1)
+            } else {
+                positional += 1;
+                mojito_checked::checked::CheckedCallArgumentSource::Positional(positional - 1)
+            };
+            let Some(default) = Self::slice_literal_type(literal) else {
+                continue;
+            };
+            let parameter = contract
+                .as_ref()
+                .and_then(|contract| {
+                    contract
+                        .arguments
+                        .iter()
+                        .find(|argument| argument.source == source)
+                        .map(|argument| argument.parameter_ty.clone())
+                })
+                .unwrap_or(default);
+            let bound = self
+                .slice_literal_binding(literal, &parameter, true)?
+                .ok_or_else(|| {
+                    TypeError::InvariantViolation(format!(
+                        "a slice literal does not bind its selected '{parameter}' parameter"
+                    ))
+                })?;
+            self.record_slice_literal(literal, bound);
+        }
+        Ok(())
     }
 
-    /// The slice literal `literal` as the selected parameter type
-    /// `parameter` binds it, recording its operand conversions.
-    fn bound_slice_literal(
+    /// Record on the slice literal `literal` the initializer `bound` it
+    /// calls: its node's type is the constructed one, returned through
+    /// memory when that type is memory-only.
+    fn record_slice_literal(
         &self,
         literal: &Expr,
-        parameter: &Ty,
-    ) -> Result<mojito_checked::checked::CheckedSliceLiteral, TypeError> {
-        self.slice_literal_binding(literal, parameter, true)?
-            .ok_or_else(|| {
-                TypeError::InvariantViolation(format!(
-                    "a slice literal does not bind its selected '{parameter}' parameter"
-                ))
-            })
+        bound: mojito_checked::checked::CheckedSliceLiteral,
+    ) {
+        // The initializer's declared result is the struct at its own
+        // parameters, as a construction's is judged.
+        let instance = bound
+            .target
+            .kind()
+            .as_non_pointer_struct()
+            .and_then(|(name, _)| self.self_instance_ty(name));
+        let indirect = self.memory_only(instance.as_ref().unwrap_or(&bound.target));
+        let mut record = self.record_at(literal.source_span());
+        record.ty = Some(bound.target.clone());
+        record.indirect_result = indirect;
+        record.slice_literal = Some(Box::new(bound));
     }
 
     /// The type a slice literal whose stride operand is `stride` has where
@@ -2367,7 +2217,7 @@ impl Checker {
     fn slice_literal_construction(
         &self,
         target: &Ty,
-        operands: &[Option<Expr>; 3],
+        operands: &[Option<&Expr>; 3],
         record: bool,
     ) -> Result<Option<mojito_checked::checked::CheckedSliceLiteral>, TypeError> {
         let Some((name, arguments)) = target.kind().as_non_pointer_struct() else {
@@ -2468,15 +2318,11 @@ impl Checker {
             .unwrap_or(mojito_checked::checked::OmittedSliceOperand { conversion: None });
         let instance = self.self_instance_ty(name);
         let constructor = selected_method_symbol(name, "__init__", signature, instance.as_ref());
-        // The initializer's declared result is the struct at its own
-        // parameters, as a construction's is judged.
-        let indirect_result = self.memory_only(instance.as_ref().unwrap_or(target));
         Ok(Some(mojito_checked::checked::CheckedSliceLiteral {
             target: target.clone(),
             constructor,
             omitted,
             marker,
-            indirect_result,
         }))
     }
 
@@ -2503,26 +2349,4 @@ fn setter_value_name(setter: &MethodSig) -> Option<String> {
         (Some(index), Some(name)) if index == setter.names.len() => Some(name.clone()),
         _ => setter.names.last().cloned(),
     }
-}
-
-/// Whether each argument of the subscript `target` is spelled by keyword,
-/// in source order; empty for a single index or slice.
-fn subscript_keyword_marks(target: &Expr) -> Vec<bool> {
-    match &target.kind {
-        ExprKind::MultiIndex { args, .. } => keyword_marks(args),
-        _ => Vec::new(),
-    }
-}
-
-/// Whether each of `arguments` is spelled by keyword, in source order.
-fn keyword_marks(arguments: &[SubscriptArg]) -> Vec<bool> {
-    arguments
-        .iter()
-        .map(|argument| {
-            matches!(
-                argument,
-                SubscriptArg::Keyword { .. } | SubscriptArg::KeywordSlice { .. }
-            )
-        })
-        .collect()
 }

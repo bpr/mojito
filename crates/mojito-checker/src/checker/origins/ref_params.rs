@@ -626,27 +626,11 @@ impl Checker {
                 result
             }
             // A view-typed slice result (a Span sub-slice or a StringSpan
-            // keyword slice) inherits its receiver's carried origins; a
-            // receiver that is itself the owning place lends that place.
-            ExprKind::Slice { object, .. } | ExprKind::MultiIndex { object, .. } => {
-                if self.has_fact(&expression.source_span(), |facts| {
-                    facts.view_result.is_some()
-                }) {
-                    let carried = self.aggregate_origins(object);
-                    if !carried.is_empty() {
-                        return self.project_view_result_interior(expression, carried);
-                    }
-                    if matches!(
-                        object.kind,
-                        ExprKind::Identifier(_) | ExprKind::Member { .. }
-                    ) && let Ok(place) = self.origin_place(object)
-                    {
-                        return self
-                            .project_view_result_interior(expression, vec![Origin::Place(place)]);
-                    }
-                }
-                Vec::new()
+            // keyword slice) inherits its receiver's carried origins.
+            ExprKind::Index { object, index } if index.is_slice_literal() => {
+                self.view_result_origins(expression, object)
             }
+            ExprKind::MultiIndex { object, .. } => self.view_result_origins(expression, object),
             ExprKind::Invoke { args, kwargs, .. } | ExprKind::MethodCall { args, kwargs, .. } => {
                 // A view-returning call carries exactly the origins its
                 // return contract bound to the call's places.
@@ -702,6 +686,35 @@ impl Checker {
             }
             _ => Vec::new(),
         }
+    }
+
+    /// The origins the view-typed subscript `expression` of `object`
+    /// carries: its receiver's carried origins, or the receiver's place when
+    /// it is itself the owner. None when the result is no view.
+    fn view_result_origins(
+        &self,
+        expression: &Expr,
+        object: &Expr,
+    ) -> Vec<mojito_types::origin::Origin> {
+        if self.has_fact(&expression.source_span(), |facts| {
+            facts.view_result.is_some()
+        }) {
+            let carried = self.aggregate_origins(object);
+            if !carried.is_empty() {
+                return self.project_view_result_interior(expression, carried);
+            }
+            if matches!(
+                object.kind,
+                ExprKind::Identifier(_) | ExprKind::Member { .. }
+            ) && let Ok(place) = self.origin_place(object)
+            {
+                return self.project_view_result_interior(
+                    expression,
+                    vec![mojito_types::origin::Origin::Place(place)],
+                );
+            }
+        }
+        Vec::new()
     }
 
     /// The origins a view-constructor implicit conversion's result carries,

@@ -198,10 +198,10 @@ pub(super) fn pack_element_alias(
     else {
         return None;
     };
-    let ExprKind::Index { object, .. } = &value.kind else {
+    let ExprKind::Index { object, index } = &value.kind else {
         return None;
     };
-    if !type_params.is_empty() || !where_clauses.is_empty() {
+    if index.is_slice_literal() || !type_params.is_empty() || !where_clauses.is_empty() {
         return None;
     }
     let pack = match &object.kind {

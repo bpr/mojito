@@ -189,14 +189,13 @@ impl<'a> Node<'a> {
             .map(|child| Self::new(child, self.tables))
     }
 
-    /// The object of a member read, subscript, method call, or slice, or
-    /// the storage of a variant payload projection.
+    /// The object of a member read, subscript, or method call, or the
+    /// storage of a variant payload projection.
     pub(super) fn object(self) -> Option<Self> {
         match self.op() {
             CheckedOp::Member { object, .. }
             | CheckedOp::Index { object, .. }
             | CheckedOp::MethodCall { object, .. }
-            | CheckedOp::Slice { object, .. }
             | CheckedOp::MultiIndex { object, .. } => self.operand_of(*object),
             CheckedOp::Variant {
                 op: mojito_checked::checked::VariantOp::Project { .. },
@@ -214,6 +213,16 @@ impl<'a> Node<'a> {
             CheckedOp::Index { index, .. } => self.param_value(index),
             _ => None,
         }
+    }
+
+    /// Whether this is a slice literal ([`CheckedOp::SliceLiteral`]).
+    pub(super) const fn is_slice_literal(self) -> bool {
+        matches!(self.op(), CheckedOp::SliceLiteral { .. })
+    }
+
+    /// The slice literal a one-index subscript's index is, when it is one.
+    pub(super) fn slice_index(self) -> Option<Self> {
+        self.index().filter(|index| index.is_slice_literal())
     }
 
     /// The callee of an invocation.

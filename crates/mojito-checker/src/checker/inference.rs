@@ -396,14 +396,7 @@ impl Checker {
                     self.register_named_bindings(&argument.value)?;
                 }
             }
-            ExprKind::Slice {
-                object,
-                lower,
-                upper,
-                step,
-                ..
-            } => {
-                self.register_named_bindings(object)?;
+            ExprKind::SliceLiteral { lower, upper, step } => {
                 for bound in [lower, upper, step].into_iter().flatten() {
                     self.register_named_bindings(bound)?;
                 }
@@ -411,22 +404,7 @@ impl Checker {
             ExprKind::MultiIndex { object, args } => {
                 self.register_named_bindings(object)?;
                 for argument in args {
-                    match argument {
-                        mojito_ast::ast::SubscriptArg::Index(value)
-                        | mojito_ast::ast::SubscriptArg::Keyword { value, .. } => {
-                            self.register_named_bindings(value)?;
-                        }
-                        mojito_ast::ast::SubscriptArg::Slice {
-                            lower, upper, step, ..
-                        }
-                        | mojito_ast::ast::SubscriptArg::KeywordSlice {
-                            lower, upper, step, ..
-                        } => {
-                            for bound in [lower, upper, step].into_iter().flatten() {
-                                self.register_named_bindings(bound)?;
-                            }
-                        }
-                    }
+                    self.register_named_bindings(argument.value())?;
                 }
             }
             ExprKind::ListLit(values) | ExprKind::TupleLit(values) => {
@@ -493,8 +471,16 @@ impl Checker {
     }
 
     fn infer_unmemoized(&self, expr: &Expr) -> Result<Ty, TypeError> {
-        if let Some(literal) = self.slice_literal_type(expr) {
-            return Ok(literal);
+        // A slice literal types its operands; its own type is its
+        // parameter's, which binding it records
+        // (`bind_selected_slice_literals`), else its default type.
+        if let ExprKind::SliceLiteral { lower, upper, step } = &expr.kind {
+            for operand in [lower, upper, step].into_iter().flatten() {
+                self.infer(operand)?;
+            }
+            return Self::slice_literal_type(expr).ok_or_else(|| {
+                TypeError::InvariantViolation("a slice literal has no default type".to_string())
+            });
         }
         if let Some(ty) = self.synthetic_store_value_ty(expr) {
             return Ok(ty);
@@ -557,6 +543,7 @@ impl Checker {
                 _ if expr.bracket_application().is_some() && self.is_variant_projection(expr) => {
                     Some(ty.clone())
                 }
+                ExprKind::Index { index, .. } if index.is_slice_literal() => None,
                 ExprKind::Index { object, index } => self
                     .index_storage_ty(object, index)
                     .or_else(|| Some(ty.clone())),
@@ -623,6 +610,7 @@ impl Checker {
                             address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
                         })
                 }),
+            ExprKind::Index { index, .. } if index.is_slice_literal() => None,
             ExprKind::Index { object, index } => match self.index_storage_ty(object, index)? {
                 referent if matches!(referent.kind(), TyKind::Ref(_)) => {
                     let TyKind::Ref(reference) = referent.into_kind() else {
@@ -1316,6 +1304,11 @@ impl Checker {
             {
                 self.read_bracketed_attribute(expr, &args)
             }
+            // Upstream's `SubscriptNode` with a slice literal operand: its
+            // receiver's `__getitem__` binding the literal.
+            ExprKind::Index { object, index } if index.is_slice_literal() => {
+                self.infer_slice_subscript(expr, object, index)
+            }
             ExprKind::Index { .. } | ExprKind::MultiIndex { .. }
                 if let Some(read) = self.read_parametric_value(expr) =>
             {
@@ -1489,23 +1482,12 @@ impl Checker {
             ExprKind::Compare { first, rest } => {
                 self.infer_compare_chain(expr.source_span(), first, rest)
             }
-            // Slice `object[lower:upper:step]`: each present bound must be
-            // `Int`; the result is what the selected `__getitem__` returns.
-            ExprKind::Slice {
-                object,
-                lower,
-                upper,
-                step,
-            } => self.infer_slice_subscript(
-                expr.source_span(),
-                object,
-                lower.as_deref(),
-                upper.as_deref(),
-                step.as_deref(),
-            ),
-            ExprKind::MultiIndex { object, args } => {
-                self.infer_multi_subscript(expr.source_span(), object, args)
-            }
+            // A slice literal outside a subscript is no expression Mojo
+            // spells; the parser builds it only as a bracket operand.
+            ExprKind::SliceLiteral { .. } => Err(TypeError::InvariantViolation(
+                "a slice literal is typed by its subscript".to_string(),
+            )),
+            ExprKind::MultiIndex { object, args } => self.infer_multi_subscript(expr, object, args),
             ExprKind::TString { parts, .. } => self.infer_template_string(expr, parts),
         }
     }
@@ -1936,11 +1918,10 @@ impl Checker {
         expected: &Ty,
         record: bool,
     ) -> Result<Ty, TypeError> {
-        // A slice literal's stand-in has no source expression to check: its
-        // binding is judged against each parameter type
-        // (`slice_literal_binding`).
-        if let Some(literal) = self.slice_literal_type(expression) {
-            return Ok(literal);
+        // A slice literal's binding is judged against each parameter type
+        // (`slice_literal_binding`); here it has its default type.
+        if expression.is_slice_literal() {
+            return self.infer(expression);
         }
         if let Some(ty) = self.synthetic_store_value_ty(expression) {
             return Ok(ty);

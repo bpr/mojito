@@ -1130,12 +1130,16 @@ tuple_or_group:
     | '(' expression ')'                            # grouping (e)
 
 subscript_arg:
-    | NAME '=' expression         # keyword operand: a keyword subscript (`s[byte=i]`)
-                                  # or a keyword parameter (`Origin[mut=True]`), by base
-    | NAME '=' [expression] ':' [expression] [':' [expression]]
-                                  # keyword slice (`s[byte=a:b]`); read-only like
-                                  # every nominal keyword subscript
+    | NAME '=' subscript_operand  # keyword operand: a keyword subscript (`s[byte=i]`),
+                                  # a keyword slice (`s[byte=a:b]`, read-only like
+                                  # every nominal keyword subscript), or a keyword
+                                  # parameter (`Origin[mut=True]`), by base
+    | subscript_operand
+subscript_operand:
+    | slice_literal
     | expression                  # also a type, kept as the type value it spells
+slice_literal:                    # one expression, an operand of its subscript, as
+                                  # upstream's `SliceLiteralNode` (`ExprKind::SliceLiteral`)
     | [expression] ':' [expression] [':' [expression]]
 args: ','.arg+ [',']              # positional args/spread, then keyword args/forwarding
 arg: NAME '=' expression | forwarded_kwargs | spread_arg | expression

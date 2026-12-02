@@ -63,9 +63,15 @@ impl Checker {
             }
         };
         let collected = gathered.read();
-        // A slice literal's stand-in is no argument occurrence: the
-        // literal's construction is the argument, sealed on its subscript.
-        let occurs = |span: &SourceSpan| !self.slice_literals.borrow().contains_key(span);
+        // A slice literal is no place or temporary read: the initializer
+        // it calls builds the argument ([`ExprKind::SliceLiteral`]).
+        let literals: Vec<SourceSpan> = args
+            .iter()
+            .chain(kwargs.iter().map(|kwarg| &kwarg.value))
+            .filter(|arg| arg.is_slice_literal())
+            .map(Expr::source_span)
+            .collect();
+        let occurs = |span: &SourceSpan| !literals.contains(span);
         // A reference result at a `mut` or `ref` parameter binds its
         // referent, as upstream binds the returned reference to the
         // parameter: it is never read out as a value.
@@ -236,10 +242,7 @@ impl Checker {
     pub(super) fn walrus_stores_through_setter(&self, e: &Expr) -> bool {
         matches!(&e.kind, ExprKind::Named { target, .. }
         if self.has_fact(&target.source_span(), |facts| {
-            facts
-                .subscript_descriptor
-                .as_ref()
-                .is_some_and(|(_, set_value_keyword)| set_value_keyword.is_some())
+            facts.setter_value_keyword.is_some()
         }))
     }
 

@@ -798,8 +798,8 @@ impl Checker {
                 object,
                 args.iter()
                     .map(|argument| match argument {
-                        SubscriptArg::Index(index) => Some(index),
-                        _ => None,
+                        SubscriptArg::Index(index) if !index.is_slice_literal() => Some(index),
+                        SubscriptArg::Index(_) | SubscriptArg::Keyword { .. } => None,
                     })
                     .collect::<Option<_>>()?,
             ),

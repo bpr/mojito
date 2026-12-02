@@ -11,7 +11,7 @@ use mojito_ast::ast::{
     ArgConvention, BindingMode, Capture, CaptureKind, CaptureList, Condition, Decorator,
     DestructureTarget, DestructureTargetKind, EnumCase, Expr, ExprKind, FnParam, FunctionTypeExpr,
     FunctionTypeParam, InfixOp, KwArg, Method, Param, ParamKind, PrefixOp, Stmt, StmtKind,
-    SubscriptArg, SumCases, SumKind, TStringPart, WithItem,
+    SumCases, SumKind, TStringPart, WithItem,
 };
 use mojito_common::error::{LexError, ParseError};
 use mojito_common::token::{Span, TStringChunk, Token};
@@ -57,22 +57,6 @@ enum Precedence {
     Unary,       // -x  (prefix)
     Power,       // **  (right-associative, binds tighter than unary -)
     Call,        // f(...)  .field  .method(...)
-}
-
-enum ParsedBracketItem {
-    /// One compile-time operand with its own source span.
-    Param(mojito_ast::ast::ParamArg),
-    Slice {
-        lower: Option<Box<Expr>>,
-        upper: Option<Box<Expr>>,
-        step: Option<Box<Expr>>,
-    },
-    KeywordSlice {
-        name: String,
-        lower: Option<Box<Expr>>,
-        upper: Option<Box<Expr>>,
-        step: Option<Box<Expr>>,
-    },
 }
 
 /// A parsed parameter list: the parameters plus the positions of the `/`

@@ -3445,13 +3445,16 @@ target, executable result type, and typed raising effect; declared
 receiver/argument place requirements independently from origin-solved effective
 access; source-to-parameter binding,
 including defaults; capture origins; reference-result origin; and source-ordered
-compile-time parameter arguments and declarations. `SliceDescriptors` is an
-orthogonal adjustment, so descriptor selection and call semantics coexist
-instead of overwriting one another. Because a descriptor is compiler-synthesized
-rather than a checked source child, overload selection permits only exact or
-descriptor-family coercion for it; arbitrary user `@implicit` construction is
-rejected before HIR/MIR. Ordinary index operands remain recursively checked
-source expressions and retain their selected executable conversions.
+compile-time parameter arguments and declarations. A slice literal is a
+checked operand node of its own, `CheckedOp::SliceLiteral`, as upstream's
+`SliceLiteralNode` is: its op carries the `__slice_literal__` initializer
+the selected accessor's parameter type binds it through
+(`CheckedSliceLiteral`) and that call's `ResultConvention`, so literal
+binding and call semantics coexist. Overload selection binds a literal only
+through a parameter type's `__slice_literal__` constructor; arbitrary user
+`@implicit` construction is rejected before HIR/MIR. Ordinary index operands
+remain recursively checked source expressions and retain their selected
+executable conversions.
 
 The arena deliberately does not encode constructs as a closed expression opcode
 ABI. Non-exhaustive declaration/category/adjustment families and independent child

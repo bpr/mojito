@@ -55,7 +55,6 @@ impl<'a> Flatten<'a> {
                     CheckedSubscriptArg::Keyword { value, .. } => {
                         target.operand_of(*value).map(|n| (n, true))
                     }
-                    _ => None,
                 })
                 .collect::<Option<Vec<_>>>()?,
             _ => return None,

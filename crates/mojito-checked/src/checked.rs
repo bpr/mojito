@@ -291,6 +291,21 @@ pub enum CheckedSubscriptLValue {
     /// The place a value getter's result is written back to
     /// ([`CheckedSubscriptWriteBack`]).
     WriteBack(CheckedSubscriptWriteBack),
+    /// The place a store writes through the op's selected `__setitem__`
+    /// ([`CheckedCallee::contract`]), passing its value under
+    /// `value_keyword`, as upstream's `SubscriptDLValue::emitStore` takes
+    /// `setterValueName`.
+    Set { value_keyword: String },
+}
+
+impl CheckedSubscriptLValue {
+    /// Whether a store to the place calls its `__setitem__`.
+    pub const fn stores_through_setter(&self) -> bool {
+        match self {
+            Self::Store(store) => store.setter.is_some(),
+            Self::WriteBack(_) | Self::Set { .. } => true,
+        }
+    }
 }
 
 /// The accessor pair through which a value `__getitem__`'s result, used as
@@ -1459,17 +1474,6 @@ pub enum SemanticAdjustment {
         value: mojito_types::param_expr::ParamExpr,
         message: String,
     },
-    /// How each of a subscript's arguments is built. `None` denotes an
-    /// ordinary index; `Some` denotes a slice literal and the parameter it
-    /// binds ([`CheckedSliceLiteral`]).
-    SliceDescriptors {
-        descriptors: Vec<Option<CheckedSliceLiteral>>,
-        /// A store passes its value to `__setitem__` by keyword, under the
-        /// name of the first declared setter's last argument (upstream's
-        /// `SubscriptDLValue::setterValueName`). `None` on a read and on a
-        /// store through a getter's mutable reference.
-        set_value_keyword: Option<String>,
-    },
 }
 
 /// What a construction applies: the type it builds and the initializer
@@ -1543,7 +1547,8 @@ pub struct DictLiteral {
     pub list_constructor: String,
 }
 
-/// A slice literal bound to a subscript parameter of type `T`.
+/// A slice literal bound to a subscript parameter of type `T`, its
+/// [`CheckedOp::SliceLiteral`]'s attribute.
 ///
 /// Upstream's `T(lower, upper, stride, __slice_literal__=None)`: one call of
 /// `T`'s `__slice_literal__` constructor, an omitted operand passing `None`.
@@ -1561,10 +1566,6 @@ pub struct CheckedSliceLiteral {
     /// How the `None` the call passes as `__slice_literal__` reaches its
     /// parameter.
     pub marker: OmittedSliceOperand,
-    /// Whether the constructor returns through memory, as a call's
-    /// [`ResultConvention::Slot`] records: the constructed
-    /// value then lives in a call-result slot its subscript reads.
-    pub indirect_result: bool,
 }
 
 /// How the `None` an omitted slice-literal operand or the
@@ -1965,15 +1966,16 @@ pub enum CheckedOp {
         rest: Vec<(InfixOp, CheckedNodeId)>,
         links: Vec<CheckedCompareLink>,
     },
-    /// A sliced subscript; `lvalue` as [`CheckedOp::Index`]'s.
-    Slice {
-        object: CheckedNodeId,
+    /// A slice literal `lower:upper:step`, an operand of its subscript, as
+    /// upstream's `SliceLiteralNode`: `literal` is the initializer of its
+    /// parameter's type it calls, `T(lower, upper, stride,
+    /// __slice_literal__=None)`, and `result` how that call returns.
+    SliceLiteral {
         lower: Option<CheckedNodeId>,
         upper: Option<CheckedNodeId>,
         step: Option<CheckedNodeId>,
         result: ResultConvention,
-        selected: Option<Box<CheckedCallee>>,
-        lvalue: Option<Box<CheckedSubscriptLValue>>,
+        literal: Option<Box<CheckedSliceLiteral>>,
     },
     /// A multi-argument subscript; `lvalue` as [`CheckedOp::Index`]'s.
     MultiIndex {
@@ -2054,7 +2056,7 @@ impl CheckedOp {
             | Self::Invoke { result, .. }
             | Self::MethodCall { result, .. }
             | Self::Index { result, .. }
-            | Self::Slice { result, .. }
+            | Self::SliceLiteral { result, .. }
             | Self::MultiIndex { result, .. }
             | Self::InitializerList { result, .. }
             | Self::Comprehension { result, .. }
@@ -2081,7 +2083,7 @@ impl CheckedOp {
             | Self::Invoke { result, .. }
             | Self::MethodCall { result, .. }
             | Self::Index { result, .. }
-            | Self::Slice { result, .. }
+            | Self::SliceLiteral { result, .. }
             | Self::MultiIndex { result, .. }
             | Self::InitializerList { result, .. }
             | Self::Comprehension { result, .. }
@@ -2120,7 +2122,6 @@ impl CheckedOp {
             | Self::Member { selected, .. }
             | Self::MethodCall { selected, .. }
             | Self::Index { selected, .. }
-            | Self::Slice { selected, .. }
             | Self::MultiIndex { selected, .. } => selected.as_deref(),
             _ => None,
         }
@@ -2142,7 +2143,6 @@ impl CheckedOp {
             | Self::Member { selected, .. }
             | Self::MethodCall { selected, .. }
             | Self::Index { selected, .. }
-            | Self::Slice { selected, .. }
             | Self::MultiIndex { selected, .. } => Some(selected),
             _ => None,
         }
@@ -2179,9 +2179,7 @@ impl CheckedOp {
     /// ([`CheckedSubscriptLValue`]).
     pub fn subscript_lvalue(&self) -> Option<&CheckedSubscriptLValue> {
         match self {
-            Self::Index { lvalue, .. }
-            | Self::Slice { lvalue, .. }
-            | Self::MultiIndex { lvalue, .. } => lvalue.as_deref(),
+            Self::Index { lvalue, .. } | Self::MultiIndex { lvalue, .. } => lvalue.as_deref(),
             _ => None,
         }
     }
@@ -2190,11 +2188,18 @@ impl CheckedOp {
     /// unchanged.
     #[must_use]
     pub fn with_subscript_lvalue(mut self, accessors: Option<Box<CheckedSubscriptLValue>>) -> Self {
-        if let Self::Index { lvalue, .. }
-        | Self::Slice { lvalue, .. }
-        | Self::MultiIndex { lvalue, .. } = &mut self
-        {
+        if let Self::Index { lvalue, .. } | Self::MultiIndex { lvalue, .. } = &mut self {
             *lvalue = accessors;
+        }
+        self
+    }
+
+    /// The slice literal calling the initializer `bound`; any other op
+    /// unchanged.
+    #[must_use]
+    pub fn with_slice_literal(mut self, bound: Option<&CheckedSliceLiteral>) -> Self {
+        if let Self::SliceLiteral { literal, .. } = &mut self {
+            *literal = bound.cloned().map(Box::new);
         }
         self
     }
@@ -2326,30 +2331,12 @@ impl CheckedOp {
                 operands.push(*first);
                 operands.extend(rest.iter().map(|(_, value)| *value));
             }
-            Self::Slice {
-                object,
-                lower,
-                upper,
-                step,
-                ..
-            } => {
-                operands.push(*object);
-                operands.extend([lower, upper, step].into_iter().flatten());
-            }
+            Self::SliceLiteral {
+                lower, upper, step, ..
+            } => operands.extend([lower, upper, step].into_iter().flatten()),
             Self::MultiIndex { object, args, .. } => {
                 operands.push(*object);
-                for argument in args {
-                    match argument {
-                        CheckedSubscriptArg::Index(value)
-                        | CheckedSubscriptArg::Keyword { value, .. } => operands.push(*value),
-                        CheckedSubscriptArg::Slice {
-                            lower, upper, step, ..
-                        }
-                        | CheckedSubscriptArg::KeywordSlice {
-                            lower, upper, step, ..
-                        } => operands.extend([lower, upper, step].into_iter().flatten()),
-                    }
-                }
+                operands.extend(args.iter().map(CheckedSubscriptArg::value));
             }
             Self::TString { parts, .. } => {
                 operands.extend(parts.iter().filter_map(|part| match part {
@@ -2635,22 +2622,18 @@ impl CheckedOp {
                     .collect(),
                 links: links.clone(),
             },
-            Self::Slice {
-                object,
+            Self::SliceLiteral {
                 lower,
                 upper,
                 step,
                 result,
-                selected,
-                lvalue,
-            } => Self::Slice {
-                object: map.expression(*object),
+                literal,
+            } => Self::SliceLiteral {
                 lower: optional(map, lower),
                 upper: optional(map, upper),
                 step: optional(map, step),
                 result: *result,
-                selected: selected.clone(),
-                lvalue: lvalue.clone(),
+                literal: literal.clone(),
             },
             Self::MultiIndex {
                 object,
@@ -2876,49 +2859,30 @@ pub struct CheckedKwArg {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum CheckedSubscriptArg {
     Index(CheckedNodeId),
-    Keyword {
-        name: String,
-        value: CheckedNodeId,
-    },
-    Slice {
-        lower: Option<CheckedNodeId>,
-        upper: Option<CheckedNodeId>,
-        step: Option<CheckedNodeId>,
-    },
-    KeywordSlice {
-        name: String,
-        lower: Option<CheckedNodeId>,
-        upper: Option<CheckedNodeId>,
-        step: Option<CheckedNodeId>,
-    },
+    Keyword { name: String, value: CheckedNodeId },
 }
 
 impl CheckedSubscriptArg {
+    /// The argument's index node.
+    pub const fn value(&self) -> CheckedNodeId {
+        match self {
+            Self::Index(value) | Self::Keyword { value, .. } => *value,
+        }
+    }
+
+    /// Whether the argument is spelled by keyword.
+    pub const fn is_keyword(&self) -> bool {
+        matches!(self, Self::Keyword { .. })
+    }
+
     /// The argument with each node it names replaced by `map`'s.
     #[must_use]
     pub fn map_operands(&self, map: &mut dyn NodeMap) -> Self {
-        let mut optional = |value: &Option<CheckedNodeId>| value.map(|value| map.expression(value));
         match self {
             Self::Index(value) => Self::Index(map.expression(*value)),
             Self::Keyword { name, value } => Self::Keyword {
                 name: name.clone(),
                 value: map.expression(*value),
-            },
-            Self::Slice { lower, upper, step } => Self::Slice {
-                lower: optional(lower),
-                upper: optional(upper),
-                step: optional(step),
-            },
-            Self::KeywordSlice {
-                name,
-                lower,
-                upper,
-                step,
-            } => Self::KeywordSlice {
-                name: name.clone(),
-                lower: optional(lower),
-                upper: optional(upper),
-                step: optional(step),
             },
         }
     }
@@ -6401,6 +6365,7 @@ pub(crate) fn expression_node(
         .with_result(result)
         .with_callee(node_callee(facts))
         .with_subscript_lvalue(node_subscript_lvalue(facts))
+        .with_slice_literal(facts.slice_literal.as_deref())
         .with_projected_interior(facts.interior_reference.as_ref());
     CheckedExpr {
         id,
@@ -6907,12 +6872,6 @@ fn map_ids(map: &mut dyn NodeMap, ids: &[CheckedNodeId]) -> Vec<CheckedNodeId> {
 /// in the order lowering applies them.
 fn node_adjustments(facts: &NodeFacts) -> Vec<SemanticAdjustment> {
     let mut adjustments = Vec::new();
-    if let Some((descriptors, set_value_keyword)) = &facts.subscript_descriptor {
-        adjustments.push(SemanticAdjustment::SliceDescriptors {
-            descriptors: descriptors.clone(),
-            set_value_keyword: set_value_keyword.clone(),
-        });
-    }
     if facts.comptime_conditional {
         adjustments.push(SemanticAdjustment::ComptimeConditional);
     }
@@ -6979,6 +6938,12 @@ fn node_subscript_lvalue(facts: &NodeFacts) -> Option<Box<CheckedSubscriptLValue
                 .as_deref()
                 .cloned()
                 .map(CheckedSubscriptLValue::WriteBack)
+        })
+        .or_else(|| {
+            facts
+                .setter_value_keyword
+                .clone()
+                .map(|value_keyword| CheckedSubscriptLValue::Set { value_keyword })
         })
         .map(Box::new)
 }
@@ -7070,7 +7035,10 @@ node_facts! {
         call_capture_accesses: Vec<mojito_types::origin::CaptureOrigin>,
         /// See [`CheckedCallee::callable_contract`].
         instantiated_callable_contract: (Ty, Vec<mojito_types::types::TyArg>),
-        subscript_descriptor: (Vec<Option<CheckedSliceLiteral>>, Option<String>),
+        /// See [`CheckedOp::SliceLiteral`]'s `literal`.
+        slice_literal: Box<CheckedSliceLiteral>,
+        /// See [`CheckedSubscriptLValue::Set`].
+        setter_value_keyword: String,
         /// See [`CheckedStmtOp::For`]'s `protocol`.
         iteration_protocol: Box<IterationProtocol>,
         /// The protocol a `comptime for` steps the construction spelled

@@ -115,11 +115,7 @@ pub(super) fn retype_annotation(e: &mut Expr, subs: TypeSubs) {
         ExprKind::MultiIndex { object, args } if let Some((applied, operands)) = applied_name => {
             let mut indices: Vec<&mut Expr> = args
                 .iter_mut()
-                .filter_map(|argument| match argument {
-                    mojito_ast::ast::SubscriptArg::Index(value)
-                    | mojito_ast::ast::SubscriptArg::Keyword { value, .. } => Some(value),
-                    _ => None,
-                })
+                .map(mojito_ast::ast::SubscriptArg::value_mut)
                 .collect();
             if applied {
                 for index in indices {
@@ -593,14 +589,7 @@ fn retype_expr(e: &mut Expr, subs: TypeSubs) {
             retype_expr(object, subs);
             retype_expr(index, subs);
         }
-        ExprKind::Slice {
-            object,
-            lower,
-            upper,
-            step,
-            ..
-        } => {
-            retype_expr(object, subs);
+        ExprKind::SliceLiteral { lower, upper, step } => {
             for b in [lower, upper, step].into_iter().flatten() {
                 retype_expr(b, subs);
             }
@@ -608,22 +597,7 @@ fn retype_expr(e: &mut Expr, subs: TypeSubs) {
         ExprKind::MultiIndex { object, args } => {
             retype_expr(object, subs);
             for argument in args {
-                match argument {
-                    mojito_ast::ast::SubscriptArg::Index(value)
-                    | mojito_ast::ast::SubscriptArg::Keyword { value, .. } => {
-                        retype_expr(value, subs);
-                    }
-                    mojito_ast::ast::SubscriptArg::Slice {
-                        lower, upper, step, ..
-                    }
-                    | mojito_ast::ast::SubscriptArg::KeywordSlice {
-                        lower, upper, step, ..
-                    } => {
-                        for value in [lower, upper, step].into_iter().flatten() {
-                            retype_expr(value, subs);
-                        }
-                    }
-                }
+                retype_expr(argument.value_mut(), subs);
             }
         }
         ExprKind::ListLit(elems) | ExprKind::TupleLit(elems) => retype_exprs(elems, subs),

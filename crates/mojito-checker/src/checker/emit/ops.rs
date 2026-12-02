@@ -211,19 +211,12 @@ impl Ops<'_> {
                     .collect::<Result<_, _>>()?,
                 links: Vec::new(),
             },
-            ExprKind::Slice {
-                object,
-                lower,
-                upper,
-                step,
-            } => CheckedOp::Slice {
-                object: self.expr(object)?,
+            ExprKind::SliceLiteral { lower, upper, step } => CheckedOp::SliceLiteral {
                 lower: self.optional(lower.as_deref())?,
                 upper: self.optional(upper.as_deref())?,
                 step: self.optional(step.as_deref())?,
                 result: ResultConvention::Direct,
-                selected: None,
-                lvalue: None,
+                literal: None,
             },
             ExprKind::MultiIndex { object, args } => CheckedOp::MultiIndex {
                 object: self.expr(object)?,
@@ -825,22 +818,6 @@ impl Ops<'_> {
             SubscriptArg::Keyword { name, value } => CheckedSubscriptArg::Keyword {
                 name: name.clone(),
                 value: self.expr(value)?,
-            },
-            SubscriptArg::Slice { lower, upper, step } => CheckedSubscriptArg::Slice {
-                lower: self.optional(lower.as_deref())?,
-                upper: self.optional(upper.as_deref())?,
-                step: self.optional(step.as_deref())?,
-            },
-            SubscriptArg::KeywordSlice {
-                name,
-                lower,
-                upper,
-                step,
-            } => CheckedSubscriptArg::KeywordSlice {
-                name: name.clone(),
-                lower: self.optional(lower.as_deref())?,
-                upper: self.optional(upper.as_deref())?,
-                step: self.optional(step.as_deref())?,
             },
         })
     }

@@ -2812,12 +2812,14 @@ impl Checker {
     /// bound ([`Self::contract_selection`]). `Self(...)` in a struct's
     /// member is the construction of the instance `Self` is bound to, the
     /// struct over its own parameters, and a slice subscript is its
-    /// receiver's `__getitem__` of the slice literal's construction
-    /// ([`Self::slice_literal_spelling`]), which is syntax no node holds,
-    /// so it is selected inside an evaluation.
+    /// receiver's `__getitem__` of the initializer call its slice literal
+    /// emits ([`Self::slice_literal_spelling`]), which is syntax no node
+    /// holds, so it is selected inside an evaluation.
     fn selected_application(&self, expr: &Expr) -> Option<Selected<'_>> {
-        match expr.kind {
-            ExprKind::Slice { .. } => self.evaluating(|| self.selection_at(expr)),
+        match &expr.kind {
+            ExprKind::Index { index, .. } if index.is_slice_literal() => {
+                self.evaluating(|| self.selection_at(expr))
+            }
             _ => self.selection_at(expr),
         }
     }
@@ -2835,12 +2837,12 @@ impl Checker {
         let index_args: Vec<Expr>;
         let no_kwargs: Vec<mojito_ast::ast::KwArg> = Vec::new();
         let (instance, receiver, args, kwargs) = match &expr.kind {
-            // A slice subscript (`c[:2]`) is `c.__getitem__` of its slice
-            // literal's construction, as upstream's parser desugars it.
-            ExprKind::Slice { object, .. } => {
+            // A slice subscript (`c[:2]`) is `c.__getitem__` of the
+            // initializer call its slice literal emits.
+            ExprKind::Index { object, index } if index.is_slice_literal() => {
                 let (_, instance, receiver) = self.applied_receiver(object, "__getitem__")?;
                 self.run_time_type(expr)?;
-                slice_spelling = vec![self.slice_literal_spelling(expr)?];
+                slice_spelling = vec![self.slice_literal_spelling(index)?];
                 (Some(instance), receiver, &slice_spelling, &no_kwargs)
             }
             // A subscript (`l[0]`, `(2, 1)[0]`) is its getter's application
@@ -4865,11 +4867,13 @@ impl Checker {
         (checked, raised)
     }
 
-    /// Whether `value` subscripts a `comptime` binding of an application,
-    /// local or module (`L[0]` over `comptime L = [mk(3), mk(4)]`).
+    /// Whether `value` reads an element of a `comptime` binding of an
+    /// application, local or module (`L[0]` over
+    /// `comptime L = [mk(3), mk(4)]`). A slice subscript (`c[1:]`) is its
+    /// getter's application ([`Self::selected_application`]).
     fn subscripts_application(&self, value: &Expr) -> bool {
-        matches!(&value.kind, ExprKind::Index { object, .. }
-        if matches!(&object.kind, ExprKind::Identifier(name)
+        matches!(&value.kind, ExprKind::Index { object, index }
+        if !index.is_slice_literal() && matches!(&object.kind, ExprKind::Identifier(name)
             if self.local_comptime_application(name).is_some()
                 || (self.binding_scope(name) == Some(0)
                     && self.module_constant_value(name).is_some_and(|expression| {

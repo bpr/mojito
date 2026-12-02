@@ -2000,15 +2000,6 @@ impl Checker {
                     let site = place.source_span();
                     let getter = getter.expect("nominal getter was captured above");
                     if getter.reference_result.is_some() {
-                        // A value-returning augmented subscript reaches the
-                        // setter checker below, which also records descriptor
-                        // shape. A mutable-reference getter has no setter, so a
-                        // plain index must retain that metadata here for MIR.
-                        if matches!(place.kind, ExprKind::Index { .. }) {
-                            self.record_at(site.clone())
-                                .subscript_descriptor
-                                .get_or_insert_with(|| (vec![None], None));
-                        }
                         // The store writes the element through the handle, so
                         // it stales every view lent below that element.
                         self.record_place_write_invalidation(site.clone(), place);
@@ -2898,9 +2889,8 @@ impl Checker {
         // aliases, captures, and raising behavior all use the same
         // machinery as explicit `.__setitem__(...)` syntax.
         if let Some(element) = self.check_nominal_subscript_assignment(place, value)? {
-            if let ExprKind::Index { object, .. }
-            | ExprKind::Slice { object, .. }
-            | ExprKind::MultiIndex { object, .. } = &place.kind
+            if let ExprKind::Index { object, .. } | ExprKind::MultiIndex { object, .. } =
+                &place.kind
                 && let Ok(container) = self.origin_place(object)
             {
                 self.check_result_carries_container_interior(&container, value)?;

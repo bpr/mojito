@@ -1104,10 +1104,8 @@ fn result_origin_roots<'a>(annotation: &'a Expr, roots: &mut Vec<&'a str>) {
         ExprKind::MultiIndex { object, args } => {
             let operands = args
                 .iter()
-                .map(|argument| match argument {
-                    SubscriptArg::Index(value) | SubscriptArg::Keyword { value, .. } => Some(value),
-                    SubscriptArg::Slice { .. } | SubscriptArg::KeywordSlice { .. } => None,
-                })
+                .map(SubscriptArg::value)
+                .map(|value| (!value.is_slice_literal()).then_some(value))
                 .collect::<Option<Vec<_>>>();
             if let Some(operands) = operands {
                 result_origin_roots(object, roots);

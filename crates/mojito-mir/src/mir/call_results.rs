@@ -337,31 +337,21 @@ impl<'a> Flatten<'a> {
         args: &[mojito_checked::checked::CheckedSubscriptArg],
         operand: impl Fn(mojito_checked::checked::CheckedNodeId) -> Node<'a>,
     ) {
-        use mojito_checked::checked::CheckedSubscriptArg;
         let (mut positional, mut keyword) = (0, 0);
         for argument in args {
-            let (source, value) = match argument {
-                CheckedSubscriptArg::Index(value) => (
-                    CheckedCallArgumentSource::Positional(positional),
-                    Some(*value),
-                ),
-                CheckedSubscriptArg::Slice { .. } => {
-                    (CheckedCallArgumentSource::Positional(positional), None)
-                }
-                CheckedSubscriptArg::Keyword { value, .. } => {
-                    (CheckedCallArgumentSource::Keyword(keyword), Some(*value))
-                }
-                CheckedSubscriptArg::KeywordSlice { .. } => {
-                    (CheckedCallArgumentSource::Keyword(keyword), None)
-                }
+            let source = if argument.is_keyword() {
+                keyword += 1;
+                CheckedCallArgumentSource::Keyword(keyword - 1)
+            } else {
+                positional += 1;
+                CheckedCallArgumentSource::Positional(positional - 1)
             };
-            match source {
-                CheckedCallArgumentSource::Keyword(_) => keyword += 1,
-                _ => positional += 1,
-            }
-            if let Some(value) = value {
+            // A slice literal's value is its initializer's, which no
+            // operand binding reads ([`Self::slice_literal_argument`]).
+            let value = operand(argument.value());
+            if !value.is_slice_literal() {
                 let binding = subscript.argument_binding(source);
-                self.bind_operand(operand(value), binding);
+                self.bind_operand(value, binding);
             }
         }
     }

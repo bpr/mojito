@@ -671,8 +671,13 @@ xs[i:]
 xs[::k]
 ```
 
-The parser represents it as `ExprKind::Slice`. Later semantic support is
-separate; parsing it does not imply the compiler can execute it yet.
+Each slice is one expression, `ExprKind::SliceLiteral { lower, upper, step }`,
+an operand of its subscript as upstream's `SliceLiteralNode` is: `xs[i:j]`
+is an `ExprKind::Index` whose index is the literal, `grid[r, i:j]` a
+`MultiIndex` with it as a positional operand, and `s[byte=i:j]` one with it
+as a keyword operand's value. A slice operand is no compile-time parameter
+argument (`f[1:2](x)` is rejected). Later semantic support is separate;
+parsing it does not imply the compiler can execute it yet.
 
 ## T-String Interpolations
 

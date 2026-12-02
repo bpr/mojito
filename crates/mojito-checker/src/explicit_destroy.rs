@@ -208,7 +208,7 @@ const fn consumes_operands(expr: &Expr) -> bool {
             | ExprKind::Infix(..)
             | ExprKind::Compare { .. }
             | ExprKind::Index { .. }
-            | ExprKind::Slice { .. }
+            | ExprKind::SliceLiteral { .. }
             | ExprKind::MultiIndex { .. }
             | ExprKind::ListLit(_)
             | ExprKind::TupleLit(_)
@@ -374,14 +374,7 @@ fn check_operands(
                 check_expr(value, env, node_facts, types)?;
             }
         }
-        ExprKind::Slice {
-            object,
-            lower,
-            upper,
-            step,
-            ..
-        } => {
-            check_expr(object, env, node_facts, types)?;
+        ExprKind::SliceLiteral { lower, upper, step } => {
             for value in [lower, upper, step].into_iter().flatten() {
                 check_expr(value, env, node_facts, types)?;
             }
@@ -389,22 +382,7 @@ fn check_operands(
         ExprKind::MultiIndex { object, args } => {
             check_expr(object, env, node_facts, types)?;
             for argument in args {
-                match argument {
-                    mojito_ast::ast::SubscriptArg::Index(value)
-                    | mojito_ast::ast::SubscriptArg::Keyword { value, .. } => {
-                        check_expr(value, env, node_facts, types)?;
-                    }
-                    mojito_ast::ast::SubscriptArg::Slice {
-                        lower, upper, step, ..
-                    }
-                    | mojito_ast::ast::SubscriptArg::KeywordSlice {
-                        lower, upper, step, ..
-                    } => {
-                        for value in [lower, upper, step].into_iter().flatten() {
-                            check_expr(value, env, node_facts, types)?;
-                        }
-                    }
-                }
+                check_expr(argument.value(), env, node_facts, types)?;
             }
         }
         ExprKind::TString { parts, .. } => {

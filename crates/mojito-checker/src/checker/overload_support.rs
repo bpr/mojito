@@ -319,7 +319,6 @@ pub(super) fn place_root_name(expr: &Expr) -> Option<&str> {
         ExprKind::Identifier(name) => Some(name),
         ExprKind::Member { object, .. }
         | ExprKind::Index { object, .. }
-        | ExprKind::Slice { object, .. }
         | ExprKind::MultiIndex { object, .. } => place_root_name(object),
         _ => None,
     }

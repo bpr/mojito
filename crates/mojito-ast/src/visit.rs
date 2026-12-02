@@ -466,14 +466,7 @@ pub fn walk_expr<V: Visitor>(visitor: &mut V, expression: &Expr) {
                 walk_expr(visitor, value);
             }
         }
-        ExprKind::Slice {
-            object,
-            lower,
-            upper,
-            step,
-            ..
-        } => {
-            walk_expr(visitor, object);
+        ExprKind::SliceLiteral { lower, upper, step } => {
             for value in [lower, upper, step].into_iter().flatten() {
                 walk_expr(visitor, value);
             }
@@ -481,21 +474,7 @@ pub fn walk_expr<V: Visitor>(visitor: &mut V, expression: &Expr) {
         ExprKind::MultiIndex { object, args } => {
             walk_expr(visitor, object);
             for argument in args {
-                match argument {
-                    SubscriptArg::Index(value) | SubscriptArg::Keyword { value, .. } => {
-                        walk_expr(visitor, value);
-                    }
-                    SubscriptArg::Slice {
-                        lower, upper, step, ..
-                    }
-                    | SubscriptArg::KeywordSlice {
-                        lower, upper, step, ..
-                    } => {
-                        for value in [lower, upper, step].into_iter().flatten() {
-                            walk_expr(visitor, value);
-                        }
-                    }
-                }
+                walk_expr(visitor, argument.value());
             }
         }
         ExprKind::TString { parts, .. } => {
@@ -1273,14 +1252,7 @@ pub fn walk_expr_mut<V: MutVisitor>(visitor: &mut V, expr: &mut Expr) {
                 walk_expr_mut(visitor, value);
             }
         }
-        ExprKind::Slice {
-            object,
-            lower,
-            upper,
-            step,
-            ..
-        } => {
-            walk_expr_mut(visitor, object);
+        ExprKind::SliceLiteral { lower, upper, step } => {
             for value in [lower, upper, step].into_iter().flatten() {
                 walk_expr_mut(visitor, value);
             }
@@ -1288,21 +1260,7 @@ pub fn walk_expr_mut<V: MutVisitor>(visitor: &mut V, expr: &mut Expr) {
         ExprKind::MultiIndex { object, args } => {
             walk_expr_mut(visitor, object);
             for argument in args {
-                match argument {
-                    SubscriptArg::Index(value) | SubscriptArg::Keyword { value, .. } => {
-                        walk_expr_mut(visitor, value);
-                    }
-                    SubscriptArg::Slice {
-                        lower, upper, step, ..
-                    }
-                    | SubscriptArg::KeywordSlice {
-                        lower, upper, step, ..
-                    } => {
-                        for value in [lower, upper, step].into_iter().flatten() {
-                            walk_expr_mut(visitor, value);
-                        }
-                    }
-                }
+                walk_expr_mut(visitor, argument.value_mut());
             }
         }
         ExprKind::TString { parts, .. } => {
@@ -1399,17 +1357,14 @@ pub fn walk_annotation_names_mut<V: MutVisitor>(
                 ExprKind::Index { object, index } => (object, vec![&mut **index]),
                 ExprKind::MultiIndex { object, args } => (
                     object,
-                    args.iter_mut()
-                        .filter_map(|argument| match argument {
-                            SubscriptArg::Index(value) | SubscriptArg::Keyword { value, .. } => {
-                                Some(value)
-                            }
-                            SubscriptArg::Slice { .. } | SubscriptArg::KeywordSlice { .. } => None,
-                        })
-                        .collect(),
+                    args.iter_mut().map(SubscriptArg::value_mut).collect(),
                 ),
                 _ => return,
             };
+            let operands: Vec<&mut Expr> = operands
+                .into_iter()
+                .filter(|operand| !operand.is_slice_literal())
+                .collect();
             if !matches!(&object.kind, ExprKind::Identifier(name) if name != "Self") {
                 walk_annotation_names_mut(visitor, object, at_name);
             }

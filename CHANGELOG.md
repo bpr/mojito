@@ -8,6 +8,25 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A slice literal is now one expression, `ExprKind::SliceLiteral`, an
+  operand of its subscript as upstream's `SliceLiteralNode` is: `xs[a:b]`
+  is an `Index` whose index is the literal, and a positional or keyword
+  slice in a multi-argument bracket (`g[i, a:b]`, `s[byte=a:b]`) is an
+  ordinary index or keyword operand. `ExprKind::Slice`,
+  `SubscriptArg::Slice`, and `SubscriptArg::KeywordSlice` are gone, and so
+  are the checker's side table of literal operands
+  (`Checker::slice_literals`) and its stand-in argument
+  (`synthetic_slice_descriptor`): overload selection binds the literal node
+  itself, and the binding is recorded on that node, whose checked op,
+  `CheckedOp::SliceLiteral`, carries the `__slice_literal__` initializer it
+  calls and that call's `ResultConvention`. `CheckedOp::Slice`, the slice
+  `CheckedSubscriptArg`s, the `SliceDescriptors` adjustment, and
+  `CheckedSliceLiteral::indirect_result` are gone; a store through
+  `__setitem__` is the subscript's `CheckedSubscriptLValue::Set`. Run
+  output and MIR instructions are unchanged (a few functions number their
+  registers one higher). The package format is `mojito-package 314`
+  (R1422).
+
 - What a construction builds is now an attribute of its op's callee, not
   an adjustment beside the op: `CheckedCallee::construction`, a
   `CheckedConstruction`, holds a collection display's or comprehension's

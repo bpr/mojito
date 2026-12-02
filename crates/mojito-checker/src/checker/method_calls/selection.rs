@@ -195,7 +195,7 @@ impl Checker {
             if let Some(declared) = resolved.param_types.get(index) {
                 let actual = self.infer_with_expected(expression, declared, true)?;
                 let expected = declared;
-                let binds = if self.is_synthetic_slice_descriptor(expression) {
+                let binds = if expression.is_slice_literal() {
                     self.slice_literal_binding(expression, expected, true)?
                         .is_some()
                 } else {
@@ -498,7 +498,7 @@ impl Checker {
             // A slice literal binds through its parameter type's
             // `__slice_literal__` constructor, at one cost whichever type
             // that is.
-            let literal = self.is_synthetic_slice_descriptor(expression);
+            let literal = expression.is_slice_literal();
             let binds = if literal {
                 self.slice_literal_binding(expression, &params[index], false)?
                     .is_some()

@@ -322,6 +322,7 @@ impl RewriteTypes for CheckedSubscriptLValue {
         match self {
             Self::Store(store) => store.rewrite_types(rewrite),
             Self::WriteBack(write_back) => write_back.rewrite_types(rewrite),
+            Self::Set { value_keyword: _ } => {}
         }
     }
 }
@@ -514,12 +515,6 @@ impl RewriteTypes for SemanticAdjustment {
                 value.rewrite_types(rewrite);
                 literal_target.rewrite_types(rewrite);
             }
-            Self::SliceDescriptors {
-                descriptors,
-                set_value_keyword: _,
-            } => {
-                descriptors.rewrite_types(rewrite);
-            }
             Self::ComptimeConditional => {}
         }
     }
@@ -532,7 +527,6 @@ impl RewriteTypes for CheckedSliceLiteral {
             constructor: _,
             omitted,
             marker,
-            indirect_result: _,
         } = self;
         target.rewrite_types(rewrite);
         omitted.rewrite_types(rewrite);
@@ -682,15 +676,6 @@ impl RewriteTypes for CheckedOp {
                 selected,
                 lvalue,
             }
-            | Self::Slice {
-                object: _,
-                lower: _,
-                upper: _,
-                step: _,
-                result: _,
-                selected,
-                lvalue,
-            }
             | Self::MultiIndex {
                 object: _,
                 args: _,
@@ -701,6 +686,13 @@ impl RewriteTypes for CheckedOp {
                 selected.rewrite_types(rewrite);
                 lvalue.rewrite_types(rewrite);
             }
+            Self::SliceLiteral {
+                lower: _,
+                upper: _,
+                step: _,
+                result: _,
+                literal,
+            } => literal.rewrite_types(rewrite),
             Self::Int(_)
             | Self::Float(_)
             | Self::Bool(_)

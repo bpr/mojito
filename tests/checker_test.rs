@@ -6504,7 +6504,8 @@ fn subscript_store(
 ) -> Option<&mojito::checked::CheckedSubscriptStore> {
     match expression.op.subscript_lvalue()? {
         mojito::checked::CheckedSubscriptLValue::Store(pair) => Some(pair),
-        mojito::checked::CheckedSubscriptLValue::WriteBack(_) => None,
+        mojito::checked::CheckedSubscriptLValue::WriteBack(_)
+        | mojito::checked::CheckedSubscriptLValue::Set { .. } => None,
     }
 }
 
