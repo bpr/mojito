@@ -3168,8 +3168,18 @@ fn origin_seg(value: &OriginSeg) -> String {
     match value {
         OriginSeg::Field(v) => positional("field", &symbol(v)),
         OriginSeg::AnyIndex => "any_index".into(),
-        OriginSeg::Interior(v) => positional("interior", &symbol(v)),
+        OriginSeg::Interior(tag) => interior_tag(tag),
         OriginSeg::Subtree => "subtree".into(),
+    }
+}
+/// A closed tag is `interior(symbol)`, a template's `interior_expr(...)`,
+/// and a contract's binder `interior_binder(index)`.
+fn interior_tag(tag: &mojito_types::origin::InteriorTag) -> String {
+    use mojito_types::origin::InteriorTag;
+    match tag {
+        InteriorTag::Known(text) => positional("interior", &symbol(text)),
+        InteriorTag::Expr(expr) => positional("interior_expr", &param_expr(expr)),
+        InteriorTag::Binder(index) => positional("interior_binder", &index.to_string()),
     }
 }
 fn origin(value: &Origin) -> String {

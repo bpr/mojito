@@ -8349,7 +8349,8 @@ pub fn rewrite_ty(ty: &Ty, rewrite: &mut dyn TyRewrite) -> Result<Ty, ParamError
 }
 
 /// [`rewrite_ty`] over a parameter-argument list. An origin's symbolic
-/// cast mutability is rewritten; the rest of an origin passes through.
+/// cast mutabilities and interior tags are rewritten; the rest of an origin
+/// passes through.
 pub fn rewrite_tyargs(
     arguments: &[TyArg],
     rewrite: &mut dyn TyRewrite,
@@ -8361,7 +8362,7 @@ pub fn rewrite_tyargs(
                 TyArg::Ty(ty) => TyArg::Ty(rewrite_ty(ty, rewrite)?),
                 TyArg::Val(expr) => rewrite_value_argument(expr, rewrite)?,
                 TyArg::Origin(origin) => TyArg::Origin(
-                    origin.try_map_cast_mutability(&mut |mutability| rewrite.expr(mutability))?,
+                    origin.try_map_symbolic_exprs(&mut |mutability| rewrite.expr(mutability))?,
                 ),
             })
         })
@@ -9062,7 +9063,8 @@ fn rewrite_value_argument(
 
 /// [`is_symbolic`] over one parameter argument, a closed application
 /// concrete when `keyed` ([`is_elaborated_symbolic`]); an origin is only
-/// through a symbolic cast mutability (`o.unsafe_mut_cast[m]()`).
+/// through a symbolic cast mutability (`o.unsafe_mut_cast[m]()`) or interior
+/// tag (`o._get_owned_interior[name]`).
 fn ty_arg_symbolic_in(argument: &TyArg, keyed: bool) -> bool {
     match argument {
         TyArg::Ty(ty) => symbolic_in(ty, keyed),
@@ -9072,7 +9074,7 @@ fn ty_arg_symbolic_in(argument: &TyArg, keyed: bool) -> bool {
             (None, None) => !(keyed && expr.is_closed_application()),
         },
         TyArg::Origin(origin) => {
-            origin.any_cast_mutability(&mut |mutability| mutability.as_bool().is_none())
+            origin.any_symbolic_expr(&mut |mutability| mutability.as_bool().is_none())
         }
     }
 }
@@ -9369,7 +9371,7 @@ fn mentions_below(ty: &Ty, predicate: &dyn Fn(&Ty) -> bool, skip_closed: bool) -
                 .is_some_and(|elements| elements.iter().any(|ty| mentions(ty, predicate))),
         },
         TyArg::Origin(origin) => {
-            origin.any_cast_mutability(&mut |mutability| expr_mentions(mutability, predicate))
+            origin.any_symbolic_expr(&mut |mutability| expr_mentions(mutability, predicate))
         }
     };
     match ty.kind() {
@@ -9488,7 +9490,7 @@ fn argument_decorated(argument: &TyArg) -> bool {
             None => argument.as_value().is_some_and(value_decorated),
         },
         TyArg::Origin(origin) => {
-            origin.any_cast_mutability(&mut |mutability| mutability.carries_decorations())
+            origin.any_symbolic_expr(&mut |mutability| mutability.carries_decorations())
         }
     }
 }

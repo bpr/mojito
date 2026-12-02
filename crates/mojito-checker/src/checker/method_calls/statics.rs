@@ -421,9 +421,10 @@ impl Checker {
                 Err(error) if single_candidate => return Err(error),
                 Err(_) => continue,
             };
-            let ref_return = sig
-                .call_ref_return()
-                .map(|reference| instantiated.bound_ref_return(self, &reference));
+            let ref_return = sig.call_ref_return().map(|reference| {
+                let reference = instantiated.bound_ref_tags(sig, &info.params, reference);
+                instantiated.bound_ref_return(self, &reference)
+            });
             let declared_ret = instantiated.bound_result(
                 self,
                 &self.substitute_at_instance(&sig.ret, info, &instance),

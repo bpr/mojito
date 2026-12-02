@@ -967,7 +967,16 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   the projection rule a struct origin argument and a pointer's origin share:
   `Origin::{owned_interior, subtree, project_path, reprojected}`
   (`mojito-types/src/origin.rs`, upstream's `_get_owned_interior` and
-  `_subtree`), read by `explicit_origin_argument` and, over a pointer's
+  `_subtree`, an interior's tag an `InteriorTag`: a closed string, a
+  `StringLiteral` parameter expression that
+  `Origin::{any_symbolic_expr, try_map_symbolic_exprs}` rewrite beside a
+  cast's mutability, or, in a contract, the binder's index
+  `origins/sig.rs::lower_sig_interior_tag` lowers and a call binds through
+  `origins/subst.rs::{bind_ref_sig_tags, declared_interior_tag}` and
+  `MethodInstantiation::bound_ref_tags`; a call result left at a parametric
+  tag, `Origin::has_parametric_interior`, is rejected by
+  `call_inference.rs::reject_parametric_interior`), read by
+  `explicit_origin_argument` and, over a pointer's
   `Origin` and `mut` arguments as they are, by `substitute_origin_params`, which the
   one origin substitution `origins/subst.rs::substitute_struct_origins`
   applies to every struct origin argument, a pointer's included, over an

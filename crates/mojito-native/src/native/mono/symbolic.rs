@@ -54,8 +54,9 @@ pub(super) fn closed_argument(
         })
 }
 
-/// `origin` with each cast mutability it carries
-/// (`#lit.origin.mutcast<o> : !lit.origin<dest_mut>`) closed under the mono
+/// `origin` with each cast mutability
+/// (`#lit.origin.mutcast<o> : !lit.origin<dest_mut>`) and interior tag
+/// (`#lit.interior.origin<o, name.value>`) it carries closed under the mono
 /// environment, as [`closed_argument`] closes a value argument; the origin
 /// itself stays as the template names it ([`Bindings::erase_origins`]).
 pub(super) fn closed_cast_origin(
@@ -63,14 +64,13 @@ pub(super) fn closed_cast_origin(
     bindings: &Bindings,
 ) -> Result<mojito_types::origin::Origin, MonoError> {
     let mut failure = None;
-    let closed =
-        origin.try_map_cast_mutability(&mut |mutability| match eval_ct(mutability, bindings) {
-            Ok(value) => ParamContext::detached().constant(value),
-            Err(error) => {
-                failure = Some(error);
-                Ok(mutability.clone())
-            }
-        });
+    let closed = origin.try_map_symbolic_exprs(&mut |slot| match eval_ct(slot, bindings) {
+        Ok(value) => ParamContext::detached().constant(value),
+        Err(error) => {
+            failure = Some(error);
+            Ok(slot.clone())
+        }
+    });
     match failure {
         Some(error) => Err(error),
         None => closed.map_err(|error| MonoError {

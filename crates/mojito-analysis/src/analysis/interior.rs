@@ -565,9 +565,9 @@ pub(super) fn interior_origin_display(f: &MirFunction, origin: &MirInteriorOrigi
             }
             mojito_types::origin::OriginSeg::AnyIndex => display.push_str("[…]"),
             mojito_types::origin::OriginSeg::Interior(tag) => {
-                display.push_str("[\"");
-                display.push_str(tag);
-                display.push_str("\"]");
+                display.push('[');
+                display.push_str(&tag.subscript());
+                display.push(']');
             }
             mojito_types::origin::OriginSeg::Subtree => display.push('~'),
         }

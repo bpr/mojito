@@ -1881,7 +1881,7 @@ impl Checker {
             (&[], &[]),
             (&ret, return_ref.as_ref(), error.as_ref()),
         );
-        let result = self.free_call_result(span, return_ref, ret);
+        let result = self.free_call_result(span, return_ref, ret)?;
         Ok((
             result,
             concrete_overload_rank(score, variadic.is_some() || has_kw_collector, &declared)
@@ -2143,13 +2143,11 @@ impl Checker {
         }
         self.check_owned_collector(name, &overflow, args)?;
         let open = |id| binds_from_arguments(binders, &explicit, id);
-        // The `ref` contracts at the solved binders: a clause's
-        // `AddressSpace` binder closes to the space the call bound.
-        let close = |ty: &Ty| resolve(ty).unwrap_or_else(|_| ty.clone());
-        let ref_params = close_ref_sigs(ref_params, &close);
-        let ref_return = ref_return
-            .as_deref()
-            .map(|signature| close_ref_space(signature.clone(), &close));
+        let (ref_params, ref_return) = closed_call_ref_sigs(
+            (ref_params, ref_return.as_deref()),
+            &|ty: &Ty| resolve(ty).unwrap_or_else(|_| ty.clone()),
+            &|index| super::origins::declared_interior_tag(binders, &declared, index),
+        );
         let (effective_conventions, return_ref, bool_bindings) = self
             .solve_call_origins_with_bool_bindings(
                 &slots,
@@ -2204,7 +2202,7 @@ impl Checker {
             (binders, &declared),
             (&referent, return_ref.as_ref(), error.as_ref()),
         );
-        let result = self.free_call_result(span, return_ref, referent);
+        let result = self.free_call_result(span, return_ref, referent)?;
         self.call_bindings
             .borrow_mut()
             .insert(span.clone(), subst.clone());
@@ -2351,13 +2349,16 @@ impl Checker {
 
     /// A free call's result: `referent`, read through the reference it
     /// `returned` by its `ref` result convention, which the call records.
+    /// A result left at a parametric interior tag is rejected
+    /// ([`reject_parametric_interior`]).
     fn free_call_result(
         &self,
         span: &SourceSpan,
         returned: Option<mojito_types::origin::RefTy>,
         referent: Ty,
-    ) -> Ty {
-        match returned {
+    ) -> Result<Ty, TypeError> {
+        reject_parametric_interior(returned.as_ref(), &referent)?;
+        Ok(match returned {
             Some(reference) => self.record_reference_result(
                 span,
                 mojito_types::origin::RefTy {
@@ -2366,7 +2367,7 @@ impl Checker {
                 },
             ),
             None => referent,
-        }
+        })
     }
 
     /// The `where` clauses of `binders`' origin `mut=` binders, the last
@@ -3575,6 +3576,57 @@ pub(super) fn lent_reference_solve_pair(
         ),
         reference_ty(actual, lent, address_space),
     )
+}
+
+/// A call's `ref` contracts, its parameters' and its result's, at the
+/// solved binders: a clause's `AddressSpace` binder closes to the space the
+/// call bound (`close`, [`close_ref_space`]), and an interior tag naming a
+/// binder takes the tag the call bound (`tag`,
+/// [`bind_ref_sig_tags`](super::origins::bind_ref_sig_tags)).
+fn closed_call_ref_sigs(
+    (ref_params, ref_return): (
+        &[Option<mojito_types::origin::RefSig>],
+        Option<&mojito_types::origin::RefSig>,
+    ),
+    close: &dyn Fn(&Ty) -> Ty,
+    tag: &dyn Fn(usize) -> Option<mojito_types::origin::InteriorTag>,
+) -> (
+    Vec<Option<mojito_types::origin::RefSig>>,
+    Option<mojito_types::origin::RefSig>,
+) {
+    let bind = |signature| super::origins::bind_ref_sig_tags(signature, tag);
+    (
+        close_ref_sigs(ref_params, close)
+            .into_iter()
+            .map(|signature| signature.map(bind))
+            .collect(),
+        ref_return.map(|signature| bind(close_ref_space(signature.clone(), close))),
+    )
+}
+
+/// Reject a call result, its reference `returned` or its `referent` type,
+/// that projects an interior at a tag the call left parametric
+/// ([`Origin::has_parametric_interior`]), as upstream rejects the call:
+/// the tag must be a string literal where it is used.
+///
+/// [`Origin::has_parametric_interior`]: mojito_types::origin::Origin::has_parametric_interior
+pub(in crate::checker) fn reject_parametric_interior(
+    returned: Option<&mojito_types::origin::RefTy>,
+    referent: &Ty,
+) -> Result<(), TypeError> {
+    let parametric = std::cell::Cell::new(
+        returned.is_some_and(|reference| reference.origin.has_parametric_interior()),
+    );
+    mojito_types::types::map_origins(referent, &|origin| {
+        if origin.has_parametric_interior() {
+            parametric.set(true);
+        }
+        origin.clone()
+    });
+    if parametric.get() {
+        return Err(TypeError::ParametricInteriorTag);
+    }
+    Ok(())
 }
 
 /// `signatures` with each address space closed by `close`

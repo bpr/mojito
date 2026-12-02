@@ -564,6 +564,10 @@ impl Checker {
             mutability: mutable,
             address_space: signature.address_space.clone(),
         };
+        crate::checker::call_inference::reject_parametric_interior(
+            Some(&reference),
+            &reference.referent,
+        )?;
         self.record_reference_result(span, reference.clone());
         // Iterator refinement: a `ref`-returning `__next__` satisfying a
         // by-value `Self.Element` contract is read out as a checked copy

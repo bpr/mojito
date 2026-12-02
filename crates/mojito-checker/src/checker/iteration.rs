@@ -250,9 +250,9 @@ impl Checker {
                 || dict_elements(iter_ty).is_some())
             && let Some(mut origin) = source.cloned()
         {
-            origin.path.push(mojito_types::origin::OriginSeg::Interior(
-                "element".to_string(),
-            ));
+            origin
+                .path
+                .push(mojito_types::origin::OriginSeg::Interior("element".into()));
             protocol.borrowed_origin = Some(origin);
             return;
         }

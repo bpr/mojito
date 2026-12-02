@@ -4532,6 +4532,26 @@ impl MethodInstantiation {
         }
     }
 
+    /// `reference`, a `ref` contract of `sig`, with each interior tag naming
+    /// one of the method's own binders bound to the tag the call bound it
+    /// to. The contract counts the binders of `enclosing`, its struct's
+    /// list, before the method's own ([`origins::lower_sig_interior_tag`]).
+    fn bound_ref_tags(
+        &self,
+        sig: &MethodSig,
+        enclosing: &[ParamDecl],
+        reference: mojito_types::origin::RefSig,
+    ) -> mojito_types::origin::RefSig {
+        let offset = enclosing.iter().filter(|decl| !decl.is_pack_list()).count();
+        origins::bind_ref_sig_tags(reference, &|index| {
+            origins::declared_interior_tag(
+                &sig.declared,
+                &self.declared,
+                index.checked_sub(offset)?,
+            )
+        })
+    }
+
     /// The receiver's `ref` contract with the origins the bracket bound
     /// (`t.first[origin_of(s)]()`) and the call solved substituted.
     fn bound_self_ref(

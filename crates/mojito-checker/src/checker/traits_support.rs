@@ -460,19 +460,33 @@ fn canonical_binder_refs(method: &MethodSig) -> mojito_types::param_expr::ParamB
 /// its owner's, so a requirement and a parametric struct's witness spell
 /// one binder differently.
 fn canonicalize_ref_sigs(method: &MethodSig, shape: &mut MethodSig) {
-    use mojito_types::origin::{Origin, OriginParamId, RefSig, SigMutability, SigOrigin};
-    fn rename(origin: &SigOrigin, origins: &HashMap<OriginParamId, OriginParamId>) -> SigOrigin {
+    use mojito_types::origin::{
+        InteriorTag, Origin, OriginParamId, OriginSeg, RefSig, SigMutability, SigOrigin,
+    };
+    fn rename(
+        origin: &SigOrigin,
+        origins: &HashMap<OriginParamId, OriginParamId>,
+        own: &dyn Fn(usize) -> Option<usize>,
+    ) -> SigOrigin {
         match origin {
             SigOrigin::Bound(Origin::Param(id)) => {
                 SigOrigin::Bound(Origin::Param(origins.get(id).copied().unwrap_or(*id)))
             }
-            SigOrigin::Projected(base, path) => {
-                SigOrigin::Projected(Box::new(rename(base, origins)), path.clone())
-            }
+            SigOrigin::Projected(base, path) => SigOrigin::Projected(
+                Box::new(rename(base, origins, own)),
+                path.iter()
+                    .map(|segment| match segment {
+                        OriginSeg::Interior(InteriorTag::Binder(index)) => {
+                            OriginSeg::Interior(InteriorTag::Binder(own(*index).unwrap_or(*index)))
+                        }
+                        other => other.clone(),
+                    })
+                    .collect(),
+            ),
             SigOrigin::Union(members) => SigOrigin::Union(
                 members
                     .iter()
-                    .map(|member| rename(member, origins))
+                    .map(|member| rename(member, origins, own))
                     .collect(),
             ),
             other => other.clone(),
@@ -497,18 +511,22 @@ fn canonicalize_ref_sigs(method: &MethodSig, shape: &mut MethodSig) {
             ParamDecl::Origin { origin, .. } => (origin.0 as usize).checked_sub(index),
             _ => None,
         });
-    let mutability = |sig: &RefSig| match sig.mutability {
-        SigMutability::BoolParam(index) => owner_params
+    // A `Bool` binder's `BoolParam` index, and an interior tag binder's
+    // index, as the own list's canonical slot.
+    let own = |index: usize| {
+        owner_params
             .and_then(|owner| index.checked_sub(owner))
             .and_then(|own| declared().nth(own))
-            .map_or_else(
-                || sig.mutability.clone(),
-                |(slot, _)| SigMutability::BoolParam(CANONICAL_ORIGIN_BASE as usize + slot),
-            ),
+            .map(|(slot, _)| CANONICAL_ORIGIN_BASE as usize + slot)
+    };
+    let mutability = |sig: &RefSig| match sig.mutability {
+        SigMutability::BoolParam(index) => {
+            own(index).map_or_else(|| sig.mutability.clone(), SigMutability::BoolParam)
+        }
         _ => sig.mutability.clone(),
     };
     let canonical = |sig: &RefSig| RefSig {
-        origin: rename(&sig.origin, &origins),
+        origin: rename(&sig.origin, &origins, &own),
         mutability: mutability(sig),
         address_space: match &sig.address_space {
             mojito_types::types::AddressSpaceSlot::Expr(expr) => {

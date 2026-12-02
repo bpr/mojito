@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2805**.
+Next free ID: **R2806**.
 
 ## Ordered Work
 
@@ -3188,38 +3188,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
-- [ ] **R2802 An interior origin's tag cannot name a `StringLiteral`
-  parameter**
-
-  Upstream's `_get_owned_interior[name]` tags its interior with
-  `name.value`, a parameter the call substitutes, where
-  `OriginSeg::Interior` (`mojito-types/origin.rs`) holds a closed
-  `String`.
-  - Probe: `def g[name: StringLiteral, o: Origin](p: Pointer[Int, _]) ->
-    ref[o._get_owned_interior[name]] Int`, with an `abort` body, is
-    "Undefined variable 'o'". The pin checks it.
-  - Probe: at the pin, `ref r = g["element", origin_of(l)](l.unsafe_ptr())`
-    over a `List` `l`, then `l.append(2)` before `print(r)`, is "use of
-    invalidated interior reference 'l["element"]'". Without the append it
-    checks.
-  - The type-argument form (`-> Span[Int, o._get_owned_interior[name]]`)
-    already checks under an explicit bracket and stales as at the pin.
-  - Lever: a symbolic tag holds the `StringLiteral` parameter expression,
-    as `LitOriginMut::Expr` holds a `Bool` one.
-  - Every rewrite of a cast mutability then rewrites tags too:
-    `Origin::try_map_cast_mutability` and `any_cast_mutability`, whose
-    callers are `rewrite_tyargs` and its predicates in `types.rs` and
-    mono's `closed_cast_origin` (`native/mono/symbolic.rs`).
-  - In a `ref[...]` contract (`lower_ref_sig`, `origins/sig.rs`) the tag
-    names its binder by index, as `SigMutability::BoolParam` does, and the
-    call substitutes it where `substitute_sig_origin` projects the path
-    (`origins/subst.rs`).
-  - MIR text writes and reads a symbolic tag (`mir/text/write.rs`,
-    `mir/text/parse/origins.rs`).
-  - Found while landing R2478 (2026-11-22). Planned from R2498.
-  - Depends on nothing.
-  - Model: Fable, Not Planned.
-
 - [ ] **R2803 `Origin._get_owned_interior` and `Origin._subtree` are
   checker spellings, not `std.origin`'s declared comptime members**
 
@@ -3272,6 +3240,12 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Probe: `l.append(2)` before `print(r)` is "use of invalidated interior
     reference 'l["element"]'" at the pin. So is `print(l[0], r)`, whose
     `l[0]` invalidates `r` first.
+  - The body returns a reference at `base_origin._get_owned_interior[name]`.
+    The return check (`statements.rs`) compares it against the contract,
+    whose tag names `name` by index (`InteriorTag::Binder`), while the
+    body's origin holds `name`'s expression (`InteriorTag::Expr`). Map the
+    contract's binder tags to the body's binder reads
+    (`sig_interior_tag_decl`, `origins/sig.rs`) before comparing.
   - Found while landing R2478 (2026-11-22). Planned from R2498.
   - Depends on R2802 (the result's tag is `name`), R2803 (the body's
     `comptime res_origin = base_origin._get_owned_interior[name]`).
@@ -3448,6 +3422,27 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Probe: `arr[1].f = True` and `var e = arr.unsafe_offset(1); e[].f =
     False` fail the same way.
   - Found while landing R2608 (2026-11-26).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2805 A `ref` binding over a call result names its pointer
+  argument's interior instead of the result's**
+
+  `ref r = g["other", origin_of(l)](l.unsafe_ptr())` over `def g[name:
+  StringLiteral, o: Origin](p: Pointer[Int, _]) ->
+  ref[o._get_owned_interior[name]] Int` is typed at `l["element"]`, the
+  pointer argument's interior, where the call's own result is at
+  `l["other"]`.
+  - Probe: `l.append(2)` before `print(r)` is "use of invalidated interior
+    reference 'r' to 'l["element"]'". The pin says "use of invalidated
+    interior reference 'l["other"]'". A literal `"other"` tag in the
+    signature reports the same.
+  - Cause: `reference_actual` (`origins/actuals.rs`) replaces the call's
+    reference origin with `aggregate_origins` (`origins/ref_params.rs`),
+    which joins the arguments' origins.
+  - The call's MIR result register is at `l["other"]`, so only the
+    binding's checked type and the diagnostic's interior name differ.
+  - Found while landing R2802 (2026-12-02).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

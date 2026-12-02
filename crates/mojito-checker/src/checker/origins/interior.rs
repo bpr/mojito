@@ -58,7 +58,7 @@ impl Checker {
             facts.interior_reference.as_ref().is_some_and(|origin| {
                 matches!(
                     origin.path.last(),
-                    Some(mojito_types::origin::OriginSeg::Interior(tag)) if tag == name
+                    Some(mojito_types::origin::OriginSeg::Interior(tag)) if tag.known() == Some(name)
                 )
             })
         }) {
@@ -69,7 +69,7 @@ impl Checker {
         if let Ok(mut origin) = self.origin_place(base) {
             origin
                 .path
-                .push(mojito_types::origin::OriginSeg::Interior(name.to_string()));
+                .push(mojito_types::origin::OriginSeg::Interior(name.into()));
             self.record_at(site).interior_reference = Some(origin);
         }
     }

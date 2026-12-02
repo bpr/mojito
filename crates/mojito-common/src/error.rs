@@ -273,6 +273,11 @@ pub enum TypeError {
         /// The call is a type's initializer (a tuple literal's).
         initializer: bool,
     },
+    /// An interior origin is used at a tag only an instantiation decides: a
+    /// call result over one (`g[name, origin_of(l)]()` over
+    /// `-> ref[o._get_owned_interior[name]] T`), or a `ref` parameter
+    /// declared at one, which upstream rejects.
+    ParametricInteriorTag,
     /// A reference return is rooted in storage not named by its declared origin.
     ReturnsReferenceToLocal,
     /// A reference return names storage within its declared origin but not
@@ -970,6 +975,13 @@ impl fmt::Display for TypeError {
                 write!(
                     f,
                     "cannot assign to undeclared variable '{name}'; declare it with `var {name} = …`"
+                )
+            }
+            Self::ParametricInteriorTag => {
+                write!(
+                    f,
+                    "interior origin name must be a string literal, it cannot be parametric \
+                     when used"
                 )
             }
             Self::ReturnsReferenceToLocal => {

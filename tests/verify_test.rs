@@ -1951,7 +1951,7 @@ fn verifier_rejects_malformed_interior_loan_metadata() {
                     mutable: false,
                     interior: Some(MirInteriorOrigin {
                         root: 1,
-                        path: vec![mojito::OriginSeg::Interior("element".to_string())],
+                        path: vec![mojito::OriginSeg::Interior("element".into())],
                     }),
                     shared: false,
                     setup: false,

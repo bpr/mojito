@@ -16,7 +16,19 @@ impl Decoder {
             ValueKind::Atom(tag) if tag == "subtree" => Some(OriginSeg::Subtree),
             ValueKind::Positional(tag, inner) => match tag.as_str() {
                 "field" => self.symbol(inner).map(OriginSeg::Field),
-                "interior" => self.symbol(inner).map(OriginSeg::Interior),
+                "interior" => self
+                    .symbol(inner)
+                    .map(|tag| OriginSeg::Interior(InteriorTag::Known(tag))),
+                "interior_expr" => {
+                    let tag = self.param_expr(inner)?;
+                    InteriorTag::of(tag)
+                        .map(OriginSeg::Interior)
+                        .map_err(|error| self.error(value.span, format!("interior tag: {error}")))
+                        .ok()
+                }
+                "interior_binder" => self
+                    .uint(inner)
+                    .map(|index| OriginSeg::Interior(InteriorTag::Binder(index))),
                 other => {
                     self.error(value.span, format!("unknown origin segment `{other}`"));
                     None
@@ -103,7 +115,7 @@ impl Decoder {
         let projected = |base: Origin, interior: Vec<String>, subtree: bool| {
             let path: Vec<_> = interior
                 .into_iter()
-                .map(OriginSeg::Interior)
+                .map(|tag| OriginSeg::Interior(InteriorTag::Known(tag)))
                 .chain(subtree.then_some(OriginSeg::Subtree))
                 .collect();
             base.reprojected(&path)

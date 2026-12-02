@@ -150,9 +150,11 @@ pub(in crate::checker) fn origin_value_type(fixed: Option<bool>, lit: bool) -> S
 }
 
 /// Recognize the current-nightly origin-attribute spelling
-/// `base._get_owned_interior["tag"]`. It is accepted only in origin clauses;
-/// ordinary expression typing still has no runtime member by this name.
-pub(in crate::checker) fn interior_origin_syntax(expr: &Expr) -> Option<(&Expr, &str)> {
+/// `base._get_owned_interior[tag]`, its base and its `StringLiteral` tag
+/// operand (`"element"`, or a binder `name`). It is accepted only in origin
+/// clauses; ordinary expression typing still has no runtime member by this
+/// name.
+pub(in crate::checker) fn interior_origin_syntax(expr: &Expr) -> Option<(&Expr, &Expr)> {
     let ExprKind::Index { object, index } = &expr.kind else {
         return None;
     };
@@ -163,10 +165,44 @@ pub(in crate::checker) fn interior_origin_syntax(expr: &Expr) -> Option<(&Expr, 
     else {
         return None;
     };
-    let ExprKind::Str(name) = &index.kind else {
-        return None;
-    };
-    (field == "_get_owned_interior").then_some((base, name.as_str()))
+    (field == "_get_owned_interior").then_some((base, index.as_ref()))
+}
+
+/// The tag a `ref[...]` contract's interior projection names: a string
+/// literal closed, and a `StringLiteral` binder of `decls` by its index
+/// ([`InteriorTag::Binder`](mojito_types::origin::InteriorTag::Binder)),
+/// counted as [`origin_decl_mutability`] counts a `Bool` binder.
+pub(in crate::checker) fn lower_sig_interior_tag(
+    tag: &Expr,
+    decls: &[ParamDecl],
+) -> Result<mojito_types::origin::InteriorTag, TypeError> {
+    use mojito_types::origin::InteriorTag;
+    match &tag.kind {
+        ExprKind::Str(text) => Ok(InteriorTag::Known(text.clone())),
+        ExprKind::Identifier(name) => decls
+            .iter()
+            .filter(|decl| !decl.is_pack_list())
+            .position(|decl| {
+                matches!(decl, ParamDecl::Value { name: declared, ty, .. }
+                    if declared == name && ty.is_string_literal())
+            })
+            .map(InteriorTag::Binder)
+            .ok_or_else(|| TypeError::UndefinedVariable(name.clone())),
+        _ => Err(TypeError::Unsupported(
+            "an interior origin's tag must be a string literal or a 'StringLiteral' parameter"
+                .to_string(),
+        )),
+    }
+}
+
+/// The declared binder a contract's [`InteriorTag::Binder`]
+/// (`mojito_types::origin::InteriorTag::Binder`) index names among
+/// `decls`, counted as [`lower_sig_interior_tag`] counts.
+pub(in crate::checker) fn sig_interior_tag_decl(
+    decls: &[ParamDecl],
+    index: usize,
+) -> Option<&ParamDecl> {
+    decls.iter().filter(|decl| !decl.is_pack_list()).nth(index)
 }
 
 /// A declaration's value result: its result annotation, or `None` for a
@@ -204,7 +240,10 @@ pub(in crate::checker) fn view_return_interior_tags(ret: Option<&Expr>) -> Vec<S
             };
             let mut tags = Vec::new();
             while let Some((base, tag)) = interior_origin_syntax(expression) {
-                tags.push(tag.to_string());
+                let ExprKind::Str(tag) = &tag.kind else {
+                    return None;
+                };
+                tags.push(tag.clone());
                 expression = base;
             }
             if tags.is_empty() {
@@ -448,7 +487,10 @@ pub(in crate::checker) fn lower_ref_param_sigs(
 /// `origin` lowered, a bare `ref` inferring its origin and mutability in
 /// `AddressSpace.GENERIC`, and `None` for any other convention. The
 /// receiver's is lowered the same way, as upstream types argument 0, its
-/// clause's binders read beside the method's regular `params`.
+/// clause's binders read beside the method's regular `params`. A clause
+/// projecting an interior at a binder's tag
+/// (`ref[o._get_owned_interior[name]] x`) is upstream's use of a
+/// parametric tag, which it rejects.
 pub(in crate::checker) fn lower_ref_convention_sig(
     convention: Option<ArgConvention>,
     origin: Option<&mojito_ast::ast::OriginSpec>,
@@ -461,7 +503,13 @@ pub(in crate::checker) fn lower_ref_convention_sig(
         return Ok(None);
     }
     match origin {
-        Some(spec) => lower_ref_sig(spec, decls, params, struct_params, values).map(Some),
+        Some(spec) => {
+            let sig = lower_ref_sig(spec, decls, params, struct_params, values)?;
+            if sig_origin_has_parametric_tag(&sig.origin) {
+                return Err(TypeError::ParametricInteriorTag);
+            }
+            Ok(Some(sig))
+        }
         None => Ok(Some(mojito_types::origin::RefSig {
             origin: mojito_types::origin::SigOrigin::Infer,
             mutability: mojito_types::origin::SigMutability::Infer,
@@ -852,7 +900,8 @@ pub(in crate::checker) fn lower_ref_sig(
         if subtree_origin_syntax(expression).is_some() {
             return Err(reject_subtree_origin_here("a reference origin clause"));
         }
-        if let Some((base_expression, name)) = interior_origin_syntax(expression) {
+        if let Some((base_expression, tag)) = interior_origin_syntax(expression) {
+            let tag = lower_sig_interior_tag(tag, decls)?;
             let base = lower_sig_origin_expression(base_expression, decls, params, struct_params)?;
             // A projection off a named origin parameter carries that
             // parameter's declared mutability, exactly like the bare binder
@@ -864,7 +913,7 @@ pub(in crate::checker) fn lower_ref_sig(
             }
             members.push(SigOrigin::Projected(
                 Box::new(base),
-                vec![mojito_types::origin::OriginSeg::Interior(name.to_string())],
+                vec![mojito_types::origin::OriginSeg::Interior(tag)],
             ));
             continue;
         }
@@ -1198,4 +1247,19 @@ fn cast_sig_mutability(
                 .to_string(),
         )
     })
+}
+
+/// Whether a contract origin projects an interior at a tag a binder
+/// decides.
+fn sig_origin_has_parametric_tag(origin: &mojito_types::origin::SigOrigin) -> bool {
+    use mojito_types::origin::{OriginSeg, SigOrigin};
+    match origin {
+        SigOrigin::Projected(base, path) => {
+            path.iter()
+                .any(|segment| matches!(segment, OriginSeg::Interior(tag) if tag.known().is_none()))
+                || sig_origin_has_parametric_tag(base)
+        }
+        SigOrigin::Union(members) => members.iter().any(sig_origin_has_parametric_tag),
+        _ => false,
+    }
 }

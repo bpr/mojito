@@ -319,9 +319,10 @@ impl Checker {
                     continue;
                 }
             };
-            let ref_return = sig
-                .call_ref_return()
-                .map(|reference| instantiated.bound_ref_return(self, &reference));
+            let ref_return = sig.call_ref_return().map(|reference| {
+                let reference = instantiated.bound_ref_tags(sig, &info.params, reference);
+                instantiated.bound_ref_return(self, &reference)
+            });
             let self_ref = sig
                 .self_ref
                 .as_ref()
@@ -557,9 +558,11 @@ impl Checker {
                     continue;
                 }
             };
-            let ref_return = sig
-                .call_ref_return()
-                .map(|reference| instantiated.bound_ref_return(self, &reference));
+            // A trait requirement's contract counts its own binders alone.
+            let ref_return = sig.call_ref_return().map(|reference| {
+                let reference = instantiated.bound_ref_tags(&sig, &[], reference);
+                instantiated.bound_ref_return(self, &reference)
+            });
             let self_ref = sig
                 .self_ref
                 .as_ref()

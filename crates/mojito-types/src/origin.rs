@@ -118,7 +118,7 @@ pub enum OriginSeg {
     /// Unlike `AnyIndex`, an interior segment denotes an invalidation domain:
     /// mutating its base starts a new generation without making ordinary reads
     /// of the base conflict with references into the old generation.
-    Interior(String),
+    Interior(InteriorTag),
     /// The conservative subtree form (`origin._subtree`): the base place or
     /// any origin formed by field/interior projections beneath it. Always the
     /// terminal segment of a path. For overlap it is a wildcard over every
@@ -126,6 +126,102 @@ pub enum OriginSeg {
     /// mutation anywhere at or below the base — including a write through the
     /// subtree reference itself, which self-invalidates after its first write.
     Subtree,
+}
+
+/// The tag of an interior projection, upstream's `#lit.interior.origin`
+/// tag operand.
+///
+/// `o._get_owned_interior[name]` reads `name.value`: a closed string, or a
+/// `StringLiteral` parameter only an instantiation decides.
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub enum InteriorTag {
+    Known(String),
+    /// The `StringLiteral`-valued parameter expression the tag reads (a
+    /// binder `name`), never a closed one: [`InteriorTag::of`] makes one
+    /// `Known`.
+    Expr(crate::param_expr::ParamExpr),
+    /// In a callable contract ([`SigOrigin`]): the declared binder at this
+    /// index, counted as [`SigMutability::BoolParam`] counts, which a call
+    /// substitutes with its argument. A contract names its binder by index
+    /// so contracts compare across independently named declarations.
+    Binder(usize),
+}
+
+impl InteriorTag {
+    /// The tag a `StringLiteral`-valued parameter expression is: `Known`
+    /// once it folds to a string.
+    pub fn of(tag: crate::param_expr::ParamExpr) -> Result<Self, crate::param_expr::ParamError> {
+        if let Some(constant) = tag.as_constant() {
+            return match constant {
+                crate::ct::CtValue::Str(text) => Ok(Self::Known(text.clone())),
+                other => Err(crate::param_expr::ParamError::TypeMismatch {
+                    operation: "'_get_owned_interior' tag".to_string(),
+                    expected: LangItem::StringLiteral.name().to_string(),
+                    found: other.to_string(),
+                }),
+            };
+        }
+        Ok(Self::Expr(tag))
+    }
+
+    /// The closed tag, `None` while it is symbolic.
+    #[must_use]
+    pub fn known(&self) -> Option<&str> {
+        match self {
+            Self::Known(text) => Some(text),
+            Self::Expr(_) | Self::Binder(_) => None,
+        }
+    }
+
+    /// This tag after `rewrite` rewrote its expression.
+    pub fn try_map(
+        &self,
+        rewrite: &mut dyn FnMut(
+            &crate::param_expr::ParamExpr,
+        ) -> Result<
+            crate::param_expr::ParamExpr,
+            crate::param_expr::ParamError,
+        >,
+    ) -> Result<Self, crate::param_expr::ParamError> {
+        match self {
+            Self::Expr(tag) => Self::of(rewrite(tag)?),
+            Self::Known(_) | Self::Binder(_) => Ok(self.clone()),
+        }
+    }
+
+    /// The tag as `_get_owned_interior`'s subscript spells it: a closed
+    /// tag quoted, a symbolic one as its expression.
+    #[must_use]
+    pub fn subscript(&self) -> String {
+        match self {
+            Self::Known(text) => format!("\"{text}\""),
+            other => other.to_string(),
+        }
+    }
+}
+
+impl From<&str> for InteriorTag {
+    fn from(tag: &str) -> Self {
+        Self::Known(tag.to_owned())
+    }
+}
+
+impl From<String> for InteriorTag {
+    fn from(tag: String) -> Self {
+        Self::Known(tag)
+    }
+}
+
+impl std::fmt::Display for InteriorTag {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Known(text) => f.write_str(text),
+            Self::Expr(tag) => write!(f, "{tag}"),
+            Self::Binder(index) => write!(f, "param#{index}"),
+        }
+    }
 }
 
 #[derive(
@@ -256,8 +352,8 @@ impl Origin {
     /// `ImmOrigin(...)` cast. `None` for an origin naming no tracked storage
     /// (static, untracked, unsafe-any, unbound) and below a `_subtree`.
     #[must_use]
-    pub fn owned_interior(&self, tag: &str) -> Option<Self> {
-        self.project(&OriginSeg::Interior(tag.to_owned()))
+    pub fn owned_interior(&self, tag: impl Into<InteriorTag>) -> Option<Self> {
+        self.project(&OriginSeg::Interior(tag.into()))
     }
 
     /// Upstream's `_subtree`: the conservative subtree projection of this
@@ -364,29 +460,38 @@ impl Origin {
         }
     }
 
-    /// Whether a symbolic cast mutability within this origin, through
-    /// unions and projections, satisfies `predicate`.
-    pub fn any_cast_mutability(
+    /// Whether a symbolic parameter expression within this origin, through
+    /// unions and projections, satisfies `predicate`: a cast's mutability
+    /// (`o.unsafe_mut_cast[m]()`) or an interior projection's tag
+    /// (`o._get_owned_interior[name]`).
+    pub fn any_symbolic_expr(
         &self,
         predicate: &mut dyn FnMut(&crate::param_expr::ParamExpr) -> bool,
     ) -> bool {
+        let mut path_reads = |path: &[OriginSeg]| {
+            path.iter().any(|segment| {
+                matches!(segment, OriginSeg::Interior(InteriorTag::Expr(tag)) if predicate(tag))
+            })
+        };
         match self {
             Self::MutCast(base, mutability) => {
                 matches!(mutability, LitOriginMut::Expr(read) if predicate(read))
-                    || base.any_cast_mutability(predicate)
+                    || base.any_symbolic_expr(predicate)
             }
             Self::Union(members) => members
                 .iter()
-                .any(|member| member.any_cast_mutability(predicate)),
-            Self::Projected(base, _) => base.any_cast_mutability(predicate),
+                .any(|member| member.any_symbolic_expr(predicate)),
+            Self::Projected(base, path) => path_reads(path) || base.any_symbolic_expr(predicate),
+            Self::Place(place) => path_reads(&place.path),
             _ => false,
         }
     }
 
-    /// This origin with each symbolic cast mutability rewritten by
-    /// `rewrite`, through unions and projections: a cast whose mutability
-    /// folds is canonical again ([`Origin::mut_cast`]).
-    pub fn try_map_cast_mutability(
+    /// This origin with each symbolic parameter expression
+    /// ([`Origin::any_symbolic_expr`]) rewritten by `rewrite`, through
+    /// unions and projections: a cast whose mutability folds is canonical
+    /// again ([`Origin::mut_cast`]), and a tag that folds is closed.
+    pub fn try_map_symbolic_exprs(
         &self,
         rewrite: &mut dyn FnMut(
             &crate::param_expr::ParamExpr,
@@ -395,26 +500,57 @@ impl Origin {
             crate::param_expr::ParamError,
         >,
     ) -> Result<Self, crate::param_expr::ParamError> {
-        if !self.any_cast_mutability(&mut |_| true) {
+        if !self.any_symbolic_expr(&mut |_| true) {
             return Ok(self.clone());
         }
+        let mut path = |path: &[OriginSeg]| {
+            path.iter()
+                .map(|segment| match segment {
+                    OriginSeg::Interior(tag) => tag.try_map(&mut *rewrite).map(OriginSeg::Interior),
+                    other => Ok(other.clone()),
+                })
+                .collect::<Result<Vec<_>, _>>()
+        };
         Ok(match self {
             Self::MutCast(base, mutability) => Self::mut_cast(
-                base.try_map_cast_mutability(rewrite)?,
+                base.try_map_symbolic_exprs(rewrite)?,
                 mutability.try_map(&mut *rewrite)?,
             ),
             Self::Union(members) => Self::union(
                 members
                     .iter()
-                    .map(|member| member.try_map_cast_mutability(rewrite))
+                    .map(|member| member.try_map_symbolic_exprs(rewrite))
                     .collect::<Result<Vec<_>, _>>()?,
             ),
-            Self::Projected(base, path) => Self::Projected(
-                Box::new(base.try_map_cast_mutability(rewrite)?),
-                path.clone(),
-            ),
+            Self::Projected(base, segments) => {
+                let segments = path(segments)?;
+                Self::Projected(Box::new(base.try_map_symbolic_exprs(rewrite)?), segments)
+            }
+            Self::Place(place) => Self::Place(OriginPlace {
+                root: place.root,
+                path: path(&place.path)?,
+            }),
             other => other.clone(),
         })
+    }
+
+    /// Whether this origin projects an interior at a tag only an
+    /// instantiation decides, through unions and casts: upstream's
+    /// `#lit.interior.origin<o, name.value>`, which it rejects where a call
+    /// result names it.
+    #[must_use]
+    pub fn has_parametric_interior(&self) -> bool {
+        let parametric = |path: &[OriginSeg]| {
+            path.iter()
+                .any(|segment| matches!(segment, OriginSeg::Interior(tag) if tag.known().is_none()))
+        };
+        match self {
+            Self::Place(place) => parametric(&place.path),
+            Self::Projected(base, path) => parametric(path) || base.has_parametric_interior(),
+            Self::MutCast(base, _) => base.has_parametric_interior(),
+            Self::Union(members) => members.iter().any(Self::has_parametric_interior),
+            _ => false,
+        }
     }
 
     /// The storage this origin designates, below a mutability cast.
@@ -815,7 +951,9 @@ impl std::fmt::Display for Origin {
                 write!(f, "{base}")?;
                 for segment in path {
                     match segment {
-                        OriginSeg::Interior(tag) => write!(f, "._get_owned_interior[\"{tag}\"]")?,
+                        OriginSeg::Interior(tag) => {
+                            write!(f, "._get_owned_interior[{}]", tag.subscript())?;
+                        }
                         OriginSeg::Subtree => write!(f, "._subtree")?,
                         OriginSeg::Field(name) => write!(f, ".{name}")?,
                         OriginSeg::AnyIndex => write!(f, "[_]")?,

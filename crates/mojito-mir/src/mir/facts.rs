@@ -1754,7 +1754,7 @@ impl<'a> Flatten<'a> {
                         named
                             .iter()
                             .cloned()
-                            .map(mojito_types::origin::OriginSeg::Interior),
+                            .map(|tag| mojito_types::origin::OriginSeg::Interior(tag.into())),
                     );
                 }
                 let Some(interior) = self.mir_interior_origin(&origin, Some(fallback)) else {
@@ -1879,7 +1879,7 @@ fn field_interior(place: &MirPlace, named: &[String]) -> Option<MirInteriorOrigi
                 named
                     .iter()
                     .cloned()
-                    .map(mojito_types::origin::OriginSeg::Interior),
+                    .map(|tag| mojito_types::origin::OriginSeg::Interior(tag.into())),
             )
             .collect(),
     })

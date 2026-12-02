@@ -929,7 +929,7 @@ impl Checker {
         };
         let path: Vec<_> = tags
             .into_iter()
-            .map(mojito_types::origin::OriginSeg::Interior)
+            .map(|tag| mojito_types::origin::OriginSeg::Interior(tag.into()))
             .collect();
         carried
             .into_iter()

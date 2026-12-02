@@ -241,7 +241,8 @@ pub(in crate::checker) fn lower_sig_origin_expression(
     if let Some((receiver, _)) = origin_mut_cast_syntax(expression) {
         return lower_sig_origin_expression(receiver, decls, params, struct_params);
     }
-    if let Some((base, name)) = interior_origin_syntax(expression) {
+    if let Some((base, tag)) = interior_origin_syntax(expression) {
+        let tag = lower_sig_interior_tag(tag, decls)?;
         return Ok(SigOrigin::Projected(
             Box::new(lower_sig_origin_expression(
                 base,
@@ -249,7 +250,7 @@ pub(in crate::checker) fn lower_sig_origin_expression(
                 params,
                 struct_params,
             )?),
-            vec![mojito_types::origin::OriginSeg::Interior(name.to_string())],
+            vec![mojito_types::origin::OriginSeg::Interior(tag)],
         ));
     }
     match &expression.kind {
@@ -659,6 +660,58 @@ pub(in crate::checker) fn bind_sig_origin(
         }
         _ => signature.clone(),
     }
+}
+
+/// `signature` with each interior tag naming a declared binder
+/// ([`InteriorTag::Binder`](mojito_types::origin::InteriorTag::Binder))
+/// replaced by the tag `bound` binds it to, as upstream's call substitutes
+/// `name` in `#lit.interior.origin<o, name.value>`; a binder `bound`
+/// leaves open keeps its index.
+pub(in crate::checker) fn bind_ref_sig_tags(
+    mut signature: mojito_types::origin::RefSig,
+    bound: &dyn Fn(usize) -> Option<mojito_types::origin::InteriorTag>,
+) -> mojito_types::origin::RefSig {
+    use mojito_types::origin::{InteriorTag, OriginSeg, SigOrigin};
+    fn bind(origin: &mut SigOrigin, bound: &dyn Fn(usize) -> Option<InteriorTag>) {
+        match origin {
+            SigOrigin::Projected(base, path) => {
+                bind(base, bound);
+                for segment in path {
+                    if let OriginSeg::Interior(tag @ InteriorTag::Binder(_)) = segment
+                        && let InteriorTag::Binder(index) = *tag
+                        && let Some(closed) = bound(index)
+                    {
+                        *tag = closed;
+                    }
+                }
+            }
+            SigOrigin::Union(members) => {
+                for member in members {
+                    bind(member, bound);
+                }
+            }
+            _ => {}
+        }
+    }
+    bind(&mut signature.origin, bound);
+    signature
+}
+
+/// The interior tag a call's declared argument binds the binder a
+/// contract's [`InteriorTag::Binder`](mojito_types::origin::InteriorTag::Binder)
+/// `index` names: `declared` holds one argument per binder of `decls`.
+/// `None` for an argument that is no `StringLiteral` value.
+pub(in crate::checker) fn declared_interior_tag(
+    decls: &[ParamDecl],
+    declared: &[TyArg],
+    index: usize,
+) -> Option<mojito_types::origin::InteriorTag> {
+    let binder = sig_interior_tag_decl(decls, index)?;
+    let position = decls.iter().position(|decl| decl.id() == binder.id())?;
+    let TyArg::Val(value) = declared.get(position)? else {
+        return None;
+    };
+    mojito_types::origin::InteriorTag::of(value.clone()).ok()
 }
 
 pub(in crate::checker) fn sig_origin_has_bound(

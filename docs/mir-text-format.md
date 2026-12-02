@@ -25,10 +25,10 @@ which may be generic; it is always elaborated before it runs.
 Every artifact begins with exactly:
 
 ```text
-mojito-mir 1.248
+mojito-mir 1.249
 ```
 
-The writer emits 1.248. The reader accepts 1.0 through 1.248; *Schema 1.0*
+The writer emits 1.249. The reader accepts 1.0 through 1.249; *Schema 1.0*
 below says how a 1.0 artifact is read, and *Binder identity* under *Types*
 how a binder without an identity is.
 
@@ -1593,6 +1593,12 @@ storage is typed `mutability_param(o)` as the checked body types the
 binding, where it was the synthetic id a bare `ref` infers. The package
 format moves to `mojito-package 316` (R2652).
 
+Schema 1.249 adds two interior path segments beside `interior(symbol)`: a
+`StringLiteral` parameter's tag, `interior_expr(param-expr)`, which
+`o._get_owned_interior[name]` names in a template, and a `ref` contract's
+tag binder by index, `interior_binder(N)`. The package format moves to
+`mojito-package 317` (R2802).
+
 Schema 1.247 writes a binder no argument decides as its declaration
 reference, `ct_expr(param_decl_ref { … })`, as upstream's undecided
 parameter is its `#kgen.param.decl.ref`, where it was a `ct_deferred`
@@ -3098,8 +3104,10 @@ in a 1.0 reference chooses between them, and the reader does not guess.
 
 ### Origins and callable environments
 
-Origin path segments are `field(symbol)`, `any_index`, `interior(symbol)`, and
-`subtree`. Origins are `origin_param(id)`, `origin_self`,
+Origin path segments are `field(symbol)`, `any_index`, `interior(symbol)`,
+`interior_expr(param-expr)` and `interior_binder(N)` (schema 1.249: a tag
+only an instantiation decides, a template's `StringLiteral` parameter
+expression or a contract's binder index), and `subtree`. Origins are `origin_param(id)`, `origin_self`,
 `origin_place { root: $vN, path }`, `origin_union`, `origin_static`,
 `origin_untracked { mutable }`, `origin_unbound`, `origin_immutable(origin)`
 (a cast to `False`), `origin_mut_cast { base, mutable }` (schema 1.211: any

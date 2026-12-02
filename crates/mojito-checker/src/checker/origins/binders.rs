@@ -482,6 +482,8 @@ impl Checker {
             Ok(origin)
         };
         if let Some((base, tag)) = super::interior_origin_syntax(expression) {
+            let tag = mojito_types::origin::InteriorTag::of(self.fold_ct_expr(tag)?)
+                .map_err(crate::checker::annotations::param_error)?;
             return below(base).map(|origin| origin.owned_interior(tag).unwrap_or(origin));
         }
         if let Some(base) = super::subtree_origin_syntax(expression) {

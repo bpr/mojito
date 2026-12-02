@@ -1568,13 +1568,24 @@ impl Checker {
             &ParamDecl::argument_view(decls),
             &tyargs,
         );
+        // An interior tag naming a binder takes the tag the bracket bound.
+        let tag = |index| super::origins::declared_interior_tag(decls, &declared, index);
         let decls = ParamDecl::argument_view(decls);
         let resolve = |ty: &Ty| {
             let expanded = expand_solved_packs(ty, &decls, &tyargs);
             let substituted = self.resolve_assoc_ty(&substitute(&expanded, &subst));
             self.resolve_call_dependent_ty(&substituted, &values)
         };
-        let contract = TyKind::Func(Box::new(func.try_map_types(resolve)?));
+        let mut func = func.try_map_types(resolve)?;
+        for signature in func
+            .ref_params
+            .iter_mut()
+            .flatten()
+            .chain(func.ref_return.as_deref_mut())
+        {
+            *signature = super::origins::bind_ref_sig_tags(signature.clone(), &tag);
+        }
+        let contract = TyKind::Func(Box::new(func));
         Ok(BoundCallableValue {
             contract: contract.into(),
             view: tyargs,

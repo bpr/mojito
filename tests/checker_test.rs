@@ -6800,7 +6800,7 @@ fn own_iteration_protocols(
 #[test]
 fn borrowed_loop_element_reference_names_the_source_place() {
     use mojito::origin::{Origin, OriginSeg};
-    let element = OriginSeg::Interior("element".to_string());
+    let element = OriginSeg::Interior("element".into());
     for (source, owner) in [
         (
             "def main():\n    var xs: List[String] = [\"a\", \"b\"]\n    var out = String(\"\")\n    for k in xs:\n        out += k\n    print(out)\n",
@@ -11643,6 +11643,50 @@ fn a_callee_origin_binder_bound_from_an_argument_roots_its_reference_result() {
             ),
             "'{name}' has type {:?}",
             binding.binding_ty
+        );
+    }
+}
+
+#[test]
+fn an_interior_tag_binder_takes_the_tag_its_call_binds() {
+    // `o._get_owned_interior[name]` names its `StringLiteral` binder: a
+    // function's and a method's on a parametric struct, which each call
+    // binds to the literal its bracket supplies.
+    use mojito::origin::{InteriorTag, Origin, OriginSeg};
+    let source = "from std.os import abort\n\nstruct S[n: Int]:\n    var x: Int\n    def __init__(out self):\n        self.x = Self.n\n    def at[name: StringLiteral](ref self) -> ref[origin_of(self)._get_owned_interior[name]] Int:\n        abort(\"x\")\n\ndef at[name: StringLiteral, o: Origin]() -> ref[o._get_owned_interior[name]] Int:\n    abort(\"x\")\n\ndef main():\n    var l = List[Int]()\n    l.append(1)\n    var s = S[1]()\n    ref function = at[\"tag\", origin_of(l)]()\n    ref method = s.at[\"tag\"]()\n    print(function, method)\n";
+    let checked = checked_with_std(source).expect("check interior tag binders");
+    let tag = OriginSeg::Interior(InteriorTag::Known("tag".into()));
+    for name in ["function", "method"] {
+        let binding = *own_declaring(&checked, name)
+            .first()
+            .unwrap_or_else(|| panic!("binding '{name}'"));
+        assert!(
+            matches!(
+                binding.binding_ty.as_ref().map(Ty::kind),
+                Some(mojito::TyKind::Ref(reference))
+                    if matches!(&reference.origin, Origin::Place(place) if place.path.last() == Some(&tag))
+            ),
+            "'{name}' has type {:?}",
+            binding.binding_ty
+        );
+    }
+}
+
+#[test]
+fn an_interior_tag_left_parametric_is_rejected_where_used() {
+    // As at the pin: a call result over a tag the caller leaves parametric,
+    // a method's or a function's, and a `ref` parameter declared at one.
+    let callee = "from std.os import abort\n\nstruct S:\n    var x: Int\n    def __init__(out self):\n        self.x = 1\n    def at[name: StringLiteral](ref self) -> ref[origin_of(self)._get_owned_interior[name]] Int:\n        abort(\"x\")\n\ndef at[name: StringLiteral, o: Origin](p: Pointer[Int, _]) -> Span[Int, o._get_owned_interior[name]]:\n    abort(\"x\")\n\n";
+    for body in [
+        "def f[name: StringLiteral](mut l: List[Int]):\n    var s = at[name, origin_of(l)](l.unsafe_ptr())\n    print(len(s))\n",
+        "def f[name: StringLiteral](mut s: S):\n    ref r = s.at[name]()\n    print(r)\n",
+        "def f[name: StringLiteral, o: Origin](ref[o._get_owned_interior[name]] x: Int) -> Int:\n    abort(\"x\")\n",
+    ] {
+        let source = format!("{callee}{body}\ndef main():\n    print(1)\n");
+        assert_eq!(
+            check_with_std(&source),
+            Err(TypeError::ParametricInteriorTag),
+            "{body}"
         );
     }
 }

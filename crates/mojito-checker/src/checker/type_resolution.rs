@@ -2796,12 +2796,13 @@ impl Checker {
                                 .map_err(param_error)
                             }
                             argument @ TyArg::Val(_) => Ok(argument.clone()),
-                            // A cast's residual mutability closes alike:
-                            // `#lit.origin.mutcast<o> : !lit.origin<dest_mut>`
-                            // at `dest_mut = False`.
+                            // A cast's residual mutability closes alike
+                            // (`#lit.origin.mutcast<o> : !lit.origin<dest_mut>`
+                            // at `dest_mut = False`), as does an interior
+                            // projection's tag.
                             TyArg::Origin(origin) if !values.is_empty() => origin
-                                .try_map_cast_mutability(&mut |mutability| {
-                                    self.param_context.replace(mutability, &values.bindings)
+                                .try_map_symbolic_exprs(&mut |slot| {
+                                    self.param_context.replace(slot, &values.bindings)
                                 })
                                 .map(TyArg::Origin)
                                 .map_err(param_error),
@@ -4877,9 +4878,9 @@ impl Checker {
                         }
                         OriginSeg::AnyIndex => text.push_str("[_]"),
                         OriginSeg::Interior(tag) => {
-                            text.push_str("._get_owned_interior[\"");
-                            text.push_str(tag);
-                            text.push_str("\"]");
+                            text.push_str("._get_owned_interior[");
+                            text.push_str(&tag.subscript());
+                            text.push(']');
                         }
                         OriginSeg::Subtree => {}
                     }

@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- An interior origin's tag may now name a `StringLiteral` parameter, as
+  upstream's `#lit.interior.origin<o, name.value>` does: `def g[name:
+  StringLiteral, o: Origin](p: Pointer[Int, _]) -> ref[o._get_owned_interior[name]]
+  Int` failed with "Undefined variable 'o'" and now checks, and a call
+  `g["element", origin_of(l)](...)` binds the tag, so `l.append(2)`
+  before a use of its result is "use of invalidated interior reference"
+  as at the pin. A call whose result keeps the tag parametric, and a
+  `ref` parameter declared at one, are rejected with the pin's
+  "interior origin name must be a string literal, it cannot be
+  parametric when used" (R2802).
 - A lent receiver (`self`, `mut self`, or a bare `ref self`) now lends
   `origin_of(self)` itself in its method's body, as upstream's one
   `self_is_origin` names it in the signature and the body alike:
