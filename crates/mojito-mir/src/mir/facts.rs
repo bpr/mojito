@@ -385,16 +385,17 @@ impl<'a> Node<'a> {
     /// The places this node's reference value may point into: its interior
     /// references and its reference result's origin.
     pub(super) fn reference_places(self) -> Vec<mojito_types::origin::OriginPlace> {
-        let mut places: Vec<_> = self
-            .adjustments()
-            .iter()
-            .filter_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::InteriorReference { origin } => {
-                    Some(origin.clone())
-                }
-                _ => None,
-            })
-            .collect();
+        let mut places: Vec<_> = match self.core().op() {
+            CheckedOp::Variant {
+                op: VariantOp::Project { interior, .. },
+                ..
+            } => interior.clone(),
+            _ => self
+                .selected_callee()
+                .and_then(|callee| callee.interior_reference.clone()),
+        }
+        .into_iter()
+        .collect();
         if let Some(reference) = self.read_reference() {
             collect_origin_places(&reference.origin, &mut places);
         }
@@ -444,33 +445,28 @@ impl<'a> Node<'a> {
         (!interiors.is_empty()).then_some((container, interiors))
     }
 
+    /// The interior generations evaluating this node makes stale
+    /// ([`mojito_checked::checked::EffectFacts::invalidations`]).
     pub(super) fn interior_invalidations(
         self,
     ) -> Vec<mojito_checked::checked::InteriorInvalidation> {
-        self.adjustments()
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::InvalidateInteriors {
-                    invalidations,
-                } => Some(invalidations),
-                _ => None,
-            })
-            .cloned()
-            .unwrap_or_default()
+        self.core().checked.effects.invalidations.clone()
+    }
+
+    /// The owned-interior tags of this call's borrowed-view result
+    /// ([`mojito_checked::checked::CheckedCallee::view_result`]), `None`
+    /// when its result is no view.
+    pub(super) fn view_result(self) -> Option<&'a [String]> {
+        self.selected_callee()?.view_result.as_deref()
     }
 
     /// Whether this call's checked result is a borrowing view of its
-    /// arguments (`BorrowViewResult`): the caller-side loans lend the place
+    /// arguments ([`Self::view_result`]): the caller-side loans lend the place
     /// arguments to the result, so a read-convention place argument must
     /// reach the callee as the caller's storage rather than a copy — a view
     /// built over a callee-local copy would dangle once the frame unwinds.
     pub(super) fn borrows_view_result(self) -> bool {
-        self.adjustments().iter().any(|adjustment| {
-            matches!(
-                adjustment,
-                mojito_checked::checked::SemanticAdjustment::BorrowViewResult { .. }
-            )
-        })
+        self.view_result().is_some()
     }
 
     /// Whether a checked method call writes through its receiver place. The
@@ -556,13 +552,7 @@ impl<'a> Node<'a> {
     /// there adds a conflicting duplicate borrow. (A plain call additionally
     /// excludes constructions; a method or callable value is never one.)
     pub(super) fn call_anchors_arguments(self) -> bool {
-        self.checked.call_transfers.is_empty()
-            && !self.adjustments().iter().any(|adjustment| {
-                matches!(
-                    adjustment,
-                    mojito_checked::checked::SemanticAdjustment::BorrowRefArguments { .. }
-                )
-            })
+        self.checked.call_transfers.is_empty() && borrowed_ref_arguments(self).is_none()
     }
 
     /// `place`, the place of this `rebind[dest](e)` node's operand, followed by a
@@ -939,7 +929,7 @@ impl<'a> Flatten<'a> {
         };
         // A view-constructor implicit conversion borrows its source place:
         // the conversion result carries the same whole-place loan the
-        // explicit construction's `BorrowRefArguments` records.
+        // explicit construction's borrowed arguments record.
         if let Some((conversion, source)) = conversion
             && let ConversionSource::Borrow { mutable } = conversion.source
             && matches!(
@@ -1598,12 +1588,7 @@ impl<'a> Flatten<'a> {
                 // mirroring the method-receiver rule below: recurse for
                 // chained temporaries first, else loan each aggregate-typed
                 // place argument the callee could have borrowed.
-                if node.adjustments().iter().any(|adjustment| {
-                    matches!(
-                        adjustment,
-                        mojito_checked::checked::SemanticAdjustment::BorrowViewResult { .. }
-                    )
-                }) {
+                if node.borrows_view_result() {
                     let loans: Vec<MirLoan> = arguments()
                         .flat_map(|argument| self.aggregate_borrows(argument))
                         .collect();
@@ -1730,18 +1715,7 @@ impl<'a> Flatten<'a> {
                 // only the storage the view borrows. Its aggregate-typed
                 // place arguments lend the same way (the free-function rule
                 // above).
-                if let (Some(named), Some(object)) = (
-                    node.adjustments()
-                        .iter()
-                        .find_map(|adjustment| match adjustment {
-                            mojito_checked::checked::SemanticAdjustment::BorrowViewResult {
-                                interior,
-                                ..
-                            } => Some(interior),
-                            _ => None,
-                        }),
-                    method_object,
-                ) {
+                if let (Some(named), Some(object)) = (node.view_result(), method_object) {
                     let mut loans = self.lent_to_view(object, named);
                     for argument in arguments() {
                         let argument = argument.unconverted();
@@ -2009,14 +1983,7 @@ fn carries_references(ty: &Ty) -> bool {
 fn borrowed_ref_arguments(
     node: Node<'_>,
 ) -> Option<&[(mojito_checked::checked::CheckedCallArgumentSource, bool)]> {
-    node.adjustments()
-        .iter()
-        .find_map(|adjustment| match adjustment {
-            mojito_checked::checked::SemanticAdjustment::BorrowRefArguments {
-                arguments, ..
-            } => Some(arguments.as_slice()),
-            _ => None,
-        })
+    node.selected_callee()?.borrowed_arguments.as_deref()
 }
 
 /// Whether call `node` builds a value: its callable target is a

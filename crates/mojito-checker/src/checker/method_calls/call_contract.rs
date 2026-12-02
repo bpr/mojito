@@ -445,14 +445,8 @@ impl Checker {
             return;
         }
         self.record_at(span.clone())
-            .adjustment
-            .get_or_insert_with(|| {
-                Box::new(
-                    mojito_checked::checked::SemanticAdjustment::BorrowViewResult {
-                        interior: resolved.view_return_interior.clone(),
-                    },
-                )
-            });
+            .view_result
+            .get_or_insert_with(|| resolved.view_return_interior.clone());
         if !resolved.view_return_interior.is_empty() {
             self.view_result_interiors
                 .borrow_mut()

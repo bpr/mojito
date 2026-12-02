@@ -98,7 +98,12 @@ application, parameterized method's declarations, generic callable
 value's contract, argument conventions, environment accesses, and raised
 error's conversion), as upstream's `kgen.call @callee<…>` carries them;
 an operator, a subscript, a display, and a function or method named as a
-value carry theirs the same way (R2718). No program's behavior depends on
+value carry theirs the same way (R2718). A call's loans are fields of
+that record (the arguments a view construction borrows, a view result's
+interior tags, and the interior a returned reference points into), a
+variant projection's interior is a field of its op, and the interiors a
+node invalidates are its write effects, `EffectFacts::invalidations`
+(R2719). No program's behavior depends on
 where the facts are kept. The supported CPU surface includes
 exact numeric literals, type/value/origin generics and heterogeneous packs,
 scope-stable and lexical nested-pack specialization, refined and conditional

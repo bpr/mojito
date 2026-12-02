@@ -79,6 +79,7 @@ impl<'a> Flatten<'a> {
                 VariantOp::Project {
                     alternatives,
                     index,
+                    interior: _,
                 },
                 [storage],
             ) => {

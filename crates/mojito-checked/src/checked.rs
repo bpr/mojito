@@ -56,6 +56,12 @@ pub struct EffectFacts {
     pub raises: Option<Ty>,
     pub may_suspend: bool,
     pub diverges: bool,
+    /// The interior-reference generations evaluating the node makes stale,
+    /// each rooted below a checked base origin: a call's, through a `mut`
+    /// receiver or argument, or a write's, below the place it replaces, as
+    /// an MLIR op reports the resources it writes through its memory
+    /// effects.
+    pub invalidations: Vec<InteriorInvalidation>,
 }
 
 /// One source argument after ordinary call binding selected a concrete method
@@ -868,7 +874,7 @@ pub enum ConversionSource {
     /// Bound to a `ref [origin]` parameter (a view construction): the
     /// result borrows the source expression's place, refining the
     /// temporary's origin to its source, as an explicit construction's
-    /// `BorrowRefArguments` loan does.
+    /// borrowed argument does ([`CheckedCallee::borrowed_arguments`]).
     Borrow { mutable: bool },
 }
 
@@ -1039,10 +1045,12 @@ pub enum VariantOp {
         index: mojito_types::types::VariantIndex,
     },
     /// `storage[T]`, or an enum storage's `storage[id]`: the place of
-    /// alternative `index`'s payload inside the storage.
+    /// alternative `index`'s payload inside the storage, the storage's
+    /// `value` interior region where the check recorded one.
     Project {
         alternatives: Vec<Ty>,
         index: mojito_types::types::VariantIndex,
+        interior: Option<mojito_types::origin::OriginPlace>,
     },
     /// `storage.unsafe_get[T]()`: the payload of alternative `index`, read
     /// where it lies; as a place, the payload's place.
@@ -1427,23 +1435,6 @@ pub enum SemanticAdjustment {
     /// than compile-time parameter application. MIR reads the element through
     /// the recorded getter contract and emits an indirect call on the result.
     ElementInvocation(Box<CheckedElementInvocation>),
-    /// Constructor arguments bound to origin-solving `ref` parameters: the
-    /// constructed aggregate borrows each listed argument's place, so the
-    /// binding's loans keep the source alive (a view constructor's whole
-    /// contract). Entries are (argument source, loan mutability), a
-    /// keyword argument lending exactly as a positional one does.
-    BorrowRefArguments {
-        arguments: Vec<(CheckedCallArgumentSource, bool)>,
-    },
-    /// A call or subscript result that is itself a borrowed view (a Span
-    /// sub-slice, a view-returning method): the result binding inherits its
-    /// receiver's and lending arguments' loans.
-    BorrowViewResult {
-        /// The owned-interior tags the selected callee's return origin names
-        /// below its receiver (`s.rstrip()` names `bytes`); empty when the
-        /// result's origin is the receiver itself.
-        interior: Vec<String>,
-    },
     /// Exact per-element extraction selected for one tuple-unpacking RHS. The
     /// unpack syntax has no source `Index` child nodes, so checking carries the
     /// synthetic result type, concrete accessor, and reference-return contract
@@ -1599,17 +1590,6 @@ pub enum SemanticAdjustment {
         /// `SubscriptDLValue::setterValueName`). `None` on a read and on a
         /// store through a getter's mutable reference.
         set_value_keyword: Option<String>,
-    },
-    /// This place expression produces a reference into a named storage region
-    /// owned by a container. The full stable path is a checker fact; MIR must
-    /// not reconstruct it from source indexing syntax.
-    InteriorReference {
-        origin: mojito_types::origin::OriginPlace,
-    },
-    /// Mutating this expression may invalidate existing interior-reference
-    /// generations rooted below one or more checked base origins.
-    InvalidateInteriors {
-        invalidations: Vec<InteriorInvalidation>,
     },
 }
 
@@ -1810,6 +1790,24 @@ pub struct CheckedCallee {
     /// upstream's `emitRaise` converts a raised value to its error slot's
     /// type.
     pub raise_conversion: Option<Box<ConversionMaterialization>>,
+    /// The arguments a view construction binds to origin-solving `ref`
+    /// parameters, each with whether its loan is mutable: the constructed
+    /// aggregate borrows each one's place, so the binding's loans keep the
+    /// source alive, a keyword argument lending exactly as a positional one
+    /// does. Upstream's result type names these origins.
+    pub borrowed_arguments: Option<Vec<(CheckedCallArgumentSource, bool)>>,
+    /// Present when the call's or subscript's result is itself a borrowed
+    /// view (a `Span` sub-slice, a view-returning method), whose binding
+    /// inherits its receiver's and lending arguments' loans: the
+    /// owned-interior tags the callee's return origin names below its
+    /// receiver (`s.rstrip()` names `bytes`), empty when the result's
+    /// origin is the receiver itself.
+    pub view_result: Option<Vec<String>>,
+    /// The named owned-interior region of a container the reference the
+    /// call returns points into (`xs[i]` into `xs`'s `element`), as the
+    /// origin of upstream's `!lit.ref` result. The full stable path is a
+    /// checker fact; MIR does not reconstruct it from indexing syntax.
+    pub interior_reference: Option<mojito_types::origin::OriginPlace>,
 }
 
 impl CheckedCallee {
@@ -2170,6 +2168,23 @@ impl CheckedOp {
             | Self::MultiIndex { selected, .. } => Some(selected),
             _ => None,
         }
+    }
+
+    /// The op a variant projection is, in the owned-interior region
+    /// `interior`; any other op unchanged.
+    #[must_use]
+    pub fn with_projected_interior(
+        mut self,
+        interior: Option<&mojito_types::origin::OriginPlace>,
+    ) -> Self {
+        if let Self::Variant {
+            op: VariantOp::Project { interior: slot, .. },
+            ..
+        } = &mut self
+        {
+            *slot = interior.cloned();
+        }
+        self
     }
 
     /// The op applying `callee`, which the check selected for it; an op
@@ -6313,7 +6328,10 @@ pub(crate) fn expression_node(
 ) -> CheckedExpr {
     let (span, source, syntax_id) = at;
     let result = result_convention(facts, &op);
-    let op = op.with_result(result).with_callee(node_callee(facts));
+    let op = op
+        .with_result(result)
+        .with_callee(node_callee(facts))
+        .with_projected_interior(facts.interior_reference.as_ref());
     CheckedExpr {
         id,
         adjustments: node_adjustments(facts),
@@ -6326,7 +6344,10 @@ pub(crate) fn expression_node(
         place_ty: facts.place_ty.clone(),
         binding_ty: facts.binding_ty.clone(),
         binding: facts.binding,
-        effects: facts.effects.clone().unwrap_or_default(),
+        effects: EffectFacts {
+            invalidations: facts.interior_invalidations.clone().unwrap_or_default(),
+            ..facts.effects.clone().unwrap_or_default()
+        },
         comprehension_bindings: facts.comprehension_bindings.clone().unwrap_or_default(),
         call_transfers: facts.call_transfers.clone().unwrap_or_default(),
     }
@@ -6870,16 +6891,6 @@ fn node_adjustments(facts: &NodeFacts) -> Vec<SemanticAdjustment> {
             elements: elements.clone(),
         });
     }
-    if let Some(origin) = &facts.interior_reference {
-        adjustments.push(SemanticAdjustment::InteriorReference {
-            origin: origin.clone(),
-        });
-    }
-    if let Some(invalidations) = &facts.interior_invalidations {
-        adjustments.push(SemanticAdjustment::InvalidateInteriors {
-            invalidations: invalidations.clone(),
-        });
-    }
     adjustments
 }
 
@@ -6900,6 +6911,9 @@ fn node_callee(facts: &NodeFacts) -> Option<Box<CheckedCallee>> {
         conventions: facts.call_conventions.clone(),
         capture_accesses: facts.call_capture_accesses.clone(),
         raise_conversion: facts.raise_conversion.clone(),
+        borrowed_arguments: facts.borrowed_arguments.clone(),
+        view_result: facts.view_result.clone(),
+        interior_reference: facts.interior_reference.clone(),
     };
     (!callee.is_empty()).then(|| Box::new(callee))
 }
@@ -7026,8 +7040,15 @@ node_facts! {
         match_plan: MatchPlan,
         /// A `match` statement's coverage warnings, in case order.
         match_warnings: Vec<Warning>,
+        /// See [`CheckedCallee::interior_reference`]; a variant
+        /// projection's is its op's ([`VariantOp::Project`]).
         interior_reference: mojito_types::origin::OriginPlace,
+        /// See [`EffectFacts::invalidations`].
         interior_invalidations: Vec<InteriorInvalidation>,
+        /// See [`CheckedCallee::borrowed_arguments`].
+        borrowed_arguments: Vec<(CheckedCallArgumentSource, bool)>,
+        /// See [`CheckedCallee::view_result`].
+        view_result: Vec<String>,
         /// A reference to the occurrence's place: whether it is writable
         /// ([`ImplicitOp::Borrow`]).
         reference_value_use: bool,

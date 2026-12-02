@@ -629,13 +629,9 @@ impl Checker {
             // keyword slice) inherits its receiver's carried origins; a
             // receiver that is itself the owning place lends that place.
             ExprKind::Slice { object, .. } | ExprKind::MultiIndex { object, .. } => {
-                if matches!(
-                    self.emitter
-                        .borrow()
-                        .get(&expression.source_span())
-                        .and_then(|facts| facts.adjustment.as_deref()),
-                    Some(mojito_checked::checked::SemanticAdjustment::BorrowViewResult { .. })
-                ) {
+                if self.has_fact(&expression.source_span(), |facts| {
+                    facts.view_result.is_some()
+                }) {
                     let carried = self.aggregate_origins(object);
                     if !carried.is_empty() {
                         return self.project_view_result_interior(expression, carried);
@@ -674,21 +670,17 @@ impl Checker {
                 {
                     return vec![origin];
                 }
-                // The adjustment is read out before recursing into the
-                // receiver, whose inference may record adjustments of its own.
-                let adjustment = self.fact(&expression.source_span(), |facts| {
-                    facts.adjustment.as_deref()
+                // The view result is read out before recursing into the
+                // receiver, whose inference may record facts of its own.
+                let view_result = self.has_fact(&expression.source_span(), |facts| {
+                    facts.view_result.is_some()
                 });
                 // A method returning a ref-field struct (a borrowing
                 // view/iterator) carries its receiver's origins, exactly as a
                 // view-typed slice result does, and a named or element
                 // receiver place itself: the result must outlive a view
                 // receiver, not only the storage the view borrows.
-                if let (
-                    Some(mojito_checked::checked::SemanticAdjustment::BorrowViewResult { .. }),
-                    ExprKind::MethodCall { object, .. },
-                ) = (&adjustment, &expression.kind)
-                {
+                if view_result && let ExprKind::MethodCall { object, .. } = &expression.kind {
                     let mut carried = self.aggregate_origins(object);
                     if matches!(
                         object.kind,

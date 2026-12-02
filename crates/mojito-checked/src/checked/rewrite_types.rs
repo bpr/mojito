@@ -176,6 +176,7 @@ impl RewriteTypes for EffectFacts {
             raises,
             may_suspend: _,
             diverges: _,
+            invalidations: _,
         } = self;
         raises.rewrite_types(rewrite);
     }
@@ -565,14 +566,10 @@ impl RewriteTypes for SemanticAdjustment {
             }
             Self::ConstructTypeParam { param: _ }
             | Self::ConstructPackElement { pack: _ }
-            | Self::BorrowRefArguments { arguments: _ }
-            | Self::BorrowViewResult { interior: _ }
             | Self::ReflectedOperator
             | Self::ReceiverFromFirstArgument { inner: _ }
             | Self::ComptimeConditional
-            | Self::SpelledConstruction { construction: _ }
-            | Self::InteriorReference { origin: _ }
-            | Self::InvalidateInteriors { invalidations: _ } => {}
+            | Self::SpelledConstruction { construction: _ } => {}
         }
     }
 }
@@ -785,6 +782,9 @@ impl RewriteTypes for CheckedCallee {
             conventions: _,
             capture_accesses: _,
             raise_conversion,
+            borrowed_arguments: _,
+            view_result: _,
+            interior_reference: _,
         } = self;
         contract.rewrite_types(rewrite);
         instantiated_args.rewrite_types(rewrite);
@@ -860,6 +860,7 @@ impl RewriteTypes for VariantOp {
             | Self::Project {
                 alternatives,
                 index: _,
+                interior: _,
             }
             | Self::Get {
                 alternatives,

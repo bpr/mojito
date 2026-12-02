@@ -288,6 +288,7 @@ impl Checker {
                         mojito_checked::checked::VariantOp::Project {
                             alternatives,
                             index,
+                            interior: None,
                         },
                     );
                     if let ExprKind::Identifier(name) = &object.kind
@@ -2284,11 +2285,7 @@ impl Checker {
         if returns_reference || !self.type_carries_loans(result) {
             return;
         }
-        self.record_at(span.clone()).adjustment = Some(Box::new(
-            mojito_checked::checked::SemanticAdjustment::BorrowViewResult {
-                interior: Vec::new(),
-            },
-        ));
+        self.record_at(span.clone()).view_result = Some(Vec::new());
     }
 
     /// `literals`, a subscript's per-argument slice literals (`None` for an

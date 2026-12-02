@@ -2213,7 +2213,7 @@ projection inside it (`Checker::materialize_borrow_place` over
 rvalue: MIR's `lower_projected_reference_place` projects the field off
 `materialized_temporary_base_place`, so the temporary lives as long as the
 borrower. A subscript view temporary
-(`MultiIndex`/`Slice`/`Index` with a `BorrowViewResult`) in any argument
+(`MultiIndex`/`Slice`/`Index` whose callee records a `view_result`) in any argument
 list or operator operand anchors in `$arg_loan_r` like a loan-carrying call
 temporary in a plain call — no consumer channel retains it, so the anchor
 never duplicates a loan. An operator's operands anchor under the operator
@@ -3217,7 +3217,9 @@ numbers the nodes post-order, through the composition helpers in
 call-shaped op applies, `CheckedCallee` (`node_callee`): its resolved
 target, selected contract, solved application, parameterized method's
 declarations, generic callable value's contract, argument conventions,
-environment accesses, and raised error's conversion, as upstream's
+environment accesses, raised error's conversion, and loans (the
+arguments a view construction borrows, a view result's interior tags,
+and the interior a returned reference points into), as upstream's
 `kgen.call @callee<…>` carries its callee and parameter application as
 the op's own attributes, on a call, an invocation, a method call, an
 operator, a subscript, a display, and a function or method named as a
@@ -4449,7 +4451,7 @@ call's type, not an adjustment; the `_mlir_value` field read lowers to
 
 Borrowed views (`Span`, `StringSpan`) are pointer-plus-length structs over
 that capability. A construction (a `T.__init__*` call, or a static call
-recording `BorrowRefArguments`) lends the storage its result type's origins
+whose callee records `borrowed_arguments`) lends the storage its result type's origins
 name (`Flatten::construction_origin_loans` over `named_origins`), as
 upstream keeps an origin's memory live while a value whose type names it
 is; one rule covers `Pointer(to=)`, `Span(list)`, and a user view alike. A
@@ -4461,9 +4463,10 @@ takes the loans a value moved into the result carries on it, else a
 keep-alive loan (`setup`) that grants no access but still excludes a move
 of its owner, which the drop walk could not end under it. An
 origin binder (`View[Self.o](x)` in a generic body) names the storage of
-the `ref` arguments bound to it. `BorrowRefArguments` stays the checker's
-record of which arguments were lent (mutability, materialization), not
-the loan source. A view-typed subscript result records `BorrowViewResult`
+the `ref` arguments bound to it. `CheckedCallee::borrowed_arguments` stays
+the checker's record of which arguments were lent (mutability,
+materialization), not the loan source. A view-typed subscript result's
+callee records a `view_result`
 (the result inherits the receiver's loans, falling back to the receiver's
 own place for a plain owner), and `unsafe_origin_cast`/`unsafe_offset`
 results carry their rebound or forwarded origins through the
@@ -6869,7 +6872,11 @@ coexist, ordinary owner reads remain legal, and a direct List element write
 updates the storage those references designate.
 
 The checker, rather than MIR syntax inspection, records every operation that may
-redefine an interior. Lowering preserves those facts as
+redefine an interior, as the node's write effects
+(`EffectFacts::invalidations`, as an MLIR op reports what it writes through
+its memory effects), and the interior region a reference points into on the
+callee that returns it (`CheckedCallee::interior_reference`) or on a variant
+projection (`VariantOp::Project::interior`). Lowering preserves those facts as
 `InvalidateInteriors { base, except, include_base_generation, marker }`
 immediately before the operation. The facts serve the ownership analysis
 and drop elaboration only; `lower-lit` erases them after drop elaboration

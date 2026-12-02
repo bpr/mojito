@@ -1404,6 +1404,7 @@ impl Checker {
             raises: Some(error),
             may_suspend: false,
             diverges: false,
+            invalidations: Vec::new(),
         });
     }
 

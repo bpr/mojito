@@ -464,7 +464,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `lambdas_in_stmt` are the shared lambda-discovery walkers used by the
   checker, `checked.rs`, and `mir/nested.rs`.
 - `checker/indexing.rs` owns place validation, subscript/index inference and
-  assignment (including keyword slices and the `BorrowViewResult` marking for
+  assignment (including keyword slices and the `view_result` fact marking
   view-typed subscript results), the subscript lvalue (`SubscriptLValue`,
   formed by `subscript_lvalue` as upstream's `emitGetterSetterAccess` forms
   its `SubscriptDLValue`: a setter requires a getter
@@ -995,7 +995,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   view-returning method call projects its carried origins through the tags
   `MethodSig::view_return_interior` lowers from its return annotation, kept
   per call in the checker's `view_result_interiors` table and handed to MIR
-  on `SemanticAdjustment::BorrowViewResult::interior`, where
+  on `CheckedCallee::view_result`, where
   `aggregate_borrows` names them in an element receiver's loan, and
   `call_parameters` names each argument), plus its `mut self` twin
   (`check_mutable_receiver_carried_aliases`, called from
@@ -1177,13 +1177,19 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `NodeFacts::{overload_target, selected_call, generic_instantiation,
   method_instantiation, bound_instantiation, parameterized_method_call,
   instantiated_callable_contract, call_conventions, call_capture_accesses,
-  raise_conversion}` (`node_callee`), which `CheckedOp::{callee,
-  callee_slot, with_callee}`, `CheckedProgram::retarget_call`, and MIR's
-  `Node::{selected_callee, call_contract, resolved_callable,
-  instantiated_args, instantiated_callable_contract, argument_binding,
-  raise_conversion}` and `Flatten::call_capture_accesses` read (`mir.rs`'s
+  raise_conversion, borrowed_arguments, view_result, interior_reference}`
+  (`node_callee`), which `CheckedOp::{callee, callee_slot, with_callee}`,
+  `CheckedProgram::retarget_call`, and MIR's `Node::{selected_callee,
+  call_contract, resolved_callable, instantiated_args,
+  instantiated_callable_contract, argument_binding, raise_conversion,
+  view_result, borrows_view_result, call_anchors_arguments,
+  reference_places}` and `Flatten::call_capture_accesses` read (`mir.rs`'s
   `selected_call`, `callable_target`, and `resolved_callable` over an
-  op);
+  op); a variant projection's interior goes on its op
+  (`CheckedOp::with_projected_interior`, `VariantOp::Project::interior`),
+  and a node's `NodeFacts::interior_invalidations` become its
+  `EffectFacts::invalidations`, which MIR's
+  `Node::interior_invalidations` reads;
   `Seal::core` finds the node a spelled
   construction's facts go on under its wrappers), `parameter_layout`,
   `subscript_attribute`, `lifted` and

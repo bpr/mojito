@@ -3,8 +3,8 @@
 **Status:** plan recorded 2026-11-29 at `403f3f4a9`, after Redesign C's
 first half (R764–R769, R2567–R2579) and Redesign B (B1–B3) landed. C2a
 (R2709), C2b (R2710), C2c (R2711), C2d (R2712), C2e (R2713), C2f
-(R2714), C2g (R2715), C2h (R2716), C2i (R2717), and C2j (R2718)
-landed 2026-12-01; no other slice has. The scheduled tasks are on
+(R2714), C2g (R2715), C2h (R2716), C2i (R2717), C2j (R2718), and C2k
+(R2719) landed 2026-12-01; no other slice has. The scheduled tasks are on
 [`docs/roadmap.md`](roadmap.md)'s `mojo-shape` track, R2709–R2723, one
 entry per slice below, chained by their Depends bullets. This document is
 their design record. Update it as slices land.
@@ -684,6 +684,31 @@ byte-identical, and the other 27 differ only by one library owner number
   the raising-call fixtures.
 
 ### C2k. Call loans (R2719)
+
+Landed 2026-12-01. `emit-mir` of all 3461 corpus fixtures is
+byte-identical. As built:
+
+- `CheckedCallee` gains `borrowed_arguments`, `view_result` (the
+  interior tags, present when the result is a borrowed view), and
+  `interior_reference`, which `node_callee` folds from facts of the same
+  names. `BorrowRefArguments` and `BorrowViewResult` were written into
+  the single `NodeFacts::adjustment` slot; they are facts of their own
+  now. A census found them beside another record only under a
+  `ComptimeApplication`, which had wrapped them as its inner operation
+  and lowering flattened, so nothing changed.
+- The survey found an interior reference on one op that applies no
+  callee, a variant projection: it is `VariantOp::Project::interior`,
+  which the seal sets (`CheckedOp::with_projected_interior`), as the
+  projected place's region.
+- It found invalidations on ops that apply no callee too: a name
+  assignment's value records the store's (a literal, a `^`, a
+  conditional, a `field_ref`), and the variant storage ops `set`,
+  `take`, and `replace` record theirs. So invalidations are the node's
+  write effects, `EffectFacts::invalidations`, as an MLIR op reports what
+  it writes through its memory effects, on whatever op the node is. A
+  name assignment's invalidation belongs to its store, which has no
+  checked node yet; R2721 (C2m) moves it with the statement ops.
+- The package format is `mojito-package 310`.
 
 - Deletes `BorrowRefArguments`, `BorrowViewResult`, `InteriorReference`,
   and `InvalidateInteriors`.

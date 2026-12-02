@@ -3006,9 +3006,7 @@ impl Checker {
             ));
         }
         if !arguments.is_empty() {
-            self.record_at(span.clone()).adjustment = Some(Box::new(
-                mojito_checked::checked::SemanticAdjustment::BorrowRefArguments { arguments },
-            ));
+            self.record_at(span.clone()).borrowed_arguments = Some(arguments);
         }
     }
 

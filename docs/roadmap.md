@@ -10525,29 +10525,6 @@ new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
-- [ ] **R2719 A call's loans are adjustments, not part of its callee
-  record**
-
-  The arguments a view construction borrows, a view result's interior
-  tags, an interior reference, and the interiors a call invalidates are
-  `BorrowRefArguments`, `BorrowViewResult`, `InteriorReference`, and
-  `InvalidateInteriors`.
-  - The lever: fields of R2718's `CheckedCallee` (plan C2k).
-  - Deletes the four variants.
-  - Sites:
-    - `facts.rs` (`call_anchors_arguments` with 11 call sites,
-      `borrows_view_result`, `reference_places`, `interior_references`,
-      `interior_invalidations`, `aggregate_borrows_unmaterialized`,
-      `construction_origin_loans`);
-    - the checker's `interior_reference` (6) and `interior_invalidations`
-      (10) writes, and its 7 `BorrowViewResult` builders.
-  - Done when the four variants are gone, and `emit-mir` of
-    `assign_interior_view_to_other_local.mojo` and the interior
-    invalidation fixtures is unchanged.
-  - Depends on R2718, whose record the loans join, and R2711, which
-    removes their owner fields.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2720 A rewritten operator or receiver call is an adjustment on
   the syntax op**
 
@@ -10591,6 +10568,11 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     - `subscript_write_back` (`calls.rs`, `write_back.rs`);
     - `hir.rs:1855`;
     - `checker/statements.rs`.
+  - Probe: a plain name assignment's store records its invalidation on
+    its value node (`x = 5` through a `ref` binding puts it on the `Int`
+    literal's `EffectFacts::invalidations`), which `lower_stmt.rs`'s
+    `emit_interior_invalidations(value, Some(dest))` reads; it belongs to
+    the assignment statement's own op.
   - Done when the five variants are gone, and `emit-mir` of a sample of
     the `] +=` fixtures, `tuple_unpack_call.mojo`, and
     `unpack_assign_call_over_viewed_local.mojo` is unchanged.

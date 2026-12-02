@@ -1394,6 +1394,7 @@ impl Checker {
                         mojito_checked::checked::VariantOp::Project {
                             alternatives: alternatives.clone(),
                             index,
+                            interior: None,
                         },
                     );
                     self.record_interior_reference(expr.source_span(), expr, "value");
@@ -3019,6 +3020,7 @@ impl Checker {
             mojito_checked::checked::VariantOp::Project {
                 alternatives: alternatives.to_vec(),
                 index,
+                interior: None,
             },
         );
         self.record_interior_reference(expr.source_span(), expr, "value");

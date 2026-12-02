@@ -1539,6 +1539,14 @@ and raised error's conversion), which the seal sets from the call's
 facts, where eight checked adjustments held them. The text is unchanged;
 the package format moves to `mojito-package 309` (R2718).
 
+A call's loans are fields of its `CheckedCallee` (the arguments a view
+construction borrows, a view result's interior tags, and the interior a
+returned reference points into), a variant projection's interior is a
+field of `VariantOp::Project`, and the interiors a node invalidates are
+its `EffectFacts::invalidations`, where four checked adjustments held
+them. The text is unchanged; the package format moves to
+`mojito-package 310` (R2719).
+
 Schema 1.247 writes a binder no argument decides as its declaration
 reference, `ct_expr(param_decl_ref { … })`, as upstream's undecided
 parameter is its `#kgen.param.decl.ref`, where it was a `ct_deferred`

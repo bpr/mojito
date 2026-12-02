@@ -549,16 +549,16 @@ impl Checker {
             {
                 Some(true)
             }
+            _ if let Some(arguments) = &record.borrowed_arguments => {
+                Some(arguments.iter().any(|(_, mutable)| *mutable))
+            }
+            _ if record.view_result.is_some() => Some(true),
             (None, Some(ImplicitOp::Materialize { .. })) => Some(true),
             (None, _) if record.call_capture_accesses.is_some() => Some(true),
             (None, _) => None,
-            (Some(SemanticAdjustment::BorrowRefArguments { arguments }), _) => {
-                Some(arguments.iter().any(|(_, mutable)| *mutable))
-            }
             (
                 Some(
-                    SemanticAdjustment::BorrowViewResult { .. }
-                    | SemanticAdjustment::ConstructCollection { .. }
+                    SemanticAdjustment::ConstructCollection { .. }
                     | SemanticAdjustment::ConstructArrayLiteral { .. },
                 ),
                 _,

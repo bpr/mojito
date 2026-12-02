@@ -1998,7 +1998,7 @@ impl<'a> Flatten<'a> {
         }
         if expression.call_contract().is_some() {
             let value = self.expr(expression);
-            // A borrowing view produced by the receiver call (BorrowViewResult
+            // A borrowing view produced by the receiver call (a view result
             // carries loans on the ultimate owner) must outlive the chained
             // call: bind it into a hidden retained slot whose loans keep the
             // source alive and conflict-checked, exactly as the implicit

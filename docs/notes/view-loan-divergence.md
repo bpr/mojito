@@ -67,8 +67,8 @@ var src: ref[iterable_origin] List[DictEntry[Self.K, Self.V]]
 and the ref-field-struct-return machinery is precisely what makes that
 reference *tracked across an ordinary method return*. When a
 non-consuming method returns a struct whose storage contains a
-reference, the checker records `SemanticAdjustment::BorrowViewResult`
-at the call span, and MIR lowering establishes an immutable whole-place
+reference, the checker records a view result at the call span
+(`CheckedCallee::view_result`), and MIR lowering establishes an immutable whole-place
 loan on the receiver that lives exactly as long as the returned view
 does. A later write to the receiver is a write to a loaned place, and
 the ownership analysis rejects it: `access to 'd' conflicts with live

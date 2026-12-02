@@ -336,6 +336,7 @@ mod tests {
                 raises: None,
                 may_suspend: true,
                 diverges: false,
+                invalidations: Vec::new(),
             },
             adjustments: vec![SemanticAdjustment::ReflectedOperator],
             ..node()

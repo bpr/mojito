@@ -8,6 +8,18 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A call's loans are now fields of its callee record, `CheckedCallee`:
+  the arguments a view construction borrows (`borrowed_arguments`), a
+  view result's interior tags (`view_result`), and the interior a
+  returned reference points into (`interior_reference`); a variant
+  projection's interior is `VariantOp::Project::interior`. The interiors
+  a node invalidates are its write effects, `EffectFacts::invalidations`,
+  as an MLIR op reports what it writes, since a name assignment's value
+  and the variant storage ops record them too. The four adjustments
+  `BorrowRefArguments`, `BorrowViewResult`, `InteriorReference`, and
+  `InvalidateInteriors` are gone. Output is unchanged. The package format
+  is `mojito-package 310` (R2719).
+
 - A call's selected callee is now the call op's own attribute,
   `CheckedCallee`, which the seal sets from the call's facts, as
   upstream's `kgen.call @callee<…>` carries its callee and parameter

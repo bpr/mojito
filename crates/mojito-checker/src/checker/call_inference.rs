@@ -1477,14 +1477,8 @@ impl Checker {
         // `Pointer[T, Self.o]` iterator storage) both borrow.
         if ret.kind().is_non_pointer_struct() && self.type_carries_loans(ret) {
             self.record_at(span.clone())
-                .adjustment
-                .get_or_insert_with(|| {
-                    Box::new(
-                        mojito_checked::checked::SemanticAdjustment::BorrowViewResult {
-                            interior: Vec::new(),
-                        },
-                    )
-                });
+                .view_result
+                .get_or_insert_default();
         }
     }
 
