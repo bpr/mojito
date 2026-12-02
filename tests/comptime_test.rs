@@ -331,6 +331,27 @@ fn rebind_retypes_its_operand_and_checks_the_instantiation() {
 }
 
 #[test]
+fn rebind_ref_binding_views_its_operand_at_the_target() {
+    // `ref y = rebind[Int](...)` binds the operand's storage at `Int`,
+    // writes through to it, and rebinds a reference result's pointer, as
+    // upstream's `ref[src]` overload does; every instance judges the rebind.
+    let src = "@fieldwise_init\nstruct Box[T: Copyable & Deinitable](Copyable):\n    var v: Self.T\n\ndef member[T: Copyable & Deinitable](mut b: Box[T]) -> Int:\n    ref y = rebind[Int](b.v)\n    y += 10\n    return y\n\ndef read[T: Copyable](x: T) -> Int:\n    ref y = rebind[Int](x)\n    return y + 1\n\ndef through_ref[T: Copyable](mut x: T) -> Int:\n    ref z = x\n    ref y = rebind[Int](z)\n    y += 1\n    return y\n\ndef pick[T: Copyable](ref x: T) -> ref[x] T:\n    return x\n\ndef free[T: Copyable](mut x: T) -> Int:\n    ref y = rebind[Int](pick(x))\n    y += 1\n    return y\n\ndef elem[T: Copyable](mut l: List[T]) -> Int:\n    ref y = rebind[Int](l[0])\n    y += 100\n    return y\n\ndef main():\n    var b = Box[Int](1)\n    print(member(b), b.v)\n    print(read(3))\n    var v = 5\n    print(through_ref(v), v)\n    print(free(v), v)\n    var l: List[Int] = [7, 8]\n    print(elem(l), l[0])\n";
+    assert_eq!(run(src).unwrap(), "11 11\n4\n6 6\n7 7\n107 107\n");
+    for (parameter, argument) in [("x: T", "x"), ("mut l: List[T]", "l[0]")] {
+        let mismatch = format!(
+            "def f[T: Copyable]({parameter}) -> Int:\n    ref y = rebind[Int]({argument})\n    return y\n\ndef main():\n    var s = String(\"a\")\n    var l: List[String] = [\"a\"]\n    print(f({}))\n",
+            if parameter.starts_with("mut") {
+                "l"
+            } else {
+                "s"
+            }
+        );
+        let err = run(&mismatch).unwrap_err();
+        assert!(err.contains("rebind input type"), "{err}");
+    }
+}
+
+#[test]
 fn rebind_keys_specialization_without_compile_time_control_flow() {
     // A `rebind` alone makes a parametric body specialize per instantiation:
     // the assertion is made on each instance, so an instantiation that

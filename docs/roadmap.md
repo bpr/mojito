@@ -9468,20 +9468,6 @@ retained on purpose and re-probed rather than fixed; they are listed in
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2788 A `ref` binding of a `rebind` over a `ref` parameter fails
-  MIR verification**
-
-  `ref y = rebind[Int](x)` in `def f[T: Copyable](ref x: T)`, under
-  `comptime if T == Int`, stops with "invalid checked program: MIR
-  function 'f' slot $v1 `y` binds a reference but is typed `Int`".
-  - `tests/comptime_test.rs::rebind_retypes_its_operand_and_checks_the_instantiation`
-    expects `4` and fails on master, as `scripts/focused` reports.
-  - The `ref` binding's slot takes the rebind's value type, not the
-    reference to `x` the rebind's identity keeps.
-  - Found while landing R1300 (2026-12-01).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R515 Assigning through a whole `rebind` destroys the old value at
   the operand's type, where the pin destroys it at the target's**
 

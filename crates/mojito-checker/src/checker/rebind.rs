@@ -111,6 +111,27 @@ impl Checker {
         }
     }
 
+    /// The referent a `ref` binding of `value` views: the target of the
+    /// erased `rebind` the operand's inference judged and recorded, else
+    /// `referent`. The operand's place may already read at the target (a
+    /// lent parameter's place takes the recorded type), so the rebind is
+    /// not applied again, which would record the target as its own operand
+    /// and lose the assertion the elaborator owes.
+    pub(super) fn rebound_referent(&self, value: &Expr, referent: Ty) -> Ty {
+        if !self
+            .rebind_targets
+            .operands
+            .contains_key(&value.source_span())
+        {
+            return referent;
+        }
+        self.emitter
+            .borrow()
+            .get(&value.source_span())
+            .and_then(|facts| facts.rebind_assertion.as_ref())
+            .map_or(referent, |assertion| assertion.dest.clone())
+    }
+
     /// Reject writing through an erased `rebind` that upstream rebinds by
     /// value (see `rebinds_by_value`).
     pub(super) fn check_rebind_place(&self, place: &Expr, operand: &Ty) -> Result<(), TypeError> {

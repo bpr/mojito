@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A `ref` binding of a `rebind` now views its operand's storage at the
+  target type. `ref y = rebind[Int](x)` over a `ref x: T` parameter failed
+  MIR verification ("binds a reference but is typed `Int`"); over a
+  `read` or `mut` operand it lost the per-instance assertion, so an
+  instance at `String` failed verification instead of reporting the pin's
+  rebind mismatch; and over a reference result (`rebind[Int](l[0])`) the
+  rebind judged the reference against its target. Each now runs, or is
+  rejected per instance, as at the pin (R2788).
 - A call through a module `comptime` holding a type-generic
   specialization now passes its arguments as the specialization receives
   them. `b(4)` over `comptime b = ident[Int]` and `def ident[T:

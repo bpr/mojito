@@ -2848,16 +2848,28 @@ impl<'a> Flatten<'a> {
                     }
                     return;
                 }
+                // A `rebind` of a place binds the place it retypes
+                // ([`Self::place`]), as upstream's `ref[src]` overload
+                // returns its operand's reference at the target type.
+                let mut bound = value;
+                while let Some((_, operand)) = bound.rebind() {
+                    bound = operand;
+                }
                 if materialized.is_none()
                     && (value.reference_result().is_some()
                         || !(matches!(
-                            value.op(),
+                            bound.op(),
                             CheckedOp::Identifier(..)
                                 | CheckedOp::Member { .. }
                                 | CheckedOp::Index { .. }
-                        ) || value.variant_projection().is_some()))
+                        ) || bound.variant_projection().is_some()))
                 {
-                    let source = self.expr(value);
+                    let source = if value.rebind().is_some() {
+                        let handle = self.expr(bound);
+                        self.rebind_reference(value, handle)
+                    } else {
+                        self.expr(value)
+                    };
                     self.bind_reference(reference);
                     // A reference-producing expression stores a runtime handle
                     // in this local slot. Carry its checked `TyKind::Ref` onto the
@@ -2885,7 +2897,7 @@ impl<'a> Flatten<'a> {
                         binding_ty,
                         in_place: false,
                     });
-                    let candidates: Vec<Node<'a>> = match value.op() {
+                    let candidates: Vec<Node<'a>> = match bound.op() {
                         CheckedOp::Call { .. }
                         | CheckedOp::MethodCall { .. }
                         | CheckedOp::Address { .. }
@@ -2894,11 +2906,11 @@ impl<'a> Flatten<'a> {
                                 mojito_checked::checked::VariantOp::Make { .. }
                                 | mojito_checked::checked::VariantOp::MakeInitWith { .. },
                             ..
-                        } => value
+                        } => bound
                             .object()
                             .into_iter()
-                            .chain(value.args())
-                            .chain(value.kwargs().into_iter().map(|(_, argument)| argument))
+                            .chain(bound.args())
+                            .chain(bound.kwargs().into_iter().map(|(_, argument)| argument))
                             .collect(),
                         _ => Vec::new(),
                     };
@@ -3649,6 +3661,29 @@ impl<'a> Flatten<'a> {
         place.ty = Some(reference.referent.clone());
         place.through = Some(variable);
         place
+    }
+
+    /// The reference `handle` to the operand of `rebind` node `e` rebound
+    /// to a reference to the rebind's target, as upstream's `ref[src]`
+    /// overload rebinds the pointer it returns: the elaborator judges the
+    /// two reference types equal per instance.
+    fn rebind_reference(&mut self, e: Node<'a>, handle: Reg) -> Reg {
+        let Some((dest, _)) = e.rebind() else {
+            return handle;
+        };
+        let Some(TyKind::Ref(reference)) = self.f.reg_types.get(&handle.0).map(Ty::kind) else {
+            return handle;
+        };
+        let target = Ty::new(TyKind::Ref(mojito_types::origin::RefTy {
+            referent: dest.clone(),
+            ..reference.clone()
+        }));
+        let rebound = self.fresh_typed(e.location(), None, target);
+        self.emit(MirInstr::Rebind {
+            dest: rebound,
+            value: handle,
+        });
+        rebound
     }
 
     /// A `ref` leaf: the element's reference handle becomes the binding's

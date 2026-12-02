@@ -1405,7 +1405,7 @@ impl Checker {
                 // hidden owned slot, upstream's temporary-lifetime rule.
                 let mut reference = self.materialized_reference_actual(value)?;
                 // An erased `rebind` retypes the referent the binding views.
-                reference.referent = self.apply_rebind_target(value, reference.referent.clone())?;
+                reference.referent = self.rebound_referent(value, reference.referent.clone());
                 let mutable = reference.mutability == mojito_types::origin::Mutability::Mutable;
                 // A reference to an ordinary projection below a named owned
                 // interior (for example `dict[key].field`) carries the full
