@@ -1187,6 +1187,9 @@ impl Checker {
             let mut outer = mojito_types::param_expr::ParamBindings::new();
             self.bind_declared(&mut outer, &info.decls(), &info.view_arguments(&arguments))?;
             let (value, bound) = self.apply_parametric_value(&label, decls, body, args, outer)?;
+            let value = self
+                .param_context
+                .bind_value_origins(value, &struct_origin_bindings(info, &arguments));
             // A partial binding's `where` clauses wait for its application.
             if let Some(bound) = bound.into_iter().collect::<Option<Vec<_>>>() {
                 self.validate_member_availability(
@@ -5002,6 +5005,9 @@ impl Checker {
             let body = context
                 .replace(&body, &outer)
                 .and_then(|replaced| context.fold(&replaced))
+                .map(|folded| {
+                    context.bind_value_origins(folded, &struct_origin_bindings(info, arguments))
+                })
                 .map_err(param_error)?;
             Ok(mojito_types::ct::GeneratorValue {
                 params: decls.to_vec(),
@@ -7070,6 +7076,9 @@ impl Checker {
     pub(super) fn member_subject(&self, object: &Expr) -> Option<Ty> {
         match &object.kind {
             ExprKind::Identifier(name) if name == "Self" => self.self_ty.clone(),
+            ExprKind::Identifier(name) if let Some(ty) = self.origin_binder_subject(name) => {
+                Some(ty)
+            }
             ExprKind::Identifier(name) if self.lookup(name).is_some() => {
                 self.probe(|| self.infer(object)).ok()
             }
@@ -7101,6 +7110,33 @@ impl Checker {
         }
     }
 
+    /// The `Origin` type an in-scope origin binder `name` is a value of, at
+    /// the binder itself as the body numbers its origin binders (a method's
+    /// past its owner's), so a comptime member read on it
+    /// (`base_origin._get_owned_interior[name]`) names that binder. `None`
+    /// when `name` is no origin binder typed by `Origin`.
+    fn origin_binder_subject(&self, name: &str) -> Option<Ty> {
+        let (index, _) = self.enclosing_origin_type_param(name)?;
+        let ty = self.lookup(name).cloned().or_else(|| {
+            self.value_parameter_in_scope(name)
+                .and_then(|parameter| parameter.meta().as_value().cloned())
+        })?;
+        let (head, arguments) = ty.kind().as_non_pointer_struct()?;
+        if !self.is_library_origin(head) {
+            return None;
+        }
+        let binder =
+            mojito_types::origin::Origin::Param(mojito_types::origin::OriginParamId(index));
+        let arguments = arguments
+            .iter()
+            .map(|argument| match argument {
+                TyArg::Origin(_) => TyArg::Origin(binder.clone()),
+                other => other.clone(),
+            })
+            .collect();
+        Some(TyKind::Struct(head.clone(), arguments).into())
+    }
+
     /// A struct's value member at the application's arguments: its binders
     /// replaced, so a closed application folds (`Self.n + 1` at `n = 4`).
     pub(super) fn struct_member_at(
@@ -7120,6 +7156,9 @@ impl Checker {
         context
             .replace(&value, &bindings)
             .and_then(|replaced| context.fold(&replaced))
+            .map(|folded| {
+                context.bind_value_origins(folded, &struct_origin_bindings(info, arguments))
+            })
             .map_err(param_error)
     }
 
@@ -7506,6 +7545,23 @@ fn argument_binding(
         .value_expr()
         .map(|value| context.intern(&value))
         .ok_or_else(|| ParamError::NotConstant(operand.to_string()))
+}
+
+/// The origin each of a struct's origin binders, infer-only ones included,
+/// takes at the instance `arguments`, by the binder's slot: the origins a
+/// member's value read at the instance names in place of the struct's own.
+fn struct_origin_bindings(
+    info: &StructInfo,
+    arguments: &[TyArg],
+) -> HashMap<u32, mojito_types::origin::Origin> {
+    ParamDecl::aligned_pairs(&info.params, arguments)
+        .filter_map(|(decl, argument)| match (decl, argument) {
+            (ParamDecl::Origin { origin, .. }, TyArg::Origin(bound)) => {
+                Some((origin.0, bound.clone()))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// The arguments a constraint is judged under, each under the identity of

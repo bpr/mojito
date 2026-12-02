@@ -4472,8 +4472,10 @@ impl Checker {
         );
         // The body judges a returned reference against its own parameters,
         // each binder the contract names standing for the parameters bound
-        // through it.
-        let body_ref_return = bind_ref_binders(&ref_params, ref_return.as_ref(), &|_| true).1;
+        // through it, and each interior tag over a binder reading it.
+        let body_ref_return = bind_ref_binders(&ref_params, ref_return.as_ref(), &|_| true)
+            .1
+            .map(|signature| self.body_interior_tags(signature, &decls));
         let func = FuncTy {
             environment: initial_environment,
             params: params

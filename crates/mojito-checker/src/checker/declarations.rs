@@ -2548,30 +2548,29 @@ impl Checker {
             .transpose()?;
         // The body judges a returned reference against its own parameters,
         // each binder the contract names standing for the parameters bound
-        // through it.
+        // through it, and each interior tag over a binder reading it.
         let ref_return = match ref_return {
-            Some(signature) => {
-                bind_ref_binders_with_receiver(
-                    lower_ref_convention_sig(
-                        m.self_convention,
-                        m.self_origin.as_ref(),
-                        &self.enclosing_param_decls,
-                        &regular,
-                        self.enclosing_struct_type_params.get(),
-                        self,
-                    )?
-                    .as_ref(),
-                    &lower_ref_param_sigs(
-                        &self.enclosing_param_decls,
-                        &regular,
-                        self.enclosing_struct_type_params.get(),
-                        self,
-                    )?,
-                    Some(&signature),
-                    &|_| true,
-                )
-                .1
-            }
+            Some(signature) => bind_ref_binders_with_receiver(
+                lower_ref_convention_sig(
+                    m.self_convention,
+                    m.self_origin.as_ref(),
+                    &self.enclosing_param_decls,
+                    &regular,
+                    self.enclosing_struct_type_params.get(),
+                    self,
+                )?
+                .as_ref(),
+                &lower_ref_param_sigs(
+                    &self.enclosing_param_decls,
+                    &regular,
+                    self.enclosing_struct_type_params.get(),
+                    self,
+                )?,
+                Some(&signature),
+                &|_| true,
+            )
+            .1
+            .map(|signature| self.body_interior_tags(signature, &self.enclosing_param_decls)),
             None => None,
         };
         // A default may name the method's own value parameters

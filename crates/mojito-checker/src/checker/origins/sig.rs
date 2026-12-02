@@ -514,6 +514,29 @@ pub(in crate::checker) fn lower_ref_convention_sig(
 }
 
 impl Checker {
+    /// `signature`, lowered over `decls`, with each interior tag naming a
+    /// declared `StringLiteral` binder
+    /// ([`InteriorTag::Binder`](mojito_types::origin::InteriorTag::Binder))
+    /// read as the body reads that binder, so a body's reference at
+    /// `base_origin._get_owned_interior[name]` is the contract's own
+    /// origin, as upstream's body and signature name one `name`.
+    pub(in crate::checker) fn body_interior_tags(
+        &self,
+        signature: mojito_types::origin::RefSig,
+        decls: &[ParamDecl],
+    ) -> mojito_types::origin::RefSig {
+        super::bind_ref_sig_tags(signature, &|index| {
+            let binder = sig_interior_tag_decl(decls, index)?;
+            let read = Expr::new(
+                ExprKind::Identifier(binder.name().to_string()),
+                mojito_common::token::DUMMY_SPAN,
+            );
+            self.fold_ct_expr(&read)
+                .ok()
+                .and_then(|tag| mojito_types::origin::InteriorTag::of(tag).ok())
+        })
+    }
+
     /// Reject a result that names the origin of a value with no memory to
     /// borrow, as upstream does: every `origin_of(p)` in the result's
     /// `reference` convention and annotation (`ret`, else the named `out`

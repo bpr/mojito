@@ -3234,35 +3234,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on R2371, R2807.
   - Model: Fable, Not Planned.
 
-- [ ] **R2804 `Pointer._get_ref_with_unsafe_interior_origin[name,
-  base_origin]` is not declared**
-
-  Upstream's collections vend element references through it (`Deque`,
-  `Dict`, `LinkedList`, `Optional`, `Variant`, `OwnedPointer`, `String`).
-  The bundled library declares no such method, so the call is
-  "compile-time parameter arguments are not supported here".
-  - At the pin, a pointer cast to an interior origin is "use of a
-    never-initialized interior reference", so this method is the only way
-    a body vends an interior reference.
-  - Probe: declare it verbatim in `stdlib/std/memory/pointer.mojo`. Then
-    `ref r = p._get_ref_with_unsafe_interior_origin["element",
-    origin_of(l)]()` over `p = l.unsafe_ptr()`, for a `List` `l`, prints
-    `1`. After `r = 10` and `r += 5`, `r` and `l[0]` print `15` and `15`,
-    as at the pin.
-  - Probe: `l.append(2)` before `print(r)` is "use of invalidated interior
-    reference 'l["element"]'" at the pin. So is `print(l[0], r)`, whose
-    `l[0]` invalidates `r` first.
-  - The body returns a reference at `base_origin._get_owned_interior[name]`.
-    The return check (`statements.rs`) compares it against the contract,
-    whose tag names `name` by index (`InteriorTag::Binder`), while the
-    body's origin holds `name`'s expression (`InteriorTag::Expr`). Map the
-    contract's binder tags to the body's binder reads
-    (`sig_interior_tag_decl`, `origins/sig.rs`) before comparing.
-  - Found while landing R2478 (2026-11-22). Planned from R2498.
-  - Depends on R2802 (the result's tag is `name`), R2803 (the body's
-    `comptime res_origin = base_origin._get_owned_interior[name]`).
-  - Model: Fable, Not Planned.
-
 - [ ] **R2499 A pointer over a place below a `ref` parameter of inferred
   mutability is rejected**
 

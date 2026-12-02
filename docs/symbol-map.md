@@ -519,7 +519,8 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   its declared `__getitem__`s too, whose bodies end in
   `__get_litref_as_mvalue(r)`, the call `infer_spelled_address_builtin`
   records as `AddressOp::LitRefAsMvalue` with the reference result
-  `litref_reference` builds from `r`'s `!lit.ref`), the subscript receiver
+  `litref_reference` builds from `r`'s `!lit.ref`, at an origin binder's
+  interior when `r`'s origin projects one), the subscript receiver
   chain's write check over the getters' reference results
   (`require_writable_reference`, which rejects an `Origin[mut=m]` binder's
   in the generic body), the pointer-write
@@ -974,7 +975,9 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   cast's mutability, or, in a contract, the binder's index
   `origins/sig.rs::lower_sig_interior_tag` lowers and a call binds through
   `origins/subst.rs::{bind_ref_sig_tags, declared_interior_tag}` and
-  `MethodInstantiation::bound_ref_tags`; a call result left at a parametric
+  `MethodInstantiation::bound_ref_tags`, and a body's return check reads
+  as the body reads the binder (`Checker::body_interior_tags`,
+  `origins/sig.rs`); a call result left at a parametric
   tag, `Origin::has_parametric_interior`, is rejected by
   `call_inference.rs::reject_parametric_interior`), read by
   `explicit_origin_argument` and, over a pointer's
@@ -1789,6 +1792,13 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   mutability that origin decides, and `bind_params` substitutes the bound
   origins into a function generator's result (`types::bind_origin_params`)
   and a constant generator's type body (`ParamContext::bind_shape_origins`),
+  a struct member's value read at an instance takes the instance's origin
+  arguments in place of the struct's own binders
+  (`ParamContext::bind_value_origins` over `constraints.rs::
+  struct_origin_bindings`, in `struct_member_at`, `struct_member_generator`,
+  and `parameterized_member_application`), so `base_origin.
+  _get_owned_interior[name]` names `base_origin`, which `member_subject`
+  types at the binder as the body numbers it (`origin_binder_subject`),
   and binds a type pack's list binder as the `RuntimePack` a spread of it
   (`Tuple[*Ts]`) expands to (`generator_bindings`);
   the elaborator answers a member application's origin argument as an

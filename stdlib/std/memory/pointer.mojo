@@ -22,8 +22,7 @@
 #   `unsafe_store`, and the strided, gather, and scatter forms: a rule
 #   still answers `unsafe_free`, and the rest are not yet declared
 #   (R2495, R2496).
-# - `_get_ref_with_unsafe_interior_origin`: its interior tag names a
-#   `StringLiteral` parameter (R2498), and the `ref base` overload's
+# - the `ref base` overload of `_get_ref_with_unsafe_interior_origin`: its
 #   pointer origin is a place of inferred mutability (R2499).
 # - `unsafe_as_noalias` and `_as_origin_superset`: `where O.contains[…]`
 #   (R2381); `unsafe_dangling`: the plugin hook.
@@ -366,6 +365,42 @@ struct Pointer[
             An offset reference.
         """
         return self[unsafe_offset=offset]
+
+    @inline(.always)
+    def _get_ref_with_unsafe_interior_origin[
+        name: StringLiteral,
+        base_origin: Origin,
+    ](
+        self,
+    ) -> ref[
+        base_origin._get_owned_interior[name], Self.address_space
+    ] Self.T:
+        """Returns a reference to the pointee with an interior origin.
+
+        The returned reference uses an interior sub-origin derived from
+        `base_origin` instead of this pointer's origin. Collections use this to
+        vend element references whose lifetimes are tracked against the owning
+        value.
+
+        Parameters:
+            name: A compile-time string that identifies the interior object.
+            base_origin: The origin of the value that owns the interior storage.
+        """
+        comptime res_origin = base_origin._get_owned_interior[name]
+        comptime ref_type = __mlir_type[
+            `!lit.ref<`,
+            Self.T,
+            `, `,
+            res_origin._mlir_origin,
+            `, `,
+            Self.address_space._value._mlir_value,
+            `>`,
+        ]
+        return __get_litref_as_mvalue(
+            __mlir_op.`lit.ref.from_pointer`[
+                _type=ref_type, name="(pointer pointee)".value
+            ](self._mlir_value)
+        )
 
     @doc_hidden
     @inline(.nodebug)

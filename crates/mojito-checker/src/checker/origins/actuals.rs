@@ -882,8 +882,8 @@ impl Checker {
     /// `!lit.ref` type `litref` of `operand`: the place it refers to, of its
     /// element, under its origin and address space, writable as its origin
     /// is. An abstract provenance (untracked, unsafe-any, static) is the
-    /// origin itself, and `origin_of(self)` is read at the enclosing
-    /// receiver's place.
+    /// origin itself, an origin binder's or its interior's is that origin,
+    /// and `origin_of(self)` is read at the enclosing receiver's place.
     pub(in crate::checker) fn litref_reference(
         &self,
         operand: &Expr,
@@ -911,7 +911,7 @@ impl Checker {
                 Origin::Untracked { mutable }
             }
             (fixed, _) if *fixed.uncast() == Origin::Static => fixed,
-            (_, Some(id)) => Origin::Param(id),
+            (binder, Some(_)) => binder,
             _ => origin_at_receiver(&reference.origin, receiver.as_ref())
                 .unwrap_or(Origin::SelfParam),
         };

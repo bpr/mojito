@@ -11700,6 +11700,28 @@ fn origin_projection_members_read_through_the_declaration() {
 }
 
 #[test]
+fn a_reference_at_a_binder_interior_returns_under_its_contract() {
+    // `comptime res = base._get_owned_interior[name]` names the body's own
+    // binder, a `!lit.ref` at it keeps the interior, and the contract's tag
+    // over `name` is the body's, as upstream's
+    // `Pointer._get_ref_with_unsafe_interior_origin` body relies on.
+    let body = "    comptime res = base._get_owned_interior[name]\n    comptime ref_type = __mlir_type[`!lit.ref<`, Int, `, `, res._mlir_origin, `>`]\n    return __get_litref_as_mvalue(__mlir_op.`lit.ref.from_pointer`[_type=ref_type, name=\"(pointer pointee)\".value](p._mlir_value))\n";
+    let source = format!(
+        "def f[name: StringLiteral, base: Origin](p: Pointer[Int, _]) -> ref[base._get_owned_interior[name]] Int:\n{body}\ndef main():\n    var l: List[Int] = [1]\n    ref r = f[\"element\", origin_of(l)](l.unsafe_ptr())\n    print(r)\n"
+    );
+    assert_eq!(check_with_std(&source), Ok(()));
+    // The whole base is not the interior the contract declares.
+    let whole = source.replace(
+        "comptime res = base._get_owned_interior[name]",
+        "comptime res = base",
+    );
+    assert_eq!(
+        check_with_std(&whole),
+        Err(TypeError::ReturnOriginIncompatible)
+    );
+}
+
+#[test]
 fn an_origin_argument_applying_an_origin_valued_alias_is_rejected() {
     // The alias binder's own `_mlir_origin` is not bound by an application
     // (R2371), so the origin is rejected rather than left unbound (R2806).

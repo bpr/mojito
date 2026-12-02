@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1395
+# swept-count	1396
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/address_space_unknown_name.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/assoc_result_concrete_base_param_origin.mojo	runs	subset	the pin runs it; Mojito rejects: a result type that is a concrete base's associated member over a parameter's origin
@@ -209,6 +209,7 @@ assets/ownership_error/partial_move_sibling_write.mojo	compile-reject	agree	erro
 assets/ownership_error/partial_move_var_parameter.mojo	compile-reject	agree	error: field 'p.a' destroyed out of the middle of a value, preventing the overall value from being destroyed
 assets/ownership_error/partial_move_whole_reassign.mojo	compile-reject	agree	error: field 'p.a' destroyed out of the middle of a value, preventing the overall value from being destroyed
 assets/ownership_error/pointer_field_iterator_interior_after_source_mutation.mojo	compile-reject	agree	error: use of invalidated interior reference 'nums.items["element"]'
+assets/ownership_error/pointer_ref_with_unsafe_interior_origin_stale.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["element"]'
 assets/ownership_error/print_argument_read_after_move.mojo	compile-reject	agree	error: use of uninitialized value 's'
 assets/ownership_error/reference_argument_read_after_invalidation.mojo	compile-reject	agree	error: use of invalidated interior reference 'lst["element"]'
 assets/ownership_error/reference_argument_read_after_move.mojo	compile-reject	agree	error: use of uninitialized value 'tup'

@@ -618,6 +618,52 @@ impl ParamContext {
         }
     }
 
+    /// `expr` with each origin binder `origins` binds replaced in its
+    /// value's type, in an origin attribute it is, and in a folded struct
+    /// value's fields and spelling, as a `#kgen.bind_params` binds the `!lit.origin`
+    /// parameters a struct member's value names: `o._get_owned_interior
+    /// [name]`, typed `Origin[_mlir_origin=#lit.interior.origin<
+    /// Self._mlir_origin, …>]`, names `o`'s origin. A type is bound as
+    /// [`Self::bind_shape_origins`] binds it.
+    pub fn bind_value_origins(
+        &self,
+        expr: ParamExpr,
+        origins: &HashMap<u32, crate::origin::Origin>,
+    ) -> ParamExpr {
+        if origins.is_empty() {
+            return expr;
+        }
+        let meta = match expr.meta() {
+            MetaTy::Value(ty) => MetaTy::value(crate::types::bind_origin_params(ty, origins)),
+            meta => meta.clone(),
+        };
+        match expr.kind() {
+            ParamKind::TypeShape(_) | ParamKind::Constant(CtValue::Type(_)) => {
+                self.bind_shape_origins(expr, origins)
+            }
+            ParamKind::Origin(origin) => {
+                self.make(meta, ParamKind::Origin(origin.substitute_params(origins)))
+            }
+            ParamKind::StructValue { fields, spelling } => self.make(
+                meta,
+                ParamKind::StructValue {
+                    fields: fields
+                        .iter()
+                        .map(|(name, field)| {
+                            (
+                                name.clone(),
+                                self.bind_value_origins(field.clone(), origins),
+                            )
+                        })
+                        .collect(),
+                    spelling: Spelling(self.bind_value_origins(spelling.0.clone(), origins)),
+                },
+            ),
+            _ if meta == *expr.meta() => expr,
+            kind => self.make(meta, kind.clone()),
+        }
+    }
+
     /// The origin attribute `origin` as a value of `ty`, its binder's
     /// `Origin[mut=m, _mlir_origin=origin]` type ([`ParamKind::Origin`]).
     pub fn origin(&self, origin: crate::origin::Origin, ty: Ty) -> ParamExpr {

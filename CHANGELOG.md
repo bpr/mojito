@@ -8,6 +8,19 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The bundled `Pointer` now declares upstream's
+  `_get_ref_with_unsafe_interior_origin[name, base_origin]()`, which
+  vends the pointee as a reference at
+  `base_origin._get_owned_interior[name]`. The call failed with
+  "compile-time parameter arguments are not supported here"; now a write
+  through `p._get_ref_with_unsafe_interior_origin["element",
+  origin_of(l)]()` reaches `l[0]`, and `l.append(2)` before a use is
+  "use of invalidated interior reference" as at the pin. Its body checks
+  because a comptime member read on an origin binder now binds the
+  binder's origin into the member's value, a `!lit.ref` at a binder's
+  interior keeps that interior, and a returned reference is compared
+  with a contract whose interior tag names a `StringLiteral` parameter
+  as the body reads it (R2804).
 - `Origin._get_owned_interior[name]` and `Origin._subtree` are now
   declared on the bundled `Origin` as upstream's `comptime` members, built
   from `#lit.interior.origin` and `#lit.origin.subtree`, and every
