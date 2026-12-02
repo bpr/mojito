@@ -101,15 +101,13 @@ impl SuppliedOrigins<'_> {
 }
 
 /// The origin binders `decls`, a callee's whole declared list, declares
-/// for its call to bind from the arguments' places: every `Origin` binder,
-/// an `OriginSet` left alone.
+/// for its call to bind from the arguments: every `Origin` binder, and
+/// every `OriginSet` one, which an argument whose type names it binds.
 pub(in crate::checker) fn declared_origin_binders(
     decls: &[ParamDecl],
 ) -> impl Iterator<Item = OriginParamId> + '_ {
     decls.iter().filter_map(|decl| match decl {
-        ParamDecl::Origin {
-            origin, mutability, ..
-        } if *mutability != mojito_types::types::OriginMutability::Set => Some(*origin),
+        ParamDecl::Origin { origin, .. } => Some(*origin),
         _ => None,
     })
 }

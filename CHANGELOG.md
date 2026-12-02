@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- An `OriginSet` binder now takes a raw origin, which converts to the set
+  of its one origin, or a forwarded `OriginSet` binder, as at the pin.
+  `f[origin_of(x)._mlir_origin]()` over `def f[os: OriginSet]()` and
+  `C[origin_of(x)._mlir_origin]()` over `struct C[os: OriginSet]` failed
+  with "an explicit 'OriginSet' argument"; both now run, `f[os]()` and
+  `C[Self.os]` forward a binder, and `f(c)` over `def f[os:
+  OriginSet](c: C[os])` infers `os` from `c`'s type (R2793).
 - A pointer over a field of a declared `ref[o]` parameter or receiver
   over `o: Origin[mut=m]` is now at `m`, as at the pin. `var p:
   Pointer[Int, origin_of(x.a)] = Pointer(to=x.a)` failed with "the origin

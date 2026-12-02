@@ -1001,20 +1001,25 @@ impl Checker {
             .or_else(|| find(&self.enclosing_type_params))
     }
 
-    /// Whether `name` is an in-scope `OriginSet` binder, which
-    /// [`Self::enclosing_origin_type_param`] leaves out.
-    pub(in crate::checker) fn enclosing_origin_set_binder(&self, name: &str) -> bool {
-        let is_set = |params: &[mojito_ast::ast::TypeParam]| {
+    /// The in-scope `OriginSet` binder `name`, which
+    /// [`Self::enclosing_origin_type_param`] leaves out, by its index in the
+    /// list that declares it.
+    pub(in crate::checker) fn enclosing_origin_set_binder(
+        &self,
+        name: &str,
+    ) -> Option<mojito_types::origin::OriginParamId> {
+        let set = |params: &[mojito_ast::ast::TypeParam]| {
             self.origin_binder(params, name)
-                .is_some_and(|(decl, _)| decl.is_origin_set())
+                .filter(|(decl, _)| decl.is_origin_set())
+                .map(|(_, id)| id)
         };
         let own = self.callable_type_params.borrow().last().cloned();
         own.map_or_else(
-            || is_set(&self.enclosing_type_params),
+            || set(&self.enclosing_type_params),
             |own| {
                 self.origin_binder(&own, name).map_or_else(
-                    || is_set(&self.enclosing_type_params),
-                    |(decl, _)| decl.is_origin_set(),
+                    || set(&self.enclosing_type_params),
+                    |(decl, id)| decl.is_origin_set().then_some(id),
                 )
             },
         )

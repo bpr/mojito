@@ -2591,16 +2591,25 @@ impl Checker {
         })
     }
 
-    /// Whether origin argument `value` converts to an `OriginSet`: a raw
-    /// `!lit.origin` ([`Self::origin_argument_is_raw`]), or a use of an
-    /// in-scope `OriginSet` binder.
-    pub(super) fn origin_set_argument(&self, value: &mojito_ast::ast::ParamArg) -> bool {
+    /// The origin set origin argument `value` converts to, as upstream
+    /// converts a bracket value to `!lit.origin.set`: a raw `!lit.origin`
+    /// ([`Self::origin_argument_is_raw`]) is the set of its one origin, and
+    /// a use of an in-scope `OriginSet` binder is that binder. `None` for
+    /// any other argument, an `Origin` value included.
+    pub(super) fn origin_set_argument(
+        &self,
+        value: &mojito_ast::ast::ParamArg,
+    ) -> Option<Result<mojito_types::origin::Origin, TypeError>> {
         let binder = match value {
             mojito_ast::ast::ParamArg::Value(expr) => super::origin_binder_name(expr),
             mojito_ast::ast::ParamArg::Named { .. } => None,
         };
-        self.origin_argument_is_raw(value)
-            || binder.is_some_and(|name| self.enclosing_origin_set_binder(name))
+        if self.origin_argument_is_raw(value) {
+            return Some(self.explicit_origin_argument(value));
+        }
+        binder
+            .and_then(|name| self.enclosing_origin_set_binder(name))
+            .map(|id| Ok(mojito_types::origin::Origin::Param(id)))
     }
 
     /// Whether origin argument `value` is a raw `!lit.origin` rather than

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2809**.
+Next free ID: **R2810**.
 
 ## Ordered Work
 
@@ -3282,28 +3282,28 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on R2422, R2420 (the declared member resolves).
   - Model: Fable, Not Planned.
 
-- [ ] **R2793 An `OriginSet` binder takes no raw origin or forwarded
-  set**
+- [ ] **R2809 A type's `OriginSet` argument is part of its identity**
 
-  `f[origin_of(x)._mlir_origin]()` over `def f[os: OriginSet]()` is
-  rejected as "an explicit 'OriginSet' argument for parameter 'os' of 'f'
-  (R2793)", where the pin prints.
-  - Cause: Mojito has no value an `OriginSet` binder holds, so
-    `bound_bracket_origins` (`generics.rs`) rejects every argument
-    supplied for one, and no type can name one (`C[os]`).
-  - Lever: bind it as an origin binder of set type. Convert a raw
-    `!lit.origin` or an in-scope `OriginSet` binder to its slot, and let
-    `declared_origin_binders` (`origins/construct.rs`) include it, so a
-    call binds it from an argument whose type names it, as the pin does.
-  - Probe: the call above.
-  - Probe: `C[origin_of(x)._mlir_origin]()` over `struct C[os:
-    OriginSet]` runs at the pin.
-  - Probe: `def g[os: OriginSet](c: C[os]): f(c)` checks at the pin.
-  - Probe: `f(c)` over `def f[os: OriginSet](c: C[os])`, with `c` the
-    construction above, infers `os` and prints at the pin.
-  - Upstream's `Coroutine[type, origins]` and `Task` are the library's
-    users.
-  - Found while landing R2647 (2026-12-02).
+  `var c: C[origin_of(x)._mlir_origin] = C[origin_of(y)._mlir_origin]()`
+  over `struct C[os: OriginSet]` is rejected ("cannot implicitly convert
+  'C[origin_of(y)]' value to 'C[origin_of(x)]'"), where the pin converts
+  it.
+  - Cause: a struct application's `TyArg` list does not say which origin
+    slot is an `OriginSet`, so `arguments_coerce` (`mojito-types`
+    `types.rs`) compares a set slot as it does an `Origin` one.
+  - The pin converts an application between any two sets: a superset to
+    a subset, and a symbolic binder's to a concrete one, while `Span[Int,
+    origin_of(y)]` to `Span[Int, origin_of(x)]` stays an error.
+  - Lever: mark a set slot in the application, so coercion and argument
+    inference agree on any two sets, as they do on two types that differ
+    in no slot.
+  - Probe: the declaration above.
+  - Probe: `f(C[origin_of(x)._mlir_origin](), C[origin_of(y)._mlir_origin]())`
+    over `def f[os: OriginSet](c: C[os], d: C[os])` prints at the pin;
+    Mojito reports "arguments bind conflicting origins for parameter 'd'".
+  - Probe: `var d: C[origin_of(z)._mlir_origin] = c^` inside `def g[os:
+    OriginSet](var c: C[os])` checks at the pin.
+  - Found while landing R2793 (2026-12-02).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

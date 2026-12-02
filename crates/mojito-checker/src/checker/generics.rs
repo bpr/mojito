@@ -1419,7 +1419,8 @@ impl Checker {
     /// argument is a `Bool` its origin's capability allows. A `use_` of
     /// [`BracketUse::Type`] keeps an origin's casts in the type it names,
     /// and binds a signature's origin naming places only the body resolves
-    /// unbound. An `OriginSet` is inferred, never supplied.
+    /// unbound. An `OriginSet` binder takes the set its argument converts to
+    /// ([`Self::bound_bracket_origin_set`]).
     pub(super) fn bound_bracket_origins(
         &self,
         name: &str,
@@ -1450,11 +1451,16 @@ impl Checker {
                 else {
                     continue;
                 };
-                if *mutability == mojito_types::types::OriginMutability::Set {
-                    return Err(self.origin_set_argument_error(name, decl, argument, use_));
-                }
                 if let Some(resolved) = explicit.origin(index, position) {
                     origins.push(resolved.clone());
+                    continue;
+                }
+                if *mutability == mojito_types::types::OriginMutability::Set {
+                    origins.push(self.bound_bracket_origin_set(
+                        (name, decl, *id),
+                        (index, position, argument),
+                        use_,
+                    )?);
                     continue;
                 }
                 origins.push(self.bound_bracket_origin(
@@ -2786,28 +2792,48 @@ impl Checker {
         })
     }
 
-    /// The rejection of `argument` supplied for the `OriginSet` binder
-    /// `decl` of `name`: an `Origin` value is no origin set, so its type
-    /// mismatches the binder's in upstream's words; a raw origin or an
-    /// `OriginSet`, which converts upstream, is not yet supported.
-    fn origin_set_argument_error(
+    /// The origin argument `argument`, at source `position`, of the
+    /// `OriginSet` binder `decl` of `name`, declared at `index` as `id`: the
+    /// set a raw origin or an in-scope `OriginSet` binder converts to
+    /// ([`Self::origin_set_argument`]), which carries no mutability.
+    fn bound_bracket_origin_set(
         &self,
-        name: &str,
-        decl: &ParamDecl,
-        argument: &mojito_ast::ast::ParamArg,
+        (name, decl, id): (&str, &ParamDecl, mojito_types::origin::OriginParamId),
+        (index, position, argument): (usize, usize, &mojito_ast::ast::ParamArg),
         use_: BracketUse,
-    ) -> TypeError {
-        use mojito_types::origin::Mutability;
+    ) -> Result<BoundOrigin, TypeError> {
         let mut value = argument;
         while let mojito_ast::ast::ParamArg::Named { value: inner, .. } = value {
             value = inner;
         }
-        if self.origin_set_argument(value) {
-            return TypeError::Unsupported(format!(
-                "an explicit 'OriginSet' argument for parameter '{}' of '{name}' (R2793)",
-                decl.name()
-            ));
-        }
+        let origin = self
+            .origin_set_argument(value)
+            .ok_or_else(|| self.origin_set_argument_error(name, decl, value, use_))??;
+        let attribute = match use_ {
+            BracketUse::Type(_) => Some(TyArg::Origin(origin.clone())),
+            BracketUse::Call => bracket_attribute(argument, &TyArg::Origin(origin.clone())),
+        };
+        Ok(BoundOrigin {
+            slot: index,
+            id,
+            position,
+            attribute,
+            origin,
+            mutability: None,
+        })
+    }
+
+    /// The rejection of `value` supplied for the `OriginSet` binder `decl`
+    /// of `name` that converts to no set: an `Origin` value is no origin
+    /// set, so its type mismatches the binder's in upstream's words.
+    fn origin_set_argument_error(
+        &self,
+        name: &str,
+        decl: &ParamDecl,
+        value: &mojito_ast::ast::ParamArg,
+        use_: BracketUse,
+    ) -> TypeError {
+        use mojito_types::origin::Mutability;
         let fixed = match self.resolve_origin_param_arg(value) {
             Ok((_, Some(Mutability::Mutable))) => Some(true),
             Ok((_, Some(Mutability::Immutable))) => Some(false),
