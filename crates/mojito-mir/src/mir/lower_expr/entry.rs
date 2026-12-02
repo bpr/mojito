@@ -217,6 +217,10 @@ impl<'a> Flatten<'a> {
             return self.reference_handle(source);
         }
         let mut read_place = None;
+        // A borrowed literal is materialized at the constructor's parameter
+        // before its slot holds it, as an explicit call's `ref` argument
+        // is; any other source literal is materialized as it is passed.
+        let mut literal = conversion.source_literal.as_ref();
         let (argument, source_place) = if let Some(owner) = source.materialized_owner() {
             let value = self.expr_unconverted(source);
             // The slot holds the source at its own checked type (a
@@ -226,6 +230,12 @@ impl<'a> Flatten<'a> {
             }
             let value =
                 self.nominal_string_view_source(source, value, conversion.constructor.as_str());
+            let value = match literal
+                .take_if(|_| matches!(conversion.source, ConversionSource::Borrow { .. }))
+            {
+                Some(parameter) => self.materialize_literal(value, parameter, source.location()),
+                None => value,
+            };
             let indirect = source.unconverted_indirect_result();
             self.materialize_borrow_slot(source, owner, value, indirect)
         } else if matches!(conversion.source, ConversionSource::Borrow { .. }) {
@@ -245,6 +255,10 @@ impl<'a> Flatten<'a> {
                 self.f.reg_types.entry(value.0).or_insert(ty);
             }
             (value, None)
+        };
+        let argument = match literal {
+            Some(parameter) => self.materialize_literal(argument, parameter, source.location()),
+            None => argument,
         };
         self.apply_conversion(e, argument, source_place, read_place)
     }
@@ -317,9 +331,11 @@ impl<'a> Flatten<'a> {
     }
 
     /// Apply `e`, an `@implicit` conversion ([`ImplicitOp::Construct`]), to
-    /// `argument`, its source's value: the source literal's or
-    /// nonmaterializable source's materialization, then the constructor
-    /// call. `source_place` is the place a view constructor borrows and
+    /// `argument`, its source's value, a source literal already
+    /// materialized at the constructor's parameter
+    /// ([`ImplicitConstruct::source_literal`]): the nonmaterializable
+    /// source's materialization, then the constructor call.
+    /// `source_place` is the place a view constructor borrows and
     /// `read_place` the one a conversion reads its source in. Either is
     /// passed as its address where the check bound it to the constructor's
     /// `ref [origin]` parameter ([`ConversionSource::Borrow`]) or
@@ -334,10 +350,6 @@ impl<'a> Flatten<'a> {
     ) -> Reg {
         let Some((ImplicitOp::Construct(conversion), source)) = e.implicit() else {
             return argument;
-        };
-        let argument = match &conversion.source_literal {
-            Some(parameter) => self.materialize_literal(argument, parameter, source.location()),
-            None => argument,
         };
         // A materialized source is passed from its slot, by address when
         // the converting constructor reads it there.

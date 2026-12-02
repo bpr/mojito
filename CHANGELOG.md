@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- An `@implicit` initializer whose `ref[o]` parameter names its own
+  origin binder converts as the initializer's call on the source
+  expression: `o` binds to the source's place and its `mut=` binder to the
+  capability that place lends. `take(a)` over `def take(w: W)` and
+  `@implicit __init__[m: Bool, //, o: Origin[mut=m]](out self, ref[o] x:
+  Int)` was rejected as a type mismatch, since the conversion was selected
+  from the source's type alone, where the pin prints `True` for a `var a`
+  and `False` from a read-only argument. `var w: W = a`, a `MutOrigin`
+  initializer mutating its source, and a literal source (materialized at
+  the parameter in the borrowed slot) convert too (R2515).
+
 - A `ref[o]` receiver or argument read through a compile-time value (a
   local `comptime` alias, a value parameter, a module `comptime`) binds
   `o` to the temporary that read materializes, the slot the argument's own

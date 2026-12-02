@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2789**.
+Next free ID: **R2790**.
 
 ## Ordered Work
 
@@ -4381,22 +4381,32 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Planned.
 
-- [ ] **R2515 An implicit conversion binds a `ref` initializer
-  parameter from the source's type, never its place**
+- [ ] **R2789 A local untyped `comptime` literal passed to a `ref`
+  parameter reaches MIR as a place it does not have**
 
-  `take(a)` over `def take(w: W)` and `@implicit def __init__[m: Bool, //,
-  o: Origin[mut=m]](out self, ref[o] x: Int)` fails elaboration ("in
-  `W.__init__`: unsupported monomorphization cannot resolve parameter
-  `m`"), where the pin prints `True` on a `var a` and `False` from a
-  read-only caller. `take(W(a))` spelled out runs.
-  - `Checker::implicit_conversion_target` selects the initializer from
-    the source type alone (`conversion_constructor_parameter`,
-    `checker/declarations.rs`), so no place binds the parameter's origin
-    or its `mut=` binder.
-  - Upstream's conversion is an ordinary initializer call on the source
-    expression.
-  - Probe: the same through an annotated binding, `var w: W = a`.
-  - Found while landing R2471 (2026-11-22).
+  `g(c)` over `def g(ref x: Int)` and a local `comptime c = 5` fails MIR
+  verification ("argument 0 of 'g' is received by address but passes a
+  Int value"), where the pin prints `5`.
+  - A literal `g(5)`, a typed local `comptime c: Int = 5`, and a module
+    `comptime M = 6` all run.
+  - The module alias's argument node carries a materialized owner and a
+    `ParamValue` literal target, so MIR stores the converted `Int` in a
+    hidden slot and lends it.
+  - The local alias's node carries neither and claims to retain a place
+    (`retains_place`), so MIR passes the converted register where the
+    callee takes an address. The lever is the check's borrow of a local
+    alias read (`materialize_borrow_owner`, `checker/origins/actuals.rs`,
+    and `record_literal_materializations`, `checker.rs`).
+  - Probe: `f(c)` over `def f[m: Bool, //, o: Origin[mut=m]](ref[o] x:
+    Int) -> Bool` and `V(c)` over `V.__init__(out self, ref x: Int)` fail
+    the same way.
+  - Probe: `take(c)` through `W`'s `@implicit` initializer of
+    `assets/ok/implicit_conversion_ref_own_origin.mojo` fails ("argument
+    0 of 'W.__init__' has type IntLiteral[5], declared Int"): the
+    conversion's borrowed source skips the literal's materialization when
+    it has no materialized owner (`construct_value`,
+    `mir/lower_expr/entry.rs`).
+  - Found while landing R2515 (2026-12-01).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -10539,6 +10549,10 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     elaboration ("keeps the parameter constant `_`"), where the pin prints
     `True` for a place and `False` for a temporary. The read names the
     binder's `_` placeholder `mut`, which no call binds.
+  - Probe: `self.b = o.mut` in `__init__[o: Origin](out self, ref[o] x:
+    Int)` stops at elaboration the same way ("keeps the parameter
+    constant `mut`"), both for `W(a)` and through the initializer as an
+    `@implicit` conversion.
   - With every origin binder declaring its `mut`, a pointer's `mut`
     argument is that binder's read. The reserved `$origin_mut` reference
     (`Mutability::mut_argument`, `origin.rs`) and

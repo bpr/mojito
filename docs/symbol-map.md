@@ -2841,8 +2841,12 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   in the same solve (`resolve_call_params`), as a method's are
   (`OwnParameters`, whose `declared` is the own whole list the record
   takes), and
-  solves an `@implicit` conversion's own from the source type
-  (`Checker::conversion_constructor_parameter`), which
+  solves an `@implicit` conversion's own from the source type, and a
+  `ref[o]` parameter's own origin binder and its `mut=` binder from the
+  source expression's place, as the initializer's call on it
+  (`Checker::conversion_constructor_parameter` under
+  `source_conversion_constructor`, `lent_reference_solve_pair` in
+  `checker/call_inference.rs`), which
   `record_selected_conversion` records after the struct's prefix in the
   conversion's instantiation, the prefix of the instance the constructor
   builds (`Checker::conversion_constructed`, a view source's place placed

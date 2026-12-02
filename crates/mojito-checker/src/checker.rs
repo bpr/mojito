@@ -2047,7 +2047,20 @@ impl Checker {
         from: &Ty,
         to: &Ty,
     ) -> Result<Option<SelectedConversion>, TypeError> {
-        if let Some(selected) = self.direct_conversion_constructor(from, to)? {
+        self.source_conversion_constructor((from, None), to)
+    }
+
+    /// [`Self::implicit_conversion_constructor`] as the initializer's call
+    /// on `source`, the converted expression when the site has one: a
+    /// `ref[o]` parameter naming the initializer's own origin binder binds
+    /// it to `source`'s place
+    /// ([`Self::conversion_constructor_parameter`]).
+    fn source_conversion_constructor(
+        &self,
+        (from, source): (&Ty, Option<&Expr>),
+        to: &Ty,
+    ) -> Result<Option<SelectedConversion>, TypeError> {
+        if let Some(selected) = self.direct_conversion_constructor((from, source), to)? {
             return Ok(Some(selected));
         }
         self.materializing_conversion_constructor(from, to)
@@ -2070,13 +2083,13 @@ impl Checker {
             return Ok(None);
         };
         let Some(materialize) = self
-            .direct_conversion_constructor(from, &target)?
+            .direct_conversion_constructor((from, None), &target)?
             .filter(|selected| selected.error.is_none() && selected.source_borrow.is_none())
         else {
             return Ok(None);
         };
         let Some(selected) = self
-            .direct_conversion_constructor(&target, to)?
+            .direct_conversion_constructor((&target, None), to)?
             .filter(|selected| selected.source_borrow.is_none())
         else {
             return Ok(None);
@@ -2280,10 +2293,11 @@ impl Checker {
             )
     }
 
-    /// The `@implicit` constructor of `to` that takes a `from` value itself.
+    /// The `@implicit` constructor of `to` that takes a `from` value itself,
+    /// called on `source` when the site has it.
     fn direct_conversion_constructor(
         &self,
-        from: &Ty,
+        (from, source): (&Ty, Option<&Expr>),
         to: &Ty,
     ) -> Result<Option<SelectedConversion>, TypeError> {
         // `SIMD`'s declared `@implicit` initializers take every dtype; an
@@ -2338,8 +2352,13 @@ impl Checker {
                     })
             })
             .filter_map(|sig| {
-                let (parameter, own_arguments, own_origins) =
-                    self.conversion_constructor_parameter(name, sig, (&subst, &bindings), from)?;
+                let (parameter, own_arguments, own_origins) = self
+                    .conversion_constructor_parameter(
+                        name,
+                        sig,
+                        (&subst, &bindings),
+                        (from, source),
+                    )?;
                 // The constructor's own origin binders are solved from the
                 // source (`other: V[T, src]`), and a refined `out self`
                 // naming them (`V[T, ImmOrigin(src)]`) must then be `to`.
@@ -2365,7 +2384,22 @@ impl Checker {
                     .filter_map(|id| origins.tail(id).map(|origin| (id, origin)))
                     .collect::<HashMap<_, _>>();
                 let constructed = self.conversion_constructed(name, sig, &origins, to);
-                let own = (own_arguments, own_mutabilities, own_origins, constructed);
+                // The capability a source place lends a `ref[o]` parameter
+                // over an own binder, which the borrow takes.
+                let lent_mutable = source
+                    .and_then(|_| declarations::own_reference_binder(sig))
+                    .and_then(|(_, id)| {
+                        origins
+                            .bound_mutability(id, &|owner| self.owner_reference_mutability(owner))?
+                            .known()
+                    });
+                let own = (
+                    own_arguments,
+                    own_mutabilities,
+                    own_origins,
+                    constructed,
+                    lent_mutable,
+                );
                 if matches!(from.kind(), TyKind::GenericFunc(_))
                     && matches!(parameter.kind(), TyKind::GenericFunc(_))
                 {
@@ -2417,7 +2451,13 @@ impl Checker {
             .unwrap_or(matches);
         match matches.as_slice() {
             [] => Ok(None),
-            [(sig, parameter, (own_arguments, own_mutabilities, own_origins, constructed))] => {
+            [
+                (
+                    sig,
+                    parameter,
+                    (own_arguments, own_mutabilities, own_origins, constructed, lent_mutable),
+                ),
+            ] => {
                 let target = selected_method_symbol(
                     name,
                     "__init__",
@@ -2429,7 +2469,9 @@ impl Checker {
                     .first()
                     .and_then(|signature| signature.as_ref())
                     .map(|signature| {
-                        signature.mutability == mojito_types::origin::SigMutability::Mutable
+                        lent_mutable.unwrap_or(
+                            signature.mutability == mojito_types::origin::SigMutability::Mutable,
+                        )
                     });
                 let consumes_source = matches!(
                     sig.conventions.first().copied().flatten(),
@@ -2482,7 +2524,8 @@ impl Checker {
         from: &Ty,
         to: &Ty,
     ) -> Result<bool, TypeError> {
-        let Some(selected) = self.implicit_conversion_constructor(from, to)? else {
+        let Some(selected) = self.source_conversion_constructor((from, Some(expression)), to)?
+        else {
             return Ok(false);
         };
         self.record_selected_conversion(expression, from, selected, to)?;
@@ -2639,7 +2682,8 @@ impl Checker {
             self.record_literal_materializations(expression, from, to)?;
             return Ok(true);
         }
-        let Some(selected) = self.implicit_conversion_constructor(from, to)? else {
+        let Some(selected) = self.source_conversion_constructor((from, Some(expression)), to)?
+        else {
             return Ok(false);
         };
         self.record_selected_conversion(expression, from, selected, to)?;

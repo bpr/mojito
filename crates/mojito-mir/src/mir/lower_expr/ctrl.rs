@@ -7,7 +7,7 @@ use super::*;
 use crate::mir::call_results::OperandBinding;
 use mojito_checked::checked::{
     CheckedCallArgumentSource, CheckedComprehensionClause, CheckedConstruction, CheckedExpr,
-    CheckedOp, DictLiteral,
+    CheckedOp, DictLiteral, ImplicitOp,
 };
 use mojito_types::origin::Mutability;
 
@@ -379,7 +379,15 @@ impl<'a> Flatten<'a> {
         if let Some((target, _)) = a.literal_materialization() {
             return self.materialize_literal(value, target, a.location());
         }
-        self.apply_conversion(a.converted(), value, None, None)
+        let converted = a.converted();
+        let value = match converted.implicit() {
+            Some((ImplicitOp::Construct(conversion), source)) => match &conversion.source_literal {
+                Some(parameter) => self.materialize_literal(value, parameter, source.location()),
+                None => value,
+            },
+            _ => value,
+        };
+        self.apply_conversion(converted, value, None, None)
     }
 
     /// Hold `value`, the owned value of `a`'s operand of type `ty`, in a

@@ -447,6 +447,27 @@ pub(in crate::checker) fn no_constructor_match(name: &str) -> TypeError {
     constructor_miss(name, OverloadSelect::NoMatch, None, None)
 }
 
+/// The `ref` clause of `sig`'s first parameter and the own origin binder it
+/// names (`ref[o] x` of `__init__[o: Origin](out self, ref[o] x: Int)`),
+/// when it names one: the source of a conversion through `sig` lends that
+/// binder its place.
+pub(super) fn own_reference_binder(
+    sig: &MethodSig,
+) -> Option<(
+    &mojito_types::origin::RefSig,
+    mojito_types::origin::OriginParamId,
+)> {
+    let signature = sig.ref_params.first()?.as_ref()?;
+    match signature.origin {
+        mojito_types::origin::SigOrigin::Bound(mojito_types::origin::Origin::Param(id))
+            if super::origins::declared_origin_binders(&sig.declared).any(|own| own == id) =>
+        {
+            Some((signature, id))
+        }
+        _ => None,
+    }
+}
+
 /// Why a construction selected no constructor: the availability clause of a
 /// candidate the arguments would have selected, a candidate's failed
 /// binding, or a bare miss.
@@ -3775,12 +3796,21 @@ impl Checker {
     /// its own parameters cannot be solved from `source` or `source` misses
     /// one of their bounds. The third component is the own origin binders
     /// the source bound, which the returned parameter already names.
+    ///
+    /// The conversion is the initializer's call on the source expression
+    /// (`argument`): a `ref[o]` parameter naming one of its own origin
+    /// binders binds `o` to the place the source lends and `o`'s `mut=`
+    /// binder to its capability, as an explicit construction's argument
+    /// does ([`Self::reference_solve_pair`]). Selected from the source's
+    /// type alone (`argument` is `None`), the source lends an untracked
+    /// stand-in at the capability the clause demands, which decides only
+    /// whether the conversion applies.
     pub(super) fn conversion_constructor_parameter(
         &self,
         name: &str,
         sig: &MethodSig,
         (struct_subst, struct_values): (&TySubst, &mojito_types::param_expr::ParamBindings),
-        source: &Ty,
+        (source, argument): (&Ty, Option<&Expr>),
     ) -> Option<(Ty, Vec<TyArg>, Option<ConstructorOriginBindings>)> {
         let collected = sig.params.is_empty() && sig.variadic.is_some();
         let parameter = match (sig.params.first(), &sig.variadic) {
@@ -3803,15 +3833,34 @@ impl Checker {
         } else {
             source
         };
+        let solved = match (own_reference_binder(sig), argument) {
+            (Some(_), Some(argument)) => self.reference_solve_pair(
+                sig.ref_params.first().and_then(Option::as_ref),
+                (&pattern, source),
+                argument,
+                &sig.declared,
+            ),
+            (Some((signature, id)), None) => {
+                let mutable = signature.mutability == mojito_types::origin::SigMutability::Mutable;
+                super::call_inference::lent_reference_solve_pair(
+                    signature,
+                    id,
+                    (&pattern, source),
+                    (
+                        mojito_types::origin::Origin::Untracked { mutable },
+                        mojito_types::origin::Mutability::of(mutable),
+                    ),
+                    mojito_types::types::AddressSpaceSlot::GENERIC,
+                )
+            }
+            (None, _) => (pattern.clone(), source.clone()),
+        };
         let own = self
             .solve_constructor_own_params(
                 name,
                 sig,
                 (&[], struct_subst),
-                (
-                    &sig.names,
-                    std::iter::once((pattern.clone(), source.clone())),
-                ),
+                (&sig.names, std::iter::once(solved)),
             )
             .ok()?;
         // A collector's one element is the source, at the pack's solved

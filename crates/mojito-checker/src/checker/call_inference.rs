@@ -3259,7 +3259,7 @@ impl Checker {
         argument: &Expr,
         decls: &[ParamDecl],
     ) -> (Ty, Ty) {
-        use mojito_types::origin::{Mutability, Origin, RefTy, SigMutability, SigOrigin};
+        use mojito_types::origin::{Mutability, Origin, SigOrigin};
         let binder = signature.and_then(|signature| match signature.origin {
             SigOrigin::Bound(Origin::Param(id))
                 if super::origins::declared_origin_binders(decls).any(|own| own == id) =>
@@ -3280,39 +3280,28 @@ impl Checker {
                 converted.unwrap_or_else(|| actual.clone()),
             );
         };
-        let reference = |referent: &Ty, origin, mutability, address_space| {
-            Ty::from(TyKind::Ref(RefTy {
-                referent: referent.clone(),
-                origin,
-                mutability,
-                address_space,
-            }))
-        };
-        let (declared, lent) = match (binder, lent) {
-            (Some(id), Some(lent)) => (
-                (
-                    Origin::Param(id),
-                    match signature.mutability {
-                        SigMutability::BoolParam(_) => Mutability::Param(id),
-                        _ => Mutability::Immutable,
-                    },
-                ),
+        let address_space = self.place_address_space(argument);
+        match (binder, lent) {
+            (Some(id), Some(lent)) => lent_reference_solve_pair(
+                signature,
+                id,
+                (parameter, actual),
                 (lent.origin, lent.mutability),
+                address_space,
             ),
             _ => (
-                (Origin::Static, Mutability::Immutable),
-                (Origin::Static, Mutability::Immutable),
+                reference_ty(
+                    parameter,
+                    (Origin::Static, Mutability::Immutable),
+                    signature.address_space.clone(),
+                ),
+                reference_ty(
+                    actual,
+                    (Origin::Static, Mutability::Immutable),
+                    address_space,
+                ),
             ),
-        };
-        (
-            reference(
-                parameter,
-                declared.0,
-                declared.1,
-                signature.address_space.clone(),
-            ),
-            reference(actual, lent.0, lent.1, self.place_address_space(argument)),
-        )
+        }
     }
 
     /// The type `argument` solves as where it converts implicitly to
@@ -3555,6 +3544,37 @@ pub(super) struct SolvedCall {
     pub(super) origins: Option<super::origins::ConstructorOriginBindings>,
 }
 
+/// The `(pattern, actual)` a `ref[o]` parameter (`parameter`, under
+/// `signature`) whose clause names the callee's own origin binder `id`
+/// solves as against an argument of type `actual` lending `lent` from
+/// `address_space`: upstream's `!lit.ref<T, o>` against the reference the
+/// argument lends, so the solve binds `o` to the lent origin and `o`'s
+/// `mut=` binder to the lent capability.
+pub(super) fn lent_reference_solve_pair(
+    signature: &mojito_types::origin::RefSig,
+    id: mojito_types::origin::OriginParamId,
+    (parameter, actual): (&Ty, &Ty),
+    lent: (
+        mojito_types::origin::Origin,
+        mojito_types::origin::Mutability,
+    ),
+    address_space: mojito_types::types::AddressSpaceSlot,
+) -> (Ty, Ty) {
+    use mojito_types::origin::{Mutability, Origin, SigMutability};
+    let declared = match signature.mutability {
+        SigMutability::BoolParam(_) => Mutability::Param(id),
+        _ => Mutability::Immutable,
+    };
+    (
+        reference_ty(
+            parameter,
+            (Origin::Param(id), declared),
+            signature.address_space.clone(),
+        ),
+        reference_ty(actual, lent, address_space),
+    )
+}
+
 /// `signatures` with each address space closed by `close`
 /// ([`close_ref_space`]).
 pub(super) fn close_ref_sigs(
@@ -3685,6 +3705,24 @@ enum CandidateOutcome {
 }
 
 const PARAM_LIST_ADDRESS: &str = "__param_list_address";
+
+/// The `ref` type over `referent` at `(origin, mutability)` in
+/// `address_space`.
+fn reference_ty(
+    referent: &Ty,
+    (origin, mutability): (
+        mojito_types::origin::Origin,
+        mojito_types::origin::Mutability,
+    ),
+    address_space: mojito_types::types::AddressSpaceSlot,
+) -> Ty {
+    Ty::from(TyKind::Ref(mojito_types::origin::RefTy {
+        referent: referent.clone(),
+        origin,
+        mutability,
+        address_space,
+    }))
+}
 
 /// Whether origin binder `id` of the declared list `binders` is one a call
 /// binds from its arguments: one its bracket (`explicit`) left open.

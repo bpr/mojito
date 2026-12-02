@@ -596,6 +596,7 @@ assets/ok/implicit_conversion_exact_source.mojo	-	ineligible	no-scalar-entry-sha
 assets/ok/implicit_conversion_in_application.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/implicit_conversion_own_parameters.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/implicit_conversion_raising.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/implicit_conversion_ref_own_origin.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/implicit_copy_last_use_forwards.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/implicit_copy_var_receiver_owned_once.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/implicit_value_parameter_conversion.mojo	-	ineligible	no-scalar-entry-shape
