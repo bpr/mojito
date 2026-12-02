@@ -5938,9 +5938,12 @@ pub fn bind_origin_params<S: std::hash::BuildHasher>(
             ..reference.clone()
         }
     };
+    // Each origin is substituted once, from `ty` itself: a binder is
+    // numbered by its slot alone, so a bound origin may name the caller's
+    // binder of the same number, which a second substitution would rebind.
     let recur = |ty: &Ty| bind_origin_params(ty, origins);
     let mapped = substitute_origin_params(ty, origins);
-    match mapped.kind() {
+    match ty.kind() {
         kind if let Some(reference) = kind.pointer_lit_ref() => {
             let element = recur(&reference.referent);
             match reference.origin.projection_base() {
@@ -5981,16 +5984,22 @@ pub fn bind_origin_params<S: std::hash::BuildHasher>(
             }
             .into()
         }
-        TyKind::Struct(name, args) => TyKind::Struct(
-            name.clone(),
-            args.iter()
-                .map(|argument| match argument {
-                    TyArg::Ty(inner) => TyArg::Ty(recur(inner)),
-                    other => other.clone(),
-                })
-                .collect(),
-        )
-        .into(),
+        TyKind::Struct(name, args) => {
+            let TyKind::Struct(_, mapped_args) = mapped.kind() else {
+                return mapped;
+            };
+            TyKind::Struct(
+                name.clone(),
+                args.iter()
+                    .zip(mapped_args)
+                    .map(|(argument, mapped)| match argument {
+                        TyArg::Ty(inner) => TyArg::Ty(recur(inner)),
+                        _ => mapped.clone(),
+                    })
+                    .collect(),
+            )
+            .into()
+        }
         TyKind::Tuple(elements) => TyKind::Tuple(elements.iter().map(recur).collect()).into(),
         TyKind::Func(func) => TyKind::Func(Box::new(func.map_types(recur))).into(),
         _ => mapped,
@@ -12391,5 +12400,41 @@ mod type_list_tests {
         )
         .into();
         assert_eq!(closed, expected);
+    }
+}
+
+#[cfg(test)]
+mod bind_origin_params_tests {
+    use super::*;
+    use crate::origin::{Mutability, Origin, OriginParamId, OriginSeg, RefTy};
+
+    fn reference(origin: Origin) -> Ty {
+        TyKind::Ref(RefTy {
+            referent: Ty::int(),
+            origin,
+            mutability: Mutability::Param(OriginParamId(2)),
+            address_space: AddressSpaceSlot::GENERIC,
+        })
+        .into()
+    }
+
+    #[test]
+    fn a_bound_origin_naming_the_same_slot_is_substituted_once() {
+        let interior =
+            Origin::Param(OriginParamId(2)).reprojected(&[OriginSeg::Interior("element".into())]);
+        let origins = HashMap::from([(2, interior.clone())]);
+        let bound = bind_origin_params(&reference(Origin::Param(OriginParamId(2))), &origins);
+        assert!(matches!(bound.kind(), TyKind::Ref(bound) if bound.origin == interior));
+        let nested = bind_origin_params(
+            &TyKind::Tuple(vec![reference(Origin::Param(OriginParamId(2)))]).into(),
+            &origins,
+        );
+        assert_eq!(
+            nested,
+            Ty::from(TyKind::Tuple(vec![bind_origin_params(
+                &reference(Origin::Param(OriginParamId(2))),
+                &origins
+            )]))
+        );
     }
 }

@@ -1982,15 +1982,15 @@ impl Site {
             DefaultedCallee::Declared(declaration) => bindings_of(
                 &callee,
                 declaration,
-                (&[], &call.param_arg_regs),
+                (&call.instantiated_args, &[]),
                 receiver.as_ref(),
                 caller,
             ),
             DefaultedCallee::Required(requirement) => {
                 let mut bound = passed_bindings(
                     &requirement.param_decls,
+                    &call.instantiated_args,
                     &[],
-                    &call.param_arg_regs,
                     &caller.constants,
                 );
                 bound.extend(requirement_self_bindings(

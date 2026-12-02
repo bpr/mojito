@@ -384,9 +384,10 @@ are in dependency order.
     slot.
   - The `measure` counters do not grow
     (`scripts/instantiation-report --check` in the nightly gate).
-- Residue: `inline_parametric` and `call_defaults.rs` still re-derive a
-  subscript accessor's value arguments from registers (R2671); a `ref
-  self` method's view construction records a deferred `mut=` (R2516).
+- Residue: `inline_parametric` and `call_defaults.rs` re-derived a
+  subscript accessor's value arguments from registers (R2671, landed); a
+  `ref self` method's view construction records a deferred `mut=`
+  (R2516).
 
 ### B3a. A call's conventions come from its callee (R2629)
 

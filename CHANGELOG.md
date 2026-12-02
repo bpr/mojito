@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `inline-parametric` and the default fill bind a subscript accessor's
+  compile-time parameters from the application the check recorded
+  (`MirSubscriptCall::instantiated_args`), as they bind a call's, instead
+  of re-deriving value arguments from operand registers. With the
+  pre-elaboration pipeline on, an accessor with a type parameter
+  (`Pointer.__getitem__[I]` under `Span.__getitem__`) now inlines.
+  `bind_origin_params` substitutes each origin once: an origin binder is
+  numbered by its slot, so a bound origin naming the caller's binder of
+  the same slot (`Span.origin` for `Pointer.origin`) was projected again
+  by each extra pass (R2671).
+
 - With the pre-elaboration pipeline off (`MOJITO_PRE_ELABORATION=0`), the
   elaborator erases an origin's `mut=` binder no argument decides, as it
   erases a struct instance's, instead of stopping on it unresolved: a

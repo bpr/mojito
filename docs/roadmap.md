@@ -62,27 +62,6 @@ R2625–R2640 stage that, in
 [`docs/call-application-plan.md`](call-application-plan.md), one entry per
 slice.
 
-- [ ] **R2671 A subscript's analysis-layer readers re-derive the
-  accessor's value arguments from its operand registers**
-
-  `MirSubscriptCall::instantiated_args` records the arguments the check
-  solved for a subscript's accessor (B1d of
-  `docs/call-application-plan.md`), and the elaborator binds from it
-  alone (R2628). `inline_parametric`'s `subscript_parameter_arguments`
-  and `call_defaults.rs`'s three `bindings_of` subscript sites still bind
-  the accessor's value binders from `param_arg_regs`, passing
-  `bindings_of` no application. Upstream's rewritten call carries the
-  application alone.
-  - Read the record at each site and delete the register-derived binding;
-    `remove-unused-params` already drops a removed binder's entry from
-    the record.
-  - Probe: `assets/ok/tuple_one_element.mojo` (`Tuple.__getitem_param__`),
-    `dunder_setitem.mojo`, and `parametric_setitem_store.mojo` with
-    `MOJITO_PRE_ELABORATION=1` and `=0`, whose output must not change.
-  - Found while landing R2628 (2026-11-27).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2167 With the pre-elaboration pipeline off, an intrinsic's
   immediate operand reaches Pliron as a load of a slot**
 

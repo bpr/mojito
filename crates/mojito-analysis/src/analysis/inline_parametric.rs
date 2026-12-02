@@ -196,8 +196,8 @@ use mojito_mir::mir::visit::{
 use mojito_mir::mir::{
     AddressedOperands, CleanSplice, Const, ConstructionTypes, FreshSplices, FuncRef, LoopLabel,
     MirBlock, MirCaptureAccess, MirClosureCapture, MirDeclarations, MirFunction,
-    MirFunctionDeclaration, MirInstr, MirParamArg, MirPlace, MirSubscriptArg, MirSubscriptCall,
-    MirTerm, OperandAddresses, Proj, Raises, Reg, RegionFrame, RegisterEnds, RegisterTable,
+    MirFunctionDeclaration, MirInstr, MirParamArg, MirPlace, MirSubscriptArg, MirTerm,
+    OperandAddresses, Proj, Raises, Reg, RegionFrame, RegisterEnds, RegisterTable,
     TypeConstructionError, UseMode, addressed_operand, addressed_receiver, callable_targets,
     callee_slots, construct_type_parameters, count_register_reads, dunder_method_call,
     erase_removed_operands, fresh_register, has_no_destructor, instruction_regions,
@@ -1267,12 +1267,7 @@ impl<'c> Inliner<'_, 'c> {
                 *dest,
                 Cow::Borrowed(accessor.target.as_str()),
                 subscript.as_ref()?.arguments(),
-                Cow::Owned(subscript_parameter_arguments(
-                    &self.function.reg_types,
-                    block,
-                    index,
-                    accessor,
-                )?),
+                Cow::Borrowed(accessor.instantiated_args.as_slice()),
                 &[][..],
                 Some(Receiver::Argument(*base)),
                 receiver_place.as_ref(),
@@ -4266,7 +4261,6 @@ fn instantiated<'c>(
         *ty = mojito_types::types::settle_symbolic_cast_pointers(ty);
     }
     walk_function_mut(&mut instantiation, &mut function).ok()?;
-    bind_reference_result_origins(&mut function.body, &instantiation.origins);
     construct_type_parameters(
         &mut function.body,
         &instantiation,
@@ -4529,39 +4523,6 @@ fn witness_of(
                 .flatten()
         })
         .map(str::to_string)
-}
-
-/// The compile-time arguments the subscript `call` at `index` of `block`
-/// passes its accessor's own value parameters: each the constant its
-/// register holds there, or the expression over the caller's binders it
-/// records, a literal index taking the value it materializes to at the
-/// parameter's `Int`; `None` when one is neither.
-fn subscript_parameter_arguments(
-    reg_types: &HashMap<u32, Ty>,
-    block: &MirBlock,
-    index: usize,
-    call: &MirSubscriptCall,
-) -> Option<Vec<TyArg>> {
-    let preceding = &block.instrs[run_start(block, index)..index];
-    call.param_arg_regs
-        .iter()
-        .map(|argument| {
-            match (
-                argument
-                    .value
-                    .and_then(|reg| defined_constant(reg_types, preceding, reg)),
-                &argument.expr,
-            ) {
-                (Some(Const::Int(value)), _) => Some(TyArg::value(CtValue::Int(*value))),
-                (Some(Const::IntLiteral(literal)), _) => literal
-                    .to_i64()
-                    .map(|value| TyArg::value(CtValue::Int(value))),
-                (Some(Const::Bool(value)), _) => Some(TyArg::value(CtValue::Bool(*value))),
-                (_, Some(expr)) => Some(TyArg::expr(expr.clone())),
-                _ => None,
-            }
-        })
-        .collect()
 }
 
 /// A subscript read's operands, as the call of its accessor passes them,
@@ -5456,34 +5417,6 @@ fn restated_owner_binders(owner: &[ParamDecl], decls: &[ParamDecl]) -> usize {
             .zip(decls)
             .all(|(owner, decl)| owner.id() == decl.id());
     if restated { owner.len() } else { 0 }
-}
-
-/// Bind the owner's origin binders `origins` in each reference result of
-/// `blocks`, as [`Instantiation::instantiate`] binds them in the
-/// destination's type: the type walk reaches a reference result's referent
-/// but not its origin.
-fn bind_reference_result_origins(block: &mut MirBlock, origins: &HashMap<u32, Origin>) {
-    if origins.is_empty() {
-        return;
-    }
-    for instruction in &mut block.instrs {
-        let reference = if let MirInstr::MethodCall {
-            reference_result: Some(reference),
-            ..
-        } = instruction
-        {
-            Some(&mut **reference)
-        } else {
-            instruction_subscript_call_mut(instruction)
-                .and_then(|call| call.reference_result.as_mut())
-        };
-        if let Some(reference) = reference {
-            reference.origin = reference.origin.substitute_params(origins);
-        }
-        for region in instruction_regions_mut(instruction) {
-            bind_reference_result_origins(region, origins);
-        }
-    }
 }
 
 /// The rewrite of a dependent type the substitution selected from a pack
