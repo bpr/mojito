@@ -249,6 +249,24 @@ impl Checker {
         })
     }
 
+    /// A static read bare through its struct (`S.inc`), as the bracket
+    /// [`Self::static_method_bracket`] finds binding none of its operands.
+    pub(in crate::checker) fn static_method_read<'e>(
+        &self,
+        expr: &'e Expr,
+    ) -> Option<StaticMethodBracket<'e>> {
+        let ExprKind::Member { object, field } = &expr.kind else {
+            return None;
+        };
+        let (owner, _) = self.static_method_owner(object, field)?;
+        Some(StaticMethodBracket {
+            receiver: object,
+            owner,
+            method: field,
+            arguments: Vec::new(),
+        })
+    }
+
     /// Type the bracket over a static read through its struct that
     /// [`Self::static_method_bracket`] found in `expr`.
     pub(in crate::checker) fn infer_static_method_bracket(

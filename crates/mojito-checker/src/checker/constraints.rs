@@ -3378,33 +3378,52 @@ impl Checker {
         )
     }
 
-    /// The module function the bracket `expr` specializes read as a
-    /// compile-time value (`comptime g = twice[4]`): its type at the bound
-    /// arguments and its symbol, upstream's `#kgen.func.symbol` of the
-    /// specialization. `None` when the bracket applies no module function
-    /// a nearer binding leaves visible.
+    /// The module function or static the bracket `expr` specializes read
+    /// as a compile-time value (`comptime g = twice[4]`, `comptime g =
+    /// S.twice[5]`), or the static it reads bare (`comptime g = S.inc`):
+    /// its type at the bound arguments and its symbol, upstream's
+    /// `#kgen.func.symbol` of the specialization. `None` when the bracket
+    /// applies no module function a nearer binding leaves visible, and no
+    /// static of a non-parametric struct, whose symbol names no struct
+    /// instance.
     pub(super) fn function_specialization_symbol(
         &self,
         expr: &Expr,
     ) -> Option<Result<(Ty, mojito_types::ct::FuncSymbolRef), TypeError>> {
-        let (name, arguments) = expr.bracket_application()?;
-        if !self.overload_sets.is_function(name)
-            || self.is_local_binding(name)
-            || self.local_comptime_value(name).is_some()
-            || !matches!(
-                self.lookup(name)?.kind(),
-                TyKind::Func(_) | TyKind::GenericFunc(_) | TyKind::Overload(_)
+        let bracket = self
+            .static_method_bracket(expr)
+            .or_else(|| self.static_method_read(expr));
+        let (source, arguments) = if let Some(bracket) = &bracket {
+            if !matches!(
+                self.static_method_owner(bracket.receiver, bracket.method),
+                Some((_, false))
+            ) {
+                return None;
+            }
+            (
+                super::CallableValueSource::Static {
+                    owner: &bracket.owner,
+                    method: bracket.method,
+                    receiver: &[],
+                },
+                std::borrow::Cow::Borrowed(&bracket.arguments[..]),
             )
-        {
-            return None;
-        }
-        let specialized = self.specialized_callable_value(
-            &expr.source_span(),
-            super::CallableValueSource::Binding(name),
-            &arguments,
-            None,
-            false,
-        );
+        } else {
+            let (name, arguments) = expr.bracket_application()?;
+            if !self.overload_sets.is_function(name)
+                || self.is_local_binding(name)
+                || self.local_comptime_value(name).is_some()
+                || !matches!(
+                    self.lookup(name)?.kind(),
+                    TyKind::Func(_) | TyKind::GenericFunc(_) | TyKind::Overload(_)
+                )
+            {
+                return None;
+            }
+            (super::CallableValueSource::Binding(name), arguments)
+        };
+        let specialized =
+            self.specialized_callable_value(&expr.source_span(), source, &arguments, None, false);
         specialized.transpose().map(|specialized| {
             specialized.map(|(ty, arguments, symbol)| {
                 (

@@ -308,6 +308,7 @@ assets/ok/comptime_simd_member_application.mojo	-	ineligible	no-scalar-entry-sha
 assets/ok/comptime_sized_scalar_constant.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_slice_application.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_static_call_contract.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/comptime_static_method_value.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_string_annotated_constant.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_string_value.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_struct_member_self_typed_init.mojo	-	ineligible	no-scalar-entry-shape

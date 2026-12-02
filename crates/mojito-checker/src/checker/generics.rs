@@ -1858,6 +1858,42 @@ impl Checker {
         Ok(Some((selected, instance_arguments, target)))
     }
 
+    /// The declared signature of the function `symbol` lowers to, the
+    /// generator a folded `#kgen.func.symbol` over it binds: a module
+    /// function's, or the overload of a non-parametric struct's static
+    /// (`S.get`) that lowers to it.
+    pub(super) fn function_symbol_signature(&self, span: &SourceSpan, symbol: &str) -> Option<Ty> {
+        if let Some(ty) = self.lookup(symbol) {
+            return Some(ty.clone());
+        }
+        let (owner, method) = mojito_symbol::symbol::split_method_symbol(
+            super::comptime_validation::overload_base(symbol),
+        )?;
+        let CallableValueCandidates {
+            callable, targets, ..
+        } = self
+            .callable_value_candidates(
+                span,
+                CallableValueSource::Static {
+                    owner,
+                    method,
+                    receiver: &[],
+                },
+                false,
+            )
+            .ok()??;
+        let candidates = match callable.kind() {
+            TyKind::Overload(candidates) => candidates.clone(),
+            _ => vec![callable],
+        };
+        candidates
+            .into_iter()
+            .zip(targets)
+            .find_map(|(candidate, target)| {
+                (target.as_deref() == Some(symbol)).then_some(candidate)
+            })
+    }
+
     /// The type an argument solves its parameter's binders from, before
     /// they are solved. A list, set, or dictionary display against a
     /// collection whose element (key, value) is one of `decls`' open binders

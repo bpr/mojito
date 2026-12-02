@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A `comptime` binding of a non-parametric struct's static, bare or
+  bracketed (`comptime a = S.inc`, `comptime g = S.twice[5]`), now folds to
+  the static's symbol as a module function's does, so a call through a
+  module binding calls the static. `g(2)` failed with "vm backend does not
+  support the built-in or callee 'g' yet", where the pin prints `10`
+  (R2644).
 - An initializer whose `out self` refines its result (`out self:
   Tally[IterableType.IteratorType[o].Element]`) now binds a declared
   `ref[o]` parameter's origin and `mut=` binder from the argument it lends,

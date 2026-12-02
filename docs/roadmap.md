@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2792**.
+Next free ID: **R2793**.
 
 ## Ordered Work
 
@@ -4748,6 +4748,11 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     Int: return f()`; the pin prints `5`.
   - Probe: the same static as a callable default (`f: def() thin -> Int
     = P[4].st`) and as a struct's callable argument (`S[P[4].st]`).
+  - Probe: a module `comptime g = P[1].twice[5]` over `struct P[k: Int]`
+    with `@staticmethod def twice[n: Int](x: Int) -> Int`, then `g(2)`,
+    fails with "vm backend does not support the built-in or callee 'g'
+    yet", where the pin prints `10`. A non-parametric struct's static
+    folds to its symbol (`function_specialization_symbol`).
   - Probe: a generic static at a `def[...] thin` value binder,
     `apply_value[Ops[5].mul](a)` over `struct Ops[k: Int]` with a static
     `mul[w: SIMDLength]`, fails with "untyped variable slot ('Ops')" where
@@ -6569,23 +6574,26 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2644 A `comptime` alias of a static method's specialization
-  cannot be called**
+- [ ] **R2792 A call through a module `comptime` holding a type-generic
+  specialization passes a by-address argument by value**
 
-  `comptime g = S.twice[5]` over `@staticmethod def twice[n: Int](x: Int)
-  -> Int`, then `g(2)`, fails with "vm backend does not support the
-  built-in or callee 'g' yet", where the pin prints `10`.
-  - Cause: the alias folds to no function symbol `folded_function_callee`
-    reads, so the call reaches MIR as a call of the alias's own name.
-  - Lever: fold a static method's specialization to its symbol
-    (`S.twice[5]`), as a module function's bracket folds.
-  - Probe: the shape above.
-  - Probe: `comptime g = S.get[_, 5]` over `@staticmethod def get[o:
-    ImmOrigin, n: Int](p: Pointer[Int, o]) -> Int`, then
-    `g(Pointer(to=y))` with `y = 2`, fails the same way; the pin prints
-    `7`.
-  - Related: R2153 (a struct's `comptime` member holding a function).
-  - Found while landing R2636 (2026-11-26).
+  `b(4)` over `comptime b = ident[Int]` and `def ident[T:
+  ImplicitlyCopyable](x: T) -> T` fails MIR verification ("argument 0 of
+  'ident' is received by address but passes a Int value"), where the pin
+  prints `4`.
+  - Cause: the check binds the call's arguments at the constant's
+    instance type (`def(Int) -> Int`), so it records `x` as a by-value
+    `read`. Upstream calls the generic function at its specialization,
+    where a `read x: T` is still received by address.
+  - Lever: the folded-constant branch of `infer_call`
+    (`checker/call_inference.rs`) retargets the call but keeps those
+    conventions. Bind them at the declared signature
+    (`function_symbol_signature`), as the direct `ident[Int](4)` does.
+  - A memory-only instance (`ident[String]`) and a local alias run.
+  - Probe: the program above.
+  - Probe: `comptime b = S.ident[Int]` over the same function as a
+    `@staticmethod` of `struct S`, then `b(4)`; the pin prints `4`.
+  - Found while landing R2644 (2026-12-02).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
