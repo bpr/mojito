@@ -1447,6 +1447,21 @@ impl Checker {
             .collect()
     }
 
+    /// The declared parameter types of the function the module constant
+    /// `name` folds to when it applies that function at compile-time
+    /// arguments (`comptime b = ident[Int]`), before their substitution.
+    fn folded_declared_params(&self, name: &str) -> Option<Vec<Ty>> {
+        if self.binding_scope(name) != Some(0) {
+            return None;
+        }
+        let function = self
+            .folded_function_callee(name)
+            .filter(|function| function.symbol != name && !function.is_bare())?;
+        self.function_symbol_signature(&function.symbol)?
+            .as_generic_func()
+            .map(|generic| generic.func.params.clone())
+    }
+
     /// Record a direct callable's runtime parameters for the call at `span`;
     /// a callable struct value records none.
     pub(super) fn record_call_parameter_names(&self, span: &SourceSpan, callee: &Ty) {
@@ -1750,6 +1765,13 @@ impl Checker {
         // A function type declares no origin binder: a callee over one is
         // a generator, whose call binds it in the one solve.
         let declared = params.clone();
+        // A call through a module constant applying a function at its
+        // compile-time arguments calls that function's specialization,
+        // whose declaration says which parameters it receives by address.
+        let addressed = self
+            .folded_declared_params(name)
+            .filter(|folded| folded.len() == params.len())
+            .unwrap_or_else(|| declared.clone());
         let mut score = 0;
         for (i, slot) in slots.iter().enumerate() {
             let arg = match slot {
@@ -1854,7 +1876,7 @@ impl Checker {
             span,
             &slots,
             &effective_conventions,
-            &self.declared_slots(&conventions, &declared, &params),
+            &self.declared_slots(&conventions, &addressed, &params),
             self.gathered_arguments(name, &overflow),
         );
         self.record_argument_borrows(
@@ -1870,7 +1892,7 @@ impl Checker {
             (span, name),
             (
                 &slots,
-                &declared,
+                &addressed,
                 &params,
                 &conventions,
                 &effective_conventions,

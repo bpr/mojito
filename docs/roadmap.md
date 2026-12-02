@@ -6608,29 +6608,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2792 A call through a module `comptime` holding a type-generic
-  specialization passes a by-address argument by value**
-
-  `b(4)` over `comptime b = ident[Int]` and `def ident[T:
-  ImplicitlyCopyable](x: T) -> T` fails MIR verification ("argument 0 of
-  'ident' is received by address but passes a Int value"), where the pin
-  prints `4`.
-  - Cause: the check binds the call's arguments at the constant's
-    instance type (`def(Int) -> Int`), so it records `x` as a by-value
-    `read`. Upstream calls the generic function at its specialization,
-    where a `read x: T` is still received by address.
-  - Lever: the folded-constant branch of `infer_call`
-    (`checker/call_inference.rs`) retargets the call but keeps those
-    conventions. Bind them at the declared signature
-    (`function_symbol_signature`), as the direct `ident[Int](4)` does.
-  - A memory-only instance (`ident[String]`) and a local alias run.
-  - Probe: the program above.
-  - Probe: `comptime b = S.ident[Int]` over the same function as a
-    `@staticmethod` of `struct S`, then `b(4)`; the pin prints `4`.
-  - Found while landing R2644 (2026-12-02).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2154 A local binding of an overload set keeps the overload type**
 
   `var k: def(Int) thin -> Int = f` over two `f` overloads stops natively

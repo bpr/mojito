@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A call through a module `comptime` holding a type-generic
+  specialization now passes its arguments as the specialization receives
+  them. `b(4)` over `comptime b = ident[Int]` and `def ident[T:
+  ImplicitlyCopyable](x: T) -> T`, or over `comptime b = S.ident[Int]` of
+  a static method, failed MIR verification ("argument 0 of 'ident' is
+  received by address but passes a Int value"); both print `4`, as at the
+  pin (R2792).
 - A compile-time application now binds its callee's origin `mut=`
   binders, at the value the call solved, as upstream's application binds
   the whole parameter list. `comptime r = reads(4)` over `def
