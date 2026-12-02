@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2802**.
+Next free ID: **R2805**.
 
 ## Ordered Work
 
@@ -3188,34 +3188,93 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
-- [ ] **R2498 `Origin._get_owned_interior` is a checker spelling, not
-  upstream's declared comptime member, so its tag must be a literal**
+- [ ] **R2802 An interior origin's tag cannot name a `StringLiteral`
+  parameter**
 
-  Upstream declares `comptime _get_owned_interior[name: StringLiteral] =
-  Origin[_mlir_origin=#lit.interior.origin<…, name.value>]()` on
-  `Origin`, where the checker recognizes only the spelling
-  `base._get_owned_interior["tag"]` (`interior_origin_syntax`,
-  `checker/origins/sig.rs`).
-  - `OriginSeg::Interior` (`mojito-types/origin.rs`) holds a closed
-    `String`, so a tag naming a
-    `StringLiteral` parameter has no form to substitute at the call.
+  Upstream's `_get_owned_interior[name]` tags its interior with
+  `name.value`, a parameter the call substitutes, where
+  `OriginSeg::Interior` (`mojito-types/origin.rs`) holds a closed
+  `String`.
   - Probe: `def g[name: StringLiteral, o: Origin](p: Pointer[Int, _]) ->
-    ref[o._get_owned_interior[name]] Int` is "Undefined variable 'o'";
-    the pin checks the signature.
-  - Probe: `comptime r = o._get_owned_interior["a"]` in `def f[o:
-    Origin]()` is "type 'Origin[_]' has no field '_get_owned_interior'";
-    the pin accepts it.
-  - Probe: declare upstream's `Pointer._get_ref_with_unsafe_interior_origin[
-    name, base_origin]` verbatim in `std/memory/pointer.mojo`. Then
-    `ref r = p._get_ref_with_unsafe_interior_origin["element",
-    origin_of(l)]()` over `p = l.unsafe_ptr()` prints `1`, and after `r =
-    10` and `r += 5`, `l[0]` and `r` print `15 15`, as at the pin. An
-    `l.append(2)` before a read of `r` rejects as "use of invalidated
-    interior reference".
-  - `_subtree` is the same kind of spelling, a declared member upstream.
-  - Its first session plans it and files the slices.
-  - Found while landing R2478 (2026-11-22).
+    ref[o._get_owned_interior[name]] Int`, with an `abort` body, is
+    "Undefined variable 'o'". The pin checks it.
+  - Probe: at the pin, `ref r = g["element", origin_of(l)](l.unsafe_ptr())`
+    over a `List` `l`, then `l.append(2)` before `print(r)`, is "use of
+    invalidated interior reference 'l["element"]'". Without the append it
+    checks.
+  - The type-argument form (`-> Span[Int, o._get_owned_interior[name]]`)
+    already checks under an explicit bracket and stales as at the pin.
+  - Lever: a symbolic tag holds the `StringLiteral` parameter expression,
+    as `LitOriginMut::Expr` holds a `Bool` one.
+  - Every rewrite of a cast mutability then rewrites tags too:
+    `Origin::try_map_cast_mutability` and `any_cast_mutability`, whose
+    callers are `rewrite_tyargs` and its predicates in `types.rs` and
+    mono's `closed_cast_origin` (`native/mono/symbolic.rs`).
+  - In a `ref[...]` contract (`lower_ref_sig`, `origins/sig.rs`) the tag
+    names its binder by index, as `SigMutability::BoolParam` does, and the
+    call substitutes it where `substitute_sig_origin` projects the path
+    (`origins/subst.rs`).
+  - MIR text writes and reads a symbolic tag (`mir/text/write.rs`,
+    `mir/text/parse/origins.rs`).
+  - Found while landing R2478 (2026-11-22). Planned from R2498.
   - Depends on nothing.
+  - Model: Fable, Not Planned.
+
+- [ ] **R2803 `Origin._get_owned_interior` and `Origin._subtree` are
+  checker spellings, not `std.origin`'s declared comptime members**
+
+  Upstream declares both on `Origin`, as `Origin` values built from
+  `#lit.interior.origin<Self._mlir_origin, name.value>` and
+  `#lit.origin.subtree<Self._mlir_origin>`, each typed as its base. The
+  checker recognizes `base._get_owned_interior["tag"]` and `base._subtree`
+  by their spelling instead.
+  - The recognizers are `interior_origin_syntax` and
+    `subtree_origin_syntax` (`origins/sig.rs`), called at eleven sites in
+    `origins/sig.rs`, `origins/subst.rs`, and `origins/binders.rs`.
+  - Declaring both verbatim in `stdlib/std/origin/__init__.mojo` fails
+    packaging with "the origin attribute '#lit.interior.origin<{},{}>:{}'
+    is outside the subset" (`lit_origin_attribute_in`,
+    `origins/binders.rs`).
+  - Lever: read the two attributes as `origin_method_cast` reads
+    `unsafe_mut_cast`'s `#lit.origin.mutcast`. A member use then resolves
+    through the declaration, and the two recognizers retire.
+  - Probe: `comptime r = o._get_owned_interior["a"]` in `def f[o:
+    Origin]()` is "type 'Origin[mut]' has no field '_get_owned_interior'".
+    `comptime r = o._subtree` there is "... no field '_subtree'". The pin
+    prints `ok` for both.
+  - Probe: `comptime Elem[origin: Origin] =
+    origin._get_owned_interior["element"]` as a `-> Span[Int, Elem[o]]`
+    result is "type mismatch for type annotation: expected a type, found a
+    value". At the pin, `l.append(2)` before a use of the result is "use
+    of invalidated interior reference 'l["element"]'".
+  - Probe: the same alias as a struct member (upstream's
+    `List._InteriorOrigin`), read as `H[Int]._InteriorOrigin[o]`, fails
+    the same way. If it has its own cause, file it separately.
+  - Found while landing R2478 (2026-11-22). Planned from R2498.
+  - Depends on R2802 (the declaration's tag is its `name` binder).
+  - Model: Fable, Not Planned.
+
+- [ ] **R2804 `Pointer._get_ref_with_unsafe_interior_origin[name,
+  base_origin]` is not declared**
+
+  Upstream's collections vend element references through it (`Deque`,
+  `Dict`, `LinkedList`, `Optional`, `Variant`, `OwnedPointer`, `String`).
+  The bundled library declares no such method, so the call is
+  "compile-time parameter arguments are not supported here".
+  - At the pin, a pointer cast to an interior origin is "use of a
+    never-initialized interior reference", so this method is the only way
+    a body vends an interior reference.
+  - Probe: declare it verbatim in `stdlib/std/memory/pointer.mojo`. Then
+    `ref r = p._get_ref_with_unsafe_interior_origin["element",
+    origin_of(l)]()` over `p = l.unsafe_ptr()`, for a `List` `l`, prints
+    `1`. After `r = 10` and `r += 5`, `r` and `l[0]` print `15` and `15`,
+    as at the pin.
+  - Probe: `l.append(2)` before `print(r)` is "use of invalidated interior
+    reference 'l["element"]'" at the pin. So is `print(l[0], r)`, whose
+    `l[0]` invalidates `r` first.
+  - Found while landing R2478 (2026-11-22). Planned from R2498.
+  - Depends on R2802 (the result's tag is `name`), R2803 (the body's
+    `comptime res_origin = base_origin._get_owned_interior[name]`).
   - Model: Fable, Not Planned.
 
 - [ ] **R2499 A pointer over a place below a `ref` parameter of inferred
@@ -3274,7 +3333,7 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     No probe observes it until `unsafe_origin_cast`'s
     `Origin[mut=Self.mut]` is enforced (R1215). Found while landing R2654.
   - Found while landing R2478 (2026-11-22).
-  - Depends on R2498 (the second probe's tag).
+  - Depends on R2802 (the second probe's tag), R2804 (the first overload).
   - Model: Fable, Not Planned.
 
 - [ ] **R2384 A named origin whose `mut` is symbolic is rejected**
