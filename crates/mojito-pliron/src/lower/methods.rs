@@ -55,13 +55,6 @@ impl FnLowering<'_> {
         resolved: Option<&str>,
         args: &[Reg],
     ) -> Result<(), PlironError> {
-        // A pointer's rule members dispatch to runtime intrinsics; a member
-        // the elaborator resolved to a declared body (`write_to`) calls it.
-        if self.func.reg_types.get(&recv.0).is_some_and(Ty::is_pointer)
-            && resolved.is_none_or(|symbol| !self.signatures.contains_key(symbol))
-        {
-            return self.lower_pointer_method(ctx, dest, recv, method, args);
-        }
         // The struct-to-literal bridge (the VM's `string_struct_literal`):
         // the declared stub body must never execute, and the bridged bytes
         // would need an owner the literal value model cannot record — the
@@ -77,30 +70,6 @@ impl FnLowering<'_> {
                 .is_some_and(|(name, _)| mojito_symbol::symbol::is_stdlib_string_struct(name))
         {
             return Err(self.unsupported_reg("String struct-to-literal bridge".into(), dest));
-        }
-        // `Sized` spelled on a specialized pack's storage: it has no nominal
-        // struct to resolve the method onto, so the static count answers it.
-        if resolved.is_none()
-            && method == "__len__"
-            && args.is_empty()
-            && let Some(TyKind::Tuple(elements) | TyKind::RuntimePack(elements)) =
-                self.func.reg_types.get(&recv.0).map(Ty::kind)
-        {
-            let length = self.int_constant(ctx, elements.len() as i64);
-            self.reg_values.insert(dest.0, length);
-            return Ok(());
-        }
-        // An unresolved scalar-receiver rounding dunder is the VM's
-        // non-struct intrinsic dispatch (`builtin_round_dir`), an integer
-        // literal's included; a struct receiver with its own method arrives
-        // resolved instead.
-        if resolved.is_none()
-            && matches!(method, "__floor__" | "__ceil__" | "__trunc__")
-            && args.is_empty()
-            && let Some(recv_ty) = self.func.reg_types.get(&recv.0).cloned()
-            && (recv_ty.is_int() || recv_ty.is_uint() || recv_ty.is_float64())
-        {
-            return self.lower_round_dir(ctx, dest, recv, &recv_ty, method);
         }
         let Some(resolved) = resolved else {
             let receiver = self.func.reg_types.get(&recv.0).map_or_else(

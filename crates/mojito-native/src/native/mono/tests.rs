@@ -425,6 +425,42 @@ fn value_constructor_literal_arguments_bind_against_the_receiver_solution() {
     );
 }
 
+/// An owned collector's specialized pack storage, upstream's owned
+/// `VariadicPack`, answers `__len__` with its closed element count.
+#[test]
+fn owned_pack_len_folds_to_its_element_count() {
+    let source = "def count[*Ts: Movable](var *args: *Ts) -> Int:\n\
+                  \x20   return len(args)\n\
+                  \n\
+                  def main():\n\
+                  \x20   print(count(1, \"a\", True))\n";
+    let specialized = specialized_main(source);
+    let (_, count) = specialized
+        .program
+        .functions
+        .iter()
+        .find(|(name, _)| name.starts_with("count$mono"))
+        .expect("`count` must be specialized");
+    let instrs = nested_instructions(&count.body);
+    assert!(
+        !instrs.iter().any(|instruction| matches!(
+            instruction,
+            MirInstr::MethodCall { method, .. } if method == "__len__"
+        )),
+        "the pack's `__len__` must not stay a method call"
+    );
+    assert!(
+        instrs.iter().any(|instruction| matches!(
+            instruction,
+            MirInstr::Const {
+                k: Const::Int(3),
+                ..
+            }
+        )),
+        "the pack's length must be the constant 3"
+    );
+}
+
 #[test]
 fn nominal_len_inlines_the_library_overload_to_a_resolved_dunder_call() {
     let source = "@fieldwise_init\n\

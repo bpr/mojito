@@ -176,6 +176,18 @@ pub(super) fn verify_concrete_program(program: &MirProgram, errors: &mut Vec<Str
                     func.0
                 ));
             }
+            if let MirInstr::MethodCall {
+                method,
+                resolved: Some(resolved),
+                ..
+            } = instruction
+                && !defined.contains(resolved.as_str())
+            {
+                errors.push(format!(
+                    "MIR function '{name}' calls `{resolved}` as its method `{method}`, \
+                     which no program function is"
+                ));
+            }
         }
     }
     for declaration in &program.declarations.structs {
@@ -417,6 +429,13 @@ fn concrete_instruction(
         } => errors.push(format!(
             "{head} keeps the drop `{}` naming `{destructor}` in elaborated MIR",
             instruction_mnemonic(instruction)
+        )),
+        MirInstr::MethodCall {
+            method,
+            resolved: None,
+            ..
+        } => errors.push(format!(
+            "{head} keeps the method call `{method}` with no resolved method in elaborated MIR"
         )),
         MirInstr::ConstructTypeParam { param, .. } => errors.push(format!(
             "{head} constructs compile-time parameter `{}` in elaborated MIR",
@@ -1282,6 +1301,34 @@ mod tests {
             found
                 .iter()
                 .any(|finding| finding.contains("keeps the ordering")),
+            "{found:?}"
+        );
+    }
+
+    /// A method call in an instance names the method it runs: no backend
+    /// answers a method by name.
+    #[test]
+    fn concrete_rejects_an_unresolved_method_call() {
+        let unresolved = |call: &mut MirInstr| {
+            if let MirInstr::MethodCall { resolved, .. } = call {
+                *resolved = None;
+            }
+        };
+        let mut call = super::super::scope::tests::method_call(Ty::int(), Vec::new(), Vec::new());
+        let resolved = concrete_findings_of(call.clone());
+        assert!(
+            !resolved
+                .iter()
+                .any(|finding| finding.contains("no resolved method")),
+            "{resolved:?}"
+        );
+        unresolved(&mut call);
+        let found = concrete_findings_of(call);
+        assert!(
+            found
+                .iter()
+                .any(|finding| finding
+                    .contains("keeps the method call `get` with no resolved method")),
             "{found:?}"
         );
     }

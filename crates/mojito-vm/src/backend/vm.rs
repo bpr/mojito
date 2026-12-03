@@ -1283,30 +1283,17 @@ fn pointer_valued(structs: &HashMap<String, StructDef>, ty: &Ty) -> bool {
         })
 }
 
+/// The type of a byte (`UInt8`), which a byte buffer holds.
+fn byte_ty() -> Ty {
+    mojito_types::types::canonical_simd_ty(mojito_ast::ast::Dtype::UInt8, 1)
+}
+
 /// `value` as the destination type `ty` holds it: a frame or compile-time
 /// handle in a pointer-valued destination ([`pointer_valued`]) is a place
 /// pointer, and one in a reference destination is a reference, as
 /// upstream's `lit.ref.to_pointer` and `lit.ref.from_pointer` retype one
 /// address between `!kgen.pointer` and `!lit.ref`. A conversion between two
 /// references is the identity.
-/// The pointee a `Pointer.__int__` receiver of type `receiver` addresses.
-fn receiver_pointee(receiver: Option<&Ty>) -> Result<&Ty, RuntimeError> {
-    receiver
-        .map(peel_references)
-        .and_then(crate::runtime::address_pointee)
-        .ok_or_else(|| {
-            RuntimeError::TypeError(format!(
-                "Pointer.__int__ reads a receiver of no pointer type ({})",
-                receiver.map_or_else(|| "untyped".to_string(), ToString::to_string)
-            ))
-        })
-}
-
-/// The type of a byte (`UInt8`), which a byte buffer holds.
-fn byte_ty() -> Ty {
-    mojito_types::types::canonical_simd_ty(mojito_ast::ast::Dtype::UInt8, 1)
-}
-
 fn address_as(structs: &HashMap<String, StructDef>, value: Value, ty: Option<&Ty>) -> Value {
     match (value, ty) {
         (

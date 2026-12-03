@@ -3391,7 +3391,9 @@ impl<'a> Specializer<'a> {
                     self.apply_nested_generator(owner, &mut func.0, instantiated_args)?;
                 }
             }
-            if let Some(folded) = folded_literal_operator(instruction, &function.reg_types) {
+            if let Some(folded) = folded_literal_operator(instruction, &function.reg_types)
+                .or_else(|| pack_storage_length(instruction, &function.reg_types))
+            {
                 *instruction = folded;
                 continue;
             }
@@ -5355,6 +5357,36 @@ fn names_instance_of(arg: &ParamExpr, owner: &str) -> bool {
             .is_some_and(|(name, _)| nominal_template(name) == owner),
         _ => false,
     }
+}
+
+/// The constant a `__len__` call on pack storage is: an owned collector's
+/// specialized storage stands in for upstream's owned `VariadicPack`
+/// (R2197), whose `__len__` is `Self.Ts.length`, so the call is the closed
+/// element count, as the pin's elaborated body is.
+fn pack_storage_length(instruction: &MirInstr, reg_types: &HashMap<u32, Ty>) -> Option<MirInstr> {
+    let MirInstr::MethodCall {
+        dest,
+        recv,
+        method,
+        args,
+        raises: None,
+        ..
+    } = instruction
+    else {
+        return None;
+    };
+    if method != "__len__" || !args.is_empty() {
+        return None;
+    }
+    let (TyKind::Tuple(elements) | TyKind::RuntimePack(elements)) =
+        peel_refs(reg_types.get(&recv.0)?).kind()
+    else {
+        return None;
+    };
+    Some(MirInstr::Const {
+        dest: *dest,
+        k: Const::Int(i64::try_from(elements.len()).ok()?),
+    })
 }
 
 /// Whether an operator on a receiver of `ty` calls its declared dunder: a

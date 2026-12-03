@@ -253,23 +253,6 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2729 A method call may reach a backend with no resolved method**
-
-  `__len__` on a specialized pack's storage, the rounding dunders on a
-  scalar, and a pointer's `copy` and `__int__` arrive as `call.method`
-  with `resolved: None`, which `INTRINSIC_METHODS` and each backend answer
-  by name.
-  - The lever: the elaborator resolves each. A pack's `__len__` is its
-    constant count, the rounding dunders call `SIMD`'s declared members,
-    and `copy` and `__int__` call `Pointer`'s.
-  - Sites: `vm/invoke.rs` (5), `vm/frames.rs` (1), `vm/exec.rs` (1),
-    `vm/builtins.rs` (`INTRINSIC_METHODS`, deleted); Pliron
-    `lower/methods.rs` (2), `lower/builtins.rs` (1).
-  - Concrete verification rejects an unresolved `call.method`.
-  - Depends on R2727, which removes `free` and `unsafe_free` from the
-    list first.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2730 Concrete MIR keeps method calls, which upstream does not
   have**
 
@@ -10934,6 +10917,11 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     upstream-shaped `Tuple.__init__`'s `Pointer(to=self[idx])` writes
     store each element, pointers included, on both backends.
   - `VariadicPack.__deinit__` then destroys the elements last to first.
+  - The elaborator's `pack_storage_length` (`mono/specializer.rs`), which
+    folds the stand-in's `__len__` to its count, goes too: `len(args)`
+    calls the owned `VariadicPack`'s declared `__len__`.
+    Probe: `pack_template_served.mojo` and
+    `pack_drop_names_element_destructors.mojo` keep their output.
   - Probe: `owned_pack_destroyed_in_reverse.mojo`,
     `pack_constructor_spread_served.mojo`, `pack_struct_getitem.mojo`,
     `tuple_one_element.mojo`, and `tuple_move_runs_element_moves.mojo`

@@ -1267,52 +1267,38 @@ impl VmBackend {
                 let reg_types = &prog.mir.functions[function].1.reg_types;
                 let (recv_val, receiver_ty, receiver_operand) =
                     self.receiver_operand(prog, function, (frame_id, regs, vars), *recv)?;
-                // A place pointer is a reference handle here, and its
-                // trait-dispatched `copy` is the handle, not its pointee's.
-                let pointer_copy = method == "copy"
-                    && resolved.is_none()
-                    && args.is_empty()
-                    && reg_types.get(&recv.0).is_some_and(Ty::is_pointer);
-                if pointer_copy {
-                    regs[dest.0 as usize] = recv_val;
-                } else {
-                    // A builtin method formats its operands by runtime
-                    // shape, so a held struct operand passes as its box.
-                    let mut operand = |register: &Reg| {
-                        prog.boxed(
-                            self.call_operand(prog, function, (frame_id, regs, vars), *register),
-                            reg_types.get(&register.0),
-                        )
-                    };
-                    let argv: Vec<Value> = args.iter().map(&mut operand).collect();
-                    let result = self.method_call(
-                        prog,
-                        MethodInvocation {
-                            receiver: recv_val,
-                            receiver_ty,
-                            method,
-                            resolved_name: resolved.as_deref(),
-                            result_adapter: result_adapter.as_deref().map(|adapter| {
-                                ResultAdapter {
-                                    kind: adapter.kind,
-                                    constructor: adapter.constructor.as_deref(),
-                                    ty: reg_types.get(&dest.0),
-                                }
-                            }),
-                            arguments: argv,
-                            receiver_operand,
-                        },
-                        CallerFrame {
-                            id: frame_id,
-                            function: caller_function,
-                            registers: regs,
-                            variables: vars,
-                        },
-                    )?;
-                    let target = prog.mir.functions[function].1.reg_types.get(&dest.0);
-                    regs[dest.0 as usize] =
-                        self.materialize_checked_result(prog, result, target)?;
-                }
+                // A held struct operand passes as its box.
+                let mut operand = |register: &Reg| {
+                    prog.boxed(
+                        self.call_operand(prog, function, (frame_id, regs, vars), *register),
+                        reg_types.get(&register.0),
+                    )
+                };
+                let argv: Vec<Value> = args.iter().map(&mut operand).collect();
+                let result = self.method_call(
+                    prog,
+                    MethodInvocation {
+                        receiver: recv_val,
+                        receiver_ty,
+                        method,
+                        resolved_name: resolved.as_deref(),
+                        result_adapter: result_adapter.as_deref().map(|adapter| ResultAdapter {
+                            kind: adapter.kind,
+                            constructor: adapter.constructor.as_deref(),
+                            ty: reg_types.get(&dest.0),
+                        }),
+                        arguments: argv,
+                        receiver_operand,
+                    },
+                    CallerFrame {
+                        id: frame_id,
+                        function: caller_function,
+                        registers: regs,
+                        variables: vars,
+                    },
+                )?;
+                let target = prog.mir.functions[function].1.reg_types.get(&dest.0);
+                regs[dest.0 as usize] = self.materialize_checked_result(prog, result, target)?;
             }
             MirInstr::PointerStorageTake {
                 dest,

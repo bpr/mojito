@@ -354,8 +354,8 @@ impl VmBackend {
     /// method's function: the receiver enters by the rule
     /// [`Self::method_call`] applies, and the call's result adapter runs
     /// when the frame returns. `None` leaves the call to the synchronous
-    /// path: an intrinsic receiver (a place pointer's `copy`, a pack, a
-    /// heap pointer) and a by-value receiver its method writes back.
+    /// path: a pointer receiver and a by-value receiver its method writes
+    /// back.
     #[allow(clippy::too_many_lines, reason = "TODO: split this pass")]
     fn prepare_method_call(
         &mut self,
@@ -375,15 +375,6 @@ impl VmBackend {
         else {
             return Ok(None);
         };
-        let reg_types = &prog.mir.functions[caller.function].1.reg_types;
-        let receiver_ty = reg_types.get(&recv.0);
-        let pointer_copy = method == "copy"
-            && resolved.is_none()
-            && args.is_empty()
-            && receiver_ty.is_some_and(Ty::is_pointer);
-        if pointer_copy {
-            return Ok(None);
-        }
         let (raw, receiver_ty, receiver_operand) = self.receiver_operand(
             prog,
             caller.function,
@@ -400,7 +391,7 @@ impl VmBackend {
         };
         let owner = match &receiver {
             Value::Struct { name, .. } => name.clone(),
-            Value::Tuple(_) | Value::Pointer { .. } | Value::PlacePointer { .. } => {
+            Value::Pointer { .. } | Value::PlacePointer { .. } => {
                 return Ok(None);
             }
             _ => match resolved
@@ -423,6 +414,7 @@ impl VmBackend {
         };
         let definition = &prog.mir.functions[index].1;
         let returns_reference = definition.returns_reference;
+        let reg_types = &prog.mir.functions[caller.function].1.reg_types;
         let mut operand = |register: &Reg| {
             prog.boxed(
                 self.call_operand(

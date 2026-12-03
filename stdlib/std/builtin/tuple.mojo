@@ -74,7 +74,7 @@ struct Tuple[*Ts: Movable](
 
     @inline(.nodebug)
     def __len__(self) -> Int:
-        return len(self.storage)
+        return Self.__len__()
 
     @always_inline("builtin")
     @staticmethod

@@ -938,20 +938,6 @@ pub fn builtin_convert(target: ScalarConversion, v: Value) -> Result<Value, Runt
     }
 }
 
-/// `__floor__`/`__ceil__`/`__trunc__` on an `Int` or `UInt` receiver that
-/// reaches them by name (a `SIMD`'s are its declared members): the value
-/// is already whole.
-pub fn builtin_round_dir(method: &str, v: &Value) -> Result<Value, RuntimeError> {
-    match v {
-        Value::Int(_) | Value::UInt(_) => Ok(v.clone()),
-        other => Err(RuntimeError::TypeError(format!(
-            "{}() expects an integer literal, got {}",
-            method,
-            type_name(other)
-        ))),
-    }
-}
-
 /// Read lane `i` of a SIMD as a width-1 SIMD (scalar) of the same dtype — the
 /// shared core of `v[i]` reads and SIMD-lane read-modify-write.
 ///

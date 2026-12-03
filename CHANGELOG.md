@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- Every method call in concrete MIR names the program function it runs,
+  and concrete verification rejects one with no resolved method or naming
+  no function. `Tuple.__len__(self)` is upstream's `Self.__len__()`, and
+  the elaborator folds `len` of an owned `var *args: *Ts` pack to its
+  element count. The VM's `INTRINSIC_METHODS` table and both backends'
+  by-name answers for a pack's `__len__`, an integer's rounding dunders,
+  and a pointer's `copy` and `__int__` are gone (R2729).
+
 - Every `call` in concrete MIR names a program function, as upstream's
   `kgen.call` names a `kgen.func`, and concrete verification rejects one
   that does not. `std.os.abort(message)` is a body over an

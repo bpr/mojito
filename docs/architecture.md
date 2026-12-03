@@ -4526,8 +4526,8 @@ resolves to its declared body through
 `declared_receiver_member`, and a construction by any other keyword
 (`_mlir_value=`, `unsafe_from_address=`, the synthesized `copy=`) is an
 overload resolution over the declared initializers, both running the
-declared body on both backends, while the rule members keep the VM's and
-Pliron's intrinsic paths. A cast's result carries the origin its checked
+declared body on both backends; neither backend answers a pointer
+method by name. A cast's result carries the origin its checked
 type names, which `aggregate_origins` and the MIR loan facts read from the
 call's type, not an adjustment; the `_mlir_value` field read lowers to
 `pointer.convert` by its object's type, as the store does.
@@ -9839,7 +9839,13 @@ or SIMD storage type, or `Bool`, never a pointer, a string, or a struct;
 as upstream's `kgen.call` names a `kgen.func`: the runtime services a
 library body needs (`std.os.abort`'s report and trap, `_write_float`'s
 digits) are `external_call`s, and `len`, `range`, `abs`, `min`, `max`,
-and `input` are library functions with no checker builtin beside them. The passes that ask what an op
+and `input` are library functions with no checker builtin beside them.
+It refuses a `call.method` with no resolved method, or one naming no
+program function, too, so neither backend answers a method by name: a
+`Tuple`'s `__len__(self)` is upstream's `Self.__len__()`, and the
+elaborator folds a `__len__` on an owned collector's specialized pack
+storage, the stand-in for upstream's owned `VariadicPack` (R2197), to its
+element count (`pack_storage_length`). The passes that ask what an op
 does to memory read `mir::core::effects`: `cse::free_of_effects`,
 `hoist-trivial-invariants`' speculatability, and `copy_calls::writes_nothing`.
 So `struct.create`, as upstream's `kgen.struct.create`, is pure: `cse`

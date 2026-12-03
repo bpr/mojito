@@ -186,7 +186,6 @@ mod abi;
 mod arith;
 mod atomics;
 mod binops;
-mod builtins;
 mod calls;
 mod closures;
 mod consts;

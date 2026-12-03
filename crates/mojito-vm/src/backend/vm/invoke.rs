@@ -139,10 +139,9 @@ impl VmBackend {
         Ok(std::iter::once(receiver.clone()).chain(bound).collect())
     }
 
-    /// Dispatch a method call. Nominal values resolve to their mangled
-    /// `Type.method` function, which binds a by-address receiver as the
-    /// reference its operand is; only primitive and compiler-private storage
-    /// kinds retain intrinsic branches.
+    /// Dispatch a method call to the declared member the elaborator
+    /// resolved, which binds a by-address receiver as the reference its
+    /// operand is.
     #[allow(clippy::too_many_lines, reason = "TODO: split this pass")]
     pub(super) fn method_call(
         &mut self,
@@ -166,23 +165,9 @@ impl VmBackend {
             variables: vars,
         } = frame;
         // A receiver read out of a `ref`-typed field arrives as a reference
-        // handle: dispatch on its referent.
-        // `Pointer`'s rule members, which its declaration does not declare
-        // yet, run on the address a held pointer is. Any other held struct
-        // receiver dispatches as its box, which the method's frame entry
-        // unboxes.
-        let pointer_rule = resolved.is_none()
-            && method == "__int__"
-            && receiver_ty
-                .map(peel_references)
-                .is_some_and(|ty| ty.kind().is_pointer_layout());
-        let recv = if pointer_rule {
-            if matches!(recv, Value::Ref { .. }) {
-                self.read_reference(&recv, frame_id, vars)?
-            } else {
-                recv
-            }
-        } else if prog.held_field(receiver_ty).is_some() {
+        // handle: dispatch on its referent. A held struct receiver
+        // dispatches as its box, which the method's frame entry unboxes.
+        let recv = if prog.held_field(receiver_ty).is_some() {
             prog.boxed(recv, receiver_ty)
         } else if matches!(recv, Value::Ref { .. }) {
             let referent = self.read_reference(&recv, frame_id, vars)?;
@@ -191,8 +176,9 @@ impl VmBackend {
             recv
         };
         // The declared struct whose method the call runs: a struct value's
-        // own, and for a value the VM holds as a builtin (a `SIMD` or a
-        // `Bool`), the owner of the declared member the elaborator selected.
+        // own, and for a value the VM holds as a builtin (a `SIMD`, a
+        // `Bool`, a `Pointer`), the owner of the declared member the
+        // elaborator selected. Concrete MIR resolves every method call.
         let declared_owner = match &recv {
             Value::Struct { name, .. } => Some(name.clone()),
             _ => resolved
@@ -200,130 +186,87 @@ impl VmBackend {
                 .and_then(mojito_symbol::symbol::split_method_symbol)
                 .map(|(owner, _)| owner.to_string()),
         };
-        // `Floorable`/`Ceilable`/`Truncable` on a whole number; a struct with
-        // its own implementation still dispatches to its method below.
-        if declared_owner.is_none()
-            && matches!(method, "__floor__" | "__ceil__" | "__trunc__")
-            && args.is_empty()
-        {
-            return crate::runtime::builtin_round_dir(method, &recv);
-        }
-        match &recv {
-            // A specialized pack's storage answers `Sized` where it stands:
-            // `b.__len__()` is the element count `len(b)` reads, and the
-            // clone has no nominal Tuple to lower the spelling onto.
-            Value::Tuple(items) if method == "__len__" && args.is_empty() => {
-                Ok(Value::Int(items.len() as i64))
-            }
-            Value::Tuple(_) => Err(RuntimeError::Unsupported(format!(
-                "vm: internal tuple-pack storage has no runtime method '{method}'; public Tuple methods require nominal lowering"
-            ))),
-            // `Pointer`'s rule method `__int__()` is the synthetic address,
-            // which a place pointer also has. A member the elaborator
-            // resolved to a declared body (`write_to`) runs that body
-            // instead.
-            Value::Pointer { allocation, offset } if declared_owner.is_none() => match method {
-                "__int__" if args.is_empty() => Ok(Value::Int(crate::runtime::pointer_address(
-                    *allocation,
-                    *offset,
-                    self.element_stride(prog, receiver_pointee(receiver_ty)?)?,
-                ))),
-                _ => Err(RuntimeError::Unsupported(format!(
-                    "vm: Pointer has no method '{method}'"
-                ))),
-            },
-            Value::PlacePointer {
-                frame,
-                slot,
-                projection,
-            } if method == "__int__" && args.is_empty() => Ok(Value::Int(self.place_address(
-                *frame,
-                *slot,
-                projection,
-                receiver_pointee(receiver_ty)?,
-            )?)),
-            _ if let Some(name) = &declared_owner => {
-                let method_argc = args.len();
-                let source_fname = format!("{name}.{method}");
-                let (fname, fidx) = prog
-                    .runtime_method_name(name, method, resolved, method_argc)
-                    .and_then(|fname| {
-                        let fidx = prog.index_of(&fname)?;
-                        Some((fname, fidx))
-                    })
-                    .ok_or_else(|| {
-                        RuntimeError::Unsupported(format!("vm: unknown method '{source_fname}'"))
-                    })?;
-                // Bind ordinary arguments through the same signature metadata as
-                // free functions, then prepend `self` in frame slot zero.
-                let bound = if let Some(signature) = prog.sigs.get(&fname) {
-                    self.bind_for_call(prog, &fname, signature, &args)?
-                } else {
-                    args
-                };
-                let function = &prog.mir.functions[fidx].1;
-                // A by-address receiver enters as the reference its operand
-                // is, as upstream's method binds its `!lit.ref` `self`; an
-                // owned or `deinit` receiver is the value the call transfers,
-                // and the call consumes the storage a `deinit` receiver's
-                // reference addresses, as upstream's call consumes a
-                // `DeinitMem` operand: the callee's elaborated drops destroy
-                // its fields, and the storage holds the VM's ended-place
-                // tombstone from the call on.
-                let deinit_receiver = function.deinit_params.first().copied().unwrap_or(false);
-                let owned_receiver =
-                    deinit_receiver || function.owned_params.first().copied().unwrap_or(false);
-                if deinit_receiver && let Some(reference) = &receiver_operand {
-                    self.write_reference(reference, frame_id, vars, Value::Moved)?;
-                }
-                let receiver = match receiver_operand {
-                    Some(reference) if !owned_receiver => reference,
-                    _ => recv.clone(),
-                };
-                let mut call_args = Vec::with_capacity(bound.len() + 1);
-                call_args.push(receiver);
-                call_args.extend(bound);
-                check_reference_arguments(function, &fname, &call_args)?;
-                let (ret, mut frame_vars, returned_frame_id) = self.call_synchronously(
-                    prog,
-                    fidx,
-                    call_args,
-                    CallerFrame {
-                        id: frame_id,
-                        function: caller_function,
-                        registers: regs,
-                        variables: vars,
-                    },
-                )?;
-                let returns_reference = prog.mir.functions[fidx].1.returns_reference;
-                // A static-origin reference may arrive as its heap
-                // element's pointer (`returned_value`).
-                if returns_reference && !matches!(ret, Value::Ref { .. } | Value::Pointer { .. }) {
-                    return Err(RuntimeError::TypeError(format!(
-                        "vm: reference-returning method '{fname}' produced {ret:?}"
-                    )));
-                }
-                // Adapt while the completed method frame is still available.
-                // A read-only or consuming receiver may return a reference into
-                // that temporary frame, and adapter-time lifecycle code may
-                // write through handles nested in the result.
-                let ret = self.apply_checked_result_adapter(
-                    prog,
-                    ret,
-                    result_adapter,
-                    returns_reference,
-                    ResultAdapterFrames {
-                        current: frame_id,
-                        current_variables: vars,
-                        returned: Some((returned_frame_id, &mut frame_vars)),
-                    },
-                )?;
-                Ok(ret)
-            }
-            other => Err(RuntimeError::Unsupported(format!(
+        let Some(name) = &declared_owner else {
+            return Err(RuntimeError::Unsupported(format!(
                 "vm backend does not support methods on {} yet",
-                crate::runtime::type_name(other)
-            ))),
+                crate::runtime::type_name(&recv)
+            )));
+        };
+        let method_argc = args.len();
+        let source_fname = format!("{name}.{method}");
+        let (fname, fidx) = prog
+            .runtime_method_name(name, method, resolved, method_argc)
+            .and_then(|fname| {
+                let fidx = prog.index_of(&fname)?;
+                Some((fname, fidx))
+            })
+            .ok_or_else(|| {
+                RuntimeError::Unsupported(format!("vm: unknown method '{source_fname}'"))
+            })?;
+        // Bind ordinary arguments through the same signature metadata as
+        // free functions, then prepend `self` in frame slot zero.
+        let bound = if let Some(signature) = prog.sigs.get(&fname) {
+            self.bind_for_call(prog, &fname, signature, &args)?
+        } else {
+            args
+        };
+        let function = &prog.mir.functions[fidx].1;
+        // A by-address receiver enters as the reference its operand
+        // is, as upstream's method binds its `!lit.ref` `self`; an
+        // owned or `deinit` receiver is the value the call transfers,
+        // and the call consumes the storage a `deinit` receiver's
+        // reference addresses, as upstream's call consumes a
+        // `DeinitMem` operand: the callee's elaborated drops destroy
+        // its fields, and the storage holds the VM's ended-place
+        // tombstone from the call on.
+        let deinit_receiver = function.deinit_params.first().copied().unwrap_or(false);
+        let owned_receiver =
+            deinit_receiver || function.owned_params.first().copied().unwrap_or(false);
+        if deinit_receiver && let Some(reference) = &receiver_operand {
+            self.write_reference(reference, frame_id, vars, Value::Moved)?;
         }
+        let receiver = match receiver_operand {
+            Some(reference) if !owned_receiver => reference,
+            _ => recv,
+        };
+        let mut call_args = Vec::with_capacity(bound.len() + 1);
+        call_args.push(receiver);
+        call_args.extend(bound);
+        check_reference_arguments(function, &fname, &call_args)?;
+        let (ret, mut frame_vars, returned_frame_id) = self.call_synchronously(
+            prog,
+            fidx,
+            call_args,
+            CallerFrame {
+                id: frame_id,
+                function: caller_function,
+                registers: regs,
+                variables: vars,
+            },
+        )?;
+        let returns_reference = prog.mir.functions[fidx].1.returns_reference;
+        // A static-origin reference may arrive as its heap
+        // element's pointer (`returned_value`).
+        if returns_reference && !matches!(ret, Value::Ref { .. } | Value::Pointer { .. }) {
+            return Err(RuntimeError::TypeError(format!(
+                "vm: reference-returning method '{fname}' produced {ret:?}"
+            )));
+        }
+        // Adapt while the completed method frame is still available.
+        // A read-only or consuming receiver may return a reference into
+        // that temporary frame, and adapter-time lifecycle code may
+        // write through handles nested in the result.
+        let ret = self.apply_checked_result_adapter(
+            prog,
+            ret,
+            result_adapter,
+            returns_reference,
+            ResultAdapterFrames {
+                current: frame_id,
+                current_variables: vars,
+                returned: Some((returned_frame_id, &mut frame_vars)),
+            },
+        )?;
+        Ok(ret)
     }
 }
