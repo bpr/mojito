@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A conformer method suppresses a trait default only when it satisfies it,
+  as at the pin. `def f(self) -> String` beside a default `def f(self) ->
+  Int` is no longer rejected as not matching the trait: the default's
+  wrapper stays beside it under its own `$gen` symbol, a call through the
+  bound reaches the wrapper, and a call on the conformer selects the sole
+  non-raising one of the two or is ambiguous. A conformance whose only
+  same-signature candidate has a clause it cannot prove stays unmet
+  (R570).
+
 - Every compile-time binder typed by an `Origin` that leaves its
   `_mlir_origin` unbound now declares upstream's implicit `_mlir_origin`
   binder just ahead of it, and a bare `o: Origin` its implicit `mut` too:

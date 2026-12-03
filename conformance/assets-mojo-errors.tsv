@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1403
+# swept-count	1404
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/address_space_unknown_name.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/assoc_result_concrete_base_param_origin.mojo	runs	subset	the pin runs it; Mojito rejects: a result type that is a concrete base's associated member over a parameter's origin
@@ -138,6 +138,7 @@ assets/type_error/struct_origin_mutability_binder_bare_read.mojo	compile-reject	
 assets/type_error/struct_origin_mutability_binder_unknown_self_param.mojo	compile-reject	agree	error: 'Q[origin]' value has no attribute 'nope'
 assets/type_error/struct_shell_parameter_cycle.mojo	compile-reject	agree	error: attempt to resolve a recursive reference to declaration 'A'
 assets/type_error/temporary_ref_argument_result_write.mojo	compile-reject	agree	error: expression must be mutable in assignment
+assets/type_error/trait_default_beside_same_shape_method_call_ambiguous.mojo	compile-reject	agree	error: ambiguous call to 'name'
 assets/type_error/trait_requirement_own_mut_binder_fixed.mojo	compile-reject	agree	error: 'C' does not implement all requirements for 'Reads'
 assets/type_error/trait_requirement_own_origin_binders_swapped.mojo	compile-reject	agree	error: 'B[so]' does not implement all requirements for 'Reads'
 assets/type_error/trait_value_compared.mojo	compile-reject	agree	error: 'AnyTrait[AnyType]' does not implement the '__eq__' method

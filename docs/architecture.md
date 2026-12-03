@@ -3789,9 +3789,17 @@ declares them: the check counts every stub in its overload prescan
 (`plan_default_wrappers`), so a spelled method sharing its name is
 qualified as an overload. After the struct's spelled signatures, each stub
 resolves at the conformer, as `signatureResolveDefaultTraitFnStubs` does,
-and drops when an own member has its resolved signature
-(`same_resolved_shape`, compared by type, never by annotation spelling);
-the struct's declaration records each dropped stub
+and drops only when an own member satisfies it as it would satisfy the
+default's requirement (`default_is_provided`, by
+`method_satisfies_requirement_under`, as `filterOverloadSetForValueType`
+filters the struct's overload set). An own member of the default's
+parameter shape that returns, raises, takes its receiver, or is available
+otherwise stays beside the wrapper, whose symbol then carries `$gen`
+(`MethodSig::generated`, `SignatureKey::with_generated`) so the two lower
+apart; a call of either is ambiguous unless exactly one does not raise, as
+at the pin, and a conformance whose same-signature candidate is constrained
+by a clause it cannot prove is not met (`verify_conformance`).
+The struct's declaration records each dropped stub
 (`StructDeclaration::provided_defaults`), so a package's overload sets
 still count it. A surviving stub becomes the wrapper the check builds, as
 `synthesizeDefaultTraitMethodWrapper` builds one from the trait function's
@@ -3816,8 +3824,8 @@ package is attached, an evaluated default applied to the wrapper's
 instantiation of the member (`CheckedConst::Evaluate::arguments`, read off its
 checked forwarding-call op's `CheckedCallee::instantiated_args`), so the elaborator binds the member's default
 function from the wrapper's binders. Defaults are
-inherited per overload; an explicit struct method suppresses the default of
-its own parameter shape (upstream suppresses only by satisfaction, R570), and
+inherited per overload; an explicit struct method suppresses a default it
+satisfies, and
 two different defaults reaching one conformer are rejected as at the pin. So
 an importer checks no library default and reads no library trait's syntax: a
 `Writer` conformer's `write` calls the package's `Writer.write`. The

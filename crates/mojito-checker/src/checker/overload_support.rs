@@ -362,6 +362,7 @@ pub(super) fn callable_lowered_name(name: &str, ty: &Ty) -> Option<String> {
                 .as_generic_func()
                 .map_or(&[][..], |generic| &generic.decls),
             custom_receiver: None,
+            generated: false,
         },
         conventions,
     ))
@@ -378,6 +379,9 @@ pub(super) struct SignatureParts<'a> {
     pub(super) decls: &'a [ParamDecl],
     /// A method's custom receiver type ([`MethodSig`]'s `custom_self`).
     pub(super) custom_receiver: Option<&'a Ty>,
+    /// Whether it is a trait default's wrapper beside a same-shape own
+    /// member ([`MethodSig`]'s `generated`).
+    pub(super) generated: bool,
 }
 
 /// The overload symbol of free function `name` over `parts`, its regular
@@ -410,7 +414,8 @@ pub(super) fn method_parts_symbol(
         .with_kw_variadic(parts.kw_variadic)
         .with_keyword_names(parts.keyword_names)
         .with_parameter_names(explicit_parameter_names(parts.decls))
-        .with_custom_receiver(parts.custom_receiver, self_ty);
+        .with_custom_receiver(parts.custom_receiver, self_ty)
+        .with_generated(parts.generated);
     if mojito_symbol::symbol::receiver_overloaded_method(method) {
         if has_self {
             mojito_symbol::symbol::receiver_method_symbol(
@@ -463,6 +468,7 @@ pub(super) fn method_lowered_name(
             keyword_names,
             decls: &sig.decls(),
             custom_receiver: sig.custom_self.as_ref(),
+            generated: sig.generated,
         },
         self_ty,
         sig.has_self,
@@ -1118,12 +1124,24 @@ pub(super) fn select_method_overload_index(
     // deinit overload is unaffected — that path never reaches a tie.
     if let Some(transferred) = receiver_transferred {
         let survivors: Vec<usize> = best_matches
-            .into_iter()
+            .iter()
+            .copied()
             .filter(|index| matches[*index].consumes_receiver == transferred)
             .collect();
         if let [index] = survivors.as_slice() {
             return Ok(*index);
         }
+    }
+    // Of tied candidates, a sole non-raising one is selected over raising
+    // ones, as at the pin: a trait default's wrapper beside an own member
+    // of its parameter shape that raises where the default does not, or
+    // the reverse.
+    let non_raising: Vec<usize> = best_matches
+        .into_iter()
+        .filter(|index| !matches[*index].raises)
+        .collect();
+    if let [index] = non_raising.as_slice() {
+        return Ok(*index);
     }
     Err(OverloadSelect::Ambiguous)
 }

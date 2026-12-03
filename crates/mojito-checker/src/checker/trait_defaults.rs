@@ -25,7 +25,7 @@ use mojito_types::types::ParamDecl;
 use super::declarations::{BodyParam, BodyReceiver, MethodBody, receiver_is_lent};
 use super::origins::ref_binding_is_writable;
 use super::overload_support::method_lowered_name;
-use super::traits_support::same_resolved_shape;
+use super::traits_support::{own_origins_past, same_resolved_shape};
 use super::{Checker, MethodSig, StructDeclaration, Ty};
 use mojito_symbol::symbol::lifecycle_method_name;
 
@@ -408,21 +408,11 @@ impl Checker {
             let mut wrapper = wrapper.clone();
             wrapper.shape = self.registered_default(&wrapper)?.clone();
             let sig = self.resolved_default(&wrapper, &self_ty)?;
-            let method = wrapper.shape.method.as_str();
-            let provided = self
-                .structs
-                .get(name)
-                .and_then(|info| info.methods.get(method))
-                .is_some_and(|overloads| {
-                    overloads
-                        .iter()
-                        .take(spelled.get(method).copied().unwrap_or_default())
-                        .any(|own| same_resolved_shape(own, &sig))
-                });
-            if provided {
+            if self.default_is_provided(name, &wrapper, &self_ty, &spelled)? {
                 suppressed.push(slot);
                 continue;
             }
+            let method = wrapper.shape.method.as_str();
             if let Some((original, ..)) = survivors
                 .iter()
                 .find(|(_, seen, resolved)| seen == method && same_resolved_shape(resolved, &sig))
@@ -637,9 +627,53 @@ impl Checker {
         wrapper: &DefaultWrapper,
         self_ty: &Ty,
     ) -> Result<MethodSig, TypeError> {
+        Ok(self.requirement_at(&self.default_requirement(wrapper)?, self_ty))
+    }
+
+    /// Whether one of struct `name`'s own members, the first `spelled` of
+    /// each name, satisfies `wrapper`'s default at the conformer `self_ty`,
+    /// as it would satisfy the default's requirement: only such a member
+    /// suppresses the default (`filterOverloadSetForValueType`), so one of
+    /// its parameter shape that returns, raises, or binds otherwise keeps
+    /// the wrapper beside it.
+    fn default_is_provided(
+        &mut self,
+        name: &str,
+        wrapper: &DefaultWrapper,
+        self_ty: &Ty,
+        spelled: &HashMap<String, usize>,
+    ) -> Result<bool, TypeError> {
         let method = wrapper.shape.method.as_str();
-        let requirement = self
-            .traits
+        let assumption = match &wrapper.gate {
+            Some(gate) => self.conformance_availability(name, gate)?,
+            None => None,
+        };
+        let Some(info) = self.structs.get(name) else {
+            return Ok(false);
+        };
+        let want = self.requirement_at(
+            &own_origins_past(&self.default_requirement(wrapper)?, info.params.len()),
+            self_ty,
+        );
+        Ok(info.methods.get(method).is_some_and(|overloads| {
+            overloads
+                .iter()
+                .take(spelled.get(method).copied().unwrap_or_default())
+                .any(|own| {
+                    self.method_satisfies_requirement_under(
+                        own,
+                        &want,
+                        assumption.as_ref(),
+                        method == "__next__",
+                    )
+                })
+        }))
+    }
+
+    /// `wrapper`'s default's requirement as its trait records it.
+    fn default_requirement(&self, wrapper: &DefaultWrapper) -> Result<MethodSig, TypeError> {
+        let method = wrapper.shape.method.as_str();
+        self.traits
             .get(&wrapper.trait_name)
             .and_then(|info| {
                 info.methods
@@ -652,8 +686,7 @@ impl Checker {
                     "trait '{}' records no default '{method}'",
                     wrapper.trait_name
                 ))
-            })?;
-        Ok(self.requirement_at(&requirement, self_ty))
+            })
     }
 
     /// Register `wrapper`'s signature `sig`, its default's resolved at the
@@ -672,8 +705,26 @@ impl Checker {
         let overloaded = self
             .overload_sets
             .method_is_overloaded(&source, wrapper.shape.arity);
+        let instance = self.self_instance_ty(name);
         let lowered = if overloaded {
-            method_lowered_name(name, method, &sig, self.self_instance_ty(name).as_ref())
+            // An own member of its parameter shape that does not satisfy
+            // the default stays beside the wrapper, its symbol the plain
+            // one; the generated wrapper's spells that it is.
+            let plain = method_lowered_name(name, method, &sig, instance.as_ref());
+            sig.generated = self
+                .structs
+                .get(name)
+                .and_then(|info| info.methods.get(method))
+                .is_some_and(|own| {
+                    own.iter().any(|own| {
+                        own.overload.as_deref() == mojito_symbol::symbol::overload_qualifier(&plain)
+                    })
+                });
+            if sig.generated {
+                method_lowered_name(name, method, &sig, instance.as_ref())
+            } else {
+                plain
+            }
         } else {
             source
         };

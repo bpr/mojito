@@ -198,6 +198,7 @@ pub(super) fn method_satisfies_requirement(got: &MethodSig, required: &MethodSig
         .clone_from(&required.default_solves);
     got_shape.positional_only = required.positional_only;
     got_shape.synthesized_default = required.synthesized_default;
+    got_shape.generated = required.generated;
     // `@__unsafe_nested_origins_read_only` decides how the witness's own
     // calls count the origins their argument types carry, not its type: a
     // call through the bound counts them as the requirement declares.

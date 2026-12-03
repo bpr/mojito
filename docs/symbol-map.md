@@ -784,9 +784,11 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   prescan, so a name a stub shares is overloaded and its members' symbols
   spell their signatures. After the struct's spelled methods,
   `register_default_wrappers` resolves each stub's signature at the
-  conformer and drops it when an own member has that signature
-  (`traits_support::same_resolved_shape`, binders compared by position, a
-  `Some[Trait]` parameter's declared one among them), recording it in
+  conformer and drops it when an own member satisfies it
+  (`Checker::default_is_provided`, by `method_satisfies_requirement_under`
+  against the default's requirement at the conformer); a surviving stub
+  beside an own member of its symbol is marked `MethodSig::generated`, which
+  `SignatureKey::with_generated` spells `$gen`. It records a dropped stub in
   `StructInfo::provided_defaults`, which MIR carries to the struct's
   `StructDeclaration::provided_defaults` (`CheckedProgram::provided_defaults`)
   so `declared_overloads` counts it as the check's sets do; it rejects a

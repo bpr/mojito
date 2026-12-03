@@ -3519,6 +3519,11 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Probe: the same pair as methods of one struct is rejected ("'p' is
     already declared in this scope"), since `same_method_shape`
     (`checker/traits.rs`) compares run-time signatures only.
+  - Probe: `struct Box[U](T)` declaring `def f(self) -> Int where
+    conforms_to(Self.U, Writable)` beside `def f(self) -> Int` for `trait
+    T`'s `f` is rejected the same way; the pin declares both and rejects
+    the conformance as ambiguous, which `verify_conformance`'s undecided
+    candidate rule already gives once the pair declares.
   - Upstream's `IntLiteral.__pow__` is such a pair (R1821).
   - Probe: one struct conforming to `trait G` with `__getitem__[a:
     AddressSpace](ref[_, a] self, i: Int) -> Int` and `trait H` with
@@ -5088,29 +5093,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Found while landing R544 (2026-10-09).
   - Depends on nothing.
   - Model: Opus, Not Planned.
-
-- [ ] **R570 A conformer method that does not satisfy a trait default
-  still suppresses it**
-
-  Problem: `trait T` defaulting `def f(self) -> Int` and `struct S(T)`
-  spelling `def f(self) -> String` is accepted at the pin, which keeps the
-  default's wrapper beside `S.f` and rejects only a call of either as
-  ambiguous, while Mojito reports "struct 'S' method 'f' does not match
-  the signature required by trait 'T'".
-  - Mojito suppresses a default by its resolved parameter shape
-    (`Checker::register_default_wrappers`, `same_resolved_shape`),
-    upstream by satisfaction (`filterOverloadSetForValueType`).
-  - Probe, the other direction: `StringSpan.__ne__(self, rhs: StringSpan)`
-    takes any origin, so it satisfies `Equatable`'s `__ne__(self, other:
-    Self, /)`, yet its shape differs, so `StringSpan` keeps the default's
-    wrapper beside it (`a != b` gives the same answer either way).
-  - Keeping both needs two methods of one parameter shape on one struct,
-    whose symbols collide: `SignatureKey` carries no result type, and the
-    `OverloadSets` prescan keys a name by arity.
-  - Rationale: `docs/notes/trait-default-suppression.md`.
-  - Found while landing R568 (2026-10-10).
-  - Depends on nothing.
-  - Model: Fable, Not Planned.
 
 - [ ] **R571 A conformer cannot inherit a trait default whose signature
   names an origin**

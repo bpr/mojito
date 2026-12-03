@@ -931,6 +931,7 @@ impl Checker {
             ),
             nested_origins: NestedOrigins::of(&method.decorators),
             overload: None,
+            generated: false,
             self_ref,
         };
         super::origins::check_member_view_return(&sig.view_return, &sig.ret, true)?;

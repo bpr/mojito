@@ -3313,6 +3313,10 @@ struct MethodSig {
     /// overloads: what a call selecting that overload records. `None` for
     /// every other method.
     overload: Option<String>,
+    /// Whether this is a trait default's wrapper registered beside an own
+    /// member of its parameter shape that does not satisfy the default
+    /// ([`mojito_symbol::symbol::SignatureKey::with_generated`]).
+    generated: bool,
 }
 
 impl MethodSig {
@@ -3398,6 +3402,7 @@ impl MethodSig {
             synthesized_default: false,
             nested_origins: NestedOrigins::AsDeclared,
             overload: None,
+            generated: false,
         }
     }
 }

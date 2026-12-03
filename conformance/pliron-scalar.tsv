@@ -1745,6 +1745,7 @@ assets/ok/trait_bound_comparison_drop_order.mojo	-	ineligible	no-scalar-entry-sh
 assets/ok/trait_bounded_type_parameter.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/trait_comptime_constant.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/trait_comptime_requirement_default.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/trait_default_beside_unsatisfying_method.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/trait_default_calls_later_function.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/trait_default_comptime_if.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/trait_default_keyed_per_conformer.mojo	-	ineligible	no-scalar-entry-shape

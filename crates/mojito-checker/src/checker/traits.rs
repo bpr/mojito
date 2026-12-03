@@ -813,6 +813,7 @@ impl Checker {
             synthesized_default: false,
             nested_origins: NestedOrigins::AsDeclared,
             overload: None,
+            generated: false,
         };
         Ok((sig, all_types))
     }
@@ -2178,16 +2179,30 @@ impl Checker {
                     &own_origins_past(req_sig, struct_info.params.len()),
                     self_ty,
                 );
+                let satisfies = |got: &MethodSig| {
+                    self.method_satisfies_requirement_under(
+                        got,
+                        &want,
+                        conformance_assumption.as_ref(),
+                        mname == "__next__",
+                    )
+                };
+                // A candidate of the requirement's signature whose
+                // constraints the conformance cannot prove blocks
+                // selecting any other: the lookup is ambiguous until it is
+                // disproved, as at the pin.
+                let undecided = got_sigs.iter().any(|got| {
+                    !got.availability.is_empty()
+                        && !satisfies(got)
+                        && satisfies(&MethodSig {
+                            availability: Vec::new(),
+                            ..got.clone()
+                        })
+                });
                 let got = got_sigs
                     .iter()
-                    .find(|got| {
-                        self.method_satisfies_requirement_under(
-                            got,
-                            &want,
-                            conformance_assumption.as_ref(),
-                            mname == "__next__",
-                        )
-                    })
+                    .find(|got| satisfies(got))
+                    .filter(|_| !undecided)
                     .ok_or_else(|| TypeError::TraitMethodMismatch {
                         struct_name: name.to_string(),
                         trait_name: tr.to_string(),
@@ -2492,6 +2507,7 @@ impl Checker {
             synthesized_default: false,
             nested_origins: req_sig.nested_origins,
             overload: None,
+            generated: false,
         }
     }
 

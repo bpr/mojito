@@ -723,6 +723,7 @@ struct MethodResidue {
     >,
     synthesized_default: bool,
     nested_origins: NestedOrigins,
+    generated: bool,
 }
 
 /// One name bound at module scope.
@@ -1696,6 +1697,7 @@ impl MethodResidue {
             origin_binders: sig.origin_binders.clone(),
             synthesized_default: sig.synthesized_default,
             nested_origins: sig.nested_origins,
+            generated: sig.generated,
         }
     }
 
@@ -1749,6 +1751,7 @@ impl MethodResidue {
             synthesized_default: self.synthesized_default,
             nested_origins: self.nested_origins,
             overload: qualifier.map(str::to_string),
+            generated: self.generated,
         }
     }
 }
@@ -2104,6 +2107,7 @@ mod tests {
             origin_binders: Vec::new(),
             synthesized_default: false,
             nested_origins: NestedOrigins::AsDeclared,
+            generated: false,
         }
         .sig(method, qualifier, 0, function)
     }

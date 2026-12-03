@@ -357,6 +357,12 @@ pub struct SignatureKey {
     /// overloads may differ by the receiver's type alone, so that type is
     /// part of identity; the suffix stays empty for a `Self` receiver.
     receiver: Option<TypeKey>,
+    /// Whether this is a trait default's wrapper beside a conformer's own
+    /// member of its parameter shape, one that does not satisfy the
+    /// default: the two differ in their result or effects alone, which
+    /// identity spells for the generated one (`$gen`); the suffix stays
+    /// empty for every other signature.
+    generated: bool,
 }
 
 impl SignatureKey {
@@ -370,6 +376,7 @@ impl SignatureKey {
             parameters: Vec::new(),
             packs: Vec::new(),
             receiver: None,
+            generated: false,
         }
     }
 
@@ -396,6 +403,7 @@ impl SignatureKey {
             parameters: Vec::new(),
             packs: Vec::new(),
             receiver: None,
+            generated: false,
         }
     }
 
@@ -428,6 +436,14 @@ impl SignatureKey {
             Some(self_ty) => TypeKey::from_ty_with_self(ty, self_ty),
             None => TypeKey::from_ty(ty),
         });
+        self
+    }
+
+    /// Mark this signature a trait default's wrapper beside a same-shape
+    /// own member (see [`SignatureKey`]'s `generated`).
+    #[must_use]
+    pub const fn with_generated(mut self, generated: bool) -> Self {
+        self.generated = generated;
         self
     }
 
@@ -492,6 +508,9 @@ impl SignatureKey {
             suffix.push_str("$self$");
             suffix.push_str(&receiver.0);
         }
+        if self.generated {
+            suffix.push_str("$gen");
+        }
         suffix
     }
 
@@ -514,6 +533,7 @@ impl SignatureKey {
             parameters: self.parameters.clone(),
             packs: self.packs.clone(),
             receiver: self.receiver.clone(),
+            generated: self.generated,
         }
     }
 }
@@ -2794,6 +2814,18 @@ mod tests {
         assert_eq!(first, "$nested$7");
         assert_ne!(first, nested_check_name(mojito_common::token::SyntaxId(8)));
         assert!(!is_closure_storage_name(&first));
+    }
+
+    #[test]
+    fn a_generated_default_wrapper_names_apart_from_its_same_shape_member() {
+        let own = SignatureKey::from_tys([&Ty::int()]);
+        let wrapper = own.clone().with_generated(true);
+        assert_eq!(method_symbol("S", "f", &own), "S.f$ov$Int");
+        assert_eq!(method_symbol("S", "f", &wrapper), "S.f$ov$Int$gen");
+        assert_eq!(
+            method_of_symbol("S", &method_symbol("S", "f", &wrapper)),
+            Some(("f", Some("$ov$Int$gen")))
+        );
     }
 
     #[test]
