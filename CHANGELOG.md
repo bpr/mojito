@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- Concrete MIR holds no method call, as upstream has no method-call op: a
+  `call` of a function that declares a receiver passes it as operand 0, as
+  upstream's `kgen.call` passes `self`, and the elaborator names every
+  method call as that `call` of the method's instance. Drop lowering
+  writes each destructor call the same way, and a `__next__` adapter over
+  a witness returning a reference is the call's `ref.read` and
+  `value.copy`. The VM's method-call path, result adapters, and
+  struct-operator dispatch, and Pliron's method-call lowering are gone;
+  concrete verification rejects a `call.method` (R2730).
+
 - Every method call in concrete MIR names the program function it runs,
   and concrete verification rejects one with no resolved method or naming
   no function. `Tuple.__len__(self)` is upstream's `Self.__len__()`, and

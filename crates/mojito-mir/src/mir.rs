@@ -68,7 +68,7 @@ pub use call_addresses::{
     BoundOperand, ByAddressOperand, CallByAddress, address_parameters, addressed_operand,
     addressed_receiver, addressed_registers, by_address_parameter, by_address_receiver,
     call_by_address_operands, call_operand_parameters, load_register_passable_operands,
-    method_operand_parameters, read_addressed_operands, receiver_value_ty,
+    method_operand_parameters, passes_receiver, read_addressed_operands, receiver_value_ty,
     requirement_by_address_parameter, requirement_by_address_receiver,
     requirement_operand_parameters, signature_by_address_operands, signature_operand_parameters,
     subscript_operand_parameters, subscript_requirement_operand_parameters,
@@ -115,8 +115,8 @@ pub use param_uses::{
 };
 mod register_ends;
 pub use register_ends::{
-    ArgumentBinding, BoundArgument, CallArguments, Callee, ParameterContract, RegisterEnds,
-    owned_register, owned_result_regs, receiver_ty, region_argument_regs,
+    ArgumentBinding, BoundArgument, CallArguments, CallReceiver, Callee, ParameterContract,
+    RegisterEnds, owned_register, owned_result_regs, receiver_ty, region_argument_regs,
 };
 mod struct_reads;
 pub use struct_reads::{
@@ -140,8 +140,8 @@ mod unused_args;
 mod write_back;
 pub use unused_args::{
     CallOperands, direct_call_target, erase_removed_operands, removed_argument_operands,
-    shed_subscript_contract, shed_subscript_operands, unused_arguments, used_slots,
-    with_removed_argument_forwards_erased, without_removed_argument_forwards,
+    removed_call_operands, shed_subscript_contract, shed_subscript_operands, unused_arguments,
+    used_slots, with_removed_argument_forwards_erased, without_removed_argument_forwards,
     without_removed_arguments,
 };
 pub mod variadics;

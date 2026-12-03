@@ -1647,6 +1647,28 @@ impl<'o, 'a, 'n> Walker<'o, 'a, 'n> {
                 &(raises, param_arg_regs, instantiated_args),
                 |own| own.is_empty() || instantiated_args.len() >= own.len(),
             ),
+            // A call of a method passes its receiver as operand 0.
+            MirInstr::Call {
+                func,
+                args,
+                raises,
+                param_arg_regs,
+                instantiated_args,
+                ..
+            } if declarations
+                .function(&func.0)
+                .is_some_and(crate::mir::passes_receiver) =>
+            {
+                self.member_call(
+                    declarations,
+                    &func.0,
+                    args.first()
+                        .and_then(register)
+                        .map(crate::mir::receiver_value_ty),
+                    &(raises, param_arg_regs, instantiated_args),
+                    |own| own.is_empty() || instantiated_args.len() >= own.len(),
+                )
+            }
             MirInstr::BinOp {
                 resolved: Some(callee),
                 raises,

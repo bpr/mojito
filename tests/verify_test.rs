@@ -1074,6 +1074,57 @@ fn verifier_requires_a_reference_at_a_memory_only_read_receiver() {
     }
 }
 
+/// A `call` of a method passes its receiver as operand 0, as upstream's
+/// `kgen.call` passes `self`, and binds it as a method call binds its
+/// receiver: the call of `M.show` on the `ref.make` verifies, and one
+/// passing the value read from the receiver's place is rejected.
+#[test]
+fn verifier_binds_a_call_operand_0_as_the_method_receiver() {
+    let source = "struct M(Movable):\n    var s: String\n\n    def __init__(out self, s: String):\n        self.s = s\n\n    def show(self):\n        print(self.s)\n\ndef main():\n    var m = M(\"a\")\n    m.show()\n";
+    let mut mir = lower_linked_source(source);
+    let main = function_named(&mut mir, "main");
+    let receiver = leaf_instructions_mut(&mut main.body)
+        .into_iter()
+        .find_map(|instruction| {
+            let MirInstr::MethodCall {
+                dest,
+                recv,
+                method,
+                resolved: Some(resolved),
+                raises,
+                capture_accesses,
+                ..
+            } = instruction
+            else {
+                return None;
+            };
+            if method != "show" {
+                return None;
+            }
+            let recv = *recv;
+            *instruction = MirInstr::Call {
+                dest: *dest,
+                func: FuncRef(resolved.clone()),
+                raises: raises.take(),
+                args: vec![recv],
+                capture_accesses: std::mem::take(capture_accesses),
+                param_arg_regs: Vec::new(),
+                receiver: None,
+                instantiated_args: Vec::new(),
+                spread: None,
+            };
+            Some(recv)
+        })
+        .expect("main calls `show`");
+    let errors = verify(&mir);
+    assert!(errors.is_empty(), "the receiver call verifies: {errors:?}");
+    load_in_place_of_address(function_named(&mut mir, "main"), receiver);
+    expect_finding(
+        &mir,
+        "receiver of 'M.show' is received by address but passes a",
+    );
+}
+
 /// A call through a trait bound binds the requirement the bound declares,
 /// as upstream's `lit.call` of `@Trait::method` is verified against the
 /// requirement's signature: the verifier rejects a value where the
@@ -3386,7 +3437,7 @@ fn verifier_rejects_a_destroy_of_a_memory_only_register() {
     assert_eq!(
         findings([copy_x_and_condition(), vec![deinit_call(3, 0)]].concat()),
         [
-            "MIR function 'test': call.method deinit receiver destroys %r0 of memory-only type S, which upstream destroys through its storage"
+            "MIR function 'test': deinit receiver destroys %r0 of memory-only type S, which upstream destroys through its storage"
         ]
     );
     let int = MirInstr::Const {

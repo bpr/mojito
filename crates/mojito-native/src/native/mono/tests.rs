@@ -92,15 +92,24 @@ fn iterator_slot(function: &MirFunction) -> u32 {
 fn iter_targets(block: &MirBlock) -> Vec<&str> {
     nested_instructions(block)
         .into_iter()
-        .filter_map(|instruction| match instruction {
-            MirInstr::MethodCall {
-                method,
-                resolved: Some(target),
-                ..
-            } if method == "__iter__" => Some(target.as_str()),
-            _ => None,
-        })
+        .filter_map(|instruction| called_method(instruction, "__iter__"))
         .collect()
+}
+
+/// The callee of `instruction` when it calls the method `method`: the
+/// `call` of the method's instance elaboration names a method call as, or
+/// a template's resolved method call.
+fn called_method<'i>(instruction: &'i MirInstr, method: &str) -> Option<&'i str> {
+    let callee = match instruction {
+        MirInstr::Call { func, .. } => func.0.as_str(),
+        MirInstr::MethodCall {
+            resolved: Some(target),
+            ..
+        } => target.as_str(),
+        _ => return None,
+    };
+    let (_, member) = mojito_symbol::symbol::split_method_symbol(callee)?;
+    (member.split('$').next() == Some(method)).then_some(callee)
 }
 
 #[test]
@@ -151,14 +160,7 @@ fn raising_user_iterator_types_the_split_slot_and_retargets_its_operations() {
     }
     let target = nested_instructions(&main.body)
         .into_iter()
-        .find_map(|instruction| match instruction {
-            MirInstr::MethodCall {
-                method,
-                resolved: Some(target),
-                ..
-            } if method == "__next__" => Some(target),
-            _ => None,
-        })
+        .find_map(|instruction| called_method(instruction, "__next__"))
         .expect("user iteration advances through a raising `__next__`");
     assert!(
         specialized
@@ -193,14 +195,10 @@ fn raising_range_iteration_types_the_slot_and_reaches_its_operations() {
             .any(|instruction| matches!(instruction, MirInstr::Try { .. })),
         "range iteration steps inside a `try`"
     );
-    for target in nested.iter().filter_map(|instruction| match instruction {
-        MirInstr::MethodCall {
-            method,
-            resolved: Some(target),
-            ..
-        } if method == "__next__" => Some(target),
-        _ => None,
-    }) {
+    for target in nested
+        .iter()
+        .filter_map(|instruction| called_method(instruction, "__next__"))
+    {
         assert!(
             specialized
                 .program
@@ -443,10 +441,9 @@ fn owned_pack_len_folds_to_its_element_count() {
         .expect("`count` must be specialized");
     let instrs = nested_instructions(&count.body);
     assert!(
-        !instrs.iter().any(|instruction| matches!(
-            instruction,
-            MirInstr::MethodCall { method, .. } if method == "__len__"
-        )),
+        !instrs
+            .iter()
+            .any(|instruction| called_method(instruction, "__len__").is_some()),
         "the pack's `__len__` must not stay a method call"
     );
     assert!(
@@ -477,21 +474,14 @@ fn nominal_len_inlines_the_library_overload_to_a_resolved_dunder_call() {
     let instrs = nested_instructions(&main.body);
     let resolved = instrs
         .iter()
-        .find_map(|instruction| match instruction {
-            MirInstr::MethodCall {
-                method,
-                resolved: Some(resolved),
-                ..
-            } if method == "__len__" => Some(resolved.clone()),
-            _ => None,
-        })
+        .find_map(|instruction| called_method(instruction, "__len__"))
         .expect("the `@inline(.always)` library `len` must inline to a resolved `__len__` call");
     assert!(
         specialized
             .program
             .functions
             .iter()
-            .any(|(name, _)| *name == resolved),
+            .any(|(name, _)| name == resolved),
         "the inlined target `{resolved}` must be a specialized function"
     );
     assert!(
@@ -1282,7 +1272,7 @@ fn comptime_for_unrolls_one_copy_per_iteration() {
             .into_iter()
             .filter(|instruction| {
                 matches!(instruction, MirInstr::BinOp { .. })
-                    || matches!(instruction, MirInstr::MethodCall { method, .. } if method == "__iadd__")
+                    || called_method(instruction, "__iadd__").is_some()
             })
             .count()
     };
@@ -1357,7 +1347,7 @@ fn comptime_for_steps_an_iterator_one_copy_per_element() {
             .into_iter()
             .filter(|instruction| {
                 matches!(instruction, MirInstr::BinOp { .. })
-                    || matches!(instruction, MirInstr::MethodCall { method, .. } if method == "__iadd__")
+                    || called_method(instruction, "__iadd__").is_some()
             })
             .count()
     };
@@ -1607,12 +1597,9 @@ fn dispatched_copy_of_builtin_instance_is_value_copy() {
     assert_eq!(instances.len(), 3, "one instance per argument type");
     for (name, instance) in instances {
         let body = instructions(&instance.body);
-        let copy_call = body.iter().find_map(|instruction| match instruction {
-            MirInstr::MethodCall {
-                method, resolved, ..
-            } if method == "copy" => Some(resolved.as_deref()),
-            _ => None,
-        });
+        let copy_call = body
+            .iter()
+            .find_map(|instruction| called_method(instruction, "copy").map(Some));
         // A `SIMD` (`Int`, `UInt8`) is the declared struct, whose `copy` is
         // its own member, as a `String`'s is.
         let param = &instance.param_types[0];
@@ -1664,12 +1651,9 @@ fn dispatched_copy_through_reference_binding_is_value_copy() {
     for (name, instance) in instances {
         // The copy sits in the loop's region.
         let body = nested_instructions(&instance.body);
-        let copy_call = body.iter().find_map(|instruction| match instruction {
-            MirInstr::MethodCall {
-                method, resolved, ..
-            } if method == "copy" => Some(resolved.as_deref()),
-            _ => None,
-        });
+        let copy_call = body
+            .iter()
+            .find_map(|instruction| called_method(instruction, "copy").map(Some));
         // An `Int` is the declared `SIMD` struct, whose `copy` is its own
         // member, as a `String`'s is.
         let owner = if name.contains("String") {
@@ -2107,8 +2091,7 @@ fn generic_closure_through_binder_calls_its_storage_witness() {
     assert!(
         instrs.iter().any(|instruction| matches!(
             instruction,
-            MirInstr::MethodCall { resolved: Some(target), .. }
-                if target.contains("$__storage.__call__")
+            MirInstr::Call { func, .. } if func.0.contains("$__storage.__call__")
         )),
         "the call through the binder is the witness's method call: {instrs:?}"
     );
@@ -3211,7 +3194,7 @@ fn a_protocol_member_call_names_its_reduced_generator() {
 
 /// A subscript store is the call of its setter, so one whose setter never
 /// reads the value passes none: each store becomes the `__setitem__` call
-/// of the generator without it, passing the index alone.
+/// of the generator without it, passing the receiver and the index alone.
 #[test]
 fn a_subscript_store_sheds_the_setters_unused_value() {
     let source = "struct S[n: Int](Copyable, Movable):\n\
@@ -3239,21 +3222,22 @@ fn a_subscript_store_sheds_the_setters_unused_value() {
     let stores = instructions(&function(&specialized, "main").body)
         .into_iter()
         .filter_map(|instruction| match instruction {
-            MirInstr::MethodCall {
-                method,
-                resolved: Some(resolved),
-                args,
-                ..
-            } if method == "__setitem__" => Some((resolved.to_string(), args.len())),
-            MirInstr::MultiSet { .. } => Some((String::new(), usize::MAX)),
+            MirInstr::Call { func, args, .. }
+                if called_method(instruction, "__setitem__").is_some() =>
+            {
+                Some((func.0.to_string(), args.len()))
+            }
+            MirInstr::MultiSet { .. } | MirInstr::MethodCall { .. } => {
+                Some((String::new(), usize::MAX))
+            }
             _ => None,
         })
         .collect::<Vec<_>>();
     assert_eq!(
         stores,
         [
-            ("S$mono$V1.__setitem__$REMOVED$ARG".to_string(), 1),
-            ("S$mono$V2.__setitem__$REMOVED$ARG".to_string(), 1),
+            ("S$mono$V1.__setitem__$REMOVED$ARG".to_string(), 2),
+            ("S$mono$V2.__setitem__$REMOVED$ARG".to_string(), 2),
         ]
     );
 }

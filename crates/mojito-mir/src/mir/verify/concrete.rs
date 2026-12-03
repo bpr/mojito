@@ -176,18 +176,6 @@ pub(super) fn verify_concrete_program(program: &MirProgram, errors: &mut Vec<Str
                     func.0
                 ));
             }
-            if let MirInstr::MethodCall {
-                method,
-                resolved: Some(resolved),
-                ..
-            } = instruction
-                && !defined.contains(resolved.as_str())
-            {
-                errors.push(format!(
-                    "MIR function '{name}' calls `{resolved}` as its method `{method}`, \
-                     which no program function is"
-                ));
-            }
         }
     }
     for declaration in &program.declarations.structs {
@@ -430,12 +418,15 @@ fn concrete_instruction(
             "{head} keeps the drop `{}` naming `{destructor}` in elaborated MIR",
             instruction_mnemonic(instruction)
         )),
+        // Upstream has no method-call op: its method call is a `kgen.call`
+        // of the method, the receiver its operand 0.
         MirInstr::MethodCall {
-            method,
-            resolved: None,
-            ..
+            method, resolved, ..
         } => errors.push(format!(
-            "{head} keeps the method call `{method}` with no resolved method in elaborated MIR"
+            "{head} keeps the method call `{method}`{}, which elaboration names as the call of its method",
+            resolved
+                .as_ref()
+                .map_or_else(String::new, |resolved| format!(" of `{resolved}`"))
         )),
         MirInstr::ConstructTypeParam { param, .. } => errors.push(format!(
             "{head} constructs compile-time parameter `{}` in elaborated MIR",
@@ -1305,32 +1296,28 @@ mod tests {
         );
     }
 
-    /// A method call in an instance names the method it runs: no backend
-    /// answers a method by name.
+    /// An instance holds no method call: elaboration names each as the
+    /// `call` of its method, the receiver its operand 0, as upstream's
+    /// method call is a `kgen.call`.
     #[test]
-    fn concrete_rejects_an_unresolved_method_call() {
+    fn concrete_rejects_a_method_call() {
         let unresolved = |call: &mut MirInstr| {
             if let MirInstr::MethodCall { resolved, .. } = call {
                 *resolved = None;
             }
         };
         let mut call = super::super::scope::tests::method_call(Ty::int(), Vec::new(), Vec::new());
+        let refused = |found: &[String]| {
+            found.iter().any(|finding| {
+                finding.contains("keeps the method call `get`")
+                    && finding.contains("which elaboration names as the call of its method")
+            })
+        };
         let resolved = concrete_findings_of(call.clone());
-        assert!(
-            !resolved
-                .iter()
-                .any(|finding| finding.contains("no resolved method")),
-            "{resolved:?}"
-        );
+        assert!(refused(&resolved), "{resolved:?}");
         unresolved(&mut call);
         let found = concrete_findings_of(call);
-        assert!(
-            found
-                .iter()
-                .any(|finding| finding
-                    .contains("keeps the method call `get` with no resolved method")),
-            "{found:?}"
-        );
+        assert!(refused(&found), "{found:?}");
     }
 
     /// An instantiated value argument is closed in an instance.

@@ -1,60 +1,31 @@
-//! Method-call lowering plus `abort` and writer builtins.
+//! Receiver-call lowering plus `abort` and writer builtins.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_types::types::TyKind;
 
 impl FnLowering<'_> {
-    /// The `CopyIteratorReference` adapter over a method result: the callee
-    /// returned a pointer to storage it borrowed out, while the contract the
-    /// caller checked against yields the element by value, so the result is
-    /// an owned copy of the referent (the VM's `clone_value`).
-    pub(super) fn copy_reference_result(
-        &mut self,
-        ctx: &mut Context,
-        dest: Reg,
-        constructor: Option<&str>,
-    ) -> Result<(), PlironError> {
-        let Some(result) = self.func.reg_types.get(&dest.0).cloned() else {
-            return Err(self.unsupported_reg("untyped reference result".into(), dest));
-        };
-        let place = self.reg_ptr(ctx, dest)?;
-        match lower_ty(
-            self.name,
-            &result,
-            &self.layout,
-            self.mir_declarations,
-            self.reg_span(dest),
-        )? {
-            LowerTy::Scalar(scalar) => {
-                let handle = scalar.handle(ctx);
-                let load = LoadOp::new(ctx, place, handle);
-                self.define(ctx, dest, load.get_operation(), load.get_result(ctx))
-            }
-            LowerTy::Aggregate { ty, layout } => {
-                self.copy_named_aggregate(ctx, dest, &ty, layout, place, constructor)
-            }
-            LowerTy::ZeroSized => {
-                self.erased.insert(dest.0);
-                Ok(())
-            }
-        }
-    }
-
-    /// A resolved method call: a by-address receiver or argument passes the
+    /// A `call` of a method, which passes its receiver as operand 0
+    /// ([`mojito_mir::mir::passes_receiver`]), as upstream's `kgen.call`
+    /// passes `self`: a by-address receiver or argument passes the
     /// reference its operand is, and an aggregate passes by pointer. A
     /// `deinit` receiver that is a reference is the `DeinitMem` operand
     /// whose storage the call consumes.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn lower_method_call(
+    pub(super) fn lower_receiver_call(
         &mut self,
         ctx: &mut Context,
         dest: Reg,
-        recv: Reg,
-        method: &str,
-        resolved: Option<&str>,
-        args: &[Reg],
+        resolved: &str,
+        operands: &[Reg],
     ) -> Result<(), PlironError> {
+        let Some((&recv, args)) = operands.split_first() else {
+            return Err(self.unsupported_reg(
+                format!("call of method `{resolved}` without a receiver"),
+                dest,
+            ));
+        };
+        let method = mojito_symbol::symbol::split_method_symbol(resolved)
+            .map_or(resolved, |(_, method)| method);
         // The struct-to-literal bridge (the VM's `string_struct_literal`):
         // the declared stub body must never execute, and the bridged bytes
         // would need an owner the literal value model cannot record — the
@@ -71,16 +42,6 @@ impl FnLowering<'_> {
         {
             return Err(self.unsupported_reg("String struct-to-literal bridge".into(), dest));
         }
-        let Some(resolved) = resolved else {
-            let receiver = self.func.reg_types.get(&recv.0).map_or_else(
-                || "an untyped register".to_string(),
-                std::string::ToString::to_string,
-            );
-            return Err(self.unsupported_reg(
-                format!("unresolved method call `{method}` on a receiver of type {receiver}"),
-                dest,
-            ));
-        };
         let Some(signature) = self.signatures.get(resolved) else {
             return Err(
                 self.unsupported_reg(format!("method call to uncompiled `{resolved}`"), dest)

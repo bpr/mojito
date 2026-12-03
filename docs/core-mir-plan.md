@@ -4,7 +4,7 @@
 2026-12-03: `mir/core.rs` holds the core and pending tables, and concrete
 verification refuses an op in neither. Its census found two more non-core
 ops in concrete MIR, now pending: `lit.ref.pack.create` (G8, R2731) and
-`consume.var` (R2830). G2 through G5 (R2725–R2728) have landed. The
+`consume.var` (R2830). G2 through G7 (R2725–R2730) have landed. The
 remaining tasks are on
 [`docs/roadmap.md`](roadmap.md)'s `pmir` track, one entry per slice below
 (R2725–R2738, and R2830), chained by their Depends bullets.
@@ -296,7 +296,7 @@ bumps the MIR text schema.
   rejects a `call` whose callee is no program function
   (`verify/concrete.rs`), as upstream's `kgen.call` names a `kgen.func`.
 
-### G6. Every method call names its method (R2729)
+### G6. Every method call names its method (R2729, landed)
 
 - The elaborator resolves the method calls that remain unresolved:
   - `__len__` on a specialized pack's storage becomes the constant
@@ -309,22 +309,36 @@ bumps the MIR text schema.
   `vm/invoke.rs` (5), `frames.rs`, `exec.rs`, and Pliron's
   `lower/methods.rs` (2) and `builtins.rs`.
 
-### G7. Concrete MIR holds no method call (R2730)
+### G7. Concrete MIR holds no method call (R2730, landed)
 
-- When the elaborator names a method instance, it emits a `call` of that
-  instance with the receiver as operand 0. The receiver is a `ref.make`
-  where the convention binds it by address, as it already is.
-- A `result_adapter` becomes an explicit `value.copy` after the call.
-- `call.method` is pending until this slice lands, and core after it no
-  longer. Deletes the VM's `method_call` (`invoke.rs:148`),
-  `receiver_operand` (`exec.rs:119`), and `runtime_method_name`
-  (`vm.rs:1643`), and Pliron's `lower_method_call` (`methods.rs`, 306
-  lines).
+- MIR's `call` has upstream's operand convention: a `call` of a function
+  that declares a receiver, other than an initializer's `out self`, passes
+  that receiver as operand 0 (`mir::passes_receiver`), and operand *i*
+  binds the callee's body slot *i*. The callee's declaration gives each
+  operand its convention; the call records none.
+- When the elaborator names a method instance, it emits that `call`
+  (`Specializer::method_call_as_call`). A by-address receiver stays the
+  `ref.make` it is. A `result_adapter` over a witness returning a
+  reference becomes the `call` of the reference, then its `ref.read` and a
+  `value.copy`, past the call's error region.
+- Drop lowering (`mir::lower_drops`) writes a destructor call as a
+  receiver `call`, as upstream's destructor insertion leaves a plain call
+  of `__del__`, and `canonicalize` devirtualizes a closure's method call
+  into one, in both pipelines.
+- `call.method` left the pending table, so concrete verification rejects
+  one. The VM's method-call arm and continuation twin
+  (`prepare_method_call`), its result adapters, its struct-operator
+  dispatch, and Pliron's `MethodCall` lowering and `copy_reference_result`
+  are gone; a receiver `call` enters by `receiver_call_arguments` and
+  `lower_receiver_call`. The VM's `method_call` and `runtime_method_name`
+  stay for checked subscripts until G8.
 - Before elaboration, `call.method` stays, because the elaborator needs
   its trait-requirement form to name the witness.
-- Its own plan pass decides how the post-elaboration passes
-  (`automatic-inline`, `sroa`, `mem2reg`, `dead-argument-elimination`)
-  see the new calls.
+- `Specializer::builtin_dispatch_by_address` still leaves a method call
+  unresolved for a builtin receiver; concrete verification rejects any it
+  leaves, and none reaches concrete MIR today. It is a deletion candidate.
+- `dead-argument-elimination` keeps its receiver exclusion while
+  subscripts pass their receiver outside the operand list (G8).
 
 ### G8. Subscripts and tuple storage are calls and struct ops (R2731)
 

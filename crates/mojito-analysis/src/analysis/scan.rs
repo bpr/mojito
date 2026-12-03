@@ -146,7 +146,9 @@ pub(super) fn vars_moved(i: &MirInstr, addresses: &OperandAddresses) -> Vec<VarI
         // upstream's call consumes its `DeinitMem` operand; splicing an
         // ordinary drop as well would run the destructor the named
         // destructor replaced.
-        MirInstr::MethodCall { .. } => i.consumed_receiver_slot(addresses).into_iter().collect(),
+        MirInstr::MethodCall { .. } | MirInstr::Call { .. } => {
+            i.consumed_receiver_slot(addresses).into_iter().collect()
+        }
         // A whole slot marked destroyed has handed its value on through a
         // pointer (an owned `VariadicList`'s element).
         MirInstr::MarkDestroyed { place } if place.is_whole_root() => vec![place.root],

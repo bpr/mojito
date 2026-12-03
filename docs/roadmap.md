@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2831**.
+Next free ID: **R2832**.
 
 ## Ordered Work
 
@@ -253,28 +253,6 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2730 Concrete MIR keeps method calls, which upstream does not
-  have**
-
-  Upstream's method call is a `kgen.call` of the method with the receiver
-  as operand 0. Both backends keep a method-call path of their own (31,371
-  in 483 fixtures): the VM boxes and binds the receiver and applies result
-  adapters, and Pliron re-derives the receiver convention.
-  - The lever: once the elaborator names the instance, it emits a `call`.
-    A by-address receiver stays the `ref.make` it is, and a
-    `result_adapter` becomes an explicit `value.copy`.
-  - Sites: `mono/specializer.rs` (8), `substitute.rs`, and `spread.rs`;
-    `vm/invoke.rs::method_call` (`:148`), `vm/exec.rs::receiver_operand`
-    (`:119`), `vm.rs::runtime_method_name` (`:1643`), `vm/adapters.rs`;
-    Pliron `lower/methods.rs` (306 lines), `lib.rs:990`, `support.rs`
-    (3); the post-elaboration passes `automatic_inline`, `sroa`,
-    `mem2reg`, and `dead_arguments`, which see the new calls.
-  - Before elaboration `call.method` stays.
-  - Needs a plan pass: how the post-elaboration passes and the
-    `measure` ratchet take the new calls.
-  - Depends on R2729, so that every method call has a callee to name.
-  - Model: Opus, Planned.
-
 - [ ] **R2731 A subscript and a tuple literal reach the backends as ops of
   their own**
 
@@ -295,8 +273,28 @@ slice.
     `MakeTuple`); `vm/exec.rs` (4 arms); Pliron `lower/subscripts.rs`,
     `instr.rs` (3), `support.rs` (5), `lib.rs` (2).
   - The five ops leave `mir/core.rs`'s pending list.
+  - The VM's subscript-only `method_call`, `MethodInvocation`, and
+    `Prog::{runtime_method_name, keyed_struct_member}` go with them.
+  - `dead-argument-elimination` then drops an unused receiver, as
+    upstream's `DeadArgumentElimination` does: lift its slot-0 exclusion
+    (`dead_arguments.rs`).
   - Depends on R2730, since a subscript call becomes the `call` that
     slice gives method calls.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2831 The elaborator keeps the call of an instance method's value
+  indirect, where upstream calls the known callee directly**
+
+  A capture-free function value naming an instance method
+  (`var f = S.get; f(s)`) stays a `call.indirect`, because a direct call
+  used to bind its first argument as no receiver. Since R2730 a `call`
+  passes its callee's receiver as operand 0, so that reason is gone.
+  - The lever: devirtualize it as the receiver `call` of the method's
+    instance (`Specializer::rewrite_blocks`' `CallIndirect` arm, the
+    `has_receiver` exclusion beside "An instance method's value takes its
+    receiver"), as every other known function value's call is.
+  - Inlining grows, so expect the `measure` ratchet to move.
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R2732 A `for` over a `VariadicList` iterates compiler-private

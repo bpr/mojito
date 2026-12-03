@@ -7,8 +7,8 @@
 //! initialized there, since the move scan rejects every use of one only
 //! some paths initialize, so a `drop.var` or `drop.place` naming its
 //! destructor destroys unconditionally. This pass writes the call, as
-//! `copy_calls.rs` writes a copy's, as a call of the named destructor on
-//! the `deinit self` receiver. A dying memory-only slot or part becomes a
+//! `copy_calls.rs` writes a copy's, as a call of the named destructor
+//! passing the `deinit self` receiver as its operand 0. A dying memory-only slot or part becomes a
 //! mutable `ref.make` of its storage, the call's `DeinitMem` operand, whose
 //! call consumes the referenced storage as upstream's destructor call
 //! consumes the dead variable's or field's address. A dying
@@ -146,23 +146,18 @@ fn lowered(
     };
     let span = function.spans.0.get(&recv.0).map(|(span, _)| span.clone());
     let dest = fresh_register(function, TyKind::None.into(), span.as_ref());
-    let call = MirInstr::MethodCall {
+    // The destructor's call passes its `deinit self` as operand 0, as
+    // upstream's `kgen.call` of a method passes `self`.
+    let call = MirInstr::Call {
         dest,
-        recv,
-        method: "__deinit__".to_string(),
-        resolved: Some(destructor.clone()),
+        func: super::FuncRef(destructor.clone()),
         raises: None,
-        reference_result: None,
-        result_adapter: None,
-        args: Vec::new(),
-        recv_writes: true,
-        receiver_convention: Some(mojito_ast::ast::ArgConvention::Deinit),
+        args: vec![recv],
         capture_accesses: Vec::new(),
         param_arg_regs: Vec::new(),
-        param_decls: Vec::new(),
+        receiver: None,
         instantiated_args: Vec::new(),
         spread: None,
-        refined_bound: None,
     };
     Some(load.into_iter().chain([call]).collect())
 }

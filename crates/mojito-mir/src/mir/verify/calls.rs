@@ -48,6 +48,7 @@ pub(super) fn verify_call_instruction(
     let prefix = cx.prefix;
     match instruction {
         MirInstr::Call {
+            dest,
             func: FuncRef(callee),
             args,
             capture_accesses,
@@ -58,21 +59,41 @@ pub(super) fn verify_call_instruction(
             ..
         } => {
             verify_capture_accesses(prefix, cx.function, capture_accesses, errors);
-            if let Some(position) = spread {
-                verify_pack_spread(
-                    prefix,
-                    cx.function,
-                    *position,
-                    args,
-                    declared(cx.declarations, callee),
-                    errors,
-                );
+            let declaration = declared(cx.declarations, callee);
+            // A call of a method passes its receiver as operand 0, as
+            // upstream's `kgen.call` passes `self`; the rest bind the
+            // callee's call layout.
+            let receiver_operand = declaration
+                .filter(|declaration| crate::mir::passes_receiver(declaration))
+                .map(|_| args.first().copied());
+            if receiver_operand == Some(None) {
+                errors.push(format!(
+                    "{prefix}: call of method '{callee}' passes no receiver"
+                ));
+                return;
             }
-            if let Some(declaration) = declared(cx.declarations, callee) {
-                verify_collector_passed(prefix, declaration, args.len(), *spread, errors);
+            let receiver_operand = receiver_operand.flatten();
+            let operands = &args[usize::from(receiver_operand.is_some())..];
+            let spread = match (spread, receiver_operand) {
+                (Some(0), Some(_)) => {
+                    errors.push(format!("{prefix}: call of '{callee}' spreads its receiver"));
+                    return;
+                }
+                (Some(position), Some(_)) => Some(position - 1),
+                (spread, _) => *spread,
+            };
+            if let Some(position) = spread {
+                verify_pack_spread(prefix, cx.function, position, operands, declaration, errors);
+            }
+            if let Some(declaration) = declaration {
+                verify_collector_passed(prefix, declaration, operands.len(), spread, errors);
                 let parameters =
-                    crate::mir::call_operand_parameters(callee, declaration, args.len(), *spread);
-                verify_direct_call(cx, declaration, args, parameters.as_deref(), errors);
+                    crate::mir::method_operand_parameters(declaration, operands.len(), spread);
+                verify_direct_call(cx, declaration, operands, parameters.as_deref(), errors);
+                if let Some(recv) = receiver_operand {
+                    verify_by_address_receiver(cx, declaration, recv, errors);
+                    verify_method_result(cx, declaration, *dest, errors);
+                }
                 verify_application(
                     prefix,
                     callee,
@@ -82,6 +103,7 @@ pub(super) fn verify_call_instruction(
                 );
                 let owner = receiver
                     .as_ref()
+                    .or_else(|| receiver_operand.and_then(|recv| cx.reg_ty(recv)))
                     .and_then(|receiver| owner_arguments(cx.declarations, receiver));
                 verify_param_arguments(
                     prefix,
@@ -635,6 +657,32 @@ pub(super) fn verify_by_address_receiver(
     {
         errors.push(format!(
             "{}: receiver of '{}' is received by address but passes a {found} value",
+            cx.prefix, declaration.lowered_name
+        ));
+    }
+}
+
+/// A call of a method passes its result as the callee returns it, as
+/// upstream's `kgen.call` result is the callee's: a reference-returning
+/// method's destination is a reference to its declared result, any other
+/// method's the result itself.
+fn verify_method_result(
+    cx: &InstrCx<'_>,
+    declaration: &MirFunctionDeclaration,
+    dest: Reg,
+    errors: &mut Vec<String>,
+) {
+    let result = cx.function.reg_types.get(&dest.0);
+    let matches = if declaration.returns_reference {
+        result
+            .and_then(crate::mir::addressed_receiver)
+            .is_some_and(|reference| types_compatible(&reference.referent, &declaration.ret_ty))
+    } else {
+        result.is_some_and(|result| types_compatible(result, &declaration.ret_ty))
+    };
+    if !matches {
+        errors.push(format!(
+            "{}: method-call result ABI does not match '{}'",
             cx.prefix, declaration.lowered_name
         ));
     }

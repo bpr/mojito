@@ -445,45 +445,10 @@ impl FnLowering<'_> {
             MirInstr::ArrayGep { dest, array, index } => {
                 self.lower_array_gep(ctx, *dest, *array, *index)
             }
-            MirInstr::MethodCall {
-                dest,
-                recv,
-                method,
-                resolved,
-                raises,
-                reference_result,
-                result_adapter,
-                args,
-                capture_accesses,
-                ..
-            } => {
-                // The callee's compiled signature is authoritative for the
-                // raising and reference-result ABI.
-                let _ = (raises, reference_result);
-                // Capture accesses are static ownership facts execution
-                // erases; verified concrete MIR carries no compile-time
-                // argument slots. A by-address operand is the reference the
-                // call passes, a `deinit` receiver's included.
-                let _ = capture_accesses;
-                let adapter = result_adapter
-                    .as_deref()
-                    .map(|adapter| adapter.constructor.as_deref());
-                self.lower_method_call(ctx, *dest, *recv, method, resolved.as_deref(), args)?;
-                // `__next__` reached through the iterator contract yields its
-                // element by value. An implementation that returns `ref`
-                // hands back a borrowed place instead, so the contract's
-                // value is an owned copy of the referent — the VM's
-                // `CopyIteratorReference` adapter.
-                if let Some(constructor) = adapter
-                    && resolved
-                        .as_deref()
-                        .and_then(|callee| self.signatures.get(callee))
-                        .is_some_and(|signature| signature.result_form == ResultForm::Reference)
-                {
-                    return self.copy_reference_result(ctx, *dest, constructor);
-                }
-                Ok(())
-            }
+            MirInstr::MethodCall { dest, method, .. } => Err(self.unsupported_reg(
+                format!("method call `{method}`, which elaboration names as a call"),
+                *dest,
+            )),
             MirInstr::Call {
                 dest,
                 func,

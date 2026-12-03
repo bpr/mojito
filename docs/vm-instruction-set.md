@@ -118,7 +118,7 @@ stepped through only by a dereferencing segment.
 | `call` | `Call` | Call a free function, constructor, or builtin |
 | `closure.make` | `MakeClosure` | Make a function value of a capture-free lifted function |
 | `call.indirect` | `CallIndirect` | Invoke a function or closure value |
-| `call.method` | `MethodCall` | Invoke a method on a receiver |
+| `call.method` | `MethodCall` | A method call before elaboration |
 
 ### Places and aggregate access
 
@@ -470,8 +470,21 @@ call %dest, @function(%r0, name=%r1)
 call %dest, @Generic[value=%r2](%r0)
 ```
 
-Invokes a free function, builtin, or struct constructor and stores its result in
-`%dest`.
+Invokes a free function, builtin, struct constructor, or method and stores its
+result in `%dest`.
+
+A `call` of a function that declares a receiver, other than an initializer's
+`out self`, passes that receiver as its operand 0, as upstream's `kgen.call`
+of a method passes `self` (`mir::passes_receiver`); its remaining operands
+follow in the callee's call layout, so operand *i* binds the callee's body
+slot *i*. The callee's declaration gives each operand its convention, as
+upstream's callee signature does: a by-address receiver is the `ref.make` of
+the caller's storage, an owned one the value, and a `deinit` one's
+`ref.make` addresses the storage the call consumes (`DeinitMem`), the VM
+writing its ended-place tombstone through it at the call. A reference-returning
+method's destination is the reference. Elaboration names every method call as
+such a `call` of the method's instance, and drop lowering writes each
+destructor call as one.
 
 The encoded operation carries more information than the compact spelling shows:
 
@@ -584,43 +597,36 @@ call.method %dest, %receiver, method(%r0, %r1)
 call.method %dest, %receiver, @Resolved.method$ov$Type(%r0)
 ```
 
-Invokes a method on `%receiver` and stores the result in `%dest`.
+A method call before elaboration, which concrete MIR holds none of:
+upstream has no method-call op, and the elaborator rewrites each method
+call it resolves into the `call` of the method's instance, the receiver its
+operand 0 (`call`, above). The VM and the native backend execute no
+`call.method`, and concrete verification rejects one.
 
-The instruction carries:
+The instruction carries what the elaborator names the callee by:
 
 - the source method name
-- an optional statically resolved overload symbol
+- an optional statically resolved overload symbol, a trait requirement's
+  dispatch symbol for a call through a bound
 - ordinary argument registers
-- an optional writable receiver place, and the callee's receiver
-  convention (`receiver_convention`), which says whether the call consumes
-  the place or the receiver register
-- optional writable places for positional and keyword ordinary arguments
+- the callee's receiver convention (`receiver_convention`), which says
+  whether the call consumes the place or the receiver register
 - an optional concrete error type selected from the method or trait requirement
 - an optional `reference_result` describing the selected concrete reference ABI
   independently from `%dest`'s value type
 - an optional verified `result_adapter` for an abstract result convention
 
-For a `mut`/`ref self` method, the receiver place becomes a frame/slot handle.
-`mut` and `ref` ordinary parameters likewise bind through their argument
-places. Nominal prelude collections and user-defined structs share this checked
-method instruction; only genuine scalar/runtime intrinsics take a separate
-dispatch path.
+A by-address receiver is the `ref.make` of the caller's storage, as a
+`call`'s by-address operand is. A call whose `receiver_convention` is
+`deinit` consumes the storage its receiver reference addresses, as
+upstream's call consumes a `DeinitMem` operand; a register-passable `deinit`
+receiver arrives as the owned value already moved out of its storage.
 
-A call whose `receiver_convention` is `deinit` consumes the storage its
-receiver reference addresses, as upstream's call consumes a `DeinitMem`
-operand: the callee owns the receiver and destroys its fields, and the VM
-writes its ended-place tombstone through the reference at the call, as a
-move leaves one. A register-passable `deinit` receiver arrives as the
-owned value already moved out of its storage. No marker after the call ends the receiver.
-
-Calls made by a structured `try` region use a temporary mirror with the caller's
-real frame identity. This preserves the same handles, including nested projected
-returns and mutations on raising paths, until the synchronous child completes.
-
-An abstract value-result `__next__` carries `CopyIteratorReference`. Runtime
-retargeting checks the concrete declaration ABI: a value return passes through,
-while a `ref T` return is read and lifecycle-copied before reaching `%dest`.
-Concrete method calls carry their exact `reference_result` and no adapter.
+An abstract value-result `__next__` carries `CopyIteratorReference`. Where
+the witness returns `ref T`, the elaborator's `call` returns that reference
+and is followed by its `ref.read` and a `value.copy` into `%dest`, past the
+call's error region, as lowering reads a reference result in a value
+context; a witness returning the value needs neither.
 
 ## Places and Aggregate Access
 
@@ -825,9 +831,9 @@ loop's `else` body and breaks, as upstream's `emitForStmt` does. The `try`
 body stores the element into the loop's `$yield` slot, so the exhausted edge,
 which raises before the store, never fills it. An abstract value-result call
 carries the verified `CopyIteratorReference` adapter, as any `call.method`
-does: runtime dispatch consults the selected concrete declaration's ABI and,
-when it returns `ref T`, reads and lifecycle-copies the `Copyable` referent
-before writing the destination.
+does: the elaborator consults the selected witness's ABI and, when it
+returns `ref T`, follows the `call` of it with the referent's `ref.read`
+and lifecycle `value.copy` into the destination.
 
 ### `iter.has_next` — Test Compiler-Private Iterator Storage
 

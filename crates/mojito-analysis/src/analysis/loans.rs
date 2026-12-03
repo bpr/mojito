@@ -97,7 +97,7 @@ pub(super) fn transfer_loan_generation(
         | MirInstr::ConsumeVar { var } => {
             state.active.remove(var);
         }
-        MirInstr::MethodCall { .. } => {
+        MirInstr::MethodCall { .. } | MirInstr::Call { .. } => {
             if let Some(var) = instruction.consumed_receiver_slot(addresses) {
                 state.active.remove(&var);
             }

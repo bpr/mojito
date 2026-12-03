@@ -437,6 +437,14 @@ pub(super) fn place_uses(
             .map(|place| (place.root, place_path(place), Touch::Read, *recv))
             .into_iter()
             .collect(),
+        // A call of a method passes its receiver as operand 0.
+        MirInstr::Call { args, .. } => i
+            .consumed_receiver(&context.addresses)
+            .filter(|place| !place.is_whole_root())
+            .zip(args.first())
+            .map(|(place, recv)| (place.root, place_path(place), Touch::Read, *recv))
+            .into_iter()
+            .collect(),
         MirInstr::DropPlace { place, .. } | MirInstr::MarkDestroyed { place } => {
             vec![(place.root, place_path(place), Touch::Read, Reg(0))]
         }
@@ -549,7 +557,7 @@ pub(super) fn apply_effects(state: &mut [Node], i: &MirInstr, context: &MoveCont
         MirInstr::ConsumeVar { var } => state[*var as usize].do_move(&[]),
         // A `deinit`-receiver call consumes its receiver place, as
         // upstream's call consumes its `DeinitMem` operand.
-        MirInstr::MethodCall { .. } => {
+        MirInstr::MethodCall { .. } | MirInstr::Call { .. } => {
             if let Some(place) = i.consumed_receiver(&context.addresses) {
                 state[place.root as usize].do_move(&place_path(place));
             }
@@ -1002,6 +1010,10 @@ fn partial_move_span(
             MirInstr::MethodCall { recv, .. } => instr
                 .consumed_receiver(addresses)
                 .map(|place| (*recv, place)),
+            MirInstr::Call { args, .. } => instr
+                .consumed_receiver(addresses)
+                .zip(args.first())
+                .map(|(place, recv)| (*recv, place)),
             _ => None,
         };
         if reg.is_none()

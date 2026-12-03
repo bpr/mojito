@@ -4039,20 +4039,39 @@ Mojo defines one additional directional refinement for methods named
 `T` when the referent is identical and `T: Copyable`. It does not apply in the
 reverse direction or to linear referents. Trait registration retains the
 concrete reference ABI, while the abstract call contract carries
-`CheckedResultAdapter::CopyIteratorReference`. The adapter survives HIR and MIR;
-after runtime dispatch selects the concrete declaration, the VM tests that
-declaration's return ABI and, only for a reference ABI, performs the semantic
-read and `__copyinit__`. This ABI test is essential because a value-returning
-method may legitimately return a reference-valued element. MIR verification
-requires the adapter on abstract value-result `__next__` calls and forbids it on
-concrete calls. The VM temporarily restores both the executing caller and the
-identified just-completed iterator frame while user copy code runs; reference
-handles nested inside a `Copyable` result therefore resolve against real storage
-and any permitted write-through is preserved. The native backend applies the
-same test to a `for` loop's own `__next__` call and to a direct
-`iterator.__next__()` through the contract, both `MethodCall`s: it copies the
-element out in `copy_reference_result` (`lower/methods.rs`), keyed on the
-resolved callee's compiled `ResultForm`.
+`CheckedResultAdapter::CopyIteratorReference`. The adapter survives HIR and
+parametric MIR; once the elaborator names the witness, it tests that
+declaration's return ABI and, only for a reference ABI, writes the semantic
+read and `__copyinit__` as instructions: the `call` of the witness returns
+the reference, and its `ref.read` and a `value.copy` into the destination
+follow the call's error region, as lowering reads a reference result in a
+value context (`Specializer::method_call_as_call`). This ABI test is
+essential because a value-returning method may legitimately return a
+reference-valued element. MIR verification requires the adapter on abstract
+value-result `__next__` calls; concrete MIR, which holds no method call,
+holds no adapter, so neither backend applies one.
+
+Upstream has no method-call op: a method call is a `kgen.call` of the
+method's function with the receiver as operand 0, and the callee's
+signature gives each operand its convention. MIR's `call` has that operand
+convention (`mir::passes_receiver`): a `call` of a function that declares a
+receiver, other than an initializer's `out self`, passes it as operand 0,
+and the remaining operands bind the callee's call layout, so operand *i*
+binds body slot *i*. Before elaboration, lowering still emits `call.method`,
+whose trait-requirement form names the witness; the elaborator rewrites
+every method call it resolves into the `call` of the method's instance,
+drop lowering writes each destructor call as a receiver `call`, and
+`canonicalize` devirtualizes a closure's method call into one. Concrete
+verification rejects a `call.method`. Every reader that binds a `call`'s
+operands to a declaration asks `passes_receiver`: the verifier, the
+by-address operand contract (`call_addresses.rs`), `RemoveUnusedParams`'
+and `dead-argument-elimination`'s operand removal
+(`removed_call_operands`), `inline-parametric`, `LowerArgConventions`,
+and the ownership readers of a `deinit` receiver
+(`MirInstr::consumed_receiver`, through `OperandAddresses`). The VM enters
+a receiver `call` by its receiver rule (`receiver_call_arguments`), on the
+synchronous and the continuation path alike, and the native backend lowers
+it in `lower_receiver_call` (`lower/methods.rs`).
 
 Opaque trait-bounded collection indexing uses the requirement signature for its
 index and result types, then executes through concrete dunder dispatch after
@@ -9219,8 +9238,8 @@ point where a slot declared in a loop is uninitialized again.
   reduced generator becomes the `__setitem__` call it is
   (`mir::subscript_store_call`, the value its last or `value` keyword
   argument, a built collector its spread operand), which then drops its
-  operands and receiver as any method call does
-  (`Specializer::reduce_method_call`, R1109). `inline-parametric`
+  operands and receiver as any method call does, becoming the `call` of
+  the setter's instance (`Specializer::method_call_as_call`, R1109). `inline-parametric`
   reads an inlined callee's reduced generator through
   `with_removed_argument_forwards_erased`, as `Specializer::materialize_body`
   reads an instance: the callee's own forwards to its callees' removed

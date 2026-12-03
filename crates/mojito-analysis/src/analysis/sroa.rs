@@ -554,7 +554,9 @@ fn ended_places<'a>(
 ) -> Option<&'a MirPlace> {
     match instruction {
         MirInstr::MovePlace { place, .. } | MirInstr::DropPlace { place, .. } => Some(place),
-        MirInstr::MethodCall { .. } => instruction.consumed_receiver(addresses),
+        MirInstr::MethodCall { .. } | MirInstr::Call { .. } => {
+            instruction.consumed_receiver(addresses)
+        }
         _ => None,
     }
 }

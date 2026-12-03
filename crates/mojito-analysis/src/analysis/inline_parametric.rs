@@ -203,7 +203,7 @@ use mojito_mir::mir::{
     erase_removed_operands, fresh_register, has_no_destructor, instruction_regions,
     instruction_regions_mut, instruction_regs_mut, instruction_slots, instruction_subscript_call,
     instruction_subscript_call_mut, loop_breaks_mut, loop_continues_mut, lower_copies_and_moves,
-    member_receiver_ty, name_constructors, operand_addresses, operator_method,
+    member_receiver_ty, name_constructors, operand_addresses, operator_method, passes_receiver,
     place_holds_reference, receiver_value_ty, region_exit, removed_argument_operands,
     renumber_block_slots, storage_construction, subscript_store_call, terminator_regs,
     terminator_regs_mut, with_removed_argument_forwards_erased, without_removed_arguments,
@@ -1201,6 +1201,43 @@ impl<'c> Inliner<'_, 'c> {
             spread,
             capture_accesses,
         ) = match &block.instrs[index] {
+            // A call of a method passes its receiver as operand 0, bound
+            // as a method call's receiver is.
+            MirInstr::Call {
+                dest,
+                func,
+                args,
+                capture_accesses,
+                param_arg_regs,
+                receiver: None,
+                instantiated_args,
+                spread,
+                ..
+            } if self
+                .declarations
+                .function(&func.0)
+                .is_some_and(passes_receiver) =>
+            {
+                if !(capture_accesses.is_empty() || self.closure_method(&func.0)) {
+                    return None;
+                }
+                let (recv, args) = args.split_first()?;
+                (
+                    *dest,
+                    Cow::Borrowed(func.0.as_str()),
+                    CallArguments {
+                        args,
+                        arg_places: arg_places.get(1..).unwrap_or_default(),
+                    },
+                    Cow::Borrowed(instantiated_args.as_slice()),
+                    param_arg_regs.as_slice(),
+                    Some(Receiver::Argument(*recv)),
+                    arg_places.first().and_then(Option::as_ref),
+                    &[][..],
+                    spread.and_then(|position| position.checked_sub(1)),
+                    capture_accesses.as_slice(),
+                )
+            }
             MirInstr::Call {
                 dest,
                 func,
@@ -1426,7 +1463,7 @@ impl<'c> Inliner<'_, 'c> {
             },
         )?;
         if callee.returns_reference
-            && (!returns_bound_place(&callee, &bindings)
+            && (!returns_bound_place(&callee, &bindings, self.declarations)
                 || !grants_call_permission(&callee, self.function.reg_types.get(&dest.0)))
         {
             return None;
@@ -2790,7 +2827,11 @@ fn is_owned_parameter(callee: &MirFunction, param: usize) -> bool {
 /// through a local `ref` slot (`self.entries[i].value`) names what the
 /// slot's one whole store holds, so that stored reference is checked in
 /// its place.
-fn returns_bound_place(callee: &MirFunction, bindings: &[Binding]) -> bool {
+fn returns_bound_place(
+    callee: &MirFunction,
+    bindings: &[Binding],
+    declarations: &MirDeclarations,
+) -> bool {
     let place_bound = |var: VarId| {
         matches!(
             bindings.get(var as usize),
@@ -2816,7 +2857,12 @@ fn returns_bound_place(callee: &MirFunction, bindings: &[Binding]) -> bool {
     references_and_returns(&callee.body, &mut made, &mut returned);
     let mut converted = HashSet::new();
     converted_references(&callee.body, &callee.reg_types, &mut converted);
-    pointee_results(&callee.body, &callee.reg_types, &mut converted);
+    pointee_results(
+        &callee.body,
+        &callee.reg_types,
+        declarations,
+        &mut converted,
+    );
     let mut stores = HashMap::new();
     whole_stores(&callee.body, &mut stores);
     let held = |value: &Reg| {
@@ -2918,7 +2964,12 @@ fn converted_references(
 /// storage, or to the pointee of a pointer whose origin the instance
 /// erased, which names no slot of the body, its origin being the
 /// pointer's.
-fn pointee_results(block: &MirBlock, reg_types: &HashMap<u32, Ty>, pointees: &mut HashSet<u32>) {
+fn pointee_results(
+    block: &MirBlock,
+    reg_types: &HashMap<u32, Ty>,
+    declarations: &MirDeclarations,
+    pointees: &mut HashSet<u32>,
+) {
     for instruction in &block.instrs {
         let returned = match instruction {
             MirInstr::Index {
@@ -2939,6 +2990,15 @@ fn pointee_results(block: &MirBlock, reg_types: &HashMap<u32, Ty>, pointees: &mu
                 reference_result: Some(_),
                 ..
             } => Some((dest, recv)),
+            // A call of a method passes its receiver as operand 0.
+            MirInstr::Call {
+                dest, func, args, ..
+            } if declarations.function(&func.0).is_some_and(|declaration| {
+                passes_receiver(declaration) && declaration.returns_reference
+            }) =>
+            {
+                args.first().map(|recv| (dest, recv))
+            }
             _ => None,
         };
         if let Some((dest, recv)) = returned
@@ -2951,7 +3011,7 @@ fn pointee_results(block: &MirBlock, reg_types: &HashMap<u32, Ty>, pointees: &mu
             pointees.insert(dest.0);
         }
         for region in instruction_regions(instruction) {
-            pointee_results(region, reg_types, pointees);
+            pointee_results(region, reg_types, declarations, pointees);
         }
     }
 }

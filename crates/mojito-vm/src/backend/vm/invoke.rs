@@ -139,9 +139,86 @@ impl VmBackend {
         Ok(std::iter::once(receiver.clone()).chain(bound).collect())
     }
 
-    /// Dispatch a method call to the declared member the elaborator
-    /// resolved, which binds a by-address receiver as the reference its
-    /// operand is.
+    /// The frame arguments of a `call` of the method `name`, the function
+    /// at `index`, which passes its receiver as operand 0
+    /// ([`mojito_mir::mir::passes_receiver`]), as upstream's `kgen.call`
+    /// passes `self`: the receiver first, then the other operands bound by
+    /// the callee's signature.
+    ///
+    /// A by-address receiver enters as the reference its operand is, as
+    /// upstream's method binds its `!lit.ref` `self`; an owned or `deinit`
+    /// receiver is the value the call transfers, and the call consumes the
+    /// storage a `deinit` receiver's reference addresses, as upstream's
+    /// call consumes a `DeinitMem` operand: the callee's elaborated drops
+    /// destroy its fields, and the storage holds the VM's ended-place
+    /// tombstone from the call on. A held struct receiver or operand passes
+    /// as its box, which the method's frame entry unboxes. `None` when
+    /// `defer_pointer` and the receiver is a pointer, which only the
+    /// synchronous path enters.
+    pub(super) fn receiver_call_arguments(
+        &mut self,
+        prog: &Prog,
+        function: usize,
+        (frame_id, regs, vars): (FrameId, &[Value], &mut [Value]),
+        (name, index): (&str, usize),
+        args: &[Reg],
+        defer_pointer: bool,
+    ) -> Result<Option<Vec<Value>>, RuntimeError> {
+        let Some((receiver_register, operands)) = args.split_first() else {
+            return Err(RuntimeError::Unsupported(format!(
+                "vm: a call of method '{name}' passes no receiver"
+            )));
+        };
+        let (raw, receiver_ty, receiver_operand) =
+            self.receiver_operand(prog, function, (frame_id, regs, vars), *receiver_register)?;
+        // A receiver read out of a `ref`-typed field arrives as a reference
+        // handle: the method takes its referent.
+        let receiver = if prog.held_field(receiver_ty).is_some() {
+            prog.boxed(raw, receiver_ty)
+        } else if matches!(raw, Value::Ref { .. }) {
+            let referent = self.read_reference(&raw, frame_id, vars)?;
+            prog.boxed(referent, receiver_ty.map(peel_references))
+        } else {
+            raw
+        };
+        if defer_pointer && matches!(receiver, Value::Pointer { .. } | Value::PlacePointer { .. }) {
+            return Ok(None);
+        }
+        let reg_types = &prog.mir.functions[function].1.reg_types;
+        let positional: Vec<Value> = operands
+            .iter()
+            .map(|register| {
+                prog.boxed(
+                    self.call_operand(prog, function, (frame_id, regs, vars), *register),
+                    reg_types.get(&register.0),
+                )
+            })
+            .collect();
+        let bound = match prog.sigs.get(name) {
+            Some(signature) => self.bind_for_call(prog, name, signature, &positional)?,
+            None => positional,
+        };
+        let definition = &prog.mir.functions[index].1;
+        let deinit_receiver = definition.deinit_params.first().copied().unwrap_or(false);
+        let owned_receiver =
+            deinit_receiver || definition.owned_params.first().copied().unwrap_or(false);
+        if deinit_receiver && let Some(reference) = &receiver_operand {
+            self.write_reference(reference, frame_id, vars, Value::Moved)?;
+        }
+        let receiver = match receiver_operand {
+            Some(reference) if !owned_receiver => reference,
+            _ => receiver,
+        };
+        let mut call_args = Vec::with_capacity(bound.len() + 1);
+        call_args.push(receiver);
+        call_args.extend(bound);
+        check_reference_arguments(definition, name, &call_args)?;
+        Ok(Some(call_args))
+    }
+
+    /// Dispatch a checked subscript's accessor call to the declared member
+    /// the elaborator resolved, which binds a by-address receiver as the
+    /// reference its operand is.
     #[allow(clippy::too_many_lines, reason = "TODO: split this pass")]
     pub(super) fn method_call(
         &mut self,
@@ -154,7 +231,6 @@ impl VmBackend {
             receiver_ty,
             method,
             resolved_name: resolved,
-            result_adapter,
             arguments: args,
             receiver_operand,
         } = invocation;
@@ -233,7 +309,7 @@ impl VmBackend {
         call_args.push(receiver);
         call_args.extend(bound);
         check_reference_arguments(function, &fname, &call_args)?;
-        let (ret, mut frame_vars, returned_frame_id) = self.call_synchronously(
+        let (ret, ..) = self.call_synchronously(
             prog,
             fidx,
             call_args,
@@ -242,29 +318,6 @@ impl VmBackend {
                 function: caller_function,
                 registers: regs,
                 variables: vars,
-            },
-        )?;
-        let returns_reference = prog.mir.functions[fidx].1.returns_reference;
-        // A static-origin reference may arrive as its heap
-        // element's pointer (`returned_value`).
-        if returns_reference && !matches!(ret, Value::Ref { .. } | Value::Pointer { .. }) {
-            return Err(RuntimeError::TypeError(format!(
-                "vm: reference-returning method '{fname}' produced {ret:?}"
-            )));
-        }
-        // Adapt while the completed method frame is still available.
-        // A read-only or consuming receiver may return a reference into
-        // that temporary frame, and adapter-time lifecycle code may
-        // write through handles nested in the result.
-        let ret = self.apply_checked_result_adapter(
-            prog,
-            ret,
-            result_adapter,
-            returns_reference,
-            ResultAdapterFrames {
-                current: frame_id,
-                current_variables: vars,
-                returned: Some((returned_frame_id, &mut frame_vars)),
             },
         )?;
         Ok(ret)

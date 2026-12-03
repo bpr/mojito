@@ -20,6 +20,13 @@ impl FnLowering<'_> {
         if !self.signatures.contains_key(name) {
             return Err(self.unsupported_reg(format!("call to unknown function `{name}`"), dest));
         }
+        if self
+            .mir_declarations
+            .function(name)
+            .is_some_and(mojito_mir::mir::passes_receiver)
+        {
+            return self.lower_receiver_call(ctx, dest, name, args);
+        }
 
         let params = self.signatures[name].params.clone();
         let owned = self.signatures[name].owned_params.clone();

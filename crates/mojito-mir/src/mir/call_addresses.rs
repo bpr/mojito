@@ -39,33 +39,53 @@ use crate::mir::{
 use mojito_ast::ast::ArgConvention;
 use mojito_ast::call::{CallLayout, LayoutSlot};
 use mojito_hir::hir::VarId;
-use mojito_symbol::symbol::is_initializer_symbol;
 use mojito_types::origin::{Mutability, RefTy};
 use mojito_types::types::{FuncTy, Ty, TyKind};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-/// The regular parameter each operand of a direct call of `declaration`
-/// binds.
+/// Whether a `call` of `declaration` passes its receiver as operand 0.
 ///
-/// One entry per operand, `None` for an operand a collector takes; the
-/// `spread` operand, the
-/// positional pack the call passes, binds the positional collector. `None` overall when the call
-/// does not bind, or when the callee takes a receiver the call passes
-/// among its operands, whose slots the declaration's parameter lists do
-/// not count: a method named by its symbol (`Pt.method(p)`) lowers to a
-/// `call.method`, whose operands exclude its receiver, so no such `call`
-/// reaches this question from lowering.
+/// A `call` of a function that declares a receiver, other than an
+/// initializer's `out self`, passes that receiver first, as upstream's
+/// `kgen.call` of a method passes `self` as its operand 0; its remaining
+/// operands follow in the callee's call layout, so operand *i* binds the
+/// callee's body slot *i* ([`MirFunctionDeclaration::slot_parameter`]).
+/// The callee's declaration gives each operand its convention, as
+/// upstream's callee signature does; the call records none of its own.
+#[must_use]
+pub fn passes_receiver(declaration: &MirFunctionDeclaration) -> bool {
+    let initializer = mojito_symbol::symbol::split_method_symbol(&declaration.lowered_name)
+        .and_then(|(_, member)| member.split('$').next())
+        .is_some_and(mojito_symbol::symbol::is_initializer_member);
+    declaration.has_receiver
+        && declaration.receiver_convention != Some(ArgConvention::Out)
+        && !initializer
+}
+
+/// The regular parameter each operand of a direct call of `declaration`
+/// binds, its receiver operand excluded.
+///
+/// One entry per operand after the receiver a call of a method passes as
+/// operand 0 ([`passes_receiver`]), and per operand of any other call;
+/// `None` for an operand a collector takes. The `spread` operand, the
+/// positional pack the call passes, binds the positional collector; it
+/// counts among all the operands. `None` overall when the call does not
+/// bind.
 #[must_use]
 pub fn call_operand_parameters(
-    callee: &str,
     declaration: &MirFunctionDeclaration,
-    positional: usize,
+    operands: usize,
     spread: Option<usize>,
 ) -> Option<Vec<Option<usize>>> {
-    if declaration.has_receiver && !is_initializer_symbol(callee) {
-        return None;
+    if passes_receiver(declaration) {
+        let positional = operands.checked_sub(1)?;
+        let spread = match spread {
+            Some(position) => Some(position.checked_sub(1)?),
+            None => None,
+        };
+        return method_operand_parameters(declaration, positional, spread);
     }
-    method_operand_parameters(declaration, positional, spread)
+    method_operand_parameters(declaration, operands, spread)
 }
 
 /// The regular parameter each operand of a resolved `call.method` of
@@ -920,6 +940,14 @@ struct BoundCall<'i> {
     operands: Vec<(Reg, Option<usize>)>,
 }
 
+impl BoundCall<'_> {
+    /// Whether the receiver is `instruction`'s operand 0, as a `call` of a
+    /// method passes it ([`passes_receiver`]).
+    const fn receiver_operand(&self, instruction: &MirInstr) -> bool {
+        self.receiver.is_some() && matches!(instruction, MirInstr::Call { .. })
+    }
+}
+
 /// The operands of a resolved direct `call`, `call.method`, or checked
 /// subscript (`index.get`, `index.multi`, `index.multi_set`), with its
 /// callee's declaration: a subscript is a call of its accessor on the base,
@@ -948,11 +976,17 @@ fn bound_call<'i>(
             ..
         } => {
             let declaration = callees.get(&func.0)?;
-            let parameters = call_operand_parameters(&func.0, declaration, args.len(), None)?;
+            let parameters = call_operand_parameters(declaration, args.len(), None)?;
+            let (receiver, operands) = match args.split_first() {
+                Some((receiver, operands)) if passes_receiver(declaration) => {
+                    (Some(*receiver), operands)
+                }
+                _ => (None, args.as_slice()),
+            };
             Some(BoundCall {
                 contract: Contract::Declared(declaration),
-                receiver: None,
-                operands: operand_list(args, &parameters),
+                receiver,
+                operands: operand_list(operands, &parameters),
             })
         }
         MirInstr::CallIndirect {
@@ -1120,12 +1154,19 @@ fn operand_list(args: &[Reg], parameters: &[Option<usize>]) -> Vec<(Reg, Option<
 }
 
 /// The registers of the operands [`bound_call`] lists for `instruction`,
-/// in its order, with the receiver's.
-fn operand_registers_mut(instruction: &mut MirInstr) -> (Option<&mut Reg>, Vec<&mut Reg>) {
+/// in its order, with the receiver's; `receiver` when [`bound_call`] found
+/// a `call`'s operand 0 to be its callee's receiver ([`passes_receiver`]).
+fn operand_registers_mut(
+    instruction: &mut MirInstr,
+    receiver: bool,
+) -> (Option<&mut Reg>, Vec<&mut Reg>) {
     match instruction {
-        MirInstr::Call { args, .. } | MirInstr::CallIndirect { args, .. } => {
-            (None, args.iter_mut().collect())
+        MirInstr::Call { args, .. } => {
+            let mut operands = args.iter_mut();
+            let first = if receiver { operands.next() } else { None };
+            (first, operands.collect())
         }
+        MirInstr::CallIndirect { args, .. } => (None, args.iter_mut().collect()),
         MirInstr::ConstructTypeParam { kwargs, .. } => (
             None,
             kwargs.iter_mut().map(|(_, register)| register).collect(),
@@ -1582,8 +1623,12 @@ fn address_remaining_in(
                 .is_none_or(|ty| addressed_operand(ty, &operand.value).is_none())
         };
         let instruction = &block.instrs[index];
+        let bound = bound_call(instruction, context.callees, reg_types);
+        let receiver_operand = bound
+            .as_ref()
+            .is_some_and(|bound| bound.receiver_operand(instruction));
         let remaining: Vec<LegacyAddressed> = places
-            .zip(bound_call(instruction, context.callees, reg_types))
+            .zip(bound)
             .map(|(places, bound)| {
                 by_address_operands(
                     &bound,
@@ -1600,7 +1645,8 @@ fn address_remaining_in(
             .collect();
         let mut addresses = Vec::new();
         if !remaining.is_empty() {
-            let (receiver, mut operands) = operand_registers_mut(&mut block.instrs[index]);
+            let (receiver, mut operands) =
+                operand_registers_mut(&mut block.instrs[index], receiver_operand);
             let mut receiver = receiver;
             for LegacyAddressed {
                 position,
@@ -1833,12 +1879,17 @@ fn load_in_blocks(
                         })
                     })
                     .collect();
-                Some((receiver, operands))
+                Some((
+                    receiver,
+                    bound.receiver_operand(&block.instrs[index]),
+                    operands,
+                ))
             });
         take_register_passable_receiver(&mut block.instrs[index], reg_types, context, &mut loads);
-        if let Some((receiver, operands)) = by_value {
+        if let Some((receiver, receiver_operand, operands)) = by_value {
             let instruction = &mut block.instrs[index];
-            let (receiver_register, registers) = operand_registers_mut(instruction);
+            let (receiver_register, registers) =
+                operand_registers_mut(instruction, receiver_operand);
             if receiver
                 && let Some(register) = receiver_register
                 && let Some(reference) = reg_types.get(&register.0).and_then(addressed_receiver)
@@ -1874,17 +1925,19 @@ fn take_register_passable_receiver(
     context: &mut LoadContext<'_, '_>,
     loads: &mut Vec<MirInstr>,
 ) {
-    if !instruction.deinit_receiver() {
+    let Some(bound) = bound_call(instruction, context.callees, reg_types) else {
+        return;
+    };
+    let declared = matches!(
+        bound.contract,
+        Contract::Declared(declaration)
+            if declaration.receiver_convention == Some(ArgConvention::Deinit)
+    );
+    let receiver_operand = bound.receiver_operand(instruction);
+    if !declared || bound.receiver.is_none() {
         return;
     }
-    let declared = matches!(
-        bound_call(instruction, context.callees, reg_types),
-        Some(BoundCall {
-            contract: Contract::Declared(declaration),
-            ..
-        }) if declaration.receiver_convention == Some(ArgConvention::Deinit)
-    );
-    let MirInstr::MethodCall { recv, .. } = instruction else {
+    let (Some(recv), _) = operand_registers_mut(instruction, receiver_operand) else {
         return;
     };
     let Some(reference) = reg_types.get(&recv.0).and_then(addressed_receiver) else {
@@ -1893,7 +1946,7 @@ fn take_register_passable_receiver(
     let Some(place) = context.made.get(&recv.0) else {
         return;
     };
-    if !declared || !context.declarations.register_passable(&reference.referent) {
+    if !context.declarations.register_passable(&reference.referent) {
         return;
     }
     let taken = Reg(*context.next);

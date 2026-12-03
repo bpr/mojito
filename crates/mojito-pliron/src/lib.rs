@@ -827,8 +827,8 @@ impl fmt::Display for PlironErrorKind {
 }
 
 /// The transitive call-graph closure of `entries`: direct `MirInstr::Call`
-/// edges (a constructor call names its `__init__`), checker-resolved
-/// `MethodCall` targets, and lifecycle edges — every struct type a
+/// edges (a constructor call names its `__init__`, a method call its
+/// method), and lifecycle edges — every struct type a
 /// reachable function mentions (transitively through declared field types)
 /// contributes its compiled `__deinit__`/`__copyinit__`, because drops and
 /// copies execute those bodies without any call instruction naming them.
@@ -972,33 +972,12 @@ impl<'p> CallEdges<'p, '_> {
         }
     }
 
-    /// The edges of a call, a method call, or an operator: the callee it
-    /// names, and the members its lowered expansion dispatches to.
+    /// The edges of a call: the callee it names.
     fn dispatch_edges(&mut self, instr: &'p MirInstr) {
-        match instr {
-            MirInstr::Call { func, .. } => {
-                if let Some((callee, _)) = self.functions.get_key_value(func.0.as_str()) {
-                    self.targets.push(*callee);
-                }
-            }
-            // A resolved member's body is reachable; a pointer's rule
-            // members resolve to no compiled function and stay intrinsics.
-            MirInstr::MethodCall {
-                resolved: Some(resolved),
-                result_adapter,
-                ..
-            } => {
-                self.push_named(resolved);
-                // Its result adapter copies the element out by the
-                // constructor it names.
-                if let Some(constructor) = result_adapter
-                    .as_deref()
-                    .and_then(|adapter| adapter.constructor.as_deref())
-                {
-                    self.push_named(constructor);
-                }
-            }
-            _ => {}
+        if let MirInstr::Call { func, .. } = instr
+            && let Some((callee, _)) = self.functions.get_key_value(func.0.as_str())
+        {
+            self.targets.push(*callee);
         }
     }
 

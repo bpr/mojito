@@ -488,32 +488,6 @@ fn borrowed_operands(
         MirInstr::MultiSet { receiver, call, .. } if receiver_borrows(call.receiver_convention) => {
             vec![receiver.0]
         }
-        MirInstr::MethodCall {
-            recv,
-            resolved: Some(resolved),
-            args,
-            ..
-        } => {
-            let Some(declaration) = declarations.get(resolved.as_str()) else {
-                return Vec::new();
-            };
-            if declaration.kw_variadic.is_some() {
-                return Vec::new();
-            }
-            let mut borrowed = borrowed_slots(declaration, args);
-            if receiver_borrows(declaration.receiver_convention) {
-                borrowed.push(recv.0);
-            }
-            borrowed
-        }
-        MirInstr::MethodCall {
-            resolved: None,
-            method,
-            args,
-            ..
-        } if matches!(method.as_str(), "write" | "write_string") => {
-            args.iter().map(|reg| reg.0).collect()
-        }
         MirInstr::Call { func, args, .. } => {
             // A construction of a struct with one `__init__` names the
             // struct; its arguments bind by that initializer's conventions.
@@ -521,6 +495,20 @@ fn borrowed_operands(
                 .get(func.0.as_str())
                 .or_else(|| declarations.get(&format!("{}.__init__", func.0)));
             match declaration {
+                // A call of a method passes its receiver as operand 0.
+                Some(declaration)
+                    if declaration.kw_variadic.is_none()
+                        && mojito_mir::mir::passes_receiver(declaration) =>
+                {
+                    let Some((receiver, args)) = args.split_first() else {
+                        return Vec::new();
+                    };
+                    let mut borrowed = borrowed_slots(declaration, args);
+                    if receiver_borrows(declaration.receiver_convention) {
+                        borrowed.push(receiver.0);
+                    }
+                    borrowed
+                }
                 Some(declaration) if declaration.kw_variadic.is_none() => {
                     borrowed_slots(declaration, args)
                 }

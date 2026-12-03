@@ -4613,13 +4613,21 @@ fn post_elaboration_folds_parameter_arithmetic() {
             .expect("the instance `f$mono$V5`");
         let instructions = mojito::mir::nested_instructions(&instance.body);
         (
-            // Unfolded arithmetic: a scalar operator is `SIMD`'s dunder call
-            // until the pipeline inlines and folds it.
-            instructions.iter().any(|instruction| {
-                matches!(
-                    instruction,
-                    mojito::mir::MirInstr::BinOp { .. } | mojito::mir::MirInstr::MethodCall { .. }
-                )
+            // Unfolded arithmetic: a scalar operator is `SIMD`'s dunder call,
+            // the `call` of its method, until the pipeline inlines and folds
+            // it.
+            instructions.iter().any(|instruction| match instruction {
+                mojito::mir::MirInstr::BinOp { .. } | mojito::mir::MirInstr::MethodCall { .. } => {
+                    true
+                }
+                mojito::mir::MirInstr::Call { func, .. } => {
+                    mojito::symbol::split_method_symbol(&func.0).is_some_and(|(_, method)| {
+                        ["__mul__", "__add__", "__neg__", "__gt__"]
+                            .iter()
+                            .any(|dunder| method.starts_with(dunder))
+                    })
+                }
+                _ => false,
             }),
             instructions
                 .iter()

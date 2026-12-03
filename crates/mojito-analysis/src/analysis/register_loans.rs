@@ -165,12 +165,29 @@ impl<'a> ArgumentPassing<'a> {
             } => Callee::direct(self.declarations, &func.0)
                 .map(|callee| {
                     let mut loaded = Vec::new();
-                    let arguments = CallArguments::new(args, operands, *spread);
+                    // A call of a method passes its receiver as operand 0.
+                    let (receiver, arguments) = CallArguments::of_call(
+                        args,
+                        operands,
+                        *spread,
+                        self.declarations.function(&func.0),
+                    );
+                    if let Some(receiver) = receiver
+                        && receiver.place.is_none()
+                    {
+                        callee_receiver_by_value(
+                            self.declarations,
+                            callee,
+                            receiver.reg,
+                            register_types,
+                            &mut loaded,
+                        );
+                    }
                     arguments_by_value(
                         self.declarations,
                         &arguments,
                         &callee.contract(),
-                        0,
+                        usize::from(receiver.is_some()),
                         &mut loaded,
                     );
                     loaded
@@ -771,6 +788,21 @@ impl RegisterLoanStep {
             // pointee included. Untracked and unsafe-any results carry no loan.
             MirInstr::MethodCall { dest, .. } if tracked_pointer_result(register_types, dest) => {
                 receiver()
+            }
+            // A call of a method passes its receiver as operand 0.
+            MirInstr::Call { dest, func, .. }
+                if declarations.function(&func.0).is_some_and(|declaration| {
+                    mojito_mir::mir::passes_receiver(declaration)
+                        && (declaration.returns_reference
+                            || tracked_pointer_result(register_types, dest))
+                }) =>
+            {
+                ends.addresses()
+                    .operands(instruction)
+                    .positional
+                    .first()
+                    .copied()
+                    .flatten()
             }
             _ => None,
         };

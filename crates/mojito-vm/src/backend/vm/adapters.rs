@@ -1,88 +1,10 @@
-//! Checked-result adapters and dunder-backed index loads.
+//! Checked-result materialization, thawing, and dunder-backed index loads.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_types::types::TyKind;
 
 impl VmBackend {
-    /// Apply an explicit checker-proven abstract-result adapter after runtime
-    /// retargeting has selected the concrete declaration.  The declaration ABI,
-    /// not the returned `Value` shape, decides whether a read is needed: a
-    /// value-returning method may legitimately return a reference-valued value.
-    pub(super) fn apply_checked_result_adapter(
-        &mut self,
-        prog: &Prog,
-        value: Value,
-        adapter: Option<ResultAdapter<'_>>,
-        concrete_returns_reference: bool,
-        frames: ResultAdapterFrames<'_>,
-    ) -> Result<Value, RuntimeError> {
-        let ResultAdapterFrames {
-            current,
-            current_variables,
-            mut returned,
-        } = frames;
-        match adapter {
-            None => Ok(value),
-            Some(ResultAdapter {
-                kind: mojito_checked::checked::CheckedResultAdapter::CopyIteratorReference,
-                ..
-            }) if !concrete_returns_reference => Ok(value),
-            Some(
-                adapter @ ResultAdapter {
-                    kind: mojito_checked::checked::CheckedResultAdapter::CopyIteratorReference,
-                    ..
-                },
-            ) => {
-                let value = match self.read_reference(&value, current, current_variables) {
-                    Ok(value) => value,
-                    Err(error) => {
-                        // A nominal method can execute a read-only, consuming,
-                        // or write-back receiver in a temporary callee frame. A
-                        // reference to that receiver's own field still names the
-                        // just-returned frame; materialize it from the returned
-                        // receiver slots before those slots are discarded.
-                        let Some((returned_frame_id, returned)) = returned.as_mut() else {
-                            return Err(error);
-                        };
-                        let Value::Ref {
-                            frame,
-                            slot,
-                            projection,
-                        } = &value
-                        else {
-                            return Err(error);
-                        };
-                        if *frame != returned_frame_id.0 {
-                            return Err(error);
-                        }
-                        let Some(root) = returned.get(*slot) else {
-                            return Err(error);
-                        };
-                        self.read_reference_projection(
-                            current,
-                            current_variables,
-                            root,
-                            projection,
-                        )?
-                    }
-                };
-                if self.has_copyinit {
-                    self.clone_value_with_reachable_frames(
-                        prog,
-                        &value,
-                        adapter,
-                        current,
-                        current_variables,
-                        returned,
-                    )
-                } else {
-                    Ok(value)
-                }
-            }
-        }
-    }
-
     /// Materialize an intrinsic result at its checked MIR type boundary. Public
     /// `Tuple` is a nominal library struct even when a primitive operation can
     /// compute its elements most conveniently in private `Value::Tuple` pack

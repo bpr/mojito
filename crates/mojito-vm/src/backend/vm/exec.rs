@@ -499,7 +499,7 @@ impl VmBackend {
                                 } else {
                                     mojito_ast::ast::InfixOp::Sub
                                 };
-                                self.apply_binop(prog, infix, old.clone(), operand(0), None)?
+                                apply_infix(infix, &old, &operand(0))?
                             }
                             AtomicBinOp::Max | AtomicBinOp::Min => {
                                 let pop = if *bin_op == AtomicBinOp::Max {
@@ -1084,7 +1084,7 @@ impl VmBackend {
             }
             MirInstr::UnOp { op, dest, a, .. } => {
                 let operand = operand_value(prog, function, regs, *a);
-                regs[dest.0 as usize] = self.apply_prefix(prog, *op, operand)?;
+                regs[dest.0 as usize] = apply_prefix(*op, operand)?;
             }
             MirInstr::BinOp { op, dest, a, b, .. }
                 if is_literal_register(prog, function, *a)
@@ -1103,17 +1103,10 @@ impl VmBackend {
                         })?)
                     };
             }
-            MirInstr::BinOp {
-                op,
-                dest,
-                a,
-                b,
-                resolved,
-                ..
-            } => {
+            MirInstr::BinOp { op, dest, a, b, .. } => {
                 let l = operand_value(prog, function, regs, *a);
                 let r = operand_value(prog, function, regs, *b);
-                let value = self.apply_binop(prog, *op, l, r, resolved.as_deref())?;
+                let value = apply_infix(*op, &l, &r)?;
                 // A generic instance types a comparison over its parameter
                 // `Bool`, as its bound declares; sized scalars yield a mask.
                 let declared_bool = matches!(value, Value::Simd { .. })
@@ -1126,6 +1119,33 @@ impl VmBackend {
                     } else {
                         value
                     };
+            }
+            MirInstr::Call {
+                dest, func, args, ..
+            } if let Some(index) = prog.receiver_callee(&func.0) => {
+                let call_args = self
+                    .receiver_call_arguments(
+                        prog,
+                        function,
+                        (frame_id, regs, vars),
+                        (&func.0, index),
+                        args,
+                        false,
+                    )?
+                    .unwrap_or_default();
+                let (result, ..) = self.call_synchronously(
+                    prog,
+                    index,
+                    call_args,
+                    CallerFrame {
+                        id: frame_id,
+                        function: caller_function,
+                        registers: regs,
+                        variables: vars,
+                    },
+                )?;
+                let target = prog.mir.functions[function].1.reg_types.get(&dest.0);
+                regs[dest.0 as usize] = self.materialize_checked_result(prog, result, target)?;
             }
             MirInstr::Call {
                 dest, func, args, ..
@@ -1255,50 +1275,10 @@ impl VmBackend {
                     result
                 };
             }
-            MirInstr::MethodCall {
-                dest,
-                recv,
-                method,
-                resolved,
-                result_adapter,
-                args,
-                ..
-            } => {
-                let reg_types = &prog.mir.functions[function].1.reg_types;
-                let (recv_val, receiver_ty, receiver_operand) =
-                    self.receiver_operand(prog, function, (frame_id, regs, vars), *recv)?;
-                // A held struct operand passes as its box.
-                let mut operand = |register: &Reg| {
-                    prog.boxed(
-                        self.call_operand(prog, function, (frame_id, regs, vars), *register),
-                        reg_types.get(&register.0),
-                    )
-                };
-                let argv: Vec<Value> = args.iter().map(&mut operand).collect();
-                let result = self.method_call(
-                    prog,
-                    MethodInvocation {
-                        receiver: recv_val,
-                        receiver_ty,
-                        method,
-                        resolved_name: resolved.as_deref(),
-                        result_adapter: result_adapter.as_deref().map(|adapter| ResultAdapter {
-                            kind: adapter.kind,
-                            constructor: adapter.constructor.as_deref(),
-                            ty: reg_types.get(&dest.0),
-                        }),
-                        arguments: argv,
-                        receiver_operand,
-                    },
-                    CallerFrame {
-                        id: frame_id,
-                        function: caller_function,
-                        registers: regs,
-                        variables: vars,
-                    },
-                )?;
-                let target = prog.mir.functions[function].1.reg_types.get(&dest.0);
-                regs[dest.0 as usize] = self.materialize_checked_result(prog, result, target)?;
+            MirInstr::MethodCall { method, .. } => {
+                return Err(RuntimeError::Unsupported(format!(
+                    "vm: concrete MIR holds a method call of '{method}', which elaboration names as a call"
+                )));
             }
             MirInstr::PointerStorageTake {
                 dest,
@@ -1476,7 +1456,6 @@ impl VmBackend {
                             receiver_ty: None,
                             method: "__getitem__",
                             resolved_name: Some(&call.target),
-                            result_adapter: None,
                             arguments,
                             receiver_operand,
                         },
@@ -1558,7 +1537,6 @@ impl VmBackend {
                         receiver_ty,
                         method: "__getitem__",
                         resolved_name: Some(&call.target),
-                        result_adapter: None,
                         arguments,
                         receiver_operand,
                     },
@@ -1596,7 +1574,6 @@ impl VmBackend {
                         receiver_ty,
                         method: "__setitem__",
                         resolved_name: Some(&call.target),
-                        result_adapter: None,
                         arguments,
                         receiver_operand,
                     },

@@ -480,7 +480,6 @@ pub static CORE_OPS: &[CoreOp] = &[
 /// The ops, and meanings of core ops, that concrete MIR still carries
 /// though upstream's does not, each with the entry that removes it.
 pub static PENDING_OPS: &[PendingOp] = &[
-    pending("call.method", Meaning::Every, "R2730", fixed(Effects::ANY)),
     // Upstream's `lit.ownership.mark_destroyed`, which `LowerLIT` erases.
     pending(
         "consume.var",

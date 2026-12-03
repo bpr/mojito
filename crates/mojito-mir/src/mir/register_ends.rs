@@ -156,12 +156,17 @@ impl<'f> RegisterEnds<'f> {
             MirInstr::Call {
                 func, args, spread, ..
             } => {
-                if let Some(callee) = Callee::direct(self.declarations, &func.0) {
-                    CallArguments::new(args, operands, *spread).consumed(
-                        &callee.contract(),
-                        collectors,
-                        out,
-                    );
+                let declaration = self.declarations.function(&func.0);
+                let (receiver, arguments) =
+                    CallArguments::of_call(args, operands, *spread, declaration);
+                if let Some(declaration) = declaration {
+                    if let Some(receiver) = receiver
+                        && receiver.place.is_none()
+                        && owned_convention(declaration.receiver_convention)
+                    {
+                        out.push(receiver.reg);
+                    }
+                    arguments.consumed(&declaration.into(), collectors, out);
                 }
             }
             MirInstr::CallIndirect {
@@ -555,6 +560,48 @@ impl<'c> CallArguments<'c> {
         }
     }
 
+    /// A `call`'s receiver and its other arguments: the receiver is its
+    /// operand 0 when `declaration`, its callee's, declares one the call
+    /// passes ([`super::passes_receiver`]), as upstream's `kgen.call`
+    /// passes `self`, and the rest bind the callee's call layout.
+    #[must_use]
+    pub fn of_call(
+        args: &'c [Reg],
+        operands: AddressedOperands<'c>,
+        spread: Option<usize>,
+        declaration: Option<&MirFunctionDeclaration>,
+    ) -> (Option<CallReceiver<'c>>, Self) {
+        let mut places = operands.positional;
+        match args.split_first() {
+            Some((receiver, rest)) if declaration.is_some_and(super::passes_receiver) => {
+                let place = if places.is_empty() {
+                    None
+                } else {
+                    places.remove(0)
+                };
+                (
+                    Some(CallReceiver {
+                        reg: *receiver,
+                        place,
+                    }),
+                    Self {
+                        args: rest,
+                        arg_places: places,
+                        spread: spread.and_then(|position| position.checked_sub(1)),
+                    },
+                )
+            }
+            _ => (
+                None,
+                Self {
+                    args,
+                    arg_places: places,
+                    spread,
+                },
+            ),
+        }
+    }
+
     /// Each argument register beside whether a retained caller place
     /// passes it and the parameter `contract` binds it to: the slot of its
     /// position in the callee's layout, the spread pack the positional
@@ -603,6 +650,14 @@ impl<'c> CallArguments<'c> {
                 .map(|argument| argument.reg),
         );
     }
+}
+
+/// The receiver a `call` of a method passes as its operand 0
+/// ([`super::passes_receiver`]), with the storage it addresses.
+#[derive(Clone, Copy)]
+pub struct CallReceiver<'c> {
+    pub reg: Reg,
+    pub place: Option<&'c MirPlace>,
 }
 
 /// One argument of a call, as [`CallArguments::bindings`] binds it.

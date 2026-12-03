@@ -36,8 +36,8 @@ pub const DEAD_ARGUMENT_ELIMINATION: ProgramPass = ProgramPass {
 /// No entry root and no symbol in `exports` loses one, and every call of
 /// a reduced function passes no operand for them.
 ///
-/// A method keeps its receiver, which a method call, an operator, and a
-/// subscript pass as their own operand rather than as an argument.
+/// A method keeps its receiver: a `call` passes it as operand 0, but a
+/// checked subscript still passes it outside its operand list (R2731).
 pub fn eliminate_dead_arguments(program: &mut MirProgram, exports: &[String]) {
     let candidates = only_called(program, exports);
     let mut removed_count = 0;

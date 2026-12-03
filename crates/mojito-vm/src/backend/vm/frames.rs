@@ -207,15 +207,9 @@ impl VmBackend {
         if frame.id == target {
             return Ok(Some((value, frame.variables)));
         }
-        let mut continuation = frame.continuation.take().ok_or_else(|| {
+        let continuation = frame.continuation.take().ok_or_else(|| {
             RuntimeError::Unsupported("vm: child frame has no return continuation".to_string())
         })?;
-        let value = match continuation.result_adapter.take() {
-            Some(adapter) => {
-                self.adapt_returned_result(prog, &mut frame, continuation.dest, &adapter, value)?
-            }
-            None => value,
-        };
         let target_ty = self.frames.last().and_then(|caller| {
             prog.mir
                 .functions
@@ -288,13 +282,9 @@ impl VmBackend {
                     Some(ReturnContinuation {
                         dest: *dest,
                         raises: instruction.raise_edge().cloned(),
-                        result_adapter: None,
                     }),
                 )
                 .map(Some);
-        }
-        if matches!(instruction, MirInstr::MethodCall { .. }) {
-            return self.prepare_method_call(prog, caller, instruction);
         }
         let MirInstr::Call {
             dest, func, args, ..
@@ -302,6 +292,30 @@ impl VmBackend {
         else {
             return Ok(None);
         };
+        if let Some(index) = prog.receiver_callee(&func.0) {
+            let Some(call_args) = self.receiver_call_arguments(
+                prog,
+                caller.function,
+                (caller.id, &caller.registers, &mut caller.variables),
+                (&func.0, index),
+                args,
+                true,
+            )?
+            else {
+                return Ok(None);
+            };
+            return self
+                .make_frame(
+                    prog,
+                    index,
+                    call_args,
+                    Some(ReturnContinuation {
+                        dest: *dest,
+                        raises: instruction.raise_edge().cloned(),
+                    }),
+                )
+                .map(Some);
+        }
         let constructed = prog.declared_struct(
             prog.mir
                 .functions
@@ -343,168 +357,9 @@ impl VmBackend {
             Some(ReturnContinuation {
                 dest: *dest,
                 raises: instruction.raise_edge().cloned(),
-                result_adapter: None,
             }),
         )
         .map(Some)
-    }
-
-    /// Push a frame for a method call whose receiver is a declared struct's
-    /// value, as upstream lowers the call to an ordinary `kgen.call` of the
-    /// method's function: the receiver enters by the rule
-    /// [`Self::method_call`] applies, and the call's result adapter runs
-    /// when the frame returns. `None` leaves the call to the synchronous
-    /// path: a pointer receiver and a by-value receiver its method writes
-    /// back.
-    #[allow(clippy::too_many_lines, reason = "TODO: split this pass")]
-    fn prepare_method_call(
-        &mut self,
-        prog: &Prog,
-        caller: &mut Frame,
-        instruction: &MirInstr,
-    ) -> Result<Option<Frame>, RuntimeError> {
-        let MirInstr::MethodCall {
-            dest,
-            recv,
-            method,
-            resolved,
-            result_adapter,
-            args,
-            ..
-        } = instruction
-        else {
-            return Ok(None);
-        };
-        let (raw, receiver_ty, receiver_operand) = self.receiver_operand(
-            prog,
-            caller.function,
-            (caller.id, &caller.registers, &caller.variables),
-            *recv,
-        )?;
-        let receiver = if prog.held_field(receiver_ty).is_some() {
-            prog.boxed(raw, receiver_ty)
-        } else if matches!(raw, Value::Ref { .. }) {
-            let referent = self.read_reference(&raw, caller.id, &caller.variables)?;
-            prog.boxed(referent, receiver_ty.map(peel_references))
-        } else {
-            raw
-        };
-        let owner = match &receiver {
-            Value::Struct { name, .. } => name.clone(),
-            Value::Pointer { .. } | Value::PlacePointer { .. } => {
-                return Ok(None);
-            }
-            _ => match resolved
-                .as_deref()
-                .filter(|selected| prog.index_of(selected).is_some())
-                .and_then(mojito_symbol::symbol::split_method_symbol)
-            {
-                Some((owner, _)) => owner.to_string(),
-                None => return Ok(None),
-            },
-        };
-        let Some((function_name, index)) = prog
-            .runtime_method_name(&owner, method, resolved.as_deref(), args.len())
-            .and_then(|function_name| {
-                let index = prog.index_of(&function_name)?;
-                Some((function_name, index))
-            })
-        else {
-            return Ok(None);
-        };
-        let definition = &prog.mir.functions[index].1;
-        let returns_reference = definition.returns_reference;
-        let reg_types = &prog.mir.functions[caller.function].1.reg_types;
-        let mut operand = |register: &Reg| {
-            prog.boxed(
-                self.call_operand(
-                    prog,
-                    caller.function,
-                    (caller.id, &caller.registers, &caller.variables),
-                    *register,
-                ),
-                reg_types.get(&register.0),
-            )
-        };
-        let positional: Vec<Value> = args.iter().map(&mut operand).collect();
-        let bound = match prog.sigs.get(&function_name) {
-            Some(signature) => self.bind_for_call(prog, &function_name, signature, &positional)?,
-            None => positional,
-        };
-        // The receiver enters by the rule [`Self::method_call`] applies: a
-        // by-address receiver as its reference, an owned one as its value,
-        // and the call consumes the storage a `deinit` receiver's reference
-        // addresses, as upstream's call consumes a `DeinitMem` operand: the
-        // storage holds the ended-place tombstone from the call on.
-        let deinit_receiver = definition.deinit_params.first().copied().unwrap_or(false);
-        let owned_receiver =
-            deinit_receiver || definition.owned_params.first().copied().unwrap_or(false);
-        if deinit_receiver && let Some(reference) = &receiver_operand {
-            self.write_reference(reference, caller.id, &mut caller.variables, Value::Moved)?;
-        }
-        let receiver = match receiver_operand {
-            Some(reference) if !owned_receiver => reference,
-            _ => receiver,
-        };
-        let mut call_args = Vec::with_capacity(bound.len() + 1);
-        call_args.push(receiver);
-        call_args.extend(bound);
-        check_reference_arguments(definition, &function_name, &call_args)?;
-        self.make_frame(
-            prog,
-            index,
-            call_args,
-            Some(ReturnContinuation {
-                dest: *dest,
-                raises: instruction.raise_edge().cloned(),
-                result_adapter: result_adapter
-                    .as_deref()
-                    .map(|adapter| ContinuationAdapter {
-                        adapter: adapter.clone(),
-                        returns_reference,
-                    }),
-            }),
-        )
-        .map(Some)
-    }
-
-    /// Apply a returning method frame's result adapter, as the synchronous
-    /// method call does: the caller's variables are the current frame, and
-    /// a reference into the returned receiver reads from `frame`'s
-    /// variables before they are discarded.
-    fn adapt_returned_result(
-        &mut self,
-        prog: &Prog,
-        frame: &mut Frame,
-        dest: Reg,
-        adapter: &ContinuationAdapter,
-        value: Value,
-    ) -> Result<Value, RuntimeError> {
-        let mut caller = self.frames.pop().ok_or_else(|| {
-            RuntimeError::Unsupported("vm: returning child has no caller frame".to_string())
-        })?;
-        let ty = prog
-            .mir
-            .functions
-            .get(caller.function)
-            .and_then(|(_, function)| function.reg_types.get(&dest.0));
-        let adapted = self.apply_checked_result_adapter(
-            prog,
-            value,
-            Some(ResultAdapter {
-                kind: adapter.adapter.kind,
-                constructor: adapter.adapter.constructor.as_deref(),
-                ty,
-            }),
-            adapter.returns_reference,
-            ResultAdapterFrames {
-                current: caller.id,
-                current_variables: &mut caller.variables,
-                returned: Some((frame.id, &mut frame.variables)),
-            },
-        );
-        self.frames.push(caller);
-        adapted
     }
 
     /// Pop a child frame a `raise` leaves into its caller, whose call has

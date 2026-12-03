@@ -522,8 +522,8 @@ fn lending_use(
 
 /// The storage a call's by-address operands address, as upstream's call
 /// reads its `!lit.ref` operands: a direct call's, and the receiver of a
-/// method whose declared receiver is `read`; any other receiver, which a
-/// `ref self` binds, is not one.
+/// method whose declared receiver is `read`, a `call`'s operand 0 among
+/// them; any other receiver, which a `ref self` binds, is not one.
 fn retained_operand_places<'i>(
     instruction: &'i MirInstr,
     declarations: &MirDeclarations,
@@ -539,6 +539,15 @@ fn retained_operand_places<'i>(
         })
     };
     let addressed = match instruction {
+        // A call of a method passes its receiver as operand 0.
+        MirInstr::Call { func, .. }
+            if declarations
+                .function(&func.0)
+                .is_some_and(mojito_mir::mir::passes_receiver)
+                && !read_receiver(&func.0) =>
+        {
+            operands.positional.into_iter().skip(1).collect()
+        }
         MirInstr::Call { .. } => operands.positional,
         MirInstr::MethodCall {
             resolved: Some(resolved),

@@ -733,8 +733,6 @@ fn direct_call(
     if declaration.is_closure_method()
         && let [(recv, storage)] = operands.as_slice()
     {
-        let method = mojito_symbol::symbol::split_method_symbol(&callee.name)
-            .map_or(callee.name.as_str(), |(_, method)| method);
         let memory_only = storage
             .ty
             .as_ref()
@@ -754,23 +752,18 @@ fn direct_call(
                 place: (*storage).clone(),
             };
         }
-        *instruction = MirInstr::MethodCall {
+        // The closure method's call passes its storage as the receiver,
+        // operand 0, as upstream's `kgen.call` of a method passes `self`.
+        *instruction = MirInstr::Call {
             dest: *dest,
-            recv: *recv,
-            method: method.to_owned(),
-            resolved: Some(SymbolRef::new(callee.name.clone())),
+            func: FuncRef(SymbolRef::new(callee.name.clone())),
             raises: raises.take(),
-            reference_result: None,
-            result_adapter: None,
-            args: std::mem::take(args),
-            recv_writes: false,
-            receiver_convention: None,
+            args: std::iter::once(*recv).chain(args.drain(..)).collect(),
             capture_accesses: std::mem::take(capture_accesses),
             param_arg_regs: Vec::new(),
-            param_decls: Vec::new(),
+            receiver: None,
             instantiated_args: Vec::new(),
             spread: None,
-            refined_bound: None,
         };
         return loads;
     }

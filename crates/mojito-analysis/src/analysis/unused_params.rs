@@ -443,16 +443,32 @@ fn self_forwards(
         let call = match instruction {
             MirInstr::Call {
                 func,
+                args,
                 param_arg_regs,
                 instantiated_args,
                 receiver,
                 ..
             } if func.0 == name => declarations.function(name).map(|callee| {
+                // A call of a method passes its receiver as operand 0.
+                let receiver = receiver.as_ref().or_else(|| {
+                    args.first()
+                        .filter(|_| mojito_mir::mir::passes_receiver(callee))
+                        .and_then(|recv| {
+                            addresses
+                                .operands(instruction)
+                                .positional
+                                .first()
+                                .copied()
+                                .flatten()
+                                .and_then(|place| place.storage_ty(&function.var_tys))
+                                .or_else(|| function.reg_types.get(&recv.0))
+                        })
+                });
                 (
                     std::borrow::Cow::Borrowed(callee.param_decls.as_slice()),
                     param_arg_regs.as_slice(),
                     instantiated_args.as_slice(),
-                    receiver.as_ref(),
+                    receiver,
                 )
             }),
             MirInstr::MethodCall {
@@ -640,7 +656,7 @@ fn self_argument_forwards(
             || place.is_some_and(|place| place.root == slot && place.proj.is_empty())
     };
     for instruction in &block.instrs {
-        if let Some(call) = SelfCall::of(name, instruction, addresses) {
+        if let Some(call) = SelfCall::of(name, declaration, instruction, addresses) {
             let passed: Vec<VarId> = (0..n_params as VarId)
                 .filter(|&slot| {
                     if call.spread {
@@ -687,11 +703,18 @@ struct SelfCall<'a> {
 }
 
 impl<'a> SelfCall<'a> {
-    /// The operands `instruction` passes `name`, if it calls it: a direct
-    /// call, a resolved method call, a resolved operator, whose left
-    /// operand is the receiver, or a subscript read of its accessor. Each
-    /// operand's place is the storage `addresses` says it addresses.
-    fn of(name: &str, instruction: &'a MirInstr, addresses: &'a OperandAddresses) -> Option<Self> {
+    /// The operands `instruction` passes `name`, so declared, if it calls
+    /// it: a direct call, whose operand 0 is the receiver of a method
+    /// ([`mojito_mir::mir::passes_receiver`]), a resolved method call, a
+    /// resolved operator, whose left operand is the receiver, or a
+    /// subscript read of its accessor. Each operand's place is the storage
+    /// `addresses` says it addresses.
+    fn of(
+        name: &str,
+        declaration: &MirFunctionDeclaration,
+        instruction: &'a MirInstr,
+        addresses: &'a OperandAddresses,
+    ) -> Option<Self> {
         let calls = match instruction {
             MirInstr::Call { func, .. } => func.0 == name,
             MirInstr::MethodCall {
@@ -743,6 +766,13 @@ impl<'a> SelfCall<'a> {
                 OperandSlot::Positional(_) | OperandSlot::Index => call.args.push(entry),
                 OperandSlot::Keyword(_) | OperandSlot::Callee | OperandSlot::Value => {}
             }
+        }
+        if matches!(instruction, MirInstr::Call { .. })
+            && mojito_mir::mir::passes_receiver(declaration)
+            && !call.args.is_empty()
+        {
+            let (recv, place) = call.args.remove(0);
+            call.receiver = recv.map(|recv| (recv, place));
         }
         Some(call)
     }

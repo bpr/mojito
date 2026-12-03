@@ -2988,7 +2988,9 @@ impl MirInstr {
 
     /// The place a `deinit`-receiver call consumes in place, as upstream's
     /// call consumes a `DeinitMem` operand (`memConsume`): the storage its
-    /// receiver operand, a `ref.make`, addresses (`addresses`). A receiver
+    /// receiver operand, a `ref.make`, addresses (`addresses`). A `call`'s
+    /// receiver is its operand 0, `deinit` as its callee declares it
+    /// ([`crate::mir::OperandAddresses::deinit_receiver`]). A receiver
     /// passed by value, moved out of its storage, consumes no place here.
     pub fn consumed_receiver<'a>(
         &self,
@@ -2996,6 +2998,31 @@ impl MirInstr {
     ) -> Option<&'a MirPlace> {
         match self {
             Self::MethodCall { recv, .. } if self.deinit_receiver() => addresses.made(*recv),
+            Self::Call { func, args, .. } if addresses.deinit_receiver(&func.0) => {
+                addresses.made(*args.first()?)
+            }
+            _ => None,
+        }
+    }
+
+    /// The receiver operand of a call whose callee's receiver is `deinit`,
+    /// upstream's `DeinitMem` operand: a `call.method`'s receiver, or the
+    /// operand 0 of a `call` of a function `declarations` declares with a
+    /// `deinit` receiver ([`crate::mir::passes_receiver`]).
+    pub fn deinit_receiver_operand(
+        &self,
+        declarations: &crate::mir::MirDeclarations,
+    ) -> Option<Reg> {
+        match self {
+            Self::MethodCall { recv, .. } if self.deinit_receiver() => Some(*recv),
+            Self::Call { func, args, .. } => declarations
+                .function(&func.0)
+                .filter(|declaration| {
+                    crate::mir::passes_receiver(declaration)
+                        && declaration.receiver_convention
+                            == Some(mojito_ast::ast::ArgConvention::Deinit)
+                })
+                .and_then(|_| args.first().copied()),
             _ => None,
         }
     }
@@ -3032,8 +3059,9 @@ impl MirInstr {
         )
     }
 
-    /// Whether this is a method call whose callee's receiver is `deinit`,
-    /// upstream's `DeinitMem` convention.
+    /// Whether this is a `call.method` whose callee's receiver is
+    /// `deinit`, upstream's `DeinitMem` convention, as the call records it
+    /// (a `call`'s is its callee's: [`Self::deinit_receiver_operand`]).
     pub const fn deinit_receiver(&self) -> bool {
         matches!(
             self,

@@ -108,7 +108,7 @@ pub(super) fn transfer_interior_instruction(
         MirInstr::DropVar { var, .. } | MirInstr::ConsumeVar { var } => {
             remove_active_interior_reference(state, *var);
         }
-        MirInstr::MethodCall { .. } => {
+        MirInstr::MethodCall { .. } | MirInstr::Call { .. } => {
             if let Some(var) = instr.consumed_receiver_slot(addresses) {
                 remove_active_interior_reference(state, var);
             }

@@ -8,51 +8,6 @@ use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 
 impl VmBackend {
-    /// Apply a binary operator, dispatching to a user struct's **dunder** when the
-    /// left operand is a struct (operator overloading): `a OP b` → `a.__op__(b)`.
-    /// Lane operands go through the shared `apply_infix`.
-    pub(super) fn apply_binop(
-        &mut self,
-        prog: &Prog,
-        op: mojito_ast::ast::InfixOp,
-        l: Value,
-        r: Value,
-        resolved: Option<&str>,
-    ) -> Result<Value, RuntimeError> {
-        if let Value::Struct { name, .. } = &l
-            && let Some(dunder) = op.dunder()
-        {
-            // A struct operator carries the checker-selected dunder symbol
-            // (`S.__add__`, or the overload key of `StringSpan.__eq__(rhs:
-            // String)`), retargeted to the runtime receiver type like a
-            // method call; arity selects only for an operator naming none.
-            let sname = name.clone();
-            let fname = prog.runtime_method_name(&sname, dunder, resolved, 1);
-            return self.call_resolved_dunder(prog, &sname, dunder, vec![l, r], fname.as_deref());
-        }
-        apply_infix(op, &l, &r)
-    }
-
-    /// Prefix operator dispatch. A user struct routes through its dunder
-    /// (`-x` → `x.__neg__()`, `not x` → `not x.__bool__()`), mirroring
-    /// `apply_binop`; scalars use the primitive `apply_prefix`.
-    pub(super) fn apply_prefix(
-        &mut self,
-        prog: &Prog,
-        op: mojito_ast::ast::PrefixOp,
-        value: Value,
-    ) -> Result<Value, RuntimeError> {
-        if let Value::Struct { name, .. } = &value {
-            let sname = name.clone();
-            let result = self.call_dunder(prog, &sname, op.dunder(), vec![value])?;
-            return Ok(match (op, result) {
-                (mojito_ast::ast::PrefixOp::Not, Value::Bool(b)) => Value::Bool(!b),
-                (_, v) => v,
-            });
-        }
-        apply_prefix(op, value)
-    }
-
     /// Store a value through any currently supported place shape. A final index
     /// into an arena pointer writes the heap; ordinary slots, fields, private
     /// pack storage, and SIMD lanes use `store_place`. Shared by MIR stores and mut-self
@@ -572,64 +527,6 @@ impl VmBackend {
             // deep-copy is the owning struct's `__copyinit__` job, handled above).
             other => Ok(other.clone()),
         }
-    }
-
-    /// Run lifecycle copying of `value`, at the result type and by the
-    /// constructor `adapter` names, as [`Self::copy_named`], while reference handles embedded in the value can
-    /// still resolve against the executing caller and (for iterator results)
-    /// the just-completed callee. The VM normally pops the executing frame while
-    /// interpreting one instruction; moving its real slots into temporary frame
-    /// views preserves both reads and any observable write-through performed by
-    /// user copy code. Storage is restored on success or failure.
-    pub(super) fn clone_value_with_reachable_frames(
-        &mut self,
-        prog: &Prog,
-        value: &Value,
-        adapter: ResultAdapter<'_>,
-        current: FrameId,
-        current_variables: &mut Vec<Value>,
-        returned_frame: Option<(FrameId, &mut Vec<Value>)>,
-    ) -> Result<Value, RuntimeError> {
-        let stack_base = self.frames.len();
-        debug_assert!(self.frames.iter().all(|frame| frame.id != current));
-        self.frames.push(Frame {
-            id: current,
-            function: 0,
-            registers: Vec::new(),
-            variables: std::mem::take(current_variables),
-            cursor: RegionCursor::default(),
-            continuation: None,
-        });
-
-        let mut returned_variables = returned_frame.map(|(id, variables)| {
-            debug_assert!(id != current);
-            debug_assert!(self.frames.iter().all(|frame| frame.id != id));
-            self.frames.push(Frame {
-                id,
-                function: 0,
-                registers: Vec::new(),
-                variables: std::mem::take(variables),
-                cursor: RegionCursor::default(),
-                continuation: None,
-            });
-            variables
-        });
-
-        let result = self.copy_named(prog, value, adapter.ty, adapter.constructor);
-        if let Some(variables) = returned_variables.as_mut() {
-            let frame = self
-                .frames
-                .pop()
-                .expect("copy lifecycle retained returned frame");
-            **variables = frame.variables;
-        }
-        let frame = self
-            .frames
-            .pop()
-            .expect("copy lifecycle retained current frame");
-        *current_variables = frame.variables;
-        debug_assert_eq!(self.frames.len(), stack_base);
-        result
     }
 
     /// Relocate a **moved** value `v` of the static type `ty` when known (a

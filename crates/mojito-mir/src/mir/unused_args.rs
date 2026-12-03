@@ -214,6 +214,32 @@ pub fn removed_argument_operands(
         .collect()
 }
 
+/// The operand indexes of a `call` of `declaration`'s function, passing
+/// `operands` operands, that bind its `removed` slots.
+///
+/// A call that passes its callee's receiver as operand 0
+/// ([`crate::mir::passes_receiver`]) binds slot *i* at operand *i*: the
+/// receiver's slot at 0 and each other slot one past its
+/// [`removed_argument_operands`] position.
+pub fn removed_call_operands(
+    declaration: &MirFunctionDeclaration,
+    removed: &[VarId],
+    operands: usize,
+) -> BTreeSet<usize> {
+    if !crate::mir::passes_receiver(declaration) {
+        return removed_argument_operands(declaration, removed, operands);
+    }
+    let receiver = (operands > 0 && removed.contains(&0)).then_some(0);
+    receiver
+        .into_iter()
+        .chain(
+            removed_argument_operands(declaration, removed, operands.saturating_sub(1))
+                .into_iter()
+                .map(|position| position + 1),
+        )
+        .collect()
+}
+
 /// The callee `instruction` calls directly, whose removed arguments its
 /// operands bind: a call's, a resolved method call's, a resolved
 /// operator's dunder, or a subscript read's accessor or store's setter.
@@ -324,18 +350,15 @@ impl CallOperands<'_> {
             .collect()
     }
 
-    /// Drop the operands that bind the removed `slots` of the function
-    /// `declaration` declares or, by `operands`, keep them, adding their
-    /// registers to `dropped`; returns the indexes of those operands when
-    /// there is one. A call whose arguments do not bind is left whole.
+    /// Drop the operands at the `positional` indexes, those that bind a
+    /// callee's removed slots, or, by `operands`, keep them, adding their
+    /// registers to `dropped`; returns those indexes when there is one.
     fn drop(
         mut self,
-        declaration: &MirFunctionDeclaration,
-        slots: &[VarId],
+        positional: BTreeSet<usize>,
         operands: Operands,
         dropped: &mut BTreeSet<u32>,
     ) -> Option<BTreeSet<usize>> {
-        let positional = removed_argument_operands(declaration, slots, self.args.len());
         match operands {
             Operands::Drop => dropped.extend(self.remove(&positional).into_iter().map(|reg| reg.0)),
             Operands::Keep => {
@@ -770,12 +793,32 @@ fn drop_removed_operands<'a>(
         }
         match instruction {
             MirInstr::Call {
-                func, args, spread, ..
+                func,
+                args,
+                spread,
+                receiver,
+                ..
             } => {
-                let call = CallOperands { args, spread };
-                if let Some((slots, declaration)) = callee(&func.0)
-                    && call.drop(declaration, slots, operands, dropped).is_some()
+                let Some((slots, declaration)) = callee(&func.0) else {
+                    continue;
+                };
+                let positional = removed_call_operands(declaration, slots, args.len());
+                // A call of a method without its receiver passes none, but
+                // still names its struct's parameters, which the
+                // receiver's type spells, as a static call's spelled
+                // receiver does.
+                if operands == Operands::Drop
+                    && crate::mir::passes_receiver(declaration)
+                    && positional.contains(&0)
+                    && receiver.is_none()
                 {
+                    *receiver = receivers
+                        .reg_types
+                        .get(&args[0].0)
+                        .map(|ty| crate::mir::receiver_value_ty(ty).clone());
+                }
+                let call = CallOperands { args, spread };
+                if call.drop(positional, operands, dropped).is_some() {
                     discounted.insert(func.0.to_string());
                 }
             }
@@ -793,7 +836,8 @@ fn drop_removed_operands<'a>(
                 // A collector spread whole binds its slot alone, as the
                 // collector a call builds does.
                 let call = CallOperands { args, spread };
-                let mut changed = call.drop(declaration, slots, operands, dropped).is_some();
+                let positional = removed_argument_operands(declaration, slots, call.args.len());
+                let mut changed = call.drop(positional, operands, dropped).is_some();
                 if declaration.has_receiver && slots.contains(&0) {
                     changed = true;
                     // The rewritten call passes no receiver, but still

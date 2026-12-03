@@ -735,7 +735,7 @@ impl<'a> Walk<'a> {
                 self.report_destroy(state, "drop.place", place);
             }
             if let Some(place) = &consumed {
-                self.report_destroy(state, "call.method deinit receiver", place);
+                self.report_destroy(state, "deinit receiver", place);
             }
         }
         let places = instruction_places(instruction);
@@ -887,10 +887,10 @@ impl RegisterDestroys<'_> {
             }
             let (reg, what) = match instruction {
                 MirInstr::Drop { reg, .. } => (*reg, "drop.reg"),
-                MirInstr::MethodCall { recv, .. } if instruction.deinit_receiver() => {
-                    (*recv, "call.method deinit receiver")
-                }
-                _ => continue,
+                _ => match instruction.deinit_receiver_operand(self.declarations) {
+                    Some(receiver) => (receiver, "deinit receiver"),
+                    None => continue,
+                },
             };
             let Some(ty) = self.function.reg_types.get(&reg.0) else {
                 continue;

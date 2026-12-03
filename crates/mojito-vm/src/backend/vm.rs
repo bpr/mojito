@@ -18,7 +18,7 @@ use mojito_common::timing;
 use mojito_hir::hir::VarId;
 use mojito_mir::mir::{
     ConcreteMir, Const, MirBlock, MirFunction, MirInstr, MirIntrinsicSubscript, MirPlace,
-    MirProgram, MirResultAdapter, MirSubscriptArg, MirTerm, Proj, Raises, Reg,
+    MirProgram, MirSubscriptArg, MirTerm, Proj, Raises, Reg,
 };
 use mojito_native_core::target::NativeTarget;
 use mojito_types::ct::CtValue;
@@ -1498,6 +1498,16 @@ impl Prog {
         self.mir.functions.iter().position(|(n, _)| n == name)
     }
 
+    /// The function a `call` of `name` enters when it passes its callee's
+    /// receiver as operand 0 ([`mojito_mir::mir::passes_receiver`]).
+    fn receiver_callee(&self, name: &str) -> Option<usize> {
+        self.mir
+            .declarations
+            .function(name)
+            .filter(|declaration| mojito_mir::mir::passes_receiver(declaration))
+            .and_then(|_| self.index_of(name))
+    }
+
     /// What the `__init__` `name`, whose parameters are `param_types`,
     /// constructs: its `out self` receiver's struct, or the unwritten
     /// storage a receiver the VM holds as a value rather than a declared
@@ -1703,25 +1713,6 @@ struct CallerFrame<'a> {
     variables: &'a mut Vec<Value>,
 }
 
-/// Executing-frame storage that must remain reachable while adapting an
-/// abstract call result. A concrete reference result may point into either the
-/// caller or the just-completed iterator frame while its lifecycle copy runs.
-struct ResultAdapterFrames<'a> {
-    current: FrameId,
-    current_variables: &'a mut Vec<Value>,
-    returned: Option<(FrameId, &'a mut Vec<Value>)>,
-}
-
-/// The adaptation a method or iterator call applies to its result: the
-/// checked kind, and the `__copyinit__` the adapter's copy names.
-#[derive(Clone, Copy)]
-struct ResultAdapter<'a> {
-    kind: mojito_checked::checked::CheckedResultAdapter,
-    constructor: Option<&'a str>,
-    /// The static type of the call's result, which a copy of it runs by.
-    ty: Option<&'a Ty>,
-}
-
 /// A free function's calling signature (the MIR doesn't keep it), for matching
 /// a call's positional operands to parameter slots — filling defaults and
 /// collecting a trailing `*args`. Covers only the *regular* parameters;
@@ -1902,7 +1893,6 @@ struct MethodInvocation<'a> {
     receiver_ty: Option<&'a Ty>,
     method: &'a str,
     resolved_name: Option<&'a str>,
-    result_adapter: Option<ResultAdapter<'a>>,
     arguments: Vec<Value>,
     /// The receiver operand as the call passes it: the reference a
     /// by-address receiver is, which the method binds as its `self`.
@@ -1966,17 +1956,6 @@ struct ReturnContinuation {
     /// The raise edge of the call: a `raise` leaving the child sets its
     /// flag and error in the caller, which goes on to its error region.
     raises: Option<Raises>,
-    /// The checked adaptation of a method call's result, applied when the
-    /// child returns, while its frame's variables are still at hand.
-    result_adapter: Option<ContinuationAdapter>,
-}
-
-/// A method call's [`MirResultAdapter`] together with whether the method
-/// its call selected returns a reference, which decides whether the
-/// adaptation reads its result.
-struct ContinuationAdapter {
-    adapter: MirResultAdapter,
-    returns_reference: bool,
 }
 
 /// Build the VM registry from declaration metadata carried by MIR. Every

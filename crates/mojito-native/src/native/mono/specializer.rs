@@ -267,40 +267,116 @@ impl<'a> Specializer<'a> {
         operands.remove(&positional)
     }
 
-    /// Rewrite the method call `instruction` of `target`'s reduced
-    /// generator, the instance its `resolved` names, as upstream rewrites
-    /// each call of a generator it removed an argument from: it passes no
-    /// operand for a removed argument ([`Self::drop_removed_arguments`])
-    /// and, where the generator removed its receiver, no receiver either,
-    /// as upstream's rewritten call names `k3(q::Holder)_REMOVED_ARG()`.
-    pub(super) fn reduce_method_call(&self, target: &str, instruction: &mut MirInstr) {
+    /// Drop from a direct `call` of `target`'s reduced generator the
+    /// operands that bind the parameters it removed, as
+    /// [`Self::drop_removed_arguments`] does, a receiver the call passes as
+    /// its operand 0 ([`mojito_mir::mir::passes_receiver`]) included.
+    pub(super) fn drop_removed_call_arguments(
+        &self,
+        target: &str,
+        mut operands: mojito_mir::mir::CallOperands<'_>,
+    ) -> Vec<Reg> {
+        let (Some(declaration), Some(function)) =
+            (self.declarations.get(target), self.functions.get(target))
+        else {
+            return Vec::new();
+        };
+        let positional = mojito_mir::mir::removed_call_operands(
+            declaration,
+            &function.removed_args,
+            operands.args.len(),
+        );
+        operands.remove(&positional)
+    }
+
+    /// Rewrite the resolved method call `instruction`, whose `resolved`
+    /// names the instance of `target`, into the `call` of that instance,
+    /// as upstream's method call is a `kgen.call` of the method with the
+    /// receiver as its operand 0 ([`mojito_mir::mir::passes_receiver`]).
+    ///
+    /// Where `reduced`, the call passes no operand for a removed argument
+    /// ([`Self::drop_removed_arguments`]) and, where the generator removed
+    /// its receiver, no receiver either, as upstream's rewritten call names
+    /// `k3(q::Holder)_REMOVED_ARG()`. A result adapter over a method that
+    /// returns a reference is that reference's read and copy, as lowering
+    /// reads a reference result in a value context: the call's destination
+    /// becomes a fresh reference, and the instructions that read and copy
+    /// it into the old destination are returned, to follow the call.
+    pub(super) fn method_call_as_call(
+        &self,
+        target: &str,
+        reduced: bool,
+        function: &mut MirFunction,
+        instruction: &mut MirInstr,
+    ) -> Vec<MirInstr> {
         let MirInstr::MethodCall {
             dest,
+            recv,
             resolved: Some(concrete),
             raises,
+            result_adapter,
             args,
             capture_accesses,
             spread,
             ..
         } = instruction
         else {
-            return;
+            return Vec::new();
         };
-        self.drop_removed_arguments(target, mojito_mir::mir::CallOperands { args, spread });
-        if self.removes_receiver(target) {
-            let call = MirInstr::Call {
-                dest: *dest,
-                func: mojito_mir::mir::FuncRef::named(concrete),
-                raises: raises.take(),
-                args: std::mem::take(args),
-                capture_accesses: std::mem::take(capture_accesses),
-                param_arg_regs: Vec::new(),
-                receiver: None,
-                instantiated_args: Vec::new(),
-                spread: spread.take(),
-            };
-            *instruction = call;
+        if reduced {
+            self.drop_removed_arguments(target, mojito_mir::mir::CallOperands { args, spread });
         }
+        let receiver = !(reduced && self.removes_receiver(target));
+        let operands: Vec<Reg> = receiver
+            .then_some(*recv)
+            .into_iter()
+            .chain(args.drain(..))
+            .collect();
+        let mut result = *dest;
+        let mut postlude = Vec::new();
+        if let Some(adapter) = result_adapter.take()
+            && let Some(value_ty) = function.reg_types.get(&dest.0).cloned()
+        {
+            let span = function.spans.0.get(&dest.0).cloned();
+            let mut fresh = |ty: Ty| {
+                let register = Reg(function.n_regs);
+                function.n_regs += 1;
+                function.reg_types.insert(register.0, ty);
+                if let Some(span) = span.clone() {
+                    function.spans.0.insert(register.0, span);
+                }
+                register
+            };
+            let reference = fresh(Ty::new(TyKind::Ref(mojito_types::origin::RefTy {
+                referent: value_ty.clone(),
+                origin: mojito_types::origin::Origin::Untracked { mutable: false },
+                mutability: mojito_types::origin::Mutability::Immutable,
+                address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
+            })));
+            let read = fresh(value_ty);
+            postlude.push(MirInstr::ReadRef {
+                dest: read,
+                reference,
+            });
+            postlude.push(MirInstr::CopyValue {
+                dest: *dest,
+                value: read,
+                constructor: adapter.constructor,
+            });
+            result = reference;
+        }
+        *instruction = MirInstr::Call {
+            dest: result,
+            func: mojito_mir::mir::FuncRef::named(concrete),
+            raises: raises.take(),
+            args: operands,
+            capture_accesses: std::mem::take(capture_accesses),
+            param_arg_regs: Vec::new(),
+            receiver: None,
+            instantiated_args: Vec::new(),
+            spread: spread.map(|position| position + usize::from(receiver)),
+        };
+        postlude
     }
 
     /// Shed from the subscript read `instruction` of an accessor's reduced
@@ -3352,6 +3428,9 @@ impl<'a> Specializer<'a> {
         // Argument loads a devirtualized capturing call needs, spliced in
         // ahead of the call once the walk over this block is done.
         let mut preludes: Vec<(usize, Vec<MirInstr>)> = Vec::new();
+        // The read and copy of a method's reference result its result
+        // adapter became, which follow the call, past its error region.
+        let mut postludes: Vec<(usize, Vec<MirInstr>)> = Vec::new();
         for (index, instruction) in block.instrs.iter_mut().enumerate() {
             let regions = mojito_mir::mir::instruction_regions_mut(instruction);
             if !regions.is_empty() {
@@ -3551,10 +3630,19 @@ impl<'a> Specializer<'a> {
                     // `out self`, not the declared `None` return — bind
                     // it as the receiver. A body nested in an initializer
                     // shares its symbol's prefix but takes no receiver.
+                    // A call of a method passes its receiver as operand
+                    // 0, which binds the owner's parameters as a method
+                    // call's receiver does.
                     let receiver = (mojito_symbol::symbol::is_initializer_symbol(&func.0)
                         && !self.is_nested(&func.0)
                         && function.reg_types.contains_key(&dest.0))
-                    .then_some(*dest);
+                    .then_some(*dest)
+                    .or_else(|| {
+                        self.declarations
+                            .get(func.0.as_str())
+                            .filter(|declaration| mojito_mir::mir::passes_receiver(declaration))
+                            .and_then(|_| args.first().copied())
+                    });
                     // A nested `def`'s direct call binds its enclosing
                     // binders from this instance's, or from its region
                     // copy's.
@@ -3581,7 +3669,7 @@ impl<'a> Specializer<'a> {
                     let reduced = bindings.reduced;
                     func.0 = SymbolRef::new(self.enqueue(&target, bindings, arguments)?);
                     if reduced {
-                        self.drop_removed_arguments(
+                        self.drop_removed_call_arguments(
                             &target,
                             mojito_mir::mir::CallOperands { args, spread },
                         );
@@ -3595,7 +3683,6 @@ impl<'a> Specializer<'a> {
                     method,
                     resolved,
                     result_adapter,
-                    receiver_convention,
                     args,
                     param_arg_regs,
                     param_decls,
@@ -3700,23 +3787,11 @@ impl<'a> Specializer<'a> {
                     )?;
                     let reduced = bindings.reduced;
                     let concrete = self.enqueue(&target, bindings, arguments)?;
-                    // A call through a bound records no receiver
-                    // convention; the call to the instance takes its
-                    // declaration's.
-                    if receiver_convention.is_none() {
-                        *receiver_convention = self
-                            .declarations
-                            .get(target.as_str())
-                            .and_then(|declaration| declaration.receiver_convention);
-                    }
                     *resolved = Some(SymbolRef::new(concrete));
-                    param_arg_regs.clear();
-                    instantiated_args.clear();
-                    // The instance's declaration keeps no compile-time
-                    // parameters, so the call to it keeps none either.
-                    param_decls.clear();
-                    if reduced {
-                        self.reduce_method_call(&target, instruction);
+                    let postlude =
+                        self.method_call_as_call(&target, reduced, function, instruction);
+                    if !postlude.is_empty() {
+                        postludes.push((index, postlude));
                     }
                 }
                 // An indirect call of a function value naming a known body
@@ -4109,13 +4184,38 @@ impl<'a> Specializer<'a> {
                                 ),
                             ));
                         }
-                        self.reduce_method_call(&dropped.target, instruction);
+                        self.method_call_as_call(&dropped.target, true, function, instruction);
                     }
                 }
                 _ => {}
             }
         }
         block.instrs.iter_mut().for_each(drop_parameter_slots);
+        // A postlude follows its call's error region, which decides the
+        // call's result defined, and precedes any prelude of the
+        // instruction after it. A region that hands the result on, an
+        // inlined raising body's yielding the value its call returned,
+        // reads it in its normal arm, which the postlude opens instead.
+        for (index, postlude) in postludes.into_iter().rev() {
+            let flag = block.instrs[index].raise_edge().map(|raises| raises.flag);
+            let region = flag.and_then(|flag| {
+                block.instrs[index + 1..]
+                    .iter()
+                    .position(|instruction| matches!(instruction, MirInstr::If { cond, .. } if *cond == flag))
+                    .map(|region| index + 1 + region)
+            });
+            if let Some(region) = region
+                && let Some(result) = postlude_result(&postlude)
+                && let MirInstr::If { orelse, .. } = &mut block.instrs[region]
+                && reads_register(orelse, result)
+            {
+                orelse.instrs.splice(0..0, postlude);
+                continue;
+            }
+            let at = region.map_or(index + 1, |region| region + 1);
+            let position = preludes.partition_point(|(prelude, _)| *prelude < at);
+            preludes.insert(position, (at, postlude));
+        }
         for (index, prelude) in preludes.into_iter().rev() {
             block.instrs.splice(index..index, prelude);
         }
@@ -5321,13 +5421,6 @@ fn for_each_lifecycle_site_mut(
                 ..
             } => mojito_mir::mir::variant_place_payload_ty(place, index, var_tys)
                 .map(|ty| (ty, "__moveinit__", constructor)),
-            MirInstr::MethodCall {
-                dest,
-                result_adapter: Some(adapter),
-                ..
-            } => reg_types
-                .get(&dest.0)
-                .map(|ty| (ty, "__copyinit__", &mut adapter.constructor)),
             _ => None,
         };
         if let Some((ty, member, symbol)) = site {
@@ -5468,4 +5561,26 @@ fn bind_enclosing_type(decl: &ParamDecl, binder: &ParamRef, ty: Ty, bindings: &m
             bindings.types.insert(binder.clone(), ty);
         }
     }
+}
+
+/// The register a result adapter's postlude defines: its `value.copy`'s
+/// destination, the method call's old one.
+fn postlude_result(postlude: &[MirInstr]) -> Option<Reg> {
+    postlude.iter().find_map(|instruction| match instruction {
+        MirInstr::CopyValue { dest, .. } => Some(*dest),
+        _ => None,
+    })
+}
+
+/// Whether `block`, at any depth, reads `register`.
+fn reads_register(block: &MirBlock, register: Reg) -> bool {
+    let mut reads = Vec::new();
+    block.instrs.iter().any(|instruction| {
+        reads.clear();
+        mojito_mir::mir::verify::instruction_operand_regs(instruction, &mut reads);
+        reads.contains(&register)
+            || mojito_mir::mir::instruction_regions(instruction)
+                .into_iter()
+                .any(|region| reads_register(region, register))
+    }) || mojito_mir::mir::terminator_regs(&block.term).contains(&register)
 }

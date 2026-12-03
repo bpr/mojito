@@ -16,11 +16,12 @@
 //! function serves every call in it, wherever CSE or hoisting moved the
 //! `ref.make` an operand is.
 
-use crate::mir::call_addresses::addressed_registers_in;
+use crate::mir::call_addresses::{addressed_registers_in, passes_receiver};
 use crate::mir::{
     MirBlock, MirDeclarations, MirFunction, MirInstr, MirPlace, MirSubscriptArg, Reg, VarId,
     instruction_regions,
 };
+use mojito_ast::ast::ArgConvention;
 use std::collections::{HashMap, HashSet};
 
 /// Which of a call-shaped instruction's operands a [`CallOperand`] is.
@@ -55,9 +56,15 @@ impl CallOperand {
 }
 
 /// The place each `ref.make` a call of a function passes as a by-address
-/// operand addresses, by the register the `ref.make` defines.
+/// operand addresses, by the register the `ref.make` defines, with the
+/// functions it calls whose operand 0 is a `deinit` receiver.
 #[derive(Debug, Default)]
-pub struct OperandAddresses(HashMap<u32, MirPlace>);
+pub struct OperandAddresses {
+    made: HashMap<u32, MirPlace>,
+    /// Each callee of a `call` that passes a `deinit` receiver as operand
+    /// 0 ([`crate::mir::passes_receiver`]), as its declaration says.
+    deinit_receivers: HashSet<String>,
+}
 
 impl OperandAddresses {
     /// The storage `operand` addresses: the place of the `ref.make` its
@@ -71,7 +78,15 @@ impl OperandAddresses {
     /// The place `reg`'s defining `ref.make` addresses, when it is one.
     #[must_use]
     pub fn made(&self, reg: Reg) -> Option<&MirPlace> {
-        self.0.get(&reg.0)
+        self.made.get(&reg.0)
+    }
+
+    /// Whether a `call` of `callee` passes a `deinit` receiver as its
+    /// operand 0, upstream's `DeinitMem` operand, as the callee's
+    /// declaration says.
+    #[must_use]
+    pub fn deinit_receiver(&self, callee: &str) -> bool {
+        self.deinit_receivers.contains(callee)
     }
 
     /// Add every by-address `ref.make` operand of a call in `body`, whose
@@ -85,7 +100,8 @@ impl OperandAddresses {
         declarations: &MirDeclarations,
     ) {
         let addressed = addressed_registers_in(body, &function.reg_types, declarations);
-        collect(body, &addressed, &mut self.0);
+        collect(body, &addressed, &mut self.made);
+        collect_deinit_receivers(body, declarations, &mut self.deinit_receivers);
     }
 
     /// The storage each operand of `instruction` addresses, by slot.
@@ -272,6 +288,27 @@ fn collect(block: &MirBlock, addressed: &HashSet<u32>, addresses: &mut HashMap<u
         }
         for region in instruction_regions(instruction) {
             collect(region, addressed, addresses);
+        }
+    }
+}
+
+fn collect_deinit_receivers(
+    block: &MirBlock,
+    declarations: &MirDeclarations,
+    callees: &mut HashSet<String>,
+) {
+    for instruction in &block.instrs {
+        if let MirInstr::Call { func, .. } = instruction
+            && !callees.contains(func.0.as_str())
+            && declarations.function(&func.0).is_some_and(|declaration| {
+                passes_receiver(declaration)
+                    && declaration.receiver_convention == Some(ArgConvention::Deinit)
+            })
+        {
+            callees.insert(func.0.to_string());
+        }
+        for region in instruction_regions(instruction) {
+            collect_deinit_receivers(region, declarations, callees);
         }
     }
 }
