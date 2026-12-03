@@ -707,22 +707,10 @@ fn substituted_struct_arguments(
         match spread_arguments(argument)? {
             Some(spread) => args.extend(spread),
             None if elementwise && argument.is_pack_value() => {}
-            None if is_undecided_own(name, argument, bindings) => args.push(argument.clone()),
             None => args.push(substitute_arg(argument, bindings)?),
         }
     }
     Ok(args)
-}
-
-/// Whether `argument`, of an application of the declaration `owner`, is
-/// one of `owner`'s own binders the application leaves undecided (an
-/// unbound origin's `mut=`), which no binding closes: the instance's
-/// origin decides it ([`closed_mutability_arguments`]).
-fn is_undecided_own(owner: &str, argument: &TyArg, bindings: &Bindings) -> bool {
-    argument
-        .as_decl_ref()
-        .is_some_and(|binder| !bindings.values.contains_key(binder))
-        && argument.leaves_open_in(owner)
 }
 
 fn sub_spread_types(types: &[Ty], bindings: &Bindings) -> Result<Vec<Ty>, MonoError> {
@@ -1393,18 +1381,9 @@ fn declared_associated_type(
     let arguments = mojito_types::types::nominal_parts(instance_ty)
         .map(|(_, arguments)| arguments)
         .unwrap_or_default();
-    // A member binder the application leaves undecided (an unbound
-    // origin's `mut=`) is the member's own reference, which no binding
-    // closes; the member's application defers its reads.
     let args = args
         .iter()
-        .map(|arg| {
-            if is_undecided_own(name, arg, bindings) {
-                Ok(arg.clone())
-            } else {
-                substitute_arg(arg, bindings)
-            }
-        })
+        .map(|arg| substitute_arg(arg, bindings))
         .collect::<Result<Vec<_>, _>>()?;
     let member = match instance
         .declaration
@@ -1428,9 +1407,7 @@ fn declared_associated_type(
     // reading it undecided too, its own binder's reference.
     let mut open = Vec::new();
     for (binder, argument) in member.values {
-        if argument.leaves_open(&binder.id)
-            || is_undecided_own(name, &TyArg::expr(argument.clone()), bindings)
-        {
+        if argument.leaves_open(&binder.id) {
             open.push(binder.id);
         } else if let Some(binding) = expr_binding(&argument) {
             member_bindings.values.insert(binder, binding);

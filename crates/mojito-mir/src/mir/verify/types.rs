@@ -211,9 +211,7 @@ pub(super) fn types_compatible(found: &Ty, expected: &Ty) -> bool {
                 .zip(&expected_args)
                 .all(|(found, expected)| match (found, expected) {
                     (TyArg::Ty(found), TyArg::Ty(expected)) => types_compatible(found, expected),
-                    (TyArg::Val(_), TyArg::Val(_)) => {
-                        arguments_compatible(found, expected, found_name)
-                    }
+                    (TyArg::Val(_), TyArg::Val(_)) => arguments_compatible(found, expected),
                     _ => false,
                 })
         {
@@ -252,10 +250,8 @@ const fn mutability_weakens(found: &Mutability, expected: &Mutability) -> bool {
 /// Whether two compile-time arguments are one value at run time: equal, or
 /// a type or a list of them (a `VariadicPack`'s element types) that agrees
 /// by [`types_compatible`], so the origins it erases inside a struct's
-/// argument erase inside a type-valued one too. An undecided `mut=` slot
-/// of the struct declared by `owner` (its own binder's reference) agrees
-/// with any, as an unbound origin does.
-fn arguments_compatible(found: &TyArg, expected: &TyArg, owner: &str) -> bool {
+/// argument erase inside a type-valued one too.
+fn arguments_compatible(found: &TyArg, expected: &TyArg) -> bool {
     if let (Some(found), Some(expected)) =
         (found.type_list_elements(), expected.type_list_elements())
     {
@@ -268,7 +264,7 @@ fn arguments_compatible(found: &TyArg, expected: &TyArg, owner: &str) -> bool {
     if let (Some(found), Some(expected)) = (found.spelled_value(), expected.spelled_value()) {
         return values_compatible(&found, &expected);
     }
-    found == expected || found.leaves_open_in(owner) || expected.leaves_open_in(owner)
+    found == expected
 }
 
 fn values_compatible(found: &CtValue, expected: &CtValue) -> bool {

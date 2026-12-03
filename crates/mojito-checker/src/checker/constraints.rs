@@ -1185,7 +1185,7 @@ impl Checker {
         let label = format!("{subject}.{field}");
         Some((|| {
             let mut outer = mojito_types::param_expr::ParamBindings::new();
-            self.bind_declared(&mut outer, &info.decls(), &info.view_arguments(&arguments))?;
+            self.bind_declared(&mut outer, &info.params, &arguments)?;
             let (value, bound) = self.apply_parametric_value(&label, decls, body, args, outer)?;
             let value = self
                 .param_context

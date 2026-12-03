@@ -6274,9 +6274,11 @@ pub fn bind_instance_mutabilities<'a>(
             .filter(|_| whole)
             .map(|index| &arguments[index]);
         match argument {
+            // The binder's own read (`Self`'s, inside the struct) binds it
+            // to itself.
+            Some(argument @ TyArg::Val(_)) if argument.leaves_open(decl) => {}
             Some(argument @ TyArg::Val(_))
-                if !argument.leaves_open(decl)
-                    && (argument.as_residual().is_some() || !argument.is_symbolic()) =>
+                if argument.as_residual().is_some() || !argument.is_symbolic() =>
             {
                 bindings.bind(decl.id().clone(), context.intern(&argument.value_expr()?));
             }

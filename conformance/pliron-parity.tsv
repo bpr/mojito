@@ -1536,6 +1536,7 @@ assets/ok/struct_conformance_composition.mojo	main	exe-differential	sanitized
 assets/ok/struct_conformance_repeated_same_constraint.mojo	main	exe-differential	sanitized
 assets/ok/struct_construction_parameter_application.mojo	main	exe-differential	sanitized
 assets/ok/struct_del_is_trivial_hook.mojo	main	exe-differential	sanitized
+assets/ok/struct_field_origin_mut_after_type_binder.mojo	main	exe-differential	sanitized
 assets/ok/struct_generator_lane_symbolic_width.mojo	main	exe-differential	sanitized
 assets/ok/struct_generator_struct_value.mojo	main	exe-differential	sanitized
 assets/ok/struct_generator_vector_value.mojo	main	exe-differential	sanitized

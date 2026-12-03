@@ -147,7 +147,6 @@ pub(super) fn verify_scope(
         callee_removed_params: &function.callee_removed_params,
         family: Family::Other,
         callee: None,
-        application: false,
     };
     let signature = function
         .param_types
@@ -328,10 +327,6 @@ struct ScopeCx<'a> {
     /// The callee the instruction names, whose scope its contract's
     /// declarations are spelled in.
     callee: Option<SymbolRef>,
-    /// Whether the walk is inside a call's compile-time application, which
-    /// decides every binder it applies: an application's struct type
-    /// leaves none of its own undecided either.
-    application: bool,
 }
 
 impl ScopeCx<'_> {
@@ -646,12 +641,6 @@ impl ScopeCx<'_> {
             })
             .collect();
         for (slot, argument) in args.iter().enumerate() {
-            // A binder of the declaration's own left undecided beside an
-            // unbound origin (a struct's or associated member's `mut=`) is
-            // its own reference, which the instance's origin decides.
-            if !self.application && owner.is_some_and(|owner| argument.leaves_open_in(owner)) {
-                continue;
-            }
             match argument {
                 TyArg::Ty(ty) => self.walk_in(role, ty, nested),
                 TyArg::Val(_) => {
@@ -913,13 +902,11 @@ impl TypeVisitor for ScopeCx<'_> {
 
     fn visit_ty_arg(&mut self, arg: &TyArg) -> Result<(), Self::Error> {
         let role = self.family.argument_role();
-        self.application = true;
         match arg {
             TyArg::Ty(ty) => self.walk(role, ty),
             argument @ TyArg::Val(_) => self.argument(role, argument, None, &mut Vec::new()),
             TyArg::Origin(_) => {}
         }
-        self.application = false;
         Ok(())
     }
 
@@ -1296,6 +1283,33 @@ pub(super) mod tests {
                 .iter()
                 .any(|finding| finding.contains("keeps symbolic type")),
             "{concrete:?}"
+        );
+    }
+
+    /// A struct's own `mut=` binder at its slot beside an unbound origin
+    /// names a binder outside the body's scope: every type the check
+    /// emits decides its parameters, as upstream's does.
+    #[test]
+    fn scope_rejects_a_struct_s_own_mut_binder_outside_its_declaration() {
+        let context = ParamContext::detached();
+        let own = context.decl_ref(ParamId::new("S", 0), "m", MetaTy::bool());
+        let undecided: Ty = TyKind::Struct(
+            SymbolRef::new("S"),
+            vec![
+                TyArg::expr(own),
+                TyArg::Origin(mojito_types::origin::Origin::Unbound),
+            ],
+        )
+        .into();
+        let found = findings(
+            &function_with(vec![undecided]),
+            &declarations("f", Vec::new()),
+        );
+        assert!(
+            found
+                .iter()
+                .any(|finding| finding.contains("names parameter `m` of `S`")),
+            "{found:?}"
         );
     }
 

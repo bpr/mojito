@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2822**.
+Next free ID: **R2824**.
 
 ## Ordered Work
 
@@ -146,6 +146,28 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
+- [ ] **R2823 With the pre-elaboration pipeline off, two instances over
+  one `Ref` type argument collide on one symbol**
+
+  With `MOJITO_PRE_ELABORATION=0`,
+  `assets/ok/variadic_collector_forwarded_and_borrowed.mojo` stops in the
+  elaborator: "concrete instance symbol
+  `Pointer.__init__$ov$KgenPointer$…$mono$Vfalse$TRef$M$…` collides with
+  an existing declaration". The pipeline-on run prints the fixture's
+  output.
+  - The two keys differ only in the `T = ref M` argument's origin and
+    mutability: `Static, Immutable` beside `MutCast(Static, true),
+    Mutable`. The instance symbol spells neither, so both name one
+    function.
+  - Lever: decide whether an instance keys a `Ref` type argument by its
+    origin. Upstream erases origins from every instance key, as
+    `Bindings::erase_origins` (`mono.rs`) does for struct arguments.
+  - Probe: the fixture above with `MOJITO_PRE_ELABORATION=0`
+    (`scripts/focused` reports it).
+  - Found while landing R2780 (2026-12-03).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 - [ ] **R2808 A struct instance over a pointer at a function's origin
   binder is spelled two ways, so concrete MIR fails to verify**
 
@@ -175,30 +197,38 @@ slice.
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
-- [ ] **R2780 An origin's `mut=` slot no origin decides outlives the check
-  as its binder's own reference**
+- [ ] **R2822 The check marks an unsolved `mut=` slot with its binder's
+  own reference, the same node as that binder's read**
 
-  Where the check leaves an origin unbound, its `mut=` slot holds the
-  binder's own declaration reference (`TyArg::deferred`), which no
-  binding closes. Upstream decides every parameter of a type it emits,
-  so no such slot reaches its elaborator.
-  - Three places admit the slot only for this reason:
-    - MIR's scope rule skips a struct's or associated member's own
-      binder outside a call's application (`ScopeCx::arguments`,
-      `TyArg::leaves_open_in`).
-    - The elaborator passes it through a struct or associated
-      application (`is_undecided_own`, `declared_associated_type` in
-      `mono/substitute.rs`), and the instance erases it.
-    - The checker asks whether an origin decides a slot
-      (`Checker::slot_mutability`), because the slot's value is the
-      binder's in-scope read too.
-  - Probe: `Dict.__iter__`'s `_DictKeyIter` register types, and `iter`'s
-    `IterableType.IteratorType[origin_of(iterable)]` return type with
-    `MOJITO_PRE_ELABORATION=0` (`assets/ok/std_iter_map.mojo`).
-  - Probe: deleting the three admissions leaves the corpus running.
-  - Found while landing R2776 (2026-12-01).
-  - Depends on R2396, R2818.
-  - Model: Fable, Not Planned.
+  While the check infers a struct type whose origin is still unbound (an
+  annotation's `_`, a parameter before its call solves it), the origin's
+  `mut=` slot holds the binder's own declaration reference
+  (`TyArg::deferred`). Inside the declaration that node is also
+  `Self.mut`, so each reader guesses which one it holds. Upstream keeps an
+  unsolved parameter apart from the declaration's own read until
+  inference decides it.
+  - Since R2780 no such slot reaches MIR: the scope rule, MIR's type
+    compatibility, and the elaborator admit none.
+  - The checker still tells the two meanings apart at these sites:
+    - `Checker::slot_mutability` and `origin_mutability_slot`
+      (`origins/construct.rs`), whose `None` is the unsolved slot.
+    - `types::defer_mutability_reads`, which writes the unsolved slot,
+      and `types::bind_instance_mutabilities`, which reads an own
+      reference as the binder's read.
+    - `types::arguments_coerce` and `Checker::bind_unbound_tails`, which
+      let an own reference agree with any argument
+      (`TyArg::leaves_open_in`).
+  - Lever: give the unsolved slot its own node, which no emitted type
+    holds, and make each reader above ask for that node.
+  - Probe: deleting `TyArg::leaves_open_in` leaves the corpus running.
+  - Probe: the two shapes R2780 fixed keep running:
+    `assets/ok/string_span_literal.mojo` (`var v: StringSpan = "abc"`),
+    and a field `e: E[Self.T, Self.ko]` of `struct K[km: Bool, //, T:
+    Movable, ko: Origin[mut=km]]` over `struct E[m: Bool, //, T: Movable,
+    o: Origin[mut=m]]`, dropped in `K`'s synthesized `__deinit__`.
+  - Found while landing R2780 (2026-12-03).
+  - Depends on nothing.
+  - Model: Fable, Planned.
 
 - [ ] **R2724 Concrete MIR has no list of the ops a backend must implement**
 

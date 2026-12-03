@@ -3927,6 +3927,15 @@ impl Checker {
         // is one function under a `comptime for` and outside it.
         let mut binders = self.binders_in_scope();
         if let Some(mut read) = self.binders_read(expr, names) {
+            // A binder the result's type names (an origin's `mut=` binder
+            // its `Origin` value carries) is one the function is over.
+            read.extend(
+                binders
+                    .iter()
+                    .filter_map(ParamExpr::as_decl_ref)
+                    .filter(|candidate| mojito_types::types::names_binder(&ty, candidate))
+                    .map(|candidate| candidate.id.clone()),
+            );
             // A binder typed over another (a loop's iterator over `T`)
             // brings that one too.
             loop {

@@ -1487,10 +1487,16 @@ impl Checker {
                                 .is_none_or(|((source, _), (target, _))| source != target)
                                 .then(|| self.converted_instance(&expected, &found, value))
                                 .flatten();
-                            Self::bind_unbound_tails(
+                            let bound = Self::bind_unbound_tails(
                                 &expected,
                                 converted.as_ref().unwrap_or(&found),
-                            )
+                            );
+                            // The conversion builds that instance, every
+                            // parameter of it decided, as upstream's does.
+                            if converted.is_some() && bound != expected {
+                                self.record_implicit_conversion(value, &found, &bound)?;
+                            }
+                            bound
                         }
                     }
                     // Inferred `var x = e`: declare the value's materialized type.

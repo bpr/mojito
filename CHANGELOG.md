@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- Every struct type the check emits now decides its origins' `mut=`
+  slots, as upstream's does, so no struct's own `mut=` binder reaches MIR
+  outside its declaration, and MIR verification and the elaborator no
+  longer admit one. `var v: StringSpan = "abc"` records its conversion at
+  the literal's instance, a field `E[Self.T, Self.ko]` keeps `Self`'s
+  `mut` in a synthesized destructor, and `o._get_owned_interior[name]`
+  over a bare `o: Origin` binds `Origin`'s whole parameter list, its
+  infer-only `mut` included (R2780).
+
 - A pointer's or reference's symbolic mutability now names the `Bool`
   binder that decides it, `m` in `o: Origin[mut=m]`, and a pointer's `mut`
   argument is that binder's read, as upstream's `!lit.origin<m>` holds

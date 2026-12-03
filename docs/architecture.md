@@ -2476,10 +2476,11 @@ placeholder (kind) nested in its compile-time argument `T`"), since the
 substitution closes it no more than a top-level one. A binder the
 application leaves undecided is the callee's own declaration reference,
 which names no binder of the caller's, so the scope rule
-(`verify::scope`) reports it, top-level or nested; outside an
-application the scope rule admits a struct's or associated member's own
-binder at its own `mut=` slot beside an unbound origin
-(`TyArg::leaves_open_in`). An argument
+(`verify::scope`) reports it, top-level or nested, and so it does a
+struct's or associated member's own `mut=` binder anywhere outside its
+declaration: every type the check emits decides each of its parameters,
+as upstream's does, so inside the declaration that reference is the
+binder's own read (`Self.mut`). An argument
 whose view conversion the solve's type binders decide (`List[Int]` at
 `elems: Span[T, _]`) and a compile-time argument a conversion builds (a
 list display at `Span[Scalar[dtype], _]`, over compile-time memory's
