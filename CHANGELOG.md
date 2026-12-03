@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A struct's member types no longer wait for another struct's: the
+  checker's types phase deferred a struct whose member read a struct
+  still being typed until after the signatures phase, while upstream emits a
+  member's struct on demand. A member reading another struct's member now
+  demands that struct's types, and a recursive reference between two
+  structs' members (`A.x` reading `B.y` reading `A.x`) is reported there,
+  with the same message (R2779).
 - A module alias over a module constant still to settle (`comptime V4 =
   SIMD[D, 4]` above `comptime D = DType.int16`) now registers at its
   statement beside the struct shells, settling the constant it reads on

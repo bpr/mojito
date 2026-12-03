@@ -175,26 +175,6 @@ slice.
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
-- [ ] **R2779 A struct's member types wait for another struct's member
-  types**
-
-  `check_module`'s types phase defers a struct whose member types fail
-  while another module struct's are still being typed
-  (`constructing_structs`, `types_await_declarations`,
-  `awaits_construction` in `checker/statements.rs`). Upstream emits a
-  member's struct on demand, so nothing waits for a phase.
-  - Delete the wait: a member reading another struct's member demands
-    that struct's types.
-  - Its only site in the corpus and library is
-    `type_error/comptime_member_recursive_reference` (structs `A` and
-    `B`), where the wait delays a recursive-reference error that the
-    signatures phase reports unchanged.
-  - Probe: `comptime_member_recursive_reference` keeps its message, and
-    the library's package strings are unchanged.
-  - Found while planning R2773 (2026-12-01).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2780 An origin's `mut=` slot no origin decides outlives the check
   as its binder's own reference**
 
@@ -3444,6 +3424,9 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Found by `scripts/instantiation-report --check` after batch 7
     (2026-11-14). The refreshed baseline records them as failed rows, so
     the ratchet no longer reports them.
+  - Probe: `assets/extensions/ok/match_enum_tag_clusters.mojo` fails the
+    same way in `main` after `inline-parametric` (seen at 1272f815c,
+    2026-12-02).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

@@ -354,23 +354,8 @@ impl Checker {
         self.resolve_materialization_targets(stmts, true)?;
         drop(phase);
         let phase = timing::span("declarations.types");
-        let mut constructing_structs = Vec::new();
-        let mut typed_structs = HashSet::new();
-        for (index, statement) in stmts.iter().enumerate() {
-            let Some(declaration) = struct_declaration(statement) else {
-                continue;
-            };
-            match self.check_struct_types_demanded(&mut driver, &declaration) {
-                Ok(()) => {
-                    typed_structs.insert(declaration.name);
-                }
-                Err(error)
-                    if self.types_await_declarations(&error, &declaration, &typed_structs) =>
-                {
-                    constructing_structs.push(index);
-                }
-                Err(error) => return Err(error),
-            }
+        for declaration in stmts.iter().filter_map(struct_declaration) {
+            self.check_struct_types_demanded(&mut driver, &declaration)?;
         }
         // A shell deferred until the member types registers its target now.
         self.resolve_materialization_targets(stmts, true)?;
@@ -380,23 +365,10 @@ impl Checker {
         // declared before or after it, which registers on demand.
         stmts
             .iter()
-            .enumerate()
-            .filter(|(index, _)| !constructing_structs.contains(index))
-            .filter_map(|(_, statement)| struct_declaration(statement))
+            .filter_map(struct_declaration)
             .try_for_each(|declaration| {
                 self.check_struct_method_signatures_among(&declaration, &mut driver)
             })?;
-        self.complete_shell_defaults(stmts, &mut driver, false)?;
-        // A struct whose member type constructs another of this program's
-        // registers once the others' signatures have.
-        while !constructing_structs.is_empty() {
-            let index = constructing_structs.remove(0);
-            let Some(declaration) = struct_declaration(&stmts[index]) else {
-                continue;
-            };
-            self.check_struct_types_demanded(&mut driver, &declaration)?;
-            self.check_struct_method_signatures_among(&declaration, &mut driver)?;
-        }
         self.complete_shell_defaults(stmts, &mut driver, true)?;
         drop(phase);
         let phase = timing::span("declarations.functions");
@@ -708,28 +680,6 @@ impl Checker {
         Some(ty)
     }
 
-    /// Whether the member types of `declaration`, which failed with
-    /// `error`, wait for another struct's: a construction of one
-    /// ([`Self::awaits_construction`]), a member reading a struct of this
-    /// module whose member types are not among `typed` (`comptime plugin =
-    /// P.HookFor[3]` above `P`), or a member reading a module alias that
-    /// has yet to register (`_DictKeyIter[String, Self.V, default_hasher,
-    /// ...]`).
-    fn types_await_declarations(
-        &self,
-        error: &TypeError,
-        declaration: &StructDeclaration<'_>,
-        typed: &HashSet<&str>,
-    ) -> bool {
-        self.awaits_construction(error)
-            || declaration.associated.iter().any(|member| {
-                names_read(&member.value).iter().any(|name| {
-                    (self.structs.own().contains_key(name) || self.structs.is_pending(name))
-                        && !typed.contains(name.as_str())
-                })
-            })
-    }
-
     /// Whether `value` names a module value constant (`comptime B = A` over
     /// `comptime A = 3`, or over `comptime A = f(1)`): a parameter alias of
     /// that constant, which takes its parameter expression, not a type
@@ -738,16 +688,6 @@ impl Checker {
         matches!(&value.kind, ExprKind::Identifier(source)
             if self.module_constant_value(source).is_some()
                 && !self.module_constant_shadowed(source))
-    }
-
-    /// Whether `error` is a member type's construction of a struct of this
-    /// program (`TypeList[...]()[id]` over the bundled library linked from
-    /// source) before that struct's signatures register: the declaration
-    /// waits for them.
-    fn awaits_construction(&self, error: &TypeError) -> bool {
-        matches!(error, TypeError::BadCall { func, reason }
-            if reason == "no '__init__' overload takes no arguments"
-                && self.declared_structs.contains(func))
     }
 
     /// Bind each parameter-free module `comptime` whose value is a trait

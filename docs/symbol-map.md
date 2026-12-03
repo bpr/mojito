@@ -3348,8 +3348,9 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   the method signatures. The signatures phase completes the shells whose
   default names an alias (`H: Hasher = default_hasher`, deferred by
   `deferred_defaults` while `Checker::declared_aliases` holds it
-  unregistered); a struct member reading one waits beside the
-  constructing structs (`types_await_declarations`). `not` and a
+  unregistered); a struct member reading another struct's member demands
+  that struct's member types, so no struct waits for another's in the
+  types phase (`Checker::check_struct_types_demanded`). `not` and a
   conditional are compiled by `build_ct`'s arms
   (`checker/constraints.rs`). A static call through `Self` in a body is
   typed by `infer_type_receiver_call`
@@ -4428,7 +4429,8 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `_plugin`'s declarations ahead of `CompilationTarget`, which the check's
   order-independent passes (`Checker::check_program`'s shell, alias, and
   trait demands (`Checker::{serve_shell, serve_alias, serve_trait}`),
-  `types_await_declarations`, and `declare_module_functions`) resolve.
+  the member-type demands (`Checker::check_struct_types_demanded`), and
+  `declare_module_functions`) resolve.
   An alias reading a later shell registers that shell on demand
   (`Demand::Shell`), so `std.simd`'s `Scalar` above `struct SIMD` and
   `std.ffi`'s `c_int = Int32` resolve, and a read of a module constant
