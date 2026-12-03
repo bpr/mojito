@@ -184,7 +184,7 @@ impl FnLowering<'_> {
                 elements,
                 origin,
                 mutability,
-            }) => super::places::ref_pack_pointers(elements, origin, *mutability),
+            }) => super::places::ref_pack_pointers(elements, origin, mutability.clone()),
             other => {
                 return Err(self.unsupported_reg(
                     format!(

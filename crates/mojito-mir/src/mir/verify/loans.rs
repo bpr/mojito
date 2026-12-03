@@ -57,11 +57,12 @@ pub(super) fn verify_loan_instruction(
                     .and_then(reference_capability);
                 let place_capability = make_ref_target(&loan.place, cx.function);
                 let permission = through_capability
-                    .map(|capability| capability.permission)
+                    .as_ref()
+                    .map(|capability| capability.permission.clone())
                     .or_else(|| place_capability.and_then(|(_, permission)| permission));
                 if loan.mutable
                     && permission.is_some_and(|permission| {
-                        !permission.satisfies(ReferencePermission::Mutable)
+                        !permission.satisfies(&ReferencePermission::Mutable)
                     })
                 {
                     errors.push(format!(

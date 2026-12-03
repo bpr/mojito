@@ -63,7 +63,7 @@ pub(super) fn subscript_indices(place: &Expr) -> Vec<&Expr> {
 /// `require_writable_reference` refused: an immutable one, or one over an
 /// `Origin[mut=m]` binder, whose mutability the generic body does not know.
 pub(super) fn unwritable_reference(
-    mutability: mojito_types::origin::Mutability,
+    mutability: &mojito_types::origin::Mutability,
     accessor: &str,
 ) -> TypeError {
     TypeError::ImmutableBinding(match mutability {
@@ -247,7 +247,7 @@ impl Checker {
                     .and_then(|facts| facts.selected_call.as_deref())
                     .and_then(|contract| contract.reference_result.clone());
                 match reference {
-                    Some(reference) if Self::require_writable_reference(reference.mutability) => {
+                    Some(reference) if Self::require_writable_reference(&reference.mutability) => {
                         // The place retains the accessor's handle; it is
                         // written through, never read out as a value. Writing
                         // the projected payload replaces it, so references
@@ -258,7 +258,7 @@ impl Checker {
                         Ok(referent)
                     }
                     Some(reference) => Err(unwritable_reference(
-                        reference.mutability,
+                        &reference.mutability,
                         "__getitem_param__",
                     )),
                     None => Err(TypeError::InvalidAssignTarget(format!(
@@ -405,7 +405,7 @@ impl Checker {
                         .or_else(|| facts.reference_result.clone())
                 });
                 match reference {
-                    Some(reference) if Self::require_writable_reference(reference.mutability) => {
+                    Some(reference) if Self::require_writable_reference(&reference.mutability) => {
                         self.record_at(span).reference_value_use = Some(true);
                         Ok(reference.referent)
                     }
@@ -804,11 +804,11 @@ impl Checker {
             .and_then(|contract| contract.reference_result)
             .map(|reference| reference.mutability);
         match mutability {
-            Some(mutability) if Self::require_writable_reference(mutability) => {
+            Some(mutability) if Self::require_writable_reference(&mutability) => {
                 self.record_at(span).reference_value_use = Some(true);
                 Ok(referent)
             }
-            Some(mutability) => Err(unwritable_reference(mutability, "__getitem__")),
+            Some(mutability) => Err(unwritable_reference(&mutability, "__getitem__")),
             None => Err(TypeError::ImmutableBinding(format!(
                 "the value a subscript of '{receiver}' returns"
             ))),
@@ -902,8 +902,8 @@ impl Checker {
         };
         // A provably immutable reference rejects here, as does one over an
         // `Origin[mut=m]` binder, the struct's or the function's own.
-        if !Self::require_writable_reference(reference.mutability) {
-            return Err(unwritable_reference(reference.mutability, "__getitem__"));
+        if !Self::require_writable_reference(&reference.mutability) {
+            return Err(unwritable_reference(&reference.mutability, "__getitem__"));
         }
         let found = self.infer_in_context(value, &element, true)?;
         if !self.record_implicit_conversion(value, &found, &element)? {

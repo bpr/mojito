@@ -47,9 +47,9 @@ impl Checker {
         let rebased = |origin: Origin, actual| {
             Ty::pointer_from_lit_ref(&RefTy {
                 origin: origin.reprojected(&path),
-                mutability: match pointer.mutability {
+                mutability: match &pointer.mutability {
                     Mutability::Param(_) => actual,
-                    fixed => fixed,
+                    fixed => fixed.clone(),
                 },
                 ..pointer.clone()
             })

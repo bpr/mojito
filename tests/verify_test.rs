@@ -132,7 +132,7 @@ fn tracked_pointer_ty(element: Ty, mutable: bool) -> Ty {
             root: mojito::OwnerId(0),
             path: Vec::new(),
         }),
-        mojito::Mutability::of(mutable),
+        &mojito::Mutability::of(mutable),
         mojito::types::AddressSpaceSlot::GENERIC,
     )
 }
@@ -310,7 +310,7 @@ fn verifier_checks_make_ref_capability_types() {
             Ty::pointer(
                 Ty::int(),
                 mojito::Origin::Static,
-                mojito::Mutability::Immutable,
+                &mojito::Mutability::Immutable,
                 mojito::types::AddressSpaceSlot::GENERIC,
             ),
         )],
@@ -1818,7 +1818,7 @@ fn verifier_rejects_malformed_dynamic_place_projections() {
     let pointer = Ty::pointer(
         Ty::int(),
         mojito::Origin::Untracked { mutable: true },
-        mojito::Mutability::Mutable,
+        &mojito::Mutability::Mutable,
         mojito::types::AddressSpaceSlot::GENERIC,
     );
 

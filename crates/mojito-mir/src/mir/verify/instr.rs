@@ -471,7 +471,7 @@ fn verify_reference_instruction(
                         ));
                     }
                     if source_permission
-                        .is_some_and(|permission| !permission.satisfies(capability.permission))
+                        .is_some_and(|permission| !permission.satisfies(&capability.permission))
                     {
                         errors.push(format!(
                             "{prefix}: MakeRef destination recovers permission unavailable through its source capability"
@@ -558,10 +558,10 @@ fn verify_reference_instruction(
                         ));
                     }
                     let source_permission =
-                        ReferencePermission::from_mutability(source_reference.mutability);
+                        ReferencePermission::from_mutability(&source_reference.mutability);
                     let storage_permission =
-                        ReferencePermission::from_mutability(storage_reference.mutability);
-                    if !source_permission.satisfies(storage_permission) {
+                        ReferencePermission::from_mutability(&storage_reference.mutability);
+                    if !source_permission.satisfies(&storage_permission) {
                         errors.push(format!(
                             "{prefix}: StoreRef source permission cannot initialize storage of type {storage}"
                         ));

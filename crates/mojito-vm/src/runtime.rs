@@ -2538,7 +2538,7 @@ fn held_address(ty: &mojito_types::types::Ty) -> mojito_types::types::Ty {
         Some(reference) => mojito_types::types::Ty::pointer(
             held_address(&reference.referent),
             mojito_types::origin::Origin::Static,
-            mojito_types::origin::Mutability::Immutable,
+            &mojito_types::origin::Mutability::Immutable,
             reference.address_space,
         ),
         None => ty.clone(),
@@ -2735,7 +2735,7 @@ mod tests {
             Ty::pointer(
                 pointee,
                 Origin::Static,
-                Mutability::Mutable,
+                &Mutability::Mutable,
                 AddressSpaceSlot::GENERIC,
             )
         };

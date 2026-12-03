@@ -1197,7 +1197,7 @@ impl Checker {
             // the base, and the first-write rule) replaces the exact-place
             // loan the owned case gets.
             let reference = self.reference_actual(value)?;
-            let held = reference.mutability;
+            let held = reference.mutability.clone();
             let (origin, mutability) = match reference.origin {
                 Origin::Place(mut place) => {
                     place.path.push(OriginSeg::Subtree);

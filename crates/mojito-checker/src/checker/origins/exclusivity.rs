@@ -522,7 +522,7 @@ impl Checker {
                 self.record_carried_places(access, &reference.referent);
                 if let Some((origin, mutability)) = reference
                     .origin
-                    .canonical_pointer_parts(reference.mutability)
+                    .canonical_pointer_parts(&reference.mutability)
                 {
                     self.record_origin_places(access, &origin, mutability.known());
                 }

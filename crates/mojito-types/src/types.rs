@@ -1275,9 +1275,10 @@ pub enum TyKind {
 }
 
 /// A node is sized for its common variants: the callable payloads, the
-/// largest, sit behind a box. A reference, which carries its origin and its
-/// address space inline as `!lit.ref` does, is the widest unboxed one.
-const _: () = assert!(std::mem::size_of::<TyKind>() <= 80);
+/// largest, sit behind a box. A reference, which carries its origin, its
+/// mutability, and its address space inline as `!lit.ref` does, is the
+/// widest unboxed one.
+const _: () = assert!(std::mem::size_of::<TyKind>() <= 88);
 
 /// A type in mojito's semantic lattice: a handle to immutable, shared storage.
 ///
@@ -1652,18 +1653,10 @@ impl Ty {
     pub fn pointer(
         element: Self,
         origin: crate::origin::Origin,
-        mutability: crate::origin::Mutability,
+        mutability: &crate::origin::Mutability,
         address_space: AddressSpaceSlot,
     ) -> Self {
-        Self::new(TyKind::Struct(
-            SymbolRef::from(LangItem::Pointer),
-            vec![
-                TyArg::expr(mutability.mut_argument()),
-                TyArg::Ty(element),
-                TyArg::Origin(origin),
-                address_space.into_argument(),
-            ],
-        ))
+        pointer_application(mutability.mut_argument(), element, origin, address_space)
     }
 
     /// The raw address `!kgen.pointer<element, address_space>`.
@@ -1687,7 +1680,7 @@ impl Ty {
         Self::pointer(
             reference.referent.clone(),
             reference.origin.clone(),
-            reference.mutability,
+            &reference.mutability,
             reference.address_space.clone(),
         )
     }
@@ -1794,7 +1787,7 @@ impl TyKind {
         match self {
             Self::Ref(reference) => reference
                 .origin
-                .holdable_by_pointer(reference.mutability)
+                .holdable_by_pointer(&reference.mutability)
                 .then(|| reference.clone()),
             pointer => pointer.pointer_lit_ref(),
         }
@@ -3191,7 +3184,7 @@ pub fn expand_pack_spread(ty: &Ty, pack: &str, elements: &[Ty]) -> Ty {
         } => TyKind::LitRefPack {
             elements: expand(elements),
             origin: origin.clone(),
-            mutability: *mutability,
+            mutability: mutability.clone(),
         }
         .into(),
         _ => ty.clone(),
@@ -4219,6 +4212,30 @@ impl ParamDecl {
             _ => None,
         })?;
         Self::mutability_binders(decls).find(|decl| *decl.id() == binder.id)
+    }
+
+    /// The mutability the origin binder `origin` among `decls` declares:
+    /// its `mut=` binder's (`m` in `o: Origin[mut=m]`), or its fixed one
+    /// (`ImmOrigin`, `MutOrigin`). `None` for an origin set, an unbound
+    /// `mut=`, and an origin `decls` does not declare.
+    pub fn origin_mutability(
+        decls: &[Self],
+        origin: crate::origin::OriginParamId,
+    ) -> Option<crate::origin::Mutability> {
+        decls.iter().find_map(|decl| match decl {
+            Self::Origin {
+                origin: id,
+                mutability,
+                ..
+            } if *id == origin => match mutability {
+                OriginMutability::Fixed(mutable) => Some(crate::origin::Mutability::of(*mutable)),
+                OriginMutability::Binder(binder) if !binder.is_unbound() => {
+                    Some(crate::origin::Mutability::param(binder.clone()))
+                }
+                OriginMutability::Binder(_) | OriginMutability::Set => None,
+            },
+            _ => None,
+        })
     }
 
     /// The position among `decls` of the origin binder whose mutability the
@@ -5326,7 +5343,7 @@ impl TyArg {
     /// declaration `owner` (a struct, or an associated member, whose
     /// binders a struct's declaration owns as `Struct.Member`) whose
     /// slot's declaration is not at hand: a reference to any of `owner`'s
-    /// own binders, or a caller's `$origin_mut` read.
+    /// own binders.
     pub fn leaves_open_in(&self, owner: &str) -> bool {
         let owner = struct_template(owner);
         self.as_decl_ref().is_some_and(|binder| {
@@ -5336,7 +5353,6 @@ impl TyArg {
                     .owner
                     .strip_suffix(owner)
                     .is_some_and(|base| base.ends_with('.'))
-                || crate::origin::Mutability::of_mut_argument(binder).is_some()
         })
     }
 
@@ -5355,17 +5371,13 @@ impl TyArg {
 
     /// The parameter expression this value argument denotes, the one a
     /// value binder bound to it takes: a residual itself, a closed value its
-    /// constant, a type its shape. `None` for a placeholder, a caller's
-    /// `$origin_mut` read (an implicit binder no declaration in scope
-    /// declares, so no binding environment binds it), or a type or origin
-    /// argument.
+    /// constant, a type its shape. `None` for a placeholder, or a type or
+    /// origin argument.
     pub fn value_expr(&self) -> Option<ParamExpr> {
         match self {
             Self::Val(expr)
                 if expr.as_constant().is_some_and(|value| {
                     !matches!(value, CtValue::Type(_)) && ct_value_is_symbolic(value)
-                }) || expr.as_decl_ref().is_some_and(|binder| {
-                    crate::origin::Mutability::of_mut_argument(binder).is_some()
                 }) =>
             {
                 None
@@ -5526,7 +5538,7 @@ impl fmt::Display for TyKind {
         }
         if let Some(reference) = self.pointer_lit_ref() {
             write!(f, "{}[{}, ", LangItem::Pointer.name(), reference.referent)?;
-            fmt_origin_parts(f, &reference.origin, reference.mutability)?;
+            fmt_origin_parts(f, &reference.origin, &reference.mutability)?;
             if !reference.address_space.is_generic() {
                 write!(f, ", address_space={}", reference.address_space)?;
             }
@@ -5575,7 +5587,7 @@ impl fmt::Display for TyKind {
             },
             Self::Ref(reference) => {
                 write!(f, "ref[")?;
-                fmt_origin_parts(f, &reference.origin, reference.mutability)?;
+                fmt_origin_parts(f, &reference.origin, &reference.mutability)?;
                 if !reference.address_space.is_generic() {
                     write!(f, ", {}", reference.address_space)?;
                 }
@@ -5594,7 +5606,7 @@ impl fmt::Display for TyKind {
                     write!(f, "{element}")?;
                 }
                 write!(f, "], ")?;
-                fmt_origin_parts(f, origin, *mutability)?;
+                fmt_origin_parts(f, origin, mutability)?;
                 write!(f, ">`")
             }
             Self::ComptimeList(elem) => write!(f, "<comptime-list[{elem}]>"),
@@ -5808,7 +5820,7 @@ pub fn erase_origin_arguments(ty: &Ty) -> Ty {
         } => TyKind::LitRefPack {
             elements: elements.iter().map(recur).collect(),
             origin: origin.clone(),
-            mutability: *mutability,
+            mutability: mutability.clone(),
         }
         .into(),
         _ => ty.clone(),
@@ -5835,7 +5847,7 @@ pub fn erase_origins(ty: &Ty) -> Ty {
             Ty::pointer(
                 recur(&reference.referent),
                 origin,
-                mutability,
+                &mutability,
                 reference.address_space,
             )
         }
@@ -5966,13 +5978,13 @@ pub fn symbolic_cast_pointer(
     .into())
 }
 
-/// `ty` with each [`symbolic_cast_pointer`] whose `m` stays symbolic
-/// settled to its origin's own mutability.
+/// `ty` with each [`symbolic_cast_pointer`] whose `m` stays a binder's read
+/// settled to the pointer to `o` at that binder's mutability.
 ///
 /// An `m` the substitution left symbolic (an argument over the caller's
-/// own binders) drops the cast, the pointer to `o` taking the mutability
-/// its binder gives it: a pointer's `mut` names no value parameter. A cast
-/// over a place or the receiver, which carries no binder, stays nominal.
+/// own binders) drops the cast, as upstream's `Pointer[m, T,
+/// o.unsafe_mut_cast[m]()]` is the pointer to `o` at `m`. A cast over a
+/// place or the receiver, which carries no binder, stays nominal.
 pub fn settle_symbolic_cast_pointers(ty: &Ty) -> Ty {
     struct Settle;
     impl TyRewrite for Settle {
@@ -5992,10 +6004,11 @@ pub fn settle_symbolic_cast_pointers(ty: &Ty) -> Ty {
             if name != LangItem::Pointer.linked() {
                 return None;
             }
-            origin.symbolic_cast_mutability()?;
+            let mutability =
+                crate::origin::Mutability::of_mut_argument(origin.symbolic_cast_mutability()?)?;
             let base = origin.uncast();
-            let mutability = base.binder_mutability()?;
-            let (origin, mutability) = base.canonical_pointer_parts(mutability)?;
+            base.binder_projection()?;
+            let (origin, mutability) = base.canonical_pointer_parts(&mutability)?;
             Some(Ty::pointer_from_lit_ref(&crate::origin::RefTy {
                 referent: settle_symbolic_cast_pointers(element),
                 origin,
@@ -6015,8 +6028,9 @@ pub fn settle_symbolic_cast_pointers(ty: &Ty) -> Ty {
 /// `#kgen.bind_params` substitutes the origins it binds into its result.
 ///
 /// A pointer, `!lit.ref`, or reference pack naming a bound binder takes the
-/// bound origin below its own projection, a parametric binder's
-/// mutability the one the bound origin alone decides. A provenance no
+/// bound origin below its own projection, and a binder's symbolic
+/// mutability the one the bound origin alone decides; any other stays the
+/// binder's read, which a value binding substitutes. A provenance no
 /// pointer can hold stays as it is.
 pub fn bind_origin_params<S: std::hash::BuildHasher>(
     ty: &Ty,
@@ -6028,9 +6042,9 @@ pub fn bind_origin_params<S: std::hash::BuildHasher>(
     }
     // A pointer origin rooted in a bound binder, read as its canonical
     // parts, takes the bound origin; any other stays as it is.
-    let bind = |origin: &Origin, mutability: Mutability| -> (Origin, Mutability) {
+    let bind = |origin: &Origin, mutability: &Mutability| -> (Origin, Mutability) {
         let Some((origin, own)) = origin.canonical_pointer_parts(mutability) else {
-            return (origin.clone(), mutability);
+            return (origin.clone(), mutability.clone());
         };
         let Some(bound) = origin
             .binder_projection()
@@ -6038,27 +6052,19 @@ pub fn bind_origin_params<S: std::hash::BuildHasher>(
         else {
             return (origin, own);
         };
-        let bound_mutability = match own {
-            Mutability::Param(binder) => match origins.get(&binder.0) {
-                Some(Origin::Param(renamed)) => Mutability::Param(*renamed),
-                _ => bound.static_mutability().map_or(own, Mutability::of),
-            },
-            fixed => fixed,
+        let bound_mutability = match &own {
+            Mutability::Param(_) => bound
+                .static_mutability()
+                .map_or_else(|| own.clone(), Mutability::of),
+            fixed => fixed.clone(),
         };
-        let substituted = origin.substitute_params(origins);
-        // A place bound under the mutability of a binder this substitution
-        // removes would name that binder, which no longer binds anything.
-        if matches!(substituted, Origin::Place(_))
-            && matches!(bound_mutability, Mutability::Param(binder) if origins.contains_key(&binder.0))
-        {
-            return (origin, own);
-        }
-        substituted
-            .canonical_pointer_parts(bound_mutability)
+        origin
+            .substitute_params(origins)
+            .canonical_pointer_parts(&bound_mutability)
             .unwrap_or((origin, own))
     };
     let bind_reference = |reference: &crate::origin::RefTy| {
-        let (origin, mutability) = bind(&reference.origin, reference.mutability);
+        let (origin, mutability) = bind(&reference.origin, &reference.mutability);
         crate::origin::RefTy {
             origin,
             mutability,
@@ -6103,7 +6109,7 @@ pub fn bind_origin_params<S: std::hash::BuildHasher>(
             origin,
             mutability,
         } => {
-            let (origin, mutability) = bind(origin, *mutability);
+            let (origin, mutability) = bind(origin, mutability);
             TyKind::LitRefPack {
                 elements: elements.iter().map(recur).collect(),
                 origin,
@@ -6172,7 +6178,7 @@ pub fn map_origins(ty: &Ty, map: &impl Fn(&crate::origin::Origin) -> crate::orig
         } => TyKind::LitRefPack {
             elements: elements.iter().map(recur).collect(),
             origin: origin.clone(),
-            mutability: *mutability,
+            mutability: mutability.clone(),
         }
         .into(),
         TyKind::Ref(reference) => {
@@ -6240,45 +6246,6 @@ pub fn defer_mutability_reads<'a>(
             .into_iter()
             .zip(deferred)
             .map(|(argument, deferred)| deferred.map_or(argument, TyArg::deferred))
-            .collect()
-    })
-}
-
-/// `ty` with every `mut=` slot reading a `bound` binder holding its value.
-///
-/// The value is one no [`ParamExpr`] spells, as an argument's implicit
-/// binder read ([`crate::origin::Mutability::mut_argument`]) is.
-pub fn bind_mutability_reads<'a>(
-    ty: &Ty,
-    bound: &[(crate::param_expr::ParamId, ParamExpr)],
-    decls_of: &impl Fn(&str) -> Option<&'a [ParamDecl]>,
-) -> Ty {
-    if bound.is_empty() {
-        return ty.clone();
-    }
-    map_struct_arguments(ty, &|name, arguments| {
-        let Some(params) = decls_of(name) else {
-            return arguments;
-        };
-        let values: Vec<Option<TyArg>> = ParamDecl::aligned_pairs(params, &arguments)
-            .map(|(decl, argument)| match argument.as_residual() {
-                Some(read) if decl.is_origin_mutability_binder(params) => {
-                    let read = read.as_decl_ref()?;
-                    bound
-                        .iter()
-                        .find(|(id, _)| *id == read.id)
-                        .map(|(_, value)| TyArg::expr(value.clone()))
-                }
-                _ => None,
-            })
-            .collect();
-        if values.iter().all(Option::is_none) || values.len() != arguments.len() {
-            return arguments;
-        }
-        arguments
-            .into_iter()
-            .zip(values)
-            .map(|(argument, value)| value.unwrap_or(argument))
             .collect()
     })
 }
@@ -6674,10 +6641,12 @@ fn canonical_simd_application(kind: &TyKind) -> Option<Ty> {
 
 /// The pointer type a `Pointer[mut, T, origin, address_space]` application
 /// denotes, closed or symbolic. A closed `mut` is the pointer's mutability;
-/// a symbolic one is the origin binder's, as upstream's
-/// `origin: Origin[mut=mut]` ties them. Any other shape (the bare template, a short application, an
-/// origin no pointer holds, a symbolic `mut` over a fixed origin) is not
-/// rewritten.
+/// a binder's read is that binder's symbolic one, as upstream's
+/// `origin: Origin[mut=mut]` ties them. Any other shape (the bare
+/// template, a short application, an origin no pointer holds, a `mut`
+/// that is neither, a binder's `mut` over a symbolic cast, which the
+/// application keeps until its `m` folds, and the declaration's own
+/// undecided `mut` beside an origin no binder roots) is not rewritten.
 fn canonical_pointer_application(kind: &TyKind) -> Option<Ty> {
     let TyKind::Struct(name, args) = kind else {
         return None;
@@ -6694,38 +6663,50 @@ fn canonical_pointer_application(kind: &TyKind) -> Option<Ty> {
     if name != LangItem::Pointer.linked() {
         return None;
     }
-    let symbolic = || origin.binder_mutability();
-    // A symbolic cast (`o.unsafe_mut_cast[m]()`) decides the pointer's
-    // `mut` itself, so the application stays nominal until `m` folds.
-    let symbolic = || {
-        origin
-            .symbolic_cast_mutability()
-            .is_none()
-            .then(symbolic)
-            .flatten()
-    };
-    let mutability = match (mutable.as_value(), mutable.as_residual()) {
-        (Some(CtValue::Bool(mutable)), _) => crate::origin::Mutability::of(*mutable),
-        (_, Some(expr))
-            if let Some(mutability) = expr
-                .as_decl_ref()
-                .and_then(crate::origin::Mutability::of_mut_argument) =>
-        {
-            mutability
-        }
-        (_, Some(expr)) => match expr.as_constant() {
-            Some(CtValue::Bool(mutable)) => crate::origin::Mutability::of(*mutable),
-            Some(_) => return None,
-            None => symbolic()?,
-        },
-        _ => return None,
-    };
-    let (origin, mutability) = origin.canonical_pointer_parts(mutability)?;
+    let mutability = pointer_mutability(mutable, origin)?;
+    let (origin, mutability) = origin.canonical_pointer_parts(&mutability)?;
     Some(raw_pointer(
         element.clone(),
         origin,
-        mutability,
+        &mutability,
         AddressSpaceSlot::of_argument(space)?,
+    ))
+}
+
+/// The mutability a `Pointer` application's `mut` argument `mutable` gives
+/// it beside `origin`: a closed `Bool`'s, or a binder read's symbolic one.
+/// `None` for any other argument, for a binder's read over a symbolic cast
+/// (`o.unsafe_mut_cast[m]()`), whose `m` the application keeps until it
+/// folds, and for the declaration's own undecided `mut` beside an origin no
+/// binder roots.
+fn pointer_mutability(
+    mutable: &TyArg,
+    origin: &crate::origin::Origin,
+) -> Option<crate::origin::Mutability> {
+    let mutability = crate::origin::Mutability::of_mut_argument(mutable.as_expr()?)?;
+    let undecided = mutability.binder().is_some()
+        && (origin.symbolic_cast_mutability().is_some()
+            || (mutable.leaves_open_in(LangItem::Pointer.linked())
+                && origin.binder_projection().is_none()));
+    (!undecided).then_some(mutability)
+}
+
+/// The `Pointer[mut, element, origin, address_space]` application, folded
+/// to canonical form ([`Ty::new`]) when its `mut` and `origin` allow.
+fn pointer_application(
+    mutable: ParamExpr,
+    element: Ty,
+    origin: crate::origin::Origin,
+    address_space: AddressSpaceSlot,
+) -> Ty {
+    Ty::new(TyKind::Struct(
+        SymbolRef::from(LangItem::Pointer),
+        vec![
+            TyArg::expr(mutable),
+            TyArg::Ty(element),
+            TyArg::Origin(origin),
+            address_space.into_argument(),
+        ],
     ))
 }
 
@@ -6735,7 +6716,7 @@ fn canonical_pointer_application(kind: &TyKind) -> Option<Ty> {
 fn raw_pointer(
     element: Ty,
     origin: crate::origin::Origin,
-    mutability: crate::origin::Mutability,
+    mutability: &crate::origin::Mutability,
     address_space: AddressSpaceSlot,
 ) -> Ty {
     Ty(Arc::new(TyNode::new(TyKind::Struct(
@@ -6763,7 +6744,7 @@ impl PointerArguments<'_> {
     /// holds them ([`crate::origin::Origin::holdable_by_pointer`]).
     fn decode(&self) -> Option<AddressSpaceSlot> {
         self.origin
-            .holdable_by_pointer(self.mutability)
+            .holdable_by_pointer(&self.mutability)
             .then(|| AddressSpaceSlot::of_argument(self.address_space))
             .flatten()
     }
@@ -6787,10 +6768,7 @@ fn pointer_arguments(kind: &TyKind) -> Option<PointerArguments<'_>> {
     if name != LangItem::Pointer.linked() {
         return None;
     }
-    let mutability = match mutable.as_bool() {
-        Some(mutable) => crate::origin::Mutability::of(mutable),
-        None => crate::origin::Mutability::of_mut_argument(mutable.as_decl_ref()?)?,
-    };
+    let mutability = pointer_mutability(mutable, origin)?;
     Some(PointerArguments {
         mutability,
         element,
@@ -6874,7 +6852,7 @@ pub fn static_string_address_ty() -> Ty {
     Ty::pointer(
         canonical_simd_ty(Dtype::UInt8, 1),
         origin,
-        mutability,
+        &mutability,
         AddressSpaceSlot::GENERIC,
     )
 }
@@ -7110,7 +7088,7 @@ pub fn coerces(from: &Ty, to: &Ty) -> bool {
         ) => {
             a.len() == b.len()
                 && a.iter().zip(b).all(|(a, b)| coerces(a, b))
-                && crate::origin::provenance_coerces(ao, *am, bo, *bm)
+                && crate::origin::provenance_coerces(ao, am, bo, bm)
         }
         (TyKind::Func(from), TyKind::Func(to)) => {
             let FuncTy {
@@ -8107,7 +8085,7 @@ pub fn substitute(ty: &Ty, subst: &TySubst) -> Ty {
         } => TyKind::LitRefPack {
             elements: elements.iter().map(|t| substitute(t, subst)).collect(),
             origin: origin.clone(),
-            mutability: *mutability,
+            mutability: mutability.clone(),
         }
         .into(),
         TyKind::Assoc { base, name, args } => TyKind::Assoc {
@@ -8264,8 +8242,12 @@ pub trait TyRewrite {
     }
 }
 
-/// Rebuild `ty` through `rewrite`. Origins, conventions, and transfer effects
-/// pass through: they are checked decorations, not parameter positions.
+/// Rebuild `ty` through `rewrite`.
+///
+/// Origins, conventions, and transfer effects pass through: they are
+/// checked decorations, not parameter positions. A reference's or
+/// pointer's symbolic mutability is its binder's read, a parameter
+/// position like any `mut=` argument.
 pub fn rewrite_ty(ty: &Ty, rewrite: &mut dyn TyRewrite) -> Result<Ty, ParamError> {
     if let Some(replacement) = rewrite.whole(ty) {
         return Ok(replacement);
@@ -8308,15 +8290,14 @@ pub fn rewrite_ty(ty: &Ty, rewrite: &mut dyn TyRewrite) -> Result<Ty, ParamError
             }
             .into()
         }
-        kind if let Some(reference) = kind.pointer_lit_ref() => {
-            Ty::pointer_from_lit_ref(&crate::origin::RefTy {
-                referent: rewrite_ty(&reference.referent, rewrite)?,
-                address_space: reference
-                    .address_space
-                    .try_map(|space| rewrite.expr(space))?,
-                ..reference
-            })
-        }
+        kind if let Some(reference) = kind.pointer_lit_ref() => pointer_application(
+            rewrite_mut_argument(&reference.mutability, rewrite)?,
+            rewrite_ty(&reference.referent, rewrite)?,
+            reference.origin,
+            reference
+                .address_space
+                .try_map(|space| rewrite.expr(space))?,
+        ),
         TyKind::Struct(..) if ty.is_closed() && !rewrite.visits_closed() => ty.clone(),
         kind if let Some((dtype, width)) = kind.as_simd() => {
             let dtype = match dtype {
@@ -8387,6 +8368,7 @@ pub fn rewrite_ty(ty: &Ty, rewrite: &mut dyn TyRewrite) -> Result<Ty, ParamError
             reference.address_space = reference
                 .address_space
                 .try_map(|space| rewrite.expr(space))?;
+            reference.mutability = rewrite_mutability(&reference.mutability, rewrite)?;
             TyKind::Ref(reference).into()
         }
         TyKind::LitRefPack {
@@ -8396,7 +8378,7 @@ pub fn rewrite_ty(ty: &Ty, rewrite: &mut dyn TyRewrite) -> Result<Ty, ParamError
         } => TyKind::LitRefPack {
             elements: list(elements, rewrite)?,
             origin: origin.clone(),
-            mutability: *mutability,
+            mutability: rewrite_mutability(mutability, rewrite)?,
         }
         .into(),
         TyKind::Assoc { base, name, args } => TyKind::Assoc {
@@ -8472,6 +8454,32 @@ pub fn rewrite_ty(ty: &Ty, rewrite: &mut dyn TyRewrite) -> Result<Ty, ParamError
         | TyKind::KgenDtype
         | TyKind::SelfType => ty.clone(),
     })
+}
+
+/// A symbolic mutability's `mut` argument through `rewrite`
+/// ([`crate::origin::Mutability::mut_argument`]); a closed one as it is.
+fn rewrite_mut_argument(
+    mutability: &crate::origin::Mutability,
+    rewrite: &mut dyn TyRewrite,
+) -> Result<ParamExpr, ParamError> {
+    let argument = mutability.mut_argument();
+    match mutability {
+        crate::origin::Mutability::Param(_) => rewrite.expr(&argument),
+        _ => Ok(argument),
+    }
+}
+
+/// A reference's mutability through `rewrite`
+/// ([`rewrite_mut_argument`]), as it is when the rewritten `mut` is no
+/// `Bool` or binder read.
+fn rewrite_mutability(
+    mutability: &crate::origin::Mutability,
+    rewrite: &mut dyn TyRewrite,
+) -> Result<crate::origin::Mutability, ParamError> {
+    Ok(
+        crate::origin::Mutability::of_mut_argument(&rewrite_mut_argument(mutability, rewrite)?)
+            .unwrap_or_else(|| mutability.clone()),
+    )
 }
 
 /// [`rewrite_ty`] over a parameter-argument list. An origin's symbolic
@@ -10051,7 +10059,7 @@ fn expand_packs<S: std::hash::BuildHasher>(
         } => TyKind::LitRefPack {
             elements: expand(elements),
             origin: origin.clone(),
-            mutability: *mutability,
+            mutability: mutability.clone(),
         }
         .into(),
         TyKind::Dependent(dependent) => {
@@ -10428,7 +10436,7 @@ fn scalar_spelling(dtype: Dtype) -> String {
 fn fmt_origin_parts(
     f: &mut fmt::Formatter<'_>,
     origin: &crate::origin::Origin,
-    mutability: crate::origin::Mutability,
+    mutability: &crate::origin::Mutability,
 ) -> fmt::Result {
     use crate::origin::{Mutability, Origin, OriginSeg};
     let Some((canonical, mutability)) = origin
@@ -10472,9 +10480,9 @@ fn fmt_origin_parts(
 fn fmt_bare_origin(
     f: &mut fmt::Formatter<'_>,
     origin: &crate::origin::Origin,
-    mutability: crate::origin::Mutability,
+    mutability: &crate::origin::Mutability,
 ) -> fmt::Result {
-    if mutability == crate::origin::Mutability::Immutable {
+    if *mutability == crate::origin::Mutability::Immutable {
         write!(f, "{}({origin})", LangItem::ImmOrigin.name())
     } else {
         write!(f, "{origin}")
@@ -10847,7 +10855,7 @@ fn collect_named_origins(ty: &Ty, out: &mut Vec<crate::origin::Origin>) {
         } => {
             out.extend(
                 origin
-                    .holdable_by_pointer(*mutability)
+                    .holdable_by_pointer(mutability)
                     .then(|| origin.pointer_loan_origin())
                     .flatten(),
             );
@@ -11086,13 +11094,13 @@ mod collection_representation_tests {
                     root: OwnerId(1),
                     path: Vec::new(),
                 }),
-                Mutability::of(mutable),
+                &Mutability::of(mutable),
                 AddressSpaceSlot::GENERIC,
             )
         };
         let erased = |mutable: bool| {
             let (origin, mutability) = Origin::static_at(mutable);
-            Ty::pointer(Ty::int(), origin, mutability, AddressSpaceSlot::GENERIC)
+            Ty::pointer(Ty::int(), origin, &mutability, AddressSpaceSlot::GENERIC)
         };
         assert_eq!(erase_origins(&pointer(true)), erased(true));
         assert_eq!(erase_origins(&pointer(false)), erased(false));
@@ -11753,6 +11761,14 @@ mod pointer_application_tests {
 
     /// The declaration's own `mut` binder, which its `Self` spells.
     /// `Pointer`'s own `mut` binder, which no argument decides.
+    /// The symbolic mutability of the `Bool` binder at `slot` of `f`.
+    fn binder_mutability(slot: usize) -> Mutability {
+        Mutability::param(ParamRef {
+            id: ParamId::new("f", slot),
+            name: "m".into(),
+        })
+    }
+
     fn declared_mut() -> TyArg {
         TyArg::expr(ParamContext::detached().decl_ref(
             ParamId::new(LangItem::Pointer.linked(), 0),
@@ -11788,7 +11804,7 @@ mod pointer_application_tests {
             Ty::pointer(
                 Ty::int(),
                 Origin::Untracked { mutable: true },
-                Mutability::Mutable,
+                &Mutability::Mutable,
                 AddressSpaceSlot::GENERIC
             )
         );
@@ -11801,7 +11817,7 @@ mod pointer_application_tests {
             Ty::pointer(
                 Ty::int(),
                 Origin::Static,
-                Mutability::Immutable,
+                &Mutability::Immutable,
                 AddressSpaceSlot::Known(3)
             )
         );
@@ -11814,7 +11830,7 @@ mod pointer_application_tests {
             Ty::pointer(
                 Ty::int(),
                 Origin::Place(place()),
-                Mutability::Mutable,
+                &Mutability::Mutable,
                 AddressSpaceSlot::GENERIC
             )
         );
@@ -11830,7 +11846,15 @@ mod pointer_application_tests {
                 Origin::Param(id),
                 space.argument(),
             )),
-            Ty::pointer(Ty::int(), Origin::Param(id), Mutability::Param(id), space)
+            Ty::pointer(
+                Ty::int(),
+                Origin::Param(id),
+                &Mutability::param(ParamRef {
+                    id: ParamId::new(LangItem::Pointer.linked(), 0),
+                    name: "mut".into(),
+                }),
+                space
+            )
         );
     }
 
@@ -11883,19 +11907,19 @@ mod pointer_application_tests {
             let mutability = Mutability::of(mutable);
             parts.push((
                 Origin::mut_cast(Origin::Static, LitOriginMut::Known(mutable)),
-                mutability,
+                mutability.clone(),
             ));
-            parts.push((Origin::Place(place()), mutability));
-            parts.push((Origin::Untracked { mutable }, mutability));
+            parts.push((Origin::Place(place()), mutability.clone()));
+            parts.push((Origin::Untracked { mutable }, mutability.clone()));
             parts.push((Origin::UnsafeAny { mutable }, mutability));
         }
         for mutability in [
             Mutability::Mutable,
             Mutability::Immutable,
-            Mutability::Param(id),
+            binder_mutability(3),
         ] {
             for path in projections {
-                parts.push((binder(Origin::Param(id), path), mutability));
+                parts.push((binder(Origin::Param(id), path), mutability.clone()));
             }
         }
         let union = Origin::union([
@@ -11906,13 +11930,16 @@ mod pointer_application_tests {
             }),
         ]);
         for mutability in [Mutability::Mutable, Mutability::Immutable] {
-            parts.push((binder(Origin::SelfParam, projections[1]), mutability));
-            assert!(union.holdable_by_pointer(mutability));
+            parts.push((
+                binder(Origin::SelfParam, projections[1]),
+                mutability.clone(),
+            ));
+            assert!(union.holdable_by_pointer(&mutability));
             parts.push((union.clone(), mutability));
         }
         assert!(
             !Origin::union([Origin::Place(place()), Origin::Param(id)])
-                .holdable_by_pointer(Mutability::Mutable),
+                .holdable_by_pointer(&Mutability::Mutable),
             "a union naming an origin binder is not a pointer origin yet"
         );
         for space in [
@@ -11924,7 +11951,7 @@ mod pointer_application_tests {
                 let pointer = Ty::pointer_from_lit_ref(&crate::origin::RefTy {
                     referent: Ty::int(),
                     origin: origin.clone(),
-                    mutability: *mutability,
+                    mutability: mutability.clone(),
                     address_space: space.clone(),
                 });
                 assert!(pointer.is_pointer(), "{origin:?}");
@@ -11933,17 +11960,17 @@ mod pointer_application_tests {
                 assert_eq!(application(args.into_owned()), pointer, "{origin:?}");
             }
         }
-        let parts = |origin: Origin, mutability| {
+        let parts = |origin: Origin, mutability: &Mutability| {
             let pointer = Ty::pointer(Ty::int(), origin, mutability, AddressSpaceSlot::GENERIC);
             application(nominal_parts(&pointer).expect("a pointer").1.into_owned())
         };
         for (origin, mutability) in [
-            (Origin::Param(id), Mutability::Param(OriginParamId(1))),
-            (Origin::SelfParam, Mutability::Param(id)),
+            (Origin::Param(id), binder_mutability(1)),
+            (Origin::SelfParam, binder_mutability(3)),
         ] {
             assert_eq!(
-                parts(origin.clone(), mutability),
-                Ty::pointer(Ty::int(), origin, mutability, AddressSpaceSlot::GENERIC),
+                parts(origin.clone(), &mutability),
+                Ty::pointer(Ty::int(), origin, &mutability, AddressSpaceSlot::GENERIC),
                 "another binder's `mut` reads back as that binder's"
             );
         }
@@ -12325,12 +12352,16 @@ mod nested_placeholder_tests {
         assert_eq!(nested_placeholder(&TyArg::Ty(ty)), Some("origin_unbound"));
     }
 
-    /// A caller-open `$origin_mut` read is open over the caller's binders.
+    /// A caller's declared `mut` read is open over the caller's binders.
     #[test]
     fn nested_origin_mut_read_is_accepted() {
         let origin = OriginParamId(2);
         let ty = span(
-            Mutability::Param(origin).mut_argument(),
+            Mutability::param(ParamRef {
+                id: ParamId::new("f", 0),
+                name: "m".into(),
+            })
+            .mut_argument(),
             Origin::Param(origin),
         );
         assert_eq!(nested_placeholder(&TyArg::Ty(ty)), None);
@@ -12603,7 +12634,10 @@ mod bind_origin_params_tests {
         TyKind::Ref(RefTy {
             referent: Ty::int(),
             origin,
-            mutability: Mutability::Param(OriginParamId(2)),
+            mutability: Mutability::param(crate::param_expr::ParamRef {
+                id: crate::param_expr::ParamId::new("f", 0),
+                name: "m".into(),
+            }),
             address_space: AddressSpaceSlot::GENERIC,
         })
         .into()

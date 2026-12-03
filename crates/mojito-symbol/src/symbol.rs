@@ -1869,7 +1869,7 @@ pub fn canonical_specialization_type(ty: &Ty) -> Ty {
             origin,
             mutability,
         } => {
-            let (origin, mutability) = respell_bindable_place(origin, *mutability);
+            let (origin, mutability) = respell_bindable_place(origin, mutability);
             TyKind::LitRefPack {
                 elements: elements.iter().map(respell).collect(),
                 origin,
@@ -2767,14 +2767,14 @@ const INFLATED_PREFIX: &str = "$inflated$";
 /// as they are.
 fn respell_bindable_place(
     origin: &mojito_types::origin::Origin,
-    mutability: mojito_types::origin::Mutability,
+    mutability: &mojito_types::origin::Mutability,
 ) -> (
     mojito_types::origin::Origin,
     mojito_types::origin::Mutability,
 ) {
     use mojito_types::origin::{Origin, OriginParamId};
     match origin.canonical_pointer_parts(mutability) {
-        Some((Origin::Union(_), _)) | None => (origin.clone(), mutability),
+        Some((Origin::Union(_), _)) | None => (origin.clone(), mutability.clone()),
         Some((canonical, mutability)) => (
             canonical
                 .clone_binder_for_place(OriginParamId(u32::MAX))
@@ -2788,7 +2788,7 @@ fn respell_bindable_place(
 /// mutability respelled ([`respell_bindable_place`]) and its referent
 /// as [`canonical_specialization_type`] spells it.
 fn respell_reference(reference: &mojito_types::origin::RefTy) -> mojito_types::origin::RefTy {
-    let (origin, mutability) = respell_bindable_place(&reference.origin, reference.mutability);
+    let (origin, mutability) = respell_bindable_place(&reference.origin, &reference.mutability);
     mojito_types::origin::RefTy {
         referent: canonical_specialization_type(&reference.referent),
         origin,

@@ -765,7 +765,7 @@ impl<'a> Flatten<'a> {
             let address = self.forward_stored_handle(location, register, &place, wanted);
             return (address, Some(place));
         }
-        let handle = self.place_handle_ty(place, wanted);
+        let handle = self.place_handle_ty(place, wanted.clone());
         let (register, place) = (*register, place.clone());
         if self.address_definition(register, &place) {
             self.f.reg_types.insert(register.0, handle);
@@ -806,8 +806,8 @@ impl<'a> Flatten<'a> {
             || wanted == Mutability::Immutable
         {
             Mutability::Immutable
-        } else if let Some(&binder) = self.handle_binders.get(&place.root) {
-            Mutability::Param(binder)
+        } else if let Some(mutability) = self.handle_binders.get(&place.root) {
+            mutability.clone()
         } else {
             wanted
         };

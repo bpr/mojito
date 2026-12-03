@@ -171,7 +171,7 @@ impl Decoder {
                     self.unknown(fields, &["members", "mutability"]);
                     let origin = Origin::union(members);
                     if !matches!(origin, Origin::Union(_))
-                        || !origin.holdable_by_pointer(mutability)
+                        || !origin.holdable_by_pointer(&mutability)
                     {
                         self.error(
                             value.span,
@@ -225,9 +225,21 @@ impl Decoder {
         match &value.kind {
             ValueKind::Atom(tag) if tag == "immutable" => Some(Mutability::Immutable),
             ValueKind::Atom(tag) if tag == "mutable" => Some(Mutability::Mutable),
-            ValueKind::Positional(tag, inner) if tag == "mutability_param" => self
-                .uint32(inner)
-                .map(|v| Mutability::Param(OriginParamId(v))),
+            // An artifact older than schema 1.250 names the origin binder
+            // whose `mut` it reads, which no longer loads.
+            ValueKind::Positional(tag, inner)
+                if tag == "mutability_param"
+                    && !matches!(&inner.kind, ValueKind::Record(tag, _) if tag == "binder") =>
+            {
+                self.error(
+                    value.span,
+                    "an origin binder's mutability by number (schema 1.250 names its `mut` binder)",
+                );
+                None
+            }
+            ValueKind::Positional(tag, inner) if tag == "mutability_param" => {
+                self.binder_ref(inner).map(Mutability::param)
+            }
             _ => {
                 self.error(value.span, "expected mutability");
                 None

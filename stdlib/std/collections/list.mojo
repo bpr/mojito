@@ -349,9 +349,9 @@ struct List[T: AnyType](
     def unsafe_ptr(ref self) -> Pointer[
         Self.T, origin_of(self)._get_owned_interior["element"]
     ]:
-        return self._storage._alloc._ptr.unsafe_origin_cast[
-            origin_of(self)._get_owned_interior["element"]
-        ]()
+        return Pointer[Self.T, origin_of(self)._get_owned_interior["element"]](
+            _mlir_value=self._storage._alloc._ptr._mlir_value
+        )
 
     # Strict bounds, as `Span.__getitem__` has. The pinned Mojo aborts here
     # with an `Assert Error` at every optimization level, and the VM's arena

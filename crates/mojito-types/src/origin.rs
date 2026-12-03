@@ -416,19 +416,6 @@ impl Origin {
         }
     }
 
-    /// The `mut` an `Origin[mut=mut]` binder takes when only an origin
-    /// binder decides it: the mutability of the binder this origin is
-    /// rooted in, through projections and mutability casts. `None` for an
-    /// origin no binder roots (a place, the receiver, a fixed origin).
-    #[must_use]
-    pub fn binder_mutability(&self) -> Option<Mutability> {
-        match self {
-            Self::Param(id) => Some(Mutability::Param(*id)),
-            Self::Projected(base, _) | Self::MutCast(base, _) => base.binder_mutability(),
-            _ => None,
-        }
-    }
-
     /// The symbolic mutability a cast to a binder's `Bool` holds
     /// (`o.unsafe_mut_cast[m]()`); `None` for any other origin.
     #[must_use]
@@ -708,8 +695,8 @@ impl Origin {
     /// `ref` parameter it is the parameter's binder's (`origin_of(x.a)` in
     /// `def g[m: Bool, //, o: Origin[mut=m]](ref[o] x: S)` is at `m`).
     #[must_use]
-    pub fn canonical_pointer_parts(&self, mutability: Mutability) -> Option<(Self, Mutability)> {
-        let held = || (self.clone(), mutability);
+    pub fn canonical_pointer_parts(&self, mutability: &Mutability) -> Option<(Self, Mutability)> {
+        let held = || (self.clone(), mutability.clone());
         match self {
             Self::MutCast(inner, LitOriginMut::Known(mutable)) if **inner == Self::Static => {
                 Some((
@@ -718,7 +705,7 @@ impl Origin {
                 ))
             }
             Self::MutCast(inner, LitOriginMut::Known(mutable)) => {
-                inner.canonical_pointer_parts(Mutability::of(*mutable))
+                inner.canonical_pointer_parts(&Mutability::of(*mutable))
             }
             Self::MutCast(inner, LitOriginMut::Expr(_)) => {
                 inner.canonical_pointer_parts(mutability)
@@ -736,7 +723,7 @@ impl Origin {
                     && matches!(**base, Self::Param(_) | Self::SelfParam))
                 .then(held)
             }
-            Self::Static => (mutability == Mutability::Immutable).then(held),
+            Self::Static => (*mutability == Mutability::Immutable).then(held),
             Self::Untracked { mutable } | Self::UnsafeAny { mutable } => {
                 (mutability.known() == Some(*mutable)).then(held)
             }
@@ -772,7 +759,7 @@ impl Origin {
     /// Whether a `Pointer` can hold this origin at `mutability`
     /// ([`Origin::canonical_pointer_parts`]).
     #[must_use]
-    pub fn holdable_by_pointer(&self, mutability: Mutability) -> bool {
+    pub fn holdable_by_pointer(&self, mutability: &Mutability) -> bool {
         self.canonical_pointer_parts(mutability).is_some()
     }
 
@@ -1058,15 +1045,25 @@ impl CallableEnvironment {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 /// Permission available through a checked reference.
+///
+/// It is a closed `Bool`, or the `Bool` binder that decides it, as
+/// upstream's `!lit.origin<m>` holds the `#kgen.param.decl.ref<"m">` a
+/// binder `o: Origin[mut=m]` declares.
 pub enum Mutability {
     Immutable,
     Mutable,
-    Param(OriginParamId),
+    Param(Box<crate::param_expr::ParamRef>),
 }
 
 impl Mutability {
+    /// The symbolic mutability the `Bool` binder `binder` decides.
+    #[must_use]
+    pub fn param(binder: crate::param_expr::ParamRef) -> Self {
+        Self::Param(Box::new(binder))
+    }
+
     /// The closed mutability `mutable` says.
     #[must_use]
     pub const fn of(mutable: bool) -> Self {
@@ -1078,9 +1075,9 @@ impl Mutability {
     }
 
     /// Whether this mutability permits writes, when that is statically
-    /// known: `None` for an origin binder's symbolic `mut`.
+    /// known: `None` for a binder's symbolic `mut`.
     #[must_use]
-    pub const fn known(self) -> Option<bool> {
+    pub const fn known(&self) -> Option<bool> {
         match self {
             Self::Mutable => Some(true),
             Self::Immutable => Some(false),
@@ -1088,32 +1085,60 @@ impl Mutability {
         }
     }
 
-    /// This mutability as a `Pointer`'s `mut` argument: a `Bool`, or a
-    /// reference to the implicit `mut` value binder of the origin binder
-    /// that decides it (upstream's `o: Origin[mut=m]` ties a pointer's
-    /// `mut` to `m`).
+    /// This mutability as a `Pointer`'s `mut` argument: a `Bool`, or the
+    /// read of the binder that decides it (upstream's `o: Origin[mut=m]`
+    /// ties a pointer's `mut` to `m`).
     #[must_use]
-    pub fn mut_argument(self) -> crate::param_expr::ParamExpr {
+    pub fn mut_argument(&self) -> crate::param_expr::ParamExpr {
         let context = crate::param_expr::ParamContext::detached();
         match self {
             Self::Mutable => context.value_argument(crate::ct::CtValue::Bool(true)),
             Self::Immutable => context.value_argument(crate::ct::CtValue::Bool(false)),
-            Self::Param(id) => context.decl_ref(
-                crate::param_expr::ParamId::new(ORIGIN_MUT_BINDER_OWNER, id.0 as usize),
-                "mut",
+            Self::Param(binder) => context.decl_ref(
+                binder.id.clone(),
+                &binder.name,
                 crate::param_expr::MetaTy::value(crate::types::Ty::bool()),
             ),
         }
     }
 
-    /// The origin binder's mutability a `Pointer`'s `mut` argument reads
-    /// ([`Mutability::mut_argument`]), or `None` for any other binder.
+    /// The mutability a `mut` argument says ([`Mutability::mut_argument`]):
+    /// a closed `Bool`, or the read of the binder that decides it. `None`
+    /// for any other expression.
     #[must_use]
-    pub fn of_mut_argument(binder: &crate::param_expr::ParamRef) -> Option<Self> {
-        (&*binder.id.owner == ORIGIN_MUT_BINDER_OWNER)
-            .then(|| u32::try_from(binder.id.slot).ok())
-            .flatten()
-            .map(|slot| Self::Param(OriginParamId(slot)))
+    pub fn of_mut_argument(argument: &crate::param_expr::ParamExpr) -> Option<Self> {
+        match argument.as_constant() {
+            Some(crate::ct::CtValue::Bool(mutable)) => Some(Self::of(*mutable)),
+            Some(_) => None,
+            None => argument
+                .as_decl_ref()
+                .map(|binder| Self::param(binder.clone())),
+        }
+    }
+
+    /// This mutability with its binder's read replaced through `replace`,
+    /// as a substitution binds any `mut=` argument: unchanged when closed,
+    /// or when `replace` yields neither a `Bool` nor a binder's read.
+    #[must_use]
+    pub fn replaced(
+        &self,
+        replace: impl FnOnce(&crate::param_expr::ParamExpr) -> Option<crate::param_expr::ParamExpr>,
+    ) -> Self {
+        match self {
+            Self::Param(_) => replace(&self.mut_argument())
+                .and_then(|argument| Self::of_mut_argument(&argument))
+                .unwrap_or_else(|| self.clone()),
+            closed => closed.clone(),
+        }
+    }
+
+    /// The `Bool` binder this mutability reads, `None` when closed.
+    #[must_use]
+    pub fn binder(&self) -> Option<&crate::param_expr::ParamRef> {
+        match self {
+            Self::Param(binder) => Some(binder),
+            Self::Immutable | Self::Mutable => None,
+        }
     }
 }
 
@@ -1141,9 +1166,9 @@ impl RefTy {
     pub fn provenance_coerces_to(&self, expected: &Self) -> bool {
         provenance_coerces(
             &self.origin,
-            self.mutability,
+            &self.mutability,
             &expected.origin,
-            expected.mutability,
+            &expected.mutability,
         )
     }
 }
@@ -1305,9 +1330,9 @@ pub fn places_overlap(left: &OriginPlace, right: &OriginPlace) -> bool {
 /// under `to`'s ([`RefTy::provenance_coerces_to`]).
 pub fn provenance_coerces(
     from: &Origin,
-    from_mutability: Mutability,
+    from_mutability: &Mutability,
     to: &Origin,
-    to_mutability: Mutability,
+    to_mutability: &Mutability,
 ) -> bool {
     let Some((origin, own)) = from.canonical_pointer_parts(from_mutability) else {
         return from == to && from_mutability == to_mutability;
@@ -1315,7 +1340,7 @@ pub fn provenance_coerces(
     if let Origin::Union(members) = to.uncast()
         && members.iter().all(concrete_union_member)
     {
-        return union_provenance_coerces(&origin, own, members, to_mutability);
+        return union_provenance_coerces(&origin, &own, members, to_mutability);
     }
     match to.canonical_pointer_parts(to_mutability) {
         // An unsafe-any expectation (`ImmPointer[T, _]`) accepts any
@@ -1367,10 +1392,6 @@ impl Origin {
     }
 }
 
-/// The reserved owner of an origin binder's implicit `mut` value binder,
-/// its slot the origin binder's id.
-const ORIGIN_MUT_BINDER_OWNER: &str = "$origin_mut";
-
 /// Upstream's `ImmStaticOrigin` attribute, the static constants' field of
 /// the static origin.
 const STATIC_CONSTANTS_ORIGIN: &str =
@@ -1391,9 +1412,9 @@ fn concrete_union_member(origin: &Origin) -> bool {
 /// binder's symbolic one).
 fn union_provenance_coerces(
     origin: &Origin,
-    own: Mutability,
+    own: &Mutability,
     members: &[Origin],
-    mutability: Mutability,
+    mutability: &Mutability,
 ) -> bool {
     origin.uncast().coerces_to(&Origin::Union(members.to_vec()))
         && match mutability {
@@ -1508,6 +1529,14 @@ thread_local! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The symbolic mutability of the `Bool` binder at `slot` of `f`.
+    fn binder_mutability(slot: usize) -> Mutability {
+        Mutability::param(crate::param_expr::ParamRef {
+            id: crate::param_expr::ParamId::new("f", slot),
+            name: "m".into(),
+        })
+    }
 
     fn place(root: u32, path: &[OriginSeg]) -> Origin {
         Origin::Place(OriginPlace {
@@ -1685,7 +1714,7 @@ mod tests {
     #[test]
     fn canonical_pointer_parts_are_fixed_points_and_casts_resolve() {
         let id = OriginParamId(3);
-        let symbolic = Mutability::Param(OriginParamId(1));
+        let symbolic = binder_mutability(1);
         let projections: [&[OriginSeg]; 4] = [
             &[OriginSeg::Interior("element".into())],
             &[
@@ -1700,35 +1729,35 @@ mod tests {
             let mutability = Mutability::of(mutable);
             canonical.push((
                 Origin::mut_cast(Origin::Static, LitOriginMut::Known(mutable)),
-                mutability,
+                mutability.clone(),
             ));
-            canonical.push((Origin::Untracked { mutable }, mutability));
+            canonical.push((Origin::Untracked { mutable }, mutability.clone()));
             canonical.push((Origin::UnsafeAny { mutable }, mutability));
         }
         for mutability in [Mutability::Mutable, Mutability::Immutable, symbolic] {
             canonical.push((
                 place(1, &[OriginSeg::Field("a".into()), OriginSeg::Subtree]),
-                mutability,
+                mutability.clone(),
             ));
             for base in [Origin::Param(id), Origin::SelfParam] {
-                canonical.push((base.clone(), mutability));
+                canonical.push((base.clone(), mutability.clone()));
                 for path in projections {
                     canonical.push((
                         Origin::Projected(Box::new(base.clone()), path.to_vec()),
-                        mutability,
+                        mutability.clone(),
                     ));
                 }
             }
         }
         for (origin, mutability) in canonical {
             assert_eq!(
-                origin.canonical_pointer_parts(mutability),
+                origin.canonical_pointer_parts(&mutability),
                 Some((origin.clone(), mutability)),
                 "{origin:?}"
             );
         }
         assert_eq!(
-            Origin::immutable(Origin::Param(id)).canonical_pointer_parts(Mutability::Mutable),
+            Origin::immutable(Origin::Param(id)).canonical_pointer_parts(&Mutability::Mutable),
             Some((Origin::Param(id), Mutability::Immutable))
         );
         for (origin, mutability) in [
@@ -1748,7 +1777,7 @@ mod tests {
             ),
         ] {
             assert!(
-                origin.canonical_pointer_parts(mutability).is_none(),
+                origin.canonical_pointer_parts(&mutability).is_none(),
                 "{origin:?}"
             );
         }
@@ -1843,17 +1872,17 @@ mod tests {
     fn canonical_pointer_parts_strip_casts_and_keep_a_concrete_union() {
         let union = Origin::union([place(1, &[]), place(2, &[])]);
         assert_eq!(
-            Origin::immutable(union.clone()).canonical_pointer_parts(Mutability::Mutable),
+            Origin::immutable(union.clone()).canonical_pointer_parts(&Mutability::Mutable),
             Some((union.clone(), Mutability::Immutable))
         );
         assert_eq!(
-            union.canonical_pointer_parts(Mutability::Mutable),
+            union.canonical_pointer_parts(&Mutability::Mutable),
             Some((union, Mutability::Mutable))
         );
         let binder = Origin::union([place(1, &[]), Origin::Param(OriginParamId(2))]);
-        assert_eq!(binder.canonical_pointer_parts(Mutability::Mutable), None);
+        assert_eq!(binder.canonical_pointer_parts(&Mutability::Mutable), None);
         assert_eq!(
-            Origin::immutable(place(1, &[])).canonical_pointer_parts(Mutability::Mutable),
+            Origin::immutable(place(1, &[])).canonical_pointer_parts(&Mutability::Mutable),
             Some((place(1, &[]), Mutability::Immutable))
         );
         let symbolic = Origin::MutCast(
@@ -1864,18 +1893,18 @@ mod tests {
                 crate::param_expr::MetaTy::value(crate::types::Ty::bool()),
             )),
         );
-        let binder_mutability = Mutability::Param(OriginParamId(2));
+        let binder_mutability = binder_mutability(2);
         assert_eq!(
-            symbolic.canonical_pointer_parts(binder_mutability),
-            Some((Origin::Param(OriginParamId(2)), binder_mutability))
+            symbolic.canonical_pointer_parts(&binder_mutability),
+            Some((Origin::Param(OriginParamId(2)), binder_mutability.clone()))
         );
         let static_mutable = Origin::mut_cast(Origin::Static, LitOriginMut::Known(true));
         assert_eq!(
-            static_mutable.canonical_pointer_parts(Mutability::Mutable),
+            static_mutable.canonical_pointer_parts(&Mutability::Mutable),
             Some((static_mutable, Mutability::Mutable))
         );
         assert_eq!(
-            place(1, &[]).canonical_pointer_parts(binder_mutability),
+            place(1, &[]).canonical_pointer_parts(&binder_mutability),
             Some((place(1, &[]), binder_mutability))
         );
     }
@@ -1885,24 +1914,24 @@ mod tests {
         let union = Origin::union([place(1, &[]), place(2, &[])]);
         let wider = Origin::union([place(1, &[]), place(2, &[]), place(3, &[])]);
         let coerces = |to: &Origin, to_mutability| {
-            provenance_coerces(&union, Mutability::Mutable, to, to_mutability)
+            provenance_coerces(&union, &Mutability::Mutable, to, to_mutability)
         };
-        assert!(coerces(&union, Mutability::Mutable));
-        assert!(coerces(&wider, Mutability::Immutable));
+        assert!(coerces(&union, &Mutability::Mutable));
+        assert!(coerces(&wider, &Mutability::Immutable));
         assert!(coerces(
             &Origin::UnsafeAny { mutable: false },
-            Mutability::Immutable
+            &Mutability::Immutable
         ));
         assert!(coerces(
             &Origin::UnsafeAny { mutable: true },
-            Mutability::Mutable
+            &Mutability::Mutable
         ));
         assert!(!provenance_coerces(
             &union,
-            Mutability::Immutable,
+            &Mutability::Immutable,
             &Origin::UnsafeAny { mutable: true },
-            Mutability::Mutable,
+            &Mutability::Mutable,
         ));
-        assert!(!coerces(&place(1, &[]), Mutability::Immutable));
+        assert!(!coerces(&place(1, &[]), &Mutability::Immutable));
     }
 }

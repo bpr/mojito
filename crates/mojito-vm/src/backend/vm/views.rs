@@ -1356,7 +1356,7 @@ mod tests {
         let pointer = Ty::pointer(
             byte,
             Origin::Static,
-            Mutability::Mutable,
+            &Mutability::Mutable,
             AddressSpaceSlot::GENERIC,
         );
         let vm = vm(&[

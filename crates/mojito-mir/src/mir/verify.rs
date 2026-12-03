@@ -152,23 +152,23 @@ use subscripts::*;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use types::*;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum ReferencePermission {
     Immutable,
     Mutable,
-    Param(mojito_types::origin::OriginParamId),
+    Param(mojito_types::param_expr::ParamId),
 }
 
 impl ReferencePermission {
-    const fn from_mutability(mutability: Mutability) -> Self {
+    fn from_mutability(mutability: &Mutability) -> Self {
         match mutability {
             Mutability::Immutable => Self::Immutable,
             Mutability::Mutable => Self::Mutable,
-            Mutability::Param(parameter) => Self::Param(parameter),
+            Mutability::Param(parameter) => Self::Param(parameter.id.clone()),
         }
     }
 
-    const fn allows_write(self) -> bool {
+    const fn allows_write(&self) -> bool {
         !matches!(self, Self::Immutable)
     }
 
@@ -176,7 +176,7 @@ impl ReferencePermission {
     /// as one requiring `target`. A symbolic permission has already been
     /// constrained by the checker; retaining it here avoids guessing that an
     /// executable generic body is either mutable or immutable.
-    fn satisfies(self, target: Self) -> bool {
+    fn satisfies(&self, target: &Self) -> bool {
         match target {
             Self::Immutable => true,
             Self::Mutable => self.allows_write(),
@@ -327,7 +327,7 @@ struct SubscriptSources<'a> {
     dest: Option<Reg>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct ReferenceCapability<'a> {
     target: &'a Ty,
     permission: ReferencePermission,

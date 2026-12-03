@@ -186,7 +186,7 @@ impl<'a> Flatten<'a> {
         let pointer = Ty::pointer(
             element,
             Origin::Untracked { mutable: true },
-            Mutability::Mutable,
+            &Mutability::Mutable,
             address_space,
         );
         let dest = self.fresh_typed(node.location(), None, pointer.clone());

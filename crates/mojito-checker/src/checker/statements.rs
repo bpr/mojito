@@ -1238,7 +1238,7 @@ impl Checker {
                     _ => mojito_types::origin::RefTy {
                         referent: element.ty.clone(),
                         origin: source.origin.clone(),
-                        mutability: source.mutability,
+                        mutability: source.mutability.clone(),
                         address_space: source.address_space.clone(),
                     },
                 };
@@ -1808,10 +1808,10 @@ impl Checker {
                             )
                         })?;
                     if let Some(reference) = &contract.reference_result
-                        && !Self::require_writable_reference(reference.mutability)
+                        && !Self::require_writable_reference(&reference.mutability)
                     {
                         return Err(in_place_destination(super::indexing::unwritable_reference(
-                            reference.mutability,
+                            &reference.mutability,
                             "__getitem__",
                         )));
                     }
@@ -2900,12 +2900,18 @@ impl Checker {
         let enclosing = self.enclosing_type_params.len();
         let enclosing_decls = self.enclosing_param_decls.len();
         // The list classifies with its own origin binders in scope, as its
-        // signature lowered (`c: Span[T, o]` names its sibling `o`). A list
-        // that fails to classify is rejected by the signature check.
+        // signature lowered (`c: Span[T, o]` names its sibling `o`), under
+        // the owner the signature's binders have. A list that fails to
+        // classify is rejected by the signature check.
         self.enclosing_type_params
             .extend(type_params.iter().cloned());
+        let owner = if self.overloads_module_function(name, params.len()) {
+            self.module_def_owner(name, stmt.source_span())
+        } else {
+            name.clone()
+        };
         let classified = self
-            .classify_param_list_after(name, type_params, enclosing)
+            .classify_param_list_after(&owner, type_params, enclosing)
             .unwrap_or_default();
         self.enclosing_param_decls.extend(classified);
         let saved_self_mutable = self.self_mutable;
@@ -3985,6 +3991,7 @@ impl Checker {
             writes: fields.iter().any(|field| {
                 field
                     .reference
+                    .as_ref()
                     .is_none_or(|reference| reference.mutability != Mutability::Immutable)
             }),
             copyable: captures
@@ -4105,11 +4112,7 @@ impl Checker {
         // Two overloads of one name are two declarations, so each owns its
         // binders under its own declaration-relative owner; the symbol a
         // call to it spells is spelled once from its typed signature.
-        if !self.function_bases.is_empty()
-            || !self
-                .overload_sets
-                .function_is_overloaded(name, params.len())
-        {
+        if !self.overloads_module_function(name, params.len()) {
             return self.def_signature_owned_by(stmt, &shape, name, unavailable, required);
         }
         let site = mojito_checked::checked::GenericSite::Function {
@@ -4133,6 +4136,13 @@ impl Checker {
         }
         self.publish_def_symbol(stmt, &signature.symbol);
         Ok(signature)
+    }
+
+    /// Whether a `def` `name` of `arity` parameters is one overload of a
+    /// module function, which owns its binders under its own
+    /// declaration-relative owner ([`Self::module_def_owner`]).
+    fn overloads_module_function(&self, name: &str, arity: usize) -> bool {
+        self.function_bases.is_empty() && self.overload_sets.function_is_overloaded(name, arity)
     }
 
     /// The binder owner of module `def` `name` declared at `span`: its
@@ -4621,7 +4631,7 @@ impl Checker {
             .fields
             .iter()
             .map(|field| {
-                let ty = field.reference.map_or_else(
+                let ty = field.reference.clone().map_or_else(
                     || field.ty.clone(),
                     |reference| {
                         TyKind::Ref(mojito_types::origin::RefTy {
@@ -5061,10 +5071,10 @@ impl Checker {
             return Ok(None);
         };
         let (pattern, actual) = super::call_inference::lent_reference_solve_pair(
-            signature,
+            (signature, &accessor.declared),
             id,
             (vt, vt),
-            (source.origin.clone(), source.mutability),
+            (source.origin.clone(), source.mutability.clone()),
             source.address_space.clone(),
         );
         Self::bind_callee_origins(

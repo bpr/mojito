@@ -334,7 +334,7 @@ impl Checker {
                     origin,
                     mutability,
                 },
-            ) => (elements, Some((origin, *mutability))),
+            ) => (elements, Some((origin, mutability.clone()))),
             ("lit.ref.pack.extract", _) => {
                 return Err(invalid(&format!(
                     "operand #0 must be a '!lit.ref.pack', but got '{operand_ty}'"

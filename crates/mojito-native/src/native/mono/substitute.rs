@@ -442,6 +442,11 @@ pub(super) fn substitute_ty(ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoErro
             Ty::pointer_from_lit_ref(&mojito_types::origin::RefTy {
                 referent: substitute_ty(&reference.referent, bindings)?,
                 address_space: substitute_address_space(&reference.address_space, bindings),
+                mutability: substitute_mutability(
+                    &reference.origin,
+                    &reference.mutability,
+                    bindings,
+                ),
                 ..reference
             })
         }
@@ -456,6 +461,8 @@ pub(super) fn substitute_ty(ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoErro
             let mut reference = reference.clone();
             reference.referent = substitute_ty(&reference.referent, bindings)?;
             reference.address_space = substitute_address_space(&reference.address_space, bindings);
+            reference.mutability =
+                substitute_reference_mutability(&reference.origin, &reference.mutability, bindings);
             Ty::lit_ref(reference)
         }
         TyKind::LitRefPack {
@@ -465,7 +472,7 @@ pub(super) fn substitute_ty(ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoErro
         } => TyKind::LitRefPack {
             elements: sub_spread_types(elements, bindings)?,
             origin: origin.clone(),
-            mutability: *mutability,
+            mutability: substitute_reference_mutability(origin, mutability, bindings),
         }
         .into(),
         TyKind::Dependent(dependent) => {
@@ -767,18 +774,17 @@ pub(super) fn substitute_arg(arg: &TyArg, bindings: &Bindings) -> Result<TyArg, 
         {
             TyArg::value(CtValue::Type(substitute_ty(ty, bindings)?))
         }
-        // A caller's `$origin_mut` read takes the mutability the instance
-        // binds the implicit binder to, and stays the read, as an unbound
-        // origin's `mut` does, where it binds none.
+        // A `Bool` binder's read the instance leaves unbound (an origin's
+        // `mut=` binder its key erases) stays the read, as the unbound
+        // origin beside it does.
         value @ TyArg::Val(_)
-            if let Some(binder) = value.as_decl_ref().filter(|binder| {
-                mojito_types::origin::Mutability::of_mut_argument(binder).is_some()
-            }) =>
+            if let Some(binder) = value.as_decl_ref()
+                && !bindings.values.contains_key(binder)
+                && value
+                    .as_expr()
+                    .is_some_and(|read| matches!(read.meta(), mojito_types::param_expr::MetaTy::Value(ty) if ty.kind().is_bool())) =>
         {
-            bindings
-                .values
-                .get(binder)
-                .map_or_else(|| value.clone(), |bound| TyArg::expr(bound.clone()))
+            value.clone()
         }
         value @ TyArg::Val(_) if let Some(expr) = value.as_residual() => {
             TyArg::expr(closed_argument(expr, bindings)?)
@@ -813,6 +819,37 @@ pub(super) fn substitute_func_ref(
             .map(|argument| substitute_arg(argument, bindings))
             .collect::<Result<_, _>>()?,
     })
+}
+
+/// A `!lit.ref`'s mutability under `bindings`, beside its `origin`: a
+/// binder's symbolic one closed at the value the instance binds the binder
+/// to, and immutable over an origin that is (an immutable untracked or the
+/// static one), which no binder's value makes writable.
+fn substitute_reference_mutability(
+    origin: &mojito_types::origin::Origin,
+    mutability: &mojito_types::origin::Mutability,
+    bindings: &Bindings,
+) -> mojito_types::origin::Mutability {
+    if origin.static_mutability() == Some(false) {
+        return mojito_types::origin::Mutability::Immutable;
+    }
+    mutability.replaced(|read| bindings.values.get(read.as_decl_ref()?).cloned())
+}
+
+/// A pointer's mutability under `bindings`, beside its `origin`: the one
+/// an origin that alone decides it gives (an untracked or static one), else
+/// a binder's symbolic one closed at the value the instance binds the
+/// binder to, as the struct's `mut` argument closes, and one the instance
+/// leaves unbound stays the binder's, as the origin beside it does.
+fn substitute_mutability(
+    origin: &mojito_types::origin::Origin,
+    mutability: &mojito_types::origin::Mutability,
+    bindings: &Bindings,
+) -> mojito_types::origin::Mutability {
+    origin.static_mutability().map_or_else(
+        || mutability.replaced(|read| bindings.values.get(read.as_decl_ref()?).cloned()),
+        mojito_types::origin::Mutability::of,
+    )
 }
 
 /// A struct field's type under `bindings`. A pointer field whose pointee
@@ -1387,15 +1424,11 @@ fn declared_associated_type(
     };
     let mut member_bindings = instance.bindings;
     member_bindings.types.extend(member.types);
-    // A `$origin_mut` read holds in each `mut=` slot reading its binder;
-    // a binder the application leaves undecided leaves each such slot
-    // undecided too, its own binder's reference.
-    let mut reads = Vec::new();
+    // A binder the application leaves undecided leaves each `mut=` slot
+    // reading it undecided too, its own binder's reference.
     let mut open = Vec::new();
     for (binder, argument) in member.values {
-        if argument.as_mut_argument().is_some() {
-            reads.push((binder.id, argument));
-        } else if argument.leaves_open(&binder.id)
+        if argument.leaves_open(&binder.id)
             || is_undecided_own(name, &TyArg::expr(argument.clone()), bindings)
         {
             open.push(binder.id);
@@ -1410,11 +1443,7 @@ fn declared_associated_type(
             .or_else(|| bindings.structs.declaration(nominal_template(name)))
             .map(|declaration| declaration.param_decls.as_slice())
     };
-    let template = mojito_types::types::defer_mutability_reads(
-        &mojito_types::types::bind_mutability_reads(&member.template, &reads, &decls_of),
-        &open,
-        &decls_of,
-    );
+    let template = mojito_types::types::defer_mutability_reads(&member.template, &open, &decls_of);
     substitute_ty(&template, &member_bindings).map(Some)
 }
 

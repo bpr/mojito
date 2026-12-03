@@ -161,7 +161,7 @@ pub(super) fn types_compatible(found: &Ty, expected: &Ty) -> bool {
     // an origin is.
     if let (Some(found_reference), Some(expected_reference)) =
         (reference_record(found), reference_record(expected))
-        && mutability_weakens(found_reference.mutability, expected_reference.mutability)
+        && mutability_weakens(&found_reference.mutability, &expected_reference.mutability)
         && found_reference.address_space == expected_reference.address_space
     {
         return types_compatible(&found_reference.referent, &expected_reference.referent);
@@ -242,7 +242,7 @@ pub(super) fn types_compatible(found: &Ty, expected: &Ty) -> bool {
 /// Whether a reference held at `found` mutability may stand where one at
 /// `expected` is declared: a mutable one weakens to an immutable one, and a
 /// symbolic binder on either side is an instance's to bind.
-const fn mutability_weakens(found: Mutability, expected: Mutability) -> bool {
+const fn mutability_weakens(found: &Mutability, expected: &Mutability) -> bool {
     !matches!(
         (found, expected),
         (Mutability::Immutable, Mutability::Mutable)
@@ -253,8 +253,8 @@ const fn mutability_weakens(found: Mutability, expected: Mutability) -> bool {
 /// a type or a list of them (a `VariadicPack`'s element types) that agrees
 /// by [`types_compatible`], so the origins it erases inside a struct's
 /// argument erase inside a type-valued one too. An undecided `mut=` slot
-/// of the struct declared by `owner` (its own binder's reference, or a
-/// caller's `$origin_mut` read) agrees with any, as an unbound origin does.
+/// of the struct declared by `owner` (its own binder's reference) agrees
+/// with any, as an unbound origin does.
 fn arguments_compatible(found: &TyArg, expected: &TyArg, owner: &str) -> bool {
     if let (Some(found), Some(expected)) =
         (found.type_list_elements(), expected.type_list_elements())
@@ -533,7 +533,7 @@ pub(super) fn instantiate_checked_type(
                 })
                 .collect::<Result<Vec<_>, _>>()?,
             origin: origin.clone(),
-            mutability: *mutability,
+            mutability: mutability.clone(),
         }
         .into(),
         TyKind::PopArray { size, element } => TyKind::PopArray {

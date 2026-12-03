@@ -378,15 +378,8 @@ impl StructDeclaration {
     /// omitted default). A member over the struct's own origin binder takes
     /// the instance's origin there, which in a member's `Self` is that
     /// binder itself. A member `mut=` binder the application leaves
-    /// deferred defers each `mut=` slot reading it, found through
-    /// `decls_of`, each struct's declared parameters.
-    pub fn associated_type<'a>(
-        &self,
-        arguments: &[TyArg],
-        name: &str,
-        args: &[TyArg],
-        decls_of: &impl Fn(&str) -> Option<&'a [ParamDecl]>,
-    ) -> Option<Ty> {
+    /// deferred stays its own reference in each `mut=` slot reading it.
+    pub fn associated_type(&self, arguments: &[TyArg], name: &str, args: &[TyArg]) -> Option<Ty> {
         let declares_origins = self.param_decls.iter().any(ParamDecl::is_origin);
         if (arguments.is_empty() && !self.param_decls.is_empty())
             || (declares_origins && ParamDecl::origin_arguments(arguments).next().is_none())
@@ -447,19 +440,16 @@ impl StructDeclaration {
             bindings.bind(binder.id.clone(), context.type_shape(ty.clone()));
             bindings.bind_type(binder.id, ty);
         }
-        let mut deferred = Vec::new();
         for (binder, argument) in member.values {
             if argument.leaves_open(&binder.id) {
-                deferred.push((binder.id, argument));
-            } else if argument.is_placeholder() {
-                return None;
-            } else {
-                bindings.bind(binder.id, argument);
+                continue;
             }
+            if argument.is_placeholder() {
+                return None;
+            }
+            bindings.bind(binder.id, argument);
         }
-        let template =
-            mojito_types::types::bind_mutability_reads(&member.template, &deferred, decls_of);
-        replace_parameters(&context, &template, &bindings, 0).ok()
+        replace_parameters(&context, &member.template, &bindings, 0).ok()
     }
 }
 
@@ -745,7 +735,7 @@ pub struct FunctionDeclaration {
     /// receiver's first when the function has one, then in
     /// `param_conventions` order; a bare `ref` names its implicit
     /// `x_is_origin`. Empty when no parameter declares one
-    /// ([`Self::handle_binder`]).
+    /// ([`Self::handle_mutability`]).
     pub reference_binders: Vec<Option<mojito_types::origin::OriginParamId>>,
     /// A struct member's `where` clauses, one entry per clause, over the
     /// owner's and the member's binders. An instance whose arguments
@@ -796,12 +786,11 @@ impl FunctionDeclaration {
         ParamDecl::mutability_binders(&self.param_decls)
     }
 
-    /// The binder whose mutability the handle of the `ref` parameter at
-    /// runtime `slot` (the receiver counted) carries: the origin binder its
-    /// clause names ([`Self::reference_binders`]). `None` for a clause
-    /// naming no `mut=`-governed binder, a collector, and any other
-    /// convention.
-    pub fn handle_binder(&self, slot: usize) -> Option<OriginParamId> {
+    /// The mutability the handle of the `ref` parameter at runtime `slot`
+    /// (the receiver counted) carries: that of the origin binder its clause
+    /// names ([`Self::reference_binders`]). `None` for a clause naming no
+    /// `mut=`-governed binder, a collector, and any other convention.
+    pub fn handle_mutability(&self, slot: usize) -> Option<mojito_types::origin::Mutability> {
         let declared = |index: usize| self.reference_binders.get(index).copied().flatten();
         let (convention, declared) = match self.slot_parameter(slot) {
             SlotParameter::Receiver => (self.receiver_convention, declared(0)),
@@ -811,7 +800,7 @@ impl FunctionDeclaration {
             ),
             SlotParameter::Variadic | SlotParameter::KwVariadic => return None,
         };
-        reference_handle_binder(convention, declared)
+        reference_handle_mutability(convention, declared, &self.param_decls)
     }
 
     /// Whether the compiler synthesized the function for a struct that
@@ -884,14 +873,20 @@ impl FunctionDeclaration {
     }
 }
 
-/// The binder a `ref` parameter's handle is as mutable as: for a
-/// parameter of `convention`, `declared`, the origin binder its clause
-/// names, as a bare `ref` names its implicit `x_is_origin`.
-pub fn reference_handle_binder(
+/// The mutability a `ref` parameter's handle has.
+///
+/// For a parameter of `convention`, it is that of `declared`, the origin
+/// binder among `decls` its clause names (a bare `ref`'s implicit
+/// `x_is_origin`), which is its `mut=` binder's
+/// ([`ParamDecl::origin_mutability`]).
+pub fn reference_handle_mutability(
     convention: Option<ArgConvention>,
     declared: Option<OriginParamId>,
-) -> Option<OriginParamId> {
-    declared.filter(|_| convention == Some(ArgConvention::Ref))
+    decls: &[ParamDecl],
+) -> Option<mojito_types::origin::Mutability> {
+    declared
+        .filter(|_| convention == Some(ArgConvention::Ref))
+        .and_then(|binder| ParamDecl::origin_mutability(decls, binder))
 }
 
 /// Where a function declaration comes from.
@@ -1222,32 +1217,6 @@ mod tests {
         [TyArg::value(CtValue::Bool(mutable)), TyArg::Origin(origin)]
     }
 
-    /// The decls of `BagIter[mut: Bool, //, o: Origin[mut=mut]]`.
-    fn bag_iter_decls() -> Vec<ParamDecl> {
-        let mutability = param("BagIter", "mut");
-        vec![
-            ParamDecl::Value {
-                id: mutability.id.clone(),
-                name: "mut".into(),
-                ty: Ty::bool(),
-                default: None,
-                callable_default: None,
-                infer_only: true,
-                variadic: false,
-                constraints: Vec::new(),
-            },
-            ParamDecl::Origin {
-                id: mojito_types::param_expr::ParamId::new("BagIter", 1),
-                name: "o".into(),
-                origin: OriginParamId(0),
-                mutability: mojito_types::types::OriginMutability::Binder(mutability),
-                infer_only: false,
-                lit: false,
-                mlir_origin: None,
-            },
-        ]
-    }
-
     /// `BagIter[iterable_mut, origin]`, its `mut=` slot reading the
     /// member's own binder.
     fn bag_iter(origin: Origin) -> Ty {
@@ -1263,10 +1232,6 @@ mod tests {
         .into()
     }
 
-    fn no_decls(_: &str) -> Option<&'static [ParamDecl]> {
-        None
-    }
-
     #[test]
     fn associated_type_binds_the_structs_own_origin() {
         let bag = bag(
@@ -1276,7 +1241,7 @@ mod tests {
         let instance = [TyArg::Origin(Origin::Static)];
         let member = applied(false, Origin::Unbound);
         assert_eq!(
-            bag.associated_type(&instance, "IteratorType", &member, &no_decls),
+            bag.associated_type(&instance, "IteratorType", &member),
             Some(over("BagIter", Origin::Static)),
         );
     }
@@ -1290,7 +1255,7 @@ mod tests {
         let instance = [TyArg::Origin(Origin::Static)];
         let member = applied(false, Origin::Static);
         assert_eq!(
-            walk.associated_type(&instance, "IteratorType", &member, &no_decls),
+            walk.associated_type(&instance, "IteratorType", &member),
             Some(over("Bag", Origin::Static)),
         );
         let unparameterized = declaration(
@@ -1299,7 +1264,7 @@ mod tests {
             Vec::new(),
         );
         assert_eq!(
-            unparameterized.associated_type(&instance, "Walk", &[], &no_decls),
+            unparameterized.associated_type(&instance, "Walk", &[]),
             Some(over("Bag", Origin::Static)),
         );
     }
@@ -1367,12 +1332,7 @@ mod tests {
     fn associated_type_binds_a_type_member_parameter() {
         let boxed = boxed(false);
         assert_eq!(
-            boxed.associated_type(
-                &[TyArg::Ty(Ty::bool())],
-                "Wrap",
-                &[TyArg::Ty(Ty::int())],
-                &no_decls
-            ),
+            boxed.associated_type(&[TyArg::Ty(Ty::bool())], "Wrap", &[TyArg::Ty(Ty::int())]),
             Some(
                 TyKind::Struct(
                     SymbolRef::new("Pair"),
@@ -1390,8 +1350,7 @@ mod tests {
             boxed.associated_type(
                 &[TyArg::Ty(Ty::bool())],
                 "Wrap",
-                &[TyArg::value(CtValue::Int(3))],
-                &no_decls
+                &[TyArg::value(CtValue::Int(3))]
             ),
             Some(
                 TyKind::Struct(
@@ -1414,8 +1373,6 @@ mod tests {
             vec![OriginParamId(1)],
             bag_iter(Origin::Param(OriginParamId(2))),
         );
-        let decls = bag_iter_decls();
-        let decls_of = |name: &str| (name == "BagIter").then_some(decls.as_slice());
         let instance = [TyArg::Origin(Origin::Static)];
         let closed = |mutable| {
             TyKind::Struct(
@@ -1429,12 +1386,7 @@ mod tests {
         };
         for mutable in [true, false] {
             assert_eq!(
-                bag.associated_type(
-                    &instance,
-                    "IteratorType",
-                    &applied(mutable, Origin::Static),
-                    &decls_of
-                ),
+                bag.associated_type(&instance, "IteratorType", &applied(mutable, Origin::Static)),
                 Some(closed(mutable)),
             );
         }
@@ -1447,8 +1399,7 @@ mod tests {
             bag.associated_type(
                 &instance,
                 "IteratorType",
-                &[deferred.clone(), TyArg::Origin(Origin::Unbound)],
-                &decls_of
+                &[deferred.clone(), TyArg::Origin(Origin::Unbound)]
             ),
             Some(
                 TyKind::Struct(
@@ -1459,12 +1410,7 @@ mod tests {
             ),
         );
         assert_eq!(
-            bag.associated_type(
-                &instance,
-                "IteratorType",
-                &[TyArg::Origin(Origin::Static)],
-                &decls_of
-            ),
+            bag.associated_type(&instance, "IteratorType", &[TyArg::Origin(Origin::Static)]),
             None,
         );
     }
@@ -1500,12 +1446,9 @@ mod tests {
         let own = [TyArg::Origin(Origin::Param(OriginParamId(1)))];
         let member = applied(false, Origin::Static);
         assert_eq!(
-            bag.associated_type(&own, "IteratorType", &member, &no_decls),
+            bag.associated_type(&own, "IteratorType", &member),
             Some(over("BagIter", Origin::Param(OriginParamId(1)))),
         );
-        assert_eq!(
-            bag.associated_type(&[], "IteratorType", &member, &no_decls),
-            None
-        );
+        assert_eq!(bag.associated_type(&[], "IteratorType", &member), None);
     }
 }

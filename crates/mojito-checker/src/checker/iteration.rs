@@ -915,6 +915,7 @@ impl Checker {
                 &semantic_arguments,
                 &info.instance_origin_bindings(receiver_arguments),
                 signature.self_convention == Some(mojito_ast::ast::ArgConvention::Mut),
+                &|origin| self.rooted_binder_mutability(origin),
             )
         });
         let result = reference_result.as_ref().map_or_else(
@@ -1176,6 +1177,9 @@ fn instantiate_iterator_reference(
     arguments: &[TyArg],
     receiver_tail: &HashMap<mojito_types::origin::OriginParamId, mojito_types::origin::Origin>,
     mutable_receiver: bool,
+    rooted_mutability: &dyn Fn(
+        &mojito_types::origin::Origin,
+    ) -> Option<mojito_types::origin::Mutability>,
 ) -> mojito_types::origin::RefTy {
     use mojito_types::origin::{Mutability, RefTy, SigMutability};
 
@@ -1183,18 +1187,20 @@ fn instantiate_iterator_reference(
     let mutability = match signature.mutability {
         SigMutability::Immutable => Mutability::Immutable,
         SigMutability::Mutable => Mutability::Mutable,
-        SigMutability::BoolParam(index) => match iterator_bool_argument(arguments, index) {
-            Some(true) => Mutability::Mutable,
-            Some(false) => Mutability::Immutable,
-            None => Mutability::Param(mojito_types::origin::OriginParamId(index as u32)),
-        },
+        SigMutability::BoolParam(index) => iterator_mutability_argument(arguments, index)
+            .or_else(|| rooted_mutability(&origin))
+            .unwrap_or(Mutability::Immutable),
         SigMutability::Infer => match &origin {
             mojito_types::origin::Origin::Static => Mutability::Immutable,
             mojito_types::origin::Origin::Untracked { mutable: true }
             | mojito_types::origin::Origin::UnsafeAny { mutable: true } => Mutability::Mutable,
             mojito_types::origin::Origin::Untracked { mutable: false }
             | mojito_types::origin::Origin::UnsafeAny { mutable: false } => Mutability::Immutable,
-            mojito_types::origin::Origin::Param(parameter) => Mutability::Param(*parameter),
+            parameter @ mojito_types::origin::Origin::Param(_)
+                if let Some(mutability) = rooted_mutability(parameter) =>
+            {
+                mutability
+            }
             _ if mutable_receiver => Mutability::Mutable,
             _ => Mutability::Immutable,
         },
@@ -1207,13 +1213,26 @@ fn instantiate_iterator_reference(
     }
 }
 
-fn iterator_bool_argument(arguments: &[TyArg], index: usize) -> Option<bool> {
-    if let Some(value) = arguments.get(index).and_then(TyArg::as_bool) {
-        return Some(value);
+/// The mutability the iterator's `Bool` binder at `index` takes: its
+/// argument's, a `Bool` or a caller binder's read, else the only closed
+/// `Bool` among `arguments`.
+fn iterator_mutability_argument(
+    arguments: &[TyArg],
+    index: usize,
+) -> Option<mojito_types::origin::Mutability> {
+    if let Some(mutability) = arguments
+        .get(index)
+        .and_then(TyArg::as_expr)
+        .and_then(mojito_types::origin::Mutability::of_mut_argument)
+    {
+        return Some(mutability);
     }
     let mut values = arguments.iter().filter_map(TyArg::as_bool);
     let only = values.next()?;
-    values.next().is_none().then_some(only)
+    values
+        .next()
+        .is_none()
+        .then_some(mojito_types::origin::Mutability::of(only))
 }
 
 /// The declared compile-time parameter list an iterator-protocol call

@@ -40,7 +40,7 @@ use mojito_ast::ast::ArgConvention;
 use mojito_ast::call::{CallLayout, LayoutSlot};
 use mojito_hir::hir::VarId;
 use mojito_symbol::symbol::is_initializer_symbol;
-use mojito_types::origin::{Mutability, OriginParamId, RefTy};
+use mojito_types::origin::{Mutability, RefTy};
 use mojito_types::types::{FuncTy, Ty, TyKind};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -1200,7 +1200,9 @@ fn operand_handle(
     parameters: &ParameterKinds,
 ) -> (MirPlace, Ty) {
     let binds_root = parameters.ref_bindings.contains(&place.root);
-    if let Some(StoredHandle { place, handle }) = stored_handle(&place, binds_root, mutability) {
+    if let Some(StoredHandle { place, handle }) =
+        stored_handle(&place, binds_root, mutability.clone())
+    {
         return (place, handle);
     }
     let handle =
@@ -1321,9 +1323,9 @@ struct ParameterKinds {
     reference: Vec<bool>,
     /// The function's `ref` bindings ([`MirFunction::ref_bindings`]).
     ref_bindings: BTreeSet<VarId>,
-    /// The binder each `ref` parameter's handle is as mutable as, the
-    /// receiver counted ([`MirFunctionDeclaration::handle_binder`]).
-    handle_binders: Vec<Option<OriginParamId>>,
+    /// The mutability each `ref` parameter's handle has, the receiver
+    /// counted ([`MirFunctionDeclaration::handle_mutability`]).
+    handle_binders: Vec<Option<Mutability>>,
 }
 
 impl ParameterKinds {
@@ -1337,7 +1339,7 @@ impl ParameterKinds {
                     .get(slot)
                     .copied()
                     .unwrap_or(false)
-                    .then(|| declaration?.handle_binder(slot))
+                    .then(|| declaration?.handle_mutability(slot))
                     .flatten()
             })
             .collect();
@@ -1372,9 +1374,9 @@ impl ParameterKinds {
         }
         self.handle_binders
             .get(root)
-            .copied()
+            .cloned()
             .flatten()
-            .map_or(wanted, Mutability::Param)
+            .unwrap_or(wanted)
     }
 }
 
@@ -2084,7 +2086,7 @@ mod tests {
         Ty::pointer(
             element,
             Origin::Static,
-            Mutability::Immutable,
+            &Mutability::Immutable,
             AddressSpaceSlot::GENERIC,
         )
     }

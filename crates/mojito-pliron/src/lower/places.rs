@@ -495,7 +495,7 @@ impl FnLowering<'_> {
         else {
             return Err(self.unsupported_reg("untyped reference pack".into(), dest));
         };
-        let pointers = ref_pack_pointers(elements, origin, *mutability);
+        let pointers = ref_pack_pointers(elements, origin, mutability.clone());
         let storage = self.collect_pack_elements(ctx, &pointers, elems, dest)?;
         self.reg_values.insert(dest.0, storage);
         Ok(())
@@ -681,7 +681,7 @@ pub(super) fn ref_pack_pointers(
             Ty::lit_ref(mojito_types::origin::RefTy {
                 referent: element.clone(),
                 origin: origin.clone(),
-                mutability,
+                mutability: mutability.clone(),
                 address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
             })
         })

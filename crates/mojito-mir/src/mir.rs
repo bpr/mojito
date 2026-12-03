@@ -29,7 +29,7 @@ use mojito_checked::checked::{
     CheckedStmtId, CheckedStmtOp, WalkResult, Walked,
 };
 use mojito_checked::closure_uses::LoopIndex;
-use mojito_checked::declaration::reference_handle_binder;
+use mojito_checked::declaration::reference_handle_mutability;
 pub use mojito_checked::declaration::{
     FunctionDeclaration as MirFunctionDeclaration, SlotParameter,
     StructDeclaration as MirStructDeclaration, StructMember as MirStructMember, TraitDeclaration,
@@ -413,16 +413,12 @@ impl MirDeclarations {
 
     /// The type the associated projection `base.name[args]` names: the
     /// member the struct `base` names (an instance's template's) declares,
-    /// at `base`'s arguments, the member's own `mut=` binders read through
-    /// each struct's declared parameters; `None` for any other base, or a
-    /// member the struct does not declare closed there.
+    /// at `base`'s arguments; `None` for any other base, or a member the
+    /// struct does not declare closed there.
     pub fn associated_type(&self, base: &Ty, name: &str, args: &[TyArg]) -> Option<Ty> {
         let (struct_name, arguments) = base.kind().as_non_simd_struct()?;
         self.structure(mojito_types::types::struct_template(struct_name))?
-            .associated_type(arguments, name, args, &|name| {
-                self.structure(mojito_types::types::struct_template(name))
-                    .map(|declaration| declaration.param_decls.as_slice())
-            })
+            .associated_type(arguments, name, args)
     }
 
     /// The initializer a default construction (`T()`) of `ty` runs.
@@ -1480,7 +1476,7 @@ pub fn mir_place_handle_ty(
     let storage = place.ty.clone()?;
     let root = place.root_ty.as_ref()?;
     let source_mutability = match root.kind() {
-        TyKind::Ref(reference) if binds_root => Some(reference.mutability),
+        TyKind::Ref(reference) if binds_root => Some(reference.mutability.clone()),
         // The whole of a pointer slot is the pointer itself unless the place
         // is reached through it.
         pointer
@@ -2437,7 +2433,7 @@ fn lower_function(
                 .iter()
                 .position(|candidate| std::ptr::eq(*candidate, *p))
                 .and_then(|index| effect.reference_binders.get(index).copied().flatten());
-            reference_handle_binder(p.convention, declared)
+            reference_handle_mutability(p.convention, declared, &param_decls)
         })
         .collect();
     let defaults = regular
@@ -2621,6 +2617,14 @@ fn lower_struct_member<P: DeclaredParam>(
         param_decls = struct_decls.into_iter().chain(param_decls).collect();
     }
     let struct_declared = &structure.binders();
+    // The binders a `ref` parameter's clause may name: the method's own,
+    // then its struct's.
+    let binder_decls: Vec<ParamDecl> = signature
+        .parameters
+        .iter()
+        .chain(struct_declared.iter())
+        .cloned()
+        .collect();
     // `Self`'s binders: every struct parameter but an origin, each origin's
     // `mut=` binder among them, which a member's types and lifted
     // expressions read.
@@ -2726,9 +2730,10 @@ fn lower_struct_member<P: DeclaredParam>(
     let declared_binder = |index: usize| effect.reference_binders.get(index).copied().flatten();
     let mut inferred = Vec::new();
     if m.has_self {
-        inferred.push(reference_handle_binder(
+        inferred.push(reference_handle_mutability(
             m.self_convention,
             declared_binder(0),
+            &binder_decls,
         ));
         names.push("self".to_string());
         ptys.push(signature.receiver.clone().unwrap_or_else(|| {
@@ -2775,7 +2780,7 @@ fn lower_struct_member<P: DeclaredParam>(
             .iter()
             .position(|candidate| std::ptr::eq(*candidate, p))
             .and_then(|position| declared_binder(receiver + position));
-        reference_handle_binder(p.convention(), declared)
+        reference_handle_mutability(p.convention(), declared, &binder_decls)
     }));
     lower_fn_nested(
         FunctionLowering {
@@ -3685,7 +3690,7 @@ struct Flatten<'a> {
     /// The frame's `ref` parameters, each with the binder its storage
     /// lends a reference as mutable as: the origin binder its clause names,
     /// a bare `ref`'s implicit `x_is_origin` among them.
-    handle_binders: HashMap<VarId, mojito_types::origin::OriginParamId>,
+    handle_binders: HashMap<VarId, mojito_types::origin::Mutability>,
     /// Persistent owner loans carried by reference-bearing aggregate variables.
     /// The runtime value contains the handles; this map transfers their static
     /// loans when an aggregate is moved or forwarded into a new binding.
@@ -5166,7 +5171,7 @@ fn lower_cfg_nested(
     overloads: &std::sync::Arc<mojito_checked::package::ProgramOverloads>,
     returns_reference: bool,
     reference_parameters: &[bool],
-    handle_binders: &[Option<mojito_types::origin::OriginParamId>],
+    handle_binders: &[Option<mojito_types::origin::Mutability>],
     owned_parameters: &[bool],
     captures: &CaptureSlots,
     enclosing_binders: &EnclosingBinders,
@@ -5253,7 +5258,11 @@ fn lower_cfg_nested(
                 .iter()
                 .take(cfg.n_params)
                 .enumerate()
-                .filter_map(|(slot, binder)| binder.map(|binder| (slot as VarId, binder)))
+                .filter_map(|(slot, mutability)| {
+                    mutability
+                        .clone()
+                        .map(|mutability| (slot as VarId, mutability))
+                })
                 .collect(),
             aggregate_loans: HashMap::new(),
             conversion_view_loans: HashMap::new(),

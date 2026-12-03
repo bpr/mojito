@@ -466,7 +466,7 @@ mod tests {
         let pointer = Ty::pointer(
             Ty::int(),
             Origin::Static,
-            Mutability::Immutable,
+            &Mutability::Immutable,
             AddressSpaceSlot::GENERIC,
         );
         assert_eq!(layout_of(&pointer), Ok(Layout::new(8, 8)));
@@ -476,7 +476,7 @@ mod tests {
             Ty::pointer(
                 Ty::int(),
                 Origin::Static,
-                Mutability::Immutable,
+                &Mutability::Immutable,
                 AddressSpaceSlot::Known(space),
             )
         };

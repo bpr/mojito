@@ -427,7 +427,7 @@ impl Checker {
             return ty;
         };
         slots.iter().fold(ty, |ty, (slot, origin, mutability)| {
-            self.bind_result_origin_at(ty, &slot.path, slot.slot, origin, *mutability)
+            self.bind_result_origin_at(ty, &slot.path, slot.slot, origin, mutability.clone())
         })
     }
 
@@ -917,11 +917,13 @@ impl Checker {
         };
         let parts = reference
             .origin
-            .canonical_pointer_parts(reference.mutability)?;
+            .canonical_pointer_parts(&reference.mutability)?;
         let binder = parts.0.binder_projection().map(|(id, _)| id);
         let mutability = match (self.pointer_write_capability(operand, &parts), binder) {
             (Some(mutable), _) => Mutability::of(mutable),
-            (None, Some(id)) => Mutability::Param(id),
+            (None, Some(_)) => self
+                .rooted_binder_mutability(&parts.0)
+                .unwrap_or_else(|| parts.1.clone()),
             (None, None) => Mutability::Immutable,
         };
         let receiver = self.lookup_owner("self").map(|root| OriginPlace {
@@ -1279,8 +1281,11 @@ impl Checker {
             .filter(|_| whole)
             && arguments[index].leaves_open(&info.params[index])
         {
-            arguments[index] =
-                TyArg::expr(self.origin_mutability_slot(&info.params[index], origin, mutability));
+            arguments[index] = TyArg::expr(self.origin_mutability_slot(
+                &info.params[index],
+                origin,
+                mutability.as_ref(),
+            ));
         }
         TyKind::Struct(name.clone(), arguments).into()
     }

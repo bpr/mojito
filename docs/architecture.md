@@ -1903,9 +1903,8 @@ A binder no argument decides yet is its own declaration reference
 (`ParamKind::DeclRef`, `TyArg::deferred`), as upstream's undecided
 parameter is its `#kgen.param.decl.ref`: the same node the declaration's
 own `Self` holds at the slot, never a constant. `TyArg::defers` asks
-whether an argument is its slot's own reference, and `TyArg::leaves_open`
-(`ParamExpr::leaves_open`) adds a caller's `$origin_mut` read, which the
-origin beside it decides.
+whether an argument is its slot's own reference, as `TyArg::leaves_open`
+(`ParamExpr::leaves_open`) does.
 
 A residual parameter expression is never a `CtValue`: a type's value
 argument (`TyArg::Val`) holds a `ParamExpr`, a closed value as its constant
@@ -2453,12 +2452,11 @@ refined `out self` under the own solution, a view source's place,
 `Checker::conversion_constructed`), a converted default's the application
 its conversion recorded (`CheckedConst::Construct::instantiated_args`),
 which each call substitutes its bindings into, a mutability
-the caller's binders decide as a read of that binder, one an implicit
-binder of the caller decides (its receiver's or a bare `ref` parameter's
-reference binder, or a bare `o: Origin`'s own) as that binder's
-`$origin_mut` read (`Mutability::mut_argument`), as upstream's call reads
-the caller's implicit `self_is_mut` (the instance type keeps the callee's
-own deferred binder), and a call MIR
+the caller's binders decide as a read of that binder, an implicit one
+(its receiver's or a bare `ref` parameter's `x_is_mut`) included
+(`Mutability::mut_argument`), as upstream's call reads the caller's
+implicit `self_is_mut` (the instance type keeps the callee's own deferred
+binder), and a call MIR
 synthesizes from an instance type takes that instance's arguments, one per
 struct parameter, before its constructor's own
 (`ParamDecl::constructor_call_arguments`). The verifier rejects a call whose
@@ -3886,7 +3884,7 @@ through `pointer_origin_arg` and `bound_origin_mutability`), so a read
 origin onto the receiver but keeps a fixed `mut`, and rebinds only a bare
 `ref self`'s reference binder to the receiver's, a field of a declared
 `ref[o]` argument's being `o`'s (`Checker::rebase_self_place_pointer`). Outside the declaring method, an
-instance's own governed `mut=` argument, closed or a caller's `$origin_mut`
+instance's own governed `mut=` argument, closed or a caller's binder
 read, binds its origin binder's `mut` at substitution
 (`StructInfo::instance_substitution`), as upstream's instance carries it, so
 no caller's receiver stands in for it. A closure storage declares an
@@ -4427,10 +4425,17 @@ The bundled library declares upstream's `struct Pointer`, and the
 compiler's pointer type is that struct's application
 `Pointer[mut, T, origin, address_space]` in one canonical form
 (`Ty::pointer`, over an `Origin` and a `Mutability`): the `mut` argument
-is a `Bool` or, when an origin binder decides it, that binder's implicit
-`mut` value binder (`Mutability::mut_argument`), which a construction
-records even where a declared `mut=` binder reads it, as for a place
-below a `ref[o]` parameter (`Checker::constructed_type`). `Ty::new` folds every other spelling into it,
+is a `Bool` or the read of the `Bool` binder that decides it, `m` in
+`o: Origin[mut=m]` (`Mutability::Param` holds that binder,
+`Mutability::mut_argument` spells its read), as upstream's
+`!lit.origin<m>` holds `#kgen.param.decl.ref<"m">`; a place below a
+`ref[o]` parameter carries the parameter's `mut=` binder
+(`Checker::constructed_type`). A value substitution reaches a pointer's or
+reference's `mut` as any `mut=` argument (`types::rewrite_ty`,
+`Mutability::replaced`), and the elaborator closes both at its instance,
+an origin that decides the mutability (an untracked or static one)
+deciding it for a pointer, and an immutable one keeping a `!lit.ref`
+immutable. `Ty::new` folds every other spelling into it,
 `TyKind::pointer_lit_ref` reads its arguments back as the `RefTy` it is
 built from, and `Ty::pointer_from_lit_ref` builds the canonical pointer back
 from one (through `Ty::new`'s fold); an application no pointer holds
@@ -5541,8 +5546,8 @@ template (`mojito_types::types::substitute_origin_params`, which the
 checker's `substitute_assoc` shares), and returns its type and value
 parameters beside their arguments (`AssociatedMember`). Each phase then
 applies the struct's parameters and those binders through its own
-substituter, a `mut=` binder the application leaves deferred deferring
-each struct slot that reads it (`types::bind_mutability_reads`): `declared_associated_type`
+substituter, a `mut=` binder the application leaves deferred staying its
+own reference in each struct slot that reads it: `declared_associated_type`
 under the instance's `Bindings` (`struct_instance`, which binds packs,
 defaults, and erased arguments), `associated_type` through
 `ParamBindings`. The elaborator reads the declaration row itself
@@ -6701,16 +6706,15 @@ solve instead: `reference_solve_pair` reads the argument as the `!lit.ref`
 it lends (`solving_reference_actual`: a temporary lends its materialized
 slot, immutably unless the clause is `mut`), so `o` binds to its place and
 `m` to its capability, which the
-recorded arguments carry, and the body's handle carries `Mutability::Param(o)`
-(`register_reference_binder`), which `origin_mutability_binder_read` reads
-as `m`. A write through it
+recorded arguments carry, and the body's handle carries `o`'s `mut=`
+binder `m` as its `Mutability::Param` (`register_reference_binder`). A write through it
 is refused as through any function-own binder (`require_writable_reference`),
 and `automatic-inline`'s splice binds it to the call's mutability (R1339).
 MIR spells both the same way: the `ref.make` that lowering
 (`Flatten::place_handle_ty`) forms for an operand
-rooted at the function's own `ref` parameter carries the binder its handle
-is as mutable as (`FunctionDeclaration::handle_binder`): the origin binder a
-declared clause names under a `mut=` binder, a bare `ref`'s implicit
+rooted at the function's own `ref` parameter carries the mutability its
+handle has (`FunctionDeclaration::handle_mutability`), that of the origin
+binder a declared clause names under a `mut=` binder, its `mut=` binder's, a bare `ref`'s implicit
 `x_is_origin` among them, which the check records per parameter
 (`DeclarationEffect::reference_binders`, from `RefSig::mut_binder_origin` or
 a struct binder's `MethodSig::origin_binders` entry) and the declaration

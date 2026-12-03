@@ -64,7 +64,7 @@ struct OwnedPointer[T: AnyType](
         return self._ptr[0]
 
     def ptr[origin: Origin, //](ref[origin] self) -> Pointer[Self.T, origin]:
-        return self._ptr.unsafe_origin_cast[origin]()
+        return Pointer[Self.T, origin](_mlir_value=self._ptr._mlir_value)
 
     @doc_hidden
     @deprecated(use=ptr)

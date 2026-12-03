@@ -209,7 +209,7 @@ use mojito_mir::mir::{
     terminator_regs_mut, with_removed_argument_forwards_erased, without_removed_arguments,
 };
 use mojito_types::ct::CtValue;
-use mojito_types::origin::{Mutability, Origin, OriginParamId, RefTy};
+use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::param_expr::{
     MetaTy, ParamBindings, ParamContext, ParamError, ParamExpr, ParamId, ParamKind, ParamRef,
 };
@@ -484,13 +484,13 @@ struct InstanceKey {
 }
 
 /// Where an inlined call stands: its index in the caller's block, the
-/// register it defines, its raise edge, and the binder each of its
+/// register it defines, its raise edge, and the mutability each of its
 /// callee's `ref` parameter handles carries ([`Inlinable::handle_binders`]).
 struct CallSite {
     index: usize,
     dest: Reg,
     raises: Option<Raises>,
-    handle_binders: Vec<Option<OriginParamId>>,
+    handle_binders: Vec<Option<Mutability>>,
 }
 
 /// A call [`Inliner::inlinable`] inlines: the register it defines, its
@@ -506,10 +506,10 @@ struct Inlinable<'c> {
     /// `kgen.source_loc` sites report ([`extend_source_locations`]).
     inline: InlineLevel,
     bindings: Vec<Binding>,
-    /// The binder each `ref` parameter's handle is as mutable as, per
-    /// slot ([`MirFunctionDeclaration::handle_binder`]), which the splice
-    /// binds to its argument's ([`argument_mutabilities`]).
-    handle_binders: Vec<Option<OriginParamId>>,
+    /// The mutability each `ref` parameter's handle has, per slot
+    /// ([`MirFunctionDeclaration::handle_mutability`]), whose binder the
+    /// splice binds to its argument's ([`argument_mutabilities`]).
+    handle_binders: Vec<Option<Mutability>>,
     dropped: bool,
     closures: Vec<(VarId, Reg)>,
     /// The [`FreshSplices::rebinds`] the splice adds to the caller's.
@@ -1433,7 +1433,7 @@ impl<'c> Inliner<'_, 'c> {
         }
         Some(Inlinable {
             handle_binders: (0..callee.n_params)
-                .map(|slot| declaration.handle_binder(slot))
+                .map(|slot| declaration.handle_mutability(slot))
                 .collect(),
             rebinds: parametric_rebinds(&callee, declaration, owner.as_ref()),
             clean: full.fresh_splices.is_none() && self.callees.is_program_body(&target),
@@ -3054,23 +3054,24 @@ fn grants_call_permission(callee: &MirFunction, call: Option<&Ty>) -> bool {
 fn bound_mutabilities<'t>(
     returned: impl Iterator<Item = &'t Ty>,
     ty: &Ty,
-) -> HashMap<OriginParamId, Mutability> {
+) -> HashMap<ParamId, Mutability> {
     let TyKind::Ref(call) = ty.kind() else {
         return HashMap::new();
     };
     returned
         .filter_map(|returned| match returned.kind() {
             TyKind::Ref(RefTy {
-                mutability: Mutability::Param(id),
+                mutability: own @ Mutability::Param(binder),
                 ..
-            }) if call.mutability != Mutability::Param(*id) => Some((*id, call.mutability)),
+            }) if call.mutability != *own => Some((binder.id.clone(), call.mutability.clone())),
             _ => None,
         })
         .collect()
 }
 
 /// The binder each `ref` parameter's handle is as mutable as
-/// (`handle_binders`: the origin binder its clause names) bound to the
+/// (`handle_binders`: the `mut=` binder of the origin binder its clause
+/// names) bound to the
 /// capability its argument lends, as upstream's solve binds `Origin[mut=m]`:
 /// a body reference reached through the parameter that its returned
 /// references do not spell still binds. A place rooted at one of
@@ -3082,8 +3083,8 @@ fn bound_mutabilities<'t>(
 fn argument_mutabilities(
     caller: &MirFunction,
     bindings: &[Binding],
-    handle_binders: &[Option<OriginParamId>],
-) -> HashMap<OriginParamId, Mutability> {
+    handle_binders: &[Option<Mutability>],
+) -> HashMap<ParamId, Mutability> {
     bindings
         .iter()
         .enumerate()
@@ -3095,17 +3096,18 @@ fn argument_mutabilities(
                             if caller.binds_address(place.root)
                                 || place.through == Some(place.root) =>
                         {
-                            reference.mutability
+                            reference.mutability.clone()
                         }
                         TyKind::Ref(_) => return None,
                         _ => slot_capability(caller, place.root)?,
                     }
                 }
-                Binding::Handle(source) => source.reference().mutability,
+                Binding::Handle(source) => source.reference().mutability.clone(),
                 _ => return None,
             };
-            let id = handle_binders.get(slot).copied().flatten()?;
-            (mutability != Mutability::Param(id)).then_some((id, mutability))
+            let handle = handle_binders.get(slot)?.as_ref()?;
+            let binder = handle.binder()?;
+            (mutability != *handle).then(|| (binder.id.clone(), mutability))
         })
         .collect()
 }
@@ -3131,7 +3133,7 @@ fn pointer_mutabilities(
     callee: &MirFunction,
     bindings: &[Binding],
     dest: Reg,
-) -> HashMap<OriginParamId, Mutability> {
+) -> HashMap<ParamId, Mutability> {
     callee
         .param_types
         .iter()
@@ -3144,21 +3146,19 @@ fn pointer_mutabilities(
                 _ => None,
             }?;
             let declared = declared.pointer_lit_ref()?;
-            let Mutability::Param(id) = declared.mutability else {
-                return None;
-            };
+            let binder = declared.mutability.binder()?;
             binder_rooted(&declared.origin).then_some(())?;
             let actual = actual.pointer_lit_ref()?;
             let mutability = match actual.mutability.known() {
                 Some(mutable) => Mutability::of(mutable),
-                None if actual.mutability != Mutability::Param(id)
+                None if actual.mutability != declared.mutability
                     && binder_rooted(&actual.origin) =>
                 {
                     actual.mutability
                 }
                 None => return None,
             };
-            Some((id, mutability))
+            Some((binder.id.clone(), mutability))
         })
         .collect()
 }
@@ -3174,7 +3174,7 @@ fn binder_rooted(origin: &Origin) -> bool {
 
 /// An inlined body's mutability parameters the call binds
 /// ([`bound_mutabilities`]), substituted through its types.
-struct BoundMutabilities(HashMap<OriginParamId, Mutability>);
+struct BoundMutabilities(HashMap<ParamId, Mutability>);
 
 impl BoundMutabilities {
     /// `ty` with each bound mutability substituted.
@@ -3194,10 +3194,10 @@ impl BoundMutabilities {
 
     fn reference_results(&self, block: &mut MirBlock) {
         let bind = |reference: &mut RefTy| {
-            if let Mutability::Param(id) = reference.mutability
-                && let Some(bound) = self.0.get(&id)
+            if let Mutability::Param(binder) = &reference.mutability
+                && let Some(bound) = self.0.get(&binder.id)
             {
-                reference.mutability = *bound;
+                reference.mutability = bound.clone();
             }
         };
         for instruction in &mut block.instrs {
@@ -3225,10 +3225,10 @@ impl TyRewrite for BoundMutabilities {
         // A pointer the body derives from the parameter (`origin_of(self)`)
         // carries its binder as a reference does.
         if let Some(reference) = ty.pointer_lit_ref()
-            && let Mutability::Param(id) = reference.mutability
+            && let Mutability::Param(binder) = &reference.mutability
             && binder_rooted(&reference.origin)
         {
-            let bound = *self.0.get(&id)?;
+            let bound = self.0.get(&binder.id)?.clone();
             return Some(Ty::pointer_from_lit_ref(&RefTy {
                 referent: rewrite_ty(&reference.referent, self).ok()?,
                 mutability: bound,
@@ -3238,10 +3238,10 @@ impl TyRewrite for BoundMutabilities {
         let TyKind::Ref(reference) = ty.kind() else {
             return None;
         };
-        let Mutability::Param(id) = reference.mutability else {
+        let Mutability::Param(binder) = &reference.mutability else {
             return None;
         };
-        let bound = *self.0.get(&id)?;
+        let bound = self.0.get(&binder.id)?.clone();
         let referent = rewrite_ty(&reference.referent, self).ok()?;
         Some(
             TyKind::Ref(RefTy {

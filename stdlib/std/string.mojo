@@ -1206,7 +1206,9 @@ struct String(
             return Pointer(to=self).unsafe_bitcast[Byte]().unsafe_origin_cast[
                 origin_of(self)._get_owned_interior["bytes"]
             ]()
-        return self._ptr_or_data.unsafe_origin_cast[origin_of(self)._get_owned_interior["bytes"]]()
+        return Pointer[Byte, origin_of(self)._get_owned_interior["bytes"]](
+            _mlir_value=self._ptr_or_data._mlir_value
+        )
 
     # Upstream's mutable byte pointer to bytes this String alone owns,
     # holding at least `capacity` bytes (0 is no growth), so the caller may
@@ -1294,13 +1296,13 @@ struct String(
     # single-codepoint sub-views, and the grapheme-cluster views ordinary
     # iteration yields.
     def codepoints(self) -> CodepointsIter[ImmOrigin(origin_of(self))]:
-        return CodepointsIter[ImmOrigin(origin_of(self))](StringSpan(self))
+        return CodepointsIter[ImmOrigin(origin_of(self))](StringSpan[ImmOrigin(origin_of(self))](self))
 
     def codepoint_slices(self) -> CodepointSliceIter[ImmOrigin(origin_of(self))]:
-        return CodepointSliceIter[ImmOrigin(origin_of(self))](StringSpan(self))
+        return CodepointSliceIter[ImmOrigin(origin_of(self))](StringSpan[ImmOrigin(origin_of(self))](self))
 
     def graphemes(self) -> GraphemeSliceIter[ImmOrigin(origin_of(self))]:
-        return GraphemeSliceIter[ImmOrigin(origin_of(self))](StringSpan(self))
+        return GraphemeSliceIter[ImmOrigin(origin_of(self))](StringSpan[ImmOrigin(origin_of(self))](self))
 
     # The strip family returns views borrowing this String's owned bytes
     # (`_get_owned_interior["bytes"]`, upstream's origin), so a call assigned
@@ -1358,7 +1360,7 @@ struct String(
         return StringSpan(self)._is_posix_space_byte(b)
 
     def __hash__[H: Hasher](self, mut hasher: H):
-        hasher.update(StringSpan(self))
+        hasher.update(StringSpan[ImmOrigin(origin_of(self))](self))
 
     @__unsafe_nested_origins_read_only
     @inline(.always)
@@ -1392,18 +1394,18 @@ struct String(
     # Ordinary String iteration yields borrowed grapheme-cluster StringSpan
     # views (current Mojo); `__reversed__` walks the clusters back to front.
     def __iter__(ref self) -> GraphemeSliceIter[ImmOrigin(origin_of(self))]:
-        return GraphemeSliceIter[ImmOrigin(origin_of(self))](StringSpan(self))
+        return GraphemeSliceIter[ImmOrigin(origin_of(self))](StringSpan[ImmOrigin(origin_of(self))](self))
 
     def __reversed__(self) -> GraphemeSliceIter[ImmOrigin(origin_of(self)), False]:
-        return GraphemeSliceIter[ImmOrigin(origin_of(self)), False](StringSpan(self))
+        return GraphemeSliceIter[ImmOrigin(origin_of(self)), False](StringSpan[ImmOrigin(origin_of(self))](self))
 
     def codepoint_slices_reversed(
         self,
     ) -> CodepointSliceIter[ImmOrigin(origin_of(self)), False]:
-        return CodepointSliceIter[ImmOrigin(origin_of(self)), False](StringSpan(self))
+        return CodepointSliceIter[ImmOrigin(origin_of(self)), False](StringSpan[ImmOrigin(origin_of(self))](self))
 
     def graphemes_reversed(self) -> GraphemeSliceIter[ImmOrigin(origin_of(self)), False]:
-        return GraphemeSliceIter[ImmOrigin(origin_of(self)), False](StringSpan(self))
+        return GraphemeSliceIter[ImmOrigin(origin_of(self)), False](StringSpan[ImmOrigin(origin_of(self))](self))
 
     def bytes(self) -> _BytesIter[origin_of(self)]:
         return _BytesIter(StringSpan(self), 0)
@@ -1682,9 +1684,9 @@ struct StringSpan[mut: Bool, //, origin: Origin[mut=mut]](
     # The empty view, over the empty literal's bytes.
     @inline(.always)
     def __init__(out self):
-        self._data = "".ptr().unsafe_mut_cast[True]().unsafe_origin_cast[
-            origin._get_owned_interior["bytes"]
-        ]()
+        self._data = Pointer[Byte, origin._get_owned_interior["bytes"]](
+            _mlir_value="".ptr()._mlir_value
+        )
         self._size = 0
 
     @implicit

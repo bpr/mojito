@@ -3120,7 +3120,7 @@ impl Checker {
         Ok(Ty::pointer(
             element,
             mojito_types::origin::Origin::Static,
-            mojito_types::origin::Mutability::Immutable,
+            &mojito_types::origin::Mutability::Immutable,
             mojito_types::types::AddressSpaceSlot::GENERIC,
         ))
     }
@@ -3297,7 +3297,7 @@ impl Checker {
         let address_space = self.place_address_space(argument);
         match (binder, lent) {
             (Some(id), Some(lent)) => lent_reference_solve_pair(
-                signature,
+                (signature, decls),
                 id,
                 (parameter, actual),
                 (lent.origin, lent.mutability),
@@ -3443,7 +3443,7 @@ impl Checker {
             .and_then(|slot| slot.as_bool())
             == Some(true)
             && self
-                .slot_mutability(&origin, lent)
+                .slot_mutability(&origin, lent.as_ref())
                 .is_some_and(|lends| lends.as_bool() != Some(true))
         {
             return None;
@@ -3453,7 +3453,7 @@ impl Checker {
             &selected.constructed,
             id,
             &origin,
-            |decl| self.origin_mutability_slot(decl, &origin, lent),
+            |decl| self.origin_mutability_slot(decl, &origin, lent.as_ref()),
         ))
     }
 
@@ -3577,7 +3577,7 @@ pub(super) struct SolvedCall {
 /// argument lends, so the solve binds `o` to the lent origin and `o`'s
 /// `mut=` binder to the lent capability.
 pub(super) fn lent_reference_solve_pair(
-    signature: &mojito_types::origin::RefSig,
+    (signature, decls): (&mojito_types::origin::RefSig, &[ParamDecl]),
     id: mojito_types::origin::OriginParamId,
     (parameter, actual): (&Ty, &Ty),
     lent: (
@@ -3588,7 +3588,9 @@ pub(super) fn lent_reference_solve_pair(
 ) -> (Ty, Ty) {
     use mojito_types::origin::{Mutability, Origin, SigMutability};
     let declared = match signature.mutability {
-        SigMutability::BoolParam(_) => Mutability::Param(id),
+        SigMutability::BoolParam(_) => {
+            ParamDecl::origin_mutability(decls, id).unwrap_or(Mutability::Immutable)
+        }
         _ => Mutability::Immutable,
     };
     (

@@ -8,6 +8,18 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A pointer's or reference's symbolic mutability now names the `Bool`
+  binder that decides it, `m` in `o: Origin[mut=m]`, and a pointer's `mut`
+  argument is that binder's read, as upstream's `!lit.origin<m>` holds
+  `#kgen.param.decl.ref<"m">`. The reserved `$origin_mut` reference and its
+  exemptions are gone: `Pointer[m, T, o]` keeps `m` instead of folding to
+  the origin's binder, a value substitution binds a pointer's `mut` as any
+  `mut=` argument, and an instance closes it. MIR text moves to 1.250
+  (`mutability_param(binder { … })`; an older numbered one no longer
+  loads) and the package format to `mojito-package 320`. The bundled
+  library's casts of a mutable pointer to an origin of undecided `mut`,
+  which the pin rejects, now build the pointer from its address (R2818).
+
 - A conformer method suppresses a trait default only when it satisfies it,
   as at the pin. `def f(self) -> String` beside a default `def f(self) ->
   Int` is no longer rejected as not matching the trait: the default's

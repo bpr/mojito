@@ -599,7 +599,7 @@ pub(super) fn substitute_self(ty: &Ty, replacement: &Ty) -> Ty {
                 .map(|element| substitute_self(element, replacement))
                 .collect(),
             origin: origin.clone(),
-            mutability: *mutability,
+            mutability: mutability.clone(),
         }
         .into(),
         TyKind::Assoc { base, name, args } => TyKind::Assoc {
@@ -726,6 +726,9 @@ fn substitute_values(ty: &Ty, bindings: &mojito_types::param_expr::ParamBindings
     let space = |slot: &mojito_types::types::AddressSpaceSlot| {
         slot.map_or_keep(|space| context.replace(space, bindings))
     };
+    let mutability = |mutability: &mojito_types::origin::Mutability| {
+        mutability.replaced(|read| context.replace(read, bindings).ok())
+    };
     let map_args = |args: &[TyArg]| -> Vec<TyArg> {
         args.iter()
             .map(|argument| match argument {
@@ -752,6 +755,7 @@ fn substitute_values(ty: &Ty, bindings: &mojito_types::param_expr::ParamBindings
             Ty::pointer_from_lit_ref(&mojito_types::origin::RefTy {
                 referent: recur(&reference.referent),
                 address_space: space(&reference.address_space),
+                mutability: mutability(&reference.mutability),
                 ..reference
             })
         }
@@ -763,16 +767,17 @@ fn substitute_values(ty: &Ty, bindings: &mojito_types::param_expr::ParamBindings
             let mut reference = reference.clone();
             reference.referent = recur(&reference.referent);
             reference.address_space = space(&reference.address_space);
+            reference.mutability = mutability(&reference.mutability);
             TyKind::Ref(reference).into()
         }
         TyKind::LitRefPack {
             elements,
             origin,
-            mutability,
+            mutability: own,
         } => TyKind::LitRefPack {
             elements: elements.iter().map(recur).collect(),
             origin: origin.clone(),
-            mutability: *mutability,
+            mutability: mutability(own),
         }
         .into(),
         TyKind::Tuple(elements) => TyKind::Tuple(elements.iter().map(recur).collect()).into(),
@@ -1004,27 +1009,6 @@ fn solve_simd_slot_values(
 }
 
 /// Callable specialization and method-generic instantiation moved from `checker.rs`.
-/// The mutability a reference through the origin binder `decl`
-/// ([`ParamDecl::Origin`], numbered `id`) carries: its fixed `mut`, else
-/// the binder's own symbolic mutability.
-pub(super) const fn origin_binder_mutability(
-    decl: &ParamDecl,
-    id: mojito_types::origin::OriginParamId,
-) -> mojito_types::origin::Mutability {
-    use mojito_types::origin::Mutability;
-    match decl {
-        ParamDecl::Origin {
-            mutability: OriginMutability::Fixed(true),
-            ..
-        } => Mutability::Mutable,
-        ParamDecl::Origin {
-            mutability: OriginMutability::Fixed(false),
-            ..
-        } => Mutability::Immutable,
-        _ => Mutability::Param(id),
-    }
-}
-
 impl Checker {
     /// The origin binder `name` names in the declared list `params`,
     /// classified by its annotation's resolved type as the check classifies
@@ -1260,7 +1244,7 @@ impl Checker {
         if let Some(binder_mutability) = binder_mutability {
             tails.infer_mutabilities(binder_mutability);
         }
-        tails.infer_mutabilities(&|_, _| None);
+        tails.infer_mutabilities(&|_, origin| self.rooted_binder_mutability(origin));
         let bound = substitute_struct_origins(&expanded, &tails);
         let bound = self.bind_instance_mutabilities(&bound, info, targs);
         substitute_assoc(
@@ -1319,7 +1303,7 @@ impl Checker {
             let value = own.or_else(|| {
                 let governed = ParamDecl::governing_origin(params, decl.id())?;
                 let (_, origin) = origins.iter().find(|(id, _)| *id == governed)?;
-                self.decided_mutability_slot(origin, None).map(TyArg::expr)
+                self.slot_mutability(origin, None).map(TyArg::expr)
             });
             let read = value.and_then(|value| value.value_expr());
             match read {
@@ -1376,8 +1360,8 @@ impl Checker {
                     .cloned();
                 sibling
                     .or_else(|| self.origin_binder_at(&self.enclosing_type_params, id.0 as usize))
-                    .filter(|decl| !decl.is_origin_set())
-                    .map(|decl| origin_binder_mutability(&decl, *id))
+                    .and_then(|decl| self.declared_origin_mutability(&decl, *id))
+                    .or_else(|| self.enclosing_origin_mutability(*id))
             }
             Origin::Unbound => None,
         }
@@ -1405,7 +1389,7 @@ impl Checker {
         }
         let base = origin.uncast();
         self.bound_origin_mutability(base)
-            .and_then(|mutability| base.canonical_pointer_parts(mutability))
+            .and_then(|mutability| base.canonical_pointer_parts(&mutability))
             .zip(mojito_types::types::AddressSpaceSlot::of_argument(space))
             .map_or_else(
                 || ty.clone(),

@@ -25,10 +25,10 @@ which may be generic; it is always elaborated before it runs.
 Every artifact begins with exactly:
 
 ```text
-mojito-mir 1.249
+mojito-mir 1.250
 ```
 
-The writer emits 1.249. The reader accepts 1.0 through 1.249; *Schema 1.0*
+The writer emits 1.250. The reader accepts 1.0 through 1.250; *Schema 1.0*
 below says how a 1.0 artifact is read, and *Binder identity* under *Types*
 how a binder without an identity is.
 
@@ -1590,8 +1590,9 @@ Schema 1.248 adds an optional `reference_binders` list to a function
 declaration (*Declarations*): the origin binder a `ref[o]` parameter's
 clause makes its handle as mutable as, so a `ref.make` of the parameter's
 storage is typed `mutability_param(o)` as the checked body types the
-binding, where it was the synthetic id a bare `ref` infers. The package
-format moves to `mojito-package 316` (R2652).
+binding, where it was the synthetic id a bare `ref` infers (schema 1.250
+names the origin binder's `mut=` binder instead). The package format moves
+to `mojito-package 316` (R2652).
 
 Schema 1.249 adds two interior path segments beside `interior(symbol)`: a
 `StringLiteral` parameter's tag, `interior_expr(param-expr)`, which
@@ -1610,14 +1611,20 @@ origin binder's `mut=` beside its value type: the parser reads
 `Origin[mut=e]` as the binder's value type. The text is unchanged; the
 package format moves to `mojito-package 319` (R2396).
 
+Schema 1.250 names a symbolic mutability by the `Bool` binder that
+decides it, `mutability_param(binder { owner, slot, name })`, as
+upstream's `!lit.origin<m>` holds the `#kgen.param.decl.ref<"m">` an
+origin binder `o: Origin[mut=m]` declares; a pointer's `mut` argument is
+that binder's read. An older artifact's `mutability_param(N)`, which named
+the origin binder whose `mut` it read, no longer loads. The package format
+moves to `mojito-package 320` (R2818).
+
 Schema 1.247 writes a binder no argument decides as its declaration
 reference, `ct_expr(param_decl_ref { … })`, as upstream's undecided
 parameter is its `#kgen.param.decl.ref`, where it was a `ct_deferred`
-slot; an origin binder's implicit `$origin_mut` read is the reference's
-`Bool`-typed form. A reader reads an older artifact's `ct_deferred` in a
-value argument as that reference (of an unrecorded kind, but for an
-`$origin_mut` read), and rejects one anywhere else, where no constant can
-hold it. `CtValue::Deferred` is gone, so the package format moves to
+slot. A reader reads an older artifact's `ct_deferred` in a value argument
+as that reference, of an unrecorded kind, and rejects one anywhere else,
+where no constant can hold it. `CtValue::Deferred` is gone, so the package format moves to
 `mojito-package 299` (R2776).
 
 A value argument is held as its parameter expression, a constant node
@@ -1893,13 +1900,11 @@ format moves to `mojito-package 234` (R762).
 Schema 1.205 gives a call's `instantiated_args` a value for every
 parameter its callee declares, as upstream's call op holds one attribute per
 declared parameter: each origin binder's solved origin (`origin_arg`) and
-each `mut=` binder's mutability (`ct_bool`, or `ct_deferred` where the
-caller's binders decide it) in place beside the type and value binders'
-solutions, a construction's struct prefix included. A `ct_deferred` whose
-binder's owner is `$origin_mut` is a read of an implicit binder of the
-caller (its receiver's or a bare `ref` parameter's reference binder, or a
-bare `o: Origin`'s own), which the caller's instance closes, as upstream's
-call reads the caller's implicit `self_is_mut`. The verifier rejects a
+each `mut=` binder's mutability (`ct_bool`, or a read of the caller's
+`mut=` binder that decides it, an implicit `self_is_mut` among them) in
+place beside the type and value binders' solutions, a construction's
+struct prefix included; the caller's instance closes such a read, as
+upstream's call reads the caller's implicit `self_is_mut`. The verifier rejects a
 call whose solved arguments bind any other list. A call in an older
 artifact, whose solved arguments bind the argument view, is widened at load,
 each origin binder's slot `origin_unbound` and each `mut=` binder's
@@ -2548,7 +2553,8 @@ parameter, the receiver first when the declaration has one and then in
 names whose `mut=` is a binder (`ref[o] x` over `o: Origin[mut=m]`, or the
 enclosing struct's `ref[Self.origin] to`). A `ref.make` of that parameter's
 storage, and a call's inlined body, read the handle's mutability as
-`mutability_param(N)`, as upstream types `x` as `!lit.ref<T, o>`; a bare
+the `mutability_param` of `o`'s `mut=` binder, as upstream types `x` as
+`!lit.ref<T, o>`; a bare
 `ref` names its implicit `x_is_origin` binder here like any other. The
 writer omits the list when no parameter declares one, and the reader takes
 an absent list as empty.
@@ -2740,17 +2746,14 @@ parameter expression,
 `ct_deferred(binder)` for a slot whose value arrives later and which is no
 part of generic identity (schema 1.185 withdrew `ct_marker`). A deferred
 slot names the binder whose slot it fills by a `binder { owner, slot, name
-}` record. It means one of three things: a binder a type leaves undecided
-(a struct instance's `mut=` slot nothing decides yet); a `$origin_mut`
-read, the `mut` of an implicit origin binder of the caller, which the
-caller's instance closes; or a callable-value parameter the VM reifies,
-which no current checker path writes. In a call's `instantiated_args`
-only the `$origin_mut` read is accepted at the top level: the verifier
-rejects any other `ct_deferred` slot there, and an `origin_unbound` one,
-as a placeholder the elaborator cannot substitute (R2639), a
-`__copyinit__` or `__moveinit__` call's application included. So is either placeholder
-nested in an argument's own type (`T = Span[mut, Int, _]`), at any depth,
-the nested `$origin_mut` read accepted as at the top level.
+}` record. It means one of two things: a binder a type leaves undecided
+(a struct instance's `mut=` slot nothing decides yet), or a callable-value
+parameter the VM reifies, which no current checker path writes. In a
+call's `instantiated_args` the verifier rejects a `ct_deferred` slot, and
+an `origin_unbound` one, as a placeholder the elaborator cannot substitute
+(R2639), a `__copyinit__` or `__moveinit__` call's application included.
+So is either placeholder nested in an argument's own type (`T = Span[mut,
+Int, _]`), at any depth.
 
 `ct_pointer { offset: int, slots: dangling | [ct-value | absent, ...] }`
 (schema 1.39) carries frozen memory. `absent` is an uninitialized slot;
@@ -3138,7 +3141,8 @@ pointer origin record, `pointer_place`, `pointer_param`, `pointer_self`,
 origin members, `origin_of(a, b)`), which a reader still reads as the origin
 and mutability it names; all fields of each record are required.
 
-Mutability is `immutable`, `mutable`, or `mutability_param(id)`. Signature
+Mutability is `immutable`, `mutable`, or `mutability_param(binder)`, the
+`Bool` binder that decides it (schema 1.250). Signature
 origins are `sig_self`, `sig_param(index)`, `sig_bound(origin)`, `sig_static`,
 `sig_untracked`, `sig_unsafe_any`, `sig_projected`, `sig_union`, `sig_infer`,
 and `sig_carried(type)`. Signature

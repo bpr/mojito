@@ -132,7 +132,7 @@ pub(super) fn reference_capability(ty: &Ty) -> Option<ReferenceCapability<'_>> {
     if let Some(reference) = reference_record(ty) {
         return Some(ReferenceCapability {
             target: &reference.referent,
-            permission: ReferencePermission::from_mutability(reference.mutability),
+            permission: ReferencePermission::from_mutability(&reference.mutability),
         });
     }
     let element = ty.kind().pointer_element()?;
@@ -149,7 +149,7 @@ pub(super) fn reference_capability(ty: &Ty) -> Option<ReferenceCapability<'_>> {
     }
     Some(ReferenceCapability {
         target: element,
-        permission: ReferencePermission::from_mutability(reference.mutability),
+        permission: ReferencePermission::from_mutability(&reference.mutability),
     })
 }
 

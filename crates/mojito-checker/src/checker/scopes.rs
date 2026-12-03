@@ -241,7 +241,7 @@ impl Checker {
             scope.mutabilities.extend(
                 binders
                     .iter()
-                    .map(|(name, (_, mutability))| (name.clone(), *mutability)),
+                    .map(|(name, (_, mutability))| (name.clone(), mutability.clone())),
             );
             scope.binders.extend(binders);
         }
@@ -259,7 +259,7 @@ impl Checker {
         self.signature_arguments
             .borrow()
             .last()
-            .and_then(|scope| scope.binders.get(name).copied())
+            .and_then(|scope| scope.binders.get(name).cloned())
     }
 
     /// `f` run where an origin rooted at an argument named in `arguments`
@@ -293,7 +293,7 @@ impl Checker {
         self.signature_arguments
             .borrow()
             .last()
-            .and_then(|scope| scope.mutabilities.get(name).copied())
+            .and_then(|scope| scope.mutabilities.get(name).cloned())
             .or_else(|| {
                 self.lookup_owner(name)
                     .map(|owner| self.owner_reference_mutability(owner))

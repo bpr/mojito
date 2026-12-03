@@ -790,10 +790,9 @@ impl Checker {
             });
         }
         let named_param_mutability = |name: &str| match self.enclosing_origin_type_param(name) {
-            Some((index, decl)) => Some(super::super::generics::origin_binder_mutability(
-                &decl,
-                mojito_types::origin::OriginParamId(index),
-            )),
+            Some((index, decl)) => {
+                self.declared_origin_mutability(&decl, mojito_types::origin::OriginParamId(index))
+            }
             None => self
                 .named_origin_value(&ParamArg::Value(Expr::new(
                     ExprKind::Identifier(name.to_string()),

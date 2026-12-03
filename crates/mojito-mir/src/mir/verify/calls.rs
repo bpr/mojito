@@ -1693,8 +1693,8 @@ mod tests {
         );
     }
 
-    /// The `$origin_mut` read names an implicit binder of the caller, which
-    /// the caller's instance closes.
+    /// The caller's `mut=` binder of the origin it passes, read at the
+    /// callee's `mut=` slot, is open over the caller's binders.
     #[test]
     fn application_accepts_a_caller_origin_mutability_read() {
         let origin = mojito_types::origin::OriginParamId(0);
@@ -1702,12 +1702,20 @@ mod tests {
             findings(
                 &origin_binder(),
                 &[
-                    TyArg::expr(Mutability::Param(origin).mut_argument()),
+                    TyArg::expr(caller_mutability().mut_argument()),
                     TyArg::Origin(mojito_types::origin::Origin::Param(origin))
                 ]
             )
             .is_empty()
         );
+    }
+
+    /// The symbolic mutability of the caller's `mut=` binder `m`.
+    fn caller_mutability() -> Mutability {
+        Mutability::param(mojito_types::param_expr::ParamRef {
+            id: ParamId::new("f", 0),
+            name: "m".into(),
+        })
     }
 
     /// A read of the caller's own binder is open over the caller's binders.
@@ -1756,12 +1764,13 @@ mod tests {
         );
     }
 
-    /// A nested `$origin_mut` read is open over the caller's binders.
+    /// A nested read of the caller's `mut=` binder is open over the
+    /// caller's binders.
     #[test]
     fn application_accepts_a_nested_origin_mut_read() {
         let origin = mojito_types::origin::OriginParamId(0);
         let ty = span(
-            TyArg::expr(Mutability::Param(origin).mut_argument()),
+            TyArg::expr(caller_mutability().mut_argument()),
             mojito_types::origin::Origin::Param(origin),
         );
         assert!(findings(&generic(), &[TyArg::Ty(ty)]).is_empty());

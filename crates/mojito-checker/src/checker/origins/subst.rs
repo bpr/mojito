@@ -6,8 +6,10 @@ use super::*;
 use mojito_types::types::TyKind;
 
 /// The mutability a parametric (`Origin[mut=mut]`) origin binder takes when
-/// bound to an origin ([`OriginBindings::inferred`]); `None` leaves its
-/// `mut` to the bound origin alone.
+/// bound to an origin ([`OriginBindings::inferred`]): one the origin's
+/// context decides, a binder of the scope it names included
+/// ([`crate::checker::Checker::rooted_binder_mutability`]); `None` leaves
+/// its `mut` to what the bound origin alone decides.
 pub(in crate::checker) type BinderMutability<'a> =
     &'a dyn Fn(
         mojito_types::origin::OriginParamId,
@@ -108,12 +110,29 @@ impl OriginBindings {
         &self,
         id: mojito_types::origin::OriginParamId,
     ) -> Option<mojito_types::origin::Mutability> {
-        use mojito_types::origin::Mutability;
-        let argument = self.mutabilities.get(&id)?;
-        argument
-            .as_bool()
-            .map(Mutability::of)
-            .or_else(|| argument.as_decl_ref().and_then(Mutability::of_mut_argument))
+        if self
+            .origins
+            .get(&id)
+            .is_some_and(|origin| origin.symbolic_cast_mutability().is_some())
+        {
+            return None;
+        }
+        mojito_types::origin::Mutability::of_mut_argument(self.mutabilities.get(&id)?)
+    }
+
+    /// The origin binder of the bound list whose `mut` the `mut=` binder
+    /// `binder` reads ([`Self::govern`]), else `root`, the bound binder a
+    /// pointer or reference reading it is rooted in: `Pointer[m, T, o]`
+    /// over `o: Origin[mut=m]` spells `o`'s `mut` as `m`.
+    fn governed(
+        &self,
+        binder: &mojito_types::param_expr::ParamRef,
+        root: Option<mojito_types::origin::OriginParamId>,
+    ) -> Option<mojito_types::origin::OriginParamId> {
+        self.governing
+            .get(&binder.id)
+            .copied()
+            .or_else(|| root.filter(|id| self.origins.contains_key(id)))
     }
 
     /// `origin` with each bound binder but those `held` substituted.
@@ -153,76 +172,68 @@ impl OriginBindings {
     }
 
     /// A `mut` argument reading a binder's `mut` this binds, substituted:
-    /// the `$origin_mut` read of a bound binder, or the read of the `mut=`
-    /// binder governing one ([`Self::govern`]).
-    fn bind_mut_argument(&self, value: &TyArg) -> TyArg {
-        let deferred = value.as_decl_ref().and_then(|binder| {
-            match mojito_types::origin::Mutability::of_mut_argument(binder)? {
-                mojito_types::origin::Mutability::Param(id) => Some(id),
-                _ => None,
-            }
-        });
-        let governed = || {
-            value
-                .as_residual()
-                .and_then(ParamExpr::as_decl_ref)
-                .and_then(|reference| self.governing.get(&reference.id).copied())
-        };
-        deferred.or_else(governed).map_or_else(
-            || value.clone(),
-            |id| {
-                self.mutabilities
-                    .get(&id)
-                    .map_or_else(|| value.clone(), |bound| TyArg::expr(bound.clone()))
-            },
-        )
+    /// the read of the `mut=` binder governing one ([`Self::governed`]), a
+    /// pointer's rooted in `root`.
+    fn bind_mut_argument(
+        &self,
+        value: &TyArg,
+        root: Option<mojito_types::origin::OriginParamId>,
+    ) -> TyArg {
+        value
+            .as_residual()
+            .and_then(ParamExpr::as_decl_ref)
+            .and_then(|reference| self.governed(reference, root))
+            .and_then(|id| self.mutabilities.get(&id))
+            .map_or_else(|| value.clone(), |bound| TyArg::expr(bound.clone()))
     }
 
-    /// The binders whose `mut` the arguments read and this leaves
-    /// undecided: their origins stay unbound in that application, which
-    /// would otherwise pair a bound origin with the callee's own `mut`.
+    /// The binder whose `mut` a pointer's `mut` argument reads, its origin
+    /// rooted in `root`, when this leaves it undecided: the pointer's
+    /// origin stays unbound, which would otherwise pair a bound origin
+    /// with the callee's own `mut`.
     fn undecided_mut_binders(
         &self,
         arguments: &[TyArg],
+        root: Option<mojito_types::origin::OriginParamId>,
     ) -> Vec<mojito_types::origin::OriginParamId> {
-        arguments
-            .iter()
-            .filter_map(|argument| {
-                match mojito_types::origin::Mutability::of_mut_argument(argument.as_decl_ref()?)? {
-                    mojito_types::origin::Mutability::Param(id)
-                        if !self.mutabilities.contains_key(&id) =>
-                    {
-                        Some(id)
-                    }
-                    _ => None,
-                }
-            })
+        root.and_then(|_| arguments.first())
+            .and_then(TyArg::as_decl_ref)
+            .and_then(|binder| self.governed(binder, root))
+            .filter(|id| self.origins.contains_key(id) && !self.mutabilities.contains_key(id))
+            .into_iter()
             .collect()
     }
 
     /// A reference's origin and mutability with what this binds
-    /// substituted, unchanged when no pointer holds the result.
+    /// substituted, unchanged when no pointer holds the result. A symbolic
+    /// mutability takes the `mut` of the bound origin binder its `mut=`
+    /// binder governs ([`Self::govern`]), else of the bound binder the
+    /// reference is rooted in, as `Pointer[m, T, o]` over `o:
+    /// Origin[mut=m]` spells it.
     fn bind_reference(
         &self,
         origin: &mojito_types::origin::Origin,
-        mutability: mojito_types::origin::Mutability,
+        mutability: &mojito_types::origin::Mutability,
     ) -> (
         mojito_types::origin::Origin,
         mojito_types::origin::Mutability,
     ) {
         use mojito_types::origin::Mutability;
         let (held, bound_mutability) = match mutability {
-            Mutability::Param(id) => match self.mutability(id) {
-                Some(bound) => (Vec::new(), bound),
-                None => (vec![id], mutability),
+            Mutability::Param(binder) => match self.governed(binder, rooted_binder(origin)) {
+                Some(id) => match self.mutability(id) {
+                    Some(bound) => (Vec::new(), bound),
+                    None => (vec![id], mutability.clone()),
+                },
+                None => (Vec::new(), mutability.clone()),
             },
-            fixed => (Vec::new(), fixed),
+            fixed => (Vec::new(), fixed.clone()),
         };
         let bound = self.bind_origin(origin, &held);
-        if bound.holdable_by_pointer(bound_mutability) {
+        if bound.holdable_by_pointer(&bound_mutability) {
             (bound, bound_mutability)
         } else {
-            (origin.clone(), mutability)
+            (origin.clone(), mutability.clone())
         }
     }
 }
@@ -753,21 +764,21 @@ pub(in crate::checker) fn field_carries_origin_param(
     use mojito_types::origin::Origin;
     // A pointer origin rooted in the binder, through a mutability cast and
     // an interior or subtree projection.
-    let rooted = |origin: &Origin, mutability| {
+    let rooted = |origin: &Origin, mutability: &mojito_types::origin::Mutability| {
         origin.holdable_by_pointer(mutability)
             && matches!(origin.uncast().projection_base(), Origin::Param(k) if *k == id)
     };
     match ty.kind() {
         TyKind::Ref(reference) => {
             matches!(reference.origin, Origin::Param(k) if k == id)
-                || rooted(&reference.origin, reference.mutability)
+                || rooted(&reference.origin, &reference.mutability)
         }
         TyKind::LitRefPack {
             origin, mutability, ..
-        } => rooted(origin, *mutability),
+        } => rooted(origin, mutability),
         pointer => pointer
             .pointer_lit_ref()
-            .is_some_and(|reference| rooted(&reference.origin, reference.mutability)),
+            .is_some_and(|reference| rooted(&reference.origin, &reference.mutability)),
     }
 }
 
@@ -791,18 +802,26 @@ pub(in crate::checker) fn substitute_struct_origins(ty: &Ty, bindings: &OriginBi
     let recur = |ty: &Ty| substitute_struct_origins(ty, bindings);
     match ty.kind() {
         struct_ty if let Some((name, arguments)) = struct_ty.as_non_simd_struct() => {
-            let held = bindings.undecided_mut_binders(arguments);
+            // A pointer's `mut`, its first argument, reads the `mut` of the
+            // binder its origin is rooted in.
+            let root = struct_ty
+                .pointer_lit_ref()
+                .and_then(|reference| rooted_binder(&reference.origin));
+            let held = bindings.undecided_mut_binders(arguments, root);
             let rebuild = |bind: bool| {
                 ty.reusing(TyKind::Struct(
                     name.clone(),
                     arguments
                         .iter()
-                        .map(|argument| match argument {
+                        .enumerate()
+                        .map(|(index, argument)| match argument {
                             TyArg::Ty(ty) => TyArg::Ty(recur(ty)),
                             TyArg::Origin(origin) if bind => {
                                 TyArg::Origin(bindings.bind_origin(origin, &held))
                             }
-                            TyArg::Val(_) if bind => bindings.bind_mut_argument(argument),
+                            TyArg::Val(_) if bind => {
+                                bindings.bind_mut_argument(argument, root.filter(|_| index == 0))
+                            }
                             other => other.clone(),
                         })
                         .collect(),
@@ -818,7 +837,7 @@ pub(in crate::checker) fn substitute_struct_origins(ty: &Ty, bindings: &OriginBi
         }
         TyKind::Ref(reference) => {
             let (origin, mutability) =
-                bindings.bind_reference(&reference.origin, reference.mutability);
+                bindings.bind_reference(&reference.origin, &reference.mutability);
             TyKind::Ref(mojito_types::origin::RefTy {
                 referent: recur(&reference.referent),
                 origin,
@@ -832,7 +851,7 @@ pub(in crate::checker) fn substitute_struct_origins(ty: &Ty, bindings: &OriginBi
             origin,
             mutability,
         } => {
-            let (origin, mutability) = bindings.bind_reference(origin, *mutability);
+            let (origin, mutability) = bindings.bind_reference(origin, mutability);
             TyKind::LitRefPack {
                 elements: elements.iter().map(recur).collect(),
                 origin,
@@ -849,7 +868,7 @@ pub(in crate::checker) fn substitute_struct_origins(ty: &Ty, bindings: &OriginBi
                 .map(|argument| match argument {
                     TyArg::Ty(ty) => TyArg::Ty(recur(ty)),
                     TyArg::Origin(origin) => TyArg::Origin(bindings.bind_member_origin(origin)),
-                    TyArg::Val(_) => bindings.bind_mut_argument(argument),
+                    TyArg::Val(_) => bindings.bind_mut_argument(argument, None),
                 })
                 .collect(),
         }),
@@ -1275,9 +1294,9 @@ pub(in crate::checker) fn callable_value_argument(
 /// The `mut` an `Origin[mut=m]` binder `id` takes bound to `origin`, as
 /// upstream infers `m` from the bound origin's type: a symbolic cast's
 /// own expression, else `binder_mutability`'s answer (a place below a
-/// `ref` parameter at that parameter's binder), else the binder the
-/// origin is rooted in, else the mutability the origin alone decides. An
-/// unbound slot decides none.
+/// `ref` parameter at that parameter's binder, an origin rooted in a
+/// binder at that binder's `mut`), else the mutability the origin alone
+/// decides. An unbound slot decides none.
 fn inferred_mut_argument(
     id: mojito_types::origin::OriginParamId,
     origin: &mojito_types::origin::Origin,
@@ -1291,12 +1310,20 @@ fn inferred_mut_argument(
     if let Some(expression) = origin.symbolic_cast_mutability() {
         return Some(context.argument_node(expression.clone()));
     }
-    let symbolic = origin.uncast().binder_mutability();
-    let mutability = match binder_mutability(id, origin) {
-        Some(mutability) => mutability,
-        None => symbolic.or_else(|| origin.static_mutability().map(Mutability::of))?,
-    };
-    Some(mutability.mut_argument())
+    binder_mutability(id, origin)
+        .or_else(|| origin.static_mutability().map(Mutability::of))
+        .map(|mutability| mutability.mut_argument())
+}
+
+/// The origin binder `origin` is rooted in through interior and subtree
+/// projections, whose `mut` a pointer under it reads; `None` below a
+/// mutability cast, which decides the pointer's `mut` itself.
+fn rooted_binder(
+    origin: &mojito_types::origin::Origin,
+) -> Option<mojito_types::origin::OriginParamId> {
+    (!matches!(origin, mojito_types::origin::Origin::MutCast(..)))
+        .then(|| origin.binder_projection().map(|(id, _)| id))
+        .flatten()
 }
 
 /// Whether `ty` is an application with a symbolic-cast origin argument

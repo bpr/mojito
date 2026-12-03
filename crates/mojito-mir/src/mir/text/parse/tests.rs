@@ -41,6 +41,11 @@ fn test_binder(name: &str) -> mojito_types::param_expr::ParamRef {
     }
 }
 
+/// The symbolic mutability of the test `Bool` binder `name`.
+fn binder_mutability(name: &str) -> Mutability {
+    Mutability::param(test_binder(name))
+}
+
 fn constant(value: CtValue) -> ParamExpr {
     ParamContext::detached()
         .constant(value)
@@ -284,7 +289,7 @@ fn type_families_reprint_byte_identically() {
                     element: Ty::pointer(
                         Ty::int(),
                         Origin::Untracked { mutable: false },
-                        Mutability::Immutable,
+                        &Mutability::Immutable,
                         mojito_types::types::AddressSpaceSlot::GENERIC,
                     ),
                 }
@@ -295,7 +300,7 @@ fn type_families_reprint_byte_identically() {
                         root: OwnerId(0),
                         path: vec![OriginSeg::Subtree],
                     }),
-                    Mutability::Mutable,
+                    &Mutability::Mutable,
                     mojito_types::types::AddressSpaceSlot::GENERIC,
                 ),
                 Ty::pointer(
@@ -304,7 +309,7 @@ fn type_families_reprint_byte_identically() {
                         Box::new(Origin::Param(OriginParamId(2))),
                         vec![OriginSeg::Interior("element".into()), OriginSeg::Subtree],
                     ),
-                    Mutability::Param(OriginParamId(3)),
+                    &binder_mutability("m3"),
                     mojito_types::types::AddressSpaceSlot::GENERIC,
                 ),
                 Ty::pointer(
@@ -315,19 +320,19 @@ fn type_families_reprint_byte_identically() {
                             "tagged", 0, "name",
                         )))],
                     ),
-                    Mutability::Param(OriginParamId(3)),
+                    &binder_mutability("m3"),
                     mojito_types::types::AddressSpaceSlot::GENERIC,
                 ),
                 Ty::pointer(
                     Ty::int(),
                     Origin::SelfParam,
-                    Mutability::Immutable,
+                    &Mutability::Immutable,
                     mojito_types::types::AddressSpaceSlot::GENERIC,
                 ),
                 Ty::pointer(
                     Ty::int(),
                     Origin::Static,
-                    Mutability::Immutable,
+                    &Mutability::Immutable,
                     mojito_types::types::AddressSpaceSlot::GENERIC,
                 ),
                 Ty::pointer(
@@ -336,25 +341,25 @@ fn type_families_reprint_byte_identically() {
                         Origin::Static,
                         mojito_types::types::LitOriginMut::Known(true),
                     ),
-                    Mutability::Mutable,
+                    &Mutability::Mutable,
                     mojito_types::types::AddressSpaceSlot::GENERIC,
                 ),
                 Ty::pointer(
                     Ty::int(),
                     Origin::Untracked { mutable: false },
-                    Mutability::Immutable,
+                    &Mutability::Immutable,
                     mojito_types::types::AddressSpaceSlot::GENERIC,
                 ),
                 Ty::pointer(
                     Ty::int(),
                     Origin::UnsafeAny { mutable: true },
-                    Mutability::Mutable,
+                    &Mutability::Mutable,
                     mojito_types::types::AddressSpaceSlot::GENERIC,
                 ),
                 Ty::pointer(
                     Ty::int(),
                     Origin::Static,
-                    Mutability::Immutable,
+                    &Mutability::Immutable,
                     mojito_types::types::AddressSpaceSlot::Known(5),
                 ),
                 Ty::pointer_from_lit_ref(&RefTy {
@@ -389,7 +394,7 @@ fn type_families_reprint_byte_identically() {
                 TyKind::LitRefPack {
                     elements: vec![Ty::int(), Ty::float64()],
                     origin: Origin::Param(OriginParamId(1)),
-                    mutability: Mutability::Param(OriginParamId(0)),
+                    mutability: binder_mutability("m0"),
                 }
                 .into(),
                 TyKind::Ref(RefTy {
@@ -1048,7 +1053,7 @@ fn frozen_pointer_constant_round_trip() {
     let ty = Ty::pointer(
         Ty::int(),
         Origin::Untracked { mutable: true },
-        Mutability::Mutable,
+        &Mutability::Mutable,
         mojito_types::types::AddressSpaceSlot::GENERIC,
     );
     let instructions = values
@@ -1393,7 +1398,7 @@ fn instruction_families_reprint_byte_identically() {
             reference_result: Some(Box::new(RefTy {
                 referent: Ty::int(),
                 origin: Origin::Static,
-                mutability: Mutability::Param(OriginParamId(0)),
+                mutability: binder_mutability("m0"),
                 address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
             })),
             result_adapter: Some(MirResultAdapter::new(
@@ -2476,7 +2481,7 @@ fn older_lit_ref_records_read_as_reference_records() {
         Ty::lit_ref(RefTy {
             referent: Ty::int(),
             origin: origin.clone(),
-            mutability,
+            mutability: mutability.clone(),
             address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
         })
     );
@@ -2513,7 +2518,7 @@ fn older_pointer_records_read_as_their_origin_and_mut_arguments() {
     for (record, expected) in [
         (
             "pointer_static",
-            pointer(Origin::Static, Mutability::Immutable),
+            pointer(Origin::Static, &Mutability::Immutable),
         ),
         (
             "pointer_static { mutable: true }",
@@ -2522,30 +2527,30 @@ fn older_pointer_records_read_as_their_origin_and_mut_arguments() {
                     Origin::Static,
                     mojito_types::types::LitOriginMut::Known(true),
                 ),
-                Mutability::Mutable,
+                &Mutability::Mutable,
             ),
         ),
         (
             "pointer_place { place: origin_place { root: $v0, path: [subtree] }, mutable: false }",
-            pointer(Origin::Place(place), Mutability::Immutable),
+            pointer(Origin::Place(place), &Mutability::Immutable),
         ),
         (
-            "pointer_param { id: 2, mutability: mutability_param(3), interior: [element], subtree: true }",
+            "pointer_param { id: 2, mutability: mutable, interior: [element], subtree: true }",
             pointer(
                 Origin::Projected(
                     Box::new(Origin::Param(OriginParamId(2))),
                     vec![OriginSeg::Interior("element".into()), OriginSeg::Subtree],
                 ),
-                Mutability::Param(OriginParamId(3)),
+                &Mutability::Mutable,
             ),
         ),
         (
             "pointer_self { mutability: mutable, interior: [], subtree: false }",
-            pointer(Origin::SelfParam, Mutability::Mutable),
+            pointer(Origin::SelfParam, &Mutability::Mutable),
         ),
         (
             "pointer_unsafe_any { mutable: true }",
-            pointer(Origin::UnsafeAny { mutable: true }, Mutability::Mutable),
+            pointer(Origin::UnsafeAny { mutable: true }, &Mutability::Mutable),
         ),
     ] {
         assert_eq!(
@@ -2554,6 +2559,25 @@ fn older_pointer_records_read_as_their_origin_and_mut_arguments() {
             ))),
             expected,
             "{record}"
+        );
+    }
+}
+
+/// An artifact older than schema 1.250 names an origin binder's mutability
+/// by the origin binder's number, which no longer loads: the mutability is
+/// the `mut=` binder the origin binder declares.
+#[test]
+fn older_numbered_mutability_params_no_longer_load() {
+    for ty in [
+        "pointer { element: simd { dtype: int, width: 1 }, origin: pointer_param { id: 2, mutability: mutability_param(3), interior: [], subtree: false } }",
+        "ref { referent: simd { dtype: int, width: 1 }, origin: origin_param(2), mutability: mutability_param(2) }",
+    ] {
+        let messages = diagnostics(&artifact_with_register_type(ty));
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("schema 1.250 names its `mut` binder")),
+            "{messages:?}"
         );
     }
 }
@@ -2577,7 +2601,7 @@ fn a_pointer_record_rejects_an_origin_no_pointer_holds() {
         Ty::pointer(
             Ty::int(),
             Origin::Untracked { mutable: true },
-            Mutability::Mutable,
+            &Mutability::Mutable,
             mojito_types::types::AddressSpaceSlot::GENERIC,
         )
     );
@@ -3598,7 +3622,7 @@ fn param_list_addresses_round_trip() {
     let pointer = Ty::pointer(
         Ty::int(),
         Origin::Static,
-        Mutability::Immutable,
+        &Mutability::Immutable,
         mojito_types::types::AddressSpaceSlot::GENERIC,
     );
     for values in [

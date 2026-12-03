@@ -4778,7 +4778,7 @@ impl CheckedClosureStorage {
     ) -> Vec<mojito_types::types::ParamDecl> {
         self.fields
             .iter()
-            .filter_map(|field| Some((field, field.reference?)))
+            .filter_map(|field| Some((field, field.reference.as_ref()?)))
             .map(|(field, reference)| {
                 let position = leading + reference.origin.0 as usize;
                 mojito_types::types::ParamDecl::Origin {
@@ -4849,7 +4849,7 @@ pub struct CheckedStorageField {
 /// A reference field of a [`CheckedClosureStorage`]: `ref[origin]` over
 /// the struct's own origin parameter, as upstream's
 /// `outlineAndPromoteOrigins` promotes each captured origin to one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StorageReference {
     pub mutability: mojito_types::origin::Mutability,
     /// The struct's origin parameter the field refers through: its

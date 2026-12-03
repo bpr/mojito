@@ -505,9 +505,11 @@ impl Checker {
                         // upstream's result binds `mut` to the argument's.
                         let mut binders = (0..slots.len())
                             .filter(|&i| contributes(i))
-                            .map(|i| symbolic[i]);
+                            .map(|i| symbolic[i].clone());
                         match binders.next() {
-                            Some(Some(binder)) if binders.all(|other| other == Some(binder)) => {
+                            Some(Some(binder))
+                                if binders.all(|other| other.as_ref() == Some(&binder)) =>
+                            {
                                 binder
                             }
                             _ => Mutability::Immutable,

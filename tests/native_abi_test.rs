@@ -280,7 +280,7 @@ fn checked_types_with_specified_runtime_representations_agree() {
             Ty::pointer(
                 Ty::uint(),
                 mojito::origin::Origin::Static,
-                mojito::origin::Mutability::Immutable,
+                &mojito::origin::Mutability::Immutable,
                 mojito::types::AddressSpaceSlot::GENERIC,
             ),
             Ty::int(),

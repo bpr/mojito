@@ -46,7 +46,7 @@ pub(super) fn verify_intrinsic_index(
                     Ty::lit_ref(mojito_types::origin::RefTy {
                         referent: element.clone(),
                         origin: origin.clone(),
-                        mutability: *mutability,
+                        mutability: mutability.clone(),
                         address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
                     })
                 })

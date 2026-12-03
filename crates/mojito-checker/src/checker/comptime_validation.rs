@@ -2521,7 +2521,7 @@ impl Checker {
                             self.origin_mutability_slot(
                                 decl,
                                 &origin,
-                                Some(mojito_types::origin::Mutability::Immutable),
+                                Some(&mojito_types::origin::Mutability::Immutable),
                             )
                         },
                     )

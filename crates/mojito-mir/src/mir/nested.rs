@@ -28,7 +28,7 @@ pub(super) struct FunctionLowering<'a> {
     /// Per parameter, the receiver counted, the binder a `ref`
     /// parameter's handle is as mutable as: the origin binder its clause
     /// names, a bare `ref`'s implicit `x_is_origin` among them.
-    pub(super) handle_binders: Vec<Option<mojito_types::origin::OriginParamId>>,
+    pub(super) handle_binders: Vec<Option<mojito_types::origin::Mutability>>,
     pub(super) returns_reference: bool,
     /// Checked return type and raising contract of the declaration.
     pub(super) ret_ty: Ty,
@@ -863,7 +863,7 @@ fn closure_storage(
         .iter()
         .zip(&child.captures)
         .map(|(field, capture)| {
-            let ty = match field.reference {
+            let ty = match field.reference.clone() {
                 None => mir_nested_callable_ty(field.ty.clone()),
                 Some(reference) => {
                     let referent = captured_storage(registry, capture)
@@ -984,7 +984,7 @@ fn lower_closure_storage(
         .iter()
         .zip(&storage.declared.fields)
         .map(|(parameter, declared)| {
-            declared.reference.map_or_else(
+            declared.reference.clone().map_or_else(
                 || is_owned(&parameter.convention),
                 |reference| reference.mutability == mojito_types::origin::Mutability::Mutable,
             )
@@ -1657,8 +1657,12 @@ fn lower_nested_node(
             .expect("a nested def names a node of its tables")
             .location(),
     );
-    let handle_binders =
-        nested_handle_binders(leading, &caller_params, &regular, &effect.reference_binders);
+    let handle_binders = nested_handle_binders(
+        leading,
+        &caller_params,
+        &regular,
+        (&effect.reference_binders, &signature.parameters),
+    );
     let mut thunks = ComptimeThunks::for_owner(mangled);
     let mut nf = lower_cfg_nested(
         &ncfg,
@@ -1911,16 +1915,16 @@ fn def_of(
     }
 }
 
-/// The binder each slot's `ref` handle of a nested function is as mutable
-/// as, its `leading` captures or storage first
-/// ([`reference_handle_binder`]): the origin binder `declared`, aligned with
+/// The mutability each slot's `ref` handle of a nested function has, its
+/// `leading` captures or storage first ([`reference_handle_mutability`]):
+/// that of the origin binder among `decls` that `declared`, aligned with
 /// `regular`, names.
 fn nested_handle_binders(
     leading: usize,
     caller_params: &[(usize, &mojito_checked::checked::CheckedFnParam)],
     regular: &[(usize, &mojito_checked::checked::CheckedFnParam)],
-    declared: &[Option<mojito_types::origin::OriginParamId>],
-) -> Vec<Option<mojito_types::origin::OriginParamId>> {
+    (declared, decls): (&[Option<mojito_types::origin::OriginParamId>], &[ParamDecl]),
+) -> Vec<Option<mojito_types::origin::Mutability>> {
     let declared = |parameter| {
         regular
             .iter()
@@ -1929,7 +1933,7 @@ fn nested_handle_binders(
     };
     std::iter::repeat_n(None, leading)
         .chain(caller_params.iter().map(|(_, parameter)| {
-            reference_handle_binder(parameter.convention, declared(*parameter))
+            reference_handle_mutability(parameter.convention, declared(*parameter), decls)
         }))
         .collect()
 }

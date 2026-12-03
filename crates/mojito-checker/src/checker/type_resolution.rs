@@ -2363,9 +2363,9 @@ impl Checker {
             .iter()
             .filter(|bound| bound.origin == mojito_types::origin::Origin::Unbound)
             .filter_map(|bound| {
-                let mutability = bound.mutability?;
+                let mutability = bound.mutability.clone()?;
                 let decl = ParamDecl::governing_mutability_binder(params, bound.id)?;
-                self.slot_mutability(&bound.origin, Some(mutability))
+                self.slot_mutability(&bound.origin, Some(&mutability))
                     .map(|value| (decl.id().clone(), value))
             });
         let mutabilities = explicit
@@ -2864,6 +2864,9 @@ impl Checker {
             kind if let Some(reference) = kind.pointer_lit_ref() => {
                 Ty::pointer_from_lit_ref(&mojito_types::origin::RefTy {
                     referent: self.resolve_dependent_ty(&reference.referent, values)?,
+                    mutability: reference
+                        .mutability
+                        .replaced(|read| self.param_context.replace(read, &values.bindings).ok()),
                     ..reference
                 })
             }
@@ -2871,7 +2874,9 @@ impl Checker {
             TyKind::Ref(reference) => TyKind::Ref(mojito_types::origin::RefTy {
                 referent: self.resolve_dependent_ty(&reference.referent, values)?,
                 origin: reference.origin.clone(),
-                mutability: reference.mutability,
+                mutability: reference
+                    .mutability
+                    .replaced(|read| self.param_context.replace(read, &values.bindings).ok()),
                 address_space: reference
                     .address_space
                     .map_or_keep(|space| self.param_context.replace(space, &values.bindings)),
@@ -3385,7 +3390,6 @@ impl Checker {
         // its bound origin decides, as upstream infers it with the origin;
         // one nothing decides yet is deferred as the origin is.
         let mut open = Vec::new();
-        let mut argument_reads = Vec::new();
         for decl in ParamDecl::mutability_binders(declared) {
             // A `mut=` binder the application binds (a requirement's
             // `IteratorType[self_is_mut, o]`) keeps that argument.
@@ -3396,25 +3400,13 @@ impl Checker {
                 .and_then(|origin| origins.get(&origin));
             let read = governed
                 .and_then(|origin| self.slot_mutability(origin, None))
-                .and_then(|value| match value.as_mut_argument() {
-                    // An argument's implicit binder read holds as itself.
-                    Some(_) => {
-                        argument_reads.push((decl.id().clone(), value));
-                        None
-                    }
-                    None => (!value.is_placeholder()).then_some(value),
-                });
+                .filter(|value| !value.is_placeholder());
             match read {
                 Some(read) => ids.bind(decl.id().clone(), read),
-                None if argument_reads.iter().any(|(id, _)| id == decl.id()) => {}
                 None if governed.is_some() => open.push(decl.id().clone()),
                 None => {}
             }
         }
-        let template =
-            mojito_types::types::bind_mutability_reads(&template, &argument_reads, &|name| {
-                self.structs.get(name).map(|info| info.params.as_slice())
-            });
         let template = self.defer_mutability_reads(&template, &open);
         let bindings = AssocBindings {
             types,
@@ -3432,7 +3424,7 @@ impl Checker {
             &origins,
             &|id, origin| {
                 self.bound_origin_mutability(origin)
-                    .or(Some(mojito_types::origin::Mutability::Param(id)))
+                    .or_else(|| ParamDecl::origin_mutability(declared, id))
             },
         );
         Ok(self.resolve_assoc_ty(&substituted))
@@ -4320,7 +4312,7 @@ impl Checker {
                     });
                 }
                 (Some(false), _) => mojito_types::origin::Origin::immutable(origin.clone())
-                    .canonical_pointer_parts(mojito_types::origin::Mutability::Immutable)
+                    .canonical_pointer_parts(&mojito_types::origin::Mutability::Immutable)
                     .ok_or_else(|| {
                         TypeError::Unsupported(format!(
                             "the origin {origin} as an immutable pointer's origin"
@@ -4471,7 +4463,7 @@ impl Checker {
                 "the origin {origin} of unknown mutability as a pointer's origin"
             ))
         })?;
-        origin.canonical_pointer_parts(mutability).ok_or_else(|| {
+        origin.canonical_pointer_parts(&mutability).ok_or_else(|| {
             TypeError::Unsupported(if matches!(origin.uncast(), Origin::Union(_)) {
                 format!(
                     "the origin {origin}, which names an origin binder or the receiver, as a pointer's union origin"
@@ -4498,7 +4490,12 @@ impl Checker {
             .enclosing_origin_type_param(name)
             .ok_or_else(|| TypeError::UnknownSelfParam(name.to_string()))?;
         let id = mojito_types::origin::OriginParamId(index);
-        Ok((id, super::generics::origin_binder_mutability(&decl, id)))
+        let mutability = self.declared_origin_mutability(&decl, id).ok_or_else(|| {
+            TypeError::Unsupported(format!(
+                "a reference through the origin binder '{name}', which declares no `mut`"
+            ))
+        })?;
+        Ok((id, mutability))
     }
 
     /// Resolve `Tuple[T1, …, Tn]` from its type arguments (each a type).

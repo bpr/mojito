@@ -105,9 +105,9 @@ struct Span[mut: Bool, //, T: AnyType, origin: Origin[mut=mut]](
     @inline(.always)
     @implicit
     def __init__(out self, ref [Self.origin] list: List[Self.T]):
-        self._data = list._storage._alloc._ptr.unsafe_origin_cast[
-            origin._get_owned_interior["element"]
-        ]()
+        self._data = Pointer[Self.T, origin._get_owned_interior["element"]](
+            _mlir_value=list._storage._alloc._ptr._mlir_value
+        )
         self._size = len(list)
 
     @inline(.always)

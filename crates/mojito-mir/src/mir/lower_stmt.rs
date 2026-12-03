@@ -2703,7 +2703,7 @@ impl<'a> Flatten<'a> {
         {
             let place = self.capture_place(capture);
             if capture.kind != mojito_ast::ast::CaptureKind::Move
-                && let Some(reference) = declared.reference
+                && let Some(reference) = declared.reference.clone()
             {
                 args.push(self.place_address(at.clone(), &place, reference.mutability));
                 continue;
@@ -3377,7 +3377,7 @@ impl<'a> Flatten<'a> {
         if extraction.accessor.is_some()
             && let Some(reference) = &extraction.reference
         {
-            return self.place_address(location, place, reference.mutability);
+            return self.place_address(location, place, reference.mutability.clone());
         }
         let loaded = self.fresh_typed(
             location,
@@ -4345,7 +4345,7 @@ impl<'a> Flatten<'a> {
                 },
             )
         });
-        let recv = match (&recv_place, protocol.prepare_receiver) {
+        let recv = match (&recv_place, protocol.prepare_receiver.clone()) {
             (Some(place), Some(wanted)) => self.place_address(span.clone(), place, wanted),
             _ => self.fresh(span.clone(), Some(source)),
         };

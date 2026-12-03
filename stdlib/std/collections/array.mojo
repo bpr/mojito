@@ -217,9 +217,9 @@ struct Array[T: AnyType, length: Int](
     def unsafe_ptr(ref self) -> Pointer[
         Self.T, origin_of(self)._get_owned_interior["element"]
     ]:
-        return self.data.unsafe_origin_cast[
-            origin_of(self)._get_owned_interior["element"]
-        ]()
+        return Pointer[Self.T, origin_of(self)._get_owned_interior["element"]](
+            _mlir_value=self.data._mlir_value
+        )
 
     @inline(.always)
     def __getitem__(

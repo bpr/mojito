@@ -2188,7 +2188,7 @@ impl Checker {
                 || constructed.clone(),
                 |(origin, lent)| {
                     instance_with_origin(&info.params, constructed, id, &origin, |decl| {
-                        self.origin_mutability_slot(decl, &origin, lent)
+                        self.origin_mutability_slot(decl, &origin, lent.as_ref())
                     })
                 },
             ),
@@ -3623,8 +3623,8 @@ impl StructInfo {
     /// the instance's argument for the `mut=` binder governing it, as
     /// upstream's instance carries it and substitutes every parameter at
     /// once: a closed `Bool` (`Span[True, Int, origin_of(xs)]` binds
-    /// `origin`'s `mut` to `True`) or a caller's `$origin_mut` read. The
-    /// caller decides the rest ([`origins::OriginBindings::infer_mutabilities`]).
+    /// `origin`'s `mut` to `True`) or a caller's binder read. The caller
+    /// decides the rest ([`origins::OriginBindings::infer_mutabilities`]).
     fn instance_substitution(&self, arguments: &[TyArg]) -> origins::OriginBindings {
         use mojito_types::types::OriginMutability;
         let values: Vec<_> = ParamDecl::aligned_pairs(&self.params, arguments)
@@ -3632,7 +3632,12 @@ impl StructInfo {
             .filter_map(|(decl, argument)| {
                 argument
                     .as_expr()
-                    .filter(|value| value.as_bool().is_some() || value.as_mut_argument().is_some())
+                    .filter(|value| {
+                        value.as_bool().is_some()
+                            || value.as_decl_ref().is_some_and(|binder| {
+                                !self.params.iter().any(|own| *own.id() == binder.id)
+                            })
+                    })
                     .map(|value| (decl.binder().id, value.clone()))
             })
             .collect();

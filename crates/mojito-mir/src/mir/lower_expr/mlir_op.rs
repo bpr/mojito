@@ -194,7 +194,7 @@ impl<'a> Flatten<'a> {
             Ty::pointer(
                 element,
                 mojito_types::origin::Origin::Static,
-                mojito_types::origin::Mutability::Immutable,
+                &mojito_types::origin::Mutability::Immutable,
                 mojito_types::types::AddressSpaceSlot::GENERIC,
             ),
         );
@@ -265,7 +265,7 @@ impl<'a> Flatten<'a> {
                 let untracked = Ty::pointer(
                     element.clone(),
                     Origin::Untracked { mutable: true },
-                    Mutability::Mutable,
+                    &Mutability::Mutable,
                     address_space.clone(),
                 );
                 let base = retyped(self, *pointer, untracked.clone());

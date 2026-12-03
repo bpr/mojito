@@ -4183,21 +4183,10 @@ impl ParamExpr {
         }
     }
 
-    /// The origin binder's mutability this is a caller's `$origin_mut`
-    /// read of ([`crate::origin::Mutability::mut_argument`]).
-    pub fn as_mut_argument(&self) -> Option<crate::origin::Mutability> {
-        self.as_decl_ref()
-            .and_then(crate::origin::Mutability::of_mut_argument)
-    }
-
     /// Whether this argument of the binder `id` leaves it open: it is the
-    /// binder's own reference, which no argument decides yet, or a
-    /// caller's `$origin_mut` read
-    /// ([`crate::origin::Mutability::mut_argument`]), which the origin
-    /// beside it decides.
+    /// binder's own reference, which no argument decides yet.
     pub fn leaves_open(&self, id: &ParamId) -> bool {
         self.as_decl_ref().is_some_and(|binder| binder.id == *id)
-            || self.as_mut_argument().is_some()
     }
 
     /// Whether this is a removed argument's placeholder.

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2820**.
+Next free ID: **R2822**.
 
 ## Ordered Work
 
@@ -190,8 +190,8 @@ slice.
       application (`is_undecided_own`, `declared_associated_type` in
       `mono/substitute.rs`), and the instance erases it.
     - The checker asks whether an origin decides a slot
-      (`Checker::{slot_mutability, decided_mutability_slot}`), because
-      the slot's value is the binder's in-scope read too.
+      (`Checker::slot_mutability`), because the slot's value is the
+      binder's in-scope read too.
   - Probe: `Dict.__iter__`'s `_DictKeyIter` register types, and `iter`'s
     `IterableType.IteratorType[origin_of(iterable)]` return type with
     `MOJITO_PRE_ELABORATION=0` (`assets/ok/std_iter_map.mojo`).
@@ -1747,6 +1747,35 @@ change that needs a new `MJRT_ABI_VERSION`.
 Track: `ownership`.
 
 Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
+
+- [ ] **R2821 A construction records the `mut=` argument its lent
+  reference implies, not the instance its expected type fixes**
+
+  `V(self)` passed where `V[ImmOrigin(origin_of(self))]` is expected, over
+  `struct V[mut: Bool, //, origin: Origin[mut=mut]]` with `__init__(out
+  self, ref[Self.origin] s: S)`, inside `def it(ref self)`, fails
+  elaboration ("argument 0 of 'It.__init__$mono' has type V$mono$Vtrue,
+  declared V$mono$Vfalse"), where the pin prints the value.
+  - The check types the argument at the expected instance, but the
+    construction's recorded `instantiated_args` hold `$self_is_mut` and
+    `origin_of(self)`, the binding its `ref` argument lends
+    (`Checker::{declared_call_arguments, bind_constructed_origins}`,
+    `checker/origins/construct.rs`, `checker/declarations.rs`).
+  - The elaborator used to erase `V`'s `mut`, which nothing read; a
+    `ref[Self.origin]` handle now reads it, as upstream's `!lit.ref` does,
+    so the instance keeps it and the two instances disagree.
+  - Lever: bind the recorded struct prefix to the instance the argument's
+    expected type fixes, as `bind_constructed_origins` does for a
+    construction's own result.
+  - Probe: the shape above with `S.it` returning `It[ImmOrigin(origin_of(self))](V(self))`
+    over `struct It[origin: ImmOrigin]` holding a `V[Self.origin]`; the
+    pin prints the field it reads.
+  - Probe: `String.__iter__` and its siblings now spell
+    `StringSpan[ImmOrigin(origin_of(self))](self)` to avoid it
+    (`stdlib/std/string.mojo`).
+  - Found while landing R2818 (2026-12-02).
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
 
 - [ ] **R2094 A loan named only inside a type argument does not follow a
   move or copy of its holder**
@@ -7880,6 +7909,31 @@ Track: `divergences`.
   upstream regression is a probe
   (`var_case_rvalue_tuple_literal_sibling.mojo`), not an entry here.
 
+- [ ] **R2820 `unsafe_origin_cast` accepts a target origin whose `mut` is
+  undecided, where the pin requires the pointer's own**
+
+  `p.unsafe_origin_cast[o]()` on a `MutUntrackedOrigin` pointer inside
+  `def g[o: Origin](ref[o] x: Int, p: Pointer[Int, MutUntrackedOrigin])`
+  checks, typed at `o`'s `mut`, where the pin rejects it ("cannot be
+  converted from 'Origin[mut=mut]' to 'MutOrigin'").
+  - The checker checks `target_origin: Origin[mut=Self.mut]` only against
+    a closed `mut` (`Checker::convert_bracket_origin`,
+    `checker/generics.rs`); a symbolic one passes.
+  - The result then takes the target's `mut`: a pointer's `mut` that no
+    `mut=` binder of the bound list governs reads the bound binder its
+    origin is rooted in (`OriginBindings::governed`,
+    `checker/origins/subst.rs`), as the context-free fold did before R2818.
+  - Lever: reject a target origin whose `mut` is not the receiver's, then
+    drop the rooted fallback where `govern` knows the list.
+  - Probe: the `g` above, called as `g(x, p)`, at the pin.
+  - Probe: the bundled library no longer leans on it: `Allocation`,
+    `Array`, `List`, `Span`, `OwnedPointer`, `String`, and `StringSpan`
+    build such pointers from the address (`Pointer[T,
+    o](_mlir_value=…)`).
+  - Found while landing R2818 (2026-12-02).
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
+
 - [ ] **R2243 The `e6e596ce2c` re-pin (Mojo `1.3.0.dev2026111316`) is not
   audited**
 
@@ -10455,31 +10509,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on R2783.
   - Model: Opus, Planned.
 
-- [ ] **R2818 A pointer's `mut` argument under an origin binder is a
-  reserved `$origin_mut` reference, not that binder's declared `mut` read**
-
-  `Mutability::Param` names only the origin binder, so
-  `Mutability::mut_argument` (`mojito-types/src/origin.rs`) spells a
-  pointer's `mut` as a reference under the reserved owner `$origin_mut`.
-  Upstream's `o: Origin[mut=m]` ties the pointer's `mut` to the declared
-  `m`, and every origin binder now declares one (R2816).
-  - Lever: build the `mut` argument as the read of the binder the origin's
-    `ParamDecl::Origin` mutability names, then delete
-    `Mutability::{mut_argument, of_mut_argument}` and
-    `ParamExpr::as_mut_argument`.
-  - `OriginBindings::undecided_mut_binders` and `bind_mut_argument`
-    (`checker/origins/subst.rs`), which leave a pointer's origin unbound
-    when nothing decides its `mut`, go with it.
-  - Probe: the `$origin_mut` read's exemptions go too: a binding
-    environment binds no binder to it (`TyArg::value_expr`), the
-    elaborator passes it through unbound (`substitute_arg`,
-    `mono/substitute.rs`), and `ParamExpr::leaves_open` counts it as open.
-  - Probe: the MIR text reader's `$origin_mut` decoding
-    (`mir/text/parse/types.rs`) and its two older-record tests.
-  - Found while landing R2396 (2026-12-02).
-  - Depends on nothing.
-  - Model: Fable, Planned.
-
 - [ ] **R2819 Auto-parameterization reads a package struct's parameter
   list as source syntax**
 
@@ -11409,8 +11438,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `substitute_struct_origins` substitutes each origin argument and each
     `mut` argument reading a bound binder's `mut` at once, and
     `Ty::new` refolds the pointer.
-  - Do the same here: substitute `$origin_mut` values from the bound
-    origin's `static_mutability` (a symbolic cast's `m`) in the same
+  - Do the same here: substitute a pointer's `mut` binder read from the
+    bound origin's `static_mutability` (a symbolic cast's `m`) in the same
     `map_origins` walk, then delete the pointer arm and
     `symbolic_cast_pointer`.
   - Callers: `generics.rs::substitute_assoc`,

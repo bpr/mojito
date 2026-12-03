@@ -414,7 +414,7 @@ mod tests {
         let byte_ptr = Ty::pointer(
             canonical_simd_ty(Dtype::UInt8, 1),
             crate::origin::Origin::Untracked { mutable: true },
-            crate::origin::Mutability::Mutable,
+            &crate::origin::Mutability::Mutable,
             crate::types::AddressSpaceSlot::GENERIC,
         );
         assert!(accepts_arg(CType::Int, &int32));
@@ -438,7 +438,7 @@ mod tests {
             &Ty::pointer(
                 Ty::int(),
                 crate::origin::Origin::Untracked { mutable: false },
-                crate::origin::Mutability::Immutable,
+                &crate::origin::Mutability::Immutable,
                 crate::types::AddressSpaceSlot::GENERIC,
             )
         ));

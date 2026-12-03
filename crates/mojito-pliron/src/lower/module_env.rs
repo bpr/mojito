@@ -708,7 +708,7 @@ pub(super) fn reference_outcome(
     let pointer = Ty::pointer(
         referent.clone(),
         mojito_types::origin::Origin::Untracked { mutable: true },
-        mojito_types::origin::Mutability::Mutable,
+        &mojito_types::origin::Mutability::Mutable,
         mojito_types::types::AddressSpaceSlot::GENERIC,
     );
     let composed = layout.outcome_layout(&pointer)?;

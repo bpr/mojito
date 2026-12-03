@@ -385,7 +385,7 @@ impl<'a> Flatten<'a> {
         // at a declared `read x: T`) is bound to a hidden slot whose
         // `ref.make` is passed, as upstream's `lit.call` takes a
         // `!lit.ref` of a materialized temporary.
-        let (argument, place) = match (wanted, place) {
+        let (argument, place) = match (&wanted, place) {
             (Some(_), None) => {
                 match self
                     .f

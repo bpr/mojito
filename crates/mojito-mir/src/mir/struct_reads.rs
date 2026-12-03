@@ -624,7 +624,7 @@ mod tests {
                         Ty::pointer(
                             applied("Link", TyArg::Ty(param("Link", "T"))),
                             Origin::Static,
-                            Mutability::Immutable,
+                            &Mutability::Immutable,
                             mojito_types::types::AddressSpaceSlot::GENERIC,
                         ),
                         Ty::int(),

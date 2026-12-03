@@ -3844,7 +3844,7 @@ impl Checker {
             (Some((signature, id)), None) => {
                 let mutable = signature.mutability == mojito_types::origin::SigMutability::Mutable;
                 super::call_inference::lent_reference_solve_pair(
-                    signature,
+                    (signature, &sig.declared),
                     id,
                     (&pattern, source),
                     (
@@ -7020,9 +7020,6 @@ pub(super) fn refinement_admits(
                     TyArg::Origin(mojito_types::origin::Origin::Unbound)
                 )
                 || argument == binder
-                || argument.as_decl_ref().is_some_and(|binder| {
-                    mojito_types::origin::Mutability::of_mut_argument(binder).is_some()
-                })
                 || mentioned_binder(defined, own).is_some()
                 || matches!(defined, TyArg::Origin(origin)
                     if names_own_origin_binder(origin, own_origins))

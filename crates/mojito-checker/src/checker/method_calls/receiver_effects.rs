@@ -91,7 +91,7 @@ impl Checker {
                 .get(&object.source_span())
                 .and_then(|facts| facts.reference_result.clone());
             if let Some(reference) = returned_reference {
-                if !Self::require_writable_reference(reference.mutability) {
+                if !Self::require_writable_reference(&reference.mutability) {
                     return Err(TypeError::ImmutableBinding(
                         "reference-returning method receiver".to_string(),
                     ));
@@ -120,9 +120,9 @@ impl Checker {
     /// in the generic body as upstream judges it, where `m` is not provably
     /// `True` however a caller binds it, and rejects.
     pub(in crate::checker) fn require_writable_reference(
-        mutability: mojito_types::origin::Mutability,
+        mutability: &mojito_types::origin::Mutability,
     ) -> bool {
-        mutability == mojito_types::origin::Mutability::Mutable
+        *mutability == mojito_types::origin::Mutability::Mutable
     }
 
     /// Record that the call at `span` returns `reference` by its `ref`
@@ -394,7 +394,9 @@ impl Checker {
                     Some(info) => (
                         {
                             let mut bindings = info.instance_substitution(targs);
-                            bindings.infer_mutabilities(&|_, _| None);
+                            bindings.infer_mutabilities(&|_, origin| {
+                                self.rooted_binder_mutability(origin)
+                            });
                             bindings
                         },
                         TyKind::Struct(sname.clone(), info.self_arguments()).into(),

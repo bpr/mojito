@@ -120,7 +120,7 @@ impl Checker {
         }
         self.reference_parameter_binders.get(&owner).map_or(
             mojito_types::origin::Mutability::Immutable,
-            |&(_, mutability)| mutability,
+            |(_, mutability)| mutability.clone(),
         )
     }
 
@@ -166,10 +166,7 @@ impl Checker {
         };
         let name = origin_binder_name(expression)?;
         let (decl, id) = origin_decl(&self.enclosing_param_decls, name)?;
-        Some((
-            id,
-            super::super::generics::origin_binder_mutability(decl, id),
-        ))
+        Some((id, self.declared_origin_mutability(decl, id)?))
     }
 
     /// The binder recorded for a `ref` parameter binding, by name.
@@ -181,7 +178,7 @@ impl Checker {
         mojito_types::origin::Mutability,
     )> {
         let owner = self.lookup_owner(name)?;
-        self.reference_parameter_binders.get(&owner).copied()
+        self.reference_parameter_binders.get(&owner).cloned()
     }
 
     /// The clause binder of the `ref[o]` binding `place` names, directly or
@@ -219,7 +216,7 @@ impl Checker {
                             .and_then(|owner| self.reference_parameter_binders.get(&owner)),
                         _ => None,
                     }
-                    .copied()
+                    .cloned()
                 })
             }
             _ => None,

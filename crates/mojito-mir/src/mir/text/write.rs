@@ -2381,7 +2381,7 @@ fn ty_value(ty: &Ty) -> String {
                 vec![
                     ("element", ty_value(&reference.referent)),
                     ("origin", origin(&reference.origin)),
-                    ("mutability", mutability_value(reference.mutability)),
+                    ("mutability", mutability_value(&reference.mutability)),
                 ],
                 &reference.address_space,
             ),
@@ -2443,7 +2443,7 @@ fn ty_value(ty: &Ty) -> String {
             &[
                 ("elements", list(elements.iter().map(ty_value))),
                 ("origin", origin(pack_origin)),
-                ("mutability", mutability_value(*mutability)),
+                ("mutability", mutability_value(mutability)),
             ],
         ),
         TyKind::Ref(value) => ref_ty(value),
@@ -3228,17 +3228,17 @@ fn ref_ty(value: &RefTy) -> String {
             vec![
                 ("referent", ty_value(&value.referent)),
                 ("origin", origin(&value.origin)),
-                ("mutability", mutability_value(value.mutability)),
+                ("mutability", mutability_value(&value.mutability)),
             ],
             &value.address_space,
         ),
     )
 }
-fn mutability_value(value: Mutability) -> String {
+fn mutability_value(value: &Mutability) -> String {
     match value {
         Mutability::Immutable => "immutable".into(),
         Mutability::Mutable => "mutable".into(),
-        Mutability::Param(v) => positional("mutability_param", &v.0.to_string()),
+        Mutability::Param(binder) => positional("mutability_param", &binder_ref(binder)),
     }
 }
 fn ref_sig(value: &RefSig) -> String {

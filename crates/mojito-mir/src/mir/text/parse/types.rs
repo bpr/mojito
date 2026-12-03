@@ -182,7 +182,7 @@ impl Decoder {
                         self.req(value, fields, "origin", Self::pointer_origin)?;
                     let address_space = self.address_space_slot(fields)?;
                     self.unknown(fields, &["element", "origin", "address_space"]);
-                    Ty::pointer(element, origin, mutability, address_space)
+                    Ty::pointer(element, origin, &mutability, address_space)
                 }
                 "pointer" => {
                     let element = self.req(value, fields, "element", Self::ty)?;
@@ -193,14 +193,14 @@ impl Decoder {
                         fields,
                         &["element", "origin", "mutability", "address_space"],
                     );
-                    if !origin.holdable_by_pointer(mutability) {
+                    if !origin.holdable_by_pointer(&mutability) {
                         self.error(
                             value.span,
                             format!("no `Pointer` holds origin `{origin}` at {mutability:?}"),
                         );
                         return None;
                     }
-                    Ty::pointer(element, origin, mutability, address_space)
+                    Ty::pointer(element, origin, &mutability, address_space)
                 }
                 "kgen_pointer" => {
                     let element = self.req(value, fields, "element", Self::ty)?;
@@ -1860,18 +1860,11 @@ fn legacy_lane_count_length(
 }
 
 /// The declaration reference an older artifact's binder no argument
-/// decides reads as: an origin binder's `$origin_mut` read as
-/// [`mojito_types::origin::Mutability::mut_argument`] builds it, and any
-/// other of a kind the artifact did not record.
+/// decides reads as, of a kind the artifact did not record.
 fn undecided_reference(binder: &ParamRef) -> mojito_types::param_expr::ParamExpr {
-    mojito_types::origin::Mutability::of_mut_argument(binder).map_or_else(
-        || {
-            mojito_types::param_expr::ParamContext::detached().decl_ref(
-                binder.id.clone(),
-                &binder.name,
-                mojito_types::param_expr::MetaTy::value(mojito_types::types::Ty::infer()),
-            )
-        },
-        mojito_types::origin::Mutability::mut_argument,
+    mojito_types::param_expr::ParamContext::detached().decl_ref(
+        binder.id.clone(),
+        &binder.name,
+        mojito_types::param_expr::MetaTy::value(mojito_types::types::Ty::infer()),
     )
 }
