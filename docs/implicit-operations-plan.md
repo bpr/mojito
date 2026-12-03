@@ -6,9 +6,8 @@ first half (R764–R769, R2567–R2579) and Redesign B (B1–B3) landed. C2a
 (R2714), C2g (R2715), C2h (R2716), C2i (R2717), C2j (R2718), C2k
 (R2719), C2l (R2720), C2m (R2721), C2n (R2722), and C2o's first two
 parts (S1 and S2, R2723) landed 2026-12-01, and S3 (R2782) and S4
-(R2783) 2026-12-03. C2o's remaining part is [`docs/roadmap.md`](roadmap.md)'s
-`mojo-shape` entry R2784 (S5); the earlier
-slices were R2709–R2723, one entry per slice below. This document is
+(R2783) and S5 (R2784) 2026-12-03, so the plan has landed; the
+slices were R2709–R2723 and R2782–R2784, one entry per slice below. This document is
 their design record. Update it as slices land.
 
 **Scope rule.** A slice covers the shapes the corpus and the bundled
@@ -229,13 +228,9 @@ its output is unchanged. As built:
   went with no op.
 - A wrapper copies its operand's `binding_ty`: the value a binding is
   initialized with is the outermost.
-- While the operand's other facts are adjustments, MIR's handle of a
-  wrapper reads its operand's adjustments and type (`Node::core`),
-  `expr_unconverted` lowers the core, a lifted application under wrappers
-  and a closed `comptime if` condition are read off the core
+- A closed `comptime if` condition is read off the core
   (`CheckedTables::core`), and a literal's materialization is read at
-  call setup where the literal lies. R2723 deletes the forwarding with the
-  last adjustment.
+  call setup where the literal lies.
 - A `rebind` reads its operand's place retyped while its operand lowers
   (`Flatten::through_rebind`), as a value, a reference handle, and a
   borrowed read, and a value `rebind` of a fresh temporary is one.
@@ -905,7 +900,7 @@ C2o covers changes of different kinds, so it lands in five parts:
 | S2 | Instance assertions as `ImplicitOp::ParamAssert` (`InstanceAssertion`) | R2723, landed |
 | S3 | `ParamValue` as upstream's `kgen.param.constant`, a `CheckedOp::ParamConstant` | R2782, landed |
 | S4 | `ComptimeApplication` and `ComptimeDisplay` as ops, then the enum, `CheckedExpr::adjustments`, `NodeFacts::adjustment`, `node_adjustments`, and `Node::adjustments` go | R2783, landed |
-| S5 | MIR types a wrapper by its own type, not its core's (`Node::ty`, `expr_unconverted`) | R2784 |
+| S5 | MIR types a wrapper by its own type, not its core's (`Node::ty`, `expr_op`) | R2784, landed |
 
 The detailed plan for each of S3–S5 is its entry's plan file at the
 repository root (`R2782-…-plan.md`, `R2783-…-plan.md`,
@@ -946,7 +941,7 @@ byte-identical. As built:
   of the op. It keeps its operand's value where it lies
   (`ImplicitOp::is_use`), so the node's category, place, and `held` are
   its operand's. MIR's `Node::new` folds it onto its operand's handle as
-  it folds the other where-it-lies wrappers, and `expr_unconverted` emits
+  it folds the other where-it-lies wrappers, and `expr_op` emits
   the `comptime.assert`s ahead of the op (`Node::assertions`), where the
   adjustment loop emitted them.
 - The package format is `mojito-package 315`.
@@ -1014,6 +1009,28 @@ S4 landed 2026-12-03 (R2783). As built:
   `Node::adjustments` are deleted.
 - The `emit-mir` sweep of all 3505 corpus fixtures is byte-identical.
 - The package format is `mojito-package 322`.
+
+S5 landed 2026-12-03 (R2784). As built:
+
+- `Node::ty` answers the node's own checked type: an implicit
+  operation's result type, as upstream types each op by its result. A use
+  folded onto its operand's handle (`Node::new`) keeps that operand's
+  type, so a lifted constant's handle answers the constant's own type.
+- `Flatten::expr_unconverted` is `Flatten::expr_op`, which lowers the
+  node it is given. An implicit node reaching it is an explicit
+  `Unsupported`, since its consumer (`expr_with_adjustments`) lowers it.
+- A census over the corpus and the bundled library (an env-gated
+  `#[track_caller]` log in `Node::ty` and the dispatcher) found 12 of the
+  107 `Node::ty` sites ever asked of a type-changing wrapper, and two
+  dispatcher callers ever given one. Only the `and`/`or` left operand and
+  an augmented subscript's shared source meant the source. The tested
+  left operand is `tested_source` (`lower_expr/ctrl.rs`), the value
+  upstream's `emitAndOr` tests before converting it, lowered with its own
+  operations; the shared source is the expression's core
+  (`expr_without_call_value_adjustments`).
+- The other facts a wrapper's handle still reads off its core are
+  `docs/roadmap.md`'s R2828.
+- The `emit-mir` sweep of all 3505 corpus fixtures is byte-identical.
 
 ## Order
 

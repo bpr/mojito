@@ -124,7 +124,7 @@ impl<'a> Flatten<'a> {
         if let Some((value, place)) = self.read_in_place(e) {
             return (value, Some(place));
         }
-        let value = self.expr_unconverted(e);
+        let value = self.expr_op(e);
         if let Some(ty) = e.ty() {
             self.f.reg_types.entry(value.0).or_insert(ty);
         }
@@ -144,7 +144,7 @@ impl<'a> Flatten<'a> {
         let place = self.simple_place(e)?;
         let value = self
             .lower_borrowed_read_argument(e)
-            .unwrap_or_else(|| self.expr_unconverted(e));
+            .unwrap_or_else(|| self.expr_op(e));
         Some((value, place))
     }
 

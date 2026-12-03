@@ -1,4 +1,4 @@
-//! Direct-call and callable-value invocation arms of `expr_unconverted`.
+//! Direct-call and callable-value invocation arms of `expr_op`.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;

@@ -199,11 +199,11 @@ impl<'a> Node<'a> {
         }
     }
 
-    /// The checked type of the value this node's occurrence denotes. An
-    /// implicit operation's is its core's ([`Node::core`]): lowering types
-    /// each operation's result where it emits it.
+    /// The checked type of this node's own value: an implicit operation's
+    /// result type, as upstream types each op by its result. A use folded
+    /// onto its operand's handle ([`Node::new`]) keeps that operand's type.
     pub(super) fn ty(self) -> Option<Ty> {
-        self.core().checked.ty.clone()
+        self.checked.ty.clone()
     }
 
     /// The type HIR's place for this node stores (`HirPlace::ty`).

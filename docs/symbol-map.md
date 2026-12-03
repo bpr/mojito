@@ -2218,9 +2218,11 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   loans from access and loan exclusivity.
 - `mir/lower_expr.rs` (split across
   `lower_expr/{entry,ctrl,expr,expr_call,expr_method,expr_access,calls}.rs`)
-  owns expression lowering (the `expr_unconverted`
+  owns expression lowering (the `expr_op`
   dispatcher, collections/comprehensions, nested closures, the
-  field-invocation indirect-call branch). `expr_unconverted` in `expr.rs`
+  field-invocation indirect-call branch). `expr_op` in `expr.rs` lowers
+  the node's own op, never an implicit operation (an explicit
+  `Unsupported`; its consumer, `expr_with_adjustments`, lowers that), and
   first dispatches on the node's `CheckedOp` for literals, names, and
   parameter constants (`literal_or_name`), for calls, invocations, method calls, and callable
   type applications (`call_family`, `call_op`), and for member reads,
@@ -4602,7 +4604,7 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `kgen.param.assert`, wrapped innermost over the node
   (`Checker::record_instance_constraint`, `checker/operators.rs`, records
   it; `implicit_ops` seals it), which MIR's `Node::new` folds onto its
-  operand's handle and `Flatten::expr_unconverted` emits as a
+  operand's handle and `Flatten::expr_op` emits as a
   `ComptimeAssert` ahead of the op (`Node::assertions`); a `pop` op's
   carries `types::operand_verification_message`, which
   `types::is_operand_verification_message` recognizes so `inline_cost`

@@ -891,6 +891,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- MIR lowering now types an implicit operation (a conversion, a literal's
+  materialization, a `rebind`) by its own result type, as upstream types
+  each op, rather than by the value it applies to, and its op dispatcher
+  (`Flatten::expr_op`) lowers the node it is given. The `and`/`or` left
+  operand and an augmented subscript's shared source name their source.
+  Emitted MIR and program output are unchanged (R2784).
+
 - A compile-time expression the check lifts to a function (`h(n)` in
   `SIMD[DType.int32, h(n)]`, `comptime e = h(n)`, `flag[n > 2]()`) is now
   the operand of an outermost `CheckedOp::ParamConstant` whose value

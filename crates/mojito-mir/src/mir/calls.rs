@@ -1208,8 +1208,9 @@ impl<'a> Flatten<'a> {
             return copied;
         }
 
-        let value = self.expr_unconverted(expression);
-        if let Some(ty) = expression.ty() {
+        let source = expression.core();
+        let value = self.expr_op(source);
+        if let Some(ty) = source.ty() {
             self.f.reg_types.entry(value.0).or_insert(ty);
         }
         value

@@ -3955,7 +3955,7 @@ impl<'a> Flatten<'a> {
             } else {
                 let value = match expression.recorded_value().filter(|_| constant) {
                     Some(value) => self.param_value_register(expression, value),
-                    None => self.expr_unconverted(expression),
+                    None => self.expr_op(expression),
                 };
                 let ty = self
                     .f
@@ -4020,7 +4020,7 @@ impl<'a> Flatten<'a> {
                 self.emit(MirInstr::MakeRef { dest, place });
                 return dest;
             }
-            let mut result = self.expr_unconverted(expression);
+            let mut result = self.expr_op(expression);
             self.f
                 .reg_types
                 .insert(result.0, TyKind::Ref(reference).into());
@@ -4147,7 +4147,7 @@ impl<'a> Flatten<'a> {
             return dest;
         }
         // A reference-valued field load produces the stored frame/slot handle.
-        self.expr_unconverted(expression)
+        self.expr_op(expression)
     }
 
     fn fresh(&mut self, span: SourceSpan, origin: Option<VarId>) -> Reg {

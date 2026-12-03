@@ -1,5 +1,5 @@
 //! Expression lowering: short-circuit/ternary/compare chains, collection and
-//! comprehension construction, nested-closure emission, and the `expr_unconverted`
+//! comprehension construction, nested-closure emission, and the `expr_op`
 //! expression dispatcher.
 //! Extracted from `mir.rs`; see `docs/symbol-map.md`.
 

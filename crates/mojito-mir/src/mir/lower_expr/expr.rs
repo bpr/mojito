@@ -1,4 +1,4 @@
-//! The `expr_unconverted` expression dispatcher: five families, each
+//! The `expr_op` expression dispatcher: five families, each
 //! chosen by the expression's checked op.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
@@ -55,12 +55,16 @@ pub(in crate::mir) fn struct_operator_method(
 }
 
 impl<'a> Flatten<'a> {
-    /// Lower `node` without its adjustments, by the family its op names:
-    /// each reads its operands off the handle. The implicit operations on
-    /// a value are its conversions too: their operand's own value is
-    /// lowered.
-    pub(in crate::mir) fn expr_unconverted(&mut self, node: Node<'a>) -> Reg {
-        let node = node.core();
+    /// The value of `node`'s own op, by the family its op names: each
+    /// reads its operands off the handle. `node` is no implicit operation:
+    /// its consumer lowers that ([`Self::expr_with_adjustments`]).
+    pub(in crate::mir) fn expr_op(&mut self, node: Node<'a>) -> Reg {
+        if node.implicit().is_some() {
+            return self.unsupported_value(
+                node.location(),
+                "an implicit operation reached the op dispatcher; its consumer lowers it",
+            );
+        }
         // The `kgen.param.assert`s of the builtins `node` applies, ahead of
         // its op, for each reached instance to judge.
         for (value, message) in node.assertions() {

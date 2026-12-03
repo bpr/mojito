@@ -222,7 +222,7 @@ impl<'a> Flatten<'a> {
         // is; any other source literal is materialized as it is passed.
         let mut literal = conversion.source_literal.as_ref();
         let (argument, source_place) = if let Some(owner) = source.materialized_owner() {
-            let value = self.expr_unconverted(source);
+            let value = self.expr_op(source);
             // The slot holds the source at its own checked type (a
             // constructor call's register is typed at its emit site).
             if let Some(ty) = source.ty() {
@@ -248,7 +248,7 @@ impl<'a> Flatten<'a> {
         } else {
             let value = self
                 .reference_result_value(source)
-                .unwrap_or_else(|| self.expr_unconverted(source));
+                .unwrap_or_else(|| self.expr_op(source));
             // The source keeps its own checked type: a generic call's
             // register is otherwise typed by its declared result.
             if let Some(ty) = source.ty() {
@@ -327,7 +327,7 @@ impl<'a> Flatten<'a> {
         if let Some(value) = self.reference_result_value(e) {
             return value;
         }
-        self.expr_unconverted(e)
+        self.expr_op(e)
     }
 
     /// Apply `e`, an `@implicit` conversion ([`ImplicitOp::Construct`]), to
@@ -583,7 +583,7 @@ impl<'a> Flatten<'a> {
         if let Some(place) = self.simple_place(e) {
             let value = self
                 .lower_borrowed_read_argument(e)
-                .unwrap_or_else(|| self.expr_unconverted(e));
+                .unwrap_or_else(|| self.expr_op(e));
             return (value, Some(place));
         }
         let Some(place) = self
@@ -591,7 +591,7 @@ impl<'a> Flatten<'a> {
             .or_else(|| self.lower_projected_reference_place(e))
             .or_else(|| self.try_place(e))
         else {
-            return (self.expr_unconverted(e), None);
+            return (self.expr_op(e), None);
         };
         let value = self.fresh_typed(
             e.location(),

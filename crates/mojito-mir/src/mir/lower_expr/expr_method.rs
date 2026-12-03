@@ -1,4 +1,4 @@
-//! The method-call arm of `expr_unconverted`.
+//! The method-call arm of `expr_op`.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;

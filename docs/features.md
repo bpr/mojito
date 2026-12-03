@@ -139,7 +139,9 @@ applies (R2782). A compile-time expression the check lifts to a function
 outermost `CheckedOp::ParamConstant` whose value applies that function, as
 upstream's `kgen.param.constant` of a `#pop.apply`, and a local display
 binding's sequence is its alias op's attribute (`CheckedStmtOp::Comptime`'s
-`display`), so no checked node carries an adjustment any more (R2783). No
+`display`), so no checked node carries an adjustment any more (R2783). MIR lowering
+types each of those operations by its own result, as upstream types each
+op, rather than by the value it applies to (R2784). No
 program's behavior depends on
 where the facts are kept. The supported CPU surface includes
 exact numeric literals, type/value/origin generics and heterogeneous packs,

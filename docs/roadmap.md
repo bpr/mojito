@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2828**.
+Next free ID: **R2829**.
 
 ## Ordered Work
 
@@ -10504,21 +10504,27 @@ new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
-- [ ] **R2784 MIR types an implicit operation by its core's type**
+- [ ] **R2828 MIR reads a wrapper's call facts off its core**
 
-  `Node::ty` reads `Node::core`'s checked type, so a conversion's node
-  answers its source's type, and `expr_unconverted` lowers the core of
-  whatever node it is given. Upstream types each op by its own result.
-  - The lever (§C2o, slice S5): `Node::ty` returns the node's own type,
-    and each caller that meant the source asks for `unconverted()` or
-    `core()` by name.
-  - About 110 `.ty()` calls in `crates/mojito-mir/src`, audited by the
-    `emit-mir` sweep.
-  - Delete the forwarding notes in `docs/implicit-operations-plan.md` and
-    in `Node::ty`'s doc.
-  - Plan: `R2784-mir-types-an-implicit-operation-by-plan.md` (repository root).
-  - Depends on R2783.
-  - Model: Opus, Planned.
+  Thirteen `Node` facts in `crates/mojito-mir/src/mir/facts.rs` answer
+  for `Node::core`, not the node they are asked of, so a conversion's
+  handle reports its source's callee, contract, and result convention.
+  Upstream, a conversion is its own call, with its own contract and
+  result convention.
+  - The facts: `transfer_verdict`, `selected_callee`, `call_contract`,
+    `subscript_write_back`, `subscript_store`, `reference_places`,
+    `interior_invalidations`, `recorded_value`, `param_literal_target`,
+    `field_ref`, `resolved_callable`, `result_convention`, and
+    `is_construction`.
+  - The lever: each answers its own node, and a caller that meant the
+    operand asks for `core()` or `unconverted()` by name, as R2784 did
+    for `Node::ty`.
+  - First step: a census like R2784's (`target/probes/R2784/census.sh`,
+    an env-gated `#[track_caller]` log of each fact asked of a wrapper),
+    to find the callers that get one; the `emit-mir` sweep alone is
+    masked by register types.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2826 MIR computes a lifted expression in place where an
   ordinary operand takes it, where upstream reads its parameter constant**

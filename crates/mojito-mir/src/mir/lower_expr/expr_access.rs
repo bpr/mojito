@@ -1,4 +1,4 @@
-//! Member, subscript, slice, and variant-projection arms of `expr_unconverted`.
+//! Member, subscript, slice, and variant-projection arms of `expr_op`.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;

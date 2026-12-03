@@ -172,7 +172,12 @@ impl<'a> Flatten<'a> {
         }
         let (cond, lhs) = if value_result {
             let ra = self.tested_operand(tested);
-            let ty = self.f.reg_types.get(&ra.0).cloned().or_else(|| tested.ty());
+            let ty = self
+                .f
+                .reg_types
+                .get(&ra.0)
+                .cloned()
+                .or_else(|| tested_source(tested).ty());
             if ty
                 .as_ref()
                 .is_some_and(|ty| ScalarConversion::Bool.casts_from(ty))
@@ -307,7 +312,12 @@ impl<'a> Flatten<'a> {
         b: Node<'a>,
     ) -> Reg {
         let ra = self.tested_operand(a);
-        let ty = self.f.reg_types.get(&ra.0).cloned().or_else(|| a.ty());
+        let ty = self
+            .f
+            .reg_types
+            .get(&ra.0)
+            .cloned()
+            .or_else(|| tested_source(a).ty());
         let (held, cond) = self.hold_tested_operand((a, truthiness), ra, ty.as_ref());
         let result = self.fresh_var();
         // Each arm moves its operand into the result slot and puts that
@@ -361,12 +371,12 @@ impl<'a> Flatten<'a> {
     /// upstream's `emitAndOr` tests the left operand before converting it
     /// to the result's type ([`Self::convert_tested`]).
     fn tested_operand(&mut self, a: Node<'a>) -> Reg {
-        let value = match a.literal_materialization() {
-            Some((_, literal)) => self.expr_with_adjustments(literal),
-            None if a.conversion().is_some() => self.expr_unconverted(a),
-            None => return self.expr(a),
-        };
-        if let Some(ty) = a.ty() {
+        if !converts_left_operand(a) {
+            return self.expr(a);
+        }
+        let source = tested_source(a);
+        let value = self.expr_with_adjustments(source);
+        if let Some(ty) = source.ty() {
             self.f.reg_types.entry(value.0).or_insert(ty);
         }
         value
@@ -435,7 +445,10 @@ impl<'a> Flatten<'a> {
             )
             .0
         };
-        (held, self.truthiness_test(a, truthiness, read))
+        (
+            held,
+            self.truthiness_test(tested_source(a), truthiness, read),
+        )
     }
 
     /// Move `a`'s value out of `held`, the slot holding it, of type `ty`.
@@ -1578,6 +1591,15 @@ fn is_field_chain(node: Node<'_>) -> bool {
 /// a recorded implicit conversion.
 fn converts_left_operand(a: Node<'_>) -> bool {
     a.literal_materialization().is_some() || a.conversion().is_some()
+}
+
+/// Left operand `a` of `a and b` / `a or b` at its own type, before its
+/// conversion to the result's type: the literal its materialization
+/// takes, else the source of its `@implicit` conversion, else itself. It
+/// is the value upstream's `emitAndOr` tests.
+fn tested_source(a: Node<'_>) -> Node<'_> {
+    a.literal_materialization()
+        .map_or_else(|| a.unconverted(), |(_, literal)| literal)
 }
 
 /// The then and else arms of `a and b` / `a or b`, from the arm yielding

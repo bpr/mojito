@@ -3257,10 +3257,11 @@ operator, a subscript, a display, and a function or method named as a
 value (`CheckedOp::callee`), `implicit_ops`,
 `implicit_node`,
 `apply_spelled`, `parameter_layout`, and `Signatures`). MIR lowers an
-implicit operation by its op; until the facts left on its operand are
-ops of their own (`docs/implicit-operations-plan.md`), a wrapper's MIR
-handle reads its operand's remaining adjustments and checked type
-(`Node::core`). A temporary's slot is no op MIR lowers on its own: its
+implicit operation by its op, and a wrapper's MIR handle answers its own
+checked type, as upstream types each op by its result (`Node::ty`); a
+consumer that means the operand's type asks for the operand
+(`Node::unconverted`, `Node::core`). The call facts a wrapper's handle
+still reads off its core are R2828's. A temporary's slot is no op MIR lowers on its own: its
 consumer stores the value there, so MIR's handle of the slot's node is its
 operand's carrying the slot (`Node::new`, `Node::materialized`). An occurrence the check emitted no node or op for is an
 `InvariantViolation` naming the first one, never a placeholder in the
@@ -3363,7 +3364,7 @@ methods, and the loans and capture accesses that also need the function being
 lowered are `Flatten` methods taking one (`mir/facts.rs`). `Flatten::expr`, its adjustments, `reference_handle`, the place
 lowerers, the compile-time argument slots, and the call-site argument,
 receiver, anchor, and invalidation lowering take a handle and read operands
-off it, and so does every expression family `expr_unconverted` dispatches
+off it, and so does every expression family `expr_op` dispatches
 to, the call family's callee (`Node::callee`), receiver, arguments,
 keywords, and compile-time arguments included, and so does statement
 lowering: a binding's value, a store's place and value, an augmented
