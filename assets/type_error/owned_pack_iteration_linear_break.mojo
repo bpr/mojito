@@ -1,7 +1,7 @@
-# Owned iteration over a variadic pack still forwards linear elements (there is
-# no library iterator involved), so the escape guard remains the rejection for
-# an abandoning exit.
-# expect: residual elements would require explicit destruction (close Conn)
+# A transfer of a variadic pack iterates it through `VariadicList`'s borrowed
+# `__iter__`, as the pin does, so a `var` target copies each element, which a
+# linear element cannot be.
+# expect: 'Conn' for parameter 'loop item' does not conform to trait 'ImplicitlyCopyable'
 @explicit_destroy("close Conn")
 struct Conn(Movable, Deinitable where False):
     var id: Int

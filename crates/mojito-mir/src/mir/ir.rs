@@ -809,7 +809,6 @@ pub fn instruction_regs_mut(instruction: &mut MirInstr) -> Vec<&mut Reg> {
         | MirInstr::DeclareVar { .. }
         | MirInstr::DropVar { .. }
         | MirInstr::ConsumeVar { .. }
-        | MirInstr::GetIter { .. }
         | MirInstr::Unsupported(_)
         | MirInstr::ComptimeAssert { .. } => {}
         MirInstr::If { .. }
@@ -832,9 +831,7 @@ pub fn instruction_regs_mut(instruction: &mut MirInstr) -> Vec<&mut Reg> {
         | MirInstr::ConstructType { dest, .. }
         | MirInstr::ParamListAddress { dest, .. }
         | MirInstr::IsRunInComptimeInterpreter { dest }
-        | MirInstr::SourceLoc { dest, .. }
-        | MirInstr::HasNext { dest, .. }
-        | MirInstr::Next { dest, .. } => out.push(dest),
+        | MirInstr::SourceLoc { dest, .. } => out.push(dest),
         MirInstr::MaterializeLiteral { dest, value, .. }
         | MirInstr::ScalarCast { dest, value, .. }
         | MirInstr::BuiltinCast { dest, value }
@@ -1084,8 +1081,6 @@ pub fn instruction_slots(instruction: &MirInstr) -> Vec<VarId> {
         | MirInstr::DeclareVar { var }
         | MirInstr::DropVar { var, .. }
         | MirInstr::ConsumeVar { var } => out.push(*var),
-        MirInstr::GetIter { source, dest, .. } => out.extend([*source, *dest]),
-        MirInstr::HasNext { iter, .. } | MirInstr::Next { iter, .. } => out.push(*iter),
         MirInstr::Try { error, .. } => out.extend(*error),
         _ => {}
     }
@@ -1137,11 +1132,6 @@ pub fn for_each_instruction_slot_mut(
         | MirInstr::DeclareVar { var }
         | MirInstr::DropVar { var, .. }
         | MirInstr::ConsumeVar { var } => visit(var),
-        MirInstr::GetIter { source, dest, .. } => {
-            visit(source);
-            visit(dest);
-        }
-        MirInstr::HasNext { iter, .. } | MirInstr::Next { iter, .. } => visit(iter),
         MirInstr::Try {
             error: Some(error), ..
         } => visit(error),
@@ -3003,31 +2993,6 @@ pub enum MirInstr {
     /// lowering-time `panic!` — so a backend can report a clean error instead of
     /// crashing on an otherwise-valid program.
     Unsupported(String),
-    /// Iterator protocol over compiler-private iterator storage (a runtime
-    /// pack, an owned `VariadicList`, or a compile-time list): start
-    /// iterating `source` in `dest`. When `source == dest` the storage is
-    /// iterated in place; a borrowed source holds a reference, which `dest`
-    /// reads through. A nominal iterable calls its `__iter__` instead, as an
-    /// ordinary method call, as upstream's `emitForStmt` does.
-    GetIter {
-        source: VarId,
-        dest: VarId,
-    },
-    /// Iterator protocol over compiler-private iterator storage (a runtime
-    /// pack or a compile-time list): read whether the iterator variable `iter`
-    /// yields another element into `dest` (a `Bool`) — a pure read. Nominal
-    /// iterators call their raising `__next__` instead.
-    HasNext {
-        dest: Reg,
-        iter: VarId,
-    },
-    /// Iterator protocol over compiler-private iterator storage: bind the
-    /// current element into `dest` and advance the iterator variable `iter`
-    /// in place (a mutating read).
-    Next {
-        dest: Reg,
-        iter: VarId,
-    },
 }
 
 /// An instruction is sized for its common variants: the places and subscript
@@ -3311,9 +3276,6 @@ impl MirInstr {
             | Self::MarkDestroyed { .. }
             | Self::DropPlace { .. }
             | Self::Unsupported(_)
-            | Self::GetIter { .. }
-            | Self::HasNext { .. }
-            | Self::Next { .. }
             | Self::Atomic { .. }
             | Self::ExternalCall { .. } => false,
         }

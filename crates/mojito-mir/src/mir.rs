@@ -5756,24 +5756,6 @@ fn close_register_types(
                         _ => None,
                     }),
                 )),
-                MirInstr::HasNext { dest, .. } => Some((dest, Some(Ty::bool()))),
-                MirInstr::Next { dest, .. } => {
-                    // Compiler-private storage has no call contract, so the
-                    // element type comes from the slot the element binds.
-                    let result = block.instrs.iter().find_map(|candidate| match candidate {
-                        MirInstr::DefVar {
-                            src,
-                            binding_ty: Some(ty),
-                            ..
-                        } if src == dest => Some(ty.clone()),
-                        MirInstr::DefVar { src, var, .. } if src == dest => {
-                            var_tys.get(var).cloned()
-                        }
-                        MirInstr::Store { place, src } if src == dest => place.ty.clone(),
-                        _ => None,
-                    });
-                    Some((dest, result))
-                }
                 MirInstr::EstablishLoans { marker, .. }
                 | MirInstr::InvalidateInteriors { marker, .. } => Some((marker, Some(Ty::none()))),
                 _ => None,

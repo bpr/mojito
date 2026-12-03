@@ -128,36 +128,17 @@ pub enum HirInstr {
     /// other use is `GetIter` before the loop), so ASAP-drop does not destroy it
     /// while a borrowing iterator still refers to its storage.
     KeepAlive(VarId),
-    /// Iterator protocol: normalize the iterable in `source` to an *iterator* in
-    /// `dest` — for a nominal iterable, `dest = source.__iter__()`. When
-    /// `source == dest` the iterable is normalized in place (a concrete borrowed
-    /// place, or compiler-private storage that iterates in place, a no-op). When
-    /// they differ, `source` retains the live iterable (kept in its own slot and
-    /// dropped after the loop) so a borrowing iterator does not clobber its only
-    /// owner. Emitted once before the loop header.
+    /// Iterator protocol: `dest = source.__iter__()`, the iterable in
+    /// `source` normalized to the *iterator* in `dest`. `source` retains the
+    /// live iterable (kept in its own slot and dropped after the loop) so a
+    /// borrowing iterator does not clobber its only owner. Emitted once
+    /// before the loop header.
     GetIter {
         source: VarId,
         dest: VarId,
         protocol: mojito_checked::checked::IterationProtocol,
     },
-    /// Iterator protocol over compiler-private iterator storage (a runtime pack
-    /// or a compile-time list): `dest = whether `iter` yields another element`
-    /// (a `Bool`), a pure read of the iterator's state. `iter`/`dest` are
-    /// variable slots so both IRs and the backend address them uniformly. A
-    /// borrowed runtime pack yields element references, and MIR indexes it
-    /// in place rather than advancing a consuming iterator.
-    HasNext { iter: VarId, dest: VarId },
-    /// Iterator protocol over compiler-private iterator storage: `raw =
-    /// iter.next()` — retain the element in a compiler-owned slot and advance
-    /// `iter` in place. The successful body adapts `raw` to the source loop
-    /// target with [`HirInstr::BindIteration`].
-    Next {
-        iter: VarId,
-        raw: VarId,
-        /// Exact checker-resolved element type.
-        element_ty: Ty,
-    },
-    /// Nominal iterator protocol: `raw = iter.__next__()`, a call of the
+    /// Iterator protocol: `raw = iter.__next__()`, a call of the
     /// typed-raising `__next__` whose error leaves through the enclosing
     /// [`HirInstr::Try`], as upstream's `emitForStmt` calls it inside a
     /// `lit.try` whose handler leaves the loop.
@@ -1885,10 +1866,9 @@ impl Lower {
 
     /// `for x in it: body else: orelse` — a while-shaped loop driving the
     /// iterator protocol: the iterable is evaluated once into an iterator
-    /// slot before the loop. The loop body calls a nominal iterator's
-    /// raising `__next__` in a `try` whose handler runs `orelse` and
-    /// breaks; over compiler-private storage it tests `has_next` and
-    /// advances with `next`. It then binds the loop variable.
+    /// slot before the loop. The loop body calls the iterator's raising
+    /// `__next__` in a `try` whose handler runs `orelse` and breaks, then
+    /// binds the loop variable.
     fn for_loop(&mut self, s: &CheckedStmt) {
         let CheckedStmtOp::For {
             var,
@@ -1922,15 +1902,11 @@ impl Lower {
         // `Bind`-bound owned temporary: a borrowing `__iter__` must not
         // clobber the source the iterator still refers to, and an owned
         // one (`__iter__(var self)`) consumes the source, whose slot is
-        // empty from then on. Only an iterable with no `prepare`, already
-        // compiler-private iterator storage, normalizes in place.
-        // A `BorrowIter`'d source (borrowed origin present) is a loan of
+        // empty from then on. A `BorrowIter`'d source (borrowed origin present) is a loan of
         // storage owned elsewhere; only a `Bind`'d borrowed temporary that
         // the iterator may refer to is kept alive and dropped by the loop.
         let borrowed = protocol.borrowed_origin.is_some();
-        let split_source = borrowed || protocol.prepare.is_some();
-        let loop_owns_source = split_source
-            && !borrowed
+        let loop_owns_source = !borrowed
             && protocol.source_retained
             && protocol.mode == mojito_checked::checked::IterationMode::Borrowed;
         if let Some(origin) = protocol.borrowed_origin.clone() {
@@ -1951,13 +1927,8 @@ impl Lower {
                 invalidations: Vec::new(),
             });
         }
-        let iter_var = if split_source {
-            self.var(&format!("$iterobj{}", self.vars.len()))
-        } else {
-            it_var
-        };
-        // Normalize the iterable to an iterator (a user struct's `__iter__`;
-        // a no-op only for compiler-private iterator storage).
+        let iter_var = self.var(&format!("$iterobj{}", self.vars.len()));
+        // Normalize the iterable to an iterator with its `__iter__`.
         self.push(HirInstr::GetIter {
             source: it_var,
             dest: iter_var,
@@ -1980,52 +1951,31 @@ impl Lower {
         let body = self.region(|this| {
             // The loop variable is out of scope in the `else` body.
             let scope = this.scopes.pop();
-            if let Some(error) = protocol.exhaustion.clone() {
-                // A nominal typed-raising iterator calls `__next__` in a
-                // `try` whose handler leaves the loop through its `else`, as
-                // upstream's `emitForStmt` does.
-                let call = *protocol
-                    .next
-                    .clone()
-                    .expect("raising iterator has checked __next__ contract");
-                let body = this.region(|this| {
-                    this.push(HirInstr::CallNext {
-                        iter: iter_var,
-                        raw: raw_var,
-                        call,
-                        error,
-                        element_ty: binding_plan.yielded_ty.clone(),
-                    });
-                    Terminator::TryYield
-                });
-                let except = HirExcept {
-                    binding: None,
-                    slot: None,
-                    body: this.loop_exit(label, orelse.as_deref()),
-                };
-                this.push(HirInstr::Try {
-                    body,
-                    except: Some(except),
-                    orelse: None,
-                    finalbody: None,
-                });
-                this.scopes.extend(scope);
-            } else {
-                // Compiler-private storage tests `HasNext` and advances with
-                // `Next` after.
-                let has_next = this.var(&format!("$hasnext{}", this.vars.len()));
-                this.push(HirInstr::HasNext {
-                    iter: iter_var,
-                    dest: has_next,
-                });
-                this.loop_test(HirCond::Slot(has_next), label, orelse.as_deref());
-                this.scopes.extend(scope);
-                this.push(HirInstr::Next {
+            // The typed-raising `__next__` is called in a `try` whose
+            // handler leaves the loop through its `else`, as upstream's
+            // `emitForStmt` does.
+            let advance = this.region(|this| {
+                this.push(HirInstr::CallNext {
                     iter: iter_var,
                     raw: raw_var,
+                    call: (*protocol.next).clone(),
+                    error: protocol.exhaustion.clone(),
                     element_ty: binding_plan.yielded_ty.clone(),
                 });
-            }
+                Terminator::TryYield
+            });
+            let except = HirExcept {
+                binding: None,
+                slot: None,
+                body: this.loop_exit(label, orelse.as_deref()),
+            };
+            this.push(HirInstr::Try {
+                body: advance,
+                except: Some(except),
+                orelse: None,
+                finalbody: None,
+            });
+            this.scopes.extend(scope);
             this.push(HirInstr::BindIteration {
                 raw: raw_var,
                 dest: v,

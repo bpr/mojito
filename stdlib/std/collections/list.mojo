@@ -208,10 +208,17 @@ struct List[T: AnyType](
     def __init__(
         out self, var *values: Self.T, __list_literal__: NoneType
     ) where conforms_to(Self.T, Movable):
-        self._storage = alloc(Layout[Self.T](count=4))
-        self._len = 0
-        for var value in values^:
-            self.append(value^)
+        var length = len(values)
+        self = Self(capacity=length)
+
+        # Transfer all of the elements into the List.
+        def init_elt(idx: Int, var elt: Self.T) {ref}:
+            self.unsafe_ptr().unsafe_offset(idx).unsafe_write(elt^)
+
+        values^.consume_elements(init_elt)
+
+        # Remember how many values we have.
+        self._len = length
 
     # Upstream's clause, `where conforms_to(IterableType.IteratorType[
     # origin_of(iterable)].Element, Copyable)`, takes a projection subject

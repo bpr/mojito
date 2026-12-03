@@ -130,9 +130,6 @@ pub(super) fn verify_instruction(
         | MirInstr::MakeVariant { .. }
         | MirInstr::MakeClosure { .. }
         | MirInstr::BinOp { .. } => verify_value_instruction(&cx, instruction, errors),
-        MirInstr::GetIter { .. } | MirInstr::Next { .. } => {
-            verify_iteration_instruction(&cx, instruction, errors);
-        }
         MirInstr::Index { .. } | MirInstr::MultiIndex { .. } | MirInstr::MultiSet { .. } => {
             verify_subscript_instruction(&cx, instruction, errors);
         }

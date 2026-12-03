@@ -2332,8 +2332,7 @@ through retained-template residue: function values/indirect calls,
 overloaded generic names, generic methods, comptime-class inferred calls,
 open instantiations, conflicting unrolled occurrences, and abstract-body
 pre-checks. Its verification witnesses live in `mir::verify`:
-`verify_iterator_result_adapter`, the `GetIter` undeclared-prepare
-tolerance, the subscript abstract-target tolerance, the `MethodCall`
+`verify_iterator_result_adapter`, the subscript abstract-target tolerance, the `MethodCall`
 abstract-`__next__` adapter symmetry, `CallIndirect`'s callable-contract
 validation, and the direct-`Call` undeclared-callee tolerance — the set the
 backend-ready MIR checkpoint re-confirms before freezing the schema.
@@ -5009,8 +5008,8 @@ user-struct iterable records the *whole* source place — and HIR `BorrowIter`
 preserves that place instead of invoking its value copy lifecycle. MIR always
 binds the retained source as a genuine reference (`MakeRef` into a
 `TyKind::Ref`-typed retained-source slot; a borrowed `__iter__(ref self)` re-roots
-at the source, so the handle is read only by `GetIter` and dropped afterward
-as a no-op) and normalizes the iterator into a distinct iterator-object slot.
+at the source, so the handle is read only by the `__iter__` call and dropped
+afterward as a no-op) and normalizes the iterator into a distinct iterator-object slot.
 Whole-source versus interior borrowing is expressed only as loan granularity:
 `EstablishLoans` carries either a whole-place shared loan or an interior
 `element` generation, re-established on the long-lived iterator-object slot so
@@ -5116,11 +5115,11 @@ upstream's `LowerSemanticCF` splices the `lit.loop`'s `else` region in place
 of `lit.loop.break.else`.
 
 A nonraising `__next__` has no loop shape: the checker rejects it with upstream's
-`__has_next__` diagnostic, and only compiler-private carriers (the CTFE
-`ComptimeList` and an owned `VariadicList`, which `for var v in xs^` moves
-each element out of where the pin copies, R32) test `has_next` before a
-method-free `next`. A borrowed loop over a homogeneous collector is an
-ordinary nominal loop over its `VariadicList`, yielding element references.
+`__has_next__` diagnostic. A loop over a homogeneous collector is an
+ordinary nominal loop over its `VariadicList`, yielding element references;
+a transfer of one (`for var v in xs^`) borrows it too, since `VariadicList`
+declares no `__iter__(var self)`, so a `var` target copies each element, as
+the pin's does.
 For a concrete borrowed List, Set, or Dict place, the preheader carries its
 checked interior origin through `BorrowIter`; `for ref` binds the protocol's
 yielded reference handles directly — the former List-only indexed-place
@@ -5611,9 +5610,7 @@ source and the loop's loan is that place. A generic bound's
 resolved at the loop site (`Checker::resolve_iterator_origin`), and stays
 symbolic in a generic body, which the elaborator substitutes like any slot
 type. `mir::verify` rejects
-a `UseVar` or `DropVar` slot with no type. Only compiler-private storage,
-which iterates itself, starts with `GetIter`, its slot typed as the
-storage.
+a `UseVar` or `DropVar` slot with no type.
 
 A struct's compile-time value members ride beside them:
 `MirStructDeclaration.associated_values` holds each member's value as a
@@ -5788,8 +5785,6 @@ MakeSimd
 Try
 Drop
 DropVar
-HasNext
-Next
 Unsupported
 ```
 
@@ -7105,9 +7100,9 @@ therefore reject the second iteration's attempted move.
 Borrowed iteration, and consuming iteration for a type with `__iter__(var self)`,
 first call the checker-selected nominal `__iter__` once, as upstream's
 `emitForStmt` does; the checker rejects an `__iter__` whose result is not
-itself an iterator, as the pin does, so `GetIter` names at most one. Every
+itself an iterator, as the pin does, so the loop names at most one. Every
 borrowed source is retained in its own slot — statement loops and comprehension
-clauses share the rule — and `GetIter` writes the normalized iterator into a
+clauses share the rule — and `__iter__` writes the normalized iterator into a
 distinct iterator-object slot, so the source stays live in its own slot through
 the loop rather than being overwritten during normalization. Whether the loop
 keeps that source alive is the checked `IterationProtocol::source_retained`
@@ -7115,7 +7110,7 @@ fact: the normalized iterator may refer to its source only when its declaration
 binds an `Origin`/`OriginSet` parameter, holds a reference or pointer field, or
 its `__next__` returns a reference. When it cannot, nothing extends the
 source's lifetime and ASAP destruction runs its `__deinit__` right after
-`GetIter`, as upstream does. Otherwise a borrowed **temporary** — the only
+the `__iter__` call, as upstream does. Otherwise a borrowed **temporary** — the only
 owner of its storage — is `Bind`-bound and kept live by a `KeepAlive` liveness
 anchor at the loop exit, then destroyed exactly once after the loop. A borrowed
 **named** source is instead `MakeRef`-bound (a genuine reference, no copy) and
@@ -7123,10 +7118,12 @@ its dependency is recorded as a loan — a whole-place shared loan, or an
 interior `element` generation for a concrete collection place — re-established
 on the long-lived iterator-object slot: the loan keeps the source live through
 the loop (no `KeepAlive` needed) and rejects conflicting mutation of the source
-during iteration; the reference slot is read only by `GetIter` and dropped
-afterward as a no-op. Owned iteration keeps the
-single slot: `__iter__(var self)` consumes the source into the iterator.
-The checker selects it for a `^` transfer, and for a temporary (no place
+during iteration; the reference slot is read only by the `__iter__` call and
+dropped afterward as a no-op. Owned iteration's `__iter__(var self)`
+consumes the source into the iterator.
+The checker selects it for a `^` transfer of a type declaring it (a
+transfer of any other type iterates through its borrowed `__iter__`, as
+the pin's does), and for a temporary (no place
 expression) of a struct declaring it whenever its owned protocol applies, as
 the pin's `__iter__` call on an rvalue selects the consuming overload, else
 for a temporary whose borrowed `__iter__` does not apply
@@ -7138,10 +7135,9 @@ which writes the mutated iterator back, inside a `try` whose handler leaves
 the loop once it raises `StopIteration`; a generic `Iterable` bound takes the same path through the
 `Iterator.__next__` requirement, and a named source of a parameter
 type is borrowed in place as a nominal one is, not copied into the loop. Bundled Range/list/set/dict iterators
-and concrete user iterators use that nominal path. `HasNext`/`Next` serve only
-the method-free fallbacks: the CTFE-only `ComptimeList` carrier and the
-compiler-private heterogeneous runtime-pack carrier; public `Tuple` values are
-nominal and do not use that fallback.
+and concrete user iterators use that nominal path, and no loop takes any
+other: the checker's protocol always names an `__iter__` and a `__next__`,
+and a checker without the linked library rejects iterating a collection.
 
 Borrowed concrete List, Set, and Dict place iteration retains an `element`
 interior-origin loan for the live iterator. For List, nonstructural replacement
@@ -7798,8 +7794,8 @@ current Mojo:
   the first statement runs.
 
 - Lowering emits no drops of its own, as upstream's destructor insertion
-  owns every destroy. A loop's iterator slot is defined by its `GetIter`
-  and dies on every exit edge, `break` included, where it is dropped once.
+  owns every destroy. A loop's iterator slot is defined by its `__iter__`
+  call and dies on every exit edge, `break` included, where it is dropped once.
   A `DropVar` or `ConsumeVar` already in the input is the slot's teardown:
   it is live up to it and dead after it, so the pass splices no second drop
   and running it over elaborated MIR changes nothing.
@@ -8459,8 +8455,7 @@ point where a slot declared in a loop is uninitialized again.
   private `structured_back_edges` counts them), a place's field projection
   one `struct.gep` (a read-modify-write's store reusing its read's), a
   raising body two, a `try` four beside its parts (a `for` loop's `try`
-  around its `__next__` call among them), and an `iter.init`, which starts
-  compiler-private storage, nothing; each other instruction costs one. A loop's
+  around its `__next__` call among them); each other instruction costs one. A loop's
   `__iter__` and `__next__` are ordinary calls, priced as the bodies this
   pass splices for them before it measures the caller. Upstream measures
   a callee right after splicing its own callees, running no pipeline in
@@ -8555,8 +8550,7 @@ point where a slot declared in a loop is uninitialized again.
   `value.copy` of the loaded register (the private
   `copy_bound_parameters`, taking a fresh callee register), which
   `name_constructors` then names the instantiated type's `__copyinit__`
-  as it names any copy; an `iter.init` over one, compiler-private
-  storage, iterates the caller's slot, and a loan's interior of one is an interior of that slot; a
+  as it names any copy, and a loan's interior of one is an interior of that slot; a
   parameter bound so that the callee names it otherwise as a slot keeps
   the call, a shape lowering never emits, since a `for` iterates a slot of
   its own. In a wrapped body every return, at any depth, is a

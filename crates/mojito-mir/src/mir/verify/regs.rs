@@ -69,9 +69,7 @@ pub fn instruction_result_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
         | MirInstr::VariantGet { dest, .. }
         | MirInstr::VariantSet { dest, .. }
         | MirInstr::VariantTake { dest, .. }
-        | MirInstr::VariantReplace { dest, .. }
-        | MirInstr::HasNext { dest, .. }
-        | MirInstr::Next { dest, .. } => out.push(*dest),
+        | MirInstr::VariantReplace { dest, .. } => out.push(*dest),
         MirInstr::EstablishLoans { marker, .. } | MirInstr::InvalidateInteriors { marker, .. } => {
             out.push(*marker);
         }
@@ -335,9 +333,6 @@ pub fn instruction_operand_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
         | MirInstr::DeclareVar { .. }
         | MirInstr::DropVar { .. }
         | MirInstr::ConsumeVar { .. }
-        | MirInstr::GetIter { .. }
-        | MirInstr::HasNext { .. }
-        | MirInstr::Next { .. }
         | MirInstr::Unsupported(_)
         | MirInstr::Try { .. }
         | MirInstr::ComptimeIf { .. }

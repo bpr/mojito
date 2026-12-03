@@ -151,14 +151,6 @@ stepped through only by a dereferencing segment.
 | `variant.replace` | `VariantReplace` | Replace a Variant payload, moving the new one in, and return the old payload |
 | `simd.make` | `MakeSimd` | Construct or splat a SIMD value |
 
-### Iteration
-
-| Mnemonic | MIR operation | Purpose |
-|---|---|---|
-| `iter.init` | `GetIter` | Start iterating compiler-private iterator storage |
-| `iter.has_next` | `HasNext` | Test compiler-private iterator storage for another element |
-| `iter.next` | `Next` | Advance compiler-private iterator storage |
-
 ### Exceptions and structured regions
 
 | Mnemonic | MIR operation | Purpose |
@@ -800,71 +792,25 @@ Constructs a SIMD value with the specified element type and width. Supplying one
 element splats it across all lanes; otherwise the element count must match the
 width. Scalar aliases can also lower through this operation with width one.
 
-## Iteration Instructions
+## Iteration
 
-The iterator instructions mutate a variable slot because nominal iterator
-structs carry iteration state. For consuming `for var item in collection^`, the
-source has already moved into this slot; producing the next element transfers it
-to the loop binding and leaves the slot owning only the residual iterator.
-Concrete borrowed List, Set, and Dict place iteration first uses ordinary place-load
-and loan instructions to retain the live source's `element` interior generation.
-That is a checked concrete bridge, not a VM inference of the current generic
-`IteratorType[origin]` contract.
-
-### `iter.init` — Start Compiler-Private Iteration
-
-```text
-iter.init { source: $source, dest: $iterator }
-```
-
-Starts iterating compiler-private storage, which iterates itself: a runtime
-pack, an owned `VariadicList`, or a CTFE compile-time list. When `$source`
-and `$iterator` are one slot the storage is iterated in place; a borrowed
-source holds a reference, which the iterator slot reads through. A nominal
-iterable is no `iter.init`: MIR calls its checker-selected `__iter__` as an
-ordinary `call.method`, with its error region when it raises, as upstream's
-`emitForStmt` does, and stores the iterator into a slot of its own; an
-owned `__iter__(var self)` takes the source moved into its receiver.
-Bundled ranges and collections take this same path as concrete user
-structs.
-
-A typed-raising iterator has no `iter.*` advance either: a `for` loop calls
-its `__next__(mut self)` as a raising `call.method` on the iterator slot,
-which writes the final receiver back, inside a `try` whose handler runs the
-loop's `else` body and breaks, as upstream's `emitForStmt` does. The `try`
-body stores the element into the loop's `$yield` slot, so the exhausted edge,
-which raises before the store, never fills it. An abstract value-result call
-carries the verified `CopyIteratorReference` adapter, as any `call.method`
-does: the elaborator consults the selected witness's ABI and, when it
-returns `ref T`, follows the `call` of it with the referent's `ref.read`
-and lifecycle `value.copy` into the destination.
-
-### `iter.has_next` — Test Compiler-Private Iterator Storage
-
-```text
-iter.has_next %dest, $iterator
-```
-
-Writes whether `$iterator` holds another element. The operand is restricted to
-`Value::ComptimeList` while the VM is running in CTFE mode and private
-`Value::Tuple` runtime-pack storage an owned loop (`for v in xs^`) consumes;
-every nominal iterator, generic or concrete, advances through its raising
-`__next__` call instead, and a borrowed loop over a runtime pack indexes it in place through
-`ref.make` with no `iter.*` instruction. A public Tuple is a nominal struct
-and cannot reach either path.
-
-### `iter.next` — Advance Compiler-Private Iterator Storage
-
-```text
-iter.next %dest, $iterator
-```
-
-Removes the first element of the CTFE-only `Value::ComptimeList` or an owned
-loop's private runtime-pack `Value::Tuple` in `$iterator` and writes it to
-`%dest`.
-
-Calling this instruction when no element remains is invalid; the generated loop
-tests `iter.has_next` first.
+A `for` loop has no instruction of its own, as upstream's `emitForStmt`
+emits none. MIR calls the iterable's checker-selected `__iter__` as an
+ordinary `call` (its error region when it raises) and stores the iterator
+in a slot of its own; an owned `__iter__(var self)` takes the source moved
+into its receiver. Each time round it calls the iterator's
+`__next__(mut self)` as a raising `call`, which writes the final receiver
+back, inside a `try` whose handler runs the loop's `else` body and breaks.
+The `try` body stores the element into the loop's `$yield` slot, so the
+exhausted edge, which raises before the store, never fills it. An abstract
+value-result call carries the verified `CopyIteratorReference` adapter: the
+elaborator consults the selected witness's ABI and, when it returns
+`ref T`, follows the `call` of it with the referent's `ref.read` and
+lifecycle `value.copy` into the destination. A homogeneous variadic
+collector iterates through `VariadicList.__iter__` like any other struct,
+and a transfer (`for var v in xs^`) of a type declaring no
+`__iter__(var self)` iterates through its borrowed `__iter__`, as the pin's
+does.
 
 ## Exceptions and Structured Regions
 

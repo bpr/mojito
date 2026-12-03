@@ -381,38 +381,6 @@ impl FnLowering<'_> {
         call.get_result(ctx)
     }
 
-    /// `llvm.memset.p{d}.i64(dest, 0, len, volatile=false)`: zero storage.
-    /// Droppable variable slots zero at entry so a flag-guarded drop or
-    /// release path never reads undefined bytes, and the intrinsic use keeps
-    /// mem2reg from promoting a slot whose stores sit in since-pruned blocks.
-    pub(super) fn mem_zero(&mut self, ctx: &mut Context, dest: Value, len: u64) {
-        if len == 0 {
-            return;
-        }
-        let ptr_ty = dest.get_type(ctx);
-        let i8_ty: TypeHandle = IntegerType::get(ctx, 8, Signedness::Signless).into();
-        let i64_ty: TypeHandle = IntegerType::get(ctx, 64, Signedness::Signless).into();
-        let i1_ty: TypeHandle = IntegerType::get(ctx, 1, Signedness::Signless).into();
-        let void = VoidType::get(ctx).to_handle();
-        let fn_ty = FuncType::get(ctx, void, vec![ptr_ty, i8_ty, i64_ty, i1_ty], false);
-        let i8_int = IntegerType::get(ctx, 8, Signedness::Signless);
-        let zero_attr = IntegerAttr::new(i8_int, APInt::from_u64(0, bw(8)));
-        let zero = ConstantOp::new(ctx, Box::new(zero_attr));
-        self.append(ctx, zero.get_operation(), None);
-        let len_value = self.uint_constant(ctx, len);
-        let volatile = self.bool_constant(ctx, false);
-        let call = CallIntrinsicOp::new(
-            ctx,
-            StringAttr::new(format!(
-                "llvm.memset.p{}.i64",
-                value_address_space(ctx, dest)
-            )),
-            fn_ty,
-            vec![dest, zero.get_result(ctx), len_value, volatile],
-        );
-        self.append(ctx, call.get_operation(), None);
-    }
-
     /// `llvm.memcpy` with a runtime byte count, its overload named by each
     /// operand's address space.
     pub(super) fn mem_copy_dynamic(

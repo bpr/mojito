@@ -79,13 +79,6 @@ pub(super) fn instruction_uses<'a>(
             );
             uses
         }
-        MirInstr::HasNext { dest, iter, .. } | MirInstr::Next { dest, iter, .. } => {
-            vec![(Used::Var(*iter), *dest)]
-        }
-        // `GetIter` normalizes its source into the iterator; count the source as a
-        // use so a borrowed named source (a reference bound before the loop) stays
-        // live through the read and is not dropped before the iterator is derived.
-        MirInstr::GetIter { source, .. } => vec![(Used::Var(*source), Reg(0))],
         // A `try` reads every variable its sub-regions read, at any depth:
         // the outer liveness must treat it as one big use, so a value used
         // only inside the `try` is not dropped *before* it.
@@ -116,11 +109,10 @@ pub(super) fn place_loan_uses(place: &MirPlace, reg: Reg) -> Vec<(VarId, Reg)> {
     uses
 }
 
-/// The variable a MIR instruction writes (a `DefVar`, or the iterator a
-/// `GetIter` derives), if any.
+/// The variable a MIR instruction writes (a `DefVar`), if any.
 pub(super) const fn var_def(i: &MirInstr) -> Option<VarId> {
     match i {
-        MirInstr::DefVar { var, .. } | MirInstr::GetIter { dest: var, .. } => Some(*var),
+        MirInstr::DefVar { var, .. } => Some(*var),
         _ => None,
     }
 }

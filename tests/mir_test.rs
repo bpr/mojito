@@ -2136,10 +2136,6 @@ fn raising_iterator_lowers_to_a_typed_raising_next_call() {
         .expect("typed raising `__next__` call");
     assert_eq!(main.reg_types.get(&dest.0), Some(&Ty::int()));
     assert!(reference_result.is_none());
-    assert!(!instructions.iter().any(|instruction| matches!(
-        instruction,
-        MirInstr::HasNext { .. } | MirInstr::Next { .. }
-    )));
 }
 
 // Pins the erased machinery via the raw check_program seam; under the

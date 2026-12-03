@@ -272,8 +272,7 @@ pub const INLINE_SIZE_BOUND: usize = 32;
 /// cost there beyond its own test and body. A `try` costs four beside its
 /// parts. A `for` loop's `__iter__` and `__next__` are ordinary calls,
 /// which this pass inlines into the body before measuring it, as the pin
-/// does, and the `GetIter` that starts compiler-private storage calls
-/// nothing.
+/// does.
 ///
 /// The pin measures a callee right after splicing its own callees, before
 /// any cleanup, so the bodies spliced into `callee` since its last
@@ -3741,36 +3740,26 @@ fn rebind_blocks<'b>(
                 None => {}
             }
         }
-        // An iteration over a place-bound parameter iterates the
-        // caller's slot, and a loan's interior of the parameter is an
-        // interior of that slot.
-        match instruction {
-            MirInstr::GetIter { source, .. }
-                if let Some(outer) = bound(*source)
-                    && outer.is_whole_root()
-                    && outer.through.is_none() =>
+        // A loan's interior of a place-bound parameter is an interior of
+        // the caller's slot.
+        if let MirInstr::EstablishLoans {
+            loans,
+            dest_interior,
+            ..
+        } = instruction
+        {
+            for interior in loans
+                .iter_mut()
+                .filter_map(|loan| loan.interior.as_mut())
+                .chain(dest_interior.as_mut())
             {
-                *source = outer.root;
-            }
-            MirInstr::EstablishLoans {
-                loans,
-                dest_interior,
-                ..
-            } => {
-                for interior in loans
-                    .iter_mut()
-                    .filter_map(|loan| loan.interior.as_mut())
-                    .chain(dest_interior.as_mut())
+                if let Some(outer) = bound(interior.root)
+                    && outer.is_whole_root()
+                    && outer.through.is_none()
                 {
-                    if let Some(outer) = bound(interior.root)
-                        && outer.is_whole_root()
-                        && outer.through.is_none()
-                    {
-                        interior.root = outer.root;
-                    }
+                    interior.root = outer.root;
                 }
             }
-            _ => {}
         }
         // A handle-bound parameter's places are rooted at its own slot,
         // which the instruction may name only as such a place.
@@ -3944,7 +3933,7 @@ impl CostWalk {
                 address => 1 + address,
             },
             MirInstr::DeclareVar { var } => usize::from(spliced && unpromoted(var)),
-            MirInstr::KeepAlive { .. } | MirInstr::GetIter { .. } => 0,
+            MirInstr::KeepAlive { .. } => 0,
             MirInstr::ComptimeAssert { message, .. } => usize::from(
                 spliced
                     && !matches!(message, Some(Const::Str(message)) if is_operand_verification_message(message)),

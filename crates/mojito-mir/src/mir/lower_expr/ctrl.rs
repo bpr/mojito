@@ -788,28 +788,13 @@ impl<'a> Flatten<'a> {
                 let iterator_name = format!("$compiter{}", self.vars.len());
                 let iterator = self.var(&iterator_name);
                 let iterator_ty = iter.ty();
-                let protocol = protocol.as_deref().cloned().unwrap_or_else(|| {
-                    mojito_checked::checked::IterationProtocol {
-                        mode: if matches!(iter.op(), CheckedOp::Transfer { .. }) {
-                            mojito_checked::checked::IterationMode::Owned
-                        } else {
-                            mojito_checked::checked::IterationMode::Borrowed
-                        },
-                        binding: None,
-                        borrowed_origin: None,
-                        yield_interior: Vec::new(),
-                        source_retained: true,
-                        prepare: None,
-                        prepare_raises: None,
-                        prepare_receiver: None,
-                        prepare_refined_bound: None,
-                        prepare_param_decls: Vec::new(),
-                        prepare_instantiated_args: Vec::new(),
-                        iterator_ty: iterator_ty.clone().unwrap_or_else(Ty::error),
-                        next: None,
-                        exhaustion: None,
-                    }
-                });
+                let Some(protocol) = protocol.as_deref() else {
+                    self.emit(MirInstr::Unsupported(
+                        "a comprehension clause without its checked iteration protocol reached MIR"
+                            .to_string(),
+                    ));
+                    return;
+                };
                 if let Some(origin) = &protocol.borrowed_origin {
                     let place = self.place(iter);
                     let value_ty = iterator_ty
@@ -837,19 +822,14 @@ impl<'a> Flatten<'a> {
                 }
                 // The same source/iterator-object slot split as the
                 // statement path: the iterator is a value of its own type in
-                // its own slot, so `GetIter` normalization cannot clobber the
+                // its own slot, so the `__iter__` call cannot clobber the
                 // storage (or the reference handle) a borrowing iterator
                 // still refers to, and an owned one empties the source.
                 let borrowed = protocol.borrowed_origin.is_some();
-                let split_source = borrowed || protocol.prepare.is_some();
-                let iterator_object = if split_source {
-                    let object = self.var(&format!("$compiterobj{}", self.vars.len()));
-                    self.var_types.insert(object, protocol.iterator_ty.clone());
-                    object
-                } else {
-                    iterator
-                };
-                self.normalize_iterator(iterator, iterator_object, &protocol);
+                let iterator_object = self.var(&format!("$compiterobj{}", self.vars.len()));
+                self.var_types
+                    .insert(iterator_object, protocol.iterator_ty.clone());
+                self.normalize_iterator(iterator, iterator_object, protocol);
 
                 let binding_index = plan.clauses[..index]
                     .iter()
@@ -873,12 +853,13 @@ impl<'a> Flatten<'a> {
                     this.var_types
                         .insert(raw_var, binding.plan.yielded_ty.clone());
                     let raw = (raw_var, &binding.plan.yielded_ty);
-                    match (&protocol.exhaustion, protocol.next.as_deref()) {
-                        (Some(error), Some(call)) => {
-                            this.raising_next_try(iterator_object, raw, call, error, label);
-                        }
-                        _ => this.next_or_break(iterator_object, raw, label, iter.location()),
-                    }
+                    this.raising_next_try(
+                        iterator_object,
+                        raw,
+                        &protocol.next,
+                        &protocol.exhaustion,
+                        label,
+                    );
                     this.bind_iteration_result(
                         &binding.plan,
                         raw_var,
@@ -918,8 +899,7 @@ impl<'a> Flatten<'a> {
                     results: Vec::new(),
                     body: Box::new(body),
                 });
-                if split_source
-                    && !borrowed
+                if !borrowed
                     && protocol.source_retained
                     && protocol.mode == mojito_checked::checked::IterationMode::Borrowed
                 {
@@ -1034,51 +1014,6 @@ impl<'a> Flatten<'a> {
             handler: Some(handler),
             else_args: Vec::new(),
             orelse: None,
-        });
-    }
-
-    /// A comprehension loop's step over compiler-private iterator storage:
-    /// break out of loop `label` unless `iter` has another element, then
-    /// store it into `raw`.
-    fn next_or_break(
-        &mut self,
-        iter: VarId,
-        (raw, raw_ty): (VarId, &Ty),
-        label: Option<LoopLabel>,
-        location: SourceSpan,
-    ) {
-        let has_next = self.fresh(location.clone(), Some(iter));
-        self.emit(MirInstr::HasNext {
-            dest: has_next,
-            iter,
-        });
-        self.emit(MirInstr::If {
-            results: Vec::new(),
-            cond: has_next,
-            then: Box::new(MirBlock {
-                instrs: Vec::new(),
-                term: MirTerm::Yield(Vec::new()),
-            }),
-            elifs: Vec::new(),
-            else_args: Vec::new(),
-            orelse: Box::new(MirBlock {
-                instrs: Vec::new(),
-                term: MirTerm::Break {
-                    label,
-                    values: Vec::new(),
-                },
-            }),
-        });
-        let element = self.fresh_typed(location, Some(iter), raw_ty.clone());
-        self.emit(MirInstr::Next {
-            dest: element,
-            iter,
-        });
-        self.emit(MirInstr::DefVar {
-            var: raw,
-            src: element,
-            binding_ty: Some(raw_ty.clone()),
-            in_place: false,
         });
     }
 

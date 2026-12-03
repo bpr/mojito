@@ -8,6 +8,20 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A `for` over any type calls its declared `__iter__` and `__next__`, as
+  upstream's `emitForStmt` does: the checker's compiler-private iteration
+  protocol is gone, with `iter.init`, `iter.has_next`, and `iter.next`
+  (MIR schema 1.253), the VM's and Pliron's arms for them, and a checker
+  without the linked library iterating a collection now rejects it. A
+  transfer of a type declaring no `__iter__(var self)`, `for var v in
+  xs^` over a variadic collector included, iterates through its borrowed
+  `__iter__` and copies each element, as the pin's does, so a
+  non-`ImplicitlyCopyable` element is rejected (R32). `VariadicList`
+  declares upstream's `consume_elements` and `_annihilate`, and the
+  `List`, `Set`, and `Array` literal initializers are upstream's, so a list
+  display moves each element once and may hold non-`Deinitable` elements
+  (R1613) (R2732).
+
 - Concrete MIR holds no subscript call, as upstream's `a[i]` and
   `a[i] = v` are the `kgen.call`s of `__getitem__` and `__setitem__`: the
   elaborator names every subscript read, multi-index read, and store as

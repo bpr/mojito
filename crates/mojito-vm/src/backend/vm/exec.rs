@@ -4,7 +4,6 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_ast::lang_items::LangItem;
 use mojito_mir::mir::verify::instruction_places;
 use mojito_types::types::TyKind;
 use mojito_types::types::storage_simd;
@@ -2013,75 +2012,6 @@ impl VmBackend {
                 }
                 regs[dest.0 as usize] = crate::runtime::read_at(value, place.ty.as_ref())?;
             }
-            // Iterator protocol over compiler-private storage: only VM-CTFE's
-            // explicit ComptimeList, an owned `VariadicList`, and the
-            // heterogeneous runtime-pack carrier iterate without a nominal
-            // `__iter__`, through HasNext/Next below. In place when
-            // `dest == source`; a borrowed source binds its slot to a
-            // reference, which `dest` reads through.
-            MirInstr::GetIter { source, dest } => {
-                let mut current = vars[*source as usize].clone();
-                if matches!(current, Value::Ref { .. }) {
-                    current = self.read_reference(&current, frame_id, vars)?;
-                }
-                self.forget_written(StorageRoot::Frame(frame_id.0, *dest as usize), &[]);
-                vars[*dest as usize] = current;
-            }
-            MirInstr::HasNext { dest, iter } => {
-                // Only compiler-private runtime-pack storage (a method-free
-                // tuple), an owned `VariadicList`, which `for var v in xs^`
-                // consumes, and a CTFE compile-time list iterate without a
-                // nominal `__next__`; public Tuple values are nominal structs
-                // and cannot reach this fallback. A held list is recognized
-                // by its slot's type, as it is its `Span`.
-                let held = held_variadic_list(prog, function, *iter);
-                if let Some((_, length)) = variadic_list_span(&vars[*iter as usize], held) {
-                    regs[dest.0 as usize] = Value::Bool(length > 0);
-                    return Ok(());
-                }
-                let value = &mut vars[*iter as usize];
-                let items = match value {
-                    Value::ComptimeList(items) if self.ctfe_fuel.is_some() => Some(items),
-                    Value::Tuple(items) => Some(items),
-                    _ => None,
-                };
-                let Some(items) = items else {
-                    return Err(RuntimeError::Unsupported(format!(
-                        "vm: native iterator fallback reached {}; runtime collections must use nominal __iter__",
-                        crate::runtime::type_name(&vars[*iter as usize])
-                    )));
-                };
-                regs[dest.0 as usize] = Value::Bool(!items.is_empty());
-            }
-            MirInstr::Next { dest, iter } => {
-                // An owned `VariadicList` hands on its first element and
-                // narrows its span past it, so its destructor reaches only
-                // the elements the loop has not taken.
-                let held = held_variadic_list(prog, function, *iter);
-                if let Some((elements, length)) = variadic_list_span(&vars[*iter as usize], held) {
-                    let element = self.read_reference(&elements, frame_id, vars)?;
-                    regs[dest.0 as usize] = self.read_reference(&element, frame_id, vars)?;
-                    let rest = (
-                        super::references::offset_place_handle(elements, 1)?,
-                        Value::Int(length - 1),
-                    );
-                    set_variadic_list_span(&mut vars[*iter as usize], rest, held);
-                    return Ok(());
-                }
-                let value = &mut vars[*iter as usize];
-                let items = match value {
-                    Value::ComptimeList(items) if self.ctfe_fuel.is_some() => Some(items),
-                    Value::Tuple(items) => Some(items),
-                    _ => None,
-                };
-                let Some(items) = items else {
-                    return Err(RuntimeError::Unsupported(format!(
-                        "vm: native iterator fallback reached {}; runtime collections must use nominal __next__",
-                        crate::runtime::type_name(&vars[*iter as usize])
-                    )));
-                };
-                regs[dest.0 as usize] = items.remove(0);
-            }
             MirInstr::DeclareVar { .. } => {}
             // ASAP destruction: drop the value at the variable's last use,
             // running the destructor the drop names.
@@ -2310,71 +2240,6 @@ fn concrete_simd_slots(
         _ => Err(RuntimeError::Unsupported(format!(
             "a SIMD instruction over the symbolic slots `SIMD[{dtype}, {width}]` reached the VM"
         ))),
-    }
-}
-
-/// Whether the slot `var` of `function` is a `VariadicList` by its static
-/// type, which holds the list as its one `Span` field.
-fn held_variadic_list(prog: &Prog, function: usize, var: u32) -> bool {
-    prog.mir.functions[function]
-        .1
-        .var_tys
-        .get(&var)
-        .and_then(|ty| ty.kind().as_non_simd_struct())
-        .is_some_and(|(name, _)| {
-            mojito_types::types::struct_template(name) == LangItem::VariadicList.linked()
-        })
-}
-
-/// The span of the `VariadicList` an owned loop over a `var` collector
-/// consumes, which the builtin `HasNext`/`Next` step: the pointer to its
-/// first element pointer and its length. A `held` list is the `Span`
-/// itself; any other is the boxed struct around it.
-fn variadic_list_span(value: &Value, held: bool) -> Option<(Value, i64)> {
-    if held
-        && let Value::Struct { fields, .. } = value
-        && let [(_, elements), (_, Value::Int(length))] = fields.as_slice()
-    {
-        return Some((elements.clone(), *length));
-    }
-    match variadic_list_span_fields(value)? {
-        [(_, elements), (_, Value::Int(length))] => Some((elements.clone(), *length)),
-        _ => None,
-    }
-}
-
-/// Narrow the span of the `VariadicList` `value`, `held` as its `Span` or
-/// boxed, to `(elements, length)`.
-fn set_variadic_list_span(value: &mut Value, (elements, length): (Value, Value), held: bool) {
-    if held
-        && let Value::Struct { fields, .. } = value
-        && let [(_, data), (_, size)] = fields.as_mut_slice()
-    {
-        *data = elements;
-        *size = length;
-        return;
-    }
-    if let Value::Struct { fields, .. } = value
-        && let [(_, Value::Struct { fields: span, .. })] = fields.as_mut_slice()
-        && let [(_, data), (_, size)] = span.as_mut_slice()
-    {
-        *data = elements;
-        *size = length;
-    }
-}
-
-/// The fields of a `VariadicList`'s span.
-fn variadic_list_span_fields(value: &Value) -> Option<&[(String, Value)]> {
-    match value {
-        Value::Struct { name, fields }
-            if mojito_types::types::struct_template(name) == LangItem::VariadicList.linked() =>
-        {
-            match fields.as_slice() {
-                [(_, Value::Struct { fields: span, .. })] => Some(span),
-                _ => None,
-            }
-        }
-        _ => None,
     }
 }
 

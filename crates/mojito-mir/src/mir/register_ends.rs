@@ -717,7 +717,6 @@ pub fn owned_result_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
         | MirInstr::UninitStorageTake { dest, .. }
         | MirInstr::VariantTake { dest, .. }
         | MirInstr::VariantReplace { dest, .. }
-        | MirInstr::Next { dest, .. }
         | MirInstr::Const { dest, .. }
         | MirInstr::Rebind { dest, .. }
         | MirInstr::BinOp { dest, .. }

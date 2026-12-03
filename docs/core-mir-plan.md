@@ -5,7 +5,7 @@
 verification refuses an op in neither. Its census found two more non-core
 ops in concrete MIR, now pending: `lit.ref.pack.create` (G8, R2832) and
 `consume.var` (R2830). G2 through G7 (R2725–R2730) have landed, and G8
-(R2731) in part. The
+(R2731) in part, and G9 (R2732). The
 remaining tasks are on
 [`docs/roadmap.md`](roadmap.md)'s `pmir` track, one entry per slice below
 (R2725–R2738, and R2830), chained by their Depends bullets.
@@ -373,7 +373,16 @@ and its reads are R2832; `tuple.make` goes with the owned collector
 - Deletes `index.get`, `index.multi`, `index.multi_set`, `tuple.make`,
   and `lit.ref.pack.create` from the pending list. Pliron's `lower/subscripts.rs` and the VM's three arms go.
 
-### G9. `for` over compiler-private storage calls the library iterator (R2732)
+### G9. `for` over compiler-private storage calls the library iterator (R2732, landed)
+
+Landed 2026-12-03 as planned. A transfer of a type declaring no
+`__iter__(var self)` iterates through its borrowed `__iter__`, as the
+pin's does. The owned heterogeneous collector, the only `VariadicPack`
+the checker still types as `TyKind::VariadicPack`, declares no
+`__iter__`, so a loop over one is rejected, as upstream's is. The bundled
+`List`, `Set`, and `Array` literal initializers take upstream's bodies
+(`consume_elements`, a borrowed copy, and `_annihilate`).
+
 
 - The checker's `builtin` iteration protocol
   (`checker/iteration.rs:369`, six producers) gives way to the declared

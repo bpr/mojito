@@ -121,7 +121,6 @@ mod drops;
 mod instr;
 mod intrinsics;
 pub(in crate::mir) use intrinsics::instantiate_generic_callable_contract;
-mod iteration;
 mod loans;
 mod places;
 mod regs;
@@ -139,7 +138,6 @@ use drops::{verify_register_destroys, verify_slot_ends};
 use instr::*;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use intrinsics::*;
-use iteration::verify_iteration_instruction;
 use loans::verify_loan_instruction;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use places::*;

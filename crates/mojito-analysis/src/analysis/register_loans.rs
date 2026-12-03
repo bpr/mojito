@@ -398,10 +398,7 @@ impl<'a> ArgumentPassing<'a> {
             .unwrap_or_default(),
             // The rest run callee code or consume a whole value: none loads a
             // scalar operand.
-            MirInstr::Try { .. }
-            | MirInstr::GetIter { .. }
-            | MirInstr::HasNext { .. }
-            | MirInstr::Next { .. } => Vec::new(),
+            MirInstr::Try { .. } => Vec::new(),
             _ => {
                 let mut operands = Vec::new();
                 mojito_mir::mir::verify::instruction_operand_regs(instruction, &mut operands);

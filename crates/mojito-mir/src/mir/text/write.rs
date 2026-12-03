@@ -1914,14 +1914,6 @@ fn instruction_value(instruction: &MirInstr) -> String {
             record(tag, &[("place", place_value(place))])
         }
         MirInstr::Unsupported(message) => record(tag, &[("message", quote(message))]),
-        MirInstr::GetIter { source, dest } => record(
-            tag,
-            &[("source", var_value(*source)), ("dest", var_value(*dest))],
-        ),
-        MirInstr::HasNext { dest, iter } | MirInstr::Next { dest, iter } => record(
-            tag,
-            &[("dest", reg_value(*dest)), ("iter", var_value(*iter))],
-        ),
     }
 }
 

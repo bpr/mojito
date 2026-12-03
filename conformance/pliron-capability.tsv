@@ -89,9 +89,6 @@ instruction	drop.place	supported	destroys one part at its address, unconditional
 instruction	ownership.mark_initialized	unsupported	`lower-lit` erases every lifetime marker; one that survives rejects
 instruction	ownership.mark_destroyed	unsupported	`lower-lit` erases every lifetime marker; one that survives rejects
 instruction	unsupported	unsupported	explicit lowering marker; rejects by definition
-instruction	iter.init	partial	concrete post-mono `__iter__` chains: aliased `ref`/`mut`, byte-copied `read`, and consuming `var` receivers; raising `__iter__` steps and stepless heap-owning splits reject
-instruction	iter.has_next	partial	compiler-private runtime-pack storage only: a shadow position against the static element count; an untyped iterator slot rejects
-instruction	iter.next	partial	compiler-private runtime-pack storage only: the homogeneous element at the cursor, advancing the shadow position; heterogeneous packs and untyped iterator slots reject
 type	Int	supported	signless i64
 type	UInt	supported	signless i64; unsigned operator selection
 type	Bool	supported	i1

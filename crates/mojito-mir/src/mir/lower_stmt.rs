@@ -279,57 +279,15 @@ impl<'a> Flatten<'a> {
                 orelse,
                 ..
             } => self.lower_comptime_for((iter, iteration.as_deref()), *binding, body, orelse),
-            // Iterator protocol: compute into a register, then store to the target
-            // variable (so the header's branch can read `has_next` as a `UseVar`,
-            // and the body binds the loop variable).
             HirInstr::GetIter {
                 source,
                 dest,
                 protocol,
             } => {
-                // `GetIter` declares a split iterator slot, typed by the
-                // checked `__iter__` result.
-                if source != dest {
-                    self.var_types.insert(*dest, protocol.iterator_ty.clone());
-                }
+                // The iterator slot is typed by the checked `__iter__`
+                // result.
+                self.var_types.insert(*dest, protocol.iterator_ty.clone());
                 self.normalize_iterator(*source, *dest, protocol);
-            }
-            HirInstr::HasNext { iter, dest } => {
-                let r = self.fresh(SourceSpan::new(None, DUMMY_SPAN), None);
-                self.emit(MirInstr::HasNext {
-                    dest: r,
-                    iter: *iter,
-                });
-                self.emit(MirInstr::DefVar {
-                    var: *dest,
-                    src: r,
-                    binding_ty: None,
-                    in_place: false,
-                });
-            }
-            HirInstr::Next {
-                iter,
-                raw,
-                element_ty,
-            } => {
-                let r = self.fresh_typed(
-                    SourceSpan::new(None, DUMMY_SPAN),
-                    Some(*iter),
-                    element_ty.clone(),
-                );
-                self.emit(MirInstr::Next {
-                    dest: r,
-                    iter: *iter,
-                });
-                // The raw element is retained untouched in a compiler-owned
-                // slot; `BindIteration` adapts it to the loop target only on the
-                // yielded edge.
-                self.emit(MirInstr::DefVar {
-                    var: *raw,
-                    src: r,
-                    binding_ty: Some(element_ty.clone()),
-                    in_place: false,
-                });
             }
             HirInstr::CallNext {
                 iter,
@@ -508,10 +466,8 @@ impl<'a> Flatten<'a> {
         self.establish_iteration_loans(dest, span, loan_place, mutable, interior);
     }
 
-    /// Normalize the iterable in `source` into the iterator slot `dest`: a
-    /// nominal iterable's `__iter__` call ([`Self::call_iter`]), whose
-    /// iterator has a slot of its own, or compiler-private storage's
-    /// `GetIter`. When the iterator may refer to a borrowed source, its
+    /// Normalize the iterable in `source` into the iterator slot `dest`, a
+    /// slot of its own, with the `__iter__` call ([`Self::call_iter`]). When the iterator may refer to a borrowed source, its
     /// source loans are re-established on the long-lived iterator slot so
     /// they stay live through the whole loop, rejecting mutation of the
     /// source during iteration. An iterator that cannot refer to its source
@@ -524,14 +480,16 @@ impl<'a> Flatten<'a> {
         protocol: &mojito_checked::checked::IterationProtocol,
     ) {
         let borrowed_place = self.iteration_sources.remove(&source);
-        match &protocol.prepare {
-            Some(selected) => {
-                let error = protocol.prepare_raises.as_ref();
-                self.call_iter(source, dest, borrowed_place, protocol, selected, error);
-            }
-            None => self.emit(MirInstr::GetIter { source, dest }),
-        }
-        if protocol.borrowed_origin.is_some() && protocol.source_retained && source != dest {
+        let error = protocol.prepare_raises.as_ref();
+        self.call_iter(
+            source,
+            dest,
+            borrowed_place,
+            protocol,
+            &protocol.prepare,
+            error,
+        );
+        if protocol.borrowed_origin.is_some() && protocol.source_retained {
             self.reestablish_source_loans(source, dest);
         }
     }

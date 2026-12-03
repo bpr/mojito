@@ -1173,18 +1173,6 @@ impl Decoder {
                 "message",
                 Self::string,
             )?)),
-            "iter.init" => Some(MirInstr::GetIter {
-                source: self.req(value, fields, "source", Self::var)?,
-                dest: self.req(value, fields, "dest", Self::var)?,
-            }),
-            "iter.has_next" => Some(MirInstr::HasNext {
-                dest: self.req(value, fields, "dest", Self::reg)?,
-                iter: self.req(value, fields, "iter", Self::var)?,
-            }),
-            "iter.next" => Some(MirInstr::Next {
-                dest: self.req(value, fields, "dest", Self::reg)?,
-                iter: self.req(value, fields, "iter", Self::var)?,
-            }),
             other => {
                 self.error(value.span, format!("unknown instruction `{other}`"));
                 None

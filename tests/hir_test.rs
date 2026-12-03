@@ -701,10 +701,6 @@ fn checked_hir_raising_iterator_has_explicit_exhaustion_result() {
         .expect("typed CallNext");
     assert_eq!(&call.result_ty, &Ty::int());
     assert!(call.reference_result.is_none());
-    assert!(!operations.iter().any(|instruction| matches!(
-        instruction,
-        mojito::hir::HirInstr::HasNext { .. } | mojito::hir::HirInstr::Next { .. }
-    )));
 }
 
 // Pins the erased machinery via the raw check seam; under the authoritative

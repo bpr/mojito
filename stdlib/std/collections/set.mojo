@@ -79,12 +79,14 @@ struct Set[
     def __init__(out self):
         self.items = List[Self.T]()
 
-    def __init__(out self, var *values: Self.T, __set_literal__: NoneType = None) where conforms_to(
-        Self.T, Deinitable
-    ):
+    def __init__(
+        out self, *ts: Self.T, __set_literal__: NoneType = None
+    ) where conforms_to(Self.T, Copyable) and conforms_to(Self.T, Deinitable):
+        # TODO: Reserve space in this set. Also, take the elements as 'owned'
+        # and transfer them into the set to eliminate copyability.
         self.items = List[Self.T]()
-        for var value in values^:
-            self.add(value^)
+        for t in ts:
+            self.add(t.copy())
 
     def __init__(
         out self, elements: List[Self.T]

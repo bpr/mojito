@@ -30,7 +30,7 @@ struct Conn(Movable, Deinitable where False):
 def main():
     # List.deinit_with over linear elements — the §6 payoff. The list is
     # built by `append`: a display of linear elements is
-    # `conformance/probes/list_display_linear_elements.mojo`.
+    # `assets/ok/list_display_linear_elements.mojo`.
     var conns = List[Conn](capacity=2)
     conns.append(Conn(1))
     conns.append(Conn(2))

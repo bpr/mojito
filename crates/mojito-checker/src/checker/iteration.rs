@@ -53,6 +53,18 @@ impl Checker {
         source_mutable: bool,
     ) -> Result<(mojito_checked::checked::IterationProtocol, IteratorRaises), TypeError> {
         let mut raises = Vec::new();
+        // A transfer of a struct declaring no `__iter__(var self)` is
+        // iterated through its borrowed `__iter__`, which the pin's call
+        // binds to the transferred value (`for var v in xs^` over a
+        // `VariadicList` copies each element).
+        let mode = if mode == mojito_checked::checked::IterationMode::Owned
+            && iter_ty.kind().as_non_pointer_struct().is_some()
+            && !self.declares_consuming_iter(iter_ty)
+        {
+            mojito_checked::checked::IterationMode::Borrowed
+        } else {
+            mode
+        };
         // A temporary source of a struct declaring `__iter__(var self)` is
         // consumed through it where its owned protocol applies, as the pin's
         // `__iter__` call on an rvalue selects the consuming overload
@@ -98,7 +110,7 @@ impl Checker {
                 selected => selected?,
             };
         let mode = protocol.mode;
-        self.attach_borrowed_iteration_origin(source, iter_ty, mode, &mut protocol);
+        Self::attach_borrowed_iteration_origin(source, iter_ty, mode, &mut protocol);
         Self::resolve_iterator_origin(source, &mut protocol);
         protocol.iterator_ty = self.settle_member_mutabilities(&protocol.iterator_ty);
         if let Some(resolved) =
@@ -114,10 +126,7 @@ impl Checker {
                     .to_string(),
             ));
         }
-        let reference = protocol
-            .next
-            .as_deref()
-            .and_then(|next| next.reference_result.as_ref());
+        let reference = protocol.next.reference_result.as_ref();
         protocol.binding = Some(Box::new(self.iteration_binding_plan(
             binding,
             &yielded_ty,
@@ -254,7 +263,6 @@ impl Checker {
     /// during iteration). A temporary source has no place (`origin_place`
     /// errs) and keeps the owned value copy.
     pub(super) fn attach_borrowed_iteration_origin(
-        &self,
         source: Option<&mojito_types::origin::OriginPlace>,
         iter_ty: &Ty,
         source_mode: mojito_checked::checked::IterationMode,
@@ -263,32 +271,14 @@ impl Checker {
         if source_mode != mojito_checked::checked::IterationMode::Borrowed {
             return;
         }
-        // Focused-checker compatibility shim, matching the prelude-omitted
-        // intrinsic protocol above: an unregistered bundled collection keeps
-        // the historical `element` interior loan. Linked production programs
-        // register the collections and never take this branch.
-        if let Some((name, _)) = iter_ty.kind().as_non_pointer_struct()
-            && !self.structs.contains_key(name)
-            && (list_element(iter_ty).is_some()
-                || set_element(iter_ty).is_some()
-                || dict_elements(iter_ty).is_some())
-            && let Some(mut origin) = source.cloned()
-        {
-            origin
-                .path
-                .push(mojito_types::origin::OriginSeg::Interior("element".into()));
-            protocol.borrowed_origin = Some(origin);
-            return;
-        }
         if protocol.borrowed_origin.is_none()
-            && protocol.prepare.is_some()
             && (iter_ty.is_non_pointer_struct() || matches!(iter_ty.kind(), TyKind::Param { .. }))
             && let Some(mut origin) = source.cloned()
         {
             let yielded_place = protocol
                 .next
-                .as_deref()
-                .and_then(|next| next.reference_result.as_ref())
+                .reference_result
+                .as_ref()
                 .and_then(|reference| match reference.origin.uncast() {
                     mojito_types::origin::Origin::Place(place)
                         if place.root == origin.root && place.path.starts_with(&origin.path) =>
@@ -312,10 +302,7 @@ impl Checker {
     pub(super) fn is_abstract_iteration_dispatch(
         protocol: &mojito_checked::checked::IterationProtocol,
     ) -> bool {
-        protocol
-            .next
-            .as_ref()
-            .is_some_and(|next| mojito_symbol::symbol::is_trait_dispatch_symbol(&next.target))
+        mojito_symbol::symbol::is_trait_dispatch_symbol(&protocol.next.target)
     }
 
     /// Resolve a borrowed protocol's parametric yielded-reference facts at the
@@ -334,12 +321,10 @@ impl Checker {
     ) -> Option<Ty> {
         use mojito_types::origin::{Mutability, Origin};
 
-        if protocol.mode != mojito_checked::checked::IterationMode::Borrowed
-            || protocol.prepare.is_none()
-        {
+        if protocol.mode != mojito_checked::checked::IterationMode::Borrowed {
             return None;
         }
-        let next = protocol.next.as_mut()?;
+        let next = &mut protocol.next;
         let reference = next.reference_result.as_mut()?;
         let mut resolved = matches!(reference.mutability, Mutability::Param(_));
         if resolved {
@@ -391,61 +376,17 @@ impl Checker {
         raises: &mut IteratorRaises,
     ) -> Result<(Ty, mojito_checked::checked::IterationProtocol), TypeError> {
         use mojito_checked::checked::{IterationMode, IterationProtocol};
-        let builtin = |element| {
-            (
-                element,
-                IterationProtocol {
-                    mode,
-                    binding: None,
-                    borrowed_origin: None,
-                    yield_interior: Vec::new(),
-                    source_retained: true,
-                    prepare: None,
-                    prepare_raises: None,
-                    prepare_receiver: None,
-                    prepare_refined_bound: None,
-                    prepare_param_decls: Vec::new(),
-                    prepare_instantiated_args: Vec::new(),
-                    iterator_ty: ty.clone(),
-                    next: None,
-                    exhaustion: None,
-                },
-            )
-        };
-        // Focused checker users may deliberately omit the implicit prelude.
-        // Preserve the old intrinsic proof only in that compatibility mode;
-        // linked production programs have registered nominal declarations and
-        // must resolve their ordinary `__iter__`/`__next__` contracts below.
+        // Focused checker users may deliberately omit the implicit prelude,
+        // where a collection is an abstract struct declaring no `__iter__`:
+        // iterating one needs the linked library's declaration.
         if let Some((name, _)) = ty.kind().as_non_pointer_struct()
             && self.is_abstract_struct(name)
         {
-            if mojito_types::types::is_range_type(ty) {
-                return Ok(builtin(Ty::int()));
-            }
-            // A discovery-round abstract scalar range iterates its scalar
-            // element; the fixpoint rewrite constructs the linked struct
-            // before any lowering consumes this protocol.
-            if let Some((_, dtype)) = mojito_types::types::scalar_range_parts(ty) {
-                return Ok(builtin(simd_ty(dtype, 1)));
-            }
-            if let Some(element) = list_element(ty).or_else(|| set_element(ty)) {
-                self.require_owned_iteration_element(mode, element)?;
-                return Ok(builtin(element.clone()));
-            }
-            if let Some((key, _)) = dict_elements(ty) {
-                return Ok(builtin(key.clone()));
-            }
-        }
-        // An owned loop over a `var` collector (`for var v in xs^`) moves
-        // each element out of the list with the builtin protocol, where the
-        // pin iterates the list by copy (R32).
-        if mode == IterationMode::Owned
-            && let Some(element) = mojito_types::types::variadic_list_element(ty)
-        {
-            return Ok(builtin(element.clone()));
+            return Err(TypeError::Unsupported(format!(
+                "iterating '{ty}' requires the linked standard library's '__iter__'"
+            )));
         }
         match ty.kind() {
-            TyKind::VariadicPack(element) => Ok(builtin((*element).clone())),
             struct_ty if let Some(_) = struct_ty.as_non_pointer_struct() => {
                 self.struct_iteration_protocol(ty, receiver, mode, raises)
             }
@@ -499,14 +440,14 @@ impl Checker {
                         borrowed_origin: None,
                         yield_interior: Vec::new(),
                         source_retained: true,
-                        prepare: Some(method_lowered_name(TRAIT_DISPATCH, "__iter__", &iter, None)),
+                        prepare: method_lowered_name(TRAIT_DISPATCH, "__iter__", &iter, None),
                         prepare_raises: None,
                         prepare_receiver: (!owned && self.memory_only(ty))
                             .then_some(mojito_types::origin::Mutability::Immutable),
                         prepare_refined_bound: recorded_selecting_bound(ty, iter_bound),
                         prepare_param_decls: declared_call_list(&iter, &iter_arguments),
                         prepare_instantiated_args: iter_arguments,
-                        next: Some(Box::new(mojito_checked::checked::CheckedIteratorCall {
+                        next: Box::new(mojito_checked::checked::CheckedIteratorCall {
                             target: SymbolRef::new(method_lowered_name(TRAIT_DISPATCH, "__next__", &next, None)),
                             result_ty: element,
                             reference_result: None,
@@ -517,9 +458,9 @@ impl Checker {
                             refined_bound: recorded_selecting_bound(&iterator_ty, next_bound),
                             param_decls: Vec::new(),
                             instantiated_args: Vec::new(),
-                        })),
+                        }),
                         iterator_ty,
-                        exhaustion: Some(exhaustion),
+                        exhaustion,
                     },
                 ))
             }
@@ -754,7 +695,7 @@ impl Checker {
                 borrowed_origin: None,
                 yield_interior,
                 source_retained: reference_result.is_some() || struct_may_refer_elsewhere(iinfo),
-                prepare: Some(prepare_symbol),
+                prepare: prepare_symbol,
                 prepare_raises: iter_error.clone(),
                 prepare_receiver: match iter_sig.self_convention {
                     Some(
@@ -769,8 +710,8 @@ impl Checker {
                 prepare_param_decls: declared_call_list(iter_sig, iter_arguments),
                 prepare_instantiated_args: iter_arguments.clone(),
                 iterator_ty: it_ty.clone(),
-                next: Some(Box::new(checked_next)),
-                exhaustion: Some(exhaustion),
+                next: Box::new(checked_next),
+                exhaustion,
             },
         ))
     }
@@ -998,8 +939,8 @@ impl Checker {
     ) {
         use mojito_types::origin::Origin;
 
-        let (mojito_checked::checked::IterationMode::Borrowed, Some(_), Some(source)) =
-            (protocol.mode, &protocol.prepare, source)
+        let (mojito_checked::checked::IterationMode::Borrowed, Some(source)) =
+            (protocol.mode, source)
         else {
             return;
         };

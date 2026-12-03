@@ -443,9 +443,6 @@ pub const fn instr_name(instr: &MirInstr) -> &'static str {
         MirInstr::DropPlace { .. } => "DropPlace",
         MirInstr::MarkInitialized { .. } => "MarkInitialized",
         MirInstr::MarkDestroyed { .. } => "MarkDestroyed",
-        MirInstr::GetIter { .. } => "GetIter",
-        MirInstr::HasNext { .. } => "HasNext",
-        MirInstr::Next { .. } => "Next",
         MirInstr::SourceLoc { .. } => "SourceLoc",
         MirInstr::Unsupported(_) => "Unsupported",
     }

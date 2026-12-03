@@ -481,21 +481,6 @@ pub const INSTR_CAPABILITIES: &[(&str, CapabilityStatus, &str)] = &[
         CapabilityStatus::Unsupported,
         "explicit lowering marker; rejects by definition",
     ),
-    (
-        "iter.init",
-        CapabilityStatus::Partial,
-        "concrete post-mono `__iter__` chains: aliased `ref`/`mut`, byte-copied `read`, and consuming `var` receivers; raising `__iter__` steps and stepless heap-owning splits reject",
-    ),
-    (
-        "iter.has_next",
-        CapabilityStatus::Partial,
-        "compiler-private runtime-pack storage only: a shadow position against the static element count; an untyped iterator slot rejects",
-    ),
-    (
-        "iter.next",
-        CapabilityStatus::Partial,
-        "compiler-private runtime-pack storage only: the homogeneous element at the cursor, advancing the shadow position; heterogeneous packs and untyped iterator slots reject",
-    ),
 ];
 
 /// Per-type-constructor capability, in [`mojito_mir::mir::text::TYPE_SPELLINGS`]

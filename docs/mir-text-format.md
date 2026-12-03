@@ -25,10 +25,10 @@ which may be generic; it is always elaborated before it runs.
 Every artifact begins with exactly:
 
 ```text
-mojito-mir 1.252
+mojito-mir 1.253
 ```
 
-The writer emits 1.252. The reader accepts 1.0 through 1.252; *Schema 1.0*
+The writer emits 1.253. The reader accepts 1.0 through 1.253; *Schema 1.0*
 below says how a 1.0 artifact is read, and *Binder identity* under *Types*
 how a binder without an identity is.
 
@@ -1640,6 +1640,15 @@ __slice_literal__=None)`, so `CheckedOp::SliceLiteral` keeps only its
 operands and `CheckedSliceLiteral` and `OmittedSliceOperand` are gone. The
 text is unchanged; the package format moves to `mojito-package 323`
 (R2781).
+
+Schema 1.253 withdraws `iter.init`, `iter.has_next`, and `iter.next`. A
+`for` loop or comprehension always calls its iterable's `__iter__` and its
+iterator's raising `__next__`, as upstream's `emitForStmt` does: the
+checker's protocol now always names both (`IterationProtocol`'s `prepare`,
+`next`, and `exhaustion` are required), and a loop over a homogeneous
+variadic collector calls `VariadicList.__iter__`. An older artifact
+spelling any of the three no longer loads. The package format moves to
+`mojito-package 326` (R2732).
 
 Schema 1.252 adds the op `external_call { dest, symbol, args }`,
 upstream's `pop.external_call`: a call of the libc function `symbol`, a
@@ -3309,7 +3318,6 @@ schema types above. This table is exhaustive and freezes the variant mapping:
 | `ComptimeIf` | `comptime.if { results: [reg...], values: [<constant>...], arms: [[block...]...], else: [block...] }` — `hlcf.comptime.if`, one arm per value (schema 1.54), each value the `Bool` parameter value upstream's op takes as its `i1` attribute, a `bool` constant or a `param` of `Bool` meta (schema 1.158; required, and the constraint beside it withdrawn, schema 1.167) |
 | `ComptimeFor` | `comptime.for { results: [reg...], binder: <binder>, initial: <param_expr>, has_next: <param_expr>, next_iter: <param_expr>, next_value: <param_expr>, operands: [reg...], arguments: [reg...], body: [block...], else: [block...] }` — `hlcf.comptime.for`; the four sequence fields are the `ComptimeFor` terminator's; `else` is one block ending in `unreachable {}`; `body` is one block ending in `unreachable {}` that holds a `comptime.if` on `values: [param(<has_next>)]` (schema 1.167), whose arm is the suite and whose else arm is the stop arm, ending in `comptime.for.break`, as `LowerSemanticCF` leaves upstream's body (schema 1.54; the `slot` field and the `elements` source withdrawn, schema 1.57; the body's `has_next` test, schema 1.58); the `operands` define the body's `arguments` on entry and each `comptime.for.continue` for the next iteration, each `comptime.for.break` defines the `results`, and operands and results agree in number and type, as `ComptimeForOp::verify` requires (schema 1.85) |
 | `ComptimeAssert` | `comptime.assert { value: <constant>, message: absent \| present(<constant>) }` — upstream's `kgen.param.assert`, a `comptime assert` over the function's binders (schema 1.81), `value` its condition's `Bool` parameter value (schema 1.158; required, and the constraint beside it withdrawn, schema 1.167), its message (schema 1.139) a `string` constant or the `param` constant of a compile-time `String` or `StaticString` expression, as upstream's `data_to_str` attribute; the elaborator judges it per reached instance, evaluating the message only for an instance it fails, which fails `constraint failed: MESSAGE`, and concrete MIR carries none |
-| `GetIter` / `HasNext` / `Next` | `iter.init { source: $vN, dest: $vN }` / `iter.has_next` / `iter.next` over compiler-private iterator storage (schema 1.94 withdraws `iter.try_next`, and schema 1.109 `iter.init`'s `mode` and `prepare`; see *Compatibility*) |
 
 `UseMode` is `copy`, `move`, `borrow_shared`, `borrow_mut`, or `forward` (schema 1.51: a whole-slot move an owned parameter takes, which runs no move initializer). Intrinsic
 subscripts are `tuple_storage`, `variadic_storage`, and `comptime_list`

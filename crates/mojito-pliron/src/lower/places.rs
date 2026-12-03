@@ -666,6 +666,80 @@ impl FnLowering<'_> {
         }
         Ok(storage)
     }
+
+    /// The byte stride between the elements of homogeneous pack storage
+    /// `elements` (non-empty); `what` names the rejected heterogeneous use.
+    pub(super) fn homogeneous_pack_stride(
+        &self,
+        elements: &[Ty],
+        what: &str,
+        dest: Reg,
+    ) -> Result<u64, PlironError> {
+        if elements.iter().any(|element| element != &elements[0]) {
+            return Err(self.unsupported_reg(format!("heterogeneous {what}"), dest));
+        }
+        let composed = self.struct_layout_of(elements, dest)?;
+        Ok(if elements.len() > 1 {
+            composed.offsets[1] - composed.offsets[0]
+        } else {
+            0
+        })
+    }
+
+    /// `base + position * stride` bytes: the address of element `position`
+    /// of homogeneous pack storage.
+    pub(super) fn strided_element_address(
+        &mut self,
+        ctx: &mut Context,
+        base: Value,
+        position: Value,
+        stride: u64,
+        dest: Reg,
+    ) -> Value {
+        let stride_value = self.int_constant(ctx, stride as i64);
+        let scaled =
+            MulOp::new_with_overflow_flag(ctx, position, stride_value, no_overflow_flags());
+        self.append(ctx, scaled.get_operation(), Some(dest));
+        let i8_ty: TypeHandle = IntegerType::get(ctx, 8, Signedness::Signless).into();
+        let address = GetElementPtrOp::new(
+            ctx,
+            base,
+            vec![GepIndex::Value(scaled.get_result(ctx))],
+            i8_ty,
+        );
+        self.append(ctx, address.get_operation(), Some(dest));
+        address.get_result(ctx)
+    }
+
+    /// Define `dest` as a zeroed value of its register type, for a read on
+    /// a path that never completes (an empty pack's element).
+    pub(super) fn define_zeroed(
+        &mut self,
+        ctx: &mut Context,
+        dest: Reg,
+    ) -> Result<(), PlironError> {
+        let int = Ty::int();
+        match lower_ty(
+            self.name,
+            self.func.reg_types.get(&dest.0).unwrap_or(&int),
+            &self.layout,
+            self.mir_declarations,
+            self.reg_span(dest),
+        )? {
+            LowerTy::Scalar(_) => {
+                let zero = self.int_constant(ctx, 0);
+                self.reg_values.insert(dest.0, zero);
+            }
+            LowerTy::Aggregate { layout, .. } => {
+                let storage = self.entry_alloca(ctx, layout.size, layout.align);
+                self.reg_values.insert(dest.0, storage);
+            }
+            LowerTy::ZeroSized => {
+                self.erased.insert(dest.0);
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The element addresses a reference pack over `elements` holds, each a

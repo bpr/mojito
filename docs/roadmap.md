@@ -304,30 +304,6 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2732 A `for` over a `VariadicList` iterates compiler-private
-  storage with three ops of its own**
-
-  The checker's `builtin` iteration protocol (`checker/iteration.rs:369`,
-  six producers) lowers to `iter.init`, `iter.has_next`, and `iter.next`
-  (566 each in 454 fixtures), where upstream calls the library's
-  `__iter__` and `__next__`.
-  - The lever: `VariadicList` and `ParameterList` iterate through their
-    declared `__iter__` (`builtin/variadics.mojo:587`, `:350`). A `*xs`
-    typed as the compiler's `VariadicPack` iterates as its
-    `VariadicList`. The abstract `List`/`Set`/`Dict`/range seams reject
-    without the linked library.
-  - Owned iteration then copies, as the pin's does (absorbs R32).
-  - Deletes `MirInstr::GetIter`, `HasNext`, and `Next`.
-  - Sites: `checker/iteration.rs` (6); `mir/lower_stmt.rs:519`,
-    `lower_expr/ctrl.rs`; `verify/iteration.rs`, `regs.rs`, `instr.rs`;
-    analysis `scan.rs`, `moves.rs`, `register_loans.rs`, `interior.rs`,
-    `inline_parametric.rs` (2); `vm/exec.rs` (3 arms) and
-    `variadic_list_span`; Pliron `lower/iter.rs` (404 lines),
-    `instr.rs`, `support.rs`.
-  - Bump the MIR text schema.
-  - Depends on R2724.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2733 `pointer.take` and `pointer.destroy` are ops of their own
   below drop elaboration**
 
@@ -2237,65 +2213,18 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R32 Owned iteration of a variadic pack moves elements the pin copies**
-
-  Problem: `for var value in values^` over `var *values: Self.T` moves each
-  element out, so Mojito runs it for a `String` element; the pin iterates
-  the pack by copy and rejects it ("value of type 'T' cannot be implicitly
-  copied").
-  - Over an implicitly copyable element (`var *values: Int`) both run.
-  - The bundled `List`, `Set`, and `Array` literal initializers use this
-    spelling; upstream's consume the pack with `consume_elements`.
-  - The builtin owned protocol it keeps runs over the bundled
-    `VariadicList`, narrowing its span past each element it moves out:
-    `checker/iteration.rs::iteration_protocol`, the VM's
-    `variadic_list_span`, and Pliron's `advance_variadic_list`; upstream's
-    `consume_elements(deinit self, elt_handler)` is not declared yet.
-  - Probe: the owned loop normalizes the list in place (`iter.init` with no
-    `prepare`), its slot the backend's cursor, where every nominal
-    `__iter__` makes an iterator slot of its own type.
-  - Pinned by `conformance/probes/variadic_pack_owned_iteration.mojo`.
-  - Since R1306 the in-place slot's drop is the library
-    `VariadicList.__deinit__` call on the narrowed list.
-  - Probe: a list display moves each element twice, out of the pack and
-    into the list, where upstream's `consume_elements` moves it once:
-    `var a = [mk(1), mk(2)]; print(a[0].n)` over an `M` whose move
-    initializer adds 1000 prints `1001` at the pin, `2001` in Mojito.
-  - Depends on R2732 (Redesign G's slice, which closes this entry).
-  - Model: Opus, Not Planned.
-
-- [ ] **R1613 A list display of elements that are not `Deinitable` fails to
-  elaborate**
-
-  `var conns: List[Conn] = [Conn(1), Conn(2)]` over an `@explicit_destroy`
-  `Conn` fails with "function instantiation of `VariadicList.__deinit__`
-  failed", where the pin runs it.
-  - The bundled `List` and `Array` literal initializers move the elements
-    out with `for var value in values^` (R32). The narrowed list is then
-    destroyed by `VariadicList.__deinit__`, whose `comptime assert
-    conforms_to(Self.element_type, Deinitable)` fails.
-  - Upstream's initializers hand the list to `values^.consume_elements(
-    init_elt)`, a capture-list closure writing each element in place, so the
-    destructor is never instantiated.
-  - Port `VariadicList.consume_elements` and `_annihilate`, then both
-    initializers. An `F: def(idx: Int, var elt: T)` binder stands in for
-    upstream's `Some[def(...)]` until R813.
-  - Since dcbecf4e every list display calls the literal initializer, so
-    this used to work through the compiler-built display.
-  - Pinned by `conformance/probes/list_display_linear_elements.mojo`.
-  - Depends on R1614 (the closure must package with the library).
-  - Model: Opus, Not Planned.
-
-- [ ] **R740 A list display runs the move initializer three times per
-  element**
+- [ ] **R740 A list display of a transferred element runs the move
+  initializer twice**
 
   Problem: `[a^]`, over an `M` whose move initializer adds 1000, prints
-  `l 3001`, where the pin prints `l 1001`.
-  - `[M(copy=a)]` at `a`'s last use prints `l 3001`, where the pin prints
-    `l 2001`.
-  - The bundled `List` literal initializer moves each element out of its
-    `var *values` pack (R32), where upstream consumes the pack with
-    `consume_elements`.
+  `l 2001`, where the pin prints `l 1001`.
+  - The literal initializer moves each element once, through upstream's
+    `consume_elements` (R2732), so the extra move is the call's: the
+    transferred `a` appears to be moved into the owned collector's
+    argument storage, where the pin's call moves it in no move
+    initializer.
+  - `[M(copy=a)]` now prints `l 2001`, as the pin does, and
+    `[mk(1), mk(2)]` prints `1001`.
   - Found while landing R730 (2026-10-13).
   - Depends on nothing.
   - Model: Opus, Not Planned.

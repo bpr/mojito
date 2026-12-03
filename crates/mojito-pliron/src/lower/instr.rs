@@ -522,8 +522,6 @@ impl FnLowering<'_> {
             }
             // Everything below is outside the supported subset. Every variant
             // is named so that new instructions force a decision here.
-            MirInstr::HasNext { dest, iter } => self.lower_has_next(ctx, *dest, *iter),
-            MirInstr::Next { dest, iter } => self.lower_next(ctx, *dest, *iter),
             MirInstr::PointerStorageTake {
                 dest,
                 pointer,
@@ -796,7 +794,6 @@ impl FnLowering<'_> {
                 (handler_args, handler.as_deref()),
                 (else_args, orelse.as_deref()),
             ),
-            MirInstr::GetIter { source, dest } => self.lower_get_iter(ctx, *source, *dest),
             MirInstr::VariantSet {
                 dest,
                 place,

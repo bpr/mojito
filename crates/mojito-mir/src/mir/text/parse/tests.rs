@@ -1715,16 +1715,6 @@ fn instruction_families_reprint_byte_identically() {
         MirInstr::MarkInitialized { place: place(0) },
         MirInstr::MarkDestroyed { place: place(0) },
         MirInstr::Unsupported("no lowering for frobnication".into()),
-        MirInstr::GetIter { source: 0, dest: 1 },
-        MirInstr::GetIter { source: 1, dest: 1 },
-        MirInstr::HasNext {
-            dest: Reg(38),
-            iter: 1,
-        },
-        MirInstr::Next {
-            dest: Reg(40),
-            iter: 1,
-        },
     ];
     let mut function = function_with(vec![Ty::int(); 43], instrs);
     function.body.term = MirTerm::Return(Some(Reg(0)));

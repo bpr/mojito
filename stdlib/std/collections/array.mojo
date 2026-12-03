@@ -134,10 +134,17 @@ struct Array[T: AnyType, length: Int](
     ) where conforms_to(Self.T, Movable):
         self._size = __literal_size__
         self.data = unsafe_alloc[Self.T](__literal_size__)
-        var i = 0
-        for var value in elems^:
-            self.data.unsafe_offset(i).unsafe_write(value^)
-            i += 1
+        var ptr = self.unsafe_ptr()
+
+        # Move each element into the array storage.
+        comptime for i in range(__literal_size__):
+            # Safety: We own the elements in the variadic list.
+            ptr.unsafe_offset(i).unsafe_write_move_from(
+                Pointer(to=elems[i]).unsafe_bitcast[Self.T]()
+            )
+
+        # Do not destroy the elements when their backing storage goes away.
+        elems^._annihilate()
 
     # Upstream marks its inline storage initialized; this one leaves its
     # allocation unwritten.

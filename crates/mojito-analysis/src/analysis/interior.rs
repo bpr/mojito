@@ -436,9 +436,6 @@ pub(super) fn interior_reference_uses(
             add_place(&mut uses, place, *value);
         }
         MirInstr::DropPlace { place, .. } => add_place(&mut uses, place, Reg(0)),
-        MirInstr::HasNext { dest, iter, .. } | MirInstr::Next { dest, iter, .. } => {
-            uses.push((*iter, *dest));
-        }
         // A call reads each by-address operand at the call, as upstream's
         // call reads its `!lit.ref` operands once every argument is
         // evaluated: a reference a later argument stales is used stale. A
@@ -534,8 +531,7 @@ pub(super) fn interior_reference_uses(
         | MirInstr::SimdInsert { .. }
         | MirInstr::SimdReduce { .. }
         | MirInstr::Drop { .. }
-        | MirInstr::Unsupported(_)
-        | MirInstr::GetIter { .. } => {}
+        | MirInstr::Unsupported(_) => {}
     }
     uses.sort_unstable_by_key(|(reference, _)| *reference);
     uses.dedup_by_key(|(reference, _)| *reference);

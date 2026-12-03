@@ -171,7 +171,7 @@ pub fn disassemble_functions(program: &MirProgram) -> Result<String, Disassemble
 
 pub const MAGIC: &str = "mojito-mir";
 pub const VERSION_MAJOR: u16 = 1;
-pub const VERSION_MINOR: u16 = 252;
+pub const VERSION_MINOR: u16 = 253;
 
 pub const INSTRUCTION_MNEMONICS: &[&str] = &[
     "loans.establish",
@@ -256,9 +256,6 @@ pub const INSTRUCTION_MNEMONICS: &[&str] = &[
     "ownership.mark_initialized",
     "ownership.mark_destroyed",
     "unsupported",
-    "iter.init",
-    "iter.has_next",
-    "iter.next",
 ];
 
 pub const TERMINATOR_MNEMONICS: &[&str] = &[
@@ -429,9 +426,6 @@ pub const fn instruction_mnemonic(instruction: &MirInstr) -> &'static str {
         MirInstr::MarkInitialized { .. } => "ownership.mark_initialized",
         MirInstr::MarkDestroyed { .. } => "ownership.mark_destroyed",
         MirInstr::Unsupported(_) => "unsupported",
-        MirInstr::GetIter { .. } => "iter.init",
-        MirInstr::HasNext { .. } => "iter.has_next",
-        MirInstr::Next { .. } => "iter.next",
     }
 }
 

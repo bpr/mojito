@@ -29,7 +29,9 @@
 # - `_VariadicListIter` writes its constructor out (no `@fieldwise_init`
 #   beside it), and `__iter__` takes `ref self` and names the iterator's origin arguments,
 #   which a positional origin argument before a value one cannot be yet;
-# - `consume_elements` and `_annihilate` are not declared yet.
+# - `consume_elements` takes an explicit `F` binder where upstream's
+#   parameter is `Some[def(...)]` (R813), and spells its `where ... else`
+#   message in the tuple form (R1115).
 # `get_span` addresses the elements through the compiler-private
 # `__param_list_address[values]()`, which stands for upstream's
 # `global_constant` over `#pop.variadic_to_array`. `ParameterList`'s and
@@ -501,6 +503,33 @@ struct VariadicList[
                 self._value.unsafe_ptr()[unsafe_offset=i].unsafe_mut_cast[
                     True
                 ]().unsafe_deinit_pointee()
+
+    def consume_elements[
+        F: def(idx: Int, var elt: Self.element_type)
+    ](deinit self, elt_handler: F) where (
+        Self.is_owned,
+        "consume_elements may only be called on owned variadic lists",
+    ):
+        """Consume the variadic list by transferring ownership of each element
+        into the provided closure one at a time.  This is only valid on 'owned'
+        variadic lists.
+
+        Args:
+            elt_handler: A function that will be called for each element of the
+                         list.
+        """
+
+        for i in range(len(self)):
+            var ptr = Pointer(to=self[i])
+            # TODO: Cannot use Pointer.unsafe_take_pointee because it requires
+            # the element to be Movable, which is not required here.
+            elt_handler(
+                i, __get_address_as_owned_value(ptr._get_kgen_pointer())
+            )
+
+    # FIXME: This is a hack to work around a miscompile, do not use.
+    def _annihilate(deinit self):
+        pass
 
     # ===-------------------------------------------------------------------===#
     # Trait implementations

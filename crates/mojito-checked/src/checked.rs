@@ -438,11 +438,10 @@ pub struct GenericInstantiation {
 /// Fully resolved iterator protocol retained across the checked boundary.
 ///
 /// `prepare` names the exact `__iter__` the loop calls, once, as upstream's
-/// `emitForStmt` does; compiler-private iterator storage names none.  User iterators carry
-/// exact iterator-operation symbols so the VM never performs name/arity
-/// overload reconstruction. `exhaustion` is the checked typed error caught by
-/// a raising `__next__`; it is absent only for compiler-private iterator
-/// storage, which advances without a nominal method.
+/// `emitForStmt` does, and `next` the `__next__` it calls on the iterator
+/// each time round. Both carry exact symbols, so no later phase repeats
+/// overload selection. `exhaustion` is the checked typed error `__next__`
+/// raises when the iterator is spent.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct IterationProtocol {
     pub mode: IterationMode,
@@ -471,7 +470,7 @@ pub struct IterationProtocol {
     /// otherwise the source dies as soon as `__iter__` returns, as upstream's
     /// ASAP destruction does.
     pub source_retained: bool,
-    pub prepare: Option<String>,
+    pub prepare: String,
     /// The error type the `prepare` `__iter__` raises, when it raises: MIR
     /// calls that `__iter__` as an ordinary raising method call, as
     /// upstream's `emitForStmt` does, rather than inside the normalization.
@@ -502,10 +501,10 @@ pub struct IterationProtocol {
     /// The type of the iterator `prepare` produces: its `__iter__`
     /// result, resolved at the loop site (`_ListIter[Int,
     /// origin_of(xs)]`, or `C.IteratorType[origin_of(self)]` over a generic
-    /// `C: Iterable`). With no `prepare`, the iterator is the iterable itself.
+    /// `C: Iterable`).
     pub iterator_ty: Ty,
-    pub next: Option<Box<CheckedIteratorCall>>,
-    pub exhaustion: Option<Ty>,
+    pub next: Box<CheckedIteratorCall>,
+    pub exhaustion: Ty,
 }
 
 /// A checked mutation of an origin that owns interior storage.

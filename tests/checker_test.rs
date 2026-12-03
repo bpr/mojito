@@ -6830,8 +6830,8 @@ fn borrowed_loop_element_reference_names_the_source_place() {
             .expect("one loop protocol");
         let reference = protocol
             .next
+            .reference_result
             .as_ref()
-            .and_then(|next| next.reference_result.as_ref())
             .expect("reference-yielding __next__");
         assert!(
             matches!(reference.origin.uncast(), Origin::Place(place)
@@ -6876,8 +6876,8 @@ fn borrowed_loop_element_reference_names_the_source_place() {
         .expect("one loop protocol");
     let reference = protocol
         .next
+        .reference_result
         .as_ref()
-        .and_then(|next| next.reference_result.as_ref())
         .expect("reference-yielding __next__");
     assert!(
         matches!(reference.origin.uncast(), Origin::Projected(base, path)

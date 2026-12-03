@@ -195,7 +195,6 @@ mod emit;
 mod errors;
 mod externs;
 mod instr;
-mod iter;
 mod methods;
 mod module_env;
 mod places;
@@ -256,7 +255,6 @@ pub fn lower_body(
         trace_lifecycle: env.trace_lifecycle,
         reg_values: HashMap::new(),
         int_consts: HashMap::new(),
-        pack_positions: HashMap::new(),
         str_consts: HashMap::new(),
         str_runtime: HashMap::new(),
         mir_owned: mojito_mir::mir::RegisterEnds::new(func, env.mir_declarations)
@@ -383,9 +381,6 @@ struct FnLowering<'a> {
     /// (an unrolled `comptime for`'s), which projects pack storage
     /// statically as a literal does.
     int_consts: HashMap<u32, i64>,
-    /// Backend-side advance positions of pack-fallback iterator slots
-    /// (the slot itself keeps the pack layout), keyed by iterator variable.
-    pack_positions: HashMap<u32, Value>,
     /// Registers holding a `!kgen.string` constant (its exact bytes).
     str_consts: HashMap<u32, Vec<u8>>,
     /// Registers holding a runtime string as a `(data, len)` SSA pair.

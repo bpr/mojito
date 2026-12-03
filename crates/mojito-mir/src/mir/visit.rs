@@ -515,11 +515,8 @@ macro_rules! type_visitor {
                 | I::DropVar { .. }
                 | I::ConsumeVar { .. }
                 | I::Unsupported(_)
-                | I::GetIter { .. }
-                | I::HasNext { .. }
                 | I::VariantTag { .. }
-                | I::ExternalCall { .. }
-                | I::Next { .. } => Ok(()),
+                | I::ExternalCall { .. } => Ok(()),
             }
         }
 
