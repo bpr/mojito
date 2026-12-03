@@ -9825,13 +9825,17 @@ effects (`Effects`: pure, `READS`, `WRITES`, `MAY_TRAP`, `CALLS`, by an
 not: whole ops (`call.method`, `index.*`, `tuple.make`,
 `lit.ref.pack.create`, `iter.*`, `pointer.take`/`destroy`, `scalar.cast`,
 `variant.set`, `consume.var`, `uninit.*`) and meanings of core ops (a
-`binary` over a pointer, a `call` of a builtin name, a checked
+`call` of a builtin name, a checked
 `variant.take`/`replace`, a drop naming no destructor). Each row names the
 roadmap entry that removes it.
 
 Concrete verification (`verify/concrete.rs::require_core`) refuses an op
 `mir::core::standing` places in neither list, so `ConcreteMir::verified`
-never hands a backend an op outside them. The passes that ask what an op
+never hands a backend an op outside them. It also refuses an operand a
+core row's `Typing::Lanes` refuses (`mir::core::lane_typing_violation`):
+`binary` and `unary`, upstream's `pop` lane ops, take lanes of one scalar
+or SIMD storage type, or `Bool`, never a pointer, a string, or a struct;
+`pop.offset` is its own `pop` op (`PopOp::Offset`). The passes that ask what an op
 does to memory read `mir::core::effects`: `cse::free_of_effects`,
 `hoist-trivial-invariants`' speculatability, and `copy_calls::writes_nothing`.
 So `struct.create`, as upstream's `kgen.struct.create`, is pure: `cse`

@@ -207,9 +207,8 @@ impl<'a> Flatten<'a> {
 
     /// Lower the checked pointer op `op` over `args` onto the address
     /// instructions: the `lit.ref` conversions to `pointer.convert`,
-    /// `pop.pointer.bitcast` to `pointer.bitcast`, `pop.offset` to the
-    /// pointer `+` over the address as an untracked `Pointer`,
-    /// `pop.pointer_to_index` to `pop.pointer_to_index`, `pop.load` to a
+    /// `pop.pointer.bitcast` to `pointer.bitcast`, `pop.offset` and
+    /// `pop.pointer_to_index` to the `pop` ops of those names, `pop.load` to a
     /// `ref.read` through the address as an untracked reference, the
     /// bitwise copy that yields an owned value, and `pop.store` to a
     /// `ref.write` through it of such a copy of its operand, which stays
@@ -255,32 +254,14 @@ impl<'a> Flatten<'a> {
                 dest
             }
             (PointerOp::Offset, [pointer, offset]) => {
-                let TyKind::KgenPointer {
-                    element,
-                    address_space,
-                } = ty.kind()
-                else {
-                    unreachable!("a checked `pop.offset` gives a `!kgen.pointer`")
-                };
-                let untracked = Ty::pointer(
-                    element.clone(),
-                    Origin::Untracked { mutable: true },
-                    &Mutability::Mutable,
-                    address_space.clone(),
-                );
-                let base = retyped(self, *pointer, untracked.clone());
-                let moved = self.fresh_typed(location.clone(), None, untracked);
-                self.emit(MirInstr::BinOp {
-                    op: mojito_ast::ast::InfixOp::Add,
-                    dest: moved,
-                    a: base,
-                    b: *offset,
-                    resolved: None,
-                    raises: None,
-                    refined_bound: None,
+                let dest = self.fresh_typed(location.clone(), None, ty);
+                self.emit(MirInstr::Pop {
+                    dest,
+                    op: mojito_types::mlir::PopOp::Offset,
+                    operands: vec![*pointer, *offset],
                     fastmath: None,
                 });
-                retyped(self, moved, ty)
+                dest
             }
             (PointerOp::PointerToIndex, [pointer]) => {
                 let dest = self.fresh_typed(location.clone(), None, ty);

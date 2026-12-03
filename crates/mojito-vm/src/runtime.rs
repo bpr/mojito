@@ -698,31 +698,20 @@ pub fn apply_prefix(op: PrefixOp, value: Value) -> Result<Value, RuntimeError> {
     }
 }
 
-/// core of `eval_infix` and augmented assignment. `and`/`or` short-circuit and so
-/// are handled by the caller, not here.
+/// The `binary` op `op` over lanes of one scalar or SIMD storage type, or
+/// `Bool`, the operands concrete verification admits.
 pub fn apply_infix(op: InfixOp, l: &Value, r: &Value) -> Result<Value, RuntimeError> {
-    // Membership `in` / `not in`.
-    if matches!(op, InfixOp::In | InfixOp::NotIn) {
-        return eval_membership(op, l, r);
-    }
-    // Elementwise SIMD operators (before the scalar-numeric path).
     if matches!(l, Value::Simd { .. }) || matches!(r, Value::Simd { .. }) {
         return simd_binop(op, l, r);
     }
-    // `+` on two strings concatenates.
-    if let (InfixOp::Add, Value::Str(a), Value::Str(b)) = (op, l, r) {
-        return Ok(Value::Str(format!("{a}{b}")));
-    }
-    // Numeric operators (arithmetic, ordering, and numeric equality), with
-    // promotion of mixed numeric kinds.
     if let (Some(a), Some(b)) = (as_num(l), as_num(r)) {
         return numeric_op(op, a, b);
     }
-    // Equality between non-numeric values (Bool/String/None), and `Bool`'s
-    // `Comparable` order, `False` before `True`.
+    // `Bool`'s equality, its `Comparable` order, `False` before `True`,
+    // and its bitwise ops.
     match (op, l, r) {
-        (InfixOp::Eq, ..) => Ok(Value::Bool(values_equal(l, r)?)),
-        (InfixOp::Ne, ..) => Ok(Value::Bool(!values_equal(l, r)?)),
+        (InfixOp::Eq, Value::Bool(a), Value::Bool(b)) => Ok(Value::Bool(a == b)),
+        (InfixOp::Ne, Value::Bool(a), Value::Bool(b)) => Ok(Value::Bool(a != b)),
         (InfixOp::Lt, Value::Bool(a), Value::Bool(b)) => Ok(Value::Bool(a < b)),
         (InfixOp::Le, Value::Bool(a), Value::Bool(b)) => Ok(Value::Bool(a <= b)),
         (InfixOp::Gt, Value::Bool(a), Value::Bool(b)) => Ok(Value::Bool(a > b)),
@@ -748,45 +737,6 @@ pub fn value_as_index(v: &Value) -> Result<i64, RuntimeError> {
             type_name(other)
         ))),
     }
-}
-
-/// Evaluate primitive/internal `x in c` / `x not in c`.
-///
-/// Nominal collections dispatch through `__contains__`; this helper handles
-/// only internal pack storage, the compile-time-only list bridge, and
-/// `String`.
-pub fn eval_membership(op: InfixOp, l: &Value, r: &Value) -> Result<Value, RuntimeError> {
-    let found = match r {
-        Value::ComptimeList(items) => {
-            let target = match items.first() {
-                Some(f) => coerce_like(l.clone(), f),
-                None => l.clone(),
-            };
-            items
-                .iter()
-                .any(|it| values_equal(it, &target).unwrap_or(false))
-        }
-        Value::Tuple(items) => items
-            .iter()
-            .any(|item| values_equal(item, l).unwrap_or(false)),
-        Value::Str(s) => match l {
-            Value::Str(sub) => s.contains(sub.as_str()),
-            other => {
-                return Err(RuntimeError::TypeError(format!(
-                    "left operand of 'in' on a String must be a String, got {}",
-                    type_name(other)
-                )));
-            }
-        },
-        other => {
-            return Err(RuntimeError::TypeError(format!(
-                "'in' requires a nominal collection, internal Tuple, or String, got {}",
-                type_name(other)
-            )));
-        }
-    };
-    let result = if op == InfixOp::NotIn { !found } else { found };
-    Ok(Value::Bool(result))
 }
 
 /// `min(a, b)` / `max(a, b)`: promote the operands to a common numeric kind (as
@@ -1631,6 +1581,13 @@ enum Num {
 }
 
 impl Num {
+    const fn kind_name(self) -> &'static str {
+        match self {
+            Self::I(_) => "Int",
+            Self::U(_) => "UInt",
+            Self::F(_) => "Float64",
+        }
+    }
     const fn rank(self) -> u8 {
         match self {
             Self::I(_) => 0,
@@ -2269,11 +2226,18 @@ fn to_bool_lanes(v: &Value, width: usize) -> Result<Vec<bool>, RuntimeError> {
 /// Apply a numeric binary operator, promoting operands to a common kind. The
 /// checker rejects mixing two *concrete* numeric types, so any kind difference
 /// here comes from a materialized literal — promotion resolves it soundly.
+/// `op` over two host scalars of one kind, as concrete verification types
+/// a `binary`: lanes of one storage type.
 fn numeric_op(op: InfixOp, a: Num, b: Num) -> Result<Value, RuntimeError> {
-    match a.rank().max(b.rank()) {
-        2 => float_op(op, a.as_f64(), b.as_f64()),
-        1 => uint_op(op, a.as_u64(), b.as_u64()),
-        _ => int_op(op, a.as_i64(), b.as_i64()),
+    match (a, b) {
+        (Num::F(x), Num::F(y)) => float_op(op, x, y),
+        (Num::U(x), Num::U(y)) => uint_op(op, x, y),
+        (Num::I(x), Num::I(y)) => int_op(op, x, y),
+        _ => Err(RuntimeError::TypeError(format!(
+            "operator {op:?} takes lanes of one type, not {} and {}",
+            a.kind_name(),
+            b.kind_name()
+        ))),
     }
 }
 

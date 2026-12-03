@@ -324,9 +324,17 @@ fn require_core(
     instruction: &MirInstr,
     errors: &mut Vec<String>,
 ) {
-    if crate::mir::core::standing(instruction, &function.reg_types).is_none() {
+    if crate::mir::core::standing(instruction).is_none() {
         errors.push(format!(
             "{head} keeps `{}`, which is neither a core op nor a pending one, in elaborated MIR",
+            instruction_mnemonic(instruction)
+        ));
+    }
+    if let Some(violation) =
+        crate::mir::core::lane_typing_violation(instruction, &function.reg_types)
+    {
+        errors.push(format!(
+            "{head} keeps a `{}` over {violation} in elaborated MIR",
             instruction_mnemonic(instruction)
         ));
     }

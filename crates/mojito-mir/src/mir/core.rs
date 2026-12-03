@@ -8,7 +8,8 @@
 //! ops, or the meanings of a core op, that concrete MIR still carries but
 //! upstream's does not, each naming the roadmap entry that removes it.
 //! Concrete verification refuses an op that is neither
-//! ([`standing`]), and the passes that ask what an op does to memory read
+//! ([`standing`]), or an operand its row's typing refuses
+//! ([`lane_typing_violation`]), and the passes that ask what an op does to memory read
 //! [`effects`].
 //!
 //! Terminators are not rows: every `MirTerm` is HLCF's or `lit.try`'s.
@@ -18,7 +19,7 @@ use crate::mir::{Const, MirInstr, UseMode};
 use mojito_ast::ast::InfixOp;
 use mojito_types::ct::{CtValue, ScalarConversion};
 use mojito_types::mlir::PopOp;
-use mojito_types::types::{Ty, TyKind, trivially_register_passable_leaf};
+use mojito_types::types::{Ty, TyKind, storage_ty, trivially_register_passable_leaf};
 use std::collections::HashMap;
 use std::hash::BuildHasher;
 
@@ -143,8 +144,6 @@ pub struct PendingOp {
 pub enum Meaning {
     /// Every instance.
     Every,
-    /// An instance with a pointer operand.
-    PointerOperand,
     /// A `call` of one of these names, which no program function has.
     Callee(&'static [&'static str]),
     /// A `variant.take` or `variant.replace` that traps on a tag mismatch.
@@ -156,25 +155,9 @@ pub enum Meaning {
 
 impl Meaning {
     /// Whether `instruction` is an instance this meaning covers.
-    fn holds<S: BuildHasher>(
-        self,
-        instruction: &MirInstr,
-        reg_types: &HashMap<u32, Ty, S>,
-    ) -> bool {
+    fn holds(self, instruction: &MirInstr) -> bool {
         match self {
             Self::Every => true,
-            Self::PointerOperand => {
-                let pointer = |reg: &crate::mir::Reg| {
-                    reg_types.get(&reg.0).is_some_and(|ty| {
-                        ty.is_pointer() || matches!(ty.kind(), TyKind::KgenPointer { .. })
-                    })
-                };
-                match instruction {
-                    MirInstr::BinOp { a, b, .. } => pointer(a) || pointer(b),
-                    MirInstr::UnOp { a, .. } => pointer(a),
-                    _ => false,
-                }
-            }
             Self::Callee(names) => {
                 matches!(instruction, MirInstr::Call { func, .. } if names.contains(&func.0.as_str()))
             }
@@ -497,18 +480,6 @@ pub static CORE_OPS: &[CoreOp] = &[
 /// though upstream's does not, each with the entry that removes it.
 pub static PENDING_OPS: &[PendingOp] = &[
     pending(
-        "binary",
-        Meaning::PointerOperand,
-        "R2725",
-        EffectRule::Operator,
-    ),
-    pending(
-        "unary",
-        Meaning::PointerOperand,
-        "R2725",
-        EffectRule::Operator,
-    ),
-    pending(
         "call",
         Meaning::Callee(&["external_call"]),
         "R2726",
@@ -608,16 +579,61 @@ pub static PENDING_OPS: &[PendingOp] = &[
 
 /// Where `instruction` stands: a pending row covering it, else its core
 /// row, else `None`, an op concrete MIR may not hold.
-pub fn standing<S: BuildHasher>(
-    instruction: &MirInstr,
-    reg_types: &HashMap<u32, Ty, S>,
-) -> Option<Standing> {
+pub fn standing(instruction: &MirInstr) -> Option<Standing> {
     let mnemonic = instruction_mnemonic(instruction);
     PENDING_OPS
         .iter()
-        .find(|row| row.mnemonic == mnemonic && row.meaning.holds(instruction, reg_types))
+        .find(|row| row.mnemonic == mnemonic && row.meaning.holds(instruction))
         .map(Standing::Pending)
         .or_else(|| core_op(mnemonic).map(Standing::Core))
+}
+
+/// What of `instruction`'s operands its row's [`Typing::Lanes`] refuses.
+///
+/// That is an operand that is not lanes of a scalar or SIMD storage type,
+/// or `Bool` ([`lane_type`]), or a `binary` whose two operands are lanes
+/// of different storage types, described with its type. `None` when the
+/// instruction is well typed, or its row types it otherwise.
+pub fn lane_typing_violation<S: BuildHasher>(
+    instruction: &MirInstr,
+    reg_types: &HashMap<u32, Ty, S>,
+) -> Option<String> {
+    let Some(Standing::Core(CoreOp {
+        typing: Typing::Lanes,
+        ..
+    })) = standing(instruction)
+    else {
+        return None;
+    };
+    let operands: &[crate::mir::Reg] = match instruction {
+        MirInstr::BinOp { a, b, .. } => &[*a, *b],
+        MirInstr::UnOp { a, .. } => std::slice::from_ref(a),
+        _ => return None,
+    };
+    let types: Vec<&Ty> = operands
+        .iter()
+        .filter_map(|reg| reg_types.get(&reg.0))
+        .collect();
+    if let Some(ty) = types.iter().find(|ty| !lane_type(ty)) {
+        return Some(format!("an operand of type {ty}, which is no lane type"));
+    }
+    match types.as_slice() {
+        [left, right] if storage_ty(left) != storage_ty(right) => Some(format!(
+            "operands of types {left} and {right}, which are lanes of different storage types"
+        )),
+        _ => None,
+    }
+}
+
+/// Whether `ty` is lanes of one scalar or SIMD storage type, or `Bool`:
+/// an operand [`Typing::Lanes`] admits.
+pub fn lane_type(ty: &Ty) -> bool {
+    *ty == Ty::bool()
+        || ty.is_simd()
+        || matches!(
+            ty.kind(),
+            TyKind::KgenSimd { .. } | TyKind::Index | TyKind::I1 | TyKind::Ui8
+        )
 }
 
 /// The core row of `mnemonic`.
@@ -632,7 +648,7 @@ pub fn core_op(mnemonic: &str) -> Option<&'static CoreOp> {
 /// [`EffectRule`] over its operands' types; [`Effects::ANY`] for an op
 /// with no row.
 pub fn effects<S: BuildHasher>(instruction: &MirInstr, reg_types: &HashMap<u32, Ty, S>) -> Effects {
-    let Some(standing) = standing(instruction, reg_types) else {
+    let Some(standing) = standing(instruction) else {
         return Effects::ANY;
     };
     match standing.effects() {
@@ -825,6 +841,45 @@ mod tests {
                 core_op(mnemonic).is_none(),
                 "{mnemonic} is pending in every instance, so it has no core row"
             );
+        }
+    }
+
+    fn add(types: [Ty; 2]) -> (MirInstr, HashMap<u32, Ty>) {
+        let instruction = MirInstr::BinOp {
+            op: InfixOp::Add,
+            dest: crate::mir::Reg(2),
+            a: crate::mir::Reg(0),
+            b: crate::mir::Reg(1),
+            resolved: None,
+            raises: None,
+            refined_bound: None,
+            fastmath: None,
+        };
+        let [left, right] = types;
+        (instruction, HashMap::from([(0, left), (1, right)]))
+    }
+
+    #[test]
+    fn binary_takes_lanes_of_one_storage_type() {
+        for types in [
+            [Ty::int(), Ty::int()],
+            [Ty::int(), storage_ty(&Ty::int())],
+            [Ty::bool(), Ty::bool()],
+        ] {
+            let (instruction, reg_types) = add(types);
+            assert_eq!(lane_typing_violation(&instruction, &reg_types), None);
+        }
+    }
+
+    #[test]
+    fn binary_over_a_pointer_or_mixed_lanes_is_refused() {
+        let pointer = Ty::kgen_pointer(Ty::int(), mojito_types::types::AddressSpaceSlot::GENERIC);
+        for types in [
+            [pointer, storage_ty(&Ty::int())],
+            [Ty::int(), Ty::float64()],
+        ] {
+            let (instruction, reg_types) = add(types);
+            assert!(lane_typing_violation(&instruction, &reg_types).is_some());
         }
     }
 

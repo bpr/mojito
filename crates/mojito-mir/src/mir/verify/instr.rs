@@ -1324,6 +1324,30 @@ fn verify_pop(
         }
         return;
     }
+    if op == mojito_types::mlir::PopOp::Offset {
+        if !matches!(result.kind(), TyKind::KgenPointer { .. }) {
+            errors.push(format!(
+                "{prefix}: pop.offset defines a register of type {result}, not a `!kgen.pointer`"
+            ));
+        }
+        let mut operand_tys = operands.iter().map(|operand| cx.reg_ty(*operand));
+        if let Some(Some(found)) = operand_tys.next()
+            && found != result
+        {
+            errors.push(format!(
+                "{prefix}: pop.offset moves an operand of type {found}, not its result's {result}"
+            ));
+        }
+        let index = storage_ty(&Ty::int());
+        if let Some(Some(found)) = operand_tys.next()
+            && *found != index
+        {
+            errors.push(format!(
+                "{prefix}: pop.offset moves by an operand of type {found}, not {index}"
+            ));
+        }
+        return;
+    }
     if op == mojito_types::mlir::PopOp::PointerToIndex {
         let expected = storage_ty(&Ty::int());
         if *result != expected {

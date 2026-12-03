@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `pop.offset` now lowers to its own `pop offset` op, as upstream's is,
+  instead of a pointer `binary add`, and concrete verification refuses a
+  `binary` or `unary` over anything but lanes of one scalar or SIMD
+  storage type, or `Bool`. The VM's `binary` keeps no pointer arithmetic,
+  membership, string concatenation, or mixed-kind promotion, and Pliron
+  lowers the offset as a `pop` op. MIR text moves to 1.251 and the
+  package format to `mojito-package 324` (R2725).
+
 - Concrete MIR now has a list of the ops a backend must implement:
   `mir/core.rs` gives each core op its upstream op, effects, and operand
   typing, and a pending list names each op or meaning concrete MIR still

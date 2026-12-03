@@ -535,7 +535,8 @@ impl CmpPredicate {
 /// `index`, and `pop.string.address`, the address of its bytes, and the
 /// conversions of a `!kgen.dtype` to and from its `ui8` code,
 /// `pop.dtype.to_ui8` and `pop.dtype.from_ui8`, and the address of a
-/// `!kgen.pointer` as an `index`, `pop.pointer_to_index`.
+/// `!kgen.pointer` as an `index`, `pop.pointer_to_index`, and the pointer
+/// an `index` count of elements on from one, `pop.offset`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum PopOp {
     Div,
@@ -557,11 +558,12 @@ pub enum PopOp {
     DtypeToUi8,
     DtypeFromUi8,
     PointerToIndex,
+    Offset,
 }
 
 impl PopOp {
     /// Every operation, in declaration order.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Div,
         Self::Rem,
         Self::Abs,
@@ -581,6 +583,7 @@ impl PopOp {
         Self::DtypeToUi8,
         Self::DtypeFromUi8,
         Self::PointerToIndex,
+        Self::Offset,
     ];
 
     /// The number of operands.
@@ -613,6 +616,12 @@ impl PopOp {
         matches!(self, Self::StringSize | Self::StringAddress)
     }
 
+    /// Whether this reads or moves a `!kgen.pointer` operand, whose result
+    /// is an `index` or a pointer rather than lanes of the operand's type.
+    pub const fn is_pointer_op(self) -> bool {
+        matches!(self, Self::PointerToIndex | Self::Offset)
+    }
+
     /// Whether this converts a `!kgen.dtype` to or from its `ui8` code.
     pub const fn is_dtype_code(self) -> bool {
         matches!(self, Self::DtypeToUi8 | Self::DtypeFromUi8)
@@ -640,6 +649,7 @@ impl PopOp {
             Self::DtypeToUi8 => "dtype.to_ui8",
             Self::DtypeFromUi8 => "dtype.from_ui8",
             Self::PointerToIndex => "pointer_to_index",
+            Self::Offset => "offset",
         }
     }
 

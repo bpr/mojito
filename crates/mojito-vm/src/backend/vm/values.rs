@@ -8,10 +8,9 @@ use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 
 impl VmBackend {
-    /// Apply a binary operator, dispatching to a user struct's **dunder** when an
-    /// operand is a struct (operator overloading): `a OP b` → `a.__op__(b)` for a
-    /// struct left operand; `x in c` / `x not in c` → `c.__contains__(x)` (negated
-    /// for `not in`). Primitive operands go through the shared `apply_infix`.
+    /// Apply a binary operator, dispatching to a user struct's **dunder** when the
+    /// left operand is a struct (operator overloading): `a OP b` → `a.__op__(b)`.
+    /// Lane operands go through the shared `apply_infix`.
     pub(super) fn apply_binop(
         &mut self,
         prog: &Prog,
@@ -20,75 +19,7 @@ impl VmBackend {
         r: Value,
         resolved: Option<&str>,
     ) -> Result<Value, RuntimeError> {
-        use mojito_ast::ast::InfixOp;
-        match (&l, &r, op) {
-            (
-                Value::Pointer { allocation, offset },
-                Value::Int(delta),
-                InfixOp::Add | InfixOp::Sub,
-            ) => {
-                let offset = if op == InfixOp::Sub {
-                    offset.checked_sub(*delta)
-                } else {
-                    offset.checked_add(*delta)
-                }
-                .ok_or_else(|| {
-                    RuntimeError::TypeError("vm: Pointer offset overflow".to_string())
-                })?;
-                return Ok(Value::Pointer {
-                    allocation: *allocation,
-                    offset,
-                });
-            }
-            (Value::PlacePointer { .. }, Value::Int(delta), InfixOp::Add | InfixOp::Sub) => {
-                let delta = if op == InfixOp::Sub { -delta } else { *delta };
-                return super::references::offset_place_handle(l, delta);
-            }
-            (
-                Value::Pointer {
-                    allocation: left_allocation,
-                    offset: left_offset,
-                },
-                Value::Pointer {
-                    allocation: right_allocation,
-                    offset: right_offset,
-                },
-                InfixOp::Sub,
-            ) => {
-                if left_allocation != right_allocation {
-                    return Err(RuntimeError::TypeError(
-                        "vm: cannot subtract pointers with different provenance".to_string(),
-                    ));
-                }
-                return Ok(Value::Int(left_offset - right_offset));
-            }
-            (
-                Value::Pointer {
-                    allocation: left_allocation,
-                    offset: left_offset,
-                },
-                Value::Pointer {
-                    allocation: right_allocation,
-                    offset: right_offset,
-                },
-                InfixOp::Eq | InfixOp::Ne,
-            ) => {
-                let equal = left_allocation == right_allocation && left_offset == right_offset;
-                return Ok(Value::Bool(if op == InfixOp::Eq { equal } else { !equal }));
-            }
-            _ => {}
-        }
-        if matches!(op, InfixOp::In | InfixOp::NotIn) {
-            if let Value::Struct { name, .. } = &r {
-                let sname = name.clone();
-                let res =
-                    self.call_resolved_dunder(prog, &sname, "__contains__", vec![r, l], resolved)?;
-                return Ok(match (op, res) {
-                    (InfixOp::NotIn, Value::Bool(b)) => Value::Bool(!b),
-                    (_, v) => v,
-                });
-            }
-        } else if let Value::Struct { name, .. } = &l
+        if let Value::Struct { name, .. } = &l
             && let Some(dunder) = op.dunder()
         {
             // A struct operator carries the checker-selected dunder symbol

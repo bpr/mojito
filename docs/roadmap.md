@@ -253,27 +253,6 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2725 `pop.offset` lowers to `binary add`, so `binary` means
-  pointer arithmetic as well as a lane op**
-
-  `lower_expr/mlir_op.rs:147` emits `binary add` over a pointer and an
-  `index` (5,430 times in a 161-fixture sample), and the VM's
-  `apply_binop` and `apply_infix` also keep pointer subtraction and
-  equality, membership, string `+`, and mixed numeric promotion.
-  - The lever: `Pop { op: PopOp::Offset }`, beside `PointerToIndex`;
-    the core typing of `binary` and `unary` is lanes of one scalar or
-    SIMD storage type, or `Bool`.
-  - Sites: `mlir_op.rs` (1); `vm/values.rs::apply_binop` (4 pointer
-    arms); `vm/runtime.rs::apply_infix` (membership, string, and
-    promotion paths, 11 references); Pliron `lower/binops.rs` (the
-    pointer arm at `:53`).
-  - Remove `binary` over a pointer from R2724's pending list.
-  - Done when concrete verification finds no `binary` over a pointer in
-    `scripts/smoke --suites`, and the pointer fixtures run on both
-    backends.
-  - Depends on R2724, whose pending list this edits.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2726 `external_call` is a `call` to a name no function has**
 
   The FFI call reaches both backends as `call @external_call` (1,951 in
@@ -10841,6 +10820,10 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Probe: `0 < 1 in l` over `l: InlineArray[Int, 2]` fails MIR
     verification ("operator In takes a numeric literal beside Array[Int,
     2]"); the pin runs it.
+  - Since R2725, concrete verification refuses the `binary In` before
+    the VM sees it: `0 < k < j in s` and `0 < k in l` over `l = [1, 2,
+    3]` fail with "keeps a `binary` over an operand of type …, which is
+    no lane type".
   - Found while landing R2322 (2026-11-18).
   - Depends on nothing.
   - Model: Opus, Not Planned.

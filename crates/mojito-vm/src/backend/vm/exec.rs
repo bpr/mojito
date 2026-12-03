@@ -800,6 +800,55 @@ impl VmBackend {
             // or reference takes its place's synthetic one, as
             // `Pointer.__int__` does. Either counts its element offset in
             // bytes of the operand's pointee.
+            // `pop.offset` moves a pointer by an element count: a held
+            // pointer's element offset or a place pointer's projection,
+            // or a raw address by the count's byte distance.
+            MirInstr::Pop {
+                dest,
+                op: mojito_types::mlir::PopOp::Offset,
+                operands,
+                fastmath: _,
+            } => {
+                let [pointer, delta] = operands.as_slice() else {
+                    return Err(RuntimeError::TypeError(
+                        "'pop.offset' takes a pointer and an index".to_string(),
+                    ));
+                };
+                let delta = value_as_index(&regs[delta.0 as usize])?;
+                let overflow =
+                    || RuntimeError::TypeError("vm: Pointer offset overflow".to_string());
+                regs[dest.0 as usize] = match &regs[pointer.0 as usize] {
+                    Value::Pointer { allocation, offset } => Value::Pointer {
+                        allocation: *allocation,
+                        offset: offset.checked_add(delta).ok_or_else(overflow)?,
+                    },
+                    handle @ Value::PlacePointer { .. } => {
+                        super::references::offset_place_handle(handle.clone(), delta)?
+                    }
+                    Value::Int(address) => {
+                        let pointee = prog.mir.functions[function]
+                            .1
+                            .reg_types
+                            .get(&pointer.0)
+                            .and_then(crate::runtime::address_pointee)
+                            .ok_or_else(|| {
+                                RuntimeError::TypeError(
+                                    "'pop.offset' moves an operand of no pointer type".to_string(),
+                                )
+                            })?;
+                        let distance = delta
+                            .checked_mul(self.element_stride(prog, pointee)?)
+                            .ok_or_else(overflow)?;
+                        Value::Int(address.checked_add(distance).ok_or_else(overflow)?)
+                    }
+                    other => {
+                        return Err(RuntimeError::TypeError(format!(
+                            "'pop.offset' moves an address, not {}",
+                            crate::runtime::type_name(other)
+                        )));
+                    }
+                };
+            }
             MirInstr::Pop {
                 dest,
                 op: mojito_types::mlir::PopOp::PointerToIndex,

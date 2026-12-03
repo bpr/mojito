@@ -670,6 +670,33 @@ impl FnLowering<'_> {
             self.reg_values.insert(dest.0, value);
             return Ok(());
         }
+        // `pop.offset` is the address `i * sizeof(element)` bytes on, as
+        // `Pointer.unsafe_offset` moves it.
+        if op == PopOp::Offset {
+            let [pointer, index] = operands else {
+                return Err(self
+                    .unsupported_reg(format!("`pop.{}` takes two operands", op.mnemonic()), dest));
+            };
+            let Some(element) =
+                self.func
+                    .reg_types
+                    .get(&pointer.0)
+                    .and_then(|ty| match ty.kind() {
+                        TyKind::KgenPointer { element, .. } => Some(element.clone()),
+                        _ => None,
+                    })
+            else {
+                return Err(self.unsupported_reg(
+                    format!("`pop.{}` over a non-pointer register", op.mnemonic()),
+                    dest,
+                ));
+            };
+            let ptr = self.reg_value(ctx, *pointer, ScalarTy::PTR)?;
+            let index = self.reg_value(ctx, *index, ScalarTy::Int)?;
+            let address = self.pointer_offset_address(ctx, ptr, index, &element, dest)?;
+            self.reg_values.insert(dest.0, address);
+            return Ok(());
+        }
         // `pop.pointer_to_index` is the address as an `i64`, as
         // `Pointer.__int__` reads it.
         if op == PopOp::PointerToIndex {
@@ -1414,7 +1441,8 @@ impl FnLowering<'_> {
                     | PopOp::StringAddress
                     | PopOp::DtypeToUi8
                     | PopOp::DtypeFromUi8
-                    | PopOp::PointerToIndex => {
+                    | PopOp::PointerToIndex
+                    | PopOp::Offset => {
                         return Err(self.unsupported_reg(
                             format!("`pop.{}` operand count", op.mnemonic()),
                             dest,

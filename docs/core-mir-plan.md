@@ -229,7 +229,7 @@ bumps the MIR text schema.
 - `docs/architecture.md` gets a short "Core MIR" section that points
   here.
 
-### G2. `binary` and `unary` are lane ops (R2725)
+### G2. `binary` and `unary` are lane ops (R2725, landed)
 
 - `pop.offset` lowers to `Pop { op: PopOp::Offset }`, beside
   `PointerToIndex`, rather than to `binary add`
