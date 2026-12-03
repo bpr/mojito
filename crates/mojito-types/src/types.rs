@@ -4191,6 +4191,35 @@ impl ParamDecl {
         Self::mutability_binders(decls).find(|decl| *decl.id() == binder.id)
     }
 
+    /// The position among `decls` of the origin binder whose mutability the
+    /// `mut=` binder `binder` names (`o` in `m: Bool, //, o: Origin[mut=m]`):
+    /// the first origin binder naming it that is no raw `_mlir_origin`
+    /// binder ([`Self::is_raw_origin_binder`]). A raw binder's `LITOrigin[m]`
+    /// names `m` too, but only holds what its sibling origin decides.
+    pub fn governing_origin_position(
+        decls: &[Self],
+        binder: &crate::param_expr::ParamId,
+    ) -> Option<usize> {
+        decls.iter().position(|decl| {
+            matches!(decl, Self::Origin {
+                mutability: OriginMutability::Binder(named),
+                ..
+            } if named.id == *binder)
+                && !decl.is_raw_origin_binder(decls)
+        })
+    }
+
+    /// The origin binder [`Self::governing_origin_position`] finds.
+    pub fn governing_origin(
+        decls: &[Self],
+        binder: &crate::param_expr::ParamId,
+    ) -> Option<crate::origin::OriginParamId> {
+        match decls.get(Self::governing_origin_position(decls, binder)?)? {
+            Self::Origin { origin, .. } => Some(*origin),
+            _ => None,
+        }
+    }
+
     /// [`Self::argument_binders`], owned.
     pub fn argument_decls(decls: &[Self]) -> Vec<Self> {
         Self::argument_binders(decls).cloned().collect()
@@ -4292,17 +4321,9 @@ impl ParamDecl {
             if !decl.is_origin_mutability_binder(decls) {
                 continue;
             }
-            let governed = decls
-                .iter()
-                .zip(&placed)
-                .find_map(|(candidate, argument)| match (candidate, argument) {
-                    (
-                        Self::Origin {
-                            mutability: OriginMutability::Binder(binder),
-                            ..
-                        },
-                        TyArg::Origin(origin),
-                    ) if binder.id == *decl.id() => Some(origin.clone()),
+            let governed = Self::governing_origin_position(decls, decl.id())
+                .and_then(|governing| match &placed[governing] {
+                    TyArg::Origin(origin) => Some(origin.clone()),
                     _ => None,
                 })
                 .unwrap_or(crate::origin::Origin::Unbound);
@@ -6325,12 +6346,11 @@ pub fn defer_origin_decided_mutability(decls: &[ParamDecl], arguments: Vec<TyArg
         .iter()
         .map(|decl| {
             decl.is_origin_mutability_binder(decls)
-                && decls.iter().zip(&arguments).any(|(candidate, argument)| {
-                    matches!(candidate, ParamDecl::Origin {
-                        mutability: OriginMutability::Binder(binder),
-                        ..
-                    } if binder.id == *decl.id())
-                        && !matches!(argument, TyArg::Origin(crate::origin::Origin::Unbound))
+                && ParamDecl::governing_origin_position(decls, decl.id()).is_some_and(|governing| {
+                    !matches!(
+                        arguments[governing],
+                        TyArg::Origin(crate::origin::Origin::Unbound)
+                    )
                 })
         })
         .collect();

@@ -54,15 +54,16 @@ impl OriginBindings {
     /// over `o: Origin[mut=m]`) takes the `mut` the origin binds with, as
     /// upstream substitutes `m` with `o`.
     pub(in crate::checker) fn govern(&mut self, decls: &[ParamDecl]) {
-        self.governing
-            .extend(decls.iter().filter_map(|decl| match decl {
+        self.governing.extend(decls.iter().filter_map(|decl| {
+            match decl {
                 ParamDecl::Origin {
-                    origin,
                     mutability: mojito_types::types::OriginMutability::Binder(binder),
                     ..
-                } => Some((binder.id.clone(), *origin)),
+                } => ParamDecl::governing_origin(decls, &binder.id)
+                    .map(|origin| (binder.id.clone(), origin)),
                 _ => None,
-            }));
+            }
+        }));
         for (binder, value) in std::mem::take(&mut self.read_mutabilities) {
             if let Some(origin) = self.governing.get(&binder) {
                 self.mutabilities.entry(*origin).or_insert(value);

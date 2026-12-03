@@ -3887,7 +3887,11 @@ applied to (`CheckedClosureStorage::origin_parameters`), so its instance's
 captured origins sit at their binders as any struct's do. The checker builds an instance through `ParamDecl::place_origins_with`
 under `Checker::origin_mutability_slot` (`Checker::place_struct_origins`); a
 phase below it, which knows no place's owner, through `ParamDecl::place_origins`
-(`ParamDecl::static_mutability_slot`). Because the checker relates bound
+(`ParamDecl::static_mutability_slot`). Every phase reads a `mut=` binder's
+value from its governing origin binder (`ParamDecl::governing_origin`): the
+first origin binder naming it that is no raw `_mlir_origin` binder, since
+the raw binder's `LITOrigin[m]` names `m` too but only holds what its
+sibling decides. Because the checker relates bound
 origins by its own rule (an `ImmOrigin` cast of storage binding as the
 storage), its comparisons leave a `mut=` value both sides' origins bind to
 those origins (`Checker::coerces_by_origins`,

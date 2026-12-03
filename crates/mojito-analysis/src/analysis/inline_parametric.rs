@@ -5698,14 +5698,7 @@ fn governed_origin<'a>(
     decl: &ParamDecl,
     instance: &'a [TyArg],
 ) -> Option<&'a Origin> {
-    let governed = declared.iter().find_map(|candidate| match candidate {
-        ParamDecl::Origin {
-            origin,
-            mutability: mojito_types::types::OriginMutability::Binder(binder),
-            ..
-        } if binder.id == *decl.id() => Some(*origin),
-        _ => None,
-    })?;
+    let governed = ParamDecl::governing_origin(declared, decl.id())?;
     ParamDecl::instance_origins(declared, instance)
         .find(|(id, _)| *id == governed)
         .map(|(_, origin)| origin)

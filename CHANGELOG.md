@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A parameter leaving unbound the origin of a struct whose origin binder
+  is spelled with its raw sibling (`o: Origin[mut=m, _mlir_origin=r]`),
+  such as `s: MySpan[Int, _]`, now checks and runs, as at the pin; it
+  failed with "Undefined variable 'm'". The parameter binds `m`, then the
+  raw binder, then the origin, and every phase finds a `mut=` binder's
+  origin as the first origin binder naming it that is no raw binder
+  (R2814).
+
 - A struct's or method's origin binder typed by an alias of the unapplied
   `Origin` (`[o: O]` over `comptime O = Origin`), or spelled with its raw
   sibling (`o: Origin[mut=m, _mlir_origin=r]`), now checks and runs, as at

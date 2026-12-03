@@ -5767,14 +5767,7 @@ impl Checker {
             .map(|decl| match decl {
                 ParamDecl::Origin { origin: id, .. } => bound_origin(id).map(TyArg::Origin),
                 _ if decl.is_origin_mutability_binder(decls) => {
-                    let origin = decls.iter().find_map(|candidate| match candidate {
-                        ParamDecl::Origin {
-                            origin: id,
-                            mutability: mojito_types::types::OriginMutability::Binder(binder),
-                            ..
-                        } if binder.id == *decl.id() => bound_origin(id),
-                        _ => None,
-                    })?;
+                    let origin = bound_origin(&ParamDecl::governing_origin(decls, decl.id())?)?;
                     Some(TyArg::expr(
                         self.origin_mutability_slot(decl, &origin, None),
                     ))

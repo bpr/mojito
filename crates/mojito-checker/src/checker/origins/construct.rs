@@ -496,14 +496,7 @@ impl Checker {
                     TyArg::Origin(origin(*id).unwrap_or(Origin::Unbound))
                 }
                 _ if decl.is_origin_mutability_binder(decls) => {
-                    let governed = decls.iter().find_map(|candidate| match candidate {
-                        ParamDecl::Origin {
-                            origin,
-                            mutability: mojito_types::types::OriginMutability::Binder(binder),
-                            ..
-                        } if binder.id == *decl.id() => Some(*origin),
-                        _ => None,
-                    });
+                    let governed = ParamDecl::governing_origin(decls, decl.id());
                     governed.map_or_else(
                         || TyArg::deferred(decl),
                         |id| {
@@ -657,13 +650,9 @@ impl Checker {
         arguments: &[TyArg],
         decl: &ParamDecl,
     ) -> Option<ParamExpr> {
-        let (_, TyArg::Origin(origin)) =
-            ParamDecl::aligned_pairs(decls, arguments).find(|(candidate, _)| {
-                matches!(candidate, ParamDecl::Origin {
-                    mutability: mojito_types::types::OriginMutability::Binder(binder),
-                    ..
-                } if binder.id == *decl.id())
-            })?
+        let governing = decls[ParamDecl::governing_origin_position(decls, decl.id())?].id();
+        let (_, TyArg::Origin(origin)) = ParamDecl::aligned_pairs(decls, arguments)
+            .find(|(candidate, _)| candidate.id() == governing)?
         else {
             return None;
         };
@@ -692,14 +681,7 @@ impl Checker {
     ) -> Vec<(mojito_types::param_expr::ParamId, ParamExpr, bool)> {
         ParamDecl::mutability_binders(decls)
             .filter_map(|decl| {
-                let governed = decls.iter().find_map(|candidate| match candidate {
-                    ParamDecl::Origin {
-                        origin,
-                        mutability: mojito_types::types::OriginMutability::Binder(binder),
-                        ..
-                    } if binder.id == *decl.id() => Some(*origin),
-                    _ => None,
-                })?;
+                let governed = ParamDecl::governing_origin(decls, decl.id())?;
                 let origin = bindings.bound.origins.get(&governed)?;
                 let bound = bindings
                     .bound_mutability(governed, &|owner| self.owner_reference_mutability(owner));
@@ -823,17 +805,8 @@ impl Checker {
                         {
                             return TyArg::expr(value.clone());
                         }
-                        let bound = info
-                            .origin_decls()
-                            .find(|(_, candidate)| match candidate {
-                                ParamDecl::Origin {
-                                    mutability:
-                                        mojito_types::types::OriginMutability::Binder(binder),
-                                    ..
-                                } => binder.id == *decl.id(),
-                                _ => false,
-                            })
-                            .and_then(|(id, _)| {
+                        let bound =
+                            ParamDecl::governing_origin(&info.params, decl.id()).and_then(|id| {
                                 bindings.bound_mutability(id, &|owner| {
                                     self.owner_reference_mutability(owner)
                                 })

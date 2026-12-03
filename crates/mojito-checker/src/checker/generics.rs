@@ -1085,7 +1085,9 @@ impl Checker {
         let raw: Vec<ParamDecl> = params[..index]
             .iter()
             .enumerate()
-            .filter(|(_, sibling)| names_raw_origin(param, &sibling.name))
+            .filter(|(_, sibling)| {
+                param.type_keyword_name("_mlir_origin").as_ref() == Some(&sibling.name)
+            })
             .filter_map(|(slot, sibling)| {
                 self.origin_binder_decl(sibling, slot, ParamId::new("$origin_binder", slot))
                     .ok()
@@ -1106,6 +1108,28 @@ impl Checker {
         scopes.values.truncate(depth);
         scopes.packs.truncate(depth);
         decl
+    }
+
+    /// The index among `params` of the origin binder whose mutability the
+    /// `mut=` binder `binder` names, as [`ParamDecl::governing_origin_position`]
+    /// finds it in a classified list: the first origin binder naming it that
+    /// is no raw `_mlir_origin` binder
+    /// ([`mojito_ast::ast::TypeParam::is_raw_origin_binder`]).
+    pub(super) fn governing_origin_at(
+        &self,
+        params: &[mojito_ast::ast::TypeParam],
+        binder: &str,
+    ) -> Option<usize> {
+        (0..params.len()).find(|candidate| {
+            !params[*candidate].is_raw_origin_binder(params)
+                && matches!(
+                    self.origin_binder_at(params, *candidate),
+                    Some(ParamDecl::Origin {
+                        mutability: OriginMutability::Binder(named),
+                        ..
+                    }) if *named.name == *binder
+                )
+        })
     }
 
     /// Whether `params[index]` is origin metadata, which instances and calls
@@ -1293,14 +1317,7 @@ impl Checker {
                 .filter(|argument| argument.is_value() && !argument.leaves_open(decl))
                 .cloned();
             let value = own.or_else(|| {
-                let governed = params.iter().find_map(|candidate| match candidate {
-                    ParamDecl::Origin {
-                        origin,
-                        mutability: mojito_types::types::OriginMutability::Binder(binder),
-                        ..
-                    } if binder.id == *decl.id() => Some(*origin),
-                    _ => None,
-                })?;
+                let governed = ParamDecl::governing_origin(params, decl.id())?;
                 let (_, origin) = origins.iter().find(|(id, _)| *id == governed)?;
                 self.decided_mutability_slot(origin, None).map(TyArg::expr)
             });
@@ -3327,29 +3344,4 @@ fn check_origin_mutability_argument(
         });
     }
     Ok(())
-}
-
-/// Whether origin binder `param`'s type names `raw` as its `_mlir_origin`
-/// (`o: Origin[mut=m, _mlir_origin=r]`, the implicit `$_mlir_origin_o`).
-fn names_raw_origin(param: &mojito_ast::ast::TypeParam, raw: &str) -> bool {
-    param
-        .value_type
-        .as_ref()
-        .and_then(Expr::bracket_application)
-        .is_some_and(|(_, args)| {
-            args.iter().any(|argument| {
-                matches!(
-                    argument,
-                    mojito_ast::ast::ParamArg::Named { name, value }
-                        if name == "_mlir_origin"
-                            && matches!(
-                                value.as_ref(),
-                                mojito_ast::ast::ParamArg::Value(Expr {
-                                    kind: ExprKind::Identifier(named),
-                                    ..
-                                }) if named == raw
-                            )
-                )
-            })
-        })
 }

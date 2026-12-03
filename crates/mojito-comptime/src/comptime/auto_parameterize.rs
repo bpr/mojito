@@ -374,6 +374,9 @@ impl<'a> Declared<'a> {
                     continue;
                 }
                 Slot::Bound(argument) => argument,
+                // A raw `_mlir_origin` binder is bound with the origin
+                // naming it, after the `mut` binder its type reads.
+                Slot::Unbound if parameter.is_raw_origin_binder(declared) => continue,
                 // A pack's elements stay positional; a lone spread is the
                 // pack a later binder's type reads.
                 Slot::Pack(elements) => {
@@ -767,21 +770,23 @@ fn fill_holes(alias_args: &[ParamArg], args: &[ParamArg]) -> Option<Vec<ParamArg
 }
 
 /// The infer-only sibling of `declared` that origin parameter `parameter`'s
-/// mutability names (`mut` of `origin: Origin[mut=mut]`).
+/// mutability names (`mut` of `origin: Origin[mut=mut]`, or of `origin:
+/// Origin[mut=mut, _mlir_origin=r]`, which spells its whole type).
 fn mutability_sibling<'p>(
     parameter: &TypeParam,
     declared: &'p [TypeParam],
 ) -> Option<&'p TypeParam> {
-    let Some(Expr {
-        kind: ExprKind::Identifier(name),
-        ..
-    }) = &parameter.origin_mutability
-    else {
-        return None;
+    let name = match &parameter.origin_mutability {
+        Some(Expr {
+            kind: ExprKind::Identifier(name),
+            ..
+        }) => name.clone(),
+        Some(_) => return None,
+        None => parameter.type_keyword_name("mut")?,
     };
     declared
         .iter()
-        .find(|sibling| sibling.infer_only && &sibling.name == name)
+        .find(|sibling| sibling.infer_only && sibling.name == name)
 }
 
 /// Insert each origin binder's `implicit` binders, `(index, binders)` in
@@ -819,17 +824,7 @@ fn raw_origin_sibling<'p>(
     parameter: &TypeParam,
     declared: &'p [TypeParam],
 ) -> Option<&'p TypeParam> {
-    let (_, args) = parameter.value_type.as_ref()?.bracket_application()?;
-    let raw = args.iter().find_map(|argument| match argument {
-        ParamArg::Named { name, value } if name == "_mlir_origin" => match value.as_ref() {
-            ParamArg::Value(Expr {
-                kind: ExprKind::Identifier(raw),
-                ..
-            }) => Some(raw.clone()),
-            _ => None,
-        },
-        _ => None,
-    })?;
+    let raw = parameter.type_keyword_name("_mlir_origin")?;
     declared
         .iter()
         .find(|sibling| sibling.infer_only && sibling.name == raw)

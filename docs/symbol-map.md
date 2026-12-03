@@ -2715,6 +2715,11 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   and `place_struct_bracket`, an explicit `mut=` keyword's value kept in
   `StructBracket::mutabilities`), and `place_origins` its
   below-the-checker form under `static_mutability_slot`;
+  `governing_origin_position`/`governing_origin` find the origin binder
+  a `mut=` binder's value follows, the first naming it that is no raw
+  `_mlir_origin` binder (`is_raw_origin_binder`), for every phase (the
+  checker's AST-level `Checker::governing_origin_at`, over
+  `TypeParam::is_raw_origin_binder`, before classification);
   `aligned_pairs`/`aligned_argument` pair a list of
   binders with an instance's arguments by kind, a struct's whole declared
   list with an instance of any shape, an erased one or an argument view

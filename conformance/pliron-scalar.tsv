@@ -947,6 +947,7 @@ assets/ok/origin_parameterized_alias_binder.mojo	-	ineligible	no-scalar-entry-sh
 assets/ok/origin_parameterized_member_application.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/origin_placeholder_initialized_local.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/origin_placeholder_parameter.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/origin_raw_binder_hole_parameter.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/origin_result_keeps_owner_through_call.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/origin_set_binder_arguments.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/origin_unbound_mutability_binder.mojo	-	ineligible	no-scalar-entry-shape

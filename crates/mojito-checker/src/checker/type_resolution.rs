@@ -1253,18 +1253,12 @@ impl Checker {
                 slots[index] = Some(origin);
                 continue;
             }
-            let governed = (0..params.len()).find_map(|candidate| {
-                match self.origin_binder_at(params, candidate)? {
-                    ParamDecl::Origin {
-                        mutability: mojito_types::types::OriginMutability::Binder(binder),
-                        ..
-                    } if *binder.name == *param.name => match slots.get(candidate)? {
-                        Some(TyArg::Origin(origin)) => Some(origin.clone()),
-                        _ => None,
-                    },
+            let governed = self
+                .governing_origin_at(params, &param.name)
+                .and_then(|governing| match slots.get(governing)? {
+                    Some(TyArg::Origin(origin)) => Some(origin.clone()),
                     _ => None,
-                }
-            });
+                });
             let Some(origin) = governed else {
                 if slots[index].is_some() {
                     continue;
@@ -3398,14 +3392,8 @@ impl Checker {
             if supplied.contains(decl.id()) {
                 continue;
             }
-            let governed = declared.iter().find_map(|candidate| match candidate {
-                ParamDecl::Origin {
-                    origin,
-                    mutability: mojito_types::types::OriginMutability::Binder(binder),
-                    ..
-                } if binder.id == *decl.id() => origins.get(origin),
-                _ => None,
-            });
+            let governed = ParamDecl::governing_origin(declared, decl.id())
+                .and_then(|origin| origins.get(&origin));
             let read = governed
                 .and_then(|origin| self.slot_mutability(origin, None))
                 .and_then(|value| match value.as_mut_argument() {

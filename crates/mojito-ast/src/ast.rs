@@ -392,6 +392,34 @@ impl TypeParam {
         }
     }
 
+    /// The name this parameter's spelled type binds to `keyword` (`m` for
+    /// `mut`, `r` for `_mlir_origin` in `o: Origin[mut=m,
+    /// _mlir_origin=r]`), when it binds a bare name.
+    pub fn type_keyword_name(&self, keyword: &str) -> Option<String> {
+        let (_, args) = self.value_type.as_ref()?.bracket_application()?;
+        args.iter().find_map(|argument| match argument {
+            ParamArg::Named { name, value } if name == keyword => match value.as_ref() {
+                ParamArg::Value(Expr {
+                    kind: ExprKind::Identifier(bound),
+                    ..
+                }) => Some(bound.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+    }
+
+    /// Whether this parameter is the raw `_mlir_origin` binder a sibling
+    /// origin parameter among `siblings` names (`r` of `o: Origin[mut=m,
+    /// _mlir_origin=r]`): it holds what that origin decides, as upstream
+    /// infers `o._mlir_origin` from `o`.
+    pub fn is_raw_origin_binder(&self, siblings: &[Self]) -> bool {
+        self.infer_only
+            && siblings.iter().any(|sibling| {
+                sibling.type_keyword_name("_mlir_origin").as_ref() == Some(&self.name)
+            })
+    }
+
     /// Whether this parameter is semantic-only origin metadata: an `Origin` or
     /// `OriginSet` parameter, or the infer-only `Bool` binding one's
     /// mutability ([`Self::is_origin_mutability_binder`]). Such a parameter

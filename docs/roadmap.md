@@ -11322,29 +11322,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2814 A `mut=` binder's governing origin is the first origin
-  binder naming it, which an implicit `_mlir_origin` binder ahead of its
-  origin also does**
-
-  Upstream's `Span[mut: Bool, //, T, origin: Origin[mut=mut]]` declares
-  `[mut, origin._mlir_origin, //, T, origin]`, and both the raw binder
-  (`LITOrigin[mut]`) and `origin` name `mut`; Mojito finds a `mut=`
-  binder's origin by the first `ParamDecl::Origin` whose mutability is
-  `Binder(mut)`, so the raw binder answers.
-  - Lever: a helper that finds the governing origin while skipping
-    `ParamDecl::is_raw_origin_binder`, used by every search (`rg -n
-    "OriginMutability::Binder\(binder\)" crates`, about 38 sites, plus the
-    AST-level ones over `origin_binder_at` in `checker/generics.rs` and
-    `type_resolution.rs`).
-  - `ParamDecl::place_origins_with` already places the raw binders before
-    it reads them.
-  - Probe: with R2816's prototype enabled, the bundled library stops
-    packaging at `std.math.polynomial.polynomial_evaluate` ("failed to
-    infer parameter 'mut'").
-  - Found while landing R2371's checker half (2026-12-02).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2815 `VariadicList` and `VariadicPack` applications the MIR
   builds spell a fixed argument list, not the declared one**
 
@@ -11413,6 +11390,13 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     method over `o: ImmOrigin`, and the same bare binder on a free
     function, both run; re-check it once the bare binder declares its
     implicit binders.
+  - Probe: `hole(b: B[Int, _])` over `struct B[T: AnyType, o: O]`
+    (`comptime O = Origin`), calling a method that reads `Self.o.mut`,
+    fails at elaboration ("parameter `$mut_o` is read, but an instance
+    that removed it erased its struct argument"); the pin prints `True`.
+    The hole binds a lone `$o_b: O` with no implicit binders of its own,
+    while `[o: O](b: B[Int, o])` and the spelled
+    `o: Origin[mut=m, _mlir_origin=r]` shape both run.
   - `Pointer`'s own list stays exempt until R2501.
   - Depends on R2814, R2815.
   - Model: Fable, Not Planned.

@@ -208,20 +208,11 @@ impl StructCatalog {
             return std::borrow::Cow::Borrowed(arguments);
         };
         let decls = &declaration.param_decls;
-        let governed = |decl: &ParamDecl| {
-            decls
-                .iter()
-                .zip(arguments)
-                .find_map(|(candidate, argument)| match (candidate, argument) {
-                    (
-                        ParamDecl::Origin {
-                            mutability: mojito_types::types::OriginMutability::Binder(binder),
-                            ..
-                        },
-                        TyArg::Origin(origin),
-                    ) if binder.id == *decl.id() => Some(origin),
-                    _ => None,
-                })
+        let governed = |decl: &ParamDecl| match &arguments
+            [ParamDecl::governing_origin_position(decls, decl.id())?]
+        {
+            TyArg::Origin(origin) => Some(origin),
+            _ => None,
         };
         std::borrow::Cow::Owned(
             decls
