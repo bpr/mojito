@@ -71,7 +71,7 @@ pub(in crate::checker) struct LiftedApplication {
 
 /// Where a binder-free `comptime` binding is declared, which decides
 /// whether a collection display initializer is lifted
-/// ([`super::lifts_comptime_value`]): a module constant's is, typed by its
+/// ([`Checker::lifts_module_constant`]): a module constant's is, typed by its
 /// annotation (`comptime E: Dict[String, Int] = {}`), while a local display
 /// binding keeps its display route and only a local constructor call is
 /// lifted.
@@ -4198,6 +4198,26 @@ impl Checker {
             .map(edit);
     }
 
+    /// Whether the typing of a module constant's initializer `value` lifts
+    /// it as one compile-time application, which binds the constant
+    /// ([`Self::requested_binding`]): a collection display or a dictionary
+    /// or set constructor call ([`super::lifts_comptime_value`]), or, when
+    /// the one builder does not fold it closed, a callable it applies
+    /// ([`super::applies_callable`]), a module constant bound to an
+    /// application it reads ([`Self::reads_applied_constant`]), or a builtin
+    /// function it calls (`max(3, 4)`). A value with no run-time form
+    /// ([`Self::binds_compile_time_only`]) lifts nothing. It asks the
+    /// declarations registered where the constant is typed, so one spelling
+    /// decides alike in the library and in an importer.
+    pub(super) fn lifts_module_constant(&self, value: &Expr) -> bool {
+        !self.binds_compile_time_only(value)
+            && (super::lifts_comptime_value(value, self)
+                || ((super::applies_callable(value, self)
+                    || self.reads_applied_constant(value)
+                    || self.calls_builtin_function(value))
+                    && self.closed_module_constant(value).is_none()))
+    }
+
     /// What a `comptime NAME = value` with no binders in scope denotes
     /// where it is read at compile time: its parameter expression, or the
     /// application of the function the check lifts for its initializer. A
@@ -4706,21 +4726,10 @@ impl Checker {
         annotation: Option<&Expr>,
         value: &Expr,
     ) -> Result<bool, TypeError> {
-        let type_list = matches!(self.type_list_operand(value), Ok(Some(_)));
-        // A handle binds as written: a bad selection
-        // (`reflect[P].field["missing"]`) is reported where it is read, as
-        // the pin runs an unread binding.
-        if !(type_list
-            || super::reflection::spells_reflection_handle(value)
-            || matches!(self.reflection_handle(value), Ok(Some(_)))
-            || matches!(self.reflection_list(value), Ok(Some(_)))
-            || self.reads_literal_value(value)
-            || self.builds_attribute(value)
-            || self.reads_raw_list(value))
-        {
+        if !self.binds_compile_time_only(value) {
             return Ok(false);
         }
-        if type_list {
+        if matches!(self.type_list_operand(value), Ok(Some(_))) {
             self.check_type_list_annotation(name, annotation, value)?;
         }
         self.local_comptime_values
@@ -4732,28 +4741,38 @@ impl Checker {
         Ok(true)
     }
 
+    /// Whether a binder-free `comptime` initializer `value` is a value
+    /// with no run-time form, which its binding keeps as written
+    /// ([`Self::bind_compile_time_only_value`]): a type list, a reflection
+    /// handle or list, a literal value's read, an attribute it builds, or
+    /// a raw parameter list. A handle binds as written: a bad selection
+    /// (`reflect[P].field["missing"]`) is reported where it is read, as
+    /// the pin runs an unread binding.
+    fn binds_compile_time_only(&self, value: &Expr) -> bool {
+        matches!(self.type_list_operand(value), Ok(Some(_)))
+            || super::reflection::spells_reflection_handle(value)
+            || matches!(self.reflection_handle(value), Ok(Some(_)))
+            || matches!(self.reflection_list(value), Ok(Some(_)))
+            || self.reads_literal_value(value)
+            || self.builds_attribute(value)
+            || self.reads_raw_list(value)
+    }
+
     /// The application a local `comptime` binding of a body denotes when
     /// its initializer applies a callable at a type no parameter expression
     /// spells (`comptime s = label(3)`, a `String`): the function MIR lifts
     /// for it, at the initializer's own type, which the elaborator below MIR
-    /// demands and runs once per instance. A module constant's collection
-    /// display, and a dictionary or set constructor call in either scope, is
-    /// one too ([`super::lifts_comptime_value`]). `None` for any other
-    /// initializer.
+    /// demands and runs once per instance. A module constant is one when
+    /// its typing lifts it ([`Self::lifts_module_constant`]), and a local
+    /// dictionary or set constructor call is one too
+    /// ([`super::lifts_comptime_value`]). `None` for any other initializer.
     fn requested_binding(
         &self,
         value: &Expr,
         scope: ConstantScope<'_>,
     ) -> Result<Option<ParamExpr>, TypeError> {
         let (lifted, annotation) = match scope {
-            // A module constant the one builder does not fold closed
-            // (`max(3, 4)`) is the application its initializer computes.
-            ConstantScope::Module(annotation) => (
-                super::lifts_comptime_value(value, self)
-                    || (self.calls_builtin_function(value)
-                        && self.closed_module_constant(value).is_none()),
-                annotation,
-            ),
+            ConstantScope::Module(annotation) => (self.lifts_module_constant(value), annotation),
             // A local display keeps its display route
             // (`evaluated_display_binding`); a constructor call is lifted,
             // and so is a subscript of a binding of an application
@@ -4903,6 +4922,22 @@ impl Checker {
                     }))
                     || self.display_named(name).is_some()
             })
+    }
+
+    /// Whether `value` reads a module constant bound to an application
+    /// (`comptime Y = XS[1]` over `comptime XS = [1, twice(3)]`), which its
+    /// read evaluates. A closed constant is an attribute, which applies
+    /// nothing.
+    fn reads_applied_constant(&self, value: &Expr) -> bool {
+        names_read(value).iter().any(|name| {
+            self.binding_scope(name) == Some(0)
+                && self.module_constant_value(name).is_some_and(|expression| {
+                    matches!(
+                        expression.kind(),
+                        mojito_types::param_expr::ParamKind::Apply { .. }
+                    )
+                })
+        })
     }
 
     /// `application`, the function lifted for the module constant `name`'s

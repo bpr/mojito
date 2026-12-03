@@ -2656,7 +2656,11 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   constructor, whose lifted function `binders_read` binds over the
   struct's binders), and
   `lifts_comptime_value`, which adds a collection display and a
-  `Dict[...]`/`Set[...]` constructor call, module or local. The checker
+  `Dict[...]`/`Set[...]` constructor call, module or local. A module
+  constant's typing decides its lift through
+  `Checker::lifts_module_constant` (`checker/comptime_validation.rs`),
+  which both its declaration-phase binding (`bind_settled_constant`) and
+  its statement (`requested_binding`) ask. The checker
   builds every other closed module constant with the one builder
   (`Checker::closed_module_constant`), folding it into `Checker.comptimes`
   or `Checker.module_values` (`Checker::module_constant_entry`, which reads `comptime_applied`,

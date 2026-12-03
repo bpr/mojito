@@ -245,10 +245,6 @@ impl DeclarationSet {
                 .is_some_and(|(interfaces, table)| interfaces.has_key(*table, name))
     }
 
-    pub(super) fn insert(&mut self, name: String) -> bool {
-        self.own.insert(name)
-    }
-
     pub(super) fn iter(&self) -> impl Iterator<Item = &str> {
         self.own.iter().map(String::as_str).chain(
             self.installed

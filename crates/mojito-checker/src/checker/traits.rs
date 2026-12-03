@@ -4794,7 +4794,6 @@ impl Checker {
                 ) || names_read(default).iter().any(|name| {
                     self.declared_aliases.contains(name)
                         && !self.comptime_aliases.registered(name)
-                        && !self.applied_module_constants.contains(name)
                         && self.module_constant_value(name).is_none()
                 }) || self.reads_unregistered_struct_member(param, default)
             })

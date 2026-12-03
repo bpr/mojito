@@ -1876,7 +1876,8 @@ local `comptime` application or display binding) is
 `$comptime$<declaration>$c<k>`, numbered within the declaration whose body
 holds it, the same in every compilation (MIR names none of its own), so the bundled package may hold one. A collection display (`[1, 2]`, `{"a": 1}`)
 is such an application, closed or not
-(`mojito_checker::checker::lifts_comptime_value`), since the pin constructs
+(`mojito_checker::checker::lifts_comptime_value`, which a module constant's
+typing consults through `Checker::lifts_module_constant`), since the pin constructs
 one by running its initializer; so is a `Dict[...]`/`Set[...]` constructor
 call, and a local binding of either is kept for the check the same way, and
 so is a call of a builtin function the check types itself (`abs(-3)`). Any
@@ -3490,8 +3491,10 @@ It is responsible for:
   when it settles, at the type that typing decides
   (`bind_settled_constant`), as upstream's emission of a declaration is
   its binding, so a reader typed in any later phase sees it; a constant
-  the check lifts (`applied_module_constants`) binds there through its
-  lifted application (`predeclare_lifted_constant`). The typing runs in a
+  whose typing lifts it (`lifts_module_constant`, asked where it settles,
+  so one spelling decides alike in the library and in an importer) binds
+  there through its lifted application (`predeclare_lifted_constant`). The
+  typing runs in a
   compile-time position, at the declaration's annotation when it has one
   (`value_typing`), and a body that neither builds nor types as a value
   reports the typing's rejection where it registers: no module constant

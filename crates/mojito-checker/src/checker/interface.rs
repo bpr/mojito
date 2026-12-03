@@ -882,11 +882,6 @@ impl Checker {
             Table::DeclaredStructs
         );
         export_set!(
-            self.applied_module_constants,
-            builtin.applied_module_constants,
-            Table::AppliedModuleConstants
-        );
-        export_set!(
             self.nested_origins_read_only_functions,
             builtin.nested_origins_read_only_functions,
             Table::NestedOriginsReadOnlyFunctions
@@ -1004,8 +999,6 @@ impl Checker {
             });
         self.declared_structs
             .attach(installed, Table::DeclaredStructs);
-        self.applied_module_constants
-            .attach(installed, Table::AppliedModuleConstants);
         self.nested_origins_read_only_functions
             .attach(installed, Table::NestedOriginsReadOnlyFunctions);
         self.overload_sets = Arc::new(mojito_checked::package::ProgramOverloads::importing(Some(

@@ -510,10 +510,6 @@ pub struct Checker {
     /// The pending module `def` names a lookup missed since the demands
     /// were last taken.
     demanded_functions: RefCell<std::collections::BTreeSet<String>>,
-    /// The module constants whose initializer applies a callable, or reads
-    /// such a constant: a parameter expression, never a type, so
-    /// `comptime E = A` over one is a value binding and not an alias.
-    applied_module_constants: declaration_table::DeclarationSet,
     /// The `where` clauses of each constrained non-generic module constant
     /// (`comptime C: Int where (...) = ...`), by name: upstream's generator
     /// type, whose clauses each read proves where it instantiates the
@@ -1155,7 +1151,6 @@ impl Checker {
             module_defs: HashMap::new(),
             pending_functions: HashSet::new(),
             demanded_functions: RefCell::new(std::collections::BTreeSet::new()),
-            applied_module_constants: declaration_table::DeclarationSet::default(),
             constrained_module_constants: HashMap::new(),
             constrained_local_constants: HashMap::new(),
             projected_object: RefCell::new(None),

@@ -271,25 +271,7 @@ impl Checker {
                 } if mojito_ast::ast::is_nested_origins_read_only(decorators) => Some(name.clone()),
                 _ => None,
             }));
-        for statement in stmts {
-            if let StmtKind::Comptime {
-                name,
-                type_params,
-                value,
-                ..
-            } = &statement.kind
-                && type_params.is_empty()
-                && !self.module_trait_constants.contains(name)
-                && (super::lifts_comptime_value(value, self)
-                    || names_read(value)
-                        .iter()
-                        .any(|read| self.applied_module_constants.contains(read)))
-            {
-                self.applied_module_constants.insert(name.clone());
-            }
-        }
-        // Every syntactic declaration set, the applied-constant
-        // classification among them, is filled before the constants fold:
+        // Every syntactic declaration set is filled before the constants fold:
         // a module constant's fold registers the shells, members, fields,
         // and builtin folds it reads, as upstream emits each at its first
         // use.
@@ -477,12 +459,28 @@ impl Checker {
     /// trait member is checked after the walk, and then every conformer's
     /// wrapper that calls one.
     fn check_module_block(&mut self, stmts: &[Stmt]) -> Result<(), TypeError> {
+        let mut lifted = HashSet::new();
         let mut pending: Vec<usize> = (0..stmts.len())
             .filter(|&index| {
-                matches!(&stmts[index].kind, StmtKind::Comptime { name, type_params, .. }
-                    if type_params.is_empty()
-                        && self.applied_module_constants.contains(name)
-                        && self.lookup(name).is_none())
+                let StmtKind::Comptime {
+                    name,
+                    type_params,
+                    value,
+                    ..
+                } = &stmts[index].kind
+                else {
+                    return false;
+                };
+                let lifts = type_params.is_empty()
+                    && self.lookup(name).is_none()
+                    && !self.comptime_aliases.registered(name)
+                    && !self.module_trait_constants.contains(name)
+                    && (self.lifts_module_constant(value)
+                        || names_read(value).iter().any(|read| lifted.contains(read)));
+                if lifts {
+                    lifted.insert(name);
+                }
+                lifts
             })
             .collect();
         for (index, stmt) in stmts.iter().enumerate() {
@@ -587,9 +585,9 @@ impl Checker {
     /// Bind the parameter-free module constant `statement`, whose
     /// declaration settled as a value, at the type its typing decides, as
     /// upstream's emission of a `comptime` declaration is its binding: a
-    /// reader typed in any later phase sees it. A constant the check lifts
-    /// binds through its lifted application
-    /// ([`Self::predeclare_lifted_constant`]). Its type is a declaration
+    /// reader typed in any later phase sees it. A constant whose typing
+    /// lifts it here ([`Self::lifts_module_constant`]) binds through its
+    /// lifted application ([`Self::predeclare_lifted_constant`]). Its type is a declaration
     /// item serving the demands it records ([`Self::with_demands`]). A
     /// constant already bound, a type alias, and a trait constant are left
     /// alone.
@@ -599,7 +597,10 @@ impl Checker {
         statement: &Stmt,
     ) -> Result<(), TypeError> {
         let StmtKind::Comptime {
-            name, type_params, ..
+            name,
+            type_params,
+            value,
+            ..
         } = &statement.kind
         else {
             return Ok(());
@@ -612,7 +613,7 @@ impl Checker {
         {
             return Ok(());
         }
-        if self.applied_module_constants.contains(name) {
+        if self.lifts_module_constant(value) {
             return self
                 .with_demands(driver, None, |this| {
                     this.predeclare_lifted_constant(statement)
@@ -727,9 +728,6 @@ impl Checker {
         let StmtKind::Comptime { name, value, .. } = &statement.kind else {
             return None;
         };
-        if self.applied_module_constants.contains(name) {
-            return None;
-        }
         let built = self.fold_ct_expr(value);
         if built
             .as_ref()
@@ -780,8 +778,7 @@ impl Checker {
     /// alias.
     fn names_module_value_constant(&self, value: &Expr) -> bool {
         matches!(&value.kind, ExprKind::Identifier(source)
-            if (self.applied_module_constants.contains(source)
-                || self.module_constant_value(source).is_some())
+            if self.module_constant_value(source).is_some()
                 && !self.module_constant_shadowed(source))
     }
 

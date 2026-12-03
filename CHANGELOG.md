@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- Whether a module `comptime` constant is one lifted compile-time
+  application is now decided by its typing where it binds
+  (`Checker::lifts_module_constant`), from the declarations registered
+  then, as upstream's emission of a declaration decides its value and its
+  binding at once. It was a spelling-based set filled before any
+  declaration registered, so a library constant constructing a struct
+  (`stdout = FileDescriptor(1)`) was classified unlike the same spelling in
+  an importer. The set and its package table are gone, and the package
+  format moves to `mojito-package 318` (R2777).
 - A `for` loop over a generic `Iterable` now binds `__iter__`'s implicit
   `self_is_mut` and `self_is_origin` from its iterable, as an explicit
   `xs.__iter__()` call does. `inline-parametric` maps them onto the witness

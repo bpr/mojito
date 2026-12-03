@@ -1599,6 +1599,12 @@ Schema 1.249 adds two interior path segments beside `interior(symbol)`: a
 tag binder by index, `interior_binder(N)`. The package format moves to
 `mojito-package 317` (R2802).
 
+A library declaration record no longer carries the applied-module-constant
+table: an importer reads whether a package constant is bound to an
+application from its module-scope compile-time facts, as the check that
+lifted it bound it. The text is unchanged; the package format moves to
+`mojito-package 318` (R2777).
+
 Schema 1.247 writes a binder no argument decides as its declaration
 reference, `ct_expr(param_decl_ref { … })`, as upstream's undecided
 parameter is its `#kgen.param.decl.ref`, where it was a `ct_deferred`
