@@ -157,8 +157,8 @@ pub const INSTR_CAPABILITIES: &[(&str, CapabilityStatus, &str)] = &[
     ),
     (
         "scalar.cast",
-        CapabilityStatus::Partial,
-        "numeric, Bool, width-1 SIMD, and literal operands, VM-exact; Int of a pointer is its address; a pointer to any other target rejects",
+        CapabilityStatus::Unsupported,
+        "`lower-lit` and the elaborator write it as the `__bool__` body it stands for; one that survives rejects",
     ),
     (
         "pointer.convert",

@@ -5,7 +5,7 @@
 verification refuses an op in neither. Its census found two more non-core
 ops in concrete MIR, now pending: `lit.ref.pack.create` (G8, R2832) and
 `consume.var` (R2830). G2 through G7 (R2725–R2730) have landed, and G8
-(R2731) in part, and G9 (R2732). The
+(R2731) in part, and G9 (R2732), G10 (R2733), and G11 (R2734). The
 remaining tasks are on
 [`docs/roadmap.md`](roadmap.md)'s `pmir` track, one entry per slice below
 (R2725–R2738, and R2830), chained by their Depends bullets.
@@ -410,7 +410,19 @@ the checker still types as `TyKind::VariadicPack`, declares no
 - The `uninit.*` ops leave with R2622, which ports `MaybeUninit` to
   upstream's `!pop.array<1, T>` body. G15 waits for it.
 
-### G11. Scalar conversions are pop ops (R2734)
+### G11. Scalar conversions are pop ops (R2734, landed)
+
+Landed 2026-12-03, narrower than planned. Only the truth test had a
+producer left: every `scalar.cast` in a 50-fixture sample was a `Bool`
+target, of an `Int`, a sized `Scalar`, or a symbolic `Scalar[dtype]`.
+The lane casts and the pointer's address had none. So `lower-lit` writes
+the test as the `@always_inline("builtin")` `SIMD.__bool__` body
+upstream inlines (`mir::lower_scalar_truth`): `pop.cmp ne` of the
+`_mlir_value` against `Self(0)`'s, then the `Bool`'s `struct.create`.
+A literal's test is its folded `const`, and a `Bool`'s is the value
+itself. A symbolic `Scalar[dtype]` is lowered by the elaborator on each
+instance. `canonicalize` folds the `Bool` creation of a host comparison,
+as it folded the cast. The planned arms below are as written.
 
 - `lower-lit` rewrites each `scalar.cast` by its operand type:
   - a numeric lane becomes `simd.cast` (`pop.cast`);

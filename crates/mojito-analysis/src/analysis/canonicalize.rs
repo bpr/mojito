@@ -50,7 +50,6 @@ use mojito_mir::mir::{
     MirFunctionDeclaration, MirInstr, MirPlace, Proj, Reg, count_register_reads, fresh_register,
     instruction_regions_mut, instruction_regs_mut, terminator_regs_mut,
 };
-use mojito_types::ct::ScalarConversion;
 use mojito_types::origin::{CaptureAccess, OriginSeg};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, has_host_scalar_value};
@@ -336,25 +335,29 @@ fn forward_copies(function: &mut MirFunction, declarations: &MirDeclarations) ->
         }
         _ => None,
     };
-    // A host scalar's comparison defines its `Bool` directly (`Int`'s
-    // `__lt__` inlined is `Bool` of the mask created from the comparison's
-    // storage, which upstream folds through
-    // `struct_extract(struct_create(cmp))`): the cast that is the
-    // comparison's sole reader, directly or through the mask, goes, the
-    // comparison retyped `Bool`.
+    // A host scalar's comparison defines its `Bool` directly (an inlined
+    // `__bool__` of an `Int` is the `Bool` created from its `pop.cmp ne`
+    // mask): the `Bool` creation that is the comparison's sole reader goes,
+    // the comparison retyped `Bool`. A creation a field read takes apart
+    // stays, since that read forwards the mask itself (a `select`'s
+    // condition).
     let read_once = |reg: &Reg| reads.get(reg.0 as usize) == Some(&1);
+    let extracted_bases: HashSet<u32> = structs
+        .extracts
+        .values()
+        .map(|(base, _)| base.0)
+        .collect();
     let comparison_bool = |instruction: &MirInstr| match instruction {
-        MirInstr::ScalarCast {
-            value,
-            target: ScalarConversion::Bool,
-            ..
-        } if read_once(value) => {
-            let comparison = match structs.creates.get(&value.0).map(Vec::as_slice) {
-                Some([storage]) => *storage,
-                _ => *value,
-            };
-            (host_comparisons.contains(&comparison.0) && read_once(&comparison))
-                .then_some(comparison)
+        MirInstr::MakeStruct { dest, fields }
+            if reg_types.get(&dest.0) == Some(&Ty::bool())
+                && !extracted_bases.contains(&dest.0) =>
+        {
+            match fields.as_slice() {
+                [comparison] if host_comparisons.contains(&comparison.0) && read_once(comparison) => {
+                    Some(*comparison)
+                }
+                _ => None,
+            }
         }
         _ => None,
     };

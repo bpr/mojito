@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- Concrete MIR holds no `scalar.cast`. A truthiness test of a numeric
+  scalar, a numeric literal, or a `Bool` is the `@always_inline("builtin")`
+  `__bool__` body upstream inlines as it emits the call: `lower-lit`
+  writes it as `SIMD.__bool__`'s `pop.cmp ne` of the operand's storage
+  against zero and the `Bool` built from the mask, a literal's test as its
+  folded constant, and a `Bool`'s as the value itself, the elaborator
+  doing so per instance for a symbolic `Scalar[dtype]`. Concrete
+  verification rejects the op, the VM's and Pliron's conversion arms are
+  gone, and `canonicalize` folds the `Bool` creation of a host scalar's
+  comparison as it folded the cast (R2734).
+
 - Concrete MIR holds no `pointer.take` or `pointer.destroy`, as upstream's
   `LowerLIT` makes `__get_address_as_owned_value`'s `lit.load.consume` a
   plain load: `lower-lit` lowers each to a `pointer.convert` to an

@@ -17,7 +17,7 @@
 use crate::mir::text::instruction_mnemonic;
 use crate::mir::{Const, MirInstr, UseMode};
 use mojito_ast::ast::InfixOp;
-use mojito_types::ct::{CtValue, ScalarConversion};
+use mojito_types::ct::CtValue;
 use mojito_types::mlir::PopOp;
 use mojito_types::types::{Ty, TyKind, storage_ty, trivially_register_passable_leaf};
 use std::collections::HashMap;
@@ -87,9 +87,6 @@ pub enum EffectRule {
     Operator,
     /// `pop`: pure, where a division or remainder may trap.
     Pop,
-    /// `scalar.cast`: pure, where a conversion to an integer may trap, as
-    /// a compile-time run checks it.
-    ScalarCast,
     /// `llvm.intrinsic`: pure but trapping when declared without side
     /// effects, as MLIR reads `pop.call_llvm_intrinsic`'s
     /// `hasSideEffects`; anything otherwise.
@@ -498,12 +495,6 @@ pub static PENDING_OPS: &[PendingOp] = &[
     // `kgen.struct.create` of the elements' `!kgen.pointer`s.
     pending("lit.ref.pack.create", Meaning::Every, "R2832", pure()),
     pending(
-        "scalar.cast",
-        Meaning::Every,
-        "R2734",
-        EffectRule::ScalarCast,
-    ),
-    pending(
         "variant.take",
         Meaning::Checked,
         "R2735",
@@ -638,13 +629,6 @@ pub fn effects<S: BuildHasher>(instruction: &MirInstr, reg_types: &HashMap<u32, 
         EffectRule::Pop => match instruction {
             MirInstr::Pop {
                 op: PopOp::Div | PopOp::Rem,
-                ..
-            } => Effects::MAY_TRAP,
-            _ => Effects::PURE,
-        },
-        EffectRule::ScalarCast => match instruction {
-            MirInstr::ScalarCast {
-                target: ScalarConversion::Int | ScalarConversion::UInt,
                 ..
             } => Effects::MAY_TRAP,
             _ => Effects::PURE,

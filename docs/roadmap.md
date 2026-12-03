@@ -304,24 +304,6 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2734 `scalar.cast` casts a lane, tests for zero, or reads a
-  pointer's address, by its operand's type**
-
-  The op (4,189 in 471 fixtures) stands where upstream inlines
-  `SIMD.__init__` (`pop.cast`), `Bool.__init__` (`pop.cmp`), or reads
-  `pop.pointer_to_index`.
-  - The lever: `lower-lit` rewrites it by operand type into `simd.cast`,
-    `binary ne` against zero, or `Pop { PointerToIndex }`. A literal
-    operand stays `literal.materialize`.
-  - Sites: `analysis/lower_lit.rs`; `vm/exec.rs` (10), `runtime.rs` (2);
-    Pliron `lower/variants.rs` (6), `instr.rs`, `support.rs`; the folders
-    in `canonicalize.rs` (3), `hoist_trivial_invariants.rs` (3), `cse.rs`,
-    and `sccp.rs`.
-  - `scalar.cast` leaves the core. MIR lowering
-    (`lower_expr/ctrl.rs:79`, `expr_call.rs:154`) still emits it.
-  - Depends on R2724.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2735 `variant.take`, `variant.replace`, and `variant.set` each
   carry a second meaning in a field**
 
@@ -639,8 +621,10 @@ slice.
     x.gt(0).__bool__(): return x`: pin 18, Mojito 22. A builtin called
     directly costs less at the pin than the same body reached through
     `__gt__`, by a rule not yet known.
-  - `if x.gt(0): sink(x)`: pin 19, Mojito 14. Mojito converts the mask
-    with a `ScalarCast`. The pin splices the `nodebug`
+  - `if x.gt(0): sink(x)`: pin 19, Mojito 14 when Mojito tested the mask
+    with one `scalar.cast`. Since R2734, `lower-lit` writes that test as
+    `__bool__`'s body (a `field.get`, a `const`, a `binary ne`, and a
+    `struct.create`), so remeasure. The pin splices the `nodebug`
     `Bool.__init__(Scalar[bool])` and its `__bool__`.
   - Depends on nothing.
   - Model: Opus, Not Planned.

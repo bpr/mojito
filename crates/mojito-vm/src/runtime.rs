@@ -890,10 +890,6 @@ pub fn keep_held(held: &Value, written: Value) -> Value {
     }
 }
 
-/// The `scalar.cast` to `target`: `Bool(x)`, a literal's conversion, and
-/// the `__bool__`, `__int__`, and `__float__` of a `Bool` or a literal
-/// receiver.
-///
 /// Convert one numeric-or-`Bool` value (`Float64`→integer truncates toward
 /// zero, `Bool` is 0/1, `Bool(x)` is truthiness — a nonzero value is `True`),
 /// following Mojo.

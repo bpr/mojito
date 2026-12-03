@@ -1,0 +1,157 @@
+//! A scalar's truth test lowered to the `__bool__` body it stands for.
+//!
+//! `scalar.cast` to `Bool` is the truthiness test MIR lowering emits for a
+//! numeric scalar, a numeric literal, or a `Bool`, where upstream's IR
+//! generation calls the operand's `@always_inline("builtin")` `__bool__`
+//! and inlines it on the spot, so `LowerLIT`'s output holds only that body.
+//! This pass writes it: `SIMD.__bool__`'s `pop.cmp ne` of the operand's
+//! storage (or of a `!kgen.simd` operand itself) against `Self(0)`'s, a
+//! `binary ne`, and the `Bool` built from the mask (a width-one `pop.simd.reduce_or` is the mask itself); a
+//! literal's test, which upstream folds at compile time, as its `const`;
+//! and a `Bool`'s, whose `__bool__` returns `self`, as the value itself.
+//!
+//! `lower-lit` runs this on each body. A test whose operand type is not yet
+//! known, a `Scalar[dtype]` of a symbolic `dtype` or a literal of a
+//! symbolic value, stays for the elaborator, which runs this again on each
+//! instance. Concrete verification refuses `scalar.cast`.
+
+use super::ir::ct_const;
+use super::{Const, MirBlock, MirFunction, MirInstr, Reg, fresh_register};
+use mojito_ast::ast::{Dtype, InfixOp};
+use mojito_common::literal::IntLiteral;
+use mojito_types::ct::{CtLane, CtValue, MLIR_VALUE_FIELD, ScalarConversion};
+use mojito_types::types::{
+    SimdDtype, SimdWidth, Ty, kgen_simd_slots, kgen_simd_ty, simd_storage,
+};
+
+/// Lower every `scalar.cast` to `Bool` of `function`, in its regions too,
+/// whose operand type is known, to the `__bool__` body it stands for.
+/// Returns how many went.
+pub fn lower_scalar_truth(function: &mut MirFunction) -> usize {
+    let mut body = std::mem::take(&mut function.body);
+    let lowered = lower_list(&mut body, function);
+    function.body = body;
+    lowered
+}
+
+/// Lower the truth tests of `block` and of its regions.
+fn lower_list(block: &mut MirBlock, function: &mut MirFunction) -> usize {
+    let instructions = std::mem::take(&mut block.instrs);
+    block.instrs = Vec::with_capacity(instructions.len());
+    let mut lowered = 0;
+    for mut instruction in instructions {
+        for region in super::instruction_regions_mut(&mut instruction) {
+            lowered += lower_list(region, function);
+        }
+        match lowered_truth(&instruction, function) {
+            Some(replacement) => {
+                lowered += 1;
+                block.instrs.extend(replacement);
+            }
+            None => block.instrs.push(instruction),
+        }
+    }
+    lowered
+}
+
+/// The instructions a truth test lowers to, or `None` for any other
+/// instruction and for a test whose operand type is not yet known.
+fn lowered_truth(instruction: &MirInstr, function: &mut MirFunction) -> Option<Vec<MirInstr>> {
+    let MirInstr::ScalarCast {
+        dest,
+        value,
+        target: ScalarConversion::Bool,
+    } = instruction
+    else {
+        return None;
+    };
+    let (dest, value) = (*dest, *value);
+    let operand = function.reg_types.get(&value.0)?.clone();
+    if operand.is_bool() {
+        return Some(vec![MirInstr::CopyValue {
+            dest,
+            value,
+            constructor: None,
+        }]);
+    }
+    if let Some(literal) = literal_value(&operand) {
+        let CtValue::Bool(truth) = literal.folded_conversion(ScalarConversion::Bool)? else {
+            return None;
+        };
+        return Some(vec![MirInstr::Const {
+            dest,
+            k: Const::Bool(truth),
+        }]);
+    }
+    let in_storage = kgen_simd_slots(operand.kind()).is_some();
+    let storage = if in_storage {
+        operand
+    } else {
+        simd_storage(&operand)?
+    };
+    let Some((SimdDtype::Known(dtype), SimdWidth::Known(1))) = kgen_simd_slots(storage.kind())
+    else {
+        return None;
+    };
+    let lane = CtLane::from_value(&CtValue::IntLiteral(IntLiteral::from(0)), dtype)?;
+    let zero = ct_const(
+        CtValue::Simd {
+            dtype,
+            lanes: vec![lane],
+        },
+        &storage,
+    )?;
+    let span = function.spans.0.get(&dest.0).map(|(span, _)| span.clone());
+    let mut fresh = |ty: Ty| fresh_register(function, ty, span.as_ref());
+    let zero_reg = fresh(storage.clone());
+    let mask = fresh(kgen_simd_ty(Dtype::Bool, 1));
+    let mut lowered = Vec::with_capacity(4);
+    let bits = if in_storage {
+        value
+    } else {
+        let bits = fresh(storage);
+        lowered.push(MirInstr::GetField {
+            dest: bits,
+            base: value,
+            field: MLIR_VALUE_FIELD.to_string(),
+        });
+        bits
+    };
+    lowered.extend([
+        MirInstr::Const {
+            dest: zero_reg,
+            k: zero,
+        },
+        not_equal(mask, bits, zero_reg),
+        MirInstr::MakeStruct {
+            dest,
+            fields: vec![mask],
+        },
+    ]);
+    Some(lowered)
+}
+
+/// The value a numeric literal type carries, `None` for any other type and
+/// for a literal of a symbolic value.
+fn literal_value(ty: &Ty) -> Option<CtValue> {
+    ty.int_literal_value()
+        .map(|value| CtValue::IntLiteral(value.clone()))
+        .or_else(|| {
+            ty.float_literal_value()
+                .map(|value| CtValue::FloatLiteral(value.clone()))
+        })
+}
+
+/// The built-in `binary ne` of `a` and `b` into `dest`.
+const fn not_equal(dest: Reg, a: Reg, b: Reg) -> MirInstr {
+    MirInstr::BinOp {
+        op: InfixOp::Ne,
+        dest,
+        a,
+        b,
+        resolved: None,
+        raises: None,
+        refined_bound: None,
+        fastmath: None,
+    }
+}

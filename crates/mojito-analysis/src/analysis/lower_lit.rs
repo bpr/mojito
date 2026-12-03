@@ -33,12 +33,19 @@
 //! symbolic element stays for the elaborator, which names its destructor
 //! per instance and lowers it then; concrete verification refuses either
 //! op, and neither backend runs one.
+//!
+//! A `scalar.cast` to `Bool`, the truthiness test of a scalar, is the
+//! `@always_inline("builtin")` `__bool__` upstream inlines as it emits the
+//! call: this pass writes that body ([`mojito_mir::mir::lower_scalar_truth`]),
+//! a compare against zero, a literal's folded constant, or a `Bool` itself.
+//! A test of a symbolic `Scalar[dtype]` stays for the elaborator, which
+//! lowers it per instance; concrete verification refuses the op.
 
 use super::pre_elaboration::BodyPass;
 use mojito_common::timing;
 use mojito_mir::mir::{
     ConsumeJudge, MirBlock, MirDeclarations, MirFunction, MirInstr, instruction_regions_mut,
-    lower_pointer_consumes,
+    lower_pointer_consumes, lower_scalar_truth,
 };
 use std::collections::HashSet;
 
@@ -55,7 +62,8 @@ pub const LOWER_LIT: BodyPass = BodyPass {
 /// `interiors.invalidate`, `ownership.mark_initialized`, and
 /// `ownership.mark_destroyed`; each `pointer.take` and `pointer.destroy`
 /// becomes the load upstream's `LowerLIT` leaves
-/// ([`lower_pointer_consumes`]). The erased loan and interior markers' registers lose their types and
+/// ([`lower_pointer_consumes`]), and each scalar's truth test the
+/// `__bool__` body it stands for ([`lower_scalar_truth`]). The erased loan and interior markers' registers lose their types and
 /// spans, and registers are not renumbered. Returns whether any
 /// instruction was erased or lowered.
 pub fn lower_lit(_name: &str, function: &mut MirFunction, declarations: &MirDeclarations) -> bool {
@@ -82,7 +90,8 @@ pub fn lower_lit(_name: &str, function: &mut MirFunction, declarations: &MirDecl
             instance: false,
         },
     );
-    erased > 0 || lowered > 0
+    let tested = lower_scalar_truth(function);
+    erased > 0 || lowered > 0 || tested > 0
 }
 
 /// Erase the lifetime-only markers of `block` and its regions, adding

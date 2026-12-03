@@ -1947,9 +1947,9 @@ pointer to storage its context uniques (`mojito_types::types`):
   Above the waist the three keep a scalar operator path behind one
   predicate (`types::has_host_scalar_value`) for their `**` and literal
   materialization; below it, their `binary` comparison
-  defines a `Bool` directly, so `canonicalize` folds the `scalar.cast` to
-  `Bool` that ends their inlined comparison dunder away, where any other
-  vector's comparison keeps it.
+  defines a `Bool` directly, so `canonicalize` folds away the `Bool`
+  creation that ends their inlined `__bool__`, where any other vector's
+  comparison keeps it.
 - A write is explicit: `Ty::update` unshares the node and refreshes its
   facts, and a rewriting walk rebuilds through `Ty::reusing`, which keeps
   the handle it read when the rebuilt variant is equal.
@@ -2549,8 +2549,8 @@ field-less `IntLiteral[v]` carries none: the VM holds the empty literal
 struct (`runtime::literal_value`), Pliron lowers the type zero-sized, and
 the native layout is empty. Each reader takes the number from the
 register's closed type through one reader, `mojito_vm::runtime::literal_of`,
-which Pliron shares: `literal.materialize`, an operator or `scalar.cast`
-over literals, a default argument, and a compile-time result's freeze
+which Pliron shares: `literal.materialize`, an operator over literals, a
+default argument, and a compile-time result's freeze
 (`crossing::literal_vm_to_ct`). A literal register is therefore used only
 at its own literal type: the verifier rejects one at any closed non-literal
 slot and at an operator beside a non-literal operand, so a pointer offset
@@ -8246,6 +8246,18 @@ stored handle with only the projections beyond the `MakeRef` place.
 stack allocation rather than erasing, and `mem-2-reg` reads it as the
 point where a slot declared in a loop is uninitialized again.
 
+`lower-lit` also writes each `scalar.cast` to `Bool`, the truthiness test
+MIR lowering emits for a numeric scalar, a numeric literal, or a `Bool`,
+as the `@always_inline("builtin")` `__bool__` body upstream inlines where
+it emits the call (`mir::lower_scalar_truth`, `mir/scalar_truth.rs`):
+`SIMD.__bool__`'s `pop.cmp ne` of the operand's `_mlir_value` against
+`Self(0)`'s, a `binary ne`, and the `struct.create` of the `Bool` from
+that mask; a literal's test, which upstream folds at compile time, as its
+`const`; and a `Bool`'s as a `value.copy` of itself. A test of a
+`Scalar[dtype]` whose `dtype` is symbolic stays in the template, and the
+elaborator lowers it on each instance, beside its consuming pointer loads.
+Concrete verification refuses `scalar.cast`, and neither backend runs one.
+
 - **`eliminate-dead-symbols` runs in each round** (`analysis::ELIMINATE_DEAD_SYMBOLS`,
   `analysis/dead_symbols.rs`, R778), upstream's `EliminateDeadSymbols`, which
   follows `RemoveUnusedParams` in each round. It
@@ -8388,9 +8400,9 @@ point where a slot declared in a loop is uninitialized again.
   `pop.simd.reduce` of one lane is that lane, `pop.cmp ne m, False` (or
   `eq m, True`) over `bool` lanes is `m`, as `arith.cmpi` folds over `i1`,
   a constant `bool` lane is a `const`, and a
-  host scalar's comparison that only a `scalar.cast` to `Bool` reads is
-  retyped `Bool` and replaces the cast, so `i < n` over `Int` is one
-  `binary` again (`tests/mir_passes/canonicalize/simd_comparison_mask.mir`).
+  host scalar's comparison that only the `struct.create` of a `Bool`
+  reads is retyped `Bool` and replaces the creation, so an inlined
+  `__bool__` of an `Int` is one `binary` again (`tests/mir_passes/canonicalize/simd_comparison_mask.mir`).
   `HoistYieldResults` skips a result nothing reads, which
   `RemoveUnusedResults` removes, so the two never trade one rewrite
   forever (`hoist_yield_unread_result.mir`).
@@ -8944,12 +8956,10 @@ point where a slot declared in a loop is uninitialized again.
   width, and above one lane a `simd.make` with one element (upstream's
   splat `SIMD.__init__`) or one element per lane (upstream's
   `SIMD.__init__(*elems: Scalar[dtype])`), each element a literal, a
-  one-lane constant of its dtype, or a `Bool` into a `bool` vector, a built-in scalar conversion
-  (`MirInstr::ScalarCast`, `scalar.cast`: the `pop.cast` or compare
-  upstream's inlined `SIMD.__init__` and `Bool.__init__` leave, which a
-  truthiness test of a scalar lowers to and the elaborator writes for a
-  conversion a template spelled over a type parameter at a scalar
-  instance), and an identity
+  one-lane constant of its dtype, or a `Bool` into a `bool` vector, a scalar's truth test
+  (`MirInstr::ScalarCast`, `scalar.cast`, which `lower-lit`, or the
+  elaborator for a symbolic operand, writes as its `__bool__` body, so
+  only a template body or a pass test still holds one), and an identity
   copy, over values whose constant kind is the one their register's type
   names. A conversion folds by `CtValue::folded_conversion` over
   `ct::convert_lane`, the rule the VM's `runtime::builtin_convert` and the
@@ -9850,7 +9860,7 @@ effects (`Effects`: pure, `READS`, `WRITES`, `MAY_TRAP`, `CALLS`, by an
 
 `PENDING_OPS` lists what concrete MIR still carries though upstream's does
 not: whole ops (`call.method`, `index.*`, `tuple.make`,
-`lit.ref.pack.create`, `iter.*`, `scalar.cast`,
+`lit.ref.pack.create`, `iter.*`,
 `variant.set`, `consume.var`, `uninit.*`) and meanings of core ops (a
 checked `variant.take`/`replace`, a drop naming no destructor). Each row names the
 roadmap entry that removes it.

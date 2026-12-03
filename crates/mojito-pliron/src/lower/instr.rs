@@ -266,11 +266,6 @@ impl FnLowering<'_> {
                 value,
                 target,
             } => self.lower_materialize(ctx, *dest, *value, target),
-            MirInstr::ScalarCast {
-                dest,
-                value,
-                target,
-            } => self.lower_convert(ctx, *dest, *target, *value),
             // `index` and its `Int` storage are one i64, `i1` and a
             // `Bool`'s `!kgen.scalar<bool>` storage one i1, and `ui8` and a
             // `UInt8`'s `!kgen.scalar<ui8>` storage one i8.
@@ -528,6 +523,13 @@ impl FnLowering<'_> {
             MirInstr::PointerStorageTake { dest, .. }
             | MirInstr::PointerStorageDestroy { dest, .. } => Err(self.unsupported_reg(
                 "a consuming pointer load after lower-lit".to_string(),
+                *dest,
+            )),
+            // `lower-lit` and the elaborator write a truth test as the
+            // `__bool__` body it stands for; concrete verification refuses
+            // one that survives.
+            MirInstr::ScalarCast { dest, .. } => Err(self.unsupported_reg(
+                "a scalar truth test after lower-lit".to_string(),
                 *dest,
             )),
             MirInstr::UninitStorage { dest, init } => self.lower_uninit_storage(ctx, *dest, *init),

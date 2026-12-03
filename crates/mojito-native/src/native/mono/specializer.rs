@@ -1191,6 +1191,8 @@ impl<'a> Specializer<'a> {
                 instance: true,
             },
         );
+        // A symbolic scalar's truth test is its instance's `__bool__` body.
+        mojito_mir::mir::lower_scalar_truth(&mut function);
         mojito_mir::mir::lower_drops(&mut function, &|_| true, &|ty| {
             self.source.declarations.register_passable(ty)
         });

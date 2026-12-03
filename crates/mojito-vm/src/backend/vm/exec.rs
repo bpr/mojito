@@ -637,46 +637,6 @@ impl VmBackend {
                 let literal = register_literal(prog, function, *value)?;
                 regs[dest.0 as usize] = crate::runtime::materialize_literal(&literal, &vector)?;
             }
-            // A literal operand's conversion reads the number its type
-            // carries, as upstream's literal `__int__`/`__bool__` do.
-            MirInstr::ScalarCast {
-                dest,
-                value,
-                target,
-            } if is_literal_register(prog, function, *value) => {
-                let literal = register_literal(prog, function, *value)?;
-                regs[dest.0 as usize] = match target {
-                    ScalarConversion::Bool => Value::Bool(literal.is_nonzero()),
-                    ScalarConversion::Int => {
-                        crate::runtime::materialize_literal(&literal.truncated(), &Ty::int())?
-                    }
-                    ScalarConversion::UInt => crate::runtime::materialize_literal(
-                        &literal.truncated(),
-                        &mojito_types::types::canonical_simd_ty(mojito_ast::ast::Dtype::UInt, 1),
-                    )?,
-                    ScalarConversion::Float64 => {
-                        crate::runtime::materialize_literal(&literal, &Ty::float64())?
-                    }
-                };
-            }
-            MirInstr::ScalarCast {
-                dest,
-                value,
-                target,
-            } => {
-                if self.ctfe_fuel.is_some() {
-                    let integral = match target {
-                        ScalarConversion::Int => Some(mojito_ast::ast::Dtype::Int),
-                        ScalarConversion::UInt => Some(mojito_ast::ast::Dtype::UInt),
-                        ScalarConversion::Float64 | ScalarConversion::Bool => None,
-                    };
-                    if let Some(integral) = integral {
-                        crate::runtime::ctfe_float_to_int(integral, &regs[value.0 as usize])?;
-                    }
-                }
-                regs[dest.0 as usize] =
-                    crate::runtime::builtin_convert(*target, regs[value.0 as usize].clone())?;
-            }
             // A `Pointer`, its `!kgen.pointer`, and a `!lit.ref` are one
             // address. One still held as its integer decodes to the storage
             // it names, and a reference to no storage the VM holds is
@@ -1279,6 +1239,15 @@ impl VmBackend {
             MirInstr::PointerStorageTake { .. } | MirInstr::PointerStorageDestroy { .. } => {
                 return Err(RuntimeError::Unsupported(
                     "vm: concrete MIR holds a consuming pointer load, which lower-lit makes a read"
+                        .to_string(),
+                ));
+            }
+            // `lower-lit` and the elaborator write a truth test as the
+            // `__bool__` body it stands for; concrete verification refuses
+            // one that survives.
+            MirInstr::ScalarCast { .. } => {
+                return Err(RuntimeError::Unsupported(
+                    "vm: concrete MIR holds a scalar truth test, which lower-lit makes a compare"
                         .to_string(),
                 ));
             }

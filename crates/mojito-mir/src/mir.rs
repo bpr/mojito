@@ -101,6 +101,8 @@ mod drop_calls;
 pub use drop_calls::lower_drops;
 mod pointer_consumes;
 pub use pointer_consumes::{ConsumeJudge, lower_pointer_consumes};
+mod scalar_truth;
+pub use scalar_truth::lower_scalar_truth;
 mod facts;
 mod legacy_places;
 pub mod link;

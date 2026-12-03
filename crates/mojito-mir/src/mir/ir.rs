@@ -2085,11 +2085,12 @@ pub enum MirInstr {
         value: Reg,
         target: Ty,
     },
-    /// The built-in scalar conversion `Int(x)`, `UInt(x)`, `Float64(x)`, or
-    /// `Bool(x)` of a scalar operand: upstream's inlined `SIMD.__init__`
-    /// (`pop.cast`) or `Bool.__init__` (a compare against zero). The operand
-    /// is a numeric scalar or literal, a `Bool`, a width-one SIMD value, or,
-    /// to `Int`, a pointer, whose address it reads.
+    /// The built-in scalar conversion of a numeric scalar or literal, a
+    /// `Bool`, or a width-one SIMD value to `target`. MIR lowering emits
+    /// only the `Bool` one, a scalar's truthiness test, standing for the
+    /// `@always_inline("builtin")` `__bool__` upstream inlines, and
+    /// `lower-lit` writes it as that body ([`super::lower_scalar_truth`]),
+    /// so concrete MIR holds none.
     ScalarCast {
         dest: Reg,
         value: Reg,
@@ -4206,7 +4207,7 @@ fn self_comparison(op: InfixOp, operand: &Ty, dest: &Ty) -> Option<CtValue> {
 /// defined by, when `ty` names `value`'s kind. A `!kgen.simd` register
 /// holds its vector's constants, an `Int`, `UInt`, or `Float64` lane is its
 /// host scalar, and a `Bool` placed in a one-lane mask is the mask's lane.
-fn ct_const(value: CtValue, ty: &Ty) -> Option<Const> {
+pub(crate) fn ct_const(value: CtValue, ty: &Ty) -> Option<Const> {
     let ty = &mojito_types::types::storage_value_ty(ty);
     let value = match value {
         value @ CtValue::Simd { .. } if mojito_types::types::has_host_scalar_value(ty.kind()) => {
