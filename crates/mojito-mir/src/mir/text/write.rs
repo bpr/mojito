@@ -1081,6 +1081,18 @@ fn instruction_value(instruction: &MirInstr) -> String {
                 ),
             ],
         ),
+        MirInstr::ExternalCall {
+            dest,
+            symbol: name,
+            args,
+        } => record(
+            tag,
+            &[
+                ("dest", reg_value(*dest)),
+                ("symbol", symbol(name)),
+                ("args", regs(args)),
+            ],
+        ),
         MirInstr::Atomic {
             dest,
             op,

@@ -6,6 +6,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::ast::ParamArg;
+use mojito_checked::checked::MlirOpKind;
 use mojito_types::ffi;
 
 impl Checker {
@@ -15,10 +16,10 @@ impl Checker {
     /// against the callee's C prototype, so the backends never see a shape
     /// the table does not describe. The call never raises.
     ///
-    /// The call records its parameters as any generic call does, in
-    /// upstream's declaration order (callee, return type, fixed-argument
-    /// count): the callee and the count are compile-time data on the call,
-    /// which the backends read from its instantiated arguments.
+    /// The call is the op `pop.external_call` upstream's `external_call`
+    /// body emits, over the call's arguments: the check records it as the
+    /// decided op [`MlirOpKind::ExternalCall`] naming the callee, and the
+    /// declared return type is the op's result type.
     pub(super) fn infer_external_call(
         &self,
         span: &SourceSpan,
@@ -53,11 +54,6 @@ impl Checker {
             });
         };
         let ret = self.type_param_argument(return_arg, "external_call")?;
-        // The callee's name and the fixed-argument count are closed values,
-        // which the call carries as parameter attributes.
-        let mut attributes = vec![None; param_args.len()];
-        attributes[0] = Some(TyArg::value(CtValue::Str(callee_name.clone())));
-        attributes[1] = bracket_attribute(return_arg, &TyArg::Ty(ret.clone()));
         if !ffi::accepts_ret(row.ret, &ret) {
             return Err(TypeError::TypeMismatch {
                 expected: row.ret.describe(),
@@ -65,20 +61,13 @@ impl Checker {
                 context: format!("return type of external_call[\"{callee_name}\"]"),
             });
         }
-        let mut arguments = vec![
-            TyArg::value(CtValue::Str(callee_name.clone())),
-            TyArg::Ty(ret.clone()),
-        ];
-        for (position, extra) in param_args.iter().enumerate().skip(2) {
+        for extra in param_args.iter().skip(2) {
             let fixed = match extra {
                 ParamArg::Named { name, value } if name == "num_fixed_args" => match &**value {
                     ParamArg::Value(Expr {
                         kind: ExprKind::Int(literal),
                         ..
-                    }) => literal.wrapping_signed(64).inspect(|fixed| {
-                        arguments.push(TyArg::value(CtValue::Int(*fixed)));
-                        attributes[position] = Some(TyArg::value(CtValue::Int(*fixed)));
-                    }),
+                    }) => literal.wrapping_signed(64),
                     _ => None,
                 },
                 _ => {
@@ -125,18 +114,12 @@ impl Checker {
                 });
             }
         }
-        let attributes = DeclaredAttributes::of_builtin(
-            "external_call",
-            EXTERNAL_CALL_PARAMS,
-            param_args,
-            attributes,
-        )?;
-        self.record_declared_attributes(span.clone(), &attributes);
-        self.record_at(span.clone()).generic_instantiation =
-            Some(mojito_checked::checked::GenericInstantiation {
-                callee: "external_call".to_string(),
-                arguments,
-            });
+        self.record_mlir_op(
+            span.clone(),
+            MlirOpKind::ExternalCall {
+                symbol: callee_name,
+            },
+        );
         Ok(ret)
     }
 }

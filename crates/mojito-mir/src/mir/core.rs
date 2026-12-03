@@ -255,6 +255,12 @@ pub static CORE_OPS: &[CoreOp] = &[
     ),
     core("const", "kgen.param.constant", pure(), Typing::Structural),
     core(
+        "external_call",
+        "pop.external_call",
+        fixed(Effects::ANY),
+        Typing::Structural,
+    ),
+    core(
         "field.get",
         "kgen.struct.extract, or a pop.load of a kgen.struct.gep",
         EffectRule::FieldRead,
@@ -479,12 +485,6 @@ pub static CORE_OPS: &[CoreOp] = &[
 /// The ops, and meanings of core ops, that concrete MIR still carries
 /// though upstream's does not, each with the entry that removes it.
 pub static PENDING_OPS: &[PendingOp] = &[
-    pending(
-        "call",
-        Meaning::Callee(&["external_call"]),
-        "R2726",
-        fixed(Effects::ANY),
-    ),
     pending(
         "call",
         Meaning::Callee(&[

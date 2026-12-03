@@ -305,6 +305,9 @@ impl FnLowering<'_> {
                     *dest,
                 )),
             },
+            MirInstr::ExternalCall { dest, symbol, args } => {
+                self.lower_external_call(ctx, *dest, symbol, args)
+            }
             MirInstr::Atomic {
                 dest,
                 op,
@@ -489,7 +492,7 @@ impl FnLowering<'_> {
                 capture_accesses,
                 param_arg_regs: _,
                 receiver: _,
-                instantiated_args,
+                instantiated_args: _,
                 spread: _,
             } => {
                 // The callee's compiled signature is authoritative for the
@@ -500,11 +503,6 @@ impl FnLowering<'_> {
                 // argument slots. A by-address operand is the reference the
                 // call passes.
                 let _ = capture_accesses;
-                // The libc FFI builtin reads its callee from the call's
-                // compile-time arguments.
-                if func.0 == "external_call" {
-                    return self.lower_external_call(ctx, *dest, args, instantiated_args);
-                }
                 self.lower_call(ctx, *dest, &func.0, args)
             }
             // The slot's alloca already exists from function entry.

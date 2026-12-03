@@ -1,4 +1,4 @@
-//! `external_call` lowering: an allowlisted libc callee
+//! `external_call` lowering: the op's allowlisted libc callee
 //! (`mojito_types::ffi::CALLEES`) becomes a real C call against an
 //! on-demand `llvm.func` declaration. Integer operands and results resize
 //! between the checked scalar width and the C width; pointer operands are
@@ -10,21 +10,17 @@ use super::*;
 use mojito_types::ffi::{self, CType, FfiCallee};
 
 impl FnLowering<'_> {
-    /// Lower `external_call["callee", Ret, ...](args)`: the callee name is
-    /// the call's first compile-time argument; the result type is the
+    /// Lower the `external_call` op of the C function `symbol` over `args`
+    /// (upstream's `pop.external_call`): the result type is the
     /// destination register's checked type.
     pub(super) fn lower_external_call(
         &mut self,
         ctx: &mut Context,
         dest: Reg,
+        symbol: &str,
         args: &[Reg],
-        instantiated: &[TyArg],
     ) -> Result<(), PlironError> {
-        let name = match instantiated.first().and_then(TyArg::as_value) {
-            Some(mojito_types::ct::CtValue::Str(name)) => Some(name.as_str()),
-            _ => None,
-        };
-        let Some(row) = name.and_then(ffi::callee) else {
+        let Some(row) = ffi::callee(symbol) else {
             return Err(
                 self.unsupported_reg("external_call without an allowlisted callee".into(), dest)
             );

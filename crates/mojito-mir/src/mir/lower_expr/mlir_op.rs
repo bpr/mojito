@@ -3,6 +3,7 @@
 //! methods whose upstream bodies are one `pop.simd` lane op, lowered to
 //! the instruction `mojito_types::mlir::MlirOp::lowering` names,
 //! `pop.call_llvm_intrinsic`, lowered to `llvm.intrinsic`,
+//! `pop.external_call`, lowered to `external_call`,
 //! `kgen.struct.extract`, lowered to a tuple-storage element read,
 //! `kgen.struct.load_indirect`, kept as `kgen.struct.load_indirect`,
 //! `kgen.source_loc`, lowered to `kgen.source_loc` at the op's own site,
@@ -54,6 +55,7 @@ impl<'a> Flatten<'a> {
                 has_side_effect,
                 spread,
             } => self.lower_llvm_intrinsic(node, (intrinsic, has_side_effect, *spread), args),
+            MlirOpKind::ExternalCall { symbol } => self.lower_external_call(node, symbol, args),
             MlirOpKind::StructExtract { index } => {
                 self.lower_kgen_struct_extract(node, index.clone(), args)
             }
@@ -530,6 +532,32 @@ impl<'a> Flatten<'a> {
             args: operands,
             spread,
         });
+        dest
+    }
+
+    /// Lower the checked `external_call` `call` of the C function `symbol`
+    /// over `args` to `external_call`, its destination typed by the
+    /// declared return type. The operands are the arguments of upstream's
+    /// call of the library `external_call` whose body is the op, so they
+    /// lower as a call's: a temporary view argument anchors its loans, and
+    /// its source outlives the op.
+    fn lower_external_call(&mut self, call: Node<'a>, symbol: &str, args: &[Node<'a>]) -> Reg {
+        let saved_anchor_permission = self.allow_argument_anchors;
+        self.allow_argument_anchors = call.call_anchors_arguments();
+        self.open_call_setup();
+        self.bind_call_operands(call, 0, args, &[]);
+        let (operands, places) = self.lower_call_arguments(args);
+        self.allow_argument_anchors = saved_anchor_permission;
+        self.close_call_setup(Some(call));
+        let ty = call.ty().expect("a checked `external_call` has a type");
+        let dest = self.fresh_typed(call.location(), None, ty);
+        self.emit_call_invalidations(call, args, &[]);
+        self.emit(MirInstr::ExternalCall {
+            dest,
+            symbol: symbol.to_string(),
+            args: operands,
+        });
+        self.install_call_transfers(call, None, &places);
         dest
     }
 

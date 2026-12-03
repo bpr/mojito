@@ -62,7 +62,7 @@ use mojito_mir::mir::{
     MirFunctionDeclaration, MirInstr, MirPlace, MirStructDeclaration, MirTerm, Proj, Raises, Reg,
     RegionFrame, TryLabel, UseMode,
 };
-use mojito_types::types::{Ty, TyArg, canonical_simd_ty, scalar_simd_dtype};
+use mojito_types::types::{Ty, canonical_simd_ty, scalar_simd_dtype};
 use mojito_vm::runtime::ExactNum;
 
 use mojito_native::native::layout::{Layout, LayoutCx, LayoutError};

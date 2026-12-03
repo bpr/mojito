@@ -418,9 +418,9 @@ impl DeclaredAttributes {
 }
 
 /// One compile-time parameter of a compiler builtin, as upstream's library
-/// declares it (`List[T: AnyType, /]`, `external_call[callee, return_type,
-/// *types, num_fixed_args=]`): the declaration the builtin's binder keys
-/// each bracket argument's attribute by ([`DeclaredAttributes::of_builtin`]).
+/// declares it (`List[T: AnyType, /]`, `Variant.replace[Tin, Tout]`): the
+/// declaration the builtin's binder keys each bracket argument's attribute
+/// by ([`DeclaredAttributes::of_builtin`]).
 #[derive(Clone, Copy)]
 pub(super) struct BuiltinParam {
     /// The declared name, a pack's with its `*`.
@@ -508,14 +508,6 @@ pub(super) const TYPE_PARAMS: &[BuiltinParam] = &[BuiltinParam::new("type")];
 /// `unsafe_replace`.
 pub(super) const VARIANT_REPLACE_PARAMS: &[BuiltinParam] =
     &[BuiltinParam::new("Tin"), BuiltinParam::new("Tout")];
-/// `external_call[callee: StaticString, return_type: RegisterPassable,
-/// *types: AnyType, num_fixed_args: Optional[Int] = None]`.
-pub(super) const EXTERNAL_CALL_PARAMS: &[BuiltinParam] = &[
-    BuiltinParam::new("callee"),
-    BuiltinParam::new("return_type"),
-    BuiltinParam::new("*types"),
-    BuiltinParam::new("num_fixed_args"),
-];
 /// A value pack: the compiler-private `__param_list_address[*values]`.
 pub(super) const VALUE_PACK_PARAMS: &[BuiltinParam] = &[BuiltinParam::new("*values")];
 

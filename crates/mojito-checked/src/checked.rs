@@ -1318,6 +1318,12 @@ pub enum MlirOpKind {
     /// `i` (a run-time `index` operand) of the `!pop.array` the
     /// `!kgen.pointer` `p` addresses. MIR keeps it as `MirInstr::ArrayGep`.
     ArrayGep,
+    /// `external_call[callee, return_type, ...](args)`: upstream's
+    /// `pop.external_call[func = callee]` over the loaded arguments, which
+    /// its `external_call` body emits. `symbol` is the callee, a row of the
+    /// closed libc table (`mojito_types::ffi`); the result is the declared
+    /// return type. MIR keeps it as `MirInstr::ExternalCall`.
+    ExternalCall { symbol: String },
     /// `__param_list_address[*values]()` in the bundled `ParameterList`:
     /// the static address of the parameter list `values`' elements, which
     /// MIR keeps as `MirInstr::ParamListAddress` for the elaborator to
@@ -1390,6 +1396,7 @@ impl MlirOpKind {
             | Self::StructLoadIndirect
             | Self::ArrayRepeat
             | Self::ArrayGep
+            | Self::ExternalCall { .. }
             | Self::SimdShuffle { .. }
             | Self::DtypeConstant { .. }
             | Self::MarkInitialized

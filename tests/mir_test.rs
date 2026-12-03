@@ -8583,7 +8583,7 @@ fn spread_pack_and_external_call_operands_are_values() {
     let external = nested_instructions(&main.body)
         .into_iter()
         .find_map(|instruction| match instruction {
-            MirInstr::Call { func, args, .. } if func.0 == "external_call" => Some(
+            MirInstr::ExternalCall { symbol, args, .. } if symbol == "strlen" => Some(
                 args.iter()
                     .map(|arg| main_addresses.made(*arg))
                     .collect::<Vec<_>>(),

@@ -934,6 +934,23 @@ impl VmBackend {
                 regs[dest.0 as usize] =
                     crate::runtime::llvm_intrinsic(called, result.as_ref(), &operands)?;
             }
+            // A libc callee of the closed table, over its operands' values:
+            // a by-address operand is read through. A pointer it writes
+            // through may reach this frame's slots, which the pushed caller
+            // mirror holds while it runs.
+            MirInstr::ExternalCall { dest, symbol, args } => {
+                let argv = args
+                    .iter()
+                    .map(|register| {
+                        self.value_operand(prog, function, (frame_id, regs, vars), *register)
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let stack_base = self.push_caller_mirror(frame_id, regs, vars);
+                let outcome = self.external_call(symbol, &argv);
+                self.restore_caller_mirror(stack_base, vars)?;
+                let target = prog.mir.functions[function].1.reg_types.get(&dest.0);
+                regs[dest.0 as usize] = self.materialize_checked_result(prog, outcome?, target)?;
+            }
             MirInstr::UseVar {
                 dest,
                 var,
@@ -1111,11 +1128,7 @@ impl VmBackend {
                     };
             }
             MirInstr::Call {
-                dest,
-                func,
-                args,
-                instantiated_args,
-                ..
+                dest, func, args, ..
             } => {
                 let reg_types = &prog.mir.functions[function].1.reg_types;
                 let constructed = prog.declared_struct(reg_types.get(&dest.0));
@@ -1194,7 +1207,6 @@ impl VmBackend {
                         &func.0,
                         argv,
                         &CallTypes {
-                            instantiated: instantiated_args,
                             arg_types: &arg_types,
                             constructed,
                             result: prog.mir.functions[function].1.reg_types.get(&dest.0),

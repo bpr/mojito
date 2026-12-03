@@ -7,13 +7,11 @@ use mojito_ast::lang_items::LangItem;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 
-/// The checked types a named call carries: the compile-time arguments a
-/// builtin reads (`external_call`'s callee), its argument types, the
-/// struct its result declares, which a constructor call builds, and its
-/// result type, whose pointee an allocation records.
+/// The checked types a named call carries: its argument types, the struct
+/// its result declares, which a constructor call builds, and its result
+/// type, whose pointee an allocation records.
 #[derive(Default)]
 pub(super) struct CallTypes<'a> {
-    pub(super) instantiated: &'a [mojito_types::types::TyArg],
     pub(super) arg_types: &'a [Option<mojito_types::types::Ty>],
     pub(super) constructed: Option<&'a str>,
     pub(super) result: Option<&'a Ty>,
@@ -295,7 +293,6 @@ impl VmBackend {
         types: &CallTypes<'_>,
     ) -> Result<Value, RuntimeError> {
         let CallTypes {
-            instantiated,
             arg_types,
             constructed,
             result,
@@ -348,21 +345,6 @@ impl VmBackend {
                     })?;
                 }
                 Ok(Value::ComptimeList(values))
-            }
-            // Upstream's libc FFI over the closed callee table: the callee
-            // name is the call's first compile-time argument; the result
-            // is coerced to the destination's checked type by the caller.
-            "external_call" => {
-                let Some(mojito_types::ct::CtValue::Str(callee)) = instantiated
-                    .first()
-                    .and_then(mojito_types::types::TyArg::as_value)
-                else {
-                    return Err(RuntimeError::TypeError(
-                        "vm: external_call without a callee parameter argument".to_string(),
-                    ));
-                };
-                let callee = callee.clone();
-                self.external_call(&callee, &args, arg_types)
             }
             // `std.builtin._format_float`'s staged leaf: the float's
             // display bytes written at the pointer, and their count.

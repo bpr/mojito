@@ -87,19 +87,16 @@ const DIRENT_SIZE: i64 = 280;
 const NO_FRAME: FrameId = FrameId(u64::MAX);
 
 impl VmBackend {
-    /// Execute one allowlisted libc callee. `arg_types` are the checked
-    /// argument types (a pointer argument's element type selects the lane
-    /// dtype of bytes written through it).
+    /// Execute one allowlisted libc callee, an `external_call` op's
+    /// `symbol`, over its operands' values. Every buffer byte a callee
+    /// writes is stored as a `UInt8` lane whatever the pointer's element
+    /// type (`c_char` buffers included), so `Byte` and `c_char` views of
+    /// one buffer agree on every lane value.
     pub(super) fn external_call(
         &mut self,
         callee: &str,
         args: &[Value],
-        arg_types: &[Option<Ty>],
     ) -> Result<Value, RuntimeError> {
-        // Every buffer byte a callee writes is stored as a `UInt8` lane
-        // whatever the pointer's element type (`c_char` buffers included), so
-        // `Byte` and `c_char` views of one buffer agree on every lane value.
-        let _ = arg_types;
         match callee {
             "open" => {
                 let path = self.c_string_arg(callee, args, 0)?;

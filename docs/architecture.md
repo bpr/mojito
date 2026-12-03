@@ -10144,11 +10144,14 @@ host boundary below the stdlib: a builtin over the closed libc callee table
 `mojito_types::ffi::CALLEES`. The checker (`checker/ffi_calls.rs`) accepts
 only an allowlisted callee (any other name is a contextual error), checks
 each argument and the declared return type against the C prototype, and
-types the call as never raising; MIR carries it as an ordinary named `Call`
-whose instantiated arguments are upstream's parameters in order (the callee
-string, the return type, the fixed-argument count), every backend reads the
-callee from the first of them, and the result type from the destination
-register. The VM
+types the call as never raising. It records the call as the decided op
+`MlirOpKind::ExternalCall { symbol }`, upstream's `pop.external_call` that
+the library `external_call` body emits, over the call's arguments; MIR
+lowers those as a call's arguments (a temporary view anchors its loans
+across the op) and emits `MirInstr::ExternalCall { dest, symbol, args }`,
+a core op whose result type is the declared return type. Every backend
+reads the callee from the op's `symbol`; concrete verification checks the
+operand and result types against the table's prototype. The VM
 (`backend/vm/libc.rs`) executes each callee on Rust's standard library with
 libc's observable contract — return value, an `errno` slot behind
 `__errno_location`, bytes written through pointer arguments (`readdir`

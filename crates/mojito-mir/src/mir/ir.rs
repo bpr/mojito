@@ -900,6 +900,9 @@ pub fn instruction_regs_mut(instruction: &mut MirInstr) -> Vec<&mut Reg> {
         | MirInstr::CallLlvmIntrinsic {
             dest, args: elems, ..
         }
+        | MirInstr::ExternalCall {
+            dest, args: elems, ..
+        }
         | MirInstr::MakeArray { dest, elems }
         | MirInstr::MakeRefPack { dest, elems }
         | MirInstr::MakeStruct {
@@ -2092,6 +2095,18 @@ pub enum MirInstr {
         args: Vec<Reg>,
         spread: Option<usize>,
     },
+    /// `pop.external_call`: a call of the C function `symbol` (its `func`
+    /// attribute) over the loaded values `args`, as upstream's
+    /// `external_call` body emits it. The destination is typed by the
+    /// declared return type (`NoneType` for a `void` callee). `symbol`
+    /// names a row of the closed libc table (`mojito_types::ffi`), which
+    /// gives the C prototype each backend calls it by. The call may read
+    /// and write any memory its pointer operands reach.
+    ExternalCall {
+        dest: Reg,
+        symbol: String,
+        args: Vec<Reg>,
+    },
     /// An atomic access, as `std.atomic` spells it: a `pop.load` or
     /// `pop.store` carrying an `ordering`, `pop.atomic.rmw`,
     /// `pop.atomic.cmpxchg`, or `pop.fence` (`mlir::AtomicOp`).
@@ -3200,7 +3215,8 @@ impl MirInstr {
             | Self::GetIter { .. }
             | Self::HasNext { .. }
             | Self::Next { .. }
-            | Self::Atomic { .. } => false,
+            | Self::Atomic { .. }
+            | Self::ExternalCall { .. } => false,
         }
     }
 

@@ -493,6 +493,7 @@ pub(super) fn interior_reference_uses(
         | MirInstr::PointerBitcast { .. }
         | MirInstr::Pop { .. }
         | MirInstr::CallLlvmIntrinsic { .. }
+        | MirInstr::ExternalCall { .. }
         | MirInstr::Atomic { .. }
         | MirInstr::ReadRef { .. }
         | MirInstr::CopyValue { .. }

@@ -116,6 +116,7 @@ pub(super) fn verify_instruction(
             verify_array_gep(&cx, *dest, *array, *index, errors);
         }
         MirInstr::CallLlvmIntrinsic { .. } => verify_llvm_intrinsic(&cx, instruction, errors),
+        MirInstr::ExternalCall { .. } => verify_external_call(&cx, instruction, errors),
         MirInstr::Atomic { .. } => verify_atomic(&cx, instruction, errors),
         MirInstr::MaterializeLiteral { .. }
         | MirInstr::ConstructTypeParam { .. }
@@ -1450,6 +1451,28 @@ fn verify_llvm_intrinsic(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &mut 
     {
         errors.push(format!(
             "{prefix}: llvm.intrinsic spreads the non-pack {found}"
+        ));
+    }
+}
+
+/// An external call names a callee of the closed libc table and passes
+/// it an argument count its C prototype takes.
+fn verify_external_call(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &mut Vec<String>) {
+    let prefix = cx.prefix;
+    let MirInstr::ExternalCall { symbol, args, .. } = instruction else {
+        return;
+    };
+    let count = args.len();
+    let Some(row) = mojito_types::ffi::callee(symbol) else {
+        errors.push(format!(
+            "{prefix}: external_call of '{symbol}', which is not in the libc table"
+        ));
+        return;
+    };
+    let (min, max) = row.arity();
+    if count < min || count > max {
+        errors.push(format!(
+            "{prefix}: external_call of '{symbol}' passes {count} argument(s)"
         ));
     }
 }

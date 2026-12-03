@@ -25,10 +25,10 @@ which may be generic; it is always elaborated before it runs.
 Every artifact begins with exactly:
 
 ```text
-mojito-mir 1.251
+mojito-mir 1.252
 ```
 
-The writer emits 1.251. The reader accepts 1.0 through 1.251; *Schema 1.0*
+The writer emits 1.252. The reader accepts 1.0 through 1.252; *Schema 1.0*
 below says how a 1.0 artifact is read, and *Binder identity* under *Types*
 how a binder without an identity is.
 
@@ -1640,6 +1640,16 @@ __slice_literal__=None)`, so `CheckedOp::SliceLiteral` keeps only its
 operands and `CheckedSliceLiteral` and `OmittedSliceOperand` are gone. The
 text is unchanged; the package format moves to `mojito-package 323`
 (R2781).
+
+Schema 1.252 adds the op `external_call { dest, symbol, args }`,
+upstream's `pop.external_call`: a call of the libc function `symbol`, a
+row of the closed `mojito_types::ffi` table, over the loaded values
+`args`, defining `dest` at the declared return type (`None` for a `void`
+callee). MIR lowering writes a checked `external_call[...]` as this op,
+where it was a `call` of the name `external_call` carrying the callee as
+its first instantiated argument. The reader reads an older artifact's
+such `call` as the op. The package format moves to `mojito-package 325`
+(R2726).
 
 Schema 1.251 adds the `pop` op `offset`, upstream's `pop.offset`: one
 `kgen_pointer` operand moved by one `!kgen.scalar<index>` operand's count
@@ -3286,6 +3296,7 @@ schema types above. This table is exhaustive and freezes the variant mapping:
 | `Select` | `select { dest, condition, on_true, on_false }` (schema 1.125): upstream's `pop.select`, `on_true` where the one-lane `bool` `condition` is set, else `on_false`; both cases are of `dest`'s trivially register-passable type |
 | `SimdSelect` / `SimdExtract` / `SimdInsert` / `SimdReduce` | `simd.select { dest, mask, on_true, on_false }` / `simd.extract { dest, value, index }` / `simd.insert { dest, value, element, index }` / `simd.reduce { dest, value, op }` (schema 1.120): upstream's `pop.simd.select`, `extractelement`, `insertelement`, and `reduce_and`/`reduce_or` (`op` is `and` or `or`); a lane is a width-one vector of the vector's dtype, and an index outside the lanes traps |
 | `Atomic` | `atomic { dest, op: load\|store\|rmw.<op>\|cmpxchg\|cmpxchg.weak\|fence, reference: option<%rR>, operands: [%rA, …], ordering: <const>, failure_ordering: option<const>, syncscope: option<const> }` (schema 1.236): `std.atomic`'s atomic `pop` ops through an untracked `ref` to the element; the orderings are `#pop.atomic_ordering<…>` constants and the scope a `!kgen.string`, each a `param(...)` in a template |
+| `ExternalCall` | `external_call { dest, symbol, args: [%rA, …] }` (schema 1.252): upstream's `pop.external_call`; `symbol` names a callee of the closed libc table, and `args` are its loaded operand values, within the callee's arity; concrete verification checks each operand's type against the callee's C parameter and `dest`'s against its C result; the op may read and write any memory its pointer operands reach |
 | `CallLlvmIntrinsic` | `llvm.intrinsic { dest, intrinsic, has_side_effect, args: [%rA, …], spread: option<N> }` (schema 1.121): upstream's `pop.call_llvm_intrinsic`; `intrinsic` is a `!kgen.string` constant and `has_side_effect` a `Bool` constant, each a `value(...)` or, in a template, a `param(...)`; `spread` names a heterogeneous collector operand the elaborator replaces by its elements; the call is pure when `has_side_effect` is `false` |
 | `Try` | `try { label: tryN, error: option<$vN>, results: [%rN...], body, handler_arguments: [%rN...], handler, else_arguments: [%rN...], orelse }` — `lit.try` after `lowerTryFinally`: `label` names it for the raises in its body (schema 1.92; before, a `try` named nothing and held `finalbody` and `cleanup`, see *Compatibility*); `error` is its error slot, `lit.try`'s `$err`, which each raise naming it stores into and its handler reads (schema 1.107; before, the handler record's `error_var` bound the error); `results` are the op's, `handler_arguments` the handler's, which every raise naming it defines, and `else_arguments` the `else`'s, which the body's `try.yield` defines (schema 1.93) |
 | `DeclareVar` | `var.declare` (schema 1.50: a `var x: T` slot's declaration point; no def, no use, a no-op on both backends, counted as a def site by region locality; unlike the lifetime markers it survives `lower-lit`, as upstream lowers `lit.var.decl` to an allocation) |

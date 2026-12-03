@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `external_call[...]` now reaches MIR as its own `external_call` op,
+  upstream's `pop.external_call`, instead of a `call` of a name no
+  function has. The checker records it as the decided op, MIR lowers its
+  operands as the call's arguments, the VM and Pliron read the callee
+  from the op, and concrete verification checks its operands and result
+  against the callee's C prototype. `BUILTIN_CALLEES` loses the row. MIR
+  text moves to 1.252, reading an older `call` of `external_call` as the
+  op, and the package format to `mojito-package 325` (R2726).
+
 - `pop.offset` now lowers to its own `pop offset` op, as upstream's is,
   instead of a pointer `binary add`, and concrete verification refuses a
   `binary` or `unary` over anything but lanes of one scalar or SIMD

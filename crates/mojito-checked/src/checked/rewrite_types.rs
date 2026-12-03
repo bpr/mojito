@@ -759,6 +759,7 @@ impl RewriteTypes for MlirOpKind {
             | Self::SimdShuffle { mask: _ }
             | Self::ArrayRepeat
             | Self::ArrayGep
+            | Self::ExternalCall { symbol: _ }
             | Self::DtypeConstant { dtype: _ }
             | Self::MarkInitialized
             | Self::MarkDestroyed => {}

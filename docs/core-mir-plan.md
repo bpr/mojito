@@ -242,16 +242,18 @@ bumps the MIR text schema.
   reaches. Pliron's pointer arm in `lower/binops.rs` becomes the
   `pop.offset` arm.
 
-### G3. `external_call` is an op (R2726)
+### G3. `external_call` is an op (R2726, landed)
 
-- Add `ExternalCall { dest, symbol, args }`, upstream's
-  `pop.external_call`. MIR lowering emits it where the checker's FFI rule
-  (`checker/ffi_calls.rs`) types an `external_call[...]` today.
-- The VM's `dispatch.rs` arm (4) and its libc table (`vm/libc.rs`) are
-  keyed by the op's symbol, and so is Pliron's `lower_external_call`
-  (`lower/externs.rs`, 13). Neither reads the callee's name off a
-  `call` any more.
-- `BUILTIN_CALLEES` loses `external_call`.
+- `ExternalCall { dest, symbol, args }` is upstream's
+  `pop.external_call`. The checker's FFI rule (`checker/ffi_calls.rs`)
+  records the call as `MlirOpKind::ExternalCall`, and MIR lowering emits
+  the op, its operands lowered as the call's arguments.
+- The VM's `exec.rs` arm and its libc table (`vm/libc.rs`) are keyed by
+  the op's symbol, and so is Pliron's `lower_external_call`
+  (`lower/externs.rs`). Neither reads the callee's name off a `call`.
+- `BUILTIN_CALLEES` lost `external_call`, and the core table has its row.
+  Concrete verification checks its operand and result types against the
+  callee's C prototype.
 
 ### G4. `Pointer`'s allocation members are library bodies (R2727)
 

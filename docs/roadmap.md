@@ -253,21 +253,6 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2726 `external_call` is a `call` to a name no function has**
-
-  The FFI call reaches both backends as `call @external_call` (1,951 in
-  483 fixtures), which the VM and Pliron each recognize by name. Upstream's
-  is the op `pop.external_call`.
-  - The lever: `MirInstr::ExternalCall { dest, symbol, args }`, emitted
-    where `checker/ffi_calls.rs` types an `external_call[...]`.
-  - Sites: `checker/ffi_calls.rs` (15) for what it records;
-    `vm/dispatch.rs` (4) and `vm/libc.rs` (10), keyed by the op's symbol;
-    Pliron `lower/externs.rs` (13) and `lower/instr.rs` (2);
-    `BUILTIN_CALLEES` loses the row.
-  - Bump the MIR text schema.
-  - Depends on R2724, whose core table gains the op.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2727 `Pointer.alloc`, `alloc_aligned`, `unsafe_dangling`, `free`,
   and `unsafe_free` are checker rules both backends implement by name**
 
@@ -11539,7 +11524,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     num_fixed_args=]` and `_unqualified_type_name[type]` as library
     `def`s and `IsTriviallyMovable[T]` as a `comptime` alias, bound by the
     ordinary binder.
-  - Probe: `EXTERNAL_CALL_PARAMS` (`checker/ffi_calls.rs`).
+  - Probe: `infer_external_call` (`checker/ffi_calls.rs`) reads its
+    bracket by position, with no declaration at all.
   - Probe: `TYPE_PARAMS` for `_unqualified_type_name`
     (`checker/call_inference.rs`) and `TypeList.contains`
     (`checker/constraints.rs`).

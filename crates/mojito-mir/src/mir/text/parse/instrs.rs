@@ -567,6 +567,11 @@ impl Decoder {
                     .ok()
                     .and_then(|found| self.option_uint(found)),
             }),
+            "external_call" => Some(MirInstr::ExternalCall {
+                dest: self.req(value, fields, "dest", Self::reg)?,
+                symbol: self.req(value, fields, "symbol", Self::symbol)?,
+                args: self.req(value, fields, "args", |d, v| Some(d.regs(v)))?,
+            }),
             "atomic" => Some(MirInstr::Atomic {
                 dest: self.req(value, fields, "dest", Self::reg)?,
                 op: self.req(value, fields, "op", Self::atomic_op)?,
@@ -620,7 +625,7 @@ impl Decoder {
                 let func_name = self.req(value, fields, "func", Self::symbol_ref);
                 self.reject_argument_conventions(fields);
                 self.reject_call_keywords(fields);
-                Some(MirInstr::Call {
+                let call = MirInstr::Call {
                     dest: self.req(value, fields, "dest", Self::reg)?,
                     func: FuncRef(func_name.clone()?),
                     raises: self.req(value, fields, "raises", |d, v| Some(d.option_raises(v)))?,
@@ -655,6 +660,14 @@ impl Decoder {
                         .field(fields, "spread")
                         .ok()
                         .and_then(|found| self.option_uint(found)),
+                };
+                // Before schema 1.252 the FFI call was a `call` of the name
+                // `external_call` carrying its callee as the first solved
+                // argument; it reads as the `external_call` op.
+                Some(if self.minor < 252 {
+                    legacy_external_call(call)
+                } else {
+                    call
                 })
             }
             "call.indirect" => {
@@ -2086,5 +2099,34 @@ fn edge_error_slots(block: &mut MirBlock, function: &mut MirFunction, errors: &[
             }
         }
         index += 1;
+    }
+}
+
+/// A pre-1.252 `call` of the name `external_call` as the `external_call`
+/// op its first solved argument names the callee of; any other
+/// instruction unchanged.
+fn legacy_external_call(call: MirInstr) -> MirInstr {
+    let MirInstr::Call {
+        dest,
+        func,
+        args,
+        instantiated_args,
+        ..
+    } = &call
+    else {
+        return call;
+    };
+    match instantiated_args
+        .first()
+        .and_then(mojito_types::types::TyArg::as_value)
+    {
+        Some(mojito_types::ct::CtValue::Str(symbol)) if func.0 == "external_call" => {
+            MirInstr::ExternalCall {
+                dest: *dest,
+                symbol: symbol.clone(),
+                args: args.clone(),
+            }
+        }
+        _ => call,
     }
 }

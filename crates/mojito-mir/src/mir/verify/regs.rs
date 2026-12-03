@@ -25,6 +25,7 @@ pub fn instruction_result_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
         | MirInstr::PointerBitcast { dest, .. }
         | MirInstr::Pop { dest, .. }
         | MirInstr::CallLlvmIntrinsic { dest, .. }
+        | MirInstr::ExternalCall { dest, .. }
         | MirInstr::Atomic { dest, .. }
         | MirInstr::StoreToMem { dest, .. }
         | MirInstr::UseVar { dest, .. }
@@ -263,6 +264,7 @@ pub fn instruction_operand_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
             operands: elems, ..
         }
         | MirInstr::CallLlvmIntrinsic { args: elems, .. }
+        | MirInstr::ExternalCall { args: elems, .. }
         | MirInstr::MakeArray { elems, .. }
         | MirInstr::MakeRefPack { elems, .. }
         | MirInstr::MakeStruct { fields: elems, .. } => {

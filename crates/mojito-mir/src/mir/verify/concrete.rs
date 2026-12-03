@@ -304,6 +304,7 @@ fn concrete_block(
         bitcast_width(&head, function, instruction, errors);
         concrete_llvm_intrinsic(&head, function, declarations, instruction, errors);
         concrete_atomic(&head, instruction, errors);
+        concrete_external_call(&head, function, instruction, errors);
     }
     if matches!(
         block.term,
@@ -590,6 +591,44 @@ fn concrete_atomic(head: &str, instruction: &MirInstr, errors: &mut Vec<String>)
     }
     if let Some(reason) = op.ordering_error(success, failure, syncscope.is_some()) {
         errors.push(format!("{head}: {reason}"));
+    }
+}
+
+/// An external call as elaborated MIR carries it: each operand's type one
+/// its C parameter takes and the destination's one its C result returns
+/// (`NoneType` for a `void` callee), as the check typed the call.
+fn concrete_external_call(
+    head: &str,
+    function: &MirFunction,
+    instruction: &MirInstr,
+    errors: &mut Vec<String>,
+) {
+    use mojito_types::ffi;
+    let MirInstr::ExternalCall { dest, symbol, args } = instruction else {
+        return;
+    };
+    let Some(row) = ffi::callee(symbol) else {
+        return;
+    };
+    for (index, arg) in args.iter().enumerate() {
+        if let (Some(kind), Some(ty)) = (row.param(index), function.reg_types.get(&arg.0))
+            && !ffi::accepts_arg(kind, ty)
+        {
+            errors.push(format!(
+                "{head}: external_call of '{symbol}' passes {ty} as argument {}, \
+                 where it takes {}",
+                index + 1,
+                kind.describe()
+            ));
+        }
+    }
+    if let Some(ty) = function.reg_types.get(&dest.0)
+        && !ffi::accepts_ret(row.ret, ty)
+    {
+        errors.push(format!(
+            "{head}: external_call of '{symbol}' returns {}, not {ty}",
+            row.ret.describe()
+        ));
     }
 }
 

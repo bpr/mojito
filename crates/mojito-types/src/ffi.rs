@@ -14,7 +14,7 @@
 //! library.
 
 use crate::types::TyKind;
-use crate::types::{Ty, scalar_simd_dtype};
+use crate::types::{Ty, scalar_simd_dtype, struct_template};
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
 
@@ -349,9 +349,11 @@ pub fn accepts_ret(kind: CType, ty: &Ty) -> bool {
     }
 }
 
-/// Whether `name` is the stdlib `CStringSlice` view (qualified or bare).
+/// Whether `name` is the stdlib `CStringSlice` view (qualified or bare),
+/// or an elaborated instance of it.
 pub fn is_c_string_slice_struct(name: &str) -> bool {
     let declared = LangItem::CStringSlice.name();
+    let name = struct_template(name);
     name == declared
         || name
             .strip_suffix(declared)

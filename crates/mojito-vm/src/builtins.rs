@@ -10,7 +10,6 @@
 /// function, in the order of its arms.
 pub const BUILTIN_CALLEES: &[&str] = &[
     "range",
-    "external_call",
     "_mojito_abort",
     "_mojito_float_text",
     "len",

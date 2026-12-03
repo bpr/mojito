@@ -388,6 +388,7 @@ pub const fn instr_name(instr: &MirInstr) -> &'static str {
         MirInstr::Pop { .. } => "Pop",
         MirInstr::IsRunInComptimeInterpreter { .. } => "IsRunInComptimeInterpreter",
         MirInstr::CallLlvmIntrinsic { .. } => "CallLlvmIntrinsic",
+        MirInstr::ExternalCall { .. } => "ExternalCall",
         MirInstr::UseVar { .. } => "UseVar",
         MirInstr::MovePlace { .. } => "MovePlace",
         MirInstr::DefVar { .. } => "DefVar",

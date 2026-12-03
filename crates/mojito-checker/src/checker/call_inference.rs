@@ -124,9 +124,8 @@ impl Checker {
                 reason: "keyword arguments are not supported here".to_string(),
             }),
             // Upstream's libc FFI spelling over Mojito's closed callee
-            // table (`mojito_types::ffi`); the backends read the callee
-            // from the call's instantiated arguments and the result type
-            // from the destination register.
+            // table (`mojito_types::ffi`): the op `pop.external_call` its
+            // body emits.
             "external_call" => self.infer_external_call(&span, param_args, args),
             // The static address of a parameter list's elements, spelled
             // only by the bundled `ParameterList` (upstream's
