@@ -9811,6 +9811,36 @@ concrete verifier rejects a reference slot read as its handle.
   inferred `mut` binder and for a store in place, when its root is a `ref`
   binding (`MirFunction::binds_reference`).
 
+### Core MIR
+
+Upstream's elaborator, interpreter, and LLVM lowering see only the KGEN,
+POP, and HLCF ops `LowerLIT` leaves, plus `lit.try`. Mojito's list of the
+ops concrete MIR may hold is `mir::core` (`crates/mojito-mir/src/mir/core.rs`).
+Each row of `CORE_OPS` gives an op's mnemonic, the upstream op it is, its
+effects (`Effects`: pure, `READS`, `WRITES`, `MAY_TRAP`, `CALLS`, by an
+`EffectRule` over the operands where they differ), and its operand typing
+(`Typing`).
+
+`PENDING_OPS` lists what concrete MIR still carries though upstream's does
+not: whole ops (`call.method`, `index.*`, `tuple.make`,
+`lit.ref.pack.create`, `iter.*`, `pointer.take`/`destroy`, `scalar.cast`,
+`variant.set`, `consume.var`, `uninit.*`) and meanings of core ops (a
+`binary` over a pointer, a `call` of a builtin name, a checked
+`variant.take`/`replace`, a drop naming no destructor). Each row names the
+roadmap entry that removes it.
+
+Concrete verification (`verify/concrete.rs::require_core`) refuses an op
+`mir::core::standing` places in neither list, so `ConcreteMir::verified`
+never hands a backend an op outside them. The passes that ask what an op
+does to memory read `mir::core::effects`: `cse::free_of_effects`,
+`hoist-trivial-invariants`' speculatability, and `copy_calls::writes_nothing`.
+So `struct.create`, as upstream's `kgen.struct.create`, is pure: `cse`
+merges two identical constructions and `hoist-trivial-invariants` moves an
+invariant one out of a loop.
+
+The staged plan that empties the pending list, and what it leaves for the
+VM's memory model, is [`core-mir-plan.md`](core-mir-plan.md).
+
 ## Stage 8: Register VM
 
 Module:

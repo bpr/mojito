@@ -14,11 +14,13 @@
 //! never share an instruction.
 //!
 //! An instruction is free of effects when it reads nothing but its
-//! operands: a constant, a literal materialization, a size or type-name
-//! query, a parameter list's address, a field or variant-tag read of a
-//! value register, a SIMD construction, cast, or shuffle, or a built-in
-//! operator (no operator method, every operand a built-in scalar or SIMD
-//! type), as MLIR's arithmetic and comparisons are. A duplicate of a
+//! operands, as the core table's effects say
+//! ([`mojito_mir::mir::core::effects`]): a constant, a literal
+//! materialization, a parameter list's address, a struct, array, or
+//! variant construction, a field or variant-tag read of a value register, a
+//! SIMD construction, cast, or shuffle, or a built-in operator (no operator
+//! method, every operand a built-in scalar or SIMD type), as MLIR's
+//! arithmetic and comparisons are. A duplicate of a
 //! trapping division is dominated by the identical division, which traps
 //! first. A read of storage or through a reference (a `var.use` borrow,
 //! `place.load`, `ref.make`, `ref.read`, a field read through a reference)
@@ -50,10 +52,10 @@ use mojito_common::timing;
 use mojito_hir::hir::VarId;
 use mojito_mir::mir::verify::instruction_result_regs;
 use mojito_mir::mir::{
-    Const, MirBlock, MirDeclarations, MirFunction, MirInstr, Reg, UseMode, instruction_regions,
+    MirBlock, MirDeclarations, MirFunction, MirInstr, Reg, UseMode, instruction_regions,
     instruction_regs_mut,
 };
-use mojito_types::types::{Ty, TyKind, trivially_register_passable_leaf};
+use mojito_types::types::{Ty, TyKind};
 use std::collections::{HashMap, HashSet};
 
 /// The pass, under MLIR's flag spelling.
@@ -102,54 +104,9 @@ pub fn cse(_name: &str, function: &mut MirFunction, declarations: &MirDeclaratio
 /// `MemoryEffectOpInterface` declares free of effects does: `cse` merges
 /// such an instruction wherever a dominating one matches it, and
 /// `hoist-trivial-invariants` moves it out of the regions that hold it.
+/// The core table's effects answer it ([`mojito_mir::mir::core::effects`]).
 pub(super) fn free_of_effects(instruction: &MirInstr, reg_types: &HashMap<u32, Ty>) -> bool {
-    match instruction {
-        MirInstr::Const { .. }
-        | MirInstr::MaterializeLiteral { .. }
-        | MirInstr::ScalarCast { .. }
-        | MirInstr::BuiltinCast { .. }
-        | MirInstr::PointerConvert { .. }
-        | MirInstr::Pop { .. }
-        | MirInstr::IsRunInComptimeInterpreter { .. }
-        | MirInstr::ParamListAddress { .. }
-        | MirInstr::VariantIs { .. }
-        | MirInstr::VariantTag { .. }
-        | MirInstr::MakeSimd { .. }
-        | MirInstr::SimdCast { .. }
-        | MirInstr::SimdBitcast { .. }
-        | MirInstr::SimdShuffle { .. }
-        | MirInstr::ArrayRepeat { .. }
-        | MirInstr::ArrayGet { .. }
-        | MirInstr::ArrayReplace { .. }
-        | MirInstr::ArrayGep { .. }
-        | MirInstr::Select { .. }
-        | MirInstr::SimdSelect { .. }
-        | MirInstr::SimdExtract { .. }
-        | MirInstr::SimdInsert { .. }
-        | MirInstr::SimdReduce { .. } => true,
-        // An intrinsic declared without side effects, as MLIR reads
-        // `pop.call_llvm_intrinsic`'s `hasSideEffects`.
-        MirInstr::CallLlvmIntrinsic {
-            has_side_effect, ..
-        } => matches!(
-            has_side_effect,
-            Const::Value(mojito_types::ct::CtValue::Bool(false))
-        ),
-        MirInstr::GetField { base, .. } => reg_types
-            .get(&base.0)
-            .is_some_and(|ty| !matches!(ty.kind(), TyKind::Ref(_))),
-        MirInstr::BinOp {
-            a,
-            b,
-            resolved: None,
-            raises: None,
-            ..
-        } => built_in(&[*a, *b], reg_types),
-        MirInstr::UnOp {
-            a, raises: None, ..
-        } => built_in(&[*a], reg_types),
-        _ => false,
-    }
+    mojito_mir::mir::core::effects(instruction, reg_types).free_of_effects()
 }
 
 /// The arguments of each region of `instruction`, in
@@ -401,15 +358,4 @@ enum Effect {
     /// walk counts: a structured control-flow op, a declaration, or a copy
     /// or drop that runs no code.
     Nested,
-}
-
-/// Whether every one of `regs` has a built-in scalar or SIMD type, so an
-/// operator over them is the backend's own arithmetic or comparison
-/// rather than a call of an operator method.
-fn built_in(regs: &[Reg], reg_types: &HashMap<u32, Ty>) -> bool {
-    regs.iter().all(|reg| {
-        reg_types
-            .get(&reg.0)
-            .is_some_and(|ty| trivially_register_passable_leaf(ty.kind()))
-    })
 }

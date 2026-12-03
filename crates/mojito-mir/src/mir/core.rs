@@ -1,0 +1,839 @@
+//! The core: the ops concrete MIR may hold, which every backend implements.
+//!
+//! Upstream's elaborator, its interpreter, and LLVM lowering see only the
+//! KGEN, POP, and HLCF ops `LowerLIT` leaves (and `lit.try`, which
+//! `LowerSemanticCF` keeps for the post-elaboration passes). Each row of
+//! [`CORE_OPS`] is one op concrete MIR may hold: its mnemonic, the upstream
+//! op it is, its effects, and its operand typing. [`PENDING_OPS`] holds the
+//! ops, or the meanings of a core op, that concrete MIR still carries but
+//! upstream's does not, each naming the roadmap entry that removes it.
+//! Concrete verification refuses an op that is neither
+//! ([`standing`]), and the passes that ask what an op does to memory read
+//! [`effects`].
+//!
+//! Terminators are not rows: every `MirTerm` is HLCF's or `lit.try`'s.
+
+use crate::mir::text::instruction_mnemonic;
+use crate::mir::{Const, MirInstr, UseMode};
+use mojito_ast::ast::InfixOp;
+use mojito_types::ct::{CtValue, ScalarConversion};
+use mojito_types::mlir::PopOp;
+use mojito_types::types::{Ty, TyKind, trivially_register_passable_leaf};
+use std::collections::HashMap;
+use std::hash::BuildHasher;
+
+/// What an op may do besides computing its results from its operands, as
+/// MLIR's `MemoryEffectOpInterface` and speculatability declare it.
+///
+/// [`Effects::PURE`] is none of them: the op reads only its operands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Effects(u8);
+
+impl Effects {
+    /// Reads only its operands, and cannot trap.
+    pub const PURE: Self = Self(0);
+    /// Reads storage, or through a reference.
+    pub const READS: Self = Self(1);
+    /// Writes storage, or ends a slot's value.
+    pub const WRITES: Self = Self(2);
+    /// May trap on some operands, so it is not speculatable.
+    pub const MAY_TRAP: Self = Self(4);
+    /// Runs a callee, which may read, write, and trap.
+    pub const CALLS: Self = Self(8);
+    /// Whatever an op may do: an op with no row, or one holding regions.
+    pub const ANY: Self = Self(15);
+
+    /// Both sets of effects.
+    #[must_use]
+    pub const fn with(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// Whether every effect of `other` is one of these.
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    /// Whether the op reads nothing but its operands, writes nothing, and
+    /// calls nothing, so a dominating identical op computes its value. It
+    /// may still trap: the dominating one traps first.
+    pub const fn free_of_effects(self) -> bool {
+        self.0 & (Self::READS.0 | Self::WRITES.0 | Self::CALLS.0) == 0
+    }
+
+    /// Whether the op is free of effects and cannot trap, so it may run
+    /// where the program would not run it: MLIR's `isPure`.
+    pub const fn speculatable(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Whether a value read before the op still holds after it.
+    pub const fn writes_nothing(self) -> bool {
+        self.0 & (Self::WRITES.0 | Self::CALLS.0) == 0
+    }
+}
+
+/// How an op's effects follow from its operands and attributes.
+#[derive(Clone, Copy, Debug)]
+pub enum EffectRule {
+    /// The same effects for every instance.
+    Fixed(Effects),
+    /// `field.get`: pure of a value, a read through a reference.
+    FieldRead,
+    /// `binary` and `unary`: pure over built-in scalar or SIMD operands
+    /// with no operator method, where a binary op other than the ones
+    /// `binary_never_traps` lists may trap; a call otherwise.
+    Operator,
+    /// `pop`: pure, where a division or remainder may trap.
+    Pop,
+    /// `scalar.cast`: pure, where a conversion to an integer may trap, as
+    /// a compile-time run checks it.
+    ScalarCast,
+    /// `llvm.intrinsic`: pure but trapping when declared without side
+    /// effects, as MLIR reads `pop.call_llvm_intrinsic`'s
+    /// `hasSideEffects`; anything otherwise.
+    Intrinsic,
+    /// `var.use`: a copy or a borrow reads the slot, and a move or forward
+    /// also ends it. A copy naming its `__copyinit__` reads its source, which
+    /// the constructor takes `read`.
+    VarUse,
+    /// An op that may name a constructor: these effects without one, and a
+    /// call besides with one.
+    Constructor(Effects),
+}
+
+/// What an op's operands and result must be in concrete MIR.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Typing {
+    /// The shared structural verifier's rule for the op.
+    Structural,
+    /// Lanes of one scalar or SIMD storage type, or `Bool`.
+    Lanes,
+    /// A program function's operands in its call layout.
+    Callee,
+    /// The identity on a type whose copy is a bit copy, unless the op names
+    /// its constructor.
+    IdentityCopy,
+}
+
+/// One op concrete MIR may hold.
+#[derive(Clone, Copy, Debug)]
+pub struct CoreOp {
+    pub mnemonic: &'static str,
+    /// The upstream op it is, after `LowerLIT`.
+    pub upstream: &'static str,
+    pub effects: EffectRule,
+    pub typing: Typing,
+}
+
+/// One op, or one meaning of a core op, that concrete MIR still carries
+/// though upstream's does not.
+#[derive(Clone, Copy, Debug)]
+pub struct PendingOp {
+    pub mnemonic: &'static str,
+    /// Which instances of the op are pending.
+    pub meaning: Meaning,
+    /// The roadmap entry that removes it.
+    pub removed_by: &'static str,
+    pub effects: EffectRule,
+}
+
+/// Which instances of an op a [`PendingOp`] row covers.
+#[derive(Clone, Copy, Debug)]
+pub enum Meaning {
+    /// Every instance.
+    Every,
+    /// An instance with a pointer operand.
+    PointerOperand,
+    /// A `call` of one of these names, which no program function has.
+    Callee(&'static [&'static str]),
+    /// A `variant.take` or `variant.replace` that traps on a tag mismatch.
+    Checked,
+    /// A drop naming no destructor, which runs code chosen by its operand's
+    /// type.
+    ByType,
+}
+
+impl Meaning {
+    /// Whether `instruction` is an instance this meaning covers.
+    fn holds<S: BuildHasher>(
+        self,
+        instruction: &MirInstr,
+        reg_types: &HashMap<u32, Ty, S>,
+    ) -> bool {
+        match self {
+            Self::Every => true,
+            Self::PointerOperand => {
+                let pointer = |reg: &crate::mir::Reg| {
+                    reg_types.get(&reg.0).is_some_and(|ty| {
+                        ty.is_pointer() || matches!(ty.kind(), TyKind::KgenPointer { .. })
+                    })
+                };
+                match instruction {
+                    MirInstr::BinOp { a, b, .. } => pointer(a) || pointer(b),
+                    MirInstr::UnOp { a, .. } => pointer(a),
+                    _ => false,
+                }
+            }
+            Self::Callee(names) => {
+                matches!(instruction, MirInstr::Call { func, .. } if names.contains(&func.0.as_str()))
+            }
+            Self::Checked => matches!(
+                instruction,
+                MirInstr::VariantTake { checked: true, .. }
+                    | MirInstr::VariantReplace { checked: true, .. }
+            ),
+            Self::ByType => matches!(
+                instruction,
+                MirInstr::DropVar {
+                    destructor: None,
+                    ..
+                } | MirInstr::Drop {
+                    destructor: None,
+                    ..
+                } | MirInstr::DropPlace {
+                    destructor: None,
+                    ..
+                }
+            ),
+        }
+    }
+}
+
+/// Where an instruction stands against the core.
+#[derive(Clone, Copy, Debug)]
+pub enum Standing {
+    Core(&'static CoreOp),
+    Pending(&'static PendingOp),
+}
+
+impl Standing {
+    /// The effects rule of the row.
+    pub const fn effects(self) -> EffectRule {
+        match self {
+            Self::Core(row) => row.effects,
+            Self::Pending(row) => row.effects,
+        }
+    }
+}
+
+/// The ops concrete MIR may hold, sorted by mnemonic.
+pub static CORE_OPS: &[CoreOp] = &[
+    core(
+        "array.create",
+        "pop.array.create",
+        pure(),
+        Typing::Structural,
+    ),
+    core("array.gep", "pop.array.gep", trapping(), Typing::Structural),
+    core("array.get", "pop.array.get", trapping(), Typing::Structural),
+    core(
+        "array.repeat",
+        "pop.array.repeat",
+        pure(),
+        Typing::Structural,
+    ),
+    core(
+        "array.replace",
+        "pop.array.replace",
+        trapping(),
+        Typing::Structural,
+    ),
+    core(
+        "atomic",
+        "pop.atomic.rmw, pop.atomic.cmpxchg, pop.fence, or an atomic pop.load or pop.store",
+        fixed(Effects::READS.with(Effects::WRITES)),
+        Typing::Structural,
+    ),
+    core(
+        "binary",
+        "the pop op of SIMD's operator body (pop.add, pop.cmp, ...)",
+        EffectRule::Operator,
+        Typing::Lanes,
+    ),
+    core(
+        "builtin.cast",
+        "pop.cast_to_builtin or pop.cast_from_builtin",
+        pure(),
+        Typing::Structural,
+    ),
+    core("call", "kgen.call", fixed(Effects::ANY), Typing::Callee),
+    core(
+        "call.indirect",
+        "kgen.call_indirect",
+        fixed(Effects::ANY),
+        Typing::Callee,
+    ),
+    core(
+        "closure.make",
+        "kgen.struct.create of the captured places' addresses",
+        fixed(Effects::READS),
+        Typing::Structural,
+    ),
+    core("const", "kgen.param.constant", pure(), Typing::Structural),
+    core(
+        "field.get",
+        "kgen.struct.extract, or a pop.load of a kgen.struct.gep",
+        EffectRule::FieldRead,
+        Typing::Structural,
+    ),
+    core("if", "hlcf.if", fixed(Effects::ANY), Typing::Structural),
+    core(
+        "is_run_in_comptime_interpreter",
+        "kgen.is_run_in_comptime_interpreter",
+        pure(),
+        Typing::Structural,
+    ),
+    // Its value is its call-site chain, which the register's span holds
+    // and an op's key omits, so it is not merged as a pure op is.
+    core(
+        "kgen.source_loc",
+        "kgen.source_loc",
+        fixed(Effects::READS),
+        Typing::Structural,
+    ),
+    core(
+        "literal.materialize",
+        "kgen.param.constant of the literal at its scalar type",
+        pure(),
+        Typing::Structural,
+    ),
+    core(
+        "llvm.intrinsic",
+        "pop.call_llvm_intrinsic",
+        EffectRule::Intrinsic,
+        Typing::Structural,
+    ),
+    core("loop", "hlcf.loop", fixed(Effects::ANY), Typing::Structural),
+    core(
+        "match",
+        "hlcf.match",
+        fixed(Effects::ANY),
+        Typing::Structural,
+    ),
+    core(
+        "param_list.address",
+        "pop.global_constant of #pop.variadic_to_array",
+        pure(),
+        Typing::Structural,
+    ),
+    core(
+        "place.load",
+        "pop.load of a kgen.struct.gep",
+        fixed(Effects::READS),
+        Typing::Structural,
+    ),
+    core(
+        "place.move",
+        "pop.load of a kgen.struct.gep, ending the place",
+        fixed(Effects::READS.with(Effects::WRITES)),
+        Typing::Structural,
+    ),
+    core(
+        "place.store",
+        "pop.store to a kgen.struct.gep",
+        fixed(Effects::WRITES),
+        Typing::Structural,
+    ),
+    core(
+        "place.store_ref",
+        "pop.store of an address",
+        fixed(Effects::WRITES),
+        Typing::Structural,
+    ),
+    core(
+        "pointer.bitcast",
+        "pop.pointer.bitcast",
+        pure(),
+        Typing::Structural,
+    ),
+    core(
+        "pointer.convert",
+        "lit.ref.to_pointer, or Pointer's kgen.struct.create and kgen.struct.extract",
+        pure(),
+        Typing::Structural,
+    ),
+    core(
+        "pop",
+        "the pop op it names",
+        EffectRule::Pop,
+        Typing::Structural,
+    ),
+    core(
+        "ref.make",
+        "the slot's pop.stack_allocation, or a kgen.struct.gep of it",
+        fixed(Effects::READS),
+        Typing::Structural,
+    ),
+    core(
+        "ref.read",
+        "pop.load",
+        fixed(Effects::READS),
+        Typing::Structural,
+    ),
+    core(
+        "ref.write",
+        "pop.store",
+        fixed(Effects::WRITES),
+        Typing::Structural,
+    ),
+    core("select", "pop.select", pure(), Typing::Structural),
+    core("simd.bitcast", "pop.bitcast", pure(), Typing::Structural),
+    core("simd.cast", "pop.cast", pure(), Typing::Structural),
+    core(
+        "simd.extract",
+        "pop.simd.extractelement",
+        trapping(),
+        Typing::Structural,
+    ),
+    core(
+        "simd.insert",
+        "pop.simd.insertelement",
+        trapping(),
+        Typing::Structural,
+    ),
+    core(
+        "simd.make",
+        "pop.simd.splat, or kgen.param.constant of the lanes",
+        pure(),
+        Typing::Structural,
+    ),
+    core(
+        "simd.reduce",
+        "pop.simd.reduce_*",
+        pure(),
+        Typing::Structural,
+    ),
+    core("simd.select", "pop.simd.select", pure(), Typing::Structural),
+    core(
+        "simd.shuffle",
+        "pop.simd.shuffle",
+        trapping(),
+        Typing::Structural,
+    ),
+    core(
+        "store_to_mem",
+        "#lit.store_to_mem, a compile-time evaluation's anchor",
+        fixed(Effects::WRITES),
+        Typing::Structural,
+    ),
+    core(
+        "struct.create",
+        "kgen.struct.create",
+        pure(),
+        Typing::Structural,
+    ),
+    core("try", "lit.try", fixed(Effects::ANY), Typing::Structural),
+    core(
+        "unary",
+        "the pop op of SIMD's operator body (pop.neg, pop.xor, ...)",
+        EffectRule::Operator,
+        Typing::Lanes,
+    ),
+    core(
+        "unsupported",
+        "none: an explicit later-phase boundary, which traps",
+        fixed(Effects::ANY),
+        Typing::Structural,
+    ),
+    core(
+        "value.copy",
+        "the value itself, or a kgen.call of its __copyinit__",
+        EffectRule::Constructor(Effects::READS),
+        Typing::IdentityCopy,
+    ),
+    core(
+        "var.declare",
+        "pop.stack_allocation",
+        pure(),
+        Typing::Structural,
+    ),
+    core(
+        "var.store",
+        "pop.store to the slot",
+        fixed(Effects::WRITES),
+        Typing::Structural,
+    ),
+    core(
+        "var.use",
+        "pop.load of the slot, or its address",
+        EffectRule::VarUse,
+        Typing::IdentityCopy,
+    ),
+    core(
+        "variant.get",
+        "kgen.variant.get",
+        trapping(),
+        Typing::Structural,
+    ),
+    core("variant.is", "kgen.variant.is", pure(), Typing::Structural),
+    core(
+        "variant.make",
+        "kgen.variant.create",
+        EffectRule::Constructor(Effects::PURE),
+        Typing::Structural,
+    ),
+    core(
+        "variant.replace",
+        "the payload's pop.load and pop.store through pop.variant.bitcast",
+        fixed(Effects::READS.with(Effects::WRITES)),
+        Typing::Structural,
+    ),
+    core(
+        "variant.tag",
+        "pop.load of pop.variant.discr_gep",
+        pure(),
+        Typing::Structural,
+    ),
+    core(
+        "variant.take",
+        "the payload's pop.load through pop.variant.bitcast",
+        fixed(Effects::READS.with(Effects::WRITES)),
+        Typing::Structural,
+    ),
+];
+
+/// The ops, and meanings of core ops, that concrete MIR still carries
+/// though upstream's does not, each with the entry that removes it.
+pub static PENDING_OPS: &[PendingOp] = &[
+    pending(
+        "binary",
+        Meaning::PointerOperand,
+        "R2725",
+        EffectRule::Operator,
+    ),
+    pending(
+        "unary",
+        Meaning::PointerOperand,
+        "R2725",
+        EffectRule::Operator,
+    ),
+    pending(
+        "call",
+        Meaning::Callee(&["external_call"]),
+        "R2726",
+        fixed(Effects::ANY),
+    ),
+    pending(
+        "call",
+        Meaning::Callee(&[
+            "Pointer.alloc",
+            "Pointer.alloc_aligned",
+            "Pointer.unsafe_dangling",
+        ]),
+        "R2727",
+        fixed(Effects::ANY),
+    ),
+    pending(
+        "call",
+        Meaning::Callee(&[
+            "_mojito_abort",
+            "_mojito_float_text",
+            "abs",
+            "input",
+            "len",
+            "max",
+            "min",
+            "range",
+        ]),
+        "R2728",
+        fixed(Effects::ANY),
+    ),
+    pending("call.method", Meaning::Every, "R2730", fixed(Effects::ANY)),
+    // Upstream's `lit.ownership.mark_destroyed`, which `LowerLIT` erases.
+    pending(
+        "consume.var",
+        Meaning::Every,
+        "R2830",
+        fixed(Effects::WRITES),
+    ),
+    pending("index.get", Meaning::Every, "R2731", fixed(Effects::ANY)),
+    pending("index.multi", Meaning::Every, "R2731", fixed(Effects::ANY)),
+    pending(
+        "index.multi_set",
+        Meaning::Every,
+        "R2731",
+        fixed(Effects::ANY),
+    ),
+    pending("tuple.make", Meaning::Every, "R2731", fixed(Effects::ANY)),
+    // Upstream's `lit.ref.pack.create`, which `LowerLIT` makes a
+    // `kgen.struct.create` of the elements' `!kgen.pointer`s.
+    pending("lit.ref.pack.create", Meaning::Every, "R2731", pure()),
+    pending("iter.init", Meaning::Every, "R2732", fixed(Effects::ANY)),
+    pending(
+        "iter.has_next",
+        Meaning::Every,
+        "R2732",
+        fixed(Effects::READS),
+    ),
+    pending("iter.next", Meaning::Every, "R2732", fixed(Effects::ANY)),
+    pending("pointer.take", Meaning::Every, "R2733", fixed(Effects::ANY)),
+    pending(
+        "pointer.destroy",
+        Meaning::Every,
+        "R2733",
+        fixed(Effects::ANY),
+    ),
+    pending(
+        "scalar.cast",
+        Meaning::Every,
+        "R2734",
+        EffectRule::ScalarCast,
+    ),
+    pending(
+        "variant.take",
+        Meaning::Checked,
+        "R2735",
+        fixed(Effects::ANY),
+    ),
+    pending(
+        "variant.replace",
+        Meaning::Checked,
+        "R2735",
+        fixed(Effects::ANY),
+    ),
+    pending("variant.set", Meaning::Every, "R2735", fixed(Effects::ANY)),
+    pending("drop.reg", Meaning::ByType, "R2736", fixed(Effects::ANY)),
+    pending("drop.var", Meaning::ByType, "R2736", fixed(Effects::ANY)),
+    pending("drop.place", Meaning::ByType, "R2736", fixed(Effects::ANY)),
+    pending("uninit.make", Meaning::Every, "R2622", fixed(Effects::ANY)),
+    pending("uninit.take", Meaning::Every, "R2622", fixed(Effects::ANY)),
+    pending(
+        "uninit.destroy",
+        Meaning::Every,
+        "R2622",
+        fixed(Effects::ANY),
+    ),
+];
+
+/// Where `instruction` stands: a pending row covering it, else its core
+/// row, else `None`, an op concrete MIR may not hold.
+pub fn standing<S: BuildHasher>(
+    instruction: &MirInstr,
+    reg_types: &HashMap<u32, Ty, S>,
+) -> Option<Standing> {
+    let mnemonic = instruction_mnemonic(instruction);
+    PENDING_OPS
+        .iter()
+        .find(|row| row.mnemonic == mnemonic && row.meaning.holds(instruction, reg_types))
+        .map(Standing::Pending)
+        .or_else(|| core_op(mnemonic).map(Standing::Core))
+}
+
+/// The core row of `mnemonic`.
+pub fn core_op(mnemonic: &str) -> Option<&'static CoreOp> {
+    CORE_OPS
+        .binary_search_by(|row| row.mnemonic.cmp(mnemonic))
+        .ok()
+        .map(|index| &CORE_OPS[index])
+}
+
+/// What `instruction` may do besides computing its results, by its row's
+/// [`EffectRule`] over its operands' types; [`Effects::ANY`] for an op
+/// with no row.
+pub fn effects<S: BuildHasher>(instruction: &MirInstr, reg_types: &HashMap<u32, Ty, S>) -> Effects {
+    let Some(standing) = standing(instruction, reg_types) else {
+        return Effects::ANY;
+    };
+    match standing.effects() {
+        EffectRule::Fixed(effects) => effects,
+        EffectRule::FieldRead => match instruction {
+            MirInstr::GetField { base, .. }
+                if reg_types
+                    .get(&base.0)
+                    .is_some_and(|ty| !matches!(ty.kind(), TyKind::Ref(_))) =>
+            {
+                Effects::PURE
+            }
+            _ => Effects::READS,
+        },
+        EffectRule::Operator => match instruction {
+            MirInstr::BinOp {
+                op,
+                a,
+                b,
+                resolved: None,
+                raises: None,
+                ..
+            } if built_in(&[*a, *b], reg_types) => {
+                if binary_never_traps(*op) {
+                    Effects::PURE
+                } else {
+                    Effects::MAY_TRAP
+                }
+            }
+            MirInstr::UnOp {
+                a, raises: None, ..
+            } if built_in(&[*a], reg_types) => Effects::PURE,
+            _ => Effects::ANY,
+        },
+        EffectRule::Pop => match instruction {
+            MirInstr::Pop {
+                op: PopOp::Div | PopOp::Rem,
+                ..
+            } => Effects::MAY_TRAP,
+            _ => Effects::PURE,
+        },
+        EffectRule::ScalarCast => match instruction {
+            MirInstr::ScalarCast {
+                target: ScalarConversion::Int | ScalarConversion::UInt,
+                ..
+            } => Effects::MAY_TRAP,
+            _ => Effects::PURE,
+        },
+        EffectRule::Intrinsic => match instruction {
+            MirInstr::CallLlvmIntrinsic {
+                has_side_effect: Const::Value(CtValue::Bool(false)),
+                ..
+            } => Effects::MAY_TRAP,
+            _ => Effects::ANY,
+        },
+        EffectRule::VarUse => match instruction {
+            MirInstr::UseVar {
+                mode: UseMode::Move | UseMode::Forward,
+                ..
+            } => Effects::READS.with(Effects::WRITES),
+            _ => Effects::READS,
+        },
+        EffectRule::Constructor(effects) => {
+            if constructor(instruction) {
+                effects.with(Effects::CALLS)
+            } else {
+                effects
+            }
+        }
+    }
+}
+
+const fn core(
+    mnemonic: &'static str,
+    upstream: &'static str,
+    effects: EffectRule,
+    typing: Typing,
+) -> CoreOp {
+    CoreOp {
+        mnemonic,
+        upstream,
+        effects,
+        typing,
+    }
+}
+
+const fn pending(
+    mnemonic: &'static str,
+    meaning: Meaning,
+    removed_by: &'static str,
+    effects: EffectRule,
+) -> PendingOp {
+    PendingOp {
+        mnemonic,
+        meaning,
+        removed_by,
+        effects,
+    }
+}
+
+const fn fixed(effects: Effects) -> EffectRule {
+    EffectRule::Fixed(effects)
+}
+
+const fn pure() -> EffectRule {
+    EffectRule::Fixed(Effects::PURE)
+}
+
+const fn trapping() -> EffectRule {
+    EffectRule::Fixed(Effects::MAY_TRAP)
+}
+
+/// Whether every one of `regs` has a built-in scalar or SIMD type, so an
+/// operator over them is the backend's own arithmetic or comparison
+/// rather than a call of an operator method.
+fn built_in<S: BuildHasher>(regs: &[crate::mir::Reg], reg_types: &HashMap<u32, Ty, S>) -> bool {
+    regs.iter().all(|reg| {
+        reg_types
+            .get(&reg.0)
+            .is_some_and(|ty| trivially_register_passable_leaf(ty.kind()))
+    })
+}
+
+/// Whether a built-in binary `op` is defined on every operand: a division,
+/// a remainder, and a membership test are not.
+const fn binary_never_traps(op: InfixOp) -> bool {
+    matches!(
+        op,
+        InfixOp::Add
+            | InfixOp::Sub
+            | InfixOp::Mul
+            | InfixOp::Shl
+            | InfixOp::Shr
+            | InfixOp::BitAnd
+            | InfixOp::BitOr
+            | InfixOp::BitXor
+            | InfixOp::Eq
+            | InfixOp::Ne
+            | InfixOp::Lt
+            | InfixOp::Gt
+            | InfixOp::Le
+            | InfixOp::Ge
+    )
+}
+
+/// Whether `instruction` names the constructor it runs.
+const fn constructor(instruction: &MirInstr) -> bool {
+    matches!(
+        instruction,
+        MirInstr::CopyValue {
+            constructor: Some(_),
+            ..
+        } | MirInstr::MakeVariant {
+            constructor: Some(_),
+            ..
+        }
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn core_rows_are_sorted_and_unique() {
+        assert!(
+            CORE_OPS
+                .windows(2)
+                .all(|pair| pair[0].mnemonic < pair[1].mnemonic),
+            "CORE_OPS must be sorted by mnemonic, each once"
+        );
+    }
+
+    #[test]
+    fn every_pending_mnemonic_is_an_op() {
+        for row in PENDING_OPS {
+            assert!(
+                row.removed_by.starts_with('R'),
+                "{} names no entry",
+                row.mnemonic
+            );
+        }
+        let pending_only: Vec<_> = PENDING_OPS
+            .iter()
+            .filter(|row| matches!(row.meaning, Meaning::Every))
+            .map(|row| row.mnemonic)
+            .collect();
+        for mnemonic in pending_only {
+            assert!(
+                core_op(mnemonic).is_none(),
+                "{mnemonic} is pending in every instance, so it has no core row"
+            );
+        }
+    }
+
+    #[test]
+    fn struct_create_is_pure() {
+        let instruction = MirInstr::MakeStruct {
+            dest: crate::mir::Reg(0),
+            fields: Vec::new(),
+        };
+        assert!(effects(&instruction, &HashMap::new()).speculatable());
+    }
+}

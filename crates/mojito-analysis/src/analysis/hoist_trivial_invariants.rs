@@ -16,8 +16,9 @@
 //! operand defined outside for those after it, so a chain of invariants
 //! moves together.
 //!
-//! An instruction is pure when it is free of effects, as `cse` reads
-//! MLIR's `MemoryEffectOpInterface` ([`free_of_effects`]), and cannot trap,
+//! An instruction is pure when the core table's effects
+//! ([`mojito_mir::mir::core::effects`]) make it free of effects, as `cse`
+//! reads MLIR's `MemoryEffectOpInterface`, and it cannot trap,
 //! as `isPure` also asks an op to be speculatable: a division or
 //! remainder, an LLVM intrinsic, an element or lane access the backend
 //! bounds-checks, or a conversion to an integer that a compile-time run
@@ -34,17 +35,14 @@
 //! since every iteration of a loop then reads the one value.
 
 use super::canonicalize::definition_counts;
-use super::cse::{free_of_effects, region_arguments};
+use super::cse::region_arguments;
 use super::pre_elaboration::BodyPass;
-use mojito_ast::ast::InfixOp;
 use mojito_common::timing;
 use mojito_mir::mir::verify::instruction_result_regs;
 use mojito_mir::mir::{
     MirBlock, MirDeclarations, MirFunction, MirInstr, Reg, instruction_regions_mut,
     instruction_regs_mut,
 };
-use mojito_types::ct::ScalarConversion;
-use mojito_types::mlir::PopOp;
 use mojito_types::types::{Ty, TyKind};
 use std::collections::HashMap;
 
@@ -230,7 +228,7 @@ impl Walk<'_> {
     /// result one register-like value defined once, and each operand
     /// defined once on the walk's path outside the region's holder.
     fn invariant(&self, instruction: &MirInstr, depth: usize) -> Option<(Reg, Point)> {
-        if !free_of_effects(instruction, self.reg_types) || may_trap(instruction) {
+        if !mojito_mir::mir::core::effects(instruction, self.reg_types).speculatable() {
             return None;
         }
         let mut results = Vec::new();
@@ -287,43 +285,4 @@ const fn hoists_from(instruction: &MirInstr) -> bool {
         instruction,
         MirInstr::Loop { .. } | MirInstr::If { .. } | MirInstr::Try { .. }
     )
-}
-
-/// Whether `instruction`, free of effects, may still trap, and so is not
-/// speculatable: a division or remainder, an operator the
-/// backend does not define over its operands, an LLVM intrinsic, an
-/// element or lane access the backend bounds-checks, or a conversion to an
-/// integer a compile-time run checks.
-const fn may_trap(instruction: &MirInstr) -> bool {
-    match instruction {
-        MirInstr::BinOp { op, .. } => !matches!(
-            op,
-            InfixOp::Add
-                | InfixOp::Sub
-                | InfixOp::Mul
-                | InfixOp::Shl
-                | InfixOp::Shr
-                | InfixOp::BitAnd
-                | InfixOp::BitOr
-                | InfixOp::BitXor
-                | InfixOp::Eq
-                | InfixOp::Ne
-                | InfixOp::Lt
-                | InfixOp::Gt
-                | InfixOp::Le
-                | InfixOp::Ge
-        ),
-        MirInstr::Pop { op, .. } => matches!(op, PopOp::Div | PopOp::Rem),
-        MirInstr::ScalarCast { target, .. } => {
-            matches!(target, ScalarConversion::Int | ScalarConversion::UInt)
-        }
-        MirInstr::CallLlvmIntrinsic { .. }
-        | MirInstr::ArrayGet { .. }
-        | MirInstr::ArrayReplace { .. }
-        | MirInstr::ArrayGep { .. }
-        | MirInstr::SimdExtract { .. }
-        | MirInstr::SimdInsert { .. }
-        | MirInstr::SimdShuffle { .. } => true,
-        _ => false,
-    }
 }

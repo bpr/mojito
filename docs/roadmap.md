@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2830**.
+Next free ID: **R2831**.
 
 ## Ordered Work
 
@@ -230,25 +230,26 @@ slice.
   - Depends on nothing.
   - Model: Fable, Planned.
 
-- [ ] **R2724 Concrete MIR has no list of the ops a backend must implement**
+- [ ] **R2830 `consume.var` reaches concrete MIR, though it is upstream's
+  exit `mark_destroyed`, which `LowerLIT` erases**
 
-  Concrete verification rejects ten parametric ops and admits the other
-  77 of `MirInstr`'s 87 by default, so neither backend knows which ops
-  are its contract. Each op's effects are three private predicates that
-  disagree (R2072).
-  - The lever: `mir/core.rs`, one row per op concrete MIR may hold:
-    mnemonic, upstream op, effects (`pure`, `reads`, `writes`,
-    `may_trap`, `calls`), operand typing. A pending list holds each
-    non-core op still produced, naming the entry that removes it.
-  - `verify/concrete.rs` rejects any op that is neither core nor pending.
-  - Sites: `cse::free_of_effects` (`analysis/cse.rs:105`),
-    `hoist_trivial_invariants::may_trap` (`:297`), and
-    `copy_calls::writes_nothing` (`mir/copy_calls.rs:347`) read the
-    table; `struct.create` becomes pure there.
-  - Add a "Core MIR" section to `docs/architecture.md` pointing at
-    `docs/core-mir-plan.md` (G1).
-  - Done when the R2072 probes merge and hoist the construction, and
-    `scripts/smoke --suites` passes.
+  Drop elaboration ends a `deinit` parameter or pack whose parts it has
+  destroyed with `consume.var`. `lower-lit` erases
+  `ownership.mark_destroyed` but keeps `consume.var`, so both backends
+  implement it and `mir/core.rs` lists it as pending.
+  - Probe: `assets/ok/always_inline_nodebug_collectors.mojo` holds one in
+    `_ZeroStartingRange.__deinit__`'s instance; 242 of a 409-fixture
+    sample hold one (R2724's census).
+  - The lever: `lower-lit` erases `consume.var` with the five markers,
+    after the ownership analysis and drop elaboration have read it.
+  - The lifecycle trace's `consume` event goes with it: the VM's
+    `record_lifecycle("consume …")` (`vm/exec.rs`), Pliron's
+    `lower_consume_var` (`lower/drops.rs`), and the `TRACE_CONSUME` kind
+    (`rt_abi.rs`, `mojito-runtime`), which joins the shared
+    `MJRT_ABI_VERSION` checkbox. `tests/drops_test.rs:557` expects the
+    event.
+  - Delete its row from `mir/core.rs`'s pending list. Concrete
+    verification then refuses one.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -386,11 +387,14 @@ slice.
     - a `TupleStorage` read (1,260 of a 161-fixture sample's, all of a
       `!lit.ref.pack`) becomes `struct.extract` at a constant index;
     - a `VariadicStorage` read calls `VariadicList.__getitem__`;
-    - `tuple.make` becomes `struct.create`.
+    - `tuple.make` becomes `struct.create`;
+    - `lit.ref.pack.create` becomes the `struct.create` of its elements'
+      `!kgen.pointer`s, as upstream's `LowerLIT` lowers it (338 of a
+      409-fixture sample hold one, R2724's census).
   - Sites: `mono/specializer.rs` (3 each), `spread.rs` (2 `Index`, 5
     `MakeTuple`); `vm/exec.rs` (4 arms); Pliron `lower/subscripts.rs`,
     `instr.rs` (3), `support.rs` (5), `lib.rs` (2).
-  - The four ops leave the core.
+  - The five ops leave `mir/core.rs`'s pending list.
   - Depends on R2730, since a subscript call becomes the `call` that
     slice gives method calls.
   - Model: Opus, Not Planned.
@@ -529,7 +533,8 @@ slice.
     for F").
   - Depends on R2725, R2726, R2727, R2728, R2729, R2730, R2731, R2732,
     R2733, R2734, R2735, R2736, and R2737, the slices that empty the list,
-    and R2622, which removes the `uninit.*` ops.
+    R2622, which removes the `uninit.*` ops, and R2830, which removes
+    `consume.var`.
   - Model: Opus, Not Planned.
 
 - [ ] **R2074 `stack-reuse` counts a `ref.make` of a slot as an escape**
@@ -562,25 +567,6 @@ slice.
     `Int` into a local and only reading it keeps the slot and its store
     in concrete MIR.
   - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R2072 `cse`'s effect-free rule leaves out `struct.create`**
-
-  Upstream's `kgen.struct.create` is pure, so MLIR's `CSEPass` merges two
-  identical constructions and `HoistTrivialInvariants` moves an invariant
-  one out of a loop, but `cse::free_of_effects` does not list
-  `MirInstr::MakeStruct`, so neither pass touches one.
-  - Probe: `while i < n: t += use_q(Q(n, 3))`, with `Q` a
-    `TrivialRegisterPassable` struct of two `Int`s and `use_q`
-    `@no_inline`: the `struct.create`s of `n`'s `Int` and of `Q(n, 3)`
-    stay in the loop body of the concrete `scale` instance, after
-    `hoist-trivial-invariants` moved `n`'s storage read out.
-  - Probe: `use_q(Q(n, 3)) + use_q(Q(n, 3))` in one block builds `Q`
-    twice after `cse`.
-  - The lever: list `MakeStruct` of a register-passable trivial result in
-    `free_of_effects`, then check that both backends read a merged or
-    hoisted construction as a value no reader writes.
-  - Depends on R2724 (Redesign G's slice, which closes this entry).
   - Model: Opus, Not Planned.
 
 - [ ] **R1429 An erased (`_REMOVED_ARG`) instance spells a capturing

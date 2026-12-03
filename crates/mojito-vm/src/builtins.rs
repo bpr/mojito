@@ -60,6 +60,26 @@ mod tests {
     }
 
     #[test]
+    fn every_builtin_callee_is_a_pending_core_meaning() {
+        use mojito_mir::mir::core::{Meaning, PENDING_OPS};
+        let pending: Vec<&str> = PENDING_OPS
+            .iter()
+            .filter_map(|row| match row.meaning {
+                Meaning::Callee(names) => Some(names),
+                _ => None,
+            })
+            .flatten()
+            .copied()
+            .collect();
+        for name in BUILTIN_CALLEES {
+            assert!(
+                pending.contains(name),
+                "`{name}` is no pending `call` meaning in `mir::core`"
+            );
+        }
+    }
+
+    #[test]
     fn every_intrinsic_method_has_an_implementation() {
         for name in INTRINSIC_METHODS {
             let implemented = quoted(INVOKE, name) || quoted(EXEC, name) || quoted(RUNTIME, name);

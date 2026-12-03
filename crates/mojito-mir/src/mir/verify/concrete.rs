@@ -292,14 +292,14 @@ fn concrete_block(
                 MirInstr::ComptimeFor { binder, .. } => errors.push(format!(
                     "{head} keeps a compile-time loop over `{binder}` in elaborated MIR"
                 )),
-                _ => {}
+                _ => require_core(&head, function, instruction, errors),
             }
             for region in regions {
                 concrete_block(name, function, declarations, region, errors);
             }
             continue;
         }
-        concrete_instruction(&head, instruction, errors);
+        concrete_instruction(&head, function, instruction, errors);
         reference_read(&head, function, instruction, errors);
         bitcast_width(&head, function, instruction, errors);
         concrete_llvm_intrinsic(&head, function, declarations, instruction, errors);
@@ -312,6 +312,22 @@ fn concrete_block(
         errors.push(format!(
             "{head} keeps the region terminator `{}` in elaborated MIR",
             crate::mir::text::terminator_mnemonic(&block.term)
+        ));
+    }
+}
+
+/// Refuse an op that is neither a core op nor a pending one
+/// ([`crate::mir::core::standing`]): no backend implements it.
+fn require_core(
+    head: &str,
+    function: &MirFunction,
+    instruction: &MirInstr,
+    errors: &mut Vec<String>,
+) {
+    if crate::mir::core::standing(instruction, &function.reg_types).is_none() {
+        errors.push(format!(
+            "{head} keeps `{}`, which is neither a core op nor a pending one, in elaborated MIR",
+            instruction_mnemonic(instruction)
         ));
     }
 }
@@ -330,7 +346,12 @@ fn require_known_alternative(
 
 /// The op rules of elaborated MIR, then every site of the instruction
 /// through [`ConcreteCx`].
-fn concrete_instruction(head: &str, instruction: &MirInstr, errors: &mut Vec<String>) {
+fn concrete_instruction(
+    head: &str,
+    function: &MirFunction,
+    instruction: &MirInstr,
+    errors: &mut Vec<String>,
+) {
     if let Some(flag) = instruction.fastmath()
         && !matches!(flag, Const::Value(CtValue::MlirAttr(attribute))
             if mojito_types::mlir::is_fastmath_attribute(attribute))
@@ -392,7 +413,7 @@ fn concrete_instruction(head: &str, instruction: &MirInstr, errors: &mut Vec<Str
                 "{head} keeps the symbolic vector slots `SIMD[{dtype}, {width}]` in elaborated MIR"
             ));
         }
-        _ => {}
+        _ => require_core(head, function, instruction, errors),
     }
     let mut cx = ConcreteCx {
         head,
@@ -962,7 +983,7 @@ mod tests {
             deinit_params: Vec::new(),
             ref_params: Vec::new(),
             returns_reference: false,
-            ref_bindings: std::collections::BTreeSet::new(),
+            ref_bindings: std::collections::BTreeSet::from([0]),
             var_tys: HashMap::from([(0, ref_int())]),
             ret_ty: Some(Ty::none()),
             raises: false,
@@ -1144,10 +1165,13 @@ mod tests {
         concrete_function_findings("f", &function_with(instruction, Ty::none()), None)
     }
 
+    /// Whether a finding of `role` keeps `T`, alone or as a reference's
+    /// referent (`ref[…] T`).
     fn keeps_symbolic(found: &[String], role: &str) -> bool {
-        found
-            .iter()
-            .any(|finding| finding.contains(&format!("{role} keeps symbolic type `T`")))
+        found.iter().any(|finding| {
+            finding.contains(&format!("{role} keeps symbolic type `"))
+                && (finding.contains("`T`") || finding.contains(" T`"))
+        })
     }
 
     /// A method call's and a subscript's reference result, and a

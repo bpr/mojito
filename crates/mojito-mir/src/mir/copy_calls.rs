@@ -342,8 +342,9 @@ fn restated_arguments(decls: &[ParamDecl], ty: &Ty) -> Option<Vec<TyArg>> {
 }
 
 /// Whether `instruction` only reads, so a referent read or a place loaded
-/// before it still holds the value read. Ending a reference binding, whose
-/// drop destroys nothing, writes no storage.
+/// before it still holds the value read, as the core table's effects say
+/// ([`crate::mir::core::effects`]). Ending a reference binding, whose drop
+/// destroys nothing, writes no storage.
 fn writes_nothing(instruction: &MirInstr, function: &MirFunction) -> bool {
     if let MirInstr::DropVar {
         var,
@@ -352,18 +353,7 @@ fn writes_nothing(instruction: &MirInstr, function: &MirFunction) -> bool {
     {
         return function.binds_reference(*var);
     }
-    matches!(
-        instruction,
-        MirInstr::LoadPlace { .. }
-            | MirInstr::ReadRef { .. }
-            | MirInstr::Const { .. }
-            | MirInstr::MakeRef { .. }
-            | MirInstr::MaterializeLiteral { .. }
-            | MirInstr::UseVar {
-                mode: UseMode::Copy,
-                ..
-            }
-    )
+    crate::mir::core::effects(instruction, &function.reg_types).writes_nothing()
 }
 
 /// A fresh register of type `ty` holding the slot `var`, or a reference to

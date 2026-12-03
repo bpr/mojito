@@ -52,6 +52,7 @@ use mojito_types::types::{
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
+pub mod core;
 mod ir;
 pub use ir::*;
 pub mod text;

@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- Concrete MIR now has a list of the ops a backend must implement:
+  `mir/core.rs` gives each core op its upstream op, effects, and operand
+  typing, and a pending list names each op or meaning concrete MIR still
+  carries though upstream's does not, with the entry that removes it.
+  Concrete verification refuses any other op. `cse`,
+  `hoist-trivial-invariants`, and the copy lowering read the table's
+  effects, so `struct.create` is pure, as upstream's `kgen.struct.create`
+  is: two identical constructions of a `TrivialRegisterPassable` struct
+  merge, and an invariant one leaves a loop (R2724, R2072).
+
 - A slice literal is now checked as the construction it stands for,
   `T(lower, upper, stride, __slice_literal__=None)` at its bound parameter's
   type, as upstream's `SliceLiteralNode` emits it, and that call reaches

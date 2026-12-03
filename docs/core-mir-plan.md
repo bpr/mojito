@@ -1,8 +1,12 @@
 # One Meaning Per Op, And A Core The Backends Implement: Staged Plan
 
-**Status:** plan recorded 2026-11-29 at `403f3f4a9`. No slice has landed.
-The scheduled tasks are on [`docs/roadmap.md`](roadmap.md)'s `pmir` track,
-one entry per slice below (R2724–R2738), chained by their Depends bullets.
+**Status:** plan recorded 2026-11-29 at `403f3f4a9`. G1 (R2724) landed
+2026-12-03: `mir/core.rs` holds the core and pending tables, and concrete
+verification refuses an op in neither. Its census found two more non-core
+ops in concrete MIR, now pending: `lit.ref.pack.create` (G8, R2731) and
+`consume.var` (R2830). The remaining tasks are on
+[`docs/roadmap.md`](roadmap.md)'s `pmir` track, one entry per slice below
+(R2725–R2738, and R2830), chained by their Depends bullets.
 This document is their design record. Update it as slices land.
 
 **Scope rule (as in [`docs/call-application-plan.md`](call-application-plan.md)).**
@@ -209,7 +213,7 @@ Each slice moves Mojito toward upstream's core and lands on its own. They
 are listed in dependency order. Every slice that adds or removes an op
 bumps the MIR text schema.
 
-### G1. The core table (R2724)
+### G1. The core table (R2724, landed)
 
 - Add `mir/core.rs`, with one row per op concrete MIR may hold: the
   mnemonic, the upstream op, its effects (`pure`, `reads`, `writes`,
@@ -317,11 +321,13 @@ bumps the MIR text schema.
     the `call`s they record;
   - a `TupleStorage` read becomes `struct.extract` with a constant index;
   - a `VariadicStorage` read becomes a call of `VariadicList.__getitem__`;
-  - `tuple.make` becomes `struct.create`.
+  - `tuple.make` becomes `struct.create`;
+  - `lit.ref.pack.create` becomes the `struct.create` of its elements'
+    `!kgen.pointer`s, as `LowerLIT` lowers it.
 - A `ComptimeList` read never reaches concrete MIR. Verification already
   rejects the value, so the op needs no rule.
-- Deletes `index.get`, `index.multi`, `index.multi_set`, and `tuple.make`
-  from the core. Pliron's `lower/subscripts.rs` and the VM's three arms go.
+- Deletes `index.get`, `index.multi`, `index.multi_set`, `tuple.make`,
+  and `lit.ref.pack.create` from the pending list. Pliron's `lower/subscripts.rs` and the VM's three arms go.
 
 ### G9. `for` over compiler-private storage calls the library iterator (R2732)
 
