@@ -528,10 +528,9 @@ impl FnLowering<'_> {
             // `lower-lit` and the elaborator write a truth test as the
             // `__bool__` body it stands for; concrete verification refuses
             // one that survives.
-            MirInstr::ScalarCast { dest, .. } => Err(self.unsupported_reg(
-                "a scalar truth test after lower-lit".to_string(),
-                *dest,
-            )),
+            MirInstr::ScalarCast { dest, .. } => {
+                Err(self.unsupported_reg("a scalar truth test after lower-lit".to_string(), *dest))
+            }
             MirInstr::UninitStorage { dest, init } => self.lower_uninit_storage(ctx, *dest, *init),
             MirInstr::UninitStorageTake {
                 dest,

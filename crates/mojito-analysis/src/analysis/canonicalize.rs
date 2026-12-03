@@ -342,18 +342,16 @@ fn forward_copies(function: &mut MirFunction, declarations: &MirDeclarations) ->
     // stays, since that read forwards the mask itself (a `select`'s
     // condition).
     let read_once = |reg: &Reg| reads.get(reg.0 as usize) == Some(&1);
-    let extracted_bases: HashSet<u32> = structs
-        .extracts
-        .values()
-        .map(|(base, _)| base.0)
-        .collect();
+    let extracted_bases: HashSet<u32> = structs.extracts.values().map(|(base, _)| base.0).collect();
     let comparison_bool = |instruction: &MirInstr| match instruction {
         MirInstr::MakeStruct { dest, fields }
             if reg_types.get(&dest.0) == Some(&Ty::bool())
                 && !extracted_bases.contains(&dest.0) =>
         {
             match fields.as_slice() {
-                [comparison] if host_comparisons.contains(&comparison.0) && read_once(comparison) => {
+                [comparison]
+                    if host_comparisons.contains(&comparison.0) && read_once(comparison) =>
+                {
                     Some(*comparison)
                 }
                 _ => None,

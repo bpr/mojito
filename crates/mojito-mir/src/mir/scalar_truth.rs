@@ -20,9 +20,7 @@ use super::{Const, MirBlock, MirFunction, MirInstr, Reg, fresh_register};
 use mojito_ast::ast::{Dtype, InfixOp};
 use mojito_common::literal::IntLiteral;
 use mojito_types::ct::{CtLane, CtValue, MLIR_VALUE_FIELD, ScalarConversion};
-use mojito_types::types::{
-    SimdDtype, SimdWidth, Ty, kgen_simd_slots, kgen_simd_ty, simd_storage,
-};
+use mojito_types::types::{SimdDtype, SimdWidth, Ty, kgen_simd_slots, kgen_simd_ty, simd_storage};
 
 /// Lower every `scalar.cast` to `Bool` of `function`, in its regions too,
 /// whose operand type is known, to the `__bool__` body it stands for.

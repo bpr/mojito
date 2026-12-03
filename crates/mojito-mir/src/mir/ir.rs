@@ -4207,7 +4207,7 @@ fn self_comparison(op: InfixOp, operand: &Ty, dest: &Ty) -> Option<CtValue> {
 /// defined by, when `ty` names `value`'s kind. A `!kgen.simd` register
 /// holds its vector's constants, an `Int`, `UInt`, or `Float64` lane is its
 /// host scalar, and a `Bool` placed in a one-lane mask is the mask's lane.
-pub(crate) fn ct_const(value: CtValue, ty: &Ty) -> Option<Const> {
+pub(super) fn ct_const(value: CtValue, ty: &Ty) -> Option<Const> {
     let ty = &mojito_types::types::storage_value_ty(ty);
     let value = match value {
         value @ CtValue::Simd { .. } if mojito_types::types::has_host_scalar_value(ty.kind()) => {

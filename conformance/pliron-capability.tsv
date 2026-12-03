@@ -23,7 +23,7 @@ instruction	store_to_mem	unsupported	compile-time memory has no run-time form; o
 instruction	type.construct	unsupported	monomorphization leaves no type parameter to construct; one that survives rejects
 instruction	type.construct_expr	unsupported	monomorphization leaves no type expression to construct; one that survives rejects
 instruction	literal.materialize	partial	`!kgen.simd` storage targets of any width (wrapping, VM-exact; a vector splats the converted lane); a run-time literal value converts from its i64/f64 storage; a constant exceeding that storage rejects
-instruction	scalar.cast	partial	numeric, Bool, width-1 SIMD, and literal operands, VM-exact; Int of a pointer is its address; a pointer to any other target rejects
+instruction	scalar.cast	unsupported	`lower-lit` and the elaborator write it as the `__bool__` body it stands for; one that survives rejects
 instruction	pointer.convert	supported	a `Pointer`, its `!kgen.pointer`, and a `!lit.ref` are one `ptr`; the copy is the identity
 instruction	pop	partial	upstream's `pop` lane ops over SIMD or `index` registers (VM-exact per lane), `!kgen.string` reads, and `!kgen.dtype` code conversions; a `pop` over another register type, or an op bool lanes do not define, rejects
 instruction	llvm.intrinsic	partial	a call of the LLVM intrinsic itself for the `LlvmIntrinsic` subset, over SIMD or Bool registers or a register pack's literal struct; a name outside the subset rejects
