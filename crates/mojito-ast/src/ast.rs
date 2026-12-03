@@ -345,11 +345,6 @@ pub struct TypeParam {
     /// denotes a callable type constraint or a compile-time function-value
     /// parameter is a semantic decision.
     pub callable_bound: Option<Expr>,
-    /// `Some(expr)` for `Origin[mut=expr]`; `None` for type/value parameters.
-    /// A bound naming an alias of an origin type (`ImmOrigin`, `MutOrigin`,
-    /// a parameterized `O[True]`) stays as spelled, and the check classifies
-    /// the binder by its resolved type ([`Self::annotation`]).
-    pub origin_mutability: Option<Expr>,
     /// Whether this parameter precedes the `//` infer-only marker.
     pub infer_only: bool,
     /// Whether this parameter is declared after a bare `*` or a `*pack`,
@@ -420,16 +415,6 @@ impl TypeParam {
             })
     }
 
-    /// Whether this parameter is semantic-only origin metadata: an `Origin` or
-    /// `OriginSet` parameter, or the infer-only `Bool` binding one's
-    /// mutability ([`Self::is_origin_mutability_binder`]). Such a parameter
-    /// is inferred from places rather than occupying a binder slot.
-    pub fn is_erased_origin_param(&self, siblings: &[Self]) -> bool {
-        self.spelled_head().is_some_and(|head| {
-            head == LangItem::Origin.name() || head == LangItem::OriginSet.name()
-        }) || self.is_origin_mutability_binder(siblings)
-    }
-
     /// This parameter's binder slot among `siblings`, its own list: its
     /// declared position, origin parameters counted.
     pub fn binder_slot(&self, siblings: &[Self]) -> usize {
@@ -437,27 +422,6 @@ impl TypeParam {
             .iter()
             .take_while(|sibling| sibling.name != self.name)
             .count()
-    }
-
-    /// Whether this parameter is an infer-only `Bool` that exists to bind a
-    /// sibling origin parameter's mutability (`iterable_mut: Bool, //,
-    /// iterable_origin: Origin[mut=iterable_mut]`). Like the origin parameter
-    /// it qualifies, such a binder is semantic-only: it is erased from runtime
-    /// generic argument binding and inferred from the borrowed place instead
-    /// of occupying a source-visible value-parameter slot.
-    pub fn is_origin_mutability_binder(&self, siblings: &[Self]) -> bool {
-        self.infer_only
-            && self.lone_bound() == Some(LangItem::Bool.name())
-            && self.value_type.is_none()
-            && siblings.iter().any(|peer| {
-                matches!(
-                    &peer.origin_mutability,
-                    Some(Expr {
-                        kind: ExprKind::Identifier(name),
-                        ..
-                    }) if name == &self.name
-                )
-            })
     }
 }
 
@@ -3516,9 +3480,6 @@ pub fn rekey_syntax(statements: &mut [Stmt]) {
                 }
                 if let Some(ty) = &mut param.callable_bound {
                     self.expr(ty);
-                }
-                if let Some(value) = &mut param.origin_mutability {
-                    self.expr(value);
                 }
                 if let Some(value) = &mut param.default {
                     self.expr(value);

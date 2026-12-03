@@ -1605,6 +1605,11 @@ application from its module-scope compile-time facts, as the check that
 lifted it bound it. The text is unchanged; the package format moves to
 `mojito-package 318` (R2777).
 
+A library struct's recorded source parameter list no longer carries an
+origin binder's `mut=` beside its value type: the parser reads
+`Origin[mut=e]` as the binder's value type. The text is unchanged; the
+package format moves to `mojito-package 319` (R2396).
+
 Schema 1.247 writes a binder no argument decides as its declaration
 reference, `ct_expr(param_decl_ref { … })`, as upstream's undecided
 parameter is its `#kgen.param.decl.ref`, where it was a `ct_deferred`

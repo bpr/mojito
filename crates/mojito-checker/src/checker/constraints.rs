@@ -7978,10 +7978,7 @@ impl BoundSiblings {
                 }
             });
         }
-        for value in [&mut param.origin_mutability, &mut param.default]
-            .into_iter()
-            .flatten()
-        {
+        if let Some(value) = &mut param.default {
             walk_expr_mut(&mut &*self, value);
         }
     }

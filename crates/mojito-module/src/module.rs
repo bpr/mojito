@@ -2128,9 +2128,6 @@ fn rewrite_type_param(
     if let Some(ty) = &mut parameter.callable_bound {
         rewrite_expr(ty, names, namespaces);
     }
-    if let Some(value) = &mut parameter.origin_mutability {
-        rewrite_expr(value, names, namespaces);
-    }
     if let Some(value) = &mut parameter.default {
         rewrite_expr(value, names, namespaces);
     }

@@ -1150,7 +1150,6 @@ impl Checker {
             ))],
             value_type: None,
             callable_bound: None,
-            origin_mutability: None,
             infer_only: false,
             keyword_only: false,
             default: None,

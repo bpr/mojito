@@ -1620,9 +1620,8 @@ impl Checker {
         Ok(Some(OriginBinderType::Origin(mutability, mlir_origin)))
     }
 
-    /// The type a binder's annotation denotes: its value type, else the
-    /// `Origin[mut=e]` the parser read into its `origin_mutability`, else
-    /// its lone bound. `None` for several bounds.
+    /// The type a binder's annotation denotes: its value type, else its
+    /// lone bound. `None` for several bounds.
     fn binder_annotation_type(
         &self,
         tp: &mojito_ast::ast::TypeParam,
@@ -1630,43 +1629,25 @@ impl Checker {
         if let Some(value_type) = &tp.value_type {
             return Some(self.emit_expr_type(value_type));
         }
-        if let Some(mutability) = &tp.origin_mutability {
-            let mutability = mojito_ast::ast::ParamArg::Named {
-                name: "mut".to_string(),
-                value: Box::new(mojito_ast::ast::ParamArg::Value(mutability.clone())),
-            };
-            return Some(
-                self.applied_type(LangItem::Origin.linked(), &[mutability])
-                    .map(|(ty, _)| ty),
-            );
-        }
         tp.lone_bound()?;
         Some(self.emit_expr_type(tp.bounds.first()?))
     }
 
     /// The bracket arguments of the library `Origin` application a binder's
     /// declared type spells: its value type (`o: Origin[mut=m]`, a bare
-    /// `o: Origin`), else the `Origin[mut=e]` the parser read into its
-    /// `origin_mutability`, else its lone bound. `None` for any other type.
+    /// `o: Origin`), else its lone bound. `None` for any other type.
     fn origin_application<'a>(
         &self,
         tp: &'a mojito_ast::ast::TypeParam,
     ) -> Option<Cow<'a, [mojito_ast::ast::ParamArg]>> {
-        let (name, args) = match (&tp.value_type, &tp.origin_mutability) {
-            (Some(value_type), _) => match &value_type.kind {
+        let (name, args) = match &tp.value_type {
+            Some(value_type) => match &value_type.kind {
                 ExprKind::Identifier(name) if !value_type.is_sentinel() => {
                     (name.as_str(), Cow::Borrowed(&[][..]))
                 }
                 _ => value_type.bracket_application()?,
             },
-            (None, Some(mutability)) => (
-                LangItem::Origin.linked(),
-                Cow::Owned(vec![mojito_ast::ast::ParamArg::Named {
-                    name: "mut".to_string(),
-                    value: Box::new(mojito_ast::ast::ParamArg::Value(mutability.clone())),
-                }]),
-            ),
-            (None, None) => (tp.lone_bound()?, Cow::Borrowed(&[][..])),
+            None => (tp.lone_bound()?, Cow::Borrowed(&[][..])),
         };
         self.is_library_origin(name).then_some(args)
     }

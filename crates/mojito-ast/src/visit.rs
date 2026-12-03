@@ -551,9 +551,6 @@ pub fn walk_param_arg<V: Visitor>(visitor: &mut V, argument: &ParamArg) {
 pub fn walk_type_param<V: Visitor>(visitor: &mut V, parameter: &TypeParam) {
     walk_optional_annotation(visitor, parameter.value_type.as_ref());
     walk_optional_annotation(visitor, parameter.callable_bound.as_ref());
-    if let Some(mutability) = &parameter.origin_mutability {
-        walk_expr(visitor, mutability);
-    }
     if let Some(default) = &parameter.default {
         walk_expr(visitor, default);
     }
@@ -1434,9 +1431,6 @@ fn walk_type_params_mut<V: MutVisitor>(visitor: &mut V, params: &mut [TypeParam]
         }
         if let Some(ty) = &mut param.callable_bound {
             walk_annotation_mut(visitor, ty);
-        }
-        if let Some(value) = &mut param.origin_mutability {
-            walk_expr_mut(visitor, value);
         }
         if let Some(value) = &mut param.default {
             walk_expr_mut(visitor, value);

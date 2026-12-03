@@ -206,11 +206,10 @@ impl<'a> Declared<'a> {
 
     /// The library `Origin` application origin binder `parameter`'s type
     /// spells, before its implicit binders are declared: its value type
-    /// (`Origin[mut=m, _mlir_origin=r]`), the `Origin[mut=e]` the parser
-    /// read into its `origin_mutability`, a bare `Origin`, or an alias of
-    /// `Origin` expanded, unapplied (`comptime O = Origin`) or applied with
-    /// no hole (`ImmOrigin`, `Origin[mut=False]`). `None` for any other
-    /// type.
+    /// (`Origin[mut=e]`, `Origin[mut=m, _mlir_origin=r]`), a bare `Origin`,
+    /// or an alias of `Origin` expanded, unapplied (`comptime O = Origin`)
+    /// or applied with no hole (`ImmOrigin`, `Origin[mut=False]`). `None`
+    /// for any other type.
     fn origin_spelling(&self, parameter: &TypeParam, span: Span) -> Option<Expr> {
         let origin = LangItem::Origin.linked();
         let is_origin =
@@ -219,13 +218,6 @@ impl<'a> Declared<'a> {
             return is_origin(value_type).then(|| value_type.clone());
         }
         let name = parameter.lone_bound()?;
-        if let Some(mutability) = &parameter.origin_mutability {
-            let mutability = ParamArg::Named {
-                name: "mut".to_string(),
-                value: Box::new(ParamArg::Value(mutability.clone())),
-            };
-            return mojito_ast::ast::named_subscript(origin, &[mutability], span);
-        }
         let name = self
             .generator_alias(name)
             .unwrap_or_else(|| name.to_string());
@@ -298,14 +290,8 @@ impl<'a> Declared<'a> {
             .map(|parameter| parameter.name.clone())
             .collect();
         let mut binders = Vec::new();
-        // Origin metadata the checker infers from places is not a
-        // struct-typed argument, though `Origin` is a library struct.
-        let erased: Vec<bool> = type_params
-            .iter()
-            .map(|parameter| parameter.is_erased_origin_param(type_params))
-            .collect();
         let mut implicit_origins = Vec::new();
-        for (index, (parameter, erased)) in type_params.iter_mut().zip(erased).enumerate() {
+        for (index, parameter) in type_params.iter_mut().enumerate() {
             if parameter.callable_bound.is_some() {
                 continue;
             }
@@ -314,18 +300,16 @@ impl<'a> Declared<'a> {
             // `Origin`, `o._mlir_origin` of every one) sit just ahead of
             // it, as upstream's do; any other parameter's join the
             // argument ones.
-            if receiver.binds_origins
-                && let Some(spelled) = self.origin_spelling(parameter, span)
-            {
+            if let Some(spelled) = self.origin_spelling(parameter, span) {
+                if !receiver.binds_origins {
+                    continue;
+                }
                 if let Some(bound) =
                     self.bind(&spelled, &parameter.name, &in_scope, &mut implicit, span)
                 {
                     parameter.value_type = Some(bound);
                 }
                 implicit_origins.push((index, implicit));
-                continue;
-            }
-            if erased || parameter.origin_mutability.is_some() {
                 continue;
             }
             match (&mut parameter.value_type, parameter.bounds.as_slice()) {
@@ -498,11 +482,11 @@ impl<'a> Declared<'a> {
                     positional.extend(elements);
                     continue;
                 }
-                Slot::Unbound if parameter.is_erased_origin_param(declared) => {
+                Slot::Unbound if is_origin_metadata(parameter, declared) => {
                     // A mutability binder is bound with the origin whose
                     // `mut=` names it, and a partial alias spells no
                     // infer-only hole.
-                    if parameter.is_origin_mutability_binder(declared)
+                    if is_mutability_binder(parameter, declared)
                         || (parameter.infer_only && !binds_origin)
                     {
                         continue;
@@ -748,22 +732,29 @@ fn implicit_ref_pair(
         Some(hole) => *hole = named(&origin),
         None => operands.insert(0, named(&origin)),
     }
-    let binder = |name: &str, bound: &str, origin_mutability: Option<Expr>| TypeParam {
+    let binder = |name: &str, bounds: Vec<Expr>, value_type: Option<Expr>| TypeParam {
         name: name.to_string(),
-        bounds: vec![named(bound)],
-        value_type: None,
+        bounds,
+        value_type,
         callable_bound: None,
-        origin_mutability,
         infer_only: true,
         keyword_only: false,
         default: None,
     };
-    binders.push(binder(&mutability, LangItem::Bool.linked(), None));
-    binders.push(binder(
-        &origin,
+    let origin_type = mojito_ast::ast::named_subscript(
         LangItem::Origin.linked(),
-        Some(named(&mutability)),
+        &[ParamArg::Named {
+            name: "mut".to_string(),
+            value: Box::new(ParamArg::Value(named(&mutability))),
+        }],
+        span,
+    );
+    binders.push(binder(
+        &mutability,
+        vec![named(LangItem::Bool.linked())],
+        None,
     ));
+    binders.push(binder(&origin, Vec::new(), origin_type));
 }
 
 /// What an application gives each declared parameter.
@@ -923,22 +914,37 @@ fn fill_holes(alias_args: &[ParamArg], args: &[ParamArg]) -> Option<Vec<ParamArg
 
 /// The infer-only sibling of `declared` that origin parameter `parameter`'s
 /// mutability names (`mut` of `origin: Origin[mut=mut]`, or of `origin:
-/// Origin[mut=mut, _mlir_origin=r]`, which spells its whole type).
+/// Origin[mut=mut, _mlir_origin=r]`).
 fn mutability_sibling<'p>(
     parameter: &TypeParam,
     declared: &'p [TypeParam],
 ) -> Option<&'p TypeParam> {
-    let name = match &parameter.origin_mutability {
-        Some(Expr {
-            kind: ExprKind::Identifier(name),
-            ..
-        }) => name.clone(),
-        Some(_) => return None,
-        None => parameter.type_keyword_name("mut")?,
-    };
+    let name = parameter.type_keyword_name("mut")?;
     declared
         .iter()
         .find(|sibling| sibling.infer_only && sibling.name == name)
+}
+
+/// Whether the struct parameter `parameter` is origin metadata a place
+/// decides rather than a type argument: an `Origin` or `OriginSet` binder
+/// by its spelled head, or the `Bool` a sibling's `mut=` names
+/// ([`is_mutability_binder`]).
+fn is_origin_metadata(parameter: &TypeParam, declared: &[TypeParam]) -> bool {
+    parameter.spelled_head().is_some_and(|head| {
+        head == LangItem::Origin.linked() || head == LangItem::OriginSet.linked()
+    }) || is_mutability_binder(parameter, declared)
+}
+
+/// Whether the struct parameter `parameter` is the infer-only `Bool` an
+/// origin sibling's `mut=` names (`mut` of `mut: Bool, //, origin:
+/// Origin[mut=mut]`), which is bound with that origin.
+fn is_mutability_binder(parameter: &TypeParam, declared: &[TypeParam]) -> bool {
+    parameter.infer_only
+        && parameter.value_type.is_none()
+        && parameter.lone_bound() == Some(LangItem::Bool.linked())
+        && declared
+            .iter()
+            .any(|sibling| sibling.type_keyword_name("mut").as_deref() == Some(&parameter.name))
 }
 
 /// Insert each origin binder's `implicit` binders, `(index, binders)` in
@@ -1010,11 +1016,6 @@ fn binder_for(
     };
     let value_type = parameter.value_type.as_ref().map(&mut read);
     let callable_bound = parameter.callable_bound.as_ref().map(&mut read);
-    let origin_mutability = parameter.origin_mutability.as_ref().map(|mutability| {
-        let mut mutability = mutability.clone();
-        mojito_ast::visit::walk_expr_mut(&mut substitute, &mut mutability);
-        mutability
-    });
     let bounds = parameter
         .bounds
         .iter()
@@ -1036,7 +1037,6 @@ fn binder_for(
         bounds,
         value_type,
         callable_bound,
-        origin_mutability,
         infer_only: true,
         keyword_only: false,
         default: None,

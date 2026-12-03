@@ -2075,9 +2075,4 @@ fn prepare_keeps_an_origin_alias_bound_as_spelled() {
     assert_eq!(type_params[0].lone_bound(), Some("P"));
     assert_eq!(type_params[1].lone_bound(), Some("B"));
     assert_eq!(type_params[2].lone_bound(), Some("Copyable"));
-    assert!(
-        type_params
-            .iter()
-            .all(|param| param.origin_mutability.is_none())
-    );
 }

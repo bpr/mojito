@@ -916,7 +916,6 @@ fn parses_generic_struct_header_and_self_param_field() {
                 name: "T".into(),
                 bounds: vec![*ident("Copyable"), *ident("Movable")],
                 callable_bound: None,
-                origin_mutability: None,
                 infer_only: false,
                 keyword_only: false,
                 default: None,
@@ -965,7 +964,6 @@ fn parses_generic_def_with_type_param_signature() {
                 name: "T".into(),
                 bounds: vec![*ident("AnyType")],
                 callable_bound: None,
-                origin_mutability: None,
                 infer_only: false,
                 keyword_only: false,
                 default: None,
@@ -1984,7 +1982,6 @@ fn parses_value_parameter_header() {
                     name: "size".into(),
                     bounds: vec![*ident("Int")],
                     callable_bound: None,
-                    origin_mutability: None,
                     infer_only: false,
                     keyword_only: false,
                     default: None,
@@ -3990,12 +3987,11 @@ fn parses_origin_unions_parameters_and_reference_bindings() {
     assert_eq!(type_params[0].name, "is_mutable");
     assert_eq!(type_params[1].name, "origin");
     assert_eq!(
-        type_params[1].bound_names().collect::<Vec<_>>(),
-        vec!["Origin"]
+        type_params[1].type_keyword_name("mut").as_deref(),
+        Some("is_mutable")
     );
     assert!(type_params[0].infer_only);
     assert!(!type_params[1].infer_only);
-    assert!(type_params[1].origin_mutability.is_some());
     assert_eq!(params[0].convention, Some(ArgConvention::Ref));
     assert_eq!(params[1].convention, Some(ArgConvention::Ref));
     assert_eq!(ret.as_ref(), Some(&*ident("String")));
@@ -4019,7 +4015,7 @@ fn records_imm_and_mut_origin_binders_as_spelled() {
         type_params[1].bound_names().collect::<Vec<_>>(),
         vec!["ImmOrigin"]
     );
-    assert!(type_params[1].origin_mutability.is_none());
+    assert!(type_params[1].value_type.is_none());
     let StmtKind::Def { type_params, .. } = &stmts[1].kind else {
         panic!("expected a def");
     };
@@ -4027,7 +4023,7 @@ fn records_imm_and_mut_origin_binders_as_spelled() {
         type_params[0].bound_names().collect::<Vec<_>>(),
         vec!["MutOrigin"]
     );
-    assert!(type_params[0].origin_mutability.is_none());
+    assert!(type_params[0].value_type.is_none());
 }
 
 #[test]
@@ -4823,11 +4819,15 @@ fn parses_a_type_parameter_bound_as_one_expression() {
     let StmtKind::Def { type_params, .. } = &statements[0].kind else {
         panic!("expected a def");
     };
-    assert_eq!(type_params[1].bound_names().collect::<Vec<_>>(), ["Origin"]);
-    assert!(type_params[1].origin_mutability.is_some());
+    // `Origin[mut=m]` is a value type like any other application.
+    assert!(type_params[1].bounds.is_empty());
+    assert_eq!(
+        type_params[1].type_keyword_name("mut").as_deref(),
+        Some("m")
+    );
     let alias = params("def f[o: ImmOrigin]():\n    pass\n");
     assert_eq!(alias.bound_names().collect::<Vec<_>>(), ["ImmOrigin"]);
-    assert_eq!(alias.origin_mutability, None);
+    assert_eq!(alias.value_type, None);
 }
 
 #[test]
@@ -5314,7 +5314,6 @@ fn parses_fully_explicit_lambda() {
                 name: "N".into(),
                 bounds: vec![*ident("Int")],
                 callable_bound: None,
-                origin_mutability: None,
                 infer_only: false,
                 keyword_only: false,
                 default: None,

@@ -231,9 +231,6 @@ fn retype_type_parameter(parameter: &mut TypeParam, subs: TypeSubs) {
     if let Some(callable) = &mut parameter.callable_bound {
         retype_annotation(callable, subs);
     }
-    if let Some(mutability) = &mut parameter.origin_mutability {
-        retype_expr(mutability, subs);
-    }
     if let Some(default) = &mut parameter.default {
         retype_expr(default, subs);
     }

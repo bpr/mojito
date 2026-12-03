@@ -861,6 +861,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- The parser reads a compile-time binder's `Origin[mut=e]` type as an
+  ordinary value type, as upstream's parser does, where it consumed it
+  into a dedicated origin-mutability field. Auto-parameterization and the
+  check read an origin binder by its value type, so programs and their
+  output are unchanged. The package format moves to `mojito-package 319`.
+  A pointer's `mut` argument under an origin binder (R2818) and the
+  package struct list auto-parameterization reads as syntax (R2819) remain
+  (R2396).
+
 - A type's value argument holding a type that is still a parameter is
   that type's node (`TypeShape`), as upstream's attribute over a
   parameter is, where it was a closed `CtValue::Type`. Every reader that

@@ -458,9 +458,9 @@ and classified:
   method");
 - a lone function type is the callable bound;
 - a lone name (a trait, `Self`, `ImmOrigin`) is the one bound;
-- `Origin[mut=e]` is an origin binder of mutability `e`;
-- any other type (`Self.T`, `M.A`, `SIMD[...]`, `type_of(x)`, `None`, a
-  generator type) is the value type. Linking resolves a module-qualified
+- any other type (`Self.T`, `M.A`, `SIMD[...]`, `Origin[mut=e]`,
+  `type_of(x)`, `None`, a generator type) is the value type, an origin
+  binder's included: the check classifies it by the type it resolves to. Linking resolves a module-qualified
   name (`T: m.Greet`, `v: m.V`) to the declaration it names, so the check
   classifies it by what it resolves to, as `from m import Greet` spells it.
 

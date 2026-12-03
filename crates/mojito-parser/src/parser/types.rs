@@ -2,7 +2,6 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_ast::lang_items::LangItem;
 
 impl<I: Iterator<Item = Result<(Token, Span), LexError>>> Parser<I> {
     /// Parses a type annotation as the expression upstream keeps: one whole
@@ -430,7 +429,6 @@ impl<I: Iterator<Item = Result<(Token, Span), LexError>>> Parser<I> {
                 bounds: bound.bounds,
                 value_type: bound.value_type,
                 callable_bound: bound.callable_bound,
-                origin_mutability: bound.origin_mutability,
                 infer_only: false,
                 keyword_only,
                 default,
@@ -523,7 +521,6 @@ struct TypeParamBound {
     bounds: Vec<Expr>,
     value_type: Option<Expr>,
     callable_bound: Option<Expr>,
-    origin_mutability: Option<Expr>,
 }
 
 /// Classifies a type-parameter bound by its expression shape:
@@ -533,7 +530,6 @@ struct TypeParamBound {
 ///   any position;
 /// - a lone function type is the callable bound;
 /// - a lone name (a trait, `Self`, an origin alias) is the one bound;
-/// - `Origin[mut=e]` is an origin binder of mutability `e`;
 /// - any other type is the parameter's value type.
 fn type_param_bound(expr: &Expr) -> Result<TypeParamBound, ParseError> {
     let mut members = Vec::new();
@@ -542,7 +538,6 @@ fn type_param_bound(expr: &Expr) -> Result<TypeParamBound, ParseError> {
         bounds: Vec::new(),
         value_type: None,
         callable_bound: None,
-        origin_mutability: None,
     };
     if let [member] = members.as_slice() {
         if matches!(member.kind, ExprKind::FunctionType(_)) {
@@ -553,9 +548,6 @@ fn type_param_bound(expr: &Expr) -> Result<TypeParamBound, ParseError> {
         let named = |name: &str| Expr::new(ExprKind::Identifier(name.to_string()), member.span);
         if let ExprKind::Identifier(_) = &member.kind {
             bound.bounds.push((*member).clone());
-        } else if let Some(mutability) = origin_binder_mutability(member) {
-            bound.bounds.push(named(LangItem::Origin.name()));
-            bound.origin_mutability = Some(mutability);
         } else if let Some(name) = empty_application(member) {
             bound.bounds.push(named(name));
         } else {
@@ -600,22 +592,6 @@ fn empty_application(member: &Expr) -> Option<&str> {
     let (object, args) = member.bracket_operands()?;
     match &object.kind {
         ExprKind::Identifier(name) if name != "Self" && args.is_empty() => Some(name),
-        _ => None,
-    }
-}
-
-/// The mutability `e` of an origin binder bound `Origin[mut=e]`.
-fn origin_binder_mutability(member: &Expr) -> Option<Expr> {
-    let (head, args) = member.bracket_application()?;
-    match (head, args.as_ref()) {
-        (head, [mojito_ast::ast::ParamArg::Named { name, value }])
-            if head == LangItem::Origin.name() && name == "mut" =>
-        {
-            match value.as_ref() {
-                mojito_ast::ast::ParamArg::Value(mutability) => Some(mutability.clone()),
-                mojito_ast::ast::ParamArg::Named { .. } => None,
-            }
-        }
         _ => None,
     }
 }

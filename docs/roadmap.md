@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2818**.
+Next free ID: **R2820**.
 
 ## Ordered Work
 
@@ -197,7 +197,7 @@ slice.
     `MOJITO_PRE_ELABORATION=0` (`assets/ok/std_iter_map.mojo`).
   - Probe: deleting the three admissions leaves the corpus running.
   - Found while landing R2776 (2026-12-01).
-  - Depends on R2396.
+  - Depends on R2396, R2818.
   - Model: Fable, Not Planned.
 
 - [ ] **R2724 Concrete MIR has no list of the ops a backend must implement**
@@ -6468,7 +6468,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     body's scope: a struct type with open slots that an application fills.
   - The generator clones the struct's `StructInfo::source_params` into
     its own binders, one of the two readers keeping that syntax field
-    alive (R2396 holds the other); binding the open slots from the
+    alive (R2819 holds the other); binding the open slots from the
     checked `ParamDecl`s retires it here.
   - Found while landing R296 (2026-10-29).
   - Depends on nothing.
@@ -10455,40 +10455,48 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on R2783.
   - Model: Opus, Planned.
 
-- [ ] **R2396 Pre-check auto-parameterization reads an origin binder by
-  its `Origin` spelling, so the parser keeps its `Origin[mut=…]` special
-  case**
+- [ ] **R2818 A pointer's `mut` argument under an origin binder is a
+  reserved `$origin_mut` reference, not that binder's declared `mut` read**
 
-  `auto_parameterize` runs on AST before the check and recognizes an origin
-  binder by `TypeParam::is_erased_origin_param` (`bounds == ["Origin"]`),
-  where upstream's `addImplicitTypeParams` runs on the resolved type.
-  - It recognizes an origin binder's type by its spelling
-    (`Declared::origin_spelling`): `Origin`, `Origin[mut=e]`, or an alias
-    of `Origin` it expands by name, unapplied or applied with no hole
-    (`ImmOrigin`). An alias it cannot expand by name declares no implicit
-    binders, and a struct's `Origin`-spelled slot takes `_` only where a
-    partial alias leaves it a hole (R2441).
-  - Once it goes, the parser drops its `Origin[mut=…]` special case
-    (`parser/types.rs`) and `TypeParam::origin_mutability`, taking
-    `TypeParam::{is_erased_origin_param, is_origin_mutability_binder}`
-    with it, and `TypeParam::annotation` collapses to `value_type`.
-  - The field's structural walkers go with it: `module.rs`'s
-    `rewrite_type_param`, `ast.rs`, `visit.rs` (two), `comptime/rewrite.rs`,
-    and `checker/constraints.rs`.
-  - `InstalledInterfaces::struct_parameters` hands a package struct's
-    `StructInfo::source_params` to `auto_parameterize` for the same reason;
-    once this and R1649 land, nothing reads that field, and it goes.
-  - Every origin binder now declares its `mut`, so a pointer's `mut`
-    argument can be that binder's read. The reserved `$origin_mut` reference
-    (`Mutability::mut_argument`, `origin.rs`) and
-    `OriginBindings::undecided_mut_binders` (`checker/origins/subst.rs`),
-    which leaves a pointer's origin binder unbound when nothing decides
-    its `mut`, then go.
-  - Probe: with them go the `$origin_mut` read's exemptions: a binding
+  `Mutability::Param` names only the origin binder, so
+  `Mutability::mut_argument` (`mojito-types/src/origin.rs`) spells a
+  pointer's `mut` as a reference under the reserved owner `$origin_mut`.
+  Upstream's `o: Origin[mut=m]` ties the pointer's `mut` to the declared
+  `m`, and every origin binder now declares one (R2816).
+  - Lever: build the `mut` argument as the read of the binder the origin's
+    `ParamDecl::Origin` mutability names, then delete
+    `Mutability::{mut_argument, of_mut_argument}` and
+    `ParamExpr::as_mut_argument`.
+  - `OriginBindings::undecided_mut_binders` and `bind_mut_argument`
+    (`checker/origins/subst.rs`), which leave a pointer's origin unbound
+    when nothing decides its `mut`, go with it.
+  - Probe: the `$origin_mut` read's exemptions go too: a binding
     environment binds no binder to it (`TyArg::value_expr`), the
-    elaborator passes it through unbound (`substitute_arg`), and
-    `ParamExpr::leaves_open` counts it as open.
-  - Depends on R2816, R2376, R570.
+    elaborator passes it through unbound (`substitute_arg`,
+    `mono/substitute.rs`), and `ParamExpr::leaves_open` counts it as open.
+  - Probe: the MIR text reader's `$origin_mut` decoding
+    (`mir/text/parse/types.rs`) and its two older-record tests.
+  - Found while landing R2396 (2026-12-02).
+  - Depends on nothing.
+  - Model: Fable, Planned.
+
+- [ ] **R2819 Auto-parameterization reads a package struct's parameter
+  list as source syntax**
+
+  `auto_parameterize` (`mojito-comptime`) reads a package struct's
+  declared list through `InstalledInterfaces::struct_parameters`, which
+  hands it the struct's `StructInfo::source_params` as `TypeParam`s.
+  Upstream's `addImplicitTypeParams` reads the resolved struct type.
+  - Lever: read the package struct's checked `ParamDecl` list, whose
+    origin, `mut=`, and raw `_mlir_origin` binders are classified
+    (`ParamDecl::{is_origin, is_origin_mutability_binder,
+    is_raw_origin_binder}`), and spell each implicit binder's type from it.
+  - The program's own structs still read their spelling, since they are
+    parameterized before the check.
+  - Once this and R1649 land, nothing reads `StructInfo::source_params`,
+    and the field goes.
+  - Found while landing R2396 (2026-12-02).
+  - Depends on nothing.
   - Model: Fable, Not Planned.
 
 - [ ] **R867 A conditional's literal arm reaches its carrier
