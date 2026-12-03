@@ -536,6 +536,77 @@ pub fn subscript_store_call(
     true
 }
 
+/// Rewrite a subscript read `instruction` into the call it is; returns
+/// whether it was one.
+///
+/// The call is `object.__getitem__(indexes...)` in the accessor's layout
+/// ([`placed_operands`]), as upstream's `a[i]` is that call; an accessor
+/// keyed on value parameters of its own (`__getitem_param__`) takes no
+/// runtime index. A read whose operands do not fill the accessor's slots
+/// is no call and stays as it is.
+pub fn subscript_read_call(instruction: &mut MirInstr, declared: &MirFunctionDeclaration) -> bool {
+    let operands = match &*instruction {
+        MirInstr::Index {
+            index,
+            call: Some(_),
+            ..
+        } => (!declared.call_layout().is_empty())
+            .then_some(*index)
+            .into_iter()
+            .collect(),
+        MirInstr::MultiIndex {
+            args,
+            call: Some(_),
+            ..
+        } => args
+            .iter()
+            .map(|MirSubscriptArg::Index(reg)| *reg)
+            .collect(),
+        _ => return false,
+    };
+    let Some((positional, spread)) = placed_operands(declared, operands) else {
+        return false;
+    };
+    let (MirInstr::Index {
+        dest,
+        base: recv,
+        call: Some(call),
+        ..
+    }
+    | MirInstr::MultiIndex {
+        dest,
+        object: recv,
+        call: Some(call),
+        ..
+    }) = std::mem::replace(instruction, MirInstr::Unsupported(String::new()))
+    else {
+        return false;
+    };
+    let call = *call;
+    *instruction = MirInstr::MethodCall {
+        dest,
+        recv,
+        method: "__getitem__".to_string(),
+        resolved: Some(call.target),
+        raises: call.raises,
+        reference_result: call.reference_result.map(Box::new),
+        result_adapter: None,
+        args: positional,
+        recv_writes: !matches!(
+            call.receiver_convention,
+            None | Some(mojito_ast::ast::ArgConvention::Imm)
+        ),
+        receiver_convention: call.receiver_convention,
+        capture_accesses: call.capture_accesses,
+        param_arg_regs: call.param_arg_regs,
+        param_decls: call.param_decls,
+        instantiated_args: call.instantiated_args,
+        spread,
+        refined_bound: call.refined_bound.map(MirRefinedBound::boxed),
+    };
+    true
+}
+
 /// Rewrite a subscript read `instruction` into the receiverless call of its
 /// accessor's generator; returns whether it was one.
 ///

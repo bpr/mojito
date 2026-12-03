@@ -566,50 +566,9 @@ impl FnLowering<'_> {
                 dest,
                 base,
                 index,
-                call: Some(call),
-                ..
-            } => {
-                // A parameterless specialized accessor (a Tuple element
-                // getter) takes only `self`; an overloaded `__getitem__`
-                // receives the runtime index — the VM's `call.arguments`
-                // distinction.
-                let positional = if call.arguments.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![SubscriptActual::Reg(*index)]
-                };
-                self.lower_subscript_call(ctx, *dest, call, *base, &positional)
-            }
-            MirInstr::Index {
-                dest,
-                base,
-                index,
                 intrinsic: Some(intrinsic),
                 ..
             } => self.lower_index_intrinsic(ctx, *dest, *base, *index, *intrinsic),
-            MirInstr::MultiIndex {
-                dest,
-                object,
-                args,
-                call: Some(call),
-            } => {
-                let operands = Self::subscript_actuals(args);
-                self.lower_subscript_call(ctx, *dest, call, *object, &operands)
-            }
-            // The value is the setter's last operand.
-            MirInstr::MultiSet {
-                receiver,
-                args,
-                value,
-                call,
-            } => {
-                // The discarded `__setitem__` result binds to a scratch
-                // register outside the function's register space.
-                let scratch = Reg(u32::MAX);
-                let mut operands = Self::subscript_actuals(args);
-                operands.push(SubscriptActual::Reg(*value));
-                self.lower_subscript_call(ctx, scratch, call, *receiver, &operands)
-            }
             MirInstr::MakeClosure {
                 dest,
                 function,
@@ -711,8 +670,13 @@ impl FnLowering<'_> {
                     constructor.as_deref(),
                 )
             }
+            // Elaboration names every subscript as the call of its
+            // accessor.
             MirInstr::Index { dest, .. } | MirInstr::MultiIndex { dest, .. } => {
                 Err(self.unsupported_reg(format!("instruction `{}`", instr_name(instr)), *dest))
+            }
+            MirInstr::MultiSet { receiver, .. } => {
+                Err(self.unsupported_reg(format!("instruction `{}`", instr_name(instr)), *receiver))
             }
             MirInstr::MakeSimd {
                 dest,

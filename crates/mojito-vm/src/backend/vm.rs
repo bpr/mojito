@@ -18,7 +18,7 @@ use mojito_common::timing;
 use mojito_hir::hir::VarId;
 use mojito_mir::mir::{
     ConcreteMir, Const, MirBlock, MirFunction, MirInstr, MirIntrinsicSubscript, MirPlace,
-    MirProgram, MirSubscriptArg, MirTerm, Proj, Raises, Reg,
+    MirProgram, MirTerm, Proj, Raises, Reg,
 };
 use mojito_native_core::target::NativeTarget;
 use mojito_types::ct::CtValue;
@@ -1628,24 +1628,6 @@ impl Prog {
         self.index_of(candidates.resolve(method, argc)?)
     }
 
-    /// The function index of the one instance the struct `name`'s member
-    /// table records under the method spelling of the selected symbol
-    /// `selected` (`__eq__$ov$Self` for `__trait_dispatch.__eq__$ov$Self`),
-    /// as a conformance's witness table answers a requirement.
-    fn keyed_struct_member(&self, name: &str, selected: &str) -> Option<usize> {
-        let (_, key) = mojito_symbol::symbol::split_method_symbol(selected)?;
-        let mut instances = self
-            .structs
-            .get(name)?
-            .members
-            .iter()
-            .filter(|(known, _)| known == key);
-        match (instances.next(), instances.next()) {
-            (Some((_, symbol)), None) => self.index_of(symbol),
-            _ => None,
-        }
-    }
-
     /// Whether any struct owns the lifecycle member `member` (e.g.
     /// `__copyinit__`) — used to decide whether copy/move needs the
     /// lifecycle-method path at all.
@@ -1667,48 +1649,10 @@ impl Prog {
             .find(|(known, _)| known == member)?;
         self.index_of(symbol)
     }
-
-    /// Resolve a selected method signature against the receiver's concrete
-    /// runtime type. Bounded generic calls carry an abstract checker symbol;
-    /// retargeting its suffix preserves overload selection even when every
-    /// overload has the same positional arity (for example `**kwargs` methods).
-    /// A selected instance of the receiver's own struct runs as named, one
-    /// spelled for its template too: a method generator that removed its
-    /// struct's parameters names no owner instance. Any
-    /// other member the receiver's type reaches is the one its struct's
-    /// member table names, as a conformance's witness table answers a
-    /// requirement: under the selected method spelling, else by callable
-    /// resolution among the member's entries. A selected instance of
-    /// another owner runs as named when the table names none. `None` when
-    /// nothing does: a dispatch never composes `{struct}.{method}`.
-    fn runtime_method_name(
-        &self,
-        receiver_type: &str,
-        method: &str,
-        resolved: Option<&str>,
-        argc: usize,
-    ) -> Option<String> {
-        let defined = resolved.filter(|selected| self.index_of(selected).is_some());
-        if let Some(selected) = defined.filter(|selected| {
-            mojito_symbol::symbol::split_method_symbol(selected).is_some_and(|(owner, _)| {
-                owner == receiver_type
-                    || owner == mojito_types::types::struct_template(receiver_type)
-            })
-        }) {
-            return Some(selected.to_string());
-        }
-        resolved
-            .and_then(|selected| self.keyed_struct_member(receiver_type, selected))
-            .or_else(|| self.struct_member(receiver_type, method, argc))
-            .map(|index| self.mir.functions[index].0.clone())
-            .or_else(|| defined.map(str::to_string))
-    }
 }
 
 struct CallerFrame<'a> {
     id: FrameId,
-    /// The caller's function (its compile-time bindings resolve by name).
-    function: usize,
     registers: &'a mut [Value],
     variables: &'a mut Vec<Value>,
 }
@@ -1884,20 +1828,6 @@ struct Frame {
 struct FrameScope {
     function: usize,
     id: FrameId,
-}
-
-struct MethodInvocation<'a> {
-    receiver: Value,
-    /// The receiver operand's static type, which names a held struct's
-    /// method table ([`Prog::boxed`]).
-    receiver_ty: Option<&'a Ty>,
-    method: &'a str,
-    resolved_name: Option<&'a str>,
-    arguments: Vec<Value>,
-    /// The receiver operand as the call passes it: the reference a
-    /// by-address receiver is, which the method binds as its `self`.
-    /// `None` for a receiver passed by value.
-    receiver_operand: Option<Value>,
 }
 
 /// Check that each `mut`/`ref` parameter of `function` binds a reference,

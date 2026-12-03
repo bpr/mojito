@@ -3,8 +3,9 @@
 **Status:** plan recorded 2026-11-29 at `403f3f4a9`. G1 (R2724) landed
 2026-12-03: `mir/core.rs` holds the core and pending tables, and concrete
 verification refuses an op in neither. Its census found two more non-core
-ops in concrete MIR, now pending: `lit.ref.pack.create` (G8, R2731) and
-`consume.var` (R2830). G2 through G7 (R2725–R2730) have landed. The
+ops in concrete MIR, now pending: `lit.ref.pack.create` (G8, R2832) and
+`consume.var` (R2830). G2 through G7 (R2725–R2730) have landed, and G8
+(R2731) in part. The
 remaining tasks are on
 [`docs/roadmap.md`](roadmap.md)'s `pmir` track, one entry per slice below
 (R2725–R2738, and R2830), chained by their Depends bullets.
@@ -331,16 +332,33 @@ bumps the MIR text schema.
   dispatch, and Pliron's `MethodCall` lowering and `copy_reference_result`
   are gone; a receiver `call` enters by `receiver_call_arguments` and
   `lower_receiver_call`. The VM's `method_call` and `runtime_method_name`
-  stay for checked subscripts until G8.
+  stayed for checked subscripts until G8.
 - Before elaboration, `call.method` stays, because the elaborator needs
   its trait-requirement form to name the witness.
 - `Specializer::builtin_dispatch_by_address` still leaves a method call
   unresolved for a builtin receiver; concrete verification rejects any it
   leaves, and none reaches concrete MIR today. It is a deletion candidate.
-- `dead-argument-elimination` keeps its receiver exclusion while
-  subscripts pass their receiver outside the operand list (G8).
+- `dead-argument-elimination` kept its receiver exclusion while
+  subscripts passed their receiver outside the operand list, until G8.
 
 ### G8. Subscripts and tuple storage are calls and struct ops (R2731)
+
+**Landed in part, 2026-12-03.** The subscript half landed: the elaborator
+names every `index.get` with a call, `index.multi`, and `index.multi_set`
+as the receiver `call` of its accessor's instance
+(`Specializer::subscript_read_as_call`, `mir::subscript_read_call`,
+`mir::subscript_store_call`), a reference result read as a value
+becoming the call's `ref.read` and `value.copy`. `index.multi` and
+`index.multi_set` left the pending table, and `index.get` stays pending
+only as a storage read naming no accessor (`Meaning::Storage`). The VM's
+`method_call`, `MethodInvocation`, `runtime_method_name`, and
+`keyed_struct_member`, and Pliron's `lower_subscript_call`, are gone, and
+`dead-argument-elimination` removes an unused receiver. R2731's census
+(every 12th `assets/ok` fixture) found 1,156 `lit.ref.pack.create`, 1,046
+`TupleStorage` reads, all of a `!lit.ref.pack`, 365 `tuple.make`, all
+`Tuple`-typed owned collectors, and no `VariadicStorage` read. The pack
+and its reads are R2832; `tuple.make` goes with the owned collector
+(R2197). The design below is the original slice.
 
 - In concrete MIR:
   - `index.get` with a call, `index.multi`, and `index.multi_set` become

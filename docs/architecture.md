@@ -9113,8 +9113,8 @@ point where a slot declared in a loop is uninitialized again.
   protocol method, a trait requirement, another dunder) runs the
   instance the table records under the selected method spelling, else
   the one callable resolution picks among the member's entries, and
-  never composes `{struct}.{method}` (`Prog::runtime_method_name`,
-  `VmBackend::call_resolved_dunder`, R1027). A construction names the constructor the check selected from
+  never composes `{struct}.{method}` (`VmBackend::call_resolved_dunder`,
+  R1027). A construction names the constructor the check selected from
   lowering on, as upstream's call names the selected `__init__` generator
   (`overload_support::selected_method_symbol`, R1020): `Box[n](5)` calls
   `Box.__init__` with the struct's arguments as that constructor's, since

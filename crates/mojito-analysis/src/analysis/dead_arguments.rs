@@ -34,10 +34,8 @@ pub const DEAD_ARGUMENT_ELIMINATION: ProgramPass = ProgramPass {
 /// concrete `program` that only direct calls name.
 ///
 /// No entry root and no symbol in `exports` loses one, and every call of
-/// a reduced function passes no operand for them.
-///
-/// A method keeps its receiver: a `call` passes it as operand 0, but a
-/// checked subscript still passes it outside its operand list (R2731).
+/// a reduced function passes no operand for them. A method's unused
+/// receiver goes too, as its `call` passes it as operand 0.
 pub fn eliminate_dead_arguments(program: &mut MirProgram, exports: &[String]) {
     let candidates = only_called(program, exports);
     let mut removed_count = 0;
@@ -47,14 +45,7 @@ pub fn eliminate_dead_arguments(program: &mut MirProgram, exports: &[String]) {
             .iter()
             .filter(|(name, _)| candidates.contains(name))
             .filter_map(|(name, function)| {
-                let receiver = program
-                    .declarations
-                    .function(name)
-                    .is_some_and(|declaration| declaration.has_receiver);
-                let slots: Vec<VarId> = unused_arguments(name, function, &program.declarations)
-                    .into_iter()
-                    .filter(|&slot| !(receiver && slot == 0))
-                    .collect();
+                let slots = unused_arguments(name, function, &program.declarations);
                 (!slots.is_empty()).then(|| (name.clone(), slots))
             })
             .collect();

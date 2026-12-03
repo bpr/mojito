@@ -358,11 +358,6 @@ pub const fn no_overflow_flags() -> IntegerOverflowFlagsAttr {
     }
 }
 
-/// One already-lowered subscript actual: an index register.
-pub enum SubscriptActual {
-    Reg(Reg),
-}
-
 pub const fn instr_name(instr: &MirInstr) -> &'static str {
     match instr {
         MirInstr::EstablishLoans { .. } => "EstablishLoans",
@@ -471,23 +466,9 @@ fn borrowed_operands(
         | MirInstr::VariantIs { variant: value, .. }
         | MirInstr::VariantTag { variant: value, .. }
         | MirInstr::VariantGet { variant: value, .. } => vec![value.0],
-        MirInstr::Index { base, call, .. } => match call {
-            None => vec![base.0],
-            Some(call) if receiver_borrows(call.receiver_convention) => {
-                vec![base.0]
-            }
-            Some(_) => Vec::new(),
-        },
-        MirInstr::MultiIndex {
-            object,
-            call: Some(call),
-            ..
-        } if receiver_borrows(call.receiver_convention) => {
-            vec![object.0]
-        }
-        MirInstr::MultiSet { receiver, call, .. } if receiver_borrows(call.receiver_convention) => {
-            vec![receiver.0]
-        }
+        MirInstr::Index {
+            base, call: None, ..
+        } => vec![base.0],
         MirInstr::Call { func, args, .. } => {
             // A construction of a struct with one `__init__` names the
             // struct; its arguments bind by that initializer's conventions.

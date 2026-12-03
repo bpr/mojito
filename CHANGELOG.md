@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- Concrete MIR holds no subscript call, as upstream's `a[i]` and
+  `a[i] = v` are the `kgen.call`s of `__getitem__` and `__setitem__`: the
+  elaborator names every subscript read, multi-index read, and store as
+  the `call` of its accessor's instance, the receiver its operand 0, and
+  concrete verification rejects `index.multi`, `index.multi_set`, and an
+  `index.get` naming an accessor. The VM's subscript dispatch
+  (`method_call`, `MethodInvocation`, `runtime_method_name`) and Pliron's
+  subscript-call lowering are gone, and `dead-argument-elimination`
+  removes a method's unused receiver (R2731).
+
 - Concrete MIR holds no method call, as upstream has no method-call op: a
   `call` of a function that declares a receiver passes it as operand 0, as
   upstream's `kgen.call` passes `self`, and the elaborator names every

@@ -332,39 +332,10 @@ impl<'a> Specializer<'a> {
             .into_iter()
             .chain(args.drain(..))
             .collect();
-        let mut result = *dest;
-        let mut postlude = Vec::new();
-        if let Some(adapter) = result_adapter.take()
-            && let Some(value_ty) = function.reg_types.get(&dest.0).cloned()
-        {
-            let span = function.spans.0.get(&dest.0).cloned();
-            let mut fresh = |ty: Ty| {
-                let register = Reg(function.n_regs);
-                function.n_regs += 1;
-                function.reg_types.insert(register.0, ty);
-                if let Some(span) = span.clone() {
-                    function.spans.0.insert(register.0, span);
-                }
-                register
-            };
-            let reference = fresh(Ty::new(TyKind::Ref(mojito_types::origin::RefTy {
-                referent: value_ty.clone(),
-                origin: mojito_types::origin::Origin::Untracked { mutable: false },
-                mutability: mojito_types::origin::Mutability::Immutable,
-                address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
-            })));
-            let read = fresh(value_ty);
-            postlude.push(MirInstr::ReadRef {
-                dest: read,
-                reference,
-            });
-            postlude.push(MirInstr::CopyValue {
-                dest: *dest,
-                value: read,
-                constructor: adapter.constructor,
-            });
-            result = reference;
-        }
+        let (result, postlude) = result_adapter
+            .take()
+            .and_then(|adapter| read_reference_result(function, *dest, adapter.constructor))
+            .unwrap_or((*dest, Vec::new()));
         *instruction = MirInstr::Call {
             dest: result,
             func: mojito_mir::mir::FuncRef::named(concrete),
@@ -376,6 +347,55 @@ impl<'a> Specializer<'a> {
             instantiated_args: Vec::new(),
             spread: spread.map(|position| position + usize::from(receiver)),
         };
+        postlude
+    }
+
+    /// Rewrite the subscript read `instruction` of `accessor`, whose
+    /// contract names its instance, into the `call` of that instance, as
+    /// upstream's `a[i]` is the call `a.__getitem__(i)`: the receiver is
+    /// operand 0 and the indexes follow in the accessor's layout
+    /// ([`Self::method_call_as_call`]). A reference the accessor returns
+    /// that the read's destination holds as a value is read and copied
+    /// into it by the instructions returned, to follow the call. A read of
+    /// a generator without its receiver is the receiverless call
+    /// [`Self::shed_subscript_read`] makes.
+    fn subscript_read_as_call(
+        &self,
+        accessor: &DroppedOperands,
+        function: &mut MirFunction,
+        instruction: &mut MirInstr,
+    ) -> Vec<MirInstr> {
+        let target = accessor.target.as_str();
+        let declared = self
+            .declarations
+            .get(target)
+            .filter(|_| !accessor.reduced || !self.removes_receiver(target));
+        let Some(declared) = declared else {
+            self.shed_subscript_read(instruction, accessor);
+            return Vec::new();
+        };
+        let dest = match instruction {
+            MirInstr::Index { dest, .. } | MirInstr::MultiIndex { dest, .. } => Some(*dest),
+            _ => None,
+        };
+        let value_of_reference = declared.returns_reference
+            && dest
+                .and_then(|dest| function.reg_types.get(&dest.0))
+                .is_some_and(|ty| mojito_mir::mir::addressed_receiver(ty).is_none());
+        if !mojito_mir::mir::subscript_read_call(instruction, declared) {
+            self.shed_subscript_read(instruction, accessor);
+            return Vec::new();
+        }
+        let postlude = self.method_call_as_call(target, accessor.reduced, function, instruction);
+        let (Some(dest), true, MirInstr::Call { dest: result, .. }) =
+            (dest, value_of_reference, &mut *instruction)
+        else {
+            return postlude;
+        };
+        let Some((reference, postlude)) = read_reference_result(function, dest, None) else {
+            return postlude;
+        };
+        *result = reference;
         postlude
     }
 
@@ -4119,7 +4139,7 @@ impl<'a> Specializer<'a> {
                     ..
                 } => {
                     let (dest, base) = (*dest, *base);
-                    let dropped = self.rewrite_subscript_call(
+                    let accessor = self.rewrite_subscript_call(
                         owner,
                         function,
                         base,
@@ -4127,8 +4147,12 @@ impl<'a> Specializer<'a> {
                         Some(dest),
                         contract,
                     )?;
-                    if let Some(dropped) = dropped {
-                        self.shed_subscript_read(instruction, &dropped);
+                    if let Some(accessor) = accessor {
+                        let postlude =
+                            self.subscript_read_as_call(&accessor, function, instruction);
+                        if !postlude.is_empty() {
+                            postludes.push((index, postlude));
+                        }
                     }
                 }
                 MirInstr::MultiIndex {
@@ -4138,7 +4162,7 @@ impl<'a> Specializer<'a> {
                     call: Some(call),
                 } => {
                     let (dest, object) = (*dest, *object);
-                    let dropped = self.rewrite_subscript_call(
+                    let accessor = self.rewrite_subscript_call(
                         owner,
                         function,
                         object,
@@ -4146,8 +4170,12 @@ impl<'a> Specializer<'a> {
                         Some(dest),
                         call,
                     )?;
-                    if let Some(dropped) = dropped {
-                        self.shed_subscript_read(instruction, &dropped);
+                    if let Some(accessor) = accessor {
+                        let postlude =
+                            self.subscript_read_as_call(&accessor, function, instruction);
+                        if !postlude.is_empty() {
+                            postludes.push((index, postlude));
+                        }
                     }
                 }
                 // A store is the call of its setter: one naming the
@@ -4184,7 +4212,12 @@ impl<'a> Specializer<'a> {
                                 ),
                             ));
                         }
-                        self.method_call_as_call(&dropped.target, true, function, instruction);
+                        self.method_call_as_call(
+                            &dropped.target,
+                            dropped.reduced,
+                            function,
+                            instruction,
+                        );
                     }
                 }
                 _ => {}
@@ -5583,4 +5616,49 @@ fn reads_register(block: &MirBlock, register: Reg) -> bool {
                 .into_iter()
                 .any(|region| reads_register(region, register))
     }) || mojito_mir::mir::terminator_regs(&block.term).contains(&register)
+}
+
+/// The read of the reference a call's fresh destination receives, and its
+/// copy into `dest`, which held the value: a method's reference result read
+/// in a value context, as lowering reads one (`MirInstr::CopyValue`), its
+/// copy naming `constructor` once lifecycle naming runs. Returns the fresh
+/// destination and the instructions that follow the call, or `None` where
+/// `dest` has no type.
+fn read_reference_result(
+    function: &mut MirFunction,
+    dest: Reg,
+    constructor: Option<SymbolRef>,
+) -> Option<(Reg, Vec<MirInstr>)> {
+    let value_ty = function.reg_types.get(&dest.0).cloned()?;
+    let span = function.spans.0.get(&dest.0).cloned();
+    let mut fresh = |ty: Ty| {
+        let register = Reg(function.n_regs);
+        function.n_regs += 1;
+        function.reg_types.insert(register.0, ty);
+        if let Some(span) = span.clone() {
+            function.spans.0.insert(register.0, span);
+        }
+        register
+    };
+    let reference = fresh(Ty::new(TyKind::Ref(mojito_types::origin::RefTy {
+        referent: value_ty.clone(),
+        origin: mojito_types::origin::Origin::Untracked { mutable: false },
+        mutability: mojito_types::origin::Mutability::Immutable,
+        address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
+    })));
+    let read = fresh(value_ty);
+    Some((
+        reference,
+        vec![
+            MirInstr::ReadRef {
+                dest: read,
+                reference,
+            },
+            MirInstr::CopyValue {
+                dest,
+                value: read,
+                constructor,
+            },
+        ],
+    ))
 }

@@ -21,7 +21,6 @@ impl VmBackend {
     ) -> Result<(Value, Vec<Value>, FrameId), RuntimeError> {
         let CallerFrame {
             id: caller_id,
-            function: _,
             registers: caller_registers,
             variables: caller_variables,
         } = caller;
@@ -214,112 +213,5 @@ impl VmBackend {
         call_args.extend(bound);
         check_reference_arguments(definition, name, &call_args)?;
         Ok(Some(call_args))
-    }
-
-    /// Dispatch a checked subscript's accessor call to the declared member
-    /// the elaborator resolved, which binds a by-address receiver as the
-    /// reference its operand is.
-    #[allow(clippy::too_many_lines, reason = "TODO: split this pass")]
-    pub(super) fn method_call(
-        &mut self,
-        prog: &Prog,
-        invocation: MethodInvocation<'_>,
-        frame: CallerFrame<'_>,
-    ) -> Result<Value, RuntimeError> {
-        let MethodInvocation {
-            receiver: recv,
-            receiver_ty,
-            method,
-            resolved_name: resolved,
-            arguments: args,
-            receiver_operand,
-        } = invocation;
-        let CallerFrame {
-            id: frame_id,
-            function: caller_function,
-            registers: regs,
-            variables: vars,
-        } = frame;
-        // A receiver read out of a `ref`-typed field arrives as a reference
-        // handle: dispatch on its referent. A held struct receiver
-        // dispatches as its box, which the method's frame entry unboxes.
-        let recv = if prog.held_field(receiver_ty).is_some() {
-            prog.boxed(recv, receiver_ty)
-        } else if matches!(recv, Value::Ref { .. }) {
-            let referent = self.read_reference(&recv, frame_id, vars)?;
-            prog.boxed(referent, receiver_ty.map(peel_references))
-        } else {
-            recv
-        };
-        // The declared struct whose method the call runs: a struct value's
-        // own, and for a value the VM holds as a builtin (a `SIMD`, a
-        // `Bool`, a `Pointer`), the owner of the declared member the
-        // elaborator selected. Concrete MIR resolves every method call.
-        let declared_owner = match &recv {
-            Value::Struct { name, .. } => Some(name.clone()),
-            _ => resolved
-                .filter(|selected| prog.index_of(selected).is_some())
-                .and_then(mojito_symbol::symbol::split_method_symbol)
-                .map(|(owner, _)| owner.to_string()),
-        };
-        let Some(name) = &declared_owner else {
-            return Err(RuntimeError::Unsupported(format!(
-                "vm backend does not support methods on {} yet",
-                crate::runtime::type_name(&recv)
-            )));
-        };
-        let method_argc = args.len();
-        let source_fname = format!("{name}.{method}");
-        let (fname, fidx) = prog
-            .runtime_method_name(name, method, resolved, method_argc)
-            .and_then(|fname| {
-                let fidx = prog.index_of(&fname)?;
-                Some((fname, fidx))
-            })
-            .ok_or_else(|| {
-                RuntimeError::Unsupported(format!("vm: unknown method '{source_fname}'"))
-            })?;
-        // Bind ordinary arguments through the same signature metadata as
-        // free functions, then prepend `self` in frame slot zero.
-        let bound = if let Some(signature) = prog.sigs.get(&fname) {
-            self.bind_for_call(prog, &fname, signature, &args)?
-        } else {
-            args
-        };
-        let function = &prog.mir.functions[fidx].1;
-        // A by-address receiver enters as the reference its operand
-        // is, as upstream's method binds its `!lit.ref` `self`; an
-        // owned or `deinit` receiver is the value the call transfers,
-        // and the call consumes the storage a `deinit` receiver's
-        // reference addresses, as upstream's call consumes a
-        // `DeinitMem` operand: the callee's elaborated drops destroy
-        // its fields, and the storage holds the VM's ended-place
-        // tombstone from the call on.
-        let deinit_receiver = function.deinit_params.first().copied().unwrap_or(false);
-        let owned_receiver =
-            deinit_receiver || function.owned_params.first().copied().unwrap_or(false);
-        if deinit_receiver && let Some(reference) = &receiver_operand {
-            self.write_reference(reference, frame_id, vars, Value::Moved)?;
-        }
-        let receiver = match receiver_operand {
-            Some(reference) if !owned_receiver => reference,
-            _ => recv,
-        };
-        let mut call_args = Vec::with_capacity(bound.len() + 1);
-        call_args.push(receiver);
-        call_args.extend(bound);
-        check_reference_arguments(function, &fname, &call_args)?;
-        let (ret, ..) = self.call_synchronously(
-            prog,
-            fidx,
-            call_args,
-            CallerFrame {
-                id: frame_id,
-                function: caller_function,
-                registers: regs,
-                variables: vars,
-            },
-        )?;
-        Ok(ret)
     }
 }

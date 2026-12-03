@@ -7,11 +7,17 @@ use super::*;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 
-/// The operand indexes a subscript instruction sheds for its accessor's
-/// removed arguments, as upstream's rewritten call passes none for them.
+/// The accessor a subscript instruction calls, and the operand indexes it
+/// sheds for the accessor's removed arguments, as upstream's rewritten call
+/// passes none for them.
 pub(super) struct DroppedOperands {
-    /// The accessor's template, whose reduced generator the call names.
+    /// The accessor's template, whose generator the call names.
     pub(super) target: String,
+    /// Whether the call names the generator without the accessor's unused
+    /// arguments ([`Bindings::reduced`]).
+    pub(super) reduced: bool,
+    /// The operands, past the receiver, that bind a removed argument: none
+    /// unless `reduced`.
     pub(super) positional: BTreeSet<usize>,
 }
 
@@ -39,9 +45,9 @@ impl Specializer<'_> {
     /// index's among them. A subscript is a call of its accessor, so it
     /// names the generator without the accessor's unused arguments, as
     /// upstream's rewritten call does, and its contract loses the arguments
-    /// that bound them: returns the operand indexes the instruction sheds
-    /// of the `operands` it passes past the receiver, in the accessor's
-    /// layout, or `None` when it keeps every operand.
+    /// that bound them: returns the accessor and the operand indexes the
+    /// instruction sheds of the `operands` it passes past the receiver, in
+    /// the accessor's layout, or `None` when no instance is named.
     pub(super) fn rewrite_subscript_call(
         &mut self,
         owner: &str,
@@ -178,14 +184,16 @@ impl Specializer<'_> {
         call.param_arg_regs.clear();
         call.param_decls.clear();
         call.instantiated_args.clear();
-        if !reduced {
-            return Ok(None);
-        }
-        let (Some(declaration), Some(generator)) = (
+        let (true, Some(declaration), Some(generator)) = (
+            reduced,
             self.declarations.get(target.as_str()),
             self.functions.get(target.as_str()),
         ) else {
-            return Ok(None);
+            return Ok(Some(DroppedOperands {
+                target,
+                reduced: false,
+                positional: BTreeSet::new(),
+            }));
         };
         let positional = mojito_mir::mir::removed_argument_operands(
             declaration,
@@ -198,7 +206,11 @@ impl Specializer<'_> {
             &generator.removed_args,
             &positional,
         );
-        Ok(Some(DroppedOperands { target, positional }))
+        Ok(Some(DroppedOperands {
+            target,
+            reduced: true,
+            positional,
+        }))
     }
 
     /// Bind a direct or method call's compile-time arguments and name its

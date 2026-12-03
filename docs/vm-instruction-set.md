@@ -125,9 +125,9 @@ stepped through only by a dereferencing segment.
 | Mnemonic | MIR operation | Purpose |
 |---|---|---|
 | `field.get` | `GetField` | Read a named field from a register value |
-| `index.get` | `Index` | Execute the complete selected `__getitem__` contract, or read an intrinsic indexed element |
-| `index.multi` | `MultiIndex` | Execute the complete selected `__getitem__` contract with mixed index/slice arguments |
-| `index.multi_set` | `MultiSet` | Execute the complete selected `__setitem__` contract (including one-index assignment), passing its operands in the setter's layout, the value last, and write back its mutable receiver, even through a caller reference handle |
+| `index.get` | `Index` | Read an element of compiler-private pack storage; one naming its `__getitem__` reaches the VM as that accessor's `call` |
+| `index.multi` | `MultiIndex` | None in concrete MIR: the elaborator names it as the `call` of its `__getitem__`, the receiver operand 0 |
+| `index.multi_set` | `MultiSet` | None in concrete MIR: the elaborator names it as the `call` of its `__setitem__`, the receiver operand 0 and the value last |
 | `place.load` | `LoadPlace` | Read a place without reevaluating it |
 | `place.store` | `Store` | Write a value through a place |
 | `place.store_ref` | `StoreRef` | Initialize reference-valued storage with an existing handle |
@@ -683,6 +683,10 @@ argument, so a selected `__getitem__` receives it like any index, and no
 instruction builds a slice value of its own.
 
 ### `index.multi` / `index.multi_set` — Mixed Subscripts
+
+Parametric MIR only: the elaborator names every subscript naming its
+accessor as that accessor's receiver `call` (R2731), and concrete
+verification rejects one.
 
 ```text
 index.multi %dest, %object, [%row, %slice]

@@ -1139,7 +1139,6 @@ impl VmBackend {
                     call_args,
                     CallerFrame {
                         id: frame_id,
-                        function: caller_function,
                         registers: regs,
                         variables: vars,
                     },
@@ -1185,7 +1184,6 @@ impl VmBackend {
                         bound,
                         CallerFrame {
                             id: frame_id,
-                            function: caller_function,
                             registers: regs,
                             variables: vars,
                         },
@@ -1264,7 +1262,6 @@ impl VmBackend {
                     bound,
                     CallerFrame {
                         id: frame_id,
-                        function: caller_function,
                         registers: regs,
                         variables: vars,
                     },
@@ -1395,195 +1392,63 @@ impl VmBackend {
                 dest,
                 base,
                 index,
-                call,
+                call: None,
                 intrinsic,
-                ..
             } => {
                 let base_value = regs[base.0 as usize].clone();
                 // A ref-typed subscript base register holds a handle; the
-                // checked receiver is its referent.
+                // storage is its referent.
                 let base_value = if matches!(base_value, Value::Ref { .. }) {
                     self.read_reference(&base_value, frame_id, vars)?
                 } else {
                     base_value
                 };
-                if let Some(call) = call {
-                    // A user struct with `__getitem__` is subscriptable: `c[i]` →
-                    // `c.__getitem__(i)` (index passed as-is, not coerced to Int).
-                    // A checker-resolved implementation dispatches exactly. A
-                    // specialized Tuple accessor takes only `self`, while an
-                    // ordinary overloaded `__getitem__` (for example List's
-                    // Int versus Slice overloads) still takes the runtime index.
-                    // Use the checked argument contract, not the mere presence
-                    // of a selected symbol, to distinguish those ABIs.
-                    let base_ty = prog.mir.functions[function].1.reg_types.get(&base.0);
-                    // A `SIMD` or `Pointer` receiver is the builtin value
-                    // `method_call` dispatches to the selected declared
-                    // member.
-                    let recv = match prog.boxed(base_value, base_ty.map(peel_references)) {
-                        recv @ Value::Struct { .. } => recv,
-                        recv if base_ty.is_some_and(|ty| {
-                            let kind = peel_references(ty).kind();
-                            kind.is_simd() || kind.is_pointer_layout()
-                        }) =>
-                        {
-                            recv
-                        }
-                        other => {
-                            return Err(RuntimeError::TypeError(format!(
-                                "vm: checked nominal subscript receiver is {}",
-                                crate::runtime::type_name(&other)
-                            )));
-                        }
-                    };
-                    let idx = self.call_operand(prog, function, (frame_id, regs, vars), *index);
-                    let arguments = if call.arguments.is_empty() {
-                        Vec::new()
-                    } else {
-                        vec![idx]
-                    };
-                    let receiver_operand = match &regs[base.0 as usize] {
-                        _ if prog.addressed(function, *base) => {
-                            Some(self.call_operand(prog, function, (frame_id, regs, vars), *base))
-                        }
-                        reference @ Value::Ref { .. } => Some(reference.clone()),
-                        _ => None,
-                    };
-                    let result = self.method_call(
-                        prog,
-                        MethodInvocation {
-                            receiver: recv,
-                            receiver_ty: None,
-                            method: "__getitem__",
-                            resolved_name: Some(&call.target),
-                            arguments,
-                            receiver_operand,
-                        },
-                        CallerFrame {
-                            id: frame_id,
-                            function: caller_function,
-                            registers: regs,
-                            variables: vars,
-                        },
-                    )?;
-                    let target = prog.mir.functions[function].1.reg_types.get(&dest.0);
-                    let result = self.heap_reference_result(result, target, frame_id, vars);
-                    regs[dest.0 as usize] =
-                        self.materialize_checked_result(prog, result, target)?;
-                } else {
-                    let intrinsic = intrinsic.ok_or_else(|| {
-                        RuntimeError::TypeError(
-                            "vm: call-less index lacks an intrinsic dispatch kind".to_string(),
-                        )
-                    })?;
-                    // An `Indexer` struct normalizes through its
-                    // `__mlir_index__`, found by runtime shape.
-                    let index_operand = prog.boxed(
-                        regs[index.0 as usize].clone(),
-                        prog.mir.functions[function].1.reg_types.get(&index.0),
-                    );
-                    regs[dest.0 as usize] = match (intrinsic, base_value) {
-                        (MirIntrinsicSubscript::ComptimeList, Value::ComptimeList(items))
-                            if self.ctfe_fuel.is_some() =>
-                        {
-                            let idx = self.normalize_index(prog, &index_operand)?;
-                            let index = crate::runtime::bounds_check(
-                                idx,
-                                items.len(),
-                                "compile-time list index",
-                            )?;
-                            items[index].clone()
-                        }
-                        (
-                            MirIntrinsicSubscript::TupleStorage
-                            | MirIntrinsicSubscript::VariadicStorage,
-                            value,
-                        ) => {
-                            let idx = self.normalize_index(prog, &index_operand)?;
-                            index_value(&value, idx)?
-                        }
-                        (kind, value) => {
-                            return Err(RuntimeError::TypeError(format!(
-                                "vm: intrinsic {kind:?} cannot index {}",
-                                crate::runtime::type_name(&value)
-                            )));
-                        }
-                    };
-                }
-            }
-            MirInstr::MultiIndex {
-                dest,
-                object,
-                args,
-                call,
-            } => {
-                let arguments: Vec<Value> = args
-                    .iter()
-                    .map(|MirSubscriptArg::Index(register)| {
-                        self.call_operand(prog, function, (frame_id, regs, vars), *register)
-                    })
-                    .collect();
-                let call = call.as_ref().ok_or_else(|| {
+                let intrinsic = intrinsic.ok_or_else(|| {
                     RuntimeError::TypeError(
-                        "vm: nominal multi-index lacks a checked call contract".to_string(),
+                        "vm: call-less index lacks an intrinsic dispatch kind".to_string(),
                     )
                 })?;
-                let (receiver, receiver_ty, receiver_operand) =
-                    self.receiver_operand(prog, function, (frame_id, regs, vars), *object)?;
-                let result = self.method_call(
-                    prog,
-                    MethodInvocation {
-                        receiver,
-                        receiver_ty,
-                        method: "__getitem__",
-                        resolved_name: Some(&call.target),
-                        arguments,
-                        receiver_operand,
-                    },
-                    CallerFrame {
-                        id: frame_id,
-                        function: caller_function,
-                        registers: regs,
-                        variables: vars,
-                    },
-                )?;
-                let target = prog.mir.functions[function].1.reg_types.get(&dest.0);
-                regs[dest.0 as usize] = self.materialize_checked_result(prog, result, target)?;
+                // An `Indexer` struct normalizes through its
+                // `__mlir_index__`, found by runtime shape.
+                let index_operand = prog.boxed(
+                    regs[index.0 as usize].clone(),
+                    prog.mir.functions[function].1.reg_types.get(&index.0),
+                );
+                regs[dest.0 as usize] = match (intrinsic, base_value) {
+                    (MirIntrinsicSubscript::ComptimeList, Value::ComptimeList(items))
+                        if self.ctfe_fuel.is_some() =>
+                    {
+                        let idx = self.normalize_index(prog, &index_operand)?;
+                        let index = crate::runtime::bounds_check(
+                            idx,
+                            items.len(),
+                            "compile-time list index",
+                        )?;
+                        items[index].clone()
+                    }
+                    (
+                        MirIntrinsicSubscript::TupleStorage
+                        | MirIntrinsicSubscript::VariadicStorage,
+                        value,
+                    ) => {
+                        let idx = self.normalize_index(prog, &index_operand)?;
+                        index_value(&value, idx)?
+                    }
+                    (kind, value) => {
+                        return Err(RuntimeError::TypeError(format!(
+                            "vm: intrinsic {kind:?} cannot index {}",
+                            crate::runtime::type_name(&value)
+                        )));
+                    }
+                };
             }
-            // The value is the setter's last operand.
-            MirInstr::MultiSet {
-                receiver,
-                args,
-                value,
-                call,
-            } => {
-                let arguments = args
-                    .iter()
-                    .map(|MirSubscriptArg::Index(register)| *register)
-                    .chain(std::iter::once(*value))
-                    .map(|register| {
-                        self.call_operand(prog, function, (frame_id, regs, vars), register)
-                    })
-                    .collect::<Vec<_>>();
-                let (receiver, receiver_ty, receiver_operand) =
-                    self.receiver_operand(prog, function, (frame_id, regs, vars), *receiver)?;
-                let _ = self.method_call(
-                    prog,
-                    MethodInvocation {
-                        receiver,
-                        receiver_ty,
-                        method: "__setitem__",
-                        resolved_name: Some(&call.target),
-                        arguments,
-                        receiver_operand,
-                    },
-                    CallerFrame {
-                        id: frame_id,
-                        function: caller_function,
-                        registers: regs,
-                        variables: vars,
-                    },
-                )?;
+            MirInstr::Index { call: Some(_), .. }
+            | MirInstr::MultiIndex { .. }
+            | MirInstr::MultiSet { .. } => {
+                return Err(RuntimeError::Unsupported(
+                    "vm: concrete MIR holds a subscript, which elaboration names as a call"
+                        .to_string(),
+                ));
             }
             MirInstr::MakeTuple {
                 dest,

@@ -428,6 +428,16 @@ fn concrete_instruction(
                 .as_ref()
                 .map_or_else(String::new, |resolved| format!(" of `{resolved}`"))
         )),
+        // Upstream's subscript is the `kgen.call` of its accessor, the
+        // receiver its operand 0.
+        MirInstr::Index { call: Some(_), .. }
+        | MirInstr::MultiIndex { .. }
+        | MirInstr::MultiSet { .. } => errors.push(format!(
+            "{head} keeps the subscript `{}`{}, which elaboration names as the call of its accessor",
+            instruction_mnemonic(instruction),
+            crate::mir::instruction_subscript_call(instruction)
+                .map_or_else(String::new, |call| format!(" of `{}`", call.target))
+        )),
         MirInstr::ConstructTypeParam { param, .. } => errors.push(format!(
             "{head} constructs compile-time parameter `{}` in elaborated MIR",
             param.name
@@ -1318,6 +1328,37 @@ mod tests {
         unresolved(&mut call);
         let found = concrete_findings_of(call);
         assert!(refused(&found), "{found:?}");
+    }
+
+    /// An instance holds no subscript naming its accessor: elaboration
+    /// names each as the `call` of the accessor, the receiver its operand
+    /// 0, as upstream's subscript is a `kgen.call`. A storage read names
+    /// none and stays pending (R2832).
+    #[test]
+    fn concrete_rejects_a_subscript_call() {
+        use super::super::scope::tests::subscript;
+        let refused = |found: &[String]| {
+            found.iter().any(|finding| {
+                finding.contains("keeps the subscript `index.get` of `S.__getitem__`")
+                    && finding.contains("which elaboration names as the call of its accessor")
+            })
+        };
+        let found = concrete_findings_of(subscript(Ty::int(), Ty::int()));
+        assert!(refused(&found), "{found:?}");
+        let storage = MirInstr::Index {
+            dest: Reg(1),
+            base: Reg(0),
+            index: Reg(0),
+            call: None,
+            intrinsic: Some(crate::mir::MirIntrinsicSubscript::TupleStorage),
+        };
+        let found = concrete_findings_of(storage);
+        assert!(
+            !found
+                .iter()
+                .any(|finding| finding.contains("keeps the subscript")),
+            "{found:?}"
+        );
     }
 
     /// An instantiated value argument is closed in an instance.

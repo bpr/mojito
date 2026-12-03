@@ -3278,6 +3278,57 @@ fn a_subscript_names_the_accessor_without_its_unused_receiver() {
     assert_eq!(reads, [1, 1], "each read calls the accessor with its index");
 }
 
+/// A subscript is the call of its accessor, as upstream's `a[i]` is the
+/// `kgen.call` of `__getitem__`: a read, a multi-index read, and a store
+/// each become the `call` of the accessor's instance, the receiver its
+/// operand 0 and the indexes, then a store's value, after it.
+#[test]
+fn a_subscript_is_the_receiver_call_of_its_accessor() {
+    let source = "struct G(Copyable, Movable):\n\
+     \x20   var base: Int\n\
+     \x20   def __init__(out self, base: Int):\n\
+     \x20       self.base = base\n\
+     \x20   @no_inline\n\
+     \x20   def __getitem__(self, i: Int) -> Int:\n\
+     \x20       return self.base + i\n\
+     \x20   @no_inline\n\
+     \x20   def __getitem__(self, i: Int, j: Int) -> Int:\n\
+     \x20       return self.base + i * j\n\
+     \x20   @no_inline\n\
+     \x20   def __setitem__(mut self, i: Int, v: Int):\n\
+     \x20       self.base = i + v\n\
+     def main() raises:\n\
+     \x20   var g = G(1)\n\
+     \x20   g[2] = 3\n\
+     \x20   print(g[4], g[5, 6])\n";
+    let specialized = specialized_with_removed(source, &[]).expect("specialize");
+    assert_eq!(
+        mojito_mir::mir::verify::verify_concrete(&specialized.program),
+        Vec::<String>::new()
+    );
+    let calls = instructions(&function(&specialized, "main").body)
+        .into_iter()
+        .filter_map(|instruction| match instruction {
+            MirInstr::Call { args, .. } => ["__getitem__", "__setitem__"]
+                .into_iter()
+                .find_map(|method| called_method(instruction, method))
+                .map(|callee| (callee.split('$').next().map(str::to_string), args.len())),
+            MirInstr::Index { call: Some(_), .. }
+            | MirInstr::MultiIndex { .. }
+            | MirInstr::MultiSet { .. } => Some((None, usize::MAX)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        calls,
+        [
+            (Some("G.__setitem__".to_string()), 3),
+            (Some("G.__getitem__".to_string()), 2),
+            (Some("G.__getitem__".to_string()), 3),
+        ]
+    );
+}
+
 /// `print`'s library body calls `write_to`, a call the elaborator
 /// rewrites, so display reaches the generator that removed `n`: one
 /// reduced instance over a layout that reads no `n`, never one per `n`.

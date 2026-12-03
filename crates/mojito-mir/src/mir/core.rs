@@ -149,6 +149,10 @@ pub enum Meaning {
     /// A drop naming no destructor, which runs code chosen by its operand's
     /// type.
     ByType,
+    /// An `index.get` naming no accessor: an element read of
+    /// compiler-private pack storage. A subscript naming its accessor is
+    /// that accessor's `call`.
+    Storage,
 }
 
 impl Meaning {
@@ -161,6 +165,7 @@ impl Meaning {
                 MirInstr::VariantTake { checked: true, .. }
                     | MirInstr::VariantReplace { checked: true, .. }
             ),
+            Self::Storage => matches!(instruction, MirInstr::Index { call: None, .. }),
             Self::ByType => matches!(
                 instruction,
                 MirInstr::DropVar {
@@ -487,18 +492,11 @@ pub static PENDING_OPS: &[PendingOp] = &[
         "R2830",
         fixed(Effects::WRITES),
     ),
-    pending("index.get", Meaning::Every, "R2731", fixed(Effects::ANY)),
-    pending("index.multi", Meaning::Every, "R2731", fixed(Effects::ANY)),
-    pending(
-        "index.multi_set",
-        Meaning::Every,
-        "R2731",
-        fixed(Effects::ANY),
-    ),
-    pending("tuple.make", Meaning::Every, "R2731", fixed(Effects::ANY)),
+    pending("index.get", Meaning::Storage, "R2832", fixed(Effects::ANY)),
+    pending("tuple.make", Meaning::Every, "R2197", fixed(Effects::ANY)),
     // Upstream's `lit.ref.pack.create`, which `LowerLIT` makes a
     // `kgen.struct.create` of the elements' `!kgen.pointer`s.
-    pending("lit.ref.pack.create", Meaning::Every, "R2731", pure()),
+    pending("lit.ref.pack.create", Meaning::Every, "R2832", pure()),
     pending("iter.init", Meaning::Every, "R2732", fixed(Effects::ANY)),
     pending(
         "iter.has_next",

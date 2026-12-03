@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2832**.
+Next free ID: **R2834**.
 
 ## Ordered Work
 
@@ -253,33 +253,40 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2731 A subscript and a tuple literal reach the backends as ops of
-  their own**
+- [ ] **R2832 Concrete MIR builds and reads a `!lit.ref.pack` with ops of
+  its own, where upstream's `LowerLIT` leaves `kgen.struct.create` and
+  `kgen.struct.extract`**
 
-  `index.get` (4,669 in 483 fixtures), `index.multi`, and
-  `index.multi_set` are `__getitem__` and `__setitem__` calls or reads of
-  compiler-private storage. `tuple.make` (515 in 114) builds what
-  `struct.create` builds.
-  - The lever, in concrete MIR:
-    - a recorded subscript call becomes that `call`;
-    - a `TupleStorage` read (1,260 of a 161-fixture sample's, all of a
-      `!lit.ref.pack`) becomes `struct.extract` at a constant index;
-    - a `VariadicStorage` read calls `VariadicList.__getitem__`;
-    - `tuple.make` becomes `struct.create`;
-    - `lit.ref.pack.create` becomes the `struct.create` of its elements'
-      `!kgen.pointer`s, as upstream's `LowerLIT` lowers it (338 of a
-      409-fixture sample hold one, R2724's census).
-  - Sites: `mono/specializer.rs` (3 each), `spread.rs` (2 `Index`, 5
-    `MakeTuple`); `vm/exec.rs` (4 arms); Pliron `lower/subscripts.rs`,
-    `instr.rs` (3), `support.rs` (5), `lib.rs` (2).
-  - The five ops leave `mir/core.rs`'s pending list.
-  - The VM's subscript-only `method_call`, `MethodInvocation`, and
-    `Prog::{runtime_method_name, keyed_struct_member}` go with them.
-  - `dead-argument-elimination` then drops an unused receiver, as
-    upstream's `DeadArgumentElimination` does: lift its slot-0 exclusion
-    (`dead_arguments.rs`).
-  - Depends on R2730, since a subscript call becomes the `call` that
-    slice gives method calls.
+  `lit.ref.pack.create` and the `index.get` storage read of one
+  (`MirIntrinsicSubscript::TupleStorage`) stay pending in `mir/core.rs`,
+  because MIR's `struct.create` builds only a declared struct and MIR has
+  no positional extract of a literal struct. Upstream lowers the pack to a
+  `!kgen.struct` of `!kgen.pointer`s and `lit.ref.pack.extract` to
+  `kgen.struct.extract`.
+  - Probe: `lit.ref.pack.create`, 1,156 in R2731's 165-fixture census
+    (every 12th `assets/ok` fixture); every call of a `*args: *Ts`
+    callee builds one (`assets/ok/variadic_pack_read_collector_destroy_order.mojo`).
+  - Probe: a `TupleStorage` `index.get` of a `!lit.ref.pack`, 1,046 in the
+    same census, each a `Ref` read at a constant index:
+    `VariadicPack.__getitem_param__`'s `lit.ref.pack.extract`
+    (`mir/lower_expr/mlir_op.rs::lower_kgen_struct_extract`).
+  - Probe: a `TupleStorage` read of a literal `Tuple`, `kgen.struct.extract`
+    of an LLVM intrinsic's struct result
+    (`assets/ok/llvm_intrinsic_deinterleave.mojo`), and `spread.rs`'s
+    element reads; none survived to concrete MIR in the census.
+  - Probe: a `VariadicStorage` read (`mir/facts.rs::intrinsic_index_dispatch`
+    over a `TyKind::VariadicPack`); none in the census, so it may already
+    be dead.
+  - The lever: `struct.create` admits a literal struct (`TyKind::Tuple`,
+    and a `TyKind::LitRefPack` as the struct of its pointers
+    `types::ref_pack_pointers` names) in the verifier, the VM, and Pliron,
+    whose `lower_ref_pack_create` already lays it out so. A positional
+    extract op (upstream's `kgen.struct.extract`) reads element *i* at a
+    closed index. `lower-lit` rewrites the pack's create and reads into
+    them.
+  - The `index.get` and `lit.ref.pack.create` pending rows go, with the
+    VM's `index_value` arm and Pliron's `lower/subscripts.rs`.
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R2831 The elaborator keeps the call of an instance method's value
@@ -431,8 +438,9 @@ slice.
     for F").
   - Depends on R2725, R2726, R2727, R2728, R2729, R2730, R2731, R2732,
     R2733, R2734, R2735, R2736, and R2737, the slices that empty the list,
-    R2622, which removes the `uninit.*` ops, and R2830, which removes
-    `consume.var`.
+    R2622, which removes the `uninit.*` ops, R2830, which removes
+    `consume.var`, R2832, which removes `lit.ref.pack.create` and the
+    storage `index.get`, and R2197, which removes `tuple.make`.
   - Model: Opus, Not Planned.
 
 - [ ] **R2074 `stack-reuse` counts a `ref.make` of a slot as an escape**
@@ -10891,6 +10899,11 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   elements, and the call builds a `tuple.make` of the moved values, where
   the pin types it `VariadicPack[..., is_owned=True, *Ts]` over slots the
   call moves each argument into.
+  - Probe: concrete MIR's `tuple.make`, still pending in `mir/core.rs`:
+    365 in R2731's 165-fixture census, every one `Tuple`-typed, from tuple
+    displays (`Tuple.__init__(var *args)`), empty owned packs
+    (`assets/ok/os_path_functions.mojo`), and `sroa`'s collector rule,
+    which writes one after elaboration too. The row goes with this entry.
   - Lever: `variadic_collector_type`'s owned arms return
     `bound_variadic_pack_type(.., true)` and `variadic_pack_type(.., true)`.
     `build_collector`'s owned branch (`call_defaults.rs`) builds through

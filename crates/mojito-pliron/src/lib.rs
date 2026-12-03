@@ -982,20 +982,11 @@ impl<'p> CallEdges<'p, '_> {
     }
 
     /// The edges of an instruction that names its targets as symbols: a
-    /// subscript, a closure, a constant function, and the
+    /// closure, a constant function, and the
     /// constructors and destructors a copy, a move, a store, or a destroy
     /// names.
     fn lifecycle_edges(&mut self, instr: &'p MirInstr) {
         match instr {
-            // Subscript instructions carry their checker-selected (and
-            // mono-retargeted) targets on the instruction.
-            MirInstr::Index {
-                call: Some(call), ..
-            }
-            | MirInstr::MultiIndex {
-                call: Some(call), ..
-            } => self.push_named(&call.target),
-            MirInstr::MultiSet { call, .. } => self.push_named(&call.target),
             // A retained callable names its lifted body on the
             // instruction; the per-target thunk calls it, so the body
             // must be declared and compiled even when every invocation
