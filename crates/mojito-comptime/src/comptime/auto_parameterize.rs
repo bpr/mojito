@@ -236,14 +236,17 @@ impl<'a> Declared<'a> {
             .iter()
             .map(|parameter| parameter.is_erased_origin_param(type_params))
             .collect();
-        for (parameter, erased) in type_params.iter_mut().zip(erased) {
+        let mut implicit_origins = Vec::new();
+        for (index, (parameter, erased)) in type_params.iter_mut().zip(erased).enumerate() {
             if erased || parameter.callable_bound.is_some() || parameter.origin_mutability.is_some()
             {
                 continue;
             }
-            match (&mut parameter.value_type, parameter.bounds.as_slice()) {
+            let mut implicit = Vec::new();
+            let bound = match (&mut parameter.value_type, parameter.bounds.as_slice()) {
                 (Some(annotation), _) => {
-                    self.rebind(annotation, &parameter.name, &in_scope, &mut binders);
+                    self.rebind(annotation, &parameter.name, &in_scope, &mut implicit);
+                    parameter.value_type.as_ref()
                 }
                 (
                     None,
@@ -255,9 +258,21 @@ impl<'a> Declared<'a> {
                     ],
                 ) => {
                     parameter.value_type =
-                        self.bind(spelled, &parameter.name, &in_scope, &mut binders, span);
+                        self.bind(spelled, &parameter.name, &in_scope, &mut implicit, span);
+                    parameter.value_type.as_ref()
                 }
-                _ => {}
+                _ => None,
+            };
+            // An origin binder's implicit binders (`o.mut`, `o._mlir_origin`
+            // of an alias-typed `[o: O]`) sit just ahead of it, as
+            // upstream's do; any other parameter's join the argument ones.
+            if bound
+                .and_then(applied_name)
+                .is_some_and(|(name, _)| name == LangItem::Origin.linked())
+            {
+                implicit_origins.push((index, implicit));
+            } else {
+                binders.extend(implicit);
             }
         }
         if let Some(annotation) = receiver.annotation {
@@ -289,6 +304,7 @@ impl<'a> Declared<'a> {
                 span,
             );
         }
+        place_implicit_origins(type_params, implicit_origins);
         let at = type_params
             .iter()
             .take_while(|parameter| parameter.infer_only)
@@ -397,6 +413,15 @@ impl<'a> Declared<'a> {
                             let binder = auto_binder_name(&sibling.name, owner);
                             binders.push(binder_for(sibling, &binder, &arguments, span));
                             arguments.insert(sibling.name.clone(), identifier(&binder, span));
+                        }
+                        // The raw origin the struct's implicit
+                        // `_mlir_origin` binder holds is the argument's too.
+                        if let Some(raw) = raw_origin_sibling(parameter, declared)
+                            && !arguments.contains_key(&raw.name)
+                        {
+                            let binder = auto_binder_name(&raw.name, owner);
+                            binders.push(binder_for(raw, &binder, &arguments, span));
+                            arguments.insert(raw.name.clone(), identifier(&binder, span));
                         }
                         let binder = auto_binder_name(&parameter.name, owner);
                         binders.push(binder_for(parameter, &binder, &arguments, span));
@@ -757,6 +782,57 @@ fn mutability_sibling<'p>(
     declared
         .iter()
         .find(|sibling| sibling.infer_only && &sibling.name == name)
+}
+
+/// Insert each origin binder's `implicit` binders, `(index, binders)` in
+/// parameter order, into `type_params`: after the declaration's own
+/// infer-only parameters, though never after the binder at `index`, as
+/// upstream inserts them (`[m: Bool, //, o: O, q: O]` declares `m`, `o`'s,
+/// `q`'s, then `o` and `q`).
+fn place_implicit_origins(
+    type_params: &mut Vec<TypeParam>,
+    implicit_origins: Vec<(usize, Vec<TypeParam>)>,
+) {
+    let boundary = type_params
+        .iter()
+        .take_while(|parameter| parameter.infer_only)
+        .count();
+    let mut at_boundary = Vec::new();
+    for (index, implicit) in implicit_origins.into_iter().rev() {
+        if index < boundary {
+            type_params.splice(index..index, implicit);
+        } else {
+            at_boundary.splice(0..0, implicit);
+        }
+    }
+    let boundary = type_params
+        .iter()
+        .take_while(|parameter| parameter.infer_only)
+        .count();
+    type_params.splice(boundary..boundary, at_boundary);
+}
+
+/// The implicit `_mlir_origin` binder among `declared` that origin
+/// parameter `parameter`'s type names (`$_mlir_origin_o` of `o:
+/// Origin[mut=$mut_o, _mlir_origin=$_mlir_origin_o]`).
+fn raw_origin_sibling<'p>(
+    parameter: &TypeParam,
+    declared: &'p [TypeParam],
+) -> Option<&'p TypeParam> {
+    let (_, args) = parameter.value_type.as_ref()?.bracket_application()?;
+    let raw = args.iter().find_map(|argument| match argument {
+        ParamArg::Named { name, value } if name == "_mlir_origin" => match value.as_ref() {
+            ParamArg::Value(Expr {
+                kind: ExprKind::Identifier(raw),
+                ..
+            }) => Some(raw.clone()),
+            _ => None,
+        },
+        _ => None,
+    })?;
+    declared
+        .iter()
+        .find(|sibling| sibling.infer_only && sibling.name == raw)
 }
 
 fn hole(argument: &ParamArg) -> Option<Unbound> {

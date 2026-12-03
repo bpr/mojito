@@ -1080,10 +1080,24 @@ impl Checker {
                 );
             }
         }
+        // The raw sibling its `_mlir_origin` names is an origin binder too,
+        // declared ahead of it.
+        let raw: Vec<ParamDecl> = params[..index]
+            .iter()
+            .enumerate()
+            .filter(|(_, sibling)| names_raw_origin(param, &sibling.name))
+            .filter_map(|(slot, sibling)| {
+                self.origin_binder_decl(sibling, slot, ParamId::new("$origin_binder", slot))
+                    .ok()
+                    .flatten()
+            })
+            .collect();
+        let outer = self.classifying_param_decls.replace(raw);
         let decl = self
             .origin_binder_decl(param, index, ParamId::new("$origin_binder", index))
             .ok()
             .flatten();
+        self.classifying_param_decls.replace(outer);
         self.pop_param_scope();
         // Leave no dead value level behind: a caller writing into the
         // innermost value scope writes into its own.
@@ -1336,15 +1350,18 @@ impl Checker {
             // a `read` collector, the only `VariadicPack` one, binds `False`.
             Origin::Param(id) if id.is_pack_binder() => Some(Mutability::Immutable),
             // A sibling of the list being classified is declared already.
-            Origin::Param(id) => self
-                .classifying_param_decls
-                .borrow()
-                .iter()
-                .find(|decl| matches!(decl, ParamDecl::Origin { origin, .. } if origin == id))
-                .cloned()
-                .or_else(|| self.origin_binder_at(&self.enclosing_type_params, id.0 as usize))
-                .filter(|decl| !decl.is_origin_set())
-                .map(|decl| origin_binder_mutability(&decl, *id)),
+            Origin::Param(id) => {
+                let sibling = self
+                    .classifying_param_decls
+                    .borrow()
+                    .iter()
+                    .find(|decl| matches!(decl, ParamDecl::Origin { origin, .. } if origin == id))
+                    .cloned();
+                sibling
+                    .or_else(|| self.origin_binder_at(&self.enclosing_type_params, id.0 as usize))
+                    .filter(|decl| !decl.is_origin_set())
+                    .map(|decl| origin_binder_mutability(&decl, *id))
+            }
             Origin::Unbound => None,
         }
     }
@@ -3310,4 +3327,29 @@ fn check_origin_mutability_argument(
         });
     }
     Ok(())
+}
+
+/// Whether origin binder `param`'s type names `raw` as its `_mlir_origin`
+/// (`o: Origin[mut=m, _mlir_origin=r]`, the implicit `$_mlir_origin_o`).
+fn names_raw_origin(param: &mojito_ast::ast::TypeParam, raw: &str) -> bool {
+    param
+        .value_type
+        .as_ref()
+        .and_then(Expr::bracket_application)
+        .is_some_and(|(_, args)| {
+            args.iter().any(|argument| {
+                matches!(
+                    argument,
+                    mojito_ast::ast::ParamArg::Named { name, value }
+                        if name == "_mlir_origin"
+                            && matches!(
+                                value.as_ref(),
+                                mojito_ast::ast::ParamArg::Value(Expr {
+                                    kind: ExprKind::Identifier(named),
+                                    ..
+                                }) if named == raw
+                            )
+                )
+            })
+        })
 }

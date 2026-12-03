@@ -219,7 +219,7 @@ pub(super) fn type_parameter(decl: &ParamDecl) -> Option<Ty> {
 /// `Self` type while its body is checked: a type parameter as `TyKind::Param`, a
 /// value parameter as a reference to its declaration.
 pub(super) fn params_as_args(decls: &[ParamDecl]) -> Vec<TyArg> {
-    decls.iter().map(ParamDecl::own_argument).collect()
+    ParamDecl::self_arguments(decls)
 }
 
 /// The reference to the value binder `decl` typed `ty`, at the meta-type its

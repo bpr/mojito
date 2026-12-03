@@ -80,7 +80,7 @@ impl Checker {
                         });
                     let name = self.static_string_of(name.map_err(param_error)?)?;
                     self.record_reflection_value(expr, &self.param_context.argument_node(name));
-                    Ok(Some(static_string_ty()))
+                    Ok(Some(static_string_ty(self)))
                 }
                 Some(_) => Err(TypeError::NotComptime(
                     "a reflected field type is not a runtime value; construct it, or use it in \
@@ -369,7 +369,7 @@ impl Checker {
                     "reflect[T].name() needs StringSpan's '_kgen' initializer".to_string(),
                 )
             })?;
-        let static_string = static_string_ty();
+        let static_string = static_string_ty(self);
         Ok(self.param_context.apply(
             &mojito_symbol::symbol::qualified_method_symbol(
                 owner,
@@ -919,14 +919,21 @@ fn reflection_value_ty(
     }
 }
 
-/// `StaticString`, `StringSpan[ImmStaticOrigin]`.
-fn static_string_ty() -> Ty {
+/// `StaticString`, `StringSpan[ImmStaticOrigin]`: every origin binder of
+/// `StringSpan`'s declared list at the static origin, its implicit
+/// `_mlir_origin` included, and its `mut` the immutable one.
+fn static_string_ty(checker: &Checker) -> Ty {
+    let params = checker
+        .structs
+        .get(LangItem::StringSpan.linked())
+        .map_or(&[][..], |info| info.params.as_slice());
+    let origins = params
+        .iter()
+        .filter(|decl| decl.is_origin())
+        .map(|_| mojito_types::origin::Origin::Static);
     Ty::new(TyKind::Struct(
         SymbolRef::from(LangItem::StringSpan),
-        vec![
-            mojito_types::types::TyArg::value(mojito_types::ct::CtValue::Bool(false)),
-            mojito_types::types::TyArg::Origin(mojito_types::origin::Origin::Static),
-        ],
+        ParamDecl::place_origins(params, Vec::new(), origins),
     ))
 }
 

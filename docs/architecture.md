@@ -2445,7 +2445,9 @@ binder's mutability in place (`Checker::declared_call_arguments`; a raw
 binder a sibling's declared `_mlir_origin=` names, as an alias-typed
 `[o: O]`'s implicit `$_mlir_origin_o`, takes that sibling's origin,
 `ParamDecl::raw_origin_source`, as upstream infers it from `o`'s type), a
-construction's struct origins from the instance it builds, an implicit
+construction's struct origins from the instance it builds (a struct's raw
+binder at its sibling's origin there too, and in every placed instance and
+`Self`, `ParamDecl::place_raw_origins`), an implicit
 conversion's struct prefix from the instance its constructor builds (its
 refined `out self` under the own solution, a view source's place,
 `Checker::conversion_constructed`), a converted default's the application

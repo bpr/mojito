@@ -1148,9 +1148,10 @@ impl Checker {
             // origin's `mut=` is an ordinary scalar value binder below.
             // Instances and calls infer both from places rather than binding
             // them by position ([`ParamDecl::is_argument_binder`]).
-            if let Some(origin) =
-                self.origin_binder_decl(tp, enclosing + index, binder_id(decls.len()))?
-            {
+            let outer = self.classifying_param_decls.replace(decls.clone());
+            let origin = self.origin_binder_decl(tp, enclosing + index, binder_id(decls.len()));
+            self.classifying_param_decls.replace(outer);
+            if let Some(origin) = origin? {
                 decls.push(origin);
                 continue;
             }

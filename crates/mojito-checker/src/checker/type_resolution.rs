@@ -1236,6 +1236,23 @@ impl Checker {
             if !param.infer_only {
                 continue;
             }
+            // A raw origin binder holds its sibling's origin.
+            let raw_source = (0..params.len()).find_map(|candidate| {
+                match self.origin_binder_at(params, candidate)? {
+                    ParamDecl::Origin {
+                        mlir_origin: Some(raw),
+                        ..
+                    } if raw.0 as usize == index => match slots.get(candidate)? {
+                        Some(origin @ TyArg::Origin(_)) => Some(origin.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                }
+            });
+            if let Some(origin) = raw_source {
+                slots[index] = Some(origin);
+                continue;
+            }
             let governed = (0..params.len()).find_map(|candidate| {
                 match self.origin_binder_at(params, candidate)? {
                     ParamDecl::Origin {

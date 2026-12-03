@@ -4087,6 +4087,16 @@ impl ParamDecl {
         )
     }
 
+    /// Whether this is the raw `!lit.origin` binder a sibling origin binder
+    /// among `decls` names as its `_mlir_origin` (the implicit
+    /// `$_mlir_origin_o` ahead of `o: ImmOrigin`): like a `mut=` binder, it
+    /// holds what its sibling's origin decides, never an argument of its
+    /// own ([`Self::raw_origin_source`]).
+    pub fn is_raw_origin_binder(&self, decls: &[Self]) -> bool {
+        matches!(self, Self::Origin { lit: true, origin, .. }
+            if Self::raw_origin_source(decls, *origin).is_some())
+    }
+
     /// Whether this is the `Bool` binder a sibling origin binder among
     /// `decls` names as its mutability (`mut: Bool, //, o: Origin[mut=mut]`).
     pub fn is_origin_mutability_binder(&self, decls: &[Self]) -> bool {
@@ -4277,6 +4287,7 @@ impl ParamDecl {
                 }
             })
             .collect();
+        Self::place_raw_origins(decls, &mut placed);
         for (index, decl) in decls.iter().enumerate() {
             if !decl.is_origin_mutability_binder(decls) {
                 continue;
@@ -4298,6 +4309,29 @@ impl ParamDecl {
             placed[index] = mutability(decl, &governed);
         }
         placed
+    }
+
+    /// Give each raw origin binder of `decls` ([`Self::is_raw_origin_binder`])
+    /// the origin its sibling holds in `arguments`, one per declared
+    /// binder, as upstream infers `o._mlir_origin` from `o`.
+    pub fn place_raw_origins(decls: &[Self], arguments: &mut [TyArg]) {
+        if arguments.len() != decls.len() {
+            return;
+        }
+        for (index, decl) in decls.iter().enumerate() {
+            let Self::Origin { origin: raw, .. } = decl else {
+                continue;
+            };
+            if !decl.is_raw_origin_binder(decls) {
+                continue;
+            }
+            let source = decls.iter().position(|candidate| {
+                matches!(candidate, Self::Origin { mlir_origin: Some(named), .. } if named == raw)
+            });
+            if let Some(TyArg::Origin(origin)) = source.and_then(|source| arguments.get(source)) {
+                arguments[index] = TyArg::Origin(origin.clone());
+            }
+        }
     }
 
     /// [`Self::place_origins_with`] under [`Self::static_mutability_slot`]:
@@ -4924,9 +4958,12 @@ impl ParamDecl {
 
     /// The arguments of the declaration declaring `decls` at its own
     /// parameters, upstream's `Self`: each binder by [`Self::own_argument`],
-    /// an origin's `mut=` binder among them.
+    /// an origin's `mut=` binder among them, and a raw origin binder at the
+    /// origin its sibling holds ([`Self::place_raw_origins`]).
     pub fn self_arguments(decls: &[Self]) -> Vec<TyArg> {
-        decls.iter().map(Self::own_argument).collect()
+        let mut arguments: Vec<TyArg> = decls.iter().map(Self::own_argument).collect();
+        Self::place_raw_origins(decls, &mut arguments);
+        arguments
     }
 
     /// The argument this binder contributes to its declaration's own `Self`

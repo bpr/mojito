@@ -8,6 +8,19 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A struct's or method's origin binder typed by an alias of the unapplied
+  `Origin` (`[o: O]` over `comptime O = Origin`), or spelled with its raw
+  sibling (`o: Origin[mut=m, _mlir_origin=r]`), now checks and runs, as at
+  the pin. Its implicit `mut` and `_mlir_origin` binders sit just ahead of
+  it, after the list's own infer-only parameters, and every instance holds
+  the raw binder at the origin its sibling binds, so
+  `reflect[type_of(B[origin_of(x)]())].name()` prints `B[True, {}, {}]`.
+  Both shapes failed with "type mismatch for value passed to
+  '_mlir_origin' of 'Origin'" (R2371). `StaticString`'s checked type is now
+  built from `StringSpan`'s declared list. A binder spelled `Origin`,
+  `ImmOrigin`, or `Origin[mut=m]` still declares no implicit binder
+  (R2816).
+
 - A struct's member types no longer wait for another struct's: the
   checker's types phase deferred a struct whose member read a struct
   still being typed until after the signatures phase, while upstream emits a

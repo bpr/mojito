@@ -278,11 +278,6 @@ spelling that runs, given beside it.
   sibling is "not a compile-time constant here". Spell the binders at the
   call. A local alias with an origin hole runs, through an indirect call
   where the pin calls directly (formerly R2641, R2642).
-- A struct's or method's origin binder typed by an alias of bare `Origin`
-  (`o: O` over `comptime O = Origin`), or spelled `Origin[mut=m,
-  _mlir_origin=r]`, is a type mismatch at its declaration. Spell `o:
-  Origin[mut=m]` with its `m`. A free function's binder of either shape runs
-  (formerly R2645).
 - An origin binder with a default (`[o: ImmOrigin = ImmutAnyOrigin]`) is
   refused at its declaration as unsupported (formerly R2648).
 - A static method does not bind its struct's origin binders from its

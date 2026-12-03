@@ -776,8 +776,18 @@ impl Checker {
     ) -> Result<Ty, TypeError> {
         let arguments = match self.structs.get(name) {
             Some(info) => {
-                let bound =
+                let mut bound =
                     bindings.bind_origins(info.origin_decls().map(|(id, _)| id), &bracket.origins);
+                // A raw origin binder holds the origin its sibling binds.
+                let decls: Vec<ParamDecl> =
+                    info.origin_decls().map(|(_, decl)| decl.clone()).collect();
+                let mut placed: Vec<TyArg> = bound.iter().cloned().map(TyArg::Origin).collect();
+                ParamDecl::place_raw_origins(&decls, &mut placed);
+                for (origin, placed) in bound.iter_mut().zip(placed) {
+                    if let TyArg::Origin(placed) = placed {
+                        *origin = placed;
+                    }
+                }
                 let origin_bound = |id: OriginParamId| {
                     bound
                         .iter()

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2814**.
+Next free ID: **R2817**.
 
 ## Ordered Work
 
@@ -3156,7 +3156,7 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   argument computed by applying a comptime alias or member"), where the
   pin prints `1` for `first(l)[0]`.
   - The alias binder `origin` declares no implicit `_mlir_origin` binder
-    (R2371), so its value's type is `Origin[mut, Projected(Param(own),
+    (R2816), so its value's type is `Origin[mut, Projected(Param(own),
     …)]` over `Origin`'s own `_mlir_origin`. An application binds no
     origin into it.
   - `Checker::applies_origin_generator` (`origins/binders.rs`) rejects
@@ -3172,7 +3172,7 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Probe: `l.append(2)` before the use is "use of invalidated interior
     reference 'l["element"]'" at the pin, which also needs R2807.
   - Found while landing R2803 (2026-12-02).
-  - Depends on R2371, R2807.
+  - Depends on R2816, R2807.
   - Model: Fable, Not Planned.
 
 - [ ] **R2384 A named origin whose `mut` is symbolic is rejected**
@@ -7471,7 +7471,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `TyKind::Struct` carries, and Mojito's `Span` declares no
     `address_space`.
   - The pin's second `{}` beside an origin is the binder's implicit
-    `_mlir_origin` binder (R2371). A variadic type pack already spells as
+    `_mlir_origin` binder (R2816). A variadic type pack already spells as
     the pin's `<unprintable>, {}` (`Tuple`, `Variant`).
   - Probe: `_unqualified_type_name[StaticString]()` prints
     `StringSpan[ImmStaticOrigin]`, where the pin prints `StringSpan[{}, {}]`
@@ -10141,11 +10141,11 @@ retained on purpose and re-probed rather than fixed; they are listed in
   since `_mlir_origin` is unbound.
   - A type annotation's unbound `_mlir_origin` slot is silently
     `Origin::Unbound`; rejecting it outside a binder annotation needs
-    R2371's implicit binder, or every `v: ImmOrigin` argument would be
+    R2816's implicit binder, or every `v: ImmOrigin` argument would be
     rejected too.
   - Probe: the line above.
   - Found while landing R2344 (2026-11-19).
-  - Depends on R2371.
+  - Depends on R2816.
   - Model: Opus, Not Planned.
 
 - [ ] **R2441 A pointer alias's `_` origin is an unsafe-any origin, where
@@ -10495,7 +10495,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     environment binds no binder to it (`TyArg::value_expr`), the
     elaborator passes it through unbound (`substitute_arg`), and
     `ParamExpr::leaves_open` counts it as open.
-  - Depends on R2371, R2376, R570.
+  - Depends on R2816, R2376, R570.
   - Model: Fable, Not Planned.
 
 - [ ] **R867 A conditional's literal arm reaches its carrier
@@ -11322,19 +11322,77 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2371 A binder typed by an `Origin` with an unbound `_mlir_origin`
+- [ ] **R2814 A `mut=` binder's governing origin is the first origin
+  binder naming it, which an implicit `_mlir_origin` binder ahead of its
+  origin also does**
+
+  Upstream's `Span[mut: Bool, //, T, origin: Origin[mut=mut]]` declares
+  `[mut, origin._mlir_origin, //, T, origin]`, and both the raw binder
+  (`LITOrigin[mut]`) and `origin` name `mut`; Mojito finds a `mut=`
+  binder's origin by the first `ParamDecl::Origin` whose mutability is
+  `Binder(mut)`, so the raw binder answers.
+  - Lever: a helper that finds the governing origin while skipping
+    `ParamDecl::is_raw_origin_binder`, used by every search (`rg -n
+    "OriginMutability::Binder\(binder\)" crates`, about 38 sites, plus the
+    AST-level ones over `origin_binder_at` in `checker/generics.rs` and
+    `type_resolution.rs`).
+  - `ParamDecl::place_origins_with` already places the raw binders before
+    it reads them.
+  - Probe: with R2816's prototype enabled, the bundled library stops
+    packaging at `std.math.polynomial.polynomial_evaluate` ("failed to
+    infer parameter 'mut'").
+  - Found while landing R2371's checker half (2026-12-02).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2815 `VariadicList` and `VariadicPack` applications the MIR
+  builds spell a fixed argument list, not the declared one**
+
+  `build_variadic_list` (`mir/variadics.rs`) writes `VariadicList.__init__`'s
+  compile-time arguments as six literals, and `variadic_list_type` and the
+  `VariadicPack` builder (`mojito-types/src/types.rs`) build the instance
+  by position, so neither follows the declaration when its list changes.
+  - Once R2816 declares the implicit `_mlir_origin` binders, the struct's
+    `origin` and the constructor's `container_origin: ImmOrigin` each gain
+    one, and the call carries 6 of 7 arguments ("call of
+    'VariadicList.__init__' carries 6 of its 7 compile-time arguments").
+  - Lever: build both from the declared list with
+    `ParamDecl::place_origins`, as `static_string_ty` (`checker/reflection.rs`)
+    now builds `StaticString`.
+  - Probe: R2816's prototype with `VariadicList` and `VariadicPack` not
+    exempted; every `*args` call in the library fails MIR verification.
+  - Found while landing R2371's checker half (2026-12-02).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2816 A binder typed by an `Origin` with an unbound `_mlir_origin`
   declares no implicit `_mlir_origin` binder**
 
   `reflect[type_of(S[origin_of(x)]())].name()` over `struct S[o:
   ImmOrigin]` prints `S[{}]`, where the pin prints `S[{}, {}]`: upstream
   auto-parameterizes the binder's infer-only `_mlir_origin` into an
   implicit binder ahead of `o`.
+  - An alias-typed `[o: O]` (`comptime O = Origin`) already declares it,
+    and its instances bind it (`assets/ok/origin_alias_binder_struct_instance.mojo`);
+    what remains is `auto_parameterize` treating every origin binder the
+    same way.
+  - Prototype (2026-12-02): in `parameterize_with_receiver`, bind an
+    erased origin binder's `Origin` spelling (`Origin[mut=e]` from
+    `origin_mutability`, a bare `Origin`, or `ImmOrigin`/`MutOrigin`
+    expanded through a hole-free alias application) as the alias-typed
+    path does, and give an argument's `$origin_x` binder its own raw
+    binder the same way.
+  - With that, the library packages and the probes below print the pin's
+    lines once `Pointer`, `VariadicList`, and `VariadicPack` are exempted
+    and `ParamDecl::self_arguments` holds a raw binder at its sibling's
+    origin. Without that last step, a pattern's derived raw slot and
+    `Self`'s own raw binder bind one origin binder twice ("arguments bind
+    conflicting origins for parameter 'iterable_origin'", `_SpanIter`).
+  - Every MIR golden and snapshot that spells a `Span`, `StringSpan`, or
+    other origin-parametric instance gains a slot; update them in the
+    same session.
   - With a bare `o: Origin`, both `mut` and `_mlir_origin` are
     auto-parameterized, so the pin prints `S[True, {}, {}]`.
-  - `ParamDecl::place_origins_with` and the pre-check `auto_parameterize`
-    (R2396) are where the implicit binder enters.
-  - Landing it unblocks R2396, which retires the pre-check origin
-    spelling.
   - Probe: `U[origin_of(x), Int]` over `struct U[o: ImmOrigin, T:
     AnyType]` prints `U[{}, SIMD[DType.int, 1]]`; the pin prints `U[{},
     {}, SIMD[DType.int, 1]]`.
@@ -11342,14 +11400,21 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Probe: `def f[m: Bool, o: Origin[mut=m]]` (`m` not infer-only) is
     accepted, where the pin rejects it ("inferred parameter of type
     'LITOrigin[m]' cannot depend on non-inferred parameter 'm'"): the
-    implicit `_mlir_origin` binder is upstream's reason.
+    implicit `_mlir_origin` binder is upstream's reason, and a check that
+    an infer-only binder names no later explicit one has to come with it.
   - Probe: `def __init__(v: P[_]) -> P[mut=False, _mlir_origin=
     v._mlir_origin, n=v.n + 1]` over `struct P[mut: Bool, _mlir_origin:
     _lit_origin_type_of_mut[mut], //, n: Int]`: `P[_]` declares no own
     `_mlir_origin` binder, so the result's origin is unbound and
-    `print(d.mut)` is "'mut' is not a compile-time constant here".
-  - Found while planning R2369 (2026-11-19).
-  - Depends on R2370.
+    `print(d.mut)` is "Undefined variable 'mut'"; the pin prints `False`.
+  - Probe: `assets/ok/method_origin_binder_argument.mojo` fails at HEAD
+    (`e6e0074f8`): `S().first(Span(l))` over a method `first[T, o:
+    Origin](self, s: Span[T, o])` is "no overload matches". The same
+    method over `o: ImmOrigin`, and the same bare binder on a free
+    function, both run; re-check it once the bare binder declares its
+    implicit binders.
+  - `Pointer`'s own list stays exempt until R2501.
+  - Depends on R2814, R2815.
   - Model: Fable, Not Planned.
 
 - [ ] **R2501 Above the MIR waist a pointer's copies, loans, and origin
@@ -11397,6 +11462,10 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     already rewritten it.
   - Decide whether pointer instance symbols change (`mojito-symbol`), and
     plan the package bump if they do.
+  - Probe: `Pointer`'s own `origin: Origin[mut=mut]` declares no implicit
+    `_mlir_origin` binder (R2816), since `POINTER_PARAMS` and
+    `Ty::pointer_from_lit_ref` fix its four slots; the pin prints
+    `std.memory.pointer.Pointer[True, {}, SIMD[DType.int, 1], {}, 0]`.
   - The mut-to-imm coercion is `coerces`'s pointer arm today; the struct
     arm rejects it without the declared implicit `__init__` (R2443).
   - Depends on R2487, R2513, R2443.

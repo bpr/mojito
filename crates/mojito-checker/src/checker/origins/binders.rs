@@ -1004,7 +1004,23 @@ impl Checker {
         };
         let own = self.callable_type_params.borrow().last().cloned();
         own.and_then(|own| find(&own))
+            .or_else(|| self.classifying_origin_sibling(name))
             .or_else(|| find(&self.enclosing_type_params))
+    }
+
+    /// The origin binder `name` among the siblings classified so far of the
+    /// list being classified ([`Checker::classifying_param_decls`]), with
+    /// its index: `o: Origin[mut=m, _mlir_origin=r]` reads the raw `r`
+    /// declared before it.
+    fn classifying_origin_sibling(&self, name: &str) -> Option<(u32, ParamDecl)> {
+        self.classifying_param_decls
+            .borrow()
+            .iter()
+            .find(|decl| decl.name() == name && decl.is_origin() && !decl.is_origin_set())
+            .and_then(|decl| match decl {
+                ParamDecl::Origin { origin, .. } => Some((origin.0, decl.clone())),
+                _ => None,
+            })
     }
 
     /// The in-scope `OriginSet` binder `name`, which
