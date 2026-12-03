@@ -279,16 +279,6 @@ impl<'a> Node<'a> {
         }
     }
 
-    /// Whether this is a slice literal ([`CheckedOp::SliceLiteral`]).
-    pub(super) const fn is_slice_literal(self) -> bool {
-        matches!(self.op(), CheckedOp::SliceLiteral { .. })
-    }
-
-    /// The slice literal a one-index subscript's index is, when it is one.
-    pub(super) fn slice_index(self) -> Option<Self> {
-        self.index().filter(|index| index.is_slice_literal())
-    }
-
     /// The callee of an invocation.
     pub(super) fn callee(self) -> Option<Self> {
         match self.op() {

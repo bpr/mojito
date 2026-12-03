@@ -69,6 +69,104 @@ impl Checker {
         Some(self.initializer_list_construction(expression, args, kwargs, expected))
     }
 
+    /// The construction `expected(entries...)` an initializer list or a
+    /// slice literal stands for: a type parameter's own construction, a
+    /// pack element's (`Self.Ts[i]()` / `Ts[i]()` over the element's pack
+    /// and index), the closed type's spelling applied to the entries, or
+    /// else the construction of the type itself
+    /// ([`Self::instance_construction`]). The entries keep their
+    /// identities; the construction and the spelled arguments take ones
+    /// derived from the sugar's.
+    pub(super) fn initializer_list_construction(
+        &self,
+        expression: &Expr,
+        args: Vec<Expr>,
+        kwargs: Vec<KwArg>,
+        expected: &Ty,
+    ) -> Result<Expr, TypeError> {
+        let unspellable = || {
+            TypeError::Unsupported(format!(
+                "cannot emit initializer list for '{expected}': the type has no construction \
+                 to spell"
+            ))
+        };
+        let kind = match expected.kind() {
+            TyKind::Param { binder, .. } => ExprKind::Call {
+                name: binder.name.to_string(),
+                param_args: Vec::new(),
+                args,
+                kwargs,
+            },
+            TyKind::Dependent(dependent)
+                if let Some((list, index)) = dependent.pack_element()
+                    && let Some(reference) = list.as_decl_ref() =>
+            {
+                let pack = reference.name.trim_start_matches('*').to_string();
+                let index = pack_index_expression(index, expression.span)
+                    .or_else(|| self.comptime_alias_spelling(index, expression.span))
+                    .ok_or_else(unspellable)?;
+                let own = ParamDecl::type_pack_list(&self.self_decls, &pack).is_some();
+                let callee = if own {
+                    ExprKind::Member {
+                        object: Box::new(Expr::new(
+                            ExprKind::Identifier("Self".to_string()),
+                            expression.span,
+                        )),
+                        field: pack,
+                    }
+                } else {
+                    ExprKind::Identifier(pack)
+                };
+                // The callee is spelled under identities derived from the
+                // sugar's, so every check of the sugar names one callee.
+                let mut callee = Expr::new(callee, expression.span);
+                callee.source.clone_from(&expression.source);
+                mojito_ast::visit::walk_expr_mut(
+                    &mut mojito_ast::visit::DerivedIdentities {
+                        parent: mojito_common::token::SyntaxId::derived(
+                            expression.syntax_id,
+                            PACK_ELEMENT_CALLEE_ORDINAL,
+                        ),
+                        next: 0,
+                    },
+                    &mut callee,
+                );
+                ExprKind::Invoke {
+                    callee: Box::new(callee),
+                    param_args: vec![mojito_ast::ast::ParamArg::Value(index)],
+                    args,
+                    kwargs,
+                }
+            }
+            // An origin argument has no source spelling of its own: the
+            // construction binds it against the instance.
+            struct_ty
+                if let Some((_, arguments)) = struct_ty.as_non_pointer_struct()
+                    && arguments
+                        .iter()
+                        .any(|argument| matches!(argument, TyArg::Origin(_))) =>
+            {
+                return self
+                    .instance_construction(expression, expected, args, kwargs)
+                    .ok_or_else(unspellable);
+            }
+            _ => match mojito_types::ct::source_call_head(expected, expression.span) {
+                Some((name, param_args)) => ExprKind::Call {
+                    name,
+                    param_args,
+                    args,
+                    kwargs,
+                },
+                None => {
+                    return self
+                        .instance_construction(expression, expected, args, kwargs)
+                        .ok_or_else(unspellable);
+                }
+            },
+        };
+        Ok(derived_construction(expression, kind))
+    }
+
     /// Bind the local `comptime name = value` as a type alias of `ty`: the
     /// name denotes the type wherever a type is read, and a call of it
     /// constructs `value` ([`Self::infer_type_alias_read`]).
@@ -1048,103 +1146,6 @@ impl Checker {
         let ty = self.infer(&spelled)?;
         self.record_spelled_construction(expression, spelled, &ty)?;
         Ok(ty)
-    }
-
-    /// The construction `expected(entries...)` an initializer list stands
-    /// for: a type parameter's own construction, a pack element's
-    /// (`Self.Ts[i]()` / `Ts[i]()` over the element's pack and index), the
-    /// closed type's spelling applied to the entries, or else the
-    /// construction of the type itself ([`Self::instance_construction`]).
-    /// The entries keep their identities; the construction and the spelled
-    /// arguments take ones derived from the brace.
-    fn initializer_list_construction(
-        &self,
-        expression: &Expr,
-        args: Vec<Expr>,
-        kwargs: Vec<KwArg>,
-        expected: &Ty,
-    ) -> Result<Expr, TypeError> {
-        let unspellable = || {
-            TypeError::Unsupported(format!(
-                "cannot emit initializer list for '{expected}': the type has no construction \
-                 to spell"
-            ))
-        };
-        let kind = match expected.kind() {
-            TyKind::Param { binder, .. } => ExprKind::Call {
-                name: binder.name.to_string(),
-                param_args: Vec::new(),
-                args,
-                kwargs,
-            },
-            TyKind::Dependent(dependent)
-                if let Some((list, index)) = dependent.pack_element()
-                    && let Some(reference) = list.as_decl_ref() =>
-            {
-                let pack = reference.name.trim_start_matches('*').to_string();
-                let index = pack_index_expression(index, expression.span)
-                    .or_else(|| self.comptime_alias_spelling(index, expression.span))
-                    .ok_or_else(unspellable)?;
-                let own = ParamDecl::type_pack_list(&self.self_decls, &pack).is_some();
-                let callee = if own {
-                    ExprKind::Member {
-                        object: Box::new(Expr::new(
-                            ExprKind::Identifier("Self".to_string()),
-                            expression.span,
-                        )),
-                        field: pack,
-                    }
-                } else {
-                    ExprKind::Identifier(pack)
-                };
-                // The callee is spelled under identities derived from the
-                // sugar's, so every check of the sugar names one callee.
-                let mut callee = Expr::new(callee, expression.span);
-                callee.source.clone_from(&expression.source);
-                mojito_ast::visit::walk_expr_mut(
-                    &mut mojito_ast::visit::DerivedIdentities {
-                        parent: mojito_common::token::SyntaxId::derived(
-                            expression.syntax_id,
-                            PACK_ELEMENT_CALLEE_ORDINAL,
-                        ),
-                        next: 0,
-                    },
-                    &mut callee,
-                );
-                ExprKind::Invoke {
-                    callee: Box::new(callee),
-                    param_args: vec![mojito_ast::ast::ParamArg::Value(index)],
-                    args,
-                    kwargs,
-                }
-            }
-            // An origin argument has no source spelling of its own: the
-            // construction binds it against the instance.
-            struct_ty
-                if let Some((_, arguments)) = struct_ty.as_non_pointer_struct()
-                    && arguments
-                        .iter()
-                        .any(|argument| matches!(argument, TyArg::Origin(_))) =>
-            {
-                return self
-                    .instance_construction(expression, expected, args, kwargs)
-                    .ok_or_else(unspellable);
-            }
-            _ => match mojito_types::ct::source_call_head(expected, expression.span) {
-                Some((name, param_args)) => ExprKind::Call {
-                    name,
-                    param_args,
-                    args,
-                    kwargs,
-                },
-                None => {
-                    return self
-                        .instance_construction(expression, expected, args, kwargs)
-                        .ok_or_else(unspellable);
-                }
-            },
-        };
-        Ok(derived_construction(expression, kind))
     }
 
     /// A read of the binder of `ty`, a type parameter in scope: `Self.T`

@@ -37,7 +37,7 @@
 #
 # The 2026-11-15 re-pin (`1.3.0.dev2026111316`) takes `map`'s function as a
 # run-time argument, so `map[f](l)` has no candidate (`ledgered`, R2810).
-# swept-count	2020
+# swept-count	2021
 fixture	family	first-error
 assets/ok/dict_hasher_forwarding.mojo	hasher-protocol	error: 'LoudHasher' does not implement all requirements for 'Hasher'
 assets/ok/dtype_value_member_argument.mojo	ledgered	error: parameter 'op' has '_BinaryMathOp' type, but value has type 'StringLiteral["pow"]'

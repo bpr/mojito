@@ -12,9 +12,8 @@ use mojito_checked::checked::{
 use mojito_types::types::TyKind;
 
 /// One lowered subscript operand, with the source occurrence it was
-/// evaluated from when a checked expression is that source (a slice
-/// literal built from bounds is none).
-pub(super) type SubscriptOperand = (Option<SourceSpan>, MirSubscriptArg);
+/// evaluated from.
+pub(super) type SubscriptOperand = (SourceSpan, MirSubscriptArg);
 
 /// `place` followed by a [`Proj::Rebind`] step to `dest`, unless it is
 /// already at `dest` ([`Node::rebound_place`]).
@@ -1289,7 +1288,7 @@ impl<'a> Flatten<'a> {
                 value: argument.operand.as_ref().and_then(|source| {
                     operands
                         .iter()
-                        .find(|(evaluated, _)| evaluated.as_ref() == Some(source))
+                        .find(|(evaluated, _)| evaluated == source)
                         .map(|(_, MirSubscriptArg::Index(register))| *register)
                 }),
                 expr: None,
@@ -1589,9 +1588,7 @@ impl<'a> Flatten<'a> {
             // A view-typed subscript result (a Span sub-slice or a
             // StringSpan keyword slice) inherits its receiver's loans.
             CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }
-                if node.slice_index().is_some()
-                    || !matches!(node.op(), CheckedOp::Index { .. })
-                    || node.borrows_view_result() =>
+                if !matches!(node.op(), CheckedOp::Index { .. }) || node.borrows_view_result() =>
             {
                 if let Some(object) = node.object()
                     && node.borrows_view_result()

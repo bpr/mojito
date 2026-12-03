@@ -729,13 +729,7 @@ impl<'a> Flatten<'a> {
             CheckedOp::Index { .. } if let Some(contract) = node.type_keyed_accessor_call() => {
                 self.type_keyed_accessor_read(node, node.object()?, contract)
             }
-            // `object[lower:upper:step]` → the selected `__getitem__`'s
-            // result over the slice literal's value.
-            CheckedOp::Index { .. } if let Some(literal) = node.slice_index() => {
-                self.slice_expr(node, node.object()?, literal)
-            }
             CheckedOp::Index { .. } => self.index_expr(node, node.object()?, node.index()?),
-            CheckedOp::SliceLiteral { .. } => self.slice_literal_expr(node),
             CheckedOp::MultiIndex { args, .. } => self.multi_index_expr(node, node.object()?, args),
             // `reflect[T].field_ref[idx](s)` is its reference into `s`.
             CheckedOp::FieldRef { .. } => self.reference_handle(node),
@@ -753,6 +747,7 @@ impl<'a> Flatten<'a> {
             CheckedOp::InitializerList { .. } => {
                 self.display_without_plan(node, "an initializer list")
             }
+            CheckedOp::SliceLiteral { .. } => self.display_without_plan(node, "a slice literal"),
             CheckedOp::Comprehension {
                 clauses,
                 key,

@@ -2806,9 +2806,9 @@ impl Checker {
     /// bound ([`Self::contract_selection`]). `Self(...)` in a struct's
     /// member is the construction of the instance `Self` is bound to, the
     /// struct over its own parameters, and a slice subscript is its
-    /// receiver's `__getitem__` of the initializer call its slice literal
-    /// emits ([`Self::slice_literal_spelling`]), which is syntax no node
-    /// holds, so it is selected inside an evaluation.
+    /// receiver's `__getitem__` of the construction its slice literal is
+    /// spelled as ([`Self::spelled_construction`]), selected inside an
+    /// evaluation.
     fn selected_application(&self, expr: &Expr) -> Option<Selected<'_>> {
         match &expr.kind {
             ExprKind::Index { index, .. } if index.is_slice_literal() => {
@@ -2836,7 +2836,7 @@ impl Checker {
             ExprKind::Index { object, index } if index.is_slice_literal() => {
                 let (_, instance, receiver) = self.applied_receiver(object, "__getitem__")?;
                 self.run_time_type(expr)?;
-                slice_spelling = vec![self.slice_literal_spelling(index)?];
+                slice_spelling = vec![self.spelled_construction(index)?];
                 (Some(instance), receiver, &slice_spelling, &no_kwargs)
             }
             // A subscript (`l[0]`, `(2, 1)[0]`) is its getter's application

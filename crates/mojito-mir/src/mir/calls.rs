@@ -1497,6 +1497,81 @@ impl<'a> Flatten<'a> {
         value
     }
 
+    /// A subscript's index operand `lowered`, evaluated once for the
+    /// argument `source` of both `accessors` (a getter and its setter, or a
+    /// lone getter): a temporary either takes by address is held in one
+    /// slot, whose address each then passes ([`Self::address_index_operand`]),
+    /// as upstream passes the one temporary's `!lit.ref` to both.
+    pub(super) fn hold_shared_temporary(
+        &mut self,
+        location: SourceSpan,
+        accessors: [Option<&mojito_checked::checked::CheckedCallContract>; 2],
+        source: mojito_checked::checked::CheckedCallArgumentSource,
+        lowered: (Reg, Option<MirPlace>),
+    ) -> (Reg, Option<MirPlace>) {
+        let (register, None) = lowered else {
+            return lowered;
+        };
+        let Some(ty) = self.f.reg_types.get(&register.0).cloned() else {
+            return lowered;
+        };
+        let by_address = |contract: &mojito_checked::checked::CheckedCallContract| {
+            OperandBinding::of_argument(contract, source)
+                == Some(OperandBinding::Read { by_address: true })
+                && contract
+                    .arguments
+                    .iter()
+                    .find(|argument| argument.source == source)
+                    .is_some_and(|argument| {
+                        addressed_operand(&ty, &argument.parameter_ty).is_none()
+                    })
+        };
+        if !accessors.into_iter().flatten().any(by_address) {
+            return lowered;
+        }
+        self.materialize_in_slot(location, register, ty)
+    }
+
+    /// The index operand `index` an accessor bound by `contract` passes at
+    /// `source`: the address of its place, or of the hidden slot a
+    /// temporary is bound to, when the call takes it by address, as
+    /// upstream's accessor `lit.call` takes the index's `!lit.ref`.
+    /// `place` is the storage `index` was read from, if any.
+    pub(super) fn address_index_operand(
+        &mut self,
+        location: SourceSpan,
+        contract: &mojito_checked::checked::CheckedCallContract,
+        source: mojito_checked::checked::CheckedCallArgumentSource,
+        (index, place): (Reg, Option<&MirPlace>),
+    ) -> Reg {
+        if OperandBinding::of_argument(contract, source)
+            != Some(OperandBinding::Read { by_address: true })
+        {
+            return index;
+        }
+        let Some(ty) = self.f.reg_types.get(&index.0).cloned() else {
+            return index;
+        };
+        let addressed = contract
+            .arguments
+            .iter()
+            .find(|argument| argument.source == source)
+            .is_some_and(|argument| addressed_operand(&ty, &argument.parameter_ty).is_some());
+        if addressed {
+            return index;
+        }
+        let lowered = match place {
+            Some(place) => (index, Some(place.clone())),
+            None => self.materialize_in_slot(location.clone(), index, ty),
+        };
+        self.address_lowered_operand(
+            location,
+            lowered,
+            mojito_types::origin::Mutability::Immutable,
+        )
+        .0
+    }
+
     /// A whole pack spread into a callee's collector (`show(*args)`,
     /// `show(*args^)`): the caller's collector, loaded as its value, as
     /// upstream passes a register-passable `read` (its elements borrowed

@@ -208,8 +208,7 @@ impl Checker {
                 let actual = self.infer_with_expected(expression, declared, true)?;
                 let expected = declared;
                 let binds = if expression.is_slice_literal() {
-                    self.slice_literal_binding(expression, expected, true)?
-                        .is_some()
+                    self.slice_literal_binding(expression, expected)?.is_some()
                 } else {
                     self.has_index_normalization(expression, expected)
                         || self.record_implicit_conversion(expression, &actual, expected)?
@@ -509,7 +508,7 @@ impl Checker {
             // that is.
             let literal = expression.is_slice_literal();
             let binds = if literal {
-                self.slice_literal_binding(expression, &params[index], false)?
+                self.slice_literal_binding(expression, &params[index])?
                     .is_some()
             } else {
                 self.has_index_normalization(expression, &params[index])

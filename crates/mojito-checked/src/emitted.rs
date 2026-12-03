@@ -193,6 +193,7 @@ const fn substituted(op: &CheckedOp) -> bool {
             | CheckedOp::Invoke { .. }
             | CheckedOp::Index { .. }
             | CheckedOp::MultiIndex { .. }
+            | CheckedOp::SliceLiteral { .. }
             | CheckedOp::Int(_)
             | CheckedOp::Float(_)
             | CheckedOp::Bool(_)

@@ -216,8 +216,6 @@ impl Ops<'_> {
                 lower: self.optional(lower.as_deref())?,
                 upper: self.optional(upper.as_deref())?,
                 step: self.optional(step.as_deref())?,
-                result: ResultConvention::Direct,
-                literal: None,
             },
             ExprKind::MultiIndex { object, args } => CheckedOp::MultiIndex {
                 object: self.expr(object)?,

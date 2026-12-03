@@ -1839,9 +1839,10 @@ fn parameterized_explicit_destroy_receiver_consumes_its_place() {
 
 #[test]
 fn memory_only_slice_literal_is_read_from_its_call_result_slot() {
-    // A `ContiguousSlice` is memory-only, so the literal a subscript binds
-    // to it, positional or keyword, lives in a call-result slot the
-    // subscript reads in place, as upstream's `__call_result_tmp__`.
+    // A `ContiguousSlice` is memory-only, so the construction a slice
+    // literal bound to it is spelled as, positional or keyword, lives in a
+    // call-result slot the subscript reads in place, as upstream's
+    // `__call_result_tmp__`.
     let source = "def main():\n    var xs: List[Int] = [0, 1, 2, 3]\n    print(len(xs[1:3]))\n    var e = StringSpan(\"xyz\")\n    print(e[byte=1:3])\n";
     let compiled = Compiler::default()
         .with_pre_elaboration(false)
@@ -1857,12 +1858,22 @@ fn memory_only_slice_literal_is_read_from_its_call_result_slot() {
     let addresses = mojito::mir::operand_addresses(main, &compiled.elaborated_mir().declarations);
     let subscripts = nested_instructions(&main.body)
         .into_iter()
-        .filter(|instruction| matches!(instruction, MirInstr::MultiIndex { .. }))
-        .map(|instruction| addresses.operands(instruction).positional)
+        .filter_map(|instruction| match instruction {
+            MirInstr::Index { call: Some(_), .. } => Some(addresses.operands(instruction).index),
+            MirInstr::MultiIndex { .. } => Some(
+                addresses
+                    .operands(instruction)
+                    .positional
+                    .first()
+                    .copied()
+                    .flatten(),
+            ),
+            _ => None,
+        })
         .collect::<Vec<_>>();
     assert_eq!(subscripts.len(), 2, "{main:#?}");
-    assert!(slot_place(subscripts[0][0]), "{main:#?}");
-    assert!(slot_place(subscripts[1][0]), "{main:#?}");
+    assert!(slot_place(subscripts[0]), "{main:#?}");
+    assert!(slot_place(subscripts[1]), "{main:#?}");
 }
 
 #[test]

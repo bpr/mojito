@@ -8,6 +8,19 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A slice literal is now checked as the construction it stands for,
+  `T(lower, upper, stride, __slice_literal__=None)` at its bound parameter's
+  type, as upstream's `SliceLiteralNode` emits it, and that call reaches
+  MIR in the literal's place, so a slice operand lowers like any index and
+  each omitted operand's `Optional[Int]` lives in a `__call_result_tmp__`.
+  A sliced value `__getitem__` result used as a mutable place
+  (`s[0:2].bump()`, `bump(s[1:])`, `g[0, 1:].x = 5`) is now written back
+  through `__setitem__`, as at the pin, and an augmented store or
+  write-back holds a memory-only temporary index both accessors take by
+  address in one slot, so `c[k] += 1` over a `read` key of a memory-only
+  type no longer fails MIR verification. The package format moves to
+  `mojito-package 323` (R2781, R1627).
+
 - A type's closed value argument and a struct's closed associated member
   now keep their declared type, as upstream's typed attribute does, where
   they were remade typed by the value alone. A trait at `VariadicPack`'s

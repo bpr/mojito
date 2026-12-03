@@ -1634,6 +1634,13 @@ node no longer encodes an `adjustments` attribute, which is gone with
 `SemanticAdjustment`. The text is unchanged; the package format moves to
 `mojito-package 322` (R2783).
 
+A checked slice literal is a sugar the seal replaces by the construction
+the check spelled for it, `T(lower, upper, stride,
+__slice_literal__=None)`, so `CheckedOp::SliceLiteral` keeps only its
+operands and `CheckedSliceLiteral` and `OmittedSliceOperand` are gone. The
+text is unchanged; the package format moves to `mojito-package 323`
+(R2781).
+
 Schema 1.247 writes a binder no argument decides as its declaration
 reference, `ct_expr(param_decl_ref { … })`, as upstream's undecided
 parameter is its `#kgen.param.decl.ref`, where it was a `ct_deferred`

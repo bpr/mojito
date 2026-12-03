@@ -91,7 +91,7 @@ struct AugmentedSubscriptOperand {
     source: mojito_checked::checked::CheckedCallArgumentSource,
     argument: MirSubscriptArg,
     place: Option<MirPlace>,
-    span: Option<SourceSpan>,
+    span: SourceSpan,
     keyword: bool,
 }
 
@@ -811,11 +811,6 @@ impl<'a> Flatten<'a> {
         let plan = target.subscript_store()?;
         let bracket = match target.op() {
             CheckedOp::MultiIndex { args, .. } => Some(args.clone()),
-            CheckedOp::Index { .. } if let Some(literal) = target.slice_index() => {
-                Some(vec![mojito_checked::checked::CheckedSubscriptArg::Index(
-                    literal.id(),
-                )])
-            }
             _ => None,
         };
         if let Some(source) = bracket {
@@ -851,7 +846,7 @@ impl<'a> Flatten<'a> {
         );
         let mut getter_call = self.mir_subscript_call_contract(
             plan.getter.clone(),
-            &[(Some(index.location()), MirSubscriptArg::Index(getter_index))],
+            &[(index.location(), MirSubscriptArg::Index(getter_index))],
             target.location(),
         );
         self.convert_raised(
@@ -904,11 +899,6 @@ impl<'a> Flatten<'a> {
         };
         match target.op() {
             CheckedOp::Index { .. }
-                if let Some((object, literal)) = target.object().zip(target.slice_index()) =>
-            {
-                self.lower_augmented_slice(&store, object, literal);
-            }
-            CheckedOp::Index { .. }
                 if let Some((object, index)) = target.object().zip(target.index()) =>
             {
                 self.lower_augmented_index(&store, object, index);
@@ -954,7 +944,13 @@ impl<'a> Flatten<'a> {
             || plan.setter.as_ref().is_some_and(|setter| {
                 Self::checked_call_source_requires_place(setter, index_source)
             });
-        let (raw_index, index_place) = self.lower_augmented_argument_source(index, retain_index);
+        let lowered = self.lower_augmented_argument_source(index, retain_index);
+        let (raw_index, index_place) = self.hold_shared_temporary(
+            index.location(),
+            [Some(&plan.getter), plan.setter.as_ref()],
+            index_source,
+            lowered,
+        );
 
         if plan.setter.is_none() {
             let adjusted = self.apply_checked_call_value_adjustments(
@@ -974,7 +970,7 @@ impl<'a> Flatten<'a> {
             );
             let mut getter_call = self.mir_subscript_call_contract(
                 plan.getter.clone(),
-                &[(Some(index.location()), MirSubscriptArg::Index(getter_index))],
+                &[(index.location(), MirSubscriptArg::Index(getter_index))],
                 target.location(),
             );
             self.convert_raised(
@@ -1017,7 +1013,7 @@ impl<'a> Flatten<'a> {
         );
         let mut getter_call = self.mir_subscript_call_contract(
             plan.getter.clone(),
-            &[(Some(index.location()), MirSubscriptArg::Index(getter_index))],
+            &[(index.location(), MirSubscriptArg::Index(getter_index))],
             target.location(),
         );
         self.convert_raised(
@@ -1075,7 +1071,7 @@ impl<'a> Flatten<'a> {
         let (value, _) = self.augmented_setter_value(target, setter, value_argument, result);
         let mut setter_call = self.mir_subscript_call_contract(
             setter.clone(),
-            &[(Some(index.location()), MirSubscriptArg::Index(setter_index))],
+            &[(index.location(), MirSubscriptArg::Index(setter_index))],
             target.location(),
         );
         self.convert_raised(
@@ -1088,87 +1084,6 @@ impl<'a> Flatten<'a> {
         self.emit(MirInstr::MultiSet {
             receiver: setter_receiver,
             args: vec![MirSubscriptArg::Index(setter_index)],
-            value,
-            call: Box::new(setter_call),
-        });
-    }
-
-    /// [`Self::lower_augmented_subscript`] for one slice literal,
-    /// `object[a:b:c]`.
-    fn lower_augmented_slice(
-        &mut self,
-        store: &AugmentedStore<'a>,
-        object: Node<'a>,
-        literal: Node<'a>,
-    ) {
-        let AugmentedStore {
-            target,
-            ref plan,
-            rhs: rhs_expression,
-            ..
-        } = *store;
-        let (receiver, receiver_place) = self.lower_call_receiver(object);
-        let (receiver, receiver_place) =
-            self.address_receiver(&plan.getter, object, (receiver, receiver_place));
-        let sliced = self.slice_set_argument(literal);
-        let slice_source = mojito_checked::checked::CheckedCallArgumentSource::Positional(0);
-        let (argument, argument_place) =
-            self.share_augmented_slice(target.location(), plan, slice_source, sliced);
-        let getter_argument = self.augmented_slice_operand(
-            &plan.getter,
-            slice_source,
-            target.location(),
-            (&argument, argument_place.as_ref()),
-        );
-        let mut getter_call =
-            self.mir_subscript_call_contract(plan.getter.clone(), &[], target.location());
-        self.convert_raised(
-            getter_call.raises.as_mut(),
-            target.raise_conversion(),
-            target.location(),
-        );
-        if plan.setter.is_none() {
-            self.emit_checked_call_boundary(&plan.getter, &target.location());
-            let handle = self.fresh_typed(target.location(), None, plan.getter.result_ty.clone());
-            self.emit_slice_read(handle, receiver, getter_argument, Some(getter_call));
-            self.finish_reference_augmented_store(store, handle);
-            return;
-        }
-
-        let rhs = self.lower_augmented_rhs(rhs_expression, store.inplace.as_ref());
-        self.emit_checked_call_boundary(&plan.getter, &target.location());
-        let current = self.fresh_typed(target.location(), None, plan.getter.result_ty.clone());
-        self.emit_slice_read(current, receiver, getter_argument, Some(getter_call));
-        let result = self.apply_augmented_operator(store, current, rhs);
-        let setter = plan
-            .setter
-            .as_ref()
-            .expect("value-returning augmented getter has a setter");
-        let setter_receiver = self.reload_augmented_receiver(
-            setter,
-            (receiver, receiver_place.as_ref()),
-            &plan.getter,
-            object,
-        );
-        let value_argument = mojito_checked::checked::CheckedCallArgumentSource::Keyword(0);
-        let (value, _) = self.augmented_setter_value(target, setter, value_argument, result);
-        let mut setter_call =
-            self.mir_subscript_call_contract(setter.clone(), &[], target.location());
-        self.convert_raised(
-            setter_call.raises.as_mut(),
-            target.raise_conversion(),
-            target.location(),
-        );
-        let setter_argument = self.augmented_slice_operand(
-            setter,
-            slice_source,
-            target.location(),
-            (&argument, argument_place.as_ref()),
-        );
-        self.emit_checked_call_boundary(setter, &target.location());
-        self.emit(MirInstr::MultiSet {
-            receiver: setter_receiver,
-            args: vec![setter_argument],
             value,
             call: Box::new(setter_call),
         });
@@ -1200,8 +1115,8 @@ impl<'a> Flatten<'a> {
         let (receiver, receiver_place) =
             self.address_receiver(&plan.getter, object, (receiver, receiver_place));
         // Each raw operand with its call source, the place it was read from,
-        // the source span of an index (`None` for a slice literal), and the
-        // keyword it is passed under; every source is evaluated once here.
+        // its source span, and the keyword it is passed under; every source
+        // is evaluated once here.
         let mut raw = Vec::with_capacity(source.len());
         let (mut positional, mut keyword) = (0, 0);
         for argument in source {
@@ -1214,27 +1129,20 @@ impl<'a> Flatten<'a> {
                 CheckedCallArgumentSource::Positional(positional - 1)
             };
             let index = Self::subscript_operand(target, argument.value());
-            if index.is_slice_literal() {
-                let sliced = self.slice_set_argument(index);
-                let (argument, place) =
-                    self.share_augmented_slice(target.location(), plan, call_source, sliced);
-                raw.push(AugmentedSubscriptOperand {
-                    source: call_source,
-                    argument,
-                    place,
-                    span: None,
-                    keyword: by_keyword,
-                });
-                continue;
-            }
             let retain_place = Self::checked_call_source_requires_place(&plan.getter, call_source)
                 || Self::checked_call_source_requires_place(setter, call_source);
-            let (register, place) = self.lower_augmented_argument_source(index, retain_place);
+            let lowered = self.lower_augmented_argument_source(index, retain_place);
+            let (register, place) = self.hold_shared_temporary(
+                index.location(),
+                [Some(&plan.getter), Some(setter)],
+                call_source,
+                lowered,
+            );
             raw.push(AugmentedSubscriptOperand {
                 source: call_source,
                 argument: MirSubscriptArg::Index(register),
                 place,
-                span: Some(index.location()),
+                span: index.location(),
                 keyword: by_keyword,
             });
         }
@@ -1245,23 +1153,23 @@ impl<'a> Flatten<'a> {
         let getter_operands = raw
             .iter()
             .map(|operand| {
-                let adapted = match (&operand.span, &operand.argument) {
-                    (None, argument) => self.augmented_slice_operand(
-                        &plan.getter,
-                        operand.source,
-                        target.location(),
-                        (argument, operand.place.as_ref()),
+                let MirSubscriptArg::Index(register) = operand.argument;
+                let adjusted = self.apply_checked_call_value_adjustments(
+                    &plan.getter,
+                    operand.source,
+                    register,
+                    operand.span.clone(),
+                );
+                let adapted = self.address_index_operand(
+                    operand.span.clone(),
+                    &plan.getter,
+                    operand.source,
+                    (
+                        adjusted,
+                        operand.place.as_ref().filter(|_| adjusted == register),
                     ),
-                    (Some(span), MirSubscriptArg::Index(register)) => {
-                        MirSubscriptArg::Index(self.apply_checked_call_value_adjustments(
-                            &plan.getter,
-                            operand.source,
-                            *register,
-                            span.clone(),
-                        ))
-                    }
-                };
-                (operand.span.clone(), adapted)
+                );
+                (operand.span.clone(), MirSubscriptArg::Index(adapted))
             })
             .collect::<Vec<_>>();
         let mut getter_call = self.mir_subscript_call_contract(
@@ -1293,29 +1201,29 @@ impl<'a> Flatten<'a> {
         let setter_operands = raw
             .iter()
             .map(|operand| {
-                let adapted = match (&operand.span, &operand.argument) {
-                    (None, argument) => self.augmented_slice_operand(
-                        setter,
-                        operand.source,
-                        target.location(),
-                        (argument, operand.place.as_ref()),
+                let MirSubscriptArg::Index(register) = operand.argument;
+                let reloaded = self.reload_augmented_source(
+                    register,
+                    &operand.place,
+                    Self::checked_call_source_mutates(&plan.getter, operand.source),
+                    operand.span.clone(),
+                );
+                let adjusted = self.apply_checked_call_value_adjustments(
+                    setter,
+                    operand.source,
+                    reloaded,
+                    operand.span.clone(),
+                );
+                let adapted = self.address_index_operand(
+                    operand.span.clone(),
+                    setter,
+                    operand.source,
+                    (
+                        adjusted,
+                        operand.place.as_ref().filter(|_| adjusted == reloaded),
                     ),
-                    (Some(span), MirSubscriptArg::Index(register)) => {
-                        let reloaded = self.reload_augmented_source(
-                            *register,
-                            &operand.place,
-                            Self::checked_call_source_mutates(&plan.getter, operand.source),
-                            span.clone(),
-                        );
-                        MirSubscriptArg::Index(self.apply_checked_call_value_adjustments(
-                            setter,
-                            operand.source,
-                            reloaded,
-                            span.clone(),
-                        ))
-                    }
-                };
-                (operand.span.clone(), adapted)
+                );
+                (operand.span.clone(), MirSubscriptArg::Index(adapted))
             })
             .collect::<Vec<_>>();
         let value_argument = CheckedCallArgumentSource::Keyword(keyword);
@@ -1337,8 +1245,8 @@ impl<'a> Flatten<'a> {
     }
 
     /// The reference the mutable-reference getter in `plan` returns for the
-    /// bracket `object[source]`, its positional, keyword, and slice
-    /// arguments bound as the getter binds them: every source evaluated
+    /// bracket `object[source]`, its positional and keyword arguments bound
+    /// as the getter binds them: every source evaluated
     /// once, then adapted for the getter, as current Mojo forms the lvalue a
     /// store or an in-place update writes through.
     fn multi_index_reference_handle(
@@ -1353,8 +1261,7 @@ impl<'a> Flatten<'a> {
         let (receiver, receiver_place) = self.lower_call_receiver(object);
         let (receiver, _) = self.address_receiver(getter, object, (receiver, receiver_place));
         // Each raw operand with its call source, the place it was read from,
-        // the source span of an index (`None` for a slice literal), and the
-        // keyword it is passed under.
+        // its source span, and the keyword it is passed under.
         let mut raw = Vec::with_capacity(source.len());
         let (mut positional, mut keyword) = (0, 0);
         for argument in source {
@@ -1367,50 +1274,26 @@ impl<'a> Flatten<'a> {
                 CheckedCallArgumentSource::Positional(positional - 1)
             };
             let index = Self::subscript_operand(target, argument.value());
-            if index.is_slice_literal() {
-                let sliced = self.slice_set_argument(index);
-                let (argument, place) =
-                    self.share_augmented_slice(target.location(), plan, call_source, sliced);
-                raw.push((call_source, argument, place, None, by_keyword));
-                continue;
-            }
             let retain = Self::checked_call_source_requires_place(getter, call_source);
             let (register, place) = self.lower_augmented_argument_source(index, retain);
-            raw.push((
-                call_source,
-                MirSubscriptArg::Index(register),
-                place,
-                Some(index.location()),
-                by_keyword,
-            ));
+            raw.push((call_source, register, place, index.location(), by_keyword));
         }
         let mut args = Vec::new();
         let mut keywords = Vec::new();
         let mut operands = Vec::with_capacity(raw.len());
-        for (call_source, argument, place, span, by_keyword) in raw {
-            let adapted = match span {
-                None => self.augmented_slice_operand(
-                    getter,
-                    call_source,
-                    target.location(),
-                    (&argument, place.as_ref()),
-                ),
-                Some(ref span) => {
-                    let MirSubscriptArg::Index(register) = argument;
-                    let adjusted = self.apply_checked_call_value_adjustments(
-                        getter,
-                        call_source,
-                        register,
-                        span.clone(),
-                    );
-                    MirSubscriptArg::Index(self.address_index_operand(
-                        span.clone(),
-                        getter,
-                        call_source,
-                        (adjusted, place.as_ref().filter(|_| adjusted == register)),
-                    ))
-                }
-            };
+        for (call_source, register, place, span, by_keyword) in raw {
+            let adjusted = self.apply_checked_call_value_adjustments(
+                getter,
+                call_source,
+                register,
+                span.clone(),
+            );
+            let adapted = MirSubscriptArg::Index(self.address_index_operand(
+                span.clone(),
+                getter,
+                call_source,
+                (adjusted, place.as_ref().filter(|_| adjusted == register)),
+            ));
             operands.push((span, adapted.clone()));
             if by_keyword {
                 keywords.push(adapted);
@@ -1861,8 +1744,7 @@ impl<'a> Flatten<'a> {
                 this.converted_store_value(target, value)
             })
         }) else {
-            if target.slice_index().is_some() || matches!(target.op(), CheckedOp::MultiIndex { .. })
-            {
+            if matches!(target.op(), CheckedOp::MultiIndex { .. }) {
                 self.emit(MirInstr::Unsupported(
                     "checked subscript assignment lacks its setter".to_string(),
                 ));
@@ -2097,27 +1979,23 @@ impl<'a> Flatten<'a> {
         {
             return None;
         }
-        let (object, source_arguments) = match target.op() {
-            CheckedOp::Index { .. } if let Some(literal) = target.slice_index() => {
-                (target.object()?, SetArguments::Slice(literal))
-            }
-            CheckedOp::MultiIndex { object, args, .. } => (
-                Self::subscript_operand(target, *object),
-                SetArguments::Multi(args),
-            ),
-            _ => {
+        let (object, source_arguments) =
+            if let CheckedOp::MultiIndex { object, args, .. } = target.op() {
+                (
+                    Self::subscript_operand(target, *object),
+                    SetArguments::Multi(args),
+                )
+            } else {
                 let (object, index) = target
                     .index_operands()
                     .map(|(object, _)| object)
                     .zip(target.index())?;
                 (object, SetArguments::Index(index))
-            }
-        };
+            };
         let (receiver, receiver_place) = self.lower_setup_receiver_with(target, object, |this| {
             this.lower_receiver_value(target, object, false)
         });
         let mut indices = Vec::new();
-        let (mut positional, mut keyword) = (0, 0);
         let mut evaluated = Vec::new();
         let mut kwargs = Vec::new();
         let args = match source_arguments {
@@ -2125,50 +2003,27 @@ impl<'a> Flatten<'a> {
                 self.bind_call_operands(target, 0, &[index], &[]);
                 let (register, _) = self.lower_call_argument(index);
                 indices.push(index);
-                evaluated.push((Some(index.location()), MirSubscriptArg::Index(register)));
+                evaluated.push((index.location(), MirSubscriptArg::Index(register)));
                 vec![MirSubscriptArg::Index(register)]
             }
             SetArguments::Multi(arguments) => {
-                use mojito_checked::checked::CheckedCallArgumentSource;
                 self.bind_subscript_operands(target, arguments, |value| {
                     Self::subscript_operand(target, value)
                 });
                 let mut args = Vec::new();
                 for argument in arguments {
                     let index = Self::subscript_operand(target, argument.value());
-                    let lowered = if index.is_slice_literal() {
-                        let source = if argument.is_keyword() {
-                            CheckedCallArgumentSource::Keyword(keyword)
-                        } else {
-                            CheckedCallArgumentSource::Positional(positional)
-                        };
-                        let sliced = self.slice_set_argument(index);
-                        self.address_subscript_argument(target, source, sliced).0
-                    } else {
-                        let (register, _) = self.lower_call_argument(index);
-                        indices.push(index);
-                        evaluated.push((Some(index.location()), MirSubscriptArg::Index(register)));
-                        MirSubscriptArg::Index(register)
-                    };
+                    let (register, _) = self.lower_call_argument(index);
+                    indices.push(index);
+                    evaluated.push((index.location(), MirSubscriptArg::Index(register)));
                     if argument.is_keyword() {
-                        keyword += 1;
-                        kwargs.push(lowered);
+                        kwargs.push(MirSubscriptArg::Index(register));
                     } else {
-                        positional += 1;
-                        args.push(lowered);
+                        args.push(MirSubscriptArg::Index(register));
                     }
                 }
                 args.append(&mut kwargs);
                 args
-            }
-            SetArguments::Slice(literal) => {
-                let sliced = self.slice_set_argument(literal);
-                let (argument, _) = self.address_subscript_argument(
-                    target,
-                    mojito_checked::checked::CheckedCallArgumentSource::Positional(0),
-                    sliced,
-                );
-                vec![argument]
             }
         };
         let between = between(self);
@@ -2222,122 +2077,6 @@ impl<'a> Flatten<'a> {
         subscript
             .operand_of(id)
             .expect("a subscript argument's node is its operand")
-    }
-
-    /// The subscript argument slice literal `literal` passes, its operands
-    /// and initializer evaluated outside the subscript call's setup, with
-    /// the place it is read from ([`Self::slice_literal_argument`]).
-    fn slice_set_argument(&mut self, literal: Node<'a>) -> (MirSubscriptArg, Option<MirPlace>) {
-        let operands = self.slice_literal_operands(literal, |this, bound| {
-            this.outside_call_setup(|this| this.expr(bound))
-        });
-        self.outside_call_setup(|this| this.slice_literal_argument(literal, operands))
-    }
-
-    /// The slice literal argument `sliced` an augmented store's getter and
-    /// setter in `plan` both bind at `source`, passed as the address of the
-    /// slot it is read from when each call that takes it takes it by
-    /// address, as upstream passes the one temporary's `!lit.ref` to both.
-    fn share_augmented_slice(
-        &mut self,
-        location: SourceSpan,
-        plan: &mojito_checked::checked::CheckedSubscriptStore,
-        source: mojito_checked::checked::CheckedCallArgumentSource,
-        (argument, place): (MirSubscriptArg, Option<MirPlace>),
-    ) -> (MirSubscriptArg, Option<MirPlace>) {
-        let by_address = |contract| {
-            OperandBinding::of_argument(contract, source)
-                == Some(OperandBinding::Read { by_address: true })
-        };
-        if !by_address(&plan.getter)
-            || plan
-                .setter
-                .as_ref()
-                .is_some_and(|setter| !by_address(setter))
-        {
-            return (argument, place);
-        }
-        let MirSubscriptArg::Index(register) = argument;
-        let (register, place) = self.address_lowered_operand(
-            location,
-            (register, place),
-            mojito_types::origin::Mutability::Immutable,
-        );
-        (MirSubscriptArg::Index(register), place)
-    }
-
-    /// The index operand `index` an accessor bound by `contract` passes at
-    /// `source`: the address of its place, or of the hidden slot a
-    /// temporary is bound to, when the call takes it by address, as
-    /// upstream's accessor `lit.call` takes the index's `!lit.ref`.
-    /// `place` is the storage `index` was read from, if any.
-    fn address_index_operand(
-        &mut self,
-        location: SourceSpan,
-        contract: &mojito_checked::checked::CheckedCallContract,
-        source: mojito_checked::checked::CheckedCallArgumentSource,
-        (index, place): (Reg, Option<&MirPlace>),
-    ) -> Reg {
-        if OperandBinding::of_argument(contract, source)
-            != Some(OperandBinding::Read { by_address: true })
-        {
-            return index;
-        }
-        let Some(ty) = self.f.reg_types.get(&index.0).cloned() else {
-            return index;
-        };
-        let addressed = contract
-            .arguments
-            .iter()
-            .find(|argument| argument.source == source)
-            .is_some_and(|argument| addressed_operand(&ty, &argument.parameter_ty).is_some());
-        if addressed {
-            return index;
-        }
-        let lowered = match place {
-            Some(place) => (index, Some(place.clone())),
-            None => self.materialize_in_slot(location.clone(), index, ty),
-        };
-        self.address_lowered_operand(
-            location,
-            lowered,
-            mojito_types::origin::Mutability::Immutable,
-        )
-        .0
-    }
-
-    /// The operand an augmented store's getter or setter, bound by
-    /// `contract`, passes for the slice literal `argument` at `source`
-    /// ([`Self::share_augmented_slice`]): a fresh address of its slot when
-    /// the call takes it by address and the other call took its value.
-    fn augmented_slice_operand(
-        &mut self,
-        contract: &mojito_checked::checked::CheckedCallContract,
-        source: mojito_checked::checked::CheckedCallArgumentSource,
-        location: SourceSpan,
-        (argument, place): (&MirSubscriptArg, Option<&MirPlace>),
-    ) -> MirSubscriptArg {
-        let MirSubscriptArg::Index(register) = argument;
-        match place {
-            Some(place)
-                if OperandBinding::of_argument(contract, source)
-                    == Some(OperandBinding::Read { by_address: true })
-                    && !self.place_holds_reference(place)
-                    && self.place_value_ty(place).is_some_and(|value| {
-                        self.f
-                            .reg_types
-                            .get(&register.0)
-                            .is_none_or(|operand| addressed_operand(operand, value).is_none())
-                    }) =>
-            {
-                MirSubscriptArg::Index(self.place_address(
-                    location,
-                    place,
-                    mojito_types::origin::Mutability::Immutable,
-                ))
-            }
-            _ => argument.clone(),
-        }
     }
 
     /// Like [`place`](Self::place), but returns `None` for a non-place expression
@@ -4468,7 +4207,6 @@ impl<'a> Flatten<'a> {
 #[derive(Clone, Copy)]
 enum SetArguments<'a> {
     Index(Node<'a>),
-    Slice(Node<'a>),
     Multi(&'a [mojito_checked::checked::CheckedSubscriptArg]),
 }
 

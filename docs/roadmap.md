@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2829**.
+Next free ID: **R2830**.
 
 ## Ordered Work
 
@@ -3638,24 +3638,27 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R1627 A sliced value-getter subscript is not written back as a
-  mutable place**
+- [ ] **R2829 An augmented subscript store erases its index operands' own
+  check facts**
 
-  Problem: a subscript with a slice argument, over a value `__getitem__`
-  and a `__setitem__`, used as a mutable place is rejected ("a sliced value
-  '__getitem__' result used as a mutable place is written back through
-  '__setitem__'"), where the pin loads it, modifies it, and stores it back.
-  - Cause: the checker's `record_subscript_write_back`
-    (`checker/indexing.rs`) and `materialize_write_back_place`
-    (`mir/write_back.rs`) take index operands other than a slice literal
-    only; a slice literal's value is built once and shared by both
-    accessors, as the augmented store's `slice_set_argument` and
-    `share_augmented_slice` do, which the write-back does not.
-  - Probe: `s[0:2].bump()` with `__getitem__(self, sl: Slice) -> W` and
-    `__setitem__(mut self, sl: Slice, value: W)`.
-  - Probe: `bump(s[1:])`, a `mut` argument over the same accessors.
-  - Probe: `g[0, 1:].x = 5` over a two-argument getter and setter.
-  - Found while landing R1503 (2026-10-29).
+  `c[Key(1)] += 10` over a value `__getitem__(self, k: Key)` and a
+  `__setitem__` passes the check and fails elaboration ("call names struct
+  `Key`, not the `__init__` its check selected"), where the pin prints the
+  updated element.
+  - Cause: the `AugAssign` check (`checker/statements.rs`) snapshots each
+    index operand's facts (`snapshot_value_adjustments`) before the
+    operand is first checked, then restores that empty snapshot after it
+    selects the getter (`restore_value_adjustments`), which erases the
+    `construction` record the operand's own check made.
+  - A slice literal escapes it: its spelled construction's facts sit at an
+    identity derived from the literal's, which no snapshot names.
+  - Upstream evaluates the index once and passes the one value to both
+    accessors, so no per-accessor state rides the operand.
+  - Lever: snapshot only the adjustments an accessor's selection records
+    on an operand, after the operand's own check.
+  - Probe: `c[Key(1)] += 10` with `@fieldwise_init struct Key(Copyable,
+    Movable): var n: Int` prints `12` at the pin over `x = [1, 2, 3, 4]`.
+  - Found while landing R2781 (2026-12-03).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -10923,7 +10926,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     accessor, whose `idx: Some[Indexer]` `by_address_parameter` takes by
     address.
   - Fix: address the index operand by the accessor's declared verdict, as
-    `Flatten::address_subscript_argument` addresses a slice literal.
+    `Flatten::address_index_operand` addresses an augmented store's.
   - Probe: `mojito check assets/ok/indexer_collection_subscript.mojo`.
   - Found while landing R2324 (2026-11-18); it fails with R2324's rule
     off too.
@@ -10971,35 +10974,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on R606, whose diagnostic spelling through `unqualified_type_name`
     frees `Display` to stay identity text, and R592.
   - Model: Opus, Not Planned.
-
-- [ ] **R2781 A slice literal's initializer call is rebuilt in MIR, not
-  checked as a call**
-
-  A slice literal's checked op carries its `__slice_literal__` initializer
-  as an attribute (`CheckedSliceLiteral`), and MIR builds the call from it
-  (`slice_literal_argument`), where upstream's `SliceLiteralNode::emitIR`
-  emits `T(lower, upper, stride, __slice_literal__=None)` as an ordinary
-  call of its operands.
-  - So the call's operands never take the call-operand path: an omitted
-    operand's `None` has no checked node (`OmittedSliceOperand`), and no
-    converted operand is read from a `__call_result_tmp__`.
-  - The lever: the checker spells the literal as the construction it is
-    (`NodeFacts::spelled_construction`, the call `slice_literal_spelling`
-    already spells for a compile-time position), checked at the bound
-    parameter's type, and the seal hands that call's node over in the
-    literal's place.
-  - `CheckedSliceLiteral`, `OmittedSliceOperand`, `slice_literal_argument`,
-    and MIR's slice-only operand paths (`share_augmented_slice`,
-    `augmented_slice_operand`, `address_subscript_argument`) then go, and a
-    slice operand lowers like any index.
-  - Probe: `xs[::2]` and `xs[1::2]` keep each `Optional.__init__` result
-    in a register a `drop.reg` destroys, where upstream reads it in a
-    `__call_result_tmp__`, as Mojito's own `f(1, None)` over two
-    `Optional[Int]` parameters does (`assets/ok/slice.mojo`,
-    `list_strided_slice_normalizes.mojo`).
-  - Found while landing R1422 (2026-12-01).
-  - Depends on nothing.
-  - Model: Fable, Not Planned.
 
 - [ ] **R1423 MIR wraps each subscript argument in a one-variant
   `MirSubscriptArg`**

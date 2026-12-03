@@ -75,7 +75,13 @@ impl<'a> Flatten<'a> {
                 };
                 let retain = Self::checked_call_source_requires_place(&plan.getter, source)
                     || Self::checked_call_source_requires_place(&plan.setter, source);
-                let (raw, place) = self.lower_augmented_argument_source(node, retain);
+                let lowered = self.lower_augmented_argument_source(node, retain);
+                let (raw, place) = self.hold_shared_temporary(
+                    node.location(),
+                    [Some(&plan.getter), Some(&plan.setter)],
+                    source,
+                    lowered,
+                );
                 WriteBackIndex {
                     node,
                     source,
@@ -88,11 +94,20 @@ impl<'a> Flatten<'a> {
         let operands = indices
             .iter()
             .map(|index| {
-                MirSubscriptArg::Index(self.apply_checked_call_value_adjustments(
+                let adjusted = self.apply_checked_call_value_adjustments(
                     &plan.getter,
                     index.source,
                     index.raw,
                     index.node.location(),
+                );
+                MirSubscriptArg::Index(self.address_index_operand(
+                    index.node.location(),
+                    &plan.getter,
+                    index.source,
+                    (
+                        adjusted,
+                        index.place.as_ref().filter(|_| adjusted == index.raw),
+                    ),
                 ))
             })
             .collect::<Vec<_>>();
@@ -192,14 +207,18 @@ impl<'a> Flatten<'a> {
                 Self::checked_call_source_mutates(&plan.getter, index.source),
                 index.node.location(),
             );
-            operands.push(MirSubscriptArg::Index(
-                self.apply_checked_call_value_adjustments(
-                    setter,
-                    index.source,
-                    raw,
-                    index.node.location(),
-                ),
-            ));
+            let adjusted = self.apply_checked_call_value_adjustments(
+                setter,
+                index.source,
+                raw,
+                index.node.location(),
+            );
+            operands.push(MirSubscriptArg::Index(self.address_index_operand(
+                index.node.location(),
+                setter,
+                index.source,
+                (adjusted, index.place.as_ref().filter(|_| adjusted == raw)),
+            )));
         }
         // The value is the setter's last keyword, after any keyword index.
         let keywords = indices
@@ -237,7 +256,7 @@ fn evaluated_indices(
     indices
         .iter()
         .zip(operands)
-        .map(|(index, operand)| (Some(index.node.location()), operand.clone()))
+        .map(|(index, operand)| (index.node.location(), operand.clone()))
         .collect()
 }
 

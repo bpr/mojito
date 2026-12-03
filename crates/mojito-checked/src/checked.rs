@@ -1511,38 +1511,6 @@ pub struct DictLiteral {
     pub list_constructor: String,
 }
 
-/// A slice literal bound to a subscript parameter of type `T`, its
-/// [`CheckedOp::SliceLiteral`]'s attribute.
-///
-/// Upstream's `T(lower, upper, stride, __slice_literal__=None)`: one call of
-/// `T`'s `__slice_literal__` constructor, an omitted operand passing `None`.
-/// Each written operand carries its own conversion to its parameter,
-/// recorded on its node.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct CheckedSliceLiteral {
-    /// The constructed type, the bound parameter's.
-    pub target: Ty,
-    /// The exact lowered `__init__` overload declaring `__slice_literal__`.
-    pub constructor: String,
-    /// Per operand (lower, upper, stride): `None` when the operand is
-    /// written, or how the omitted operand's `None` reaches its parameter.
-    pub omitted: [Option<OmittedSliceOperand>; 3],
-    /// How the `None` the call passes as `__slice_literal__` reaches its
-    /// parameter.
-    pub marker: OmittedSliceOperand,
-}
-
-/// How the `None` an omitted slice-literal operand or the
-/// `__slice_literal__` marker passes reaches its parameter.
-///
-/// It passes as is to a parameter of `None`'s own type, or through
-/// `conversion`, the `@implicit` constructor building the parameter's type
-/// (`NoneType`, `Optional[Int]`) from it.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct OmittedSliceOperand {
-    pub conversion: Option<(String, Ty)>,
-}
-
 /// One element of a tuple being destructured: how it is read from the
 /// tuple, and, when the target nests a tuple at that position, the plan
 /// for its own elements.
@@ -1959,15 +1927,14 @@ pub enum CheckedOp {
         links: Vec<CheckedCompareLink>,
     },
     /// A slice literal `lower:upper:step`, an operand of its subscript, as
-    /// upstream's `SliceLiteralNode`: `literal` is the initializer of its
-    /// parameter's type it calls, `T(lower, upper, stride,
-    /// __slice_literal__=None)`, and `result` how that call returns.
+    /// upstream's `SliceLiteralNode`. It is sugar: the check spells it as
+    /// the construction of its bound parameter's type `T` it emits,
+    /// `T(lower, upper, stride, __slice_literal__=None)`, and the seal hands
+    /// that call's node over in its place ([`NodeFacts::spelled_construction`]).
     SliceLiteral {
         lower: Option<CheckedNodeId>,
         upper: Option<CheckedNodeId>,
         step: Option<CheckedNodeId>,
-        result: ResultConvention,
-        literal: Option<Box<CheckedSliceLiteral>>,
     },
     /// A multi-argument subscript; `lvalue` as [`CheckedOp::Index`]'s.
     MultiIndex {
@@ -2048,7 +2015,6 @@ impl CheckedOp {
             | Self::Invoke { result, .. }
             | Self::MethodCall { result, .. }
             | Self::Index { result, .. }
-            | Self::SliceLiteral { result, .. }
             | Self::MultiIndex { result, .. }
             | Self::InitializerList { result, .. }
             | Self::Comprehension { result, .. }
@@ -2075,7 +2041,6 @@ impl CheckedOp {
             | Self::Invoke { result, .. }
             | Self::MethodCall { result, .. }
             | Self::Index { result, .. }
-            | Self::SliceLiteral { result, .. }
             | Self::MultiIndex { result, .. }
             | Self::InitializerList { result, .. }
             | Self::Comprehension { result, .. }
@@ -2182,16 +2147,6 @@ impl CheckedOp {
     pub fn with_subscript_lvalue(mut self, accessors: Option<Box<CheckedSubscriptLValue>>) -> Self {
         if let Self::Index { lvalue, .. } | Self::MultiIndex { lvalue, .. } = &mut self {
             *lvalue = accessors;
-        }
-        self
-    }
-
-    /// The slice literal calling the initializer `bound`; any other op
-    /// unchanged.
-    #[must_use]
-    pub fn with_slice_literal(mut self, bound: Option<&CheckedSliceLiteral>) -> Self {
-        if let Self::SliceLiteral { literal, .. } = &mut self {
-            *literal = bound.cloned().map(Box::new);
         }
         self
     }
@@ -2328,9 +2283,9 @@ impl CheckedOp {
                 operands.push(*first);
                 operands.extend(rest.iter().map(|(_, value)| *value));
             }
-            Self::SliceLiteral {
-                lower, upper, step, ..
-            } => operands.extend([lower, upper, step].into_iter().flatten()),
+            Self::SliceLiteral { lower, upper, step } => {
+                operands.extend([lower, upper, step].into_iter().flatten());
+            }
             Self::MultiIndex { object, args, .. } => {
                 operands.push(*object);
                 operands.extend(args.iter().map(CheckedSubscriptArg::value));
@@ -2640,18 +2595,10 @@ impl CheckedOp {
                     .collect(),
                 links: links.clone(),
             },
-            Self::SliceLiteral {
-                lower,
-                upper,
-                step,
-                result,
-                literal,
-            } => Self::SliceLiteral {
+            Self::SliceLiteral { lower, upper, step } => Self::SliceLiteral {
                 lower: optional(map, lower),
                 upper: optional(map, upper),
                 step: optional(map, step),
-                result: *result,
-                literal: literal.clone(),
             },
             Self::MultiIndex {
                 object,
@@ -6451,7 +6398,6 @@ pub(crate) fn expression_node(
         .with_result(result)
         .with_callee(node_callee(facts))
         .with_subscript_lvalue(node_subscript_lvalue(facts))
-        .with_slice_literal(facts.slice_literal.as_deref())
         .with_projected_interior(facts.interior_reference.as_ref());
     CheckedExpr {
         id,
@@ -7102,8 +7048,6 @@ node_facts! {
         call_capture_accesses: Vec<mojito_types::origin::CaptureOrigin>,
         /// See [`CheckedCallee::callable_contract`].
         instantiated_callable_contract: (Ty, Vec<mojito_types::types::TyArg>),
-        /// See [`CheckedOp::SliceLiteral`]'s `literal`.
-        slice_literal: Box<CheckedSliceLiteral>,
         /// See [`CheckedSubscriptLValue::Set`].
         setter_value_keyword: String,
         /// See [`CheckedStmtOp::For`]'s `protocol`.

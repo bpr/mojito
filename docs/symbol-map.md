@@ -256,7 +256,10 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   lowers a subscript whose op carries `CheckedSubscriptLValue::WriteBack` to a place
   (from `place`, `try_place`, `lower_projected_reference_place`,
   `lower_call_receiver`, and a `mut` argument in `lower_call_operand`): the
-  receiver and indices once, then the getter into a call-result temporary,
+  receiver and indices once (a temporary index either accessor takes by
+  address held in one slot, `hold_shared_temporary` in `mir/calls.rs`,
+  beside `address_index_operand`, which the augmented stores share), then
+  the getter into a call-result temporary,
   deferred to the enclosing call's setup (`begin_awaited_setup_read`) when
   the node is one of its operands, and a `PendingWriteBack`.
   `with_write_backs` brackets each call (`call_family`), HIR instruction, and
@@ -499,15 +502,15 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   type while its subscript's overload is selected, `slice_literal_type`;
   `slice_literal_binding` binds it to a
   parameter type through that type's `__slice_literal__` constructor, each
-  viable type at one cost, and `bind_selected_slice_literals` records the
-  selected binding on the literal's own node
-  (`NodeFacts::slice_literal`, a
-  `mojito_checked::checked::CheckedSliceLiteral`, which the seal makes its
-  `CheckedOp::SliceLiteral`'s attribute, with its type and result
-  convention); at
-  a compile-time position `slice_literal_spelling` spells that binding as
-  upstream's `T(lower, upper, stride, __slice_literal__=None)` call, which
-  `selected_application` applies as the receiver's `__getitem__`; a store
+  viable type at one cost (`slice_literal_constructs`), and
+  `bind_selected_slice_literals` spells the literal as the construction
+  upstream's emitter makes, `T(lower, upper, stride,
+  __slice_literal__=None)` (`slice_literal_construction`, through
+  `initializer_list_construction`), checks it at the bound type, and
+  records it as the literal's `NodeFacts::spelled_construction`, whose node
+  the seal hands over in the literal's place; at a compile-time position
+  `selected_application` applies that construction as the receiver's
+  `__getitem__` argument; a store
   through `__setitem__` records `NodeFacts::setter_value_keyword`, the
   subscript op's `CheckedSubscriptLValue::Set`), the
   getter a struct subscript reads through (`Checker::subscript_getter`, a
@@ -2101,10 +2104,9 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `lower_call_operand` retains the place of every other one)
   to its `$call_result_tmp_r` slot (`mir::CALL_RESULT_SLOT`,
   `Flatten::call_result_slot`) right after
-  its producer, in place when a non-raising call made it — as
-  `slice_literal_argument` (`lower_expr/expr_access.rs`) binds a slice
-  literal whose `CheckedOp::SliceLiteral` returns by
-  `ResultConvention::Slot`, handing its subscript the slot's place — and the
+  its producer, in place when a non-raising call made it — as a slice
+  literal's construction returning by `ResultConvention::Slot` is, its
+  subscript reading the slot's place — and the
   consumer readers `read_c`, `take_c`, `operand_c` (by the binding its
   call recorded for the operand: `OperandBinding`, `bind_call_operands`,
   `bind_subscript_operands`, and `bind_operand` read each operand's
@@ -2246,11 +2248,9 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `ordinary_method_call`, which a lone struct operator also lowers
   through, `reflected_operator_call`, a reflected operator's call with its
   left operand lowered first, `type_receiver_name`); `expr_access.rs` owns
-  member, subscript, slice, and variant-projection reads (a slice literal
-  node's value is `slice_literal_argument`, its `__slice_literal__`
-  constructor's call over the operands `slice_literal_operands` lowers,
-  passed like any index by `emit_slice_read`; both projection
-  spellings share `variant_payload_read`). `checked_construction`
+  member, subscript, and variant-projection reads (a slice literal reaches
+  MIR as its construction's call node, an index like any other; both
+  projection spellings share `variant_payload_read`). `checked_construction`
   (`expr_call.rs`) lowers `__get_litref_as_mvalue(r)` to the
   `pointer.convert` of `r` to its checked `ref`. The place builders
   (`lower_stmt.rs`) and `lower_projected_reference_place` decide by the

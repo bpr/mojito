@@ -18,12 +18,12 @@ use super::{
     CheckedComprehensionClause, CheckedComprehensionUnpack, CheckedConstruction, CheckedDef,
     CheckedDefaultWrapper, CheckedExpr, CheckedField, CheckedIterationBinding, CheckedIteratorCall,
     CheckedMethod, CheckedOp, CheckedParamArg, CheckedParameter, CheckedProgram,
-    CheckedSequenceTarget, CheckedSignature, CheckedSliceLiteral, CheckedStmt, CheckedStmtOp,
-    CheckedStorageField, CheckedStruct, CheckedSubscriptLValue, CheckedSubscriptStore,
-    CheckedSubscriptWriteBack, CheckedTables, CheckedTarget, CheckedTargetKind,
-    CheckedTruthinessCall, CheckedTupleUnpackElement, ComptimeIteration, ConformanceFacts,
-    ConversionMaterialization, DeclarationEffect, EffectFacts, ImplicitConstruct, ImplicitOp,
-    IterationProtocol, MlirOpKind, OmittedSliceOperand, ReflectedFieldStep, VariantOp,
+    CheckedSequenceTarget, CheckedSignature, CheckedStmt, CheckedStmtOp, CheckedStorageField,
+    CheckedStruct, CheckedSubscriptLValue, CheckedSubscriptStore, CheckedSubscriptWriteBack,
+    CheckedTables, CheckedTarget, CheckedTargetKind, CheckedTruthinessCall,
+    CheckedTupleUnpackElement, ComptimeIteration, ConformanceFacts, ConversionMaterialization,
+    DeclarationEffect, EffectFacts, ImplicitConstruct, ImplicitOp, IterationProtocol, MlirOpKind,
+    ReflectedFieldStep, VariantOp,
 };
 use crate::declaration::{
     ParameterizedAssociatedType, ParameterizedAssociatedValue, TraitDeclaration, TraitRequirement,
@@ -490,27 +490,6 @@ impl RewriteTypes for ReflectedFieldStep {
     }
 }
 
-impl RewriteTypes for CheckedSliceLiteral {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
-        let Self {
-            target,
-            constructor: _,
-            omitted,
-            marker,
-        } = self;
-        target.rewrite_types(rewrite);
-        omitted.rewrite_types(rewrite);
-        marker.rewrite_types(rewrite);
-    }
-}
-
-impl RewriteTypes for OmittedSliceOperand {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
-        let Self { conversion } = self;
-        conversion.rewrite_types(rewrite);
-    }
-}
-
 impl RewriteTypes for CheckedTupleUnpackElement {
     fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
         let Self {
@@ -667,10 +646,8 @@ impl RewriteTypes for CheckedOp {
                 lower: _,
                 upper: _,
                 step: _,
-                result: _,
-                literal,
-            } => literal.rewrite_types(rewrite),
-            Self::Int(_)
+            }
+            | Self::Int(_)
             | Self::Float(_)
             | Self::Bool(_)
             | Self::Str(_)

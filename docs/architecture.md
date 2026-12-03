@@ -2677,9 +2677,9 @@ upstream emits the `!lit.ref` while lowering the operand
 (`CheckedCallArgument::by_address`, `CheckedArgumentConvention::by_address`:
 the parameter's *declared* type, before the call's substitution, is not
 proven register-passable), immutably, which `lower_call_operand` reads
-from the operand's `OperandBinding::Read`: a borrowed place, a memory-only
-temporary's call-result slot, and a slice literal's slot
-(`Flatten::address_subscript_argument`) alike. An implicit conversion's
+from the operand's `OperandBinding::Read`: a borrowed place and a
+memory-only temporary's call-result slot, a slice literal's construction
+among them, alike. An implicit conversion's
 source is addressed where `Flatten::apply_conversion` emits the
 constructor call (mutably for a view constructor's `ref [origin]`
 parameter, `ConversionSource::Borrow`, immutably for a memory-only `read`
@@ -2722,11 +2722,12 @@ judged by address (`CheckedClosureStorage::parameters_by_address`) as its
 own slot's address. A comprehension's insertion
 (`Flatten::insert_nominal_collection`) and a `**kwargs` collector's
 `_insert` (`build_keyword_collector`) pass their collection slot's
-address as the `mut self` receiver. A slice literal operand of a subscript
-store is addressed by the setter's binding, and an augmented store's by
-the getter's and the setter's, one address shared when both take it by
-address, a fresh one for the call that does when only one does
-(`Flatten::share_augmented_slice`). A destructured tuple place is
+address as the `mut self` receiver. An index operand an augmented store
+or a written-back subscript evaluates once for its getter and setter is
+held in one slot when either takes a temporary by address
+(`Flatten::hold_shared_temporary`, `mir/calls.rs`), and each call passes
+that slot's address (`Flatten::address_index_operand`), as upstream passes
+the one temporary's `!lit.ref` to both. A destructured tuple place is
 addressed per element extraction (`Flatten::destructured_base`,
 `mir/lower_stmt.rs`). So every by-address operand is a reference when
 lowering finishes, as upstream's `lit.call` takes a `!lit.ref` operand
@@ -3467,11 +3468,13 @@ receiver/argument place requirements independently from origin-solved effective
 access; source-to-parameter binding,
 including defaults; capture origins; reference-result origin; and source-ordered
 compile-time parameter arguments and declarations. A slice literal is a
-checked operand node of its own, `CheckedOp::SliceLiteral`, as upstream's
-`SliceLiteralNode` is: its op carries the `__slice_literal__` initializer
-the selected accessor's parameter type binds it through
-(`CheckedSliceLiteral`) and that call's `ResultConvention`, so literal
-binding and call semantics coexist. Overload selection binds a literal only
+sugar, `CheckedOp::SliceLiteral`, as upstream's `SliceLiteralNode` is: the
+check spells it as the construction its emitter makes, `T(lower, upper,
+stride, __slice_literal__=None)` of the type `T` of the parameter the
+selected accessor binds it to, checks that call at `T`, and the seal hands
+the call's node over in the literal's place
+(`NodeFacts::spelled_construction`), so a slice operand is an ordinary
+call operand of its subscript. Overload selection binds a literal only
 through a parameter type's `__slice_literal__` constructor; arbitrary user
 `@implicit` construction is rejected before HIR/MIR. Ordinary index operands
 remain recursively checked source expressions and retain their selected

@@ -329,7 +329,7 @@ impl<'a> Flatten<'a> {
 
     /// [`Self::bind_call_operands`] for subscript `subscript`'s arguments
     /// `args`, each run-time index or keyword value its accessor's argument
-    /// of that position (a slice occupies one) or keyword, `operand`
+    /// of that position or keyword, `operand`
     /// resolving a node.
     pub(super) fn bind_subscript_operands(
         &mut self,
@@ -346,13 +346,8 @@ impl<'a> Flatten<'a> {
                 positional += 1;
                 CheckedCallArgumentSource::Positional(positional - 1)
             };
-            // A slice literal's value is its initializer's, which no
-            // operand binding reads ([`Self::slice_literal_argument`]).
-            let value = operand(argument.value());
-            if !value.is_slice_literal() {
-                let binding = subscript.argument_binding(source);
-                self.bind_operand(value, binding);
-            }
+            let binding = subscript.argument_binding(source);
+            self.bind_operand(operand(argument.value()), binding);
         }
     }
 

@@ -1453,6 +1453,7 @@ assets/ok/slice_library_struct.mojo	main	exe-differential	sanitized
 assets/ok/slice_literal_constructor_binding.mojo	main	exe-differential	sanitized
 assets/ok/slice_none_bound.mojo	main	exe-differential	sanitized
 assets/ok/slice_string_native.mojo	main	exe-differential	sanitized
+assets/ok/sliced_subscript_write_back.mojo	main	exe-differential	sanitized
 assets/ok/some_composition_and_callable.mojo	main	exe-differential	sanitized
 assets/ok/some_indexer_user_subscript.mojo	main	exe-differential	sanitized
 assets/ok/some_parameter_literal_argument.mojo	main	exe-differential	sanitized

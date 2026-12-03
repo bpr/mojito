@@ -437,18 +437,16 @@ impl Checker {
         Some(Self::slice_literal_default_type(step.as_deref()))
     }
 
-    /// How the slice literal `literal` binds a parameter of type `expected`,
-    /// if it does, as upstream's `T(lower, upper, stride,
-    /// __slice_literal__=None)` for a parameter of type `T`, an omitted
-    /// operand passing `None`. An inferred parameter binds the literal's
-    /// default type. When `record`, each written operand's conversion to its
-    /// constructor parameter is recorded on it.
+    /// The type `T` the slice literal `literal` constructs to bind a
+    /// parameter of type `expected`, if it binds one, as upstream's
+    /// `T(lower, upper, stride, __slice_literal__=None)` for a parameter of
+    /// type `T`, an omitted operand passing `None`. An inferred parameter
+    /// binds the literal's default type.
     pub(super) fn slice_literal_binding(
         &self,
         literal: &Expr,
         expected: &Ty,
-        record: bool,
-    ) -> Result<Option<mojito_checked::checked::CheckedSliceLiteral>, TypeError> {
+    ) -> Result<Option<Ty>, TypeError> {
         let ExprKind::SliceLiteral { lower, upper, step } = &literal.kind else {
             return Ok(None);
         };
@@ -463,53 +461,9 @@ impl Checker {
             }
             _ => expected.clone(),
         };
-        self.slice_literal_construction(&target, &operands, record)
-    }
-
-    /// The slice literal `literal` as the initializer call it emits,
-    /// `T(lower, upper, stride, __slice_literal__=None)`, an omitted
-    /// operand passing `None`. `T` is the type the selected accessor bound
-    /// the literal to, read from its own `slice_literal` fact, and is named
-    /// by its linked name, which resolves without the source importing it.
-    /// `None` until the literal is bound.
-    pub(super) fn slice_literal_spelling(&self, literal: &Expr) -> Option<Expr> {
-        let ExprKind::SliceLiteral { lower, upper, step } = &literal.kind else {
-            return None;
-        };
-        let span = literal.source_span();
-        let target = self
-            .fact(&span, |facts| facts.slice_literal.as_deref())?
-            .target;
-        let (name, _) = target.kind().as_non_pointer_struct()?;
-        let synthetic = |kind: ExprKind, ordinal: u32| {
-            let mut expression = Expr::new(kind, literal.span);
-            expression.source.clone_from(&literal.source);
-            if let Some(parent) = span.syntax {
-                expression.syntax_id =
-                    mojito_common::token::SyntaxId::derived(parent, u32::MAX - ordinal);
-            }
-            expression
-        };
-        let operand = |operand: &Option<Box<Expr>>, ordinal: u32| {
-            operand
-                .as_deref()
-                .cloned()
-                .unwrap_or_else(|| synthetic(ExprKind::None, ordinal))
-        };
-        Some(synthetic(
-            ExprKind::Call {
-                name: mojito_symbol::symbol::specialization_template(name)
-                    .unwrap_or(name)
-                    .to_string(),
-                param_args: Vec::new(),
-                args: vec![operand(lower, 1), operand(upper, 2), operand(step, 3)],
-                kwargs: vec![mojito_ast::ast::KwArg {
-                    name: "__slice_literal__".to_string(),
-                    value: synthetic(ExprKind::None, 4),
-                }],
-            },
-            0,
-        ))
+        Ok(self
+            .slice_literal_constructs(&target, &operands)?
+            .then_some(target))
     }
 
     /// The nominal subscript `target` as an assignment target, as upstream's
@@ -828,16 +782,6 @@ impl Checker {
         element: &Ty,
         value_name: &str,
     ) -> Result<Ty, TypeError> {
-        let indices_only = subscript_indices(place)
-            .iter()
-            .all(|index| !index.is_slice_literal());
-        if !indices_only {
-            return Err(TypeError::Unsupported(
-                "a sliced value '__getitem__' result used as a mutable place is written back \
-                 through '__setitem__' (get, modify, set); not supported yet"
-                    .to_string(),
-            ));
-        }
         let shared = self.snapshot_value_adjustments(&subscript_argument_sources(place));
         let site = place.source_span();
         self.infer(place)?;
@@ -2161,38 +2105,43 @@ impl Checker {
                         .map(|argument| argument.parameter_ty.clone())
                 })
                 .unwrap_or(default);
-            let bound = self
-                .slice_literal_binding(literal, &parameter, true)?
+            let target = self
+                .slice_literal_binding(literal, &parameter)?
                 .ok_or_else(|| {
                     TypeError::InvariantViolation(format!(
                         "a slice literal does not bind its selected '{parameter}' parameter"
                     ))
                 })?;
-            self.record_slice_literal(literal, bound);
+            let construction = self.slice_literal_construction(literal, &target)?;
+            self.infer_initializer_list(literal, construction, &target, true)?;
         }
         Ok(())
     }
 
-    /// Record on the slice literal `literal` the initializer `bound` it
-    /// calls: its node's type is the constructed one, returned through
-    /// memory when that type is memory-only.
-    fn record_slice_literal(
-        &self,
-        literal: &Expr,
-        bound: mojito_checked::checked::CheckedSliceLiteral,
-    ) {
-        // The initializer's declared result is the struct at its own
-        // parameters, as a construction's is judged.
-        let instance = bound
-            .target
-            .kind()
-            .as_non_pointer_struct()
-            .and_then(|(name, _)| self.self_instance_ty(name));
-        let indirect = self.memory_only(instance.as_ref().unwrap_or(&bound.target));
-        let mut record = self.record_at(literal.source_span());
-        record.ty = Some(bound.target.clone());
-        record.indirect_result = indirect;
-        record.slice_literal = Some(Box::new(bound));
+    /// The slice literal `literal` bound to a parameter of type `target` as
+    /// the construction upstream's `SliceLiteralNode` emits, `T(lower,
+    /// upper, stride, __slice_literal__=None)`: a written operand keeps its
+    /// identity, and each `None` passed for an omitted operand or as the
+    /// marker takes one derived from the literal's.
+    fn slice_literal_construction(&self, literal: &Expr, target: &Ty) -> Result<Expr, TypeError> {
+        let ExprKind::SliceLiteral { lower, upper, step } = &literal.kind else {
+            return Err(TypeError::InvariantViolation(
+                "a slice literal's construction is spelled for a slice literal".to_string(),
+            ));
+        };
+        let none = |ordinal| {
+            super::initializer_list::spelled_node(literal, ordinal, ExprKind::None, literal.span)
+        };
+        let args = [lower, upper, step]
+            .into_iter()
+            .zip(SLICE_OPERAND_ORDINALS)
+            .map(|(operand, ordinal)| operand.as_deref().cloned().unwrap_or_else(|| none(ordinal)))
+            .collect();
+        let marker = mojito_ast::ast::KwArg {
+            name: "__slice_literal__".to_string(),
+            value: none(SLICE_LITERAL_MARKER_ORDINAL),
+        };
+        self.initializer_list_construction(literal, args, vec![marker], target)
     }
 
     /// The type a slice literal whose stride operand is `stride` has where
@@ -2208,25 +2157,24 @@ impl Checker {
         TyKind::Struct(SymbolRef::from(item), Vec::new()).into()
     }
 
-    /// The call of `target`'s `__slice_literal__` constructor a slice literal
-    /// with `operands` makes, if exactly one such constructor accepts them
-    /// at least cost: each written operand converts to its parameter as a
-    /// call argument does, and each omitted one passes `None`. When
-    /// `record`, the written operands' conversions are recorded on them.
-    fn slice_literal_construction(
+    /// Whether exactly one of `target`'s `__slice_literal__` constructors
+    /// accepts a slice literal with `operands` at least cost, each written
+    /// operand converting to its parameter as a call argument does and each
+    /// omitted one passing `None`: the constructor the literal's spelled
+    /// construction then selects ([`Self::slice_literal_construction`]).
+    fn slice_literal_constructs(
         &self,
         target: &Ty,
         operands: &[Option<&Expr>; 3],
-        record: bool,
-    ) -> Result<Option<mojito_checked::checked::CheckedSliceLiteral>, TypeError> {
+    ) -> Result<bool, TypeError> {
         let Some((name, arguments)) = target.kind().as_non_pointer_struct() else {
-            return Ok(None);
+            return Ok(false);
         };
         let Some(info) = self.structs.get(name) else {
-            return Ok(None);
+            return Ok(false);
         };
         let Some(constructors) = info.methods.get("__init__") else {
-            return Ok(None);
+            return Ok(false);
         };
         let substitution = struct_subst(&info.params, arguments);
         let struct_arguments = super::comptime_validation::positional_pack_arguments(
@@ -2278,14 +2226,14 @@ impl Checker {
                     .map(|cost| cost + conversion_count(&found, parameter));
             }
             if let Some(cost) = cost {
-                viable.push((cost, signature, parameters));
+                viable.push((cost, signature));
             }
         }
         let Some(best) = viable.iter().map(|(cost, ..)| *cost).min() else {
-            return Ok(None);
+            return Ok(false);
         };
         viable.retain(|(cost, ..)| *cost == best);
-        let [(_, signature, parameters)] = viable.as_slice() else {
+        let [(_, signature)] = viable.as_slice() else {
             return Err(TypeError::BadCall {
                 func: name.to_string(),
                 reason: "ambiguous slice-literal constructor".to_string(),
@@ -2296,50 +2244,19 @@ impl Checker {
                 "a slice literal calling the raising '{name}' constructor is not supported"
             )));
         }
-        let mut omitted = [None, None, None];
-        for ((operand, parameter), omitted) in operands.iter().zip(parameters).zip(&mut omitted) {
-            match operand {
-                Some(operand) if record => {
-                    let found = self.infer_with_expected(operand, parameter, true)?;
-                    self.record_implicit_conversion(operand, &found, parameter)?;
-                }
-                Some(_) => {}
-                None => *omitted = Some(self.passed_none(parameter)?),
-            }
-        }
-        let marker = signature
-            .names
-            .iter()
-            .position(|name| name == "__slice_literal__")
-            .and_then(|position| signature.params.get(position))
-            .map(|parameter| self.passed_none(&substitute(parameter, &substitution)))
-            .transpose()?
-            .unwrap_or(mojito_checked::checked::OmittedSliceOperand { conversion: None });
-        let instance = self.self_instance_ty(name);
-        let constructor = selected_method_symbol(name, "__init__", signature, instance.as_ref());
-        Ok(Some(mojito_checked::checked::CheckedSliceLiteral {
-            target: target.clone(),
-            constructor,
-            omitted,
-            marker,
-        }))
-    }
-
-    /// How a synthesized `None` argument reaches `parameter`: as is, or
-    /// through the `@implicit` constructor of `parameter`'s type taking it.
-    fn passed_none(
-        &self,
-        parameter: &Ty,
-    ) -> Result<mojito_checked::checked::OmittedSliceOperand, TypeError> {
-        let conversion = if self.value_coerces(&Ty::none(), parameter) {
-            None
-        } else {
-            self.implicit_conversion_target(&Ty::none(), parameter)?
-                .map(|(constructor, _)| (constructor, parameter.clone()))
-        };
-        Ok(mojito_checked::checked::OmittedSliceOperand { conversion })
+        Ok(true)
     }
 }
+
+/// The ordinals of the `None` a slice literal's spelled construction passes
+/// for an omitted lower, upper, or stride operand, among the occurrences
+/// derived from the literal, past the construction's own (0) and its
+/// synthesized parameter arguments (1...).
+const SLICE_OPERAND_ORDINALS: [u32; 3] = [u32::MAX - 69, u32::MAX - 70, u32::MAX - 71];
+
+/// The ordinal of the `__slice_literal__=None` marker a slice literal's
+/// spelled construction passes ([`SLICE_OPERAND_ORDINALS`]).
+const SLICE_LITERAL_MARKER_ORDINAL: u32 = u32::MAX - 72;
 
 /// The name of `setter`'s last argument, which upstream takes as every
 /// `__setitem__` overload's value name. `None` when it takes only `self`.

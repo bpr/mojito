@@ -1,9 +1,9 @@
-//! Member, subscript, slice, and variant-projection arms of `expr_op`.
+//! Member, subscript, and variant-projection arms of `expr_op`.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use crate::mir::call_results::{CValue, OperandBinding};
-use mojito_checked::checked::{CheckedCallArgumentSource, CheckedNodeId, CheckedSubscriptArg};
+
+use mojito_checked::checked::{CheckedNodeId, CheckedSubscriptArg};
 use mojito_types::types::TyKind;
 
 impl<'a> Flatten<'a> {
@@ -285,8 +285,8 @@ impl<'a> Flatten<'a> {
         } else {
             idx = self.materialize_register(idx, &Ty::int(), index.location());
         }
-        let call = self
-            .subscript_call_contract(e, &[(Some(index.location()), MirSubscriptArg::Index(idx))]);
+        let call =
+            self.subscript_call_contract(e, &[(index.location(), MirSubscriptArg::Index(idx))]);
         let intrinsic = call
             .is_none()
             .then(|| object.intrinsic_index_dispatch())
@@ -303,159 +303,6 @@ impl<'a> Flatten<'a> {
             intrinsic,
         });
         d
-    }
-
-    /// Read subscript `e`, `object[literal]` of one slice literal.
-    pub(super) fn slice_expr(&mut self, e: Node<'a>, object: Node<'a>, literal: Node<'a>) -> Reg {
-        let has_call = e.call_contract().is_some();
-        let obj = if has_call {
-            self.lower_receiver_value(e, object, false).0
-        } else {
-            self.expr(object)
-        };
-        let operands = self.slice_literal_operands(literal, Self::expr);
-        let sliced = self.slice_literal_argument(literal, operands);
-        let (argument, _) =
-            self.address_subscript_argument(e, CheckedCallArgumentSource::Positional(0), sliced);
-        // No intrinsic slice channel remains: StringLiteral
-        // positional slicing was removed at the audited head, so
-        // every checked slice routes through a nominal call.
-        let call = self.subscript_call_contract(e, &[(None, argument.clone())]);
-        let d = self.fresh(e.location(), None);
-        self.emit_interior_invalidations(e, None);
-        self.emit_slice_read(d, obj, argument, call);
-        d
-    }
-
-    /// Read slice literal `literal` outside a subscript's accessor call: the
-    /// value its initializer returns ([`Self::slice_literal_argument`]).
-    pub(super) fn slice_literal_expr(&mut self, literal: Node<'a>) -> Reg {
-        let operands = self.slice_literal_operands(literal, Self::expr);
-        let (MirSubscriptArg::Index(value), _) = self.slice_literal_argument(literal, operands);
-        value
-    }
-
-    /// The written operands (lower, upper, stride) of slice literal
-    /// `literal`, each lowered by `lower` in source order.
-    pub(in crate::mir) fn slice_literal_operands(
-        &mut self,
-        literal: Node<'a>,
-        mut lower: impl FnMut(&mut Self, Node<'a>) -> Reg,
-    ) -> [Option<Reg>; 3] {
-        let CheckedOp::SliceLiteral {
-            lower: first,
-            upper,
-            step,
-            ..
-        } = literal.op()
-        else {
-            unreachable!("a slice literal's operands are its op's")
-        };
-        [first, upper, step].map(|operand| {
-            operand
-                .and_then(|id| literal.operand_of(id))
-                .map(|bound| lower(self, bound))
-        })
-    }
-
-    /// The subscript argument slice literal `literal` passes, its written
-    /// operands (lower, upper, stride) already lowered to `operands`: the
-    /// value the initializer its op records returns, upstream's
-    /// `T(lower, upper, stride, __slice_literal__=None)` with `None` for an
-    /// omitted operand. A value returned through memory lives in its
-    /// call-result slot, which the subscript reads in place: the slot's
-    /// place comes with it.
-    pub(in crate::mir) fn slice_literal_argument(
-        &mut self,
-        literal: Node<'a>,
-        operands: [Option<Reg>; 3],
-    ) -> (MirSubscriptArg, Option<MirPlace>) {
-        let CheckedOp::SliceLiteral {
-            result,
-            literal: Some(construction),
-            ..
-        } = literal.op()
-        else {
-            unreachable!("a checked slice literal is bound to its initializer")
-        };
-        let args = operands
-            .into_iter()
-            .zip(&construction.omitted)
-            .map(|(written, omitted)| {
-                written.unwrap_or_else(|| {
-                    self.passed_none(
-                        literal,
-                        omitted.as_ref().and_then(|o| o.conversion.as_ref()),
-                    )
-                })
-            })
-            .collect();
-        let marker = self.passed_none(literal, construction.marker.conversion.as_ref());
-        let value = self.constructor_call(
-            literal,
-            &construction.constructor,
-            construction.target.clone(),
-            args,
-            vec![("__slice_literal__".to_string(), marker)],
-        );
-        if *result != mojito_checked::checked::ResultConvention::Slot {
-            return (MirSubscriptArg::Index(value), None);
-        }
-        let slot = self.call_result_slot(value, construction.target.clone(), true);
-        let (read, place) = self.read_c(literal, CValue::Slot(slot));
-        (MirSubscriptArg::Index(read), place)
-    }
-
-    /// Slice literal argument `argument` of subscript `subscript`, its
-    /// accessor's argument `source`, as the accessor binds it: the address
-    /// of the slot it is read from when the check judged the parameter by
-    /// address, as upstream passes the temporary's `!lit.ref`.
-    pub(in crate::mir) fn address_subscript_argument(
-        &mut self,
-        subscript: Node<'a>,
-        source: CheckedCallArgumentSource,
-        (argument, place): (MirSubscriptArg, Option<MirPlace>),
-    ) -> (MirSubscriptArg, Option<MirPlace>) {
-        let MirSubscriptArg::Index(register) = argument;
-        if subscript.argument_binding(source) != Some(OperandBinding::Read { by_address: true }) {
-            return (argument, place);
-        }
-        let (register, place) = self.address_operand(
-            subscript,
-            (register, place),
-            mojito_types::origin::Mutability::Immutable,
-        );
-        (MirSubscriptArg::Index(register), place)
-    }
-
-    /// A synthesized `None` argument, built into its parameter's type by
-    /// `conversion` when one applies.
-    fn passed_none(&mut self, node: Node<'a>, conversion: Option<&(String, Ty)>) -> Reg {
-        let none = self.none_register(node);
-        match conversion {
-            Some((constructor, ty)) => {
-                self.constructor_call(node, constructor, ty.clone(), vec![none], Vec::new())
-            }
-            None => none,
-        }
-    }
-
-    /// Emit the read of `object` subscripted by the one constructed slice
-    /// value `argument` into `dest`, passed like any index.
-    pub(in crate::mir) fn emit_slice_read(
-        &mut self,
-        dest: Reg,
-        object: Reg,
-        argument: MirSubscriptArg,
-        call: Option<MirSubscriptCall>,
-    ) {
-        self.record_call(dest, call.as_ref().map(|call| call.target.clone()), 0);
-        self.emit(MirInstr::MultiIndex {
-            dest,
-            object,
-            args: vec![argument],
-            call: call.map(Box::new),
-        });
     }
 
     /// Read multi-subscript node `e`, whose arguments are `args`.
@@ -479,38 +326,16 @@ impl<'a> Flatten<'a> {
             self.expr(object)
         };
         self.bind_subscript_operands(e, args, operand);
-        let mut positional = 0;
         let mut kwargs = Vec::new();
         let mut evaluated = Vec::new();
         let mut lowered_args = Vec::new();
         for argument in args {
             let value = operand(argument.value());
-            if value.is_slice_literal() {
-                let operands = self.slice_literal_operands(value, |this, bound| {
-                    this.outside_call_setup(|this| this.expr(bound))
-                });
-                let sliced =
-                    self.outside_call_setup(|this| this.slice_literal_argument(value, operands));
-                let source = if argument.is_keyword() {
-                    CheckedCallArgumentSource::Keyword(kwargs.len())
-                } else {
-                    CheckedCallArgumentSource::Positional(positional)
-                };
-                let (lowered, _) = self.address_subscript_argument(e, source, sliced);
-                if argument.is_keyword() {
-                    kwargs.push(lowered);
-                } else {
-                    positional += 1;
-                    lowered_args.push(lowered);
-                }
-                continue;
-            }
             let (register, _) = self.lower_call_argument(value);
-            evaluated.push((Some(value.location()), MirSubscriptArg::Index(register)));
+            evaluated.push((value.location(), MirSubscriptArg::Index(register)));
             if argument.is_keyword() {
                 kwargs.push(MirSubscriptArg::Index(register));
             } else {
-                positional += 1;
                 lowered_args.push(MirSubscriptArg::Index(register));
             }
         }
@@ -523,9 +348,7 @@ impl<'a> Flatten<'a> {
         let call = self.subscript_call_contract(e, &evaluated);
         let dest = self.fresh(e.location(), None);
         for argument in args {
-            if let CheckedSubscriptArg::Index(value) = argument
-                && !operand(*value).is_slice_literal()
-            {
+            if let CheckedSubscriptArg::Index(value) = argument {
                 self.emit_interior_invalidations(operand(*value), None);
             }
         }
@@ -638,15 +461,5 @@ impl<'a> Flatten<'a> {
             return copied;
         }
         dest
-    }
-
-    /// A fresh register holding `None`, at `node`.
-    fn none_register(&mut self, node: Node<'a>) -> Reg {
-        let none = self.fresh_typed(node.location(), None, Ty::none());
-        self.emit(MirInstr::Const {
-            dest: none,
-            k: Const::None,
-        });
-        none
     }
 }
