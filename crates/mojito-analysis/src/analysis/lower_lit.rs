@@ -24,10 +24,22 @@
 //! `var.declare` stays. It is `lit.var.decl`, which upstream lowers to a
 //! stack allocation rather than erasing, and `mem-2-reg` reads it as the
 //! point where a slot declared in a loop is uninitialized again.
+//!
+//! `pointer.take` and `pointer.destroy` are upstream's `lit.load.consume`,
+//! which `LowerLIT` makes a plain load: this pass lowers each to a
+//! `ref.read` through an untracked `!lit.ref`, and a destroy's destructor
+//! to its call ([`mojito_mir::mir::lower_pointer_consumes`]), once the
+//! ownership analysis and drop elaboration have read them. A destroy of a
+//! symbolic element stays for the elaborator, which names its destructor
+//! per instance and lowers it then; concrete verification refuses either
+//! op, and neither backend runs one.
 
 use super::pre_elaboration::BodyPass;
 use mojito_common::timing;
-use mojito_mir::mir::{MirBlock, MirDeclarations, MirFunction, MirInstr, instruction_regions_mut};
+use mojito_mir::mir::{
+    ConsumeJudge, MirBlock, MirDeclarations, MirFunction, MirInstr, instruction_regions_mut,
+    lower_pointer_consumes,
+};
 use std::collections::HashSet;
 
 /// The pass, under upstream's name for the lowering it is part of.
@@ -36,14 +48,17 @@ pub const LOWER_LIT: BodyPass = BodyPass {
     run: lower_lit,
 };
 
-/// Erase every `lifetime.keep_alive`, `loans.establish`,
-/// `interiors.invalidate`, `ownership.mark_initialized`, and
-/// `ownership.mark_destroyed` in `function`, its regions included.
+/// Erase the lifetime-only markers of `function` and lower its consuming
+/// pointer loads, its regions included.
 ///
-/// The erased loan and interior markers' registers lose their types and
-/// spans, and registers are not renumbered. Returns whether any marker was
-/// erased.
-pub fn lower_lit(_name: &str, function: &mut MirFunction, _declarations: &MirDeclarations) -> bool {
+/// The markers are `lifetime.keep_alive`, `loans.establish`,
+/// `interiors.invalidate`, `ownership.mark_initialized`, and
+/// `ownership.mark_destroyed`; each `pointer.take` and `pointer.destroy`
+/// becomes the load upstream's `LowerLIT` leaves
+/// ([`lower_pointer_consumes`]). The erased loan and interior markers' registers lose their types and
+/// spans, and registers are not renumbered. Returns whether any
+/// instruction was erased or lowered.
+pub fn lower_lit(_name: &str, function: &mut MirFunction, declarations: &MirDeclarations) -> bool {
     let mut erased_markers = HashSet::new();
     let erased = erase_markers(&mut function.body, &mut erased_markers);
     function
@@ -54,7 +69,20 @@ pub fn lower_lit(_name: &str, function: &mut MirFunction, _declarations: &MirDec
         .0
         .retain(|reg, _| !erased_markers.contains(reg));
     timing::count("erased_lifetime_markers", erased as u64);
-    erased > 0
+    let lowered = lower_pointer_consumes(
+        function,
+        &ConsumeJudge {
+            unconditional: &|destructor| {
+                declarations
+                    .function(destructor)
+                    .is_none_or(|declaration| declaration.availability.is_empty())
+            },
+            register_passable: &|ty| declarations.register_passable(ty),
+            runs_no_code: &|ty| declarations.drop_runs_no_code(ty),
+            instance: false,
+        },
+    );
+    erased > 0 || lowered > 0
 }
 
 /// Erase the lifetime-only markers of `block` and its regions, adding

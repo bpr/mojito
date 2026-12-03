@@ -497,13 +497,6 @@ pub static PENDING_OPS: &[PendingOp] = &[
     // Upstream's `lit.ref.pack.create`, which `LowerLIT` makes a
     // `kgen.struct.create` of the elements' `!kgen.pointer`s.
     pending("lit.ref.pack.create", Meaning::Every, "R2832", pure()),
-    pending("pointer.take", Meaning::Every, "R2733", fixed(Effects::ANY)),
-    pending(
-        "pointer.destroy",
-        Meaning::Every,
-        "R2733",
-        fixed(Effects::ANY),
-    ),
     pending(
         "scalar.cast",
         Meaning::Every,

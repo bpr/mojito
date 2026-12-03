@@ -1009,9 +1009,6 @@ impl VmBackend {
                         "vm: use of variable slot {slot} after it was moved"
                     )));
                 }
-                if matches!(value, Value::Undef) && !mode.moves() {
-                    return Err(undef_read());
-                }
                 regs[dest.0 as usize] = value;
             }
             MirInstr::DefVar { var, src, .. } if prog.error_slots[function].contains(var) => {
@@ -1276,69 +1273,14 @@ impl VmBackend {
                     "vm: concrete MIR holds a method call of '{method}', which elaboration names as a call"
                 )));
             }
-            MirInstr::PointerStorageTake {
-                dest,
-                pointer,
-                index,
-                ..
-            } => {
-                let index = value_as_index(&regs[index.0 as usize])?;
-                let taken = match &regs[pointer.0 as usize] {
-                    Value::Pointer { allocation, offset } => {
-                        self.heap_take(*allocation, *offset, index)?
-                    }
-                    // A place pointer (`Pointer(to=x)`) or a reference
-                    // designates one value whose element the checker proved
-                    // trivially destructible: taking it reads the pointee.
-                    handle @ (Value::PlacePointer { .. } | Value::Ref { .. }) if index == 0 => {
-                        self.read_reference(&handle.clone(), frame_id, vars)?
-                    }
-                    _ => {
-                        return Err(RuntimeError::TypeError(
-                            "vm: compiler-private storage take requires Pointer".to_string(),
-                        ));
-                    }
-                };
-                regs[dest.0 as usize] = crate::runtime::read_at(
-                    taken,
-                    prog.mir.functions[function].1.reg_types.get(&dest.0),
-                )?;
-            }
-            MirInstr::PointerStorageDestroy {
-                dest,
-                pointer,
-                index,
-                element,
-                destructor,
-            } => {
-                let index = value_as_index(&regs[index.0 as usize])?;
-                match regs[pointer.0 as usize] {
-                    Value::Pointer { allocation, offset } => {
-                        self.heap_destroy(
-                            prog,
-                            allocation,
-                            offset,
-                            index,
-                            Some(element),
-                            destructor.as_deref(),
-                        )?;
-                    }
-                    // A place pointer (`Pointer(to=x)`) or a reference
-                    // designates one value: destroying it runs the pointee's
-                    // destructor, which only a bundled module that then ends
-                    // its storage (`lit.ownership.mark_destroyed`) names for
-                    // a value that is not trivially destructible.
-                    ref handle @ (Value::PlacePointer { .. } | Value::Ref { .. }) if index == 0 => {
-                        let pointee = self.read_reference(&handle.clone(), frame_id, vars)?;
-                        self.drop_named(prog, pointee, Some(element), destructor.as_deref())?;
-                    }
-                    _ => {
-                        return Err(RuntimeError::TypeError(
-                            "vm: compiler-private storage destroy requires Pointer".to_string(),
-                        ));
-                    }
-                }
-                regs[dest.0 as usize] = Value::None;
+            // `lower-lit` and the elaborator lower each to a `ref.read`
+            // through an untracked `!lit.ref`; concrete verification
+            // refuses one that survives.
+            MirInstr::PointerStorageTake { .. } | MirInstr::PointerStorageDestroy { .. } => {
+                return Err(RuntimeError::Unsupported(
+                    "vm: concrete MIR holds a consuming pointer load, which lower-lit makes a read"
+                        .to_string(),
+                ));
             }
             // The initializer register keeps its value, as `StoreToMem`'s does.
             MirInstr::UninitStorage { dest, init } => {
@@ -1365,9 +1307,6 @@ impl VmBackend {
             MirInstr::GetField { dest, base, field } => {
                 let base_ty = prog.mir.functions[function].1.reg_types.get(&base.0);
                 let base = regs[base.0 as usize].clone();
-                if matches!(base, Value::Undef) {
-                    return Err(undef_read());
-                }
                 // A held struct's field is the struct's value.
                 if prog.field_is_whole(base_ty) {
                     regs[dest.0 as usize] = prog.unboxed(base, base_ty);

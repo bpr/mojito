@@ -263,7 +263,6 @@ impl VmBackend {
         }
         self.heap.push(HeapAllocation {
             slots: vec![Value::Moved; n as usize],
-            never_written: vec![true; n as usize],
             alignment: alignment as usize,
             live: true,
             element: element.map(crate::runtime::bitcast_form),
@@ -358,7 +357,6 @@ impl VmBackend {
         }
         region.live = false;
         region.slots = Vec::new();
-        region.never_written = Vec::new();
         let freed = (allocation - 1) as usize;
         self.forget_storage(
             |root| matches!(root, views::StorageRoot::Heap(region, _) if region == freed),
@@ -367,11 +365,10 @@ impl VmBackend {
     }
 
     /// Read one initialized heap slot. `Moved` is the VM's raw-storage
-    /// tombstone: allocation starts uninitialized and take/destroy restore that
-    /// state until an explicit pointer store initializes the slot again. A
-    /// slot has three states: never written (a read traps, a take yields the
-    /// tombstone, a destroy is a no-op — `unsafe_uninit_length` storage),
-    /// taken (read, take, and destroy all trap), and initialized.
+    /// tombstone: an allocation starts uninitialized, and a slot stays so
+    /// until a pointer store initializes it, so a read of one no store has
+    /// written traps. Upstream's consuming load is a plain load, so a slot a
+    /// value is taken out of keeps its bytes.
     fn heap_read(&self, allocation: u64, base: i64, offset: i64) -> Result<Value, RuntimeError> {
         let (region, slot) = self.heap_index(allocation, base, offset)?;
         match &self.heap[region].slots[slot] {
@@ -382,79 +379,20 @@ impl VmBackend {
         }
     }
 
-    /// Every heap-slot store: the one place the never-written mark is kept
-    /// in step with the slot. Storing [`Value::Undef`] or the tombstone (a
-    /// container's reallocation forwarding a never-written slot) re-marks
-    /// the slot.
+    /// Every heap-slot store. Storing the tombstone leaves the slot
+    /// uninitialized, and leaves zero-size storage's one slot as it was.
     fn heap_store(&mut self, region: usize, slot: usize, value: Value) {
-        let never_written = matches!(value, Value::Moved | Value::Undef);
-        if never_written && self.heap[region].zero_sized {
+        let uninitialized = matches!(value, Value::Moved);
+        if uninitialized && self.heap[region].zero_sized {
             return;
         }
         self.forget_written(views::StorageRoot::Heap(region, slot), &[]);
-        self.heap[region].never_written[slot] = never_written;
         let held = &mut self.heap[region].slots[slot];
-        *held = if never_written {
+        *held = if uninitialized {
             Value::Moved
         } else {
             crate::runtime::keep_held(held, value)
         };
-    }
-
-    /// Move one initialized raw-storage value out, leaving an uninitialized
-    /// tombstone. This intentionally bypasses `__moveinit__`: ownership of the
-    /// existing value is transferred rather than constructing another value.
-    /// A never-written slot yields [`Value::Undef`] (so `_realloc` forwards
-    /// the state to the new storage, and a read of the taken value traps)
-    /// and becomes a taken slot.
-    fn heap_take(
-        &mut self,
-        allocation: u64,
-        base: i64,
-        offset: i64,
-    ) -> Result<Value, RuntimeError> {
-        let (region, slot) = self.heap_index(allocation, base, offset)?;
-        if self.heap[region].zero_sized {
-            return Ok(if self.heap[region].never_written[slot] {
-                Value::Undef
-            } else {
-                self.heap[region].slots[slot].clone()
-            });
-        }
-        if std::mem::replace(&mut self.heap[region].never_written[slot], false) {
-            return Ok(Value::Undef);
-        }
-        let value = std::mem::replace(&mut self.heap[region].slots[slot], Value::Moved);
-        if matches!(value, Value::Moved) {
-            Err(RuntimeError::TypeError(
-                "vm: take or destroy of uninitialized Pointer storage".to_string(),
-            ))
-        } else {
-            Ok(value)
-        }
-    }
-
-    /// Destroy one slot of `element` values in place by `destructor`, the
-    /// `__deinit__` the storage destroy names ([`Self::drop_named`]); a
-    /// never-written slot has nothing to destroy.
-    fn heap_destroy(
-        &mut self,
-        prog: &Prog,
-        allocation: u64,
-        base: i64,
-        offset: i64,
-        element: Option<&Ty>,
-        destructor: Option<&str>,
-    ) -> Result<(), RuntimeError> {
-        let (region, slot) = self.heap_index(allocation, base, offset)?;
-        if self.heap[region].zero_sized && self.heap[region].never_written[slot] {
-            return Ok(());
-        }
-        if std::mem::replace(&mut self.heap[region].never_written[slot], false) {
-            return Ok(());
-        }
-        let value = self.heap_take(allocation, base, offset)?;
-        self.drop_named(prog, value, element, destructor)
     }
 
     /// Move the payload out of a consumed inline uninit-storage value
@@ -971,9 +909,8 @@ impl VmBackend {
                     let slots = region
                         .slots
                         .iter()
-                        .zip(&region.never_written)
-                        .map(|(slot, never)| {
-                            if *never || matches!(slot, Value::Moved) {
+                        .map(|slot| {
+                            if matches!(slot, Value::Moved) {
                                 Ok(None)
                             } else {
                                 self.freeze_value(prog, slot.clone(), element, active)
@@ -1853,22 +1790,9 @@ fn check_reference_arguments(
         })
 }
 
-/// The trap of reading [`Value::Undef`], the value a take moved out of
-/// never-written raw storage.
-fn undef_read() -> RuntimeError {
-    RuntimeError::TypeError(
-        "vm: read of an uninitialized value taken from Pointer storage".to_string(),
-    )
-}
-
 #[derive(Default)]
 struct HeapAllocation {
     slots: Vec<Value>,
-    /// True for a slot no store has ever initialized — distinct from the
-    /// `Moved` tombstone a take or destroy leaves. `unsafe_uninit_length`
-    /// storage lives here: reading traps, taking yields a tombstone, and
-    /// destroying is a no-op, while a taken slot still traps on both.
-    never_written: Vec<bool>,
     #[allow(dead_code)]
     alignment: usize,
     live: bool,
@@ -2627,73 +2551,6 @@ mod pointer_storage_tests {
                 .to_string()
                 .contains("cyclic pointer memory")
         );
-    }
-
-    #[test]
-    fn take_and_destroy_restore_uninitialized_heap_storage() {
-        let mut vm = VmBackend::default();
-        let Value::Pointer { allocation, offset } = vm.heap_alloc(1, 8, None).expect("allocation")
-        else {
-            panic!("allocation did not return a pointer");
-        };
-
-        assert!(vm.heap_read(allocation, offset, 0).is_err());
-        let (region, slot) = vm.heap_index(allocation, offset, 0).expect("slot");
-        vm.heap_store(region, slot, Value::Int(7));
-        assert_eq!(
-            vm.heap_take(allocation, offset, 0)
-                .expect("initialized take"),
-            Value::Int(7)
-        );
-        assert!(vm.heap_take(allocation, offset, 0).is_err());
-
-        vm.heap_store(
-            region,
-            slot,
-            Value::Tuple(vec![Value::Int(1), Value::Int(2)]),
-        );
-        vm.heap_destroy(&empty_program(), allocation, offset, 0, None, None)
-            .expect("initialized destroy");
-        assert!(vm.heap_read(allocation, offset, 0).is_err());
-    }
-
-    #[test]
-    fn never_written_heap_storage_is_destroyable_and_forwards_on_take() {
-        let mut vm = VmBackend::default();
-        let Value::Pointer { allocation, offset } = vm.heap_alloc(2, 8, None).expect("allocation")
-        else {
-            panic!("allocation did not return a pointer");
-        };
-        // Never written: a read traps, a destroy is a no-op, a take yields
-        // `Undef` once and leaves a taken slot that traps thereafter.
-        assert!(vm.heap_read(allocation, offset, 0).is_err());
-        vm.heap_destroy(&empty_program(), allocation, offset, 0, None, None)
-            .expect("destroying a never-written slot is a no-op");
-        assert!(
-            vm.heap_destroy(&empty_program(), allocation, offset, 0, None, None)
-                .is_err()
-        );
-        assert!(matches!(
-            vm.heap_take(allocation, offset, 1)
-                .expect("take forwards the never-written state"),
-            Value::Undef
-        ));
-        assert!(vm.heap_take(allocation, offset, 1).is_err());
-        // Storing `Undef` re-marks the slot; storing a value clears it.
-        let (region, slot) = vm.heap_index(allocation, offset, 1).expect("slot");
-        vm.heap_store(region, slot, Value::Undef);
-        vm.heap_destroy(&empty_program(), allocation, offset, 1, None, None)
-            .expect("a forwarded never-written slot destroys as a no-op");
-        vm.heap_store(region, slot, Value::Int(3));
-        assert_eq!(
-            vm.heap_read(allocation, offset, 1).expect("read"),
-            Value::Int(3)
-        );
-        assert_eq!(
-            vm.heap_take(allocation, offset, 1).expect("take"),
-            Value::Int(3)
-        );
-        assert!(vm.heap_take(allocation, offset, 1).is_err());
     }
 
     #[test]

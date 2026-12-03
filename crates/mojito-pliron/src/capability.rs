@@ -233,13 +233,13 @@ pub const INSTR_CAPABILITIES: &[(&str, CapabilityStatus, &str)] = &[
     ),
     (
         "pointer.take",
-        CapabilityStatus::Partial,
-        "element-offset raw move out of ownership-verified single-take storage; unlayoutable elements reject",
+        CapabilityStatus::Unsupported,
+        "`lower-lit` makes it a `ref.read` through an untracked `!lit.ref`; one that survives rejects",
     ),
     (
         "pointer.destroy",
-        CapabilityStatus::Partial,
-        "in-place element destructor at the element offset; raising or droppable-field destructors reject",
+        CapabilityStatus::Unsupported,
+        "`lower-lit` makes it a `ref.read` and its destructor's call; one that survives rejects",
     ),
     (
         "uninit.make",

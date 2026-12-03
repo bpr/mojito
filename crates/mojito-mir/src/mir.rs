@@ -99,6 +99,8 @@ mod destroys;
 pub use destroys::{Destroyed, StructFields, destroyed_structs};
 mod drop_calls;
 pub use drop_calls::lower_drops;
+mod pointer_consumes;
+pub use pointer_consumes::{ConsumeJudge, lower_pointer_consumes};
 mod facts;
 mod legacy_places;
 pub mod link;
@@ -808,7 +810,8 @@ impl MirDeclarations {
 
     /// Whether dropping a value of `ty` runs no code, as upstream's
     /// `IsTriviallyDeinitable` answers: a compiler-known scalar
-    /// ([`has_no_destructor`]), a pointer or reference, a `Tuple`'s private
+    /// ([`has_no_destructor`]), a pointer or reference, a parametric
+    /// function type no runtime value has, a `Tuple`'s private
     /// storage (upstream's trivially destructible `!kgen.struct`; the
     /// declared `Tuple.__deinit__` destroys the elements), a pack of such
     /// types, a struct with no explicit-destroy obligation whose
@@ -861,6 +864,8 @@ impl MirDeclarations {
         }
         match ty.kind() {
             TyKind::KgenPointer { .. } | TyKind::Ref(_) | TyKind::LitRefPack { .. } => true,
+            // A parametric function type no runtime value has.
+            TyKind::GenericFunc(_) if !ty.is_runtime_function() => true,
             pointer if pointer.is_pointer() => true,
             TyKind::Tuple(_) => true,
             TyKind::RuntimePack(items) => items

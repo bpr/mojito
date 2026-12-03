@@ -132,8 +132,8 @@ stepped through only by a dereferencing segment.
 | `place.store` | `Store` | Write a value through a place |
 | `place.store_ref` | `StoreRef` | Initialize reference-valued storage with an existing handle |
 | `place.move` | `MovePlace` | Move a value out of a place |
-| `pointer.take` | `PointerStorageTake` | Move an initialized pointee out of its address (`__get_address_as_owned_value`'s take); a never-written slot yields `Value::Undef`, whose read traps |
-| `pointer.destroy` | `PointerStorageDestroy` | Destroy an initialized pointee where it lies (a discarded `__get_address_as_owned_value`, drop teardown) |
+| `pointer.take` | `PointerStorageTake` | None in concrete MIR: `lower-lit` makes `__get_address_as_owned_value`'s take a `pointer.convert` to an untracked `!lit.ref` and a `ref.read` |
+| `pointer.destroy` | `PointerStorageDestroy` | None in concrete MIR: `lower-lit` or the elaborator makes it that read and the `call` of the destructor it names |
 
 ### Aggregate construction
 

@@ -2498,6 +2498,16 @@ fn argument_binding(
         if let Some(slot) = forwarded_slot(block, index, argument) {
             return Some(Binding::Slot(slot));
         }
+        // A `deinit` receiver passed by an address no caller place holds
+        // (a destroy through a pointer's `!lit.ref`) binds that address as
+        // its handle, as upstream maps `deinit self` to the `DeinitMem`
+        // operand's address.
+        if let Some(reference) = addressed_argument(caller, callee, param, argument) {
+            return Some(Binding::Handle(HandleSource::Register(
+                argument,
+                reference.clone(),
+            )));
+        }
         let loaded = loaded_place(block, index, argument)
             .or_else(|| loaded_slot_across_regions(block, index, argument));
         return Some(match loaded {

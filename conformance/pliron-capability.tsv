@@ -39,8 +39,8 @@ instruction	binary	partial	checked scalar operand types plus pointer `+` element
 instruction	call	partial	positional and keyword arguments (including `mut`/`ref` places) with constant defaults, plus conversion-dunder rewrites, and the `Pointer` allocation family; value param-args reject
 instruction	call.indirect	partial	contract-bound positional and keyword arguments through `{invoke, env}` values, raising contracts included; variadic/keyword-variadic contracts, defaulted arguments, reference returns, and generic callable values reject; a struct callee is a verifier error, its call being a `__call__` method call
 instruction	call.method	partial	positional and keyword contracts on compiled targets, the scalar `__floor__`/`__ceil__`/`__trunc__` intrinsics, the `Writer.write`/`write_to` display dispatches, and the String struct-to-literal bridge; a reference-returning `__next__`'s copy adapter copies the referent out by the `__copyinit__` it names, as a `for` loop's raising `__next__` call does
-instruction	pointer.take	partial	element-offset raw move out of ownership-verified single-take storage; unlayoutable elements reject
-instruction	pointer.destroy	partial	in-place element destructor at the element offset; raising or droppable-field destructors reject
+instruction	pointer.take	unsupported	`lower-lit` makes it a `ref.read` through an untracked `!lit.ref`; one that survives rejects
+instruction	pointer.destroy	unsupported	`lower-lit` makes it a `ref.read` and its destructor's call; one that survives rejects
 instruction	uninit.make	partial	payload-only frame storage, no init flag (verified programs never take or destroy uninitialized slots)
 instruction	uninit.take	partial	raw byte move of the payload
 instruction	uninit.destroy	partial	in-place payload destructor; raising or droppable-field destructors reject

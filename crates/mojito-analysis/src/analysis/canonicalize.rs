@@ -10,7 +10,8 @@
 //! driver's `OperationFolder` leaves it; an instruction that folds to
 //! one of its operands ([`MirInstr::forwarded_operand`], an identity
 //! `value.copy`, or a copy of a closure, a struct of pointers) is replaced by that operand in every reader, as MLIR's greedy
-//! driver applies a `fold` that returns an operand; and an instruction
+//! driver applies a `fold` that returns an operand, but for a `!lit.ref`
+//! a call passes by address, whose type its passing is keyed on; and an instruction
 //! whose results nothing reads goes when it has no effect but reading
 //! ([`MirInstr::would_be_trivially_dead`]), repeated until nothing changes.
 //! A `call.indirect` whose callee is defined once by a function constant
@@ -242,6 +243,7 @@ fn visit_blocks(block: &mut MirBlock, visit: &mut impl FnMut(&mut MirBlock)) {
 /// consume such a value, so it keeps exactly the fold's readers.
 fn forward_copies(function: &mut MirFunction, declarations: &MirDeclarations) -> usize {
     let constants = folded_constants(function);
+    let addressed = mojito_mir::mir::addressed_registers(function, declarations);
     let constant = |reg: Reg| constants.get(&reg.0).cloned();
     let MirFunction {
         body: blocks,
@@ -366,6 +368,14 @@ fn forward_copies(function: &mut MirFunction, declarations: &MirDeclarations) ->
             if let (Some(comparison), [dest]) = (comparison_bool(instruction), results.as_slice()) {
                 folds.insert(dest.0, comparison);
                 retyped.push((comparison, Ty::bool()));
+                continue;
+            }
+            // A call's by-address operand keeps its `!lit.ref`, whose type
+            // the backends key the operand's passing on
+            // (`mir::addressed_registers`), though a `Pointer` it converts
+            // is the same address.
+            if matches!(instruction, MirInstr::PointerConvert { dest, .. } if addressed.contains(&dest.0))
+            {
                 continue;
             }
             if let (Some(operand), [dest]) = (

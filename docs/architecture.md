@@ -7314,8 +7314,22 @@ tag test), and an owned closure capture (released at the closure's death)
 name theirs the same way, from MIR lowering on
 (`mir::name_teardown_destructors`, `mir/teardown_calls.rs`, rerun by
 `name_destructors` and by a pass that retypes one), respelled by the same
-`name_lifecycle_calls`, so the VM's `drop_named` and Pliron's `emit_drop`
-call them. A `Tuple`'s private storage is upstream's trivially
+`name_lifecycle_calls`. A storage destroy, `pointer.destroy`, and a
+`pointer.take` are upstream's `lit.load.consume` of
+`__get_address_as_owned_value`, which `LowerLIT` makes a plain load:
+`lower-lit` lowers each to a `pointer.convert` of the address to an
+untracked `!lit.ref` and a `ref.read`, and a destroy to the `call` of the
+destructor it names, on the value read for a register-passable element
+and through the reference for a memory-only one
+(`mir::lower_pointer_consumes`, `mir/pointer_consumes.rs`). A destroy of
+an element that runs no code reads nothing; one of a symbolic element, or
+naming a destructor available only under a `where` clause, waits for the
+elaborator, which lowers it after `name_lifecycle_calls`. The
+pre-elaboration inliner binds a `deinit` receiver passed by such a
+reference as the parameter's handle, and `canonicalize` keeps a call's
+by-address operand the `!lit.ref` it was converted to, since the backends
+key the operand's passing on its type. The VM's `drop_named` and Pliron's
+`emit_drop` call the variant store's and capture's destructors. A `Tuple`'s private storage is upstream's trivially
 destructible `!kgen.struct`: its drop runs no code
 (`MirDeclarations::drop_runs_no_code`), since the declared
 `Tuple.__deinit__` destroys each element through `unsafe_deinit_pointee`.
@@ -9836,7 +9850,7 @@ effects (`Effects`: pure, `READS`, `WRITES`, `MAY_TRAP`, `CALLS`, by an
 
 `PENDING_OPS` lists what concrete MIR still carries though upstream's does
 not: whole ops (`call.method`, `index.*`, `tuple.make`,
-`lit.ref.pack.create`, `iter.*`, `pointer.take`/`destroy`, `scalar.cast`,
+`lit.ref.pack.create`, `iter.*`, `scalar.cast`,
 `variant.set`, `consume.var`, `uninit.*`) and meanings of core ops (a
 checked `variant.take`/`replace`, a drop naming no destructor). Each row names the
 roadmap entry that removes it.

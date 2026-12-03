@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- Concrete MIR holds no `pointer.take` or `pointer.destroy`, as upstream's
+  `LowerLIT` makes `__get_address_as_owned_value`'s `lit.load.consume` a
+  plain load: `lower-lit` lowers each to a `pointer.convert` to an
+  untracked `!lit.ref` and a `ref.read`, and a destroy to the `call` of the
+  destructor it names, the elaborator doing so for a symbolic element once
+  it has named the instance's. Concrete verification rejects both ops, and
+  the VM's and Pliron's arms for them are gone. The VM no longer marks a
+  slot a value is taken out of, so a read of a heap slot no store has
+  written traps at the take or destroy that loads it, and `canonicalize`
+  keeps a call's by-address operand the `!lit.ref` it converts (R2733).
+
 - A `for` over any type calls its declared `__iter__` and `__next__`, as
   upstream's `emitForStmt` does: the checker's compiler-private iteration
   protocol is gone, with `iter.init`, `iter.has_next`, and `iter.next`

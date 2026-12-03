@@ -522,26 +522,14 @@ impl FnLowering<'_> {
             }
             // Everything below is outside the supported subset. Every variant
             // is named so that new instructions force a decision here.
-            MirInstr::PointerStorageTake {
-                dest,
-                pointer,
-                index,
-                element,
-            } => self.lower_pointer_storage_take(ctx, *dest, *pointer, *index, element),
-            MirInstr::PointerStorageDestroy {
-                dest,
-                pointer,
-                index,
-                element,
-                destructor,
-            } => self.lower_pointer_storage_destroy(
-                ctx,
+            // `lower-lit` and the elaborator lower each to a `ref.read`
+            // through an untracked `!lit.ref`; concrete verification
+            // refuses one that survives.
+            MirInstr::PointerStorageTake { dest, .. }
+            | MirInstr::PointerStorageDestroy { dest, .. } => Err(self.unsupported_reg(
+                "a consuming pointer load after lower-lit".to_string(),
                 *dest,
-                *pointer,
-                *index,
-                element,
-                destructor.as_deref(),
-            ),
+            )),
             MirInstr::UninitStorage { dest, init } => self.lower_uninit_storage(ctx, *dest, *init),
             MirInstr::UninitStorageTake {
                 dest,

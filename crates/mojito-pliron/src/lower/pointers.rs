@@ -133,47 +133,6 @@ impl FnLowering<'_> {
         )
     }
 
-    /// `PointerStorageTake`: move an initialized element out of
-    /// `Pointer` collection storage — the VM's `heap_take`
-    /// (`mem::replace`): a raw byte move with no `__copyinit__` and no
-    /// tombstone. Ownership verification guarantees single-take on the
-    /// runnable subset; the uninitialized-misuse traps live in off-gate
-    /// `runtime_error` fixtures.
-    pub(super) fn lower_pointer_storage_take(
-        &mut self,
-        ctx: &mut Context,
-        dest: Reg,
-        pointer: Reg,
-        index: Reg,
-        element: &Ty,
-    ) -> Result<(), PlironError> {
-        let ptr = self.reg_value(ctx, pointer, ScalarTy::PTR)?;
-        let address = self.pointer_element_address(ctx, ptr, index, element, dest)?;
-        self.load_moved_from(ctx, address, element, dest)?;
-        Ok(())
-    }
-
-    /// `PointerStorageDestroy`: run `destructor`, the element's `__deinit__`
-    /// the destroy names, in place at the element address — the VM's
-    /// `heap_destroy` (`heap_take` + `drop_named`). `emit_drop` supplies the
-    /// compiled-`__deinit__` call, rejection of raising destructors, and the
-    /// lifecycle-trace event.
-    pub(super) fn lower_pointer_storage_destroy(
-        &mut self,
-        ctx: &mut Context,
-        dest: Reg,
-        pointer: Reg,
-        index: Reg,
-        element: &Ty,
-        destructor: Option<&str>,
-    ) -> Result<(), PlironError> {
-        let ptr = self.reg_value(ctx, pointer, ScalarTy::PTR)?;
-        let address = self.pointer_element_address(ctx, ptr, index, element, dest)?;
-        self.emit_drop(ctx, address, element, destructor)?;
-        self.erased.insert(dest.0);
-        Ok(())
-    }
-
     /// `UninitStorage`: the payload's own storage, upstream's
     /// `!pop.array<1, T>`, left unwritten or moved into raw (the VM's
     /// `mem::replace`, no `__moveinit__`).

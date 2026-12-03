@@ -304,26 +304,6 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2733 `pointer.take` and `pointer.destroy` are ops of their own
-  below drop elaboration**
-
-  Upstream's `take_pointee` and `destroy_pointee` bodies are a
-  `lit.load.consume`, which `LowerLIT` makes a load, plus a destructor
-  call. Mojito keeps both ops to the backends (470 in 187 and 2,100 in 457
-  fixtures).
-  - The lever: `lower-lit` rewrites `pointer.take` as a `pointer.convert`
-    to an untracked `!lit.ref` and a `ref.read`. It rewrites
-    `pointer.destroy` as that plus the `call` of its named destructor, or
-    as nothing when it names none.
-  - Ownership and drop elaboration still read the ops before
-    `lower-lit`.
-  - Sites: `analysis/lower_lit.rs`; `vm/exec.rs` (2 arms); Pliron
-    `instr.rs`, `support.rs`, `lib.rs`; `mono/symbolic.rs` (2),
-    `specializer.rs` (1).
-  - The `uninit.*` ops are R2622's.
-  - Depends on R2724.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2734 `scalar.cast` casts a lane, tests for zero, or reads a
   pointer's address, by its operand's type**
 
@@ -379,6 +359,11 @@ slice.
   - Sites: `mir/drop_calls.rs`, `mir.rs::drop_runs_no_code` (`:799`);
     Pliron `lower/drops.rs` (389 lines) and `release.rs` (445); the VM's
     drop by type.
+  - Probe: a `pointer.destroy` naming no destructor, of a memory-only
+    element whose drop runs code by type, is the one destroy
+    `mir::lower_pointer_consumes` leaves, since no unnamed `drop.reg` of
+    a memory-only value is legal. Concrete verification refuses it; no
+    corpus fixture reached one when R2733 landed.
   - Depends on R2735, whose tag switch a `Variant` drop uses.
   - Model: Opus, Not Planned.
 

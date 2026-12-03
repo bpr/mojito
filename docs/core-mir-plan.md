@@ -397,7 +397,7 @@ the checker still types as `TyKind::VariadicPack`, declares no
   (404 lines), the VM's `variadic_list_span`, and the three verifier and
   ownership arms.
 
-### G10. Pointee ops are a load and a destructor call (R2733)
+### G10. Pointee ops are a load and a destructor call (R2733, landed)
 
 - `lower-lit` rewrites `pointer.take` as upstream's `LowerLIT` rewrites
   `lit.load.consume`: a `pointer.convert` to a `!lit.ref`, then a

@@ -1177,6 +1177,20 @@ impl<'a> Specializer<'a> {
         });
         self.name_lifecycle_calls(&key.template, &mut function)?;
         // An instance's destructor names only a member available in it.
+        mojito_mir::mir::lower_pointer_consumes(
+            &mut function,
+            &mojito_mir::mir::ConsumeJudge {
+                unconditional: &|_| true,
+                register_passable: &|ty| self.source.declarations.register_passable(ty),
+                // A struct element names its `__deinit__` by now when it
+                // has one.
+                runs_no_code: &|ty| {
+                    ty.kind().as_non_simd_struct().is_some()
+                        || self.source.declarations.drop_runs_no_code(ty)
+                },
+                instance: true,
+            },
+        );
         mojito_mir::mir::lower_drops(&mut function, &|_| true, &|ty| {
             self.source.declarations.register_passable(ty)
         });

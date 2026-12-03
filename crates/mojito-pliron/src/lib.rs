@@ -995,11 +995,7 @@ impl<'p> CallEdges<'p, '_> {
                 function: target, ..
             } => self.push_named(target),
             // A storage destroy runs the destructor it names.
-            MirInstr::PointerStorageDestroy {
-                destructor: Some(destructor),
-                ..
-            }
-            | MirInstr::UninitStorageDestroy {
+            MirInstr::UninitStorageDestroy {
                 destructor: Some(destructor),
                 ..
             } => self.push_named(destructor),
