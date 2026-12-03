@@ -474,12 +474,6 @@ pub(super) fn loan_accesses(
             .cloned()
             .map(|place| (place, LoanAccess::Read, span_for(*dest)))
             .collect(),
-        MirInstr::VariantSet { place, value, .. } => {
-            vec![(place.clone(), LoanAccess::Write, span_for(*value))]
-        }
-        MirInstr::VariantReplace { place, value, .. } => {
-            vec![(place.clone(), LoanAccess::Write, span_for(*value))]
-        }
         MirInstr::MovePlace { dest, place } => {
             vec![(place.clone(), LoanAccess::End, span_for(*dest))]
         }

@@ -67,9 +67,7 @@ pub fn instruction_result_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
         | MirInstr::VariantIs { dest, .. }
         | MirInstr::VariantTag { dest, .. }
         | MirInstr::VariantGet { dest, .. }
-        | MirInstr::VariantSet { dest, .. }
-        | MirInstr::VariantTake { dest, .. }
-        | MirInstr::VariantReplace { dest, .. } => out.push(*dest),
+        | MirInstr::VariantTake { dest, .. } => out.push(*dest),
         MirInstr::EstablishLoans { marker, .. } | MirInstr::InvalidateInteriors { marker, .. } => {
             out.push(*marker);
         }
@@ -301,15 +299,6 @@ pub fn instruction_operand_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
         | MirInstr::VariantTag { variant, .. }
         | MirInstr::VariantGet { variant, .. }
         | MirInstr::VariantTake { variant, .. } => out.push(*variant),
-        MirInstr::VariantSet {
-            place: p, value, ..
-        }
-        | MirInstr::VariantReplace {
-            place: p, value, ..
-        } => {
-            index_regs(p, out);
-            out.push(*value);
-        }
         MirInstr::ConstructTypeParam {
             kwargs, element, ..
         } => {

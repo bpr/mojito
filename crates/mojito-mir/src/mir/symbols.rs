@@ -291,10 +291,6 @@ pub fn replace_symbol_uses(block: &mut MirBlock, replace: &mut dyn FnMut(&mut Sy
                 constructor: Some(target),
                 ..
             }
-            | MirInstr::VariantReplace {
-                constructor: Some(target),
-                ..
-            }
             | MirInstr::PointerStorageDestroy {
                 destructor: Some(target),
                 ..
@@ -303,16 +299,6 @@ pub fn replace_symbol_uses(block: &mut MirBlock, replace: &mut dyn FnMut(&mut Sy
                 destructor: Some(target),
                 ..
             } => replace(target),
-            MirInstr::VariantSet {
-                constructor,
-                destructors,
-                ..
-            } => {
-                constructor
-                    .iter_mut()
-                    .chain(destructors.iter_mut().flatten())
-                    .for_each(&mut *replace);
-            }
             _ => {}
         }
         for region in instruction_regions_mut(instruction) {

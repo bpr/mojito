@@ -25,10 +25,10 @@ which may be generic; it is always elaborated before it runs.
 Every artifact begins with exactly:
 
 ```text
-mojito-mir 1.253
+mojito-mir 1.254
 ```
 
-The writer emits 1.253. The reader accepts 1.0 through 1.253; *Schema 1.0*
+The writer emits 1.254. The reader accepts 1.0 through 1.254; *Schema 1.0*
 below says how a 1.0 artifact is read, and *Binder identity* under *Types*
 how a binder without an identity is.
 
@@ -1641,6 +1641,18 @@ operands and `CheckedSliceLiteral` and `OmittedSliceOperand` are gone. The
 text is unchanged; the package format moves to `mojito-package 323`
 (R2781).
 
+Schema 1.254 withdraws `variant.set` and `variant.replace`, and
+`variant.take` loses `checked`: it moves the selected payload out
+whatever the tag, as upstream's `_VariantStorage.unwrap` takes the
+pointee. `Variant.unwrap` and `Variant.replace` test the tag and abort
+in their library bodies, as upstream's do; `Variant.set` is upstream's
+`self = Self(value^)`, and `unsafe_replace` takes the payload out and
+assigns `Self(value^)`. The checked `VariantOp::Set` and
+`VariantOp::Replace` go, and `VariantOp::Take` loses `checked`. An older
+artifact spelling `variant.set`, `variant.replace`, or a checked
+`variant.take` no longer loads; an unchecked take loads. The package
+format moves to `mojito-package 327` (R2735).
+
 Schema 1.253 withdraws `iter.init`, `iter.has_next`, and `iter.next`. A
 `for` loop or comprehension always calls its iterable's `__iter__` and its
 iterator's raising `__next__`, as upstream's `emitForStmt` does: the
@@ -3242,9 +3254,8 @@ type is the rebind's target, and `field_at(ct_expr(param-expr))` (schema
 1.31) is a known alternative's `uint`, or `ct_expr(param-expr)` in a
 template: upstream's `_get_type_index[T, *Ts]()`, spelled
 `param_pack_query { pack, query: pack_index_of(element) }`, which
-elaboration closes per instance. The `index`, `input_index`, and
-`output_index` fields of the `variant.*` instructions are `variant-index`
-values too; concrete MIR holds only the `uint` form. Each projection pairs with its resulting
+elaboration closes per instance. The `index` fields of the `variant.*` instructions are
+`variant-index` values too; concrete MIR holds only the `uint` form. Each projection pairs with its resulting
 type, preserving `projection_tys`. Root and terminal types retain their explicit
 optionality for compatibility MIR, although verified production artifacts
 require them.
@@ -3298,9 +3309,9 @@ schema types above. This table is exhaustive and freezes the variant mapping:
 | `MakeArray` | `array.create { dest, elems: [%rA, …] }` (schema 1.97: upstream's `pop.array.create`, the `!pop.array` of `dest`'s register type built from one register per element, in order; a call builds the element `!lit.ref`s of its callee's `*xs: T` so, stored in its `__passed_varargs__` slot, whose `!lit.ref` it passes `VariadicList`'s `@implicit` constructor; an empty call's array has no elements) |
 | `ArrayRepeat` / `ArrayGet` / `ArrayReplace` | `array.repeat { dest, value }` / `array.get { dest, array, index }` / `array.replace { dest, array, value, index }` (schema 1.137): upstream's `pop.array.repeat`, the `!pop.array` of `dest`'s register type holding `value` in every element, `pop.array.get`, element `index` of `array`, and `pop.array.replace`, `array` with element `index` replaced by `value`; `index` is a closed `index` constant, or a template's `param(...)` constant elaboration closes and checks against the array's size; the element is trivially register-passable, and the verifier checks the value against it and a closed index against a known size |
 | `ArrayGep` | `array.gep { dest, array, index }` (schema 1.141): upstream's `pop.array.gep`, the `kgen_pointer` to element `index` (an `index` register) of the `pop_array` the `kgen_pointer` `array` addresses; it reads nothing and checks no bound, and the verifier checks the operand, index, and result types |
-| `MakeVariant` / `VariantIs` / `VariantGet` / `VariantSet` | `variant.make` / `variant.is` / `variant.get` / `variant.set` (schema 1.71: `variant.make` and `variant.set` carry `constructor: "<symbol>"` after their operands when the payload names the constructor it runs, the `__copyinit__` through schema 1.100 and the `__moveinit__` from 1.101, which takes `value` by move; schema 1.73: `variant.set` carries `destructors: [present("<symbol>") | absent, ...]`, one entry per alternative, naming the `__deinit__` the replaced payload runs under that tag, omitted while it names none) |
+| `MakeVariant` / `VariantIs` / `VariantGet` | `variant.make` / `variant.is` / `variant.get`; through schema 1.253 also `VariantSet`'s `variant.set` (schema 1.71: `variant.make` and `variant.set` carry `constructor: "<symbol>"` after their operands when the payload names the constructor it runs, the `__copyinit__` through schema 1.100 and the `__moveinit__` from 1.101, which takes `value` by move; schema 1.73: `variant.set` carries `destructors: [present("<symbol>") | absent, ...]`, one entry per alternative, naming the `__deinit__` the replaced payload runs under that tag, omitted while it names none) |
 | `VariantTag` | `variant.tag { dest, variant }` (schema 1.103: the active alternative's index as an `Int`, an `enum` storage's discriminant) |
-| `VariantTake` / `VariantReplace` | `variant.take` / `variant.replace` (schema 1.71: `variant.replace` carries `constructor: "<symbol>"` as `variant.make` does; schema 1.163 removes `variant.set_init_with` and `variant.deinit_with`) |
+| `VariantTake` | `variant.take { dest, variant, index }` (through schema 1.253 it carried `checked`, and `VariantReplace`'s `variant.replace` existed, carrying `constructor: "<symbol>"` from schema 1.71 as `variant.make` does; schema 1.163 removes `variant.set_init_with` and `variant.deinit_with`; schema 1.254 removes `variant.set` and `variant.replace`) |
 | `MakeSimd` / `SimdCast` / `SimdBitcast` / `SimdShuffle` | `simd.make` / `simd.cast` / `simd.bitcast` / `simd.shuffle` — `dtype` is a dtype name or `ct_expr(...)`, `width` a lane count or `ct_expr(...)` (schema 1.18); a shuffle's `mask` is a list of lane indices, or a template's `pop.simd.shuffle` `lane_attribute { value: <param_expr> }` (schema 1.142), which elaboration closes (schema 1.26; schema 1.149 removes `lane_shuffle` and `lane_join`, schema 1.150 `lane_slice`); schema 1.181: `simd.cast` adds an optional `fastmath` constant, a `pop.cast`'s `fastmathFlags`, which LLVM lowering drops |
 | `Select` | `select { dest, condition, on_true, on_false }` (schema 1.125): upstream's `pop.select`, `on_true` where the one-lane `bool` `condition` is set, else `on_false`; both cases are of `dest`'s trivially register-passable type |
 | `SimdSelect` / `SimdExtract` / `SimdInsert` / `SimdReduce` | `simd.select { dest, mask, on_true, on_false }` / `simd.extract { dest, value, index }` / `simd.insert { dest, value, element, index }` / `simd.reduce { dest, value, op }` (schema 1.120): upstream's `pop.simd.select`, `extractelement`, `insertelement`, and `reduce_and`/`reduce_or` (`op` is `and` or `or`); a lane is a width-one vector of the vector's dtype, and an index outside the lanes traps |

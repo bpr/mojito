@@ -109,32 +109,38 @@ struct Variant[*Ts: AnyType](
     @inline(.always)
     def unwrap[T: Movable](deinit self) -> T:
         Self._check[T]()
+        if not self.isa[T]():
+            abort("taking the wrong type!")
         return self._storage.unwrap[T]()
 
     @inline(.always)
     def unsafe_unwrap[T: Movable](deinit self) -> T:
         Self._check[T]()
-        return self._storage.unsafe_unwrap[T]()
+        return self._storage.unwrap[T]()
 
     @inline(.always)
     def replace[Tin: Movable & Deinitable, Tout: Movable](mut self, var value: Tin) -> Tout:
         Self._check[Tin]()
-        return self._storage.replace[Tin, Tout](value^)
+        if not self.isa[Tout]():
+            abort("taking out the wrong type!")
+        return self.unsafe_replace[Tin, Tout](value^)
 
     @inline(.always)
     def unsafe_replace[Tin: Movable, Tout: Movable](mut self, var value: Tin) -> Tout:
         Self._check[Tin]()
-        return self._storage.unsafe_replace[Tin, Tout](value^)
+        var x = self^.unsafe_unwrap[Tout]()
+        self = Self(value^)
+        return x^
 
     def set[T: Movable](mut self, var value: T) where Self.Ts.all_conforms_to[Deinitable]():
         Self._check[T]()
-        self._storage.set[T](value^)
+        self = Self(value^)
 
     def set[T: AnyType, //, F: def() -> T](
         mut self, *, init_with: F
     ) where Self.Ts.all_conforms_to[Deinitable]():
         Self._check[T]()
-        self._storage.set[T](init_with())
+        self = Self(init_with=init_with)
 
     def isa[T: AnyType](self) -> Bool:
         Self._check[T]()
@@ -152,4 +158,4 @@ struct Variant[*Ts: AnyType](
         Self._check[T]()
         if not self._storage.isa[T]():
             abort("Variant.deinit_with: wrong variant type")
-        deinit_func(self._storage.unsafe_unwrap[T]())
+        deinit_func(self._storage.unwrap[T]())

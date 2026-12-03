@@ -3,7 +3,6 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::ast::ArgConvention;
-use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 use mojito_types::types::storage_ty;
 
@@ -196,36 +195,6 @@ pub(super) fn verify_instruction(
             constructor.as_deref(),
             errors,
         ),
-        MirInstr::VariantSet {
-            place,
-            index,
-            constructor,
-            destructors,
-            ..
-        } => {
-            verify_lifecycle_symbol(
-                &cx,
-                "variant payload move",
-                crate::mir::variant_place_payload_ty(place, index, &function.var_tys),
-                Some("__moveinit__"),
-                constructor.as_deref(),
-                errors,
-            );
-            verify_variant_destructors(&cx, place, destructors, errors);
-        }
-        MirInstr::VariantReplace {
-            place,
-            input_index: index,
-            constructor,
-            ..
-        } => verify_lifecycle_symbol(
-            &cx,
-            "variant payload move",
-            crate::mir::variant_place_payload_ty(place, index, &function.var_tys),
-            Some("__moveinit__"),
-            constructor.as_deref(),
-            errors,
-        ),
         MirInstr::MakeTuple {
             elems,
             element_types: Some(element_types),
@@ -366,40 +335,6 @@ fn verify_effect_instruction(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &
         errors.push(format!(
             "{prefix}: unprotected raising call in nonraising function"
         ));
-    }
-}
-
-/// A variant store names, per alternative, the destructor the previous
-/// payload runs under that tag ([`verify_lifecycle_symbol`]); a list that
-/// is not one entry per alternative is an error.
-fn verify_variant_destructors(
-    cx: &InstrCx<'_>,
-    place: &MirPlace,
-    destructors: &[Option<SymbolRef>],
-    errors: &mut Vec<String>,
-) {
-    let Some(alternatives) = crate::mir::variant_place_alternatives(place, &cx.function.var_tys)
-    else {
-        return;
-    };
-    if !destructors.is_empty() && destructors.len() != alternatives.len() {
-        errors.push(format!(
-            "{}: variant store names {} destructors for {} alternatives",
-            cx.prefix,
-            destructors.len(),
-            alternatives.len()
-        ));
-        return;
-    }
-    for (position, alternative) in alternatives.iter().enumerate() {
-        verify_lifecycle_symbol(
-            cx,
-            "variant payload drop",
-            Some(alternative),
-            Some("__deinit__"),
-            destructors.get(position).and_then(Option::as_deref),
-            errors,
-        );
     }
 }
 

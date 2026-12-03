@@ -50,8 +50,6 @@ pub(super) fn instruction_uses<'a>(
         MirInstr::MovePlace { dest, place } => vec![(Used::Place(place), *dest)],
         MirInstr::Store { place, src } => vec![(Used::Place(place), *src)],
         MirInstr::StoreRef { place, reference } => vec![(Used::Place(place), *reference)],
-        MirInstr::VariantSet { place, value, .. } => vec![(Used::Place(place), *value)],
-        MirInstr::VariantReplace { place, value, .. } => vec![(Used::Place(place), *value)],
         MirInstr::LoadPlace { dest, place } => vec![(Used::Place(place), *dest)],
         MirInstr::DropPlace { place, .. }
         | MirInstr::MarkInitialized { place }

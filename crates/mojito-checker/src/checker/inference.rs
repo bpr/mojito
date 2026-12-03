@@ -1547,9 +1547,10 @@ impl Checker {
     }
 
     /// Recognize the parameterized operations of the compiler-private
-    /// `__VariantStorage` primitive. The parser preserves their type
-    /// arguments on the invoke; checked metadata records every selected tag
-    /// and whether the runtime operation is checked or unsafe.
+    /// `__VariantStorage` primitive: `isa`, `unsafe_get`, and the unchecked
+    /// `unwrap`, as upstream's `_VariantStorage` declares them. The parser
+    /// preserves their type arguments on the invoke; checked metadata
+    /// records every selected tag.
     /// The `__VariantStorage` primitive's operation dispatch, reached through
     /// `infer_method_call` from both the parameterized `Invoke(Member)`
     /// spelling (`self._storage.unwrap[T]()`) and the ordinary method-call
@@ -1598,16 +1599,7 @@ impl Checker {
                 },
             );
         }
-        if !matches!(
-            field,
-            "isa"
-                | "set"
-                | "unwrap"
-                | "unsafe_unwrap"
-                | "unsafe_get"
-                | "replace"
-                | "unsafe_replace"
-        ) {
+        if !matches!(field, "isa" | "unwrap" | "unsafe_get") {
             return None;
         }
         Some((|| {
@@ -1618,13 +1610,9 @@ impl Checker {
                 });
             }
             let record = |types: &[Ty]| {
-                let params = match field {
-                    "replace" | "unsafe_replace" => VARIANT_REPLACE_PARAMS,
-                    _ => T_PARAMS,
-                };
                 let attributes = DeclaredAttributes::of_builtin(
                     &format!("{}.{field}", LangItem::Variant.name()),
-                    params,
+                    T_PARAMS,
                     param_args,
                     types_attributes(param_args, types),
                 )?;
@@ -1678,39 +1666,7 @@ impl Checker {
                     }
                     Ok(alternative)
                 }
-                "set" => {
-                    let (index, alternative) =
-                        self.variant_alternative(alternatives, param_args)?;
-                    record(std::slice::from_ref(&alternative))?;
-                    if args.len() != 1 {
-                        return Err(TypeError::ArityMismatch {
-                            name: format!("{}.set", LangItem::Variant.name()),
-                            expected: 1,
-                            got: args.len(),
-                        });
-                    }
-                    self.require_variant_set_deinitable(alternatives)?;
-                    self.check_place(object)?;
-                    let actual = self.infer(&args[0])?;
-                    if !self.record_implicit_conversion(&args[0], &actual, &alternative)? {
-                        return Err(TypeError::TypeMismatch {
-                            expected: alternative.to_string(),
-                            found: actual.to_string(),
-                            context: "argument to 'Variant.set'".to_string(),
-                        });
-                    }
-                    self.check_consuming(&args[0], &actual, "argument to 'Variant.set'")?;
-                    self.record_variant_op(
-                        span.clone(),
-                        mojito_checked::checked::VariantOp::Set {
-                            alternatives: alternatives.clone(),
-                            index,
-                        },
-                    );
-                    self.record_interior_invalidation(span, object);
-                    Ok(Ty::none())
-                }
-                "unwrap" | "unsafe_unwrap" => {
+                "unwrap" => {
                     let (index, alternative) =
                         self.variant_alternative(alternatives, param_args)?;
                     record(std::slice::from_ref(&alternative))?;
@@ -1732,109 +1688,14 @@ impl Checker {
                         mojito_checked::checked::VariantOp::Take {
                             alternatives: alternatives.clone(),
                             index,
-                            checked: field == "unwrap",
                         },
                     );
                     self.record_interior_invalidation(span, object);
                     Ok(alternative)
                 }
-                "replace" | "unsafe_replace" => {
-                    if param_args.len() != 2 {
-                        return Err(TypeError::WrongTypeArgCount {
-                            name: format!("{}.{field}", LangItem::Variant.name()),
-                            expected: 2,
-                            got: param_args.len(),
-                        });
-                    }
-                    if args.len() != 1 {
-                        return Err(TypeError::ArityMismatch {
-                            name: format!("{}.{field}", LangItem::Variant.name()),
-                            expected: 1,
-                            got: args.len(),
-                        });
-                    }
-                    let replace = format!("{}.replace", LangItem::Variant.name());
-                    let input = self.type_param_argument(&param_args[0], &replace)?;
-                    let output = self.type_param_argument(&param_args[1], &replace)?;
-                    record(&[input.clone(), output.clone()])?;
-                    let input_index = self
-                        .variant_index(alternatives, &input, |alternative| alternative == &input)
-                        .ok_or_else(|| TypeError::TypeMismatch {
-                            expected: format!("one of {}", TyKind::Variant(alternatives.clone())),
-                            found: input.to_string(),
-                            context: "Variant replacement input type".to_string(),
-                        })?;
-                    let output_index = self
-                        .variant_index(alternatives, &output, |alternative| alternative == &output)
-                        .ok_or_else(|| TypeError::TypeMismatch {
-                            expected: format!("one of {}", TyKind::Variant(alternatives.clone())),
-                            found: output.to_string(),
-                            context: "Variant replacement output type".to_string(),
-                        })?;
-                    self.check_place(object)?;
-                    if field == "replace" && !self.is_deinitable(&input) {
-                        return Err(TypeError::TraitNotSatisfied {
-                            param: "Tin".to_string(),
-                            ty: input.to_string(),
-                            trait_name: "Deinitable".to_string(),
-                            reason: Some(
-                                "checked replacement must be able to delete the incoming value if the active tag mismatches"
-                                    .to_string(),
-                            ),
-                        });
-                    }
-                    let actual = self.infer(&args[0])?;
-                    if !self.record_implicit_conversion(&args[0], &actual, &input)? {
-                        return Err(TypeError::TypeMismatch {
-                            expected: input.to_string(),
-                            found: actual.to_string(),
-                            context: format!("argument to 'Variant.{field}'"),
-                        });
-                    }
-                    self.check_consuming(
-                        &args[0],
-                        &actual,
-                        &format!("argument to 'Variant.{field}'"),
-                    )?;
-                    self.record_variant_op(
-                        span.clone(),
-                        mojito_checked::checked::VariantOp::Replace {
-                            alternatives: alternatives.clone(),
-                            input_index,
-                            output_index,
-                            checked: field == "replace",
-                        },
-                    );
-                    self.record_interior_invalidation(span, object);
-                    Ok(output)
-                }
                 _ => unreachable!("checked Variant operation"),
             }
         })())
-    }
-
-    /// `Variant.set` implicitly destroys the previous payload under a
-    /// statically unknown tag, so every alternative must be `Deinitable`
-    /// (§6's conditional lifecycle contract for in-place replacement).
-    fn require_variant_set_deinitable(&self, alternatives: &[Ty]) -> Result<(), TypeError> {
-        for alternative in alternatives {
-            if !self.is_deinitable(alternative) {
-                return Err(TypeError::TraitNotSatisfied {
-                    param: format!("{}.set alternative", LangItem::Variant.name()),
-                    ty: alternative.to_string(),
-                    trait_name: "Deinitable".to_string(),
-                    reason: self
-                        .trait_failure_reason(alternative, "Deinitable")
-                        .or_else(|| {
-                            Some(
-                        "in-place replacement destroys the previous payload under a runtime tag"
-                            .to_string(),
-                    )
-                        }),
-                });
-            }
-        }
-        Ok(())
     }
 
     pub(super) fn variant_alternative(

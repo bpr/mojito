@@ -995,21 +995,6 @@ pub fn instruction_regs_mut(instruction: &mut MirInstr) -> Vec<&mut Reg> {
         | MirInstr::VariantTag { dest, variant }
         | MirInstr::VariantGet { dest, variant, .. }
         | MirInstr::VariantTake { dest, variant, .. } => out.extend([dest, variant]),
-        MirInstr::VariantSet {
-            dest,
-            place: target,
-            value,
-            ..
-        }
-        | MirInstr::VariantReplace {
-            dest,
-            place: target,
-            value,
-            ..
-        } => {
-            out.extend([dest, value]);
-            place_regs_mut(target, &mut out);
-        }
         MirInstr::SimdCast { dest, value, .. } | MirInstr::SimdBitcast { dest, value, .. } => {
             out.extend([dest, value]);
         }
@@ -2661,39 +2646,14 @@ pub enum MirInstr {
         variant: Reg,
         index: mojito_types::types::VariantIndex,
     },
-    /// Replace a writable variant and destroy its previous payload. The new
-    /// payload takes `value` by move, naming its `__moveinit__` as
-    /// [`MirInstr::MakeVariant`] does; `destructors` names, per
-    /// alternative, the `__deinit__` the previous payload runs when the tag
-    /// selects it, as upstream's `Variant.__del__` names each alternative's
-    /// `__del__` under its tag test. Empty until drop elaboration names
-    /// them; one entry per alternative after.
-    VariantSet {
-        dest: Reg,
-        place: MirPlace,
-        index: mojito_types::types::VariantIndex,
-        value: Reg,
-        constructor: Option<SymbolRef>,
-        destructors: Vec<Option<SymbolRef>>,
-    },
-    /// Move a payload out of an already-consumed variant value.
+    /// Move alternative `index`'s payload out of an already-consumed
+    /// variant value, whatever its tag: the payload's `pop.load` through
+    /// `pop.variant.bitcast` that upstream's `_VariantStorage.unwrap` is.
+    /// `Variant.unwrap` tests the tag first, in its library body.
     VariantTake {
         dest: Reg,
         variant: Reg,
         index: mojito_types::types::VariantIndex,
-        checked: bool,
-    },
-    /// Replace the active payload without destroying it, returning ownership of
-    /// that previous payload to the caller. The new payload takes `value` by
-    /// move, naming its `__moveinit__` as [`MirInstr::MakeVariant`] does.
-    VariantReplace {
-        dest: Reg,
-        place: MirPlace,
-        input_index: mojito_types::types::VariantIndex,
-        output_index: mojito_types::types::VariantIndex,
-        value: Reg,
-        checked: bool,
-        constructor: Option<SymbolRef>,
     },
     /// SIMD construction `SIMD[DType.<dt>, width](elems)` (or a scalar-alias like
     /// `Int32(x)`). The element `dtype`/`width` are the construction type's
@@ -3260,9 +3220,7 @@ impl MirInstr {
             | Self::MakeTuple { .. }
             | Self::MakeVariant { .. }
             | Self::VariantGet { .. }
-            | Self::VariantSet { .. }
             | Self::VariantTake { .. }
-            | Self::VariantReplace { .. }
             | Self::Try { .. }
             | Self::If { .. }
             | Self::Loop { .. }

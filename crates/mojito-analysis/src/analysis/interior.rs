@@ -431,10 +431,6 @@ pub(super) fn interior_reference_uses(
                 *dest,
             );
         }
-        MirInstr::VariantSet { place, value, .. }
-        | MirInstr::VariantReplace { place, value, .. } => {
-            add_place(&mut uses, place, *value);
-        }
         MirInstr::DropPlace { place, .. } => add_place(&mut uses, place, Reg(0)),
         // A call reads each by-address operand at the call, as upstream's
         // call reads its `!lit.ref` operands once every argument is

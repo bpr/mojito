@@ -652,7 +652,10 @@ buffer becomes the error's message (`FnLowering::mir_owned`).
 
 Variant storage lowering (the `__VariantStorage` primitive behind the
 self-hosted `std.utils.Variant`) uses the shared native tag/payload layout
-and dispatches owning operations and destruction from the runtime tag. Multi-lane SIMD is
+and dispatches destruction from the runtime tag. `Variant.unwrap` and
+`Variant.replace` test the tag in their library bodies and abort, as
+upstream's do, and `Variant.set` is upstream's `self = Self(value^)`, so
+MIR's only owning storage op is the unchecked `variant.take`. Multi-lane SIMD is
 stored as a contiguous lane-aligned scalar aggregate and computed as LLVM
 fixed vectors in SSA between loads and stores; the vector representation is
 backend-private, and the VM's lane semantics remain the contract. User `__moveinit__` and `__deinit__` bodies remain
@@ -1800,7 +1803,7 @@ through pointers and end the storage with `MirInstr::MarkDestroyed`.
 `Variant`'s storage operations select upstream's
 `_get_type_index[T, *Ts]()` (`PackQuery::IndexOf`): the checker records it
 as a `types::VariantIndex` in the operation's adjustment, HIR and MIR carry
-it (`MakeVariant` through `VariantReplace`, `Proj::Variant`), and
+it (`MakeVariant` through `VariantTake`, `Proj::Variant`), and
 `native::mono` closes it per instance (`close_variant_index`), failing the
 instance at a `T` the pack lacks, as upstream's `Variant._check[T]()` does.
 Ownership keys a symbolic alternative as one that may be any
@@ -3202,9 +3205,8 @@ the `__UninitStorage[T]` construction and methods, as upstream's parser
 emits the address builtins as builtin nodes, or a variant storage op,
 `CheckedOp::Variant { op: VariantOp, operands, result }`, recorded by
 `Checker::record_variant_op` for a `__VariantStorage` or `__EnumStorage`
-construction, its `get_discriminant`, `isa`, `unsafe_get`, `set`,
-`unwrap`, `unsafe_unwrap`, `replace`, and `unsafe_replace` calls, and its
-`storage[T]` projection, a place, as upstream works `!kgen.variant`
+construction, its `get_discriminant`, `isa`, `unsafe_get`, and unchecked
+`unwrap` calls, and its `storage[T]` projection, a place, as upstream works `!kgen.variant`
 storage by ops rather than method calls, or an operator its right
 operand's reflected dunder answers, `CheckedOp::Reflected`, over an
 `Infix`'s fields, recorded by `Checker::record_reflected_operator`
@@ -3757,7 +3759,7 @@ tuple expression. `TyKind::Variant(Vec<Ty>)` is the compiler-private tagged-unio
 storage of the bundled `__VariantStorage[*Ts]` field behind `std.utils.Variant`
 (gated on `bundled_stdlib_declaration`, never the type of a public expression);
 it retains alternative order at the checked boundary. Storage construction and
-the parameterized `isa[T]`, projection, and `set[T]` operations record the
+the parameterized `isa[T]`, projection, and `unwrap[T]` operations record the
 selected alternative as their `CheckedOp::Variant`'s `VariantOp`; MIR therefore receives a
 numeric tag and never guesses one from source spelling. The public `Variant`
 API, its conditional conformances, and its `__eq__`/`__hash__`/`write_to`/
@@ -5778,9 +5780,7 @@ MakeStruct
 MakeVariant
 VariantIs
 VariantGet
-VariantSet
 VariantTake
-VariantReplace
 MakeSimd
 Try
 Drop
@@ -7350,7 +7350,7 @@ destructor's to name.
 Copies and moves name their constructor the same way, from MIR lowering on:
 `mir::name_constructors` (`mir/constructor_calls.rs`) sets each copying or
 moving `UseVar`, each `CopyValue`, each owned `MakeClosure` capture, each
-`MakeVariant`/`VariantSet`/`VariantReplace` payload store, and each
+`MakeVariant` payload store, and each
 `MethodCall` result adapter's `constructor` to the
 `__copyinit__` or `__moveinit__` the value's struct records
 (`MirDeclarations::struct_member`), as upstream's copy/move insertion leaves
@@ -9861,8 +9861,8 @@ effects (`Effects`: pure, `READS`, `WRITES`, `MAY_TRAP`, `CALLS`, by an
 `PENDING_OPS` lists what concrete MIR still carries though upstream's does
 not: whole ops (`call.method`, `index.*`, `tuple.make`,
 `lit.ref.pack.create`, `iter.*`,
-`variant.set`, `consume.var`, `uninit.*`) and meanings of core ops (a
-checked `variant.take`/`replace`, a drop naming no destructor). Each row names the
+`consume.var`, `uninit.*`) and meanings of core ops (a drop naming no
+destructor). Each row names the
 roadmap entry that removes it.
 
 Concrete verification (`verify/concrete.rs::require_core`) refuses an op

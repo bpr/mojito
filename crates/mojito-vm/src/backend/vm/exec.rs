@@ -1578,12 +1578,11 @@ impl VmBackend {
                 dest,
                 variant,
                 index,
-                checked,
             } => {
                 let Value::Variant {
                     alternatives,
-                    index: active,
                     value,
+                    ..
                 } = &regs[variant.0 as usize]
                 else {
                     return Err(RuntimeError::TypeError(format!(
@@ -1591,116 +1590,14 @@ impl VmBackend {
                         crate::runtime::type_name(&regs[variant.0 as usize])
                     )));
                 };
-                let index = &known_variant_index(index)?;
-                let expected = alternatives.get(*index).ok_or_else(|| {
-                    RuntimeError::TypeError("Variant.take has an invalid checked tag".to_string())
-                })?;
-                if *checked && active != index {
-                    let found = alternatives
-                        .get(*active)
-                        .map_or_else(|| "<invalid>".to_string(), ToString::to_string);
-                    return Err(RuntimeError::TypeError(format!(
-                        "Variant holds '{found}', not '{expected}'"
-                    )));
+                if alternatives.get(known_variant_index(index)?).is_none() {
+                    return Err(RuntimeError::TypeError(
+                        "Variant.take has an invalid tag".to_string(),
+                    ));
                 }
                 // The receiver place was moved to a tombstone before this
                 // instruction, so ownership of the payload is transferred out.
                 regs[dest.0 as usize] = value.as_ref().clone();
-            }
-            MirInstr::VariantSet {
-                dest,
-                place,
-                index,
-                value,
-                constructor,
-                destructors,
-            } => {
-                let index = &known_variant_index(index)?;
-                let old = self.load_place_through_reference(
-                    place,
-                    prog.holds_address(function, place.root),
-                    (regs, vars),
-                    frame_id,
-                )?;
-                let Value::Variant { alternatives, .. } = &old else {
-                    return Err(RuntimeError::TypeError(format!(
-                        "Variant.set applied to {}",
-                        crate::runtime::type_name(&old)
-                    )));
-                };
-                let selected = alternatives.get(*index).ok_or_else(|| {
-                    RuntimeError::TypeError("Variant.set has an invalid checked tag".to_string())
-                })?;
-                let payload = self.move_payload(
-                    prog,
-                    regs[value.0 as usize].clone(),
-                    selected,
-                    constructor.as_deref(),
-                )?;
-                let replacement = Value::Variant {
-                    alternatives: alternatives.clone(),
-                    index: *index,
-                    value: Box::new(payload),
-                };
-                self.store_at_call_place(frame_id, place, replacement, regs, vars)?;
-                self.drop_variant_payload(prog, old, destructors)?;
-                regs[dest.0 as usize] = Value::None;
-            }
-            MirInstr::VariantReplace {
-                dest,
-                place,
-                input_index,
-                output_index,
-                value,
-                checked,
-                constructor,
-            } => {
-                let input_index = &known_variant_index(input_index)?;
-                let output_index = &known_variant_index(output_index)?;
-                let old = self.load_place_through_reference(
-                    place,
-                    prog.holds_address(function, place.root),
-                    (regs, vars),
-                    frame_id,
-                )?;
-                let Value::Variant {
-                    alternatives,
-                    index: active,
-                    value: old_payload,
-                } = old
-                else {
-                    return Err(RuntimeError::TypeError(format!(
-                        "Variant.replace applied to {}",
-                        crate::runtime::type_name(&old)
-                    )));
-                };
-                let input = alternatives.get(*input_index).cloned().ok_or_else(|| {
-                    RuntimeError::TypeError("Variant.replace has an invalid input tag".to_string())
-                })?;
-                let output = alternatives.get(*output_index).cloned().ok_or_else(|| {
-                    RuntimeError::TypeError("Variant.replace has an invalid output tag".to_string())
-                })?;
-                if *checked && active != *output_index {
-                    let found = alternatives
-                        .get(active)
-                        .map_or_else(|| "<invalid>".to_string(), ToString::to_string);
-                    return Err(RuntimeError::TypeError(format!(
-                        "Variant holds '{found}', not '{output}'"
-                    )));
-                }
-                let payload = self.move_payload(
-                    prog,
-                    regs[value.0 as usize].clone(),
-                    &input,
-                    constructor.as_deref(),
-                )?;
-                let replacement = Value::Variant {
-                    alternatives,
-                    index: *input_index,
-                    value: Box::new(payload),
-                };
-                self.store_at_call_place(frame_id, place, replacement, regs, vars)?;
-                regs[dest.0 as usize] = *old_payload;
             }
             MirInstr::MakeSimd {
                 dest,
@@ -2007,31 +1904,6 @@ impl VmBackend {
             self.record_lifecycle(format!("raise {message}"));
         }
         RuntimeError::Raised(value.clone())
-    }
-}
-
-impl VmBackend {
-    /// Read the value at `place` the way `LoadPlace` does: a reference-alias
-    /// root (a `mut`/`ref self` receiver, as in the self-hosted `Variant`'s
-    /// `self._storage`) reaches its referent through the handle; a plain
-    /// root reads raw storage.
-    #[allow(
-        clippy::needless_pass_by_ref_mut,
-        reason = "reborrowed as `&mut` by `read_reference`"
-    )]
-    fn load_place_through_reference(
-        &mut self,
-        place: &MirPlace,
-        addresses: bool,
-        (regs, vars): (&[Value], &mut [Value]),
-        frame_id: FrameId,
-    ) -> Result<Value, RuntimeError> {
-        if let Some(reference) =
-            self.extend_reference(&vars[place.root as usize], addresses, place, regs)?
-        {
-            return self.read_reference(&reference, frame_id, vars);
-        }
-        load_place(vars, regs, place)
     }
 }
 

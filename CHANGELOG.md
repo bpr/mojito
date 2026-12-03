@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `Variant.unwrap` and `Variant.replace` test the tag in their library
+  bodies and abort with upstream's "taking the wrong type!" and "taking
+  out the wrong type!", where a checked MIR op trapped with "Variant holds
+  'Int', not 'String'". `Variant.set` is upstream's `self = Self(value^)`
+  and `unsafe_replace` upstream's take-then-assign, so MIR's
+  `variant.set` and `variant.replace` are gone from MIR, the VM, Pliron,
+  and the analyses, and `variant.take` loses `checked`; the
+  `__VariantStorage` surface keeps only upstream's unchecked `unwrap`. MIR
+  text moves to schema 1.254 and the package to `mojito-package 327`
+  (R2735).
+
 - Concrete MIR holds no `scalar.cast`. A truthiness test of a numeric
   scalar, a numeric literal, or a `Bool` is the `@always_inline("builtin")`
   `__bool__` body upstream inlines as it emits the call: `lower-lit`

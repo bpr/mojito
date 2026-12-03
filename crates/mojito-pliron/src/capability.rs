@@ -357,19 +357,9 @@ pub const INSTR_CAPABILITIES: &[(&str, CapabilityStatus, &str)] = &[
         "checked payload projection",
     ),
     (
-        "variant.set",
-        CapabilityStatus::Supported,
-        "drop-active-payload then replace through a checked place",
-    ),
-    (
         "variant.take",
         CapabilityStatus::Supported,
-        "checked and unchecked consuming payload extraction",
-    ),
-    (
-        "variant.replace",
-        CapabilityStatus::Supported,
-        "owning replacement returning the previous payload",
+        "consuming payload extraction, whatever the tag",
     ),
     (
         "simd.make",

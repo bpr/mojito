@@ -2,8 +2,7 @@
 //! `__copyinit__` or `__moveinit__` at each copy or move site.
 //!
 //! Each `var.use copy`, `var.use move`, `value.copy`, owned closure capture,
-//! variant payload store (`variant.make`, `variant.set`, `variant.replace`,
-//! each a move), and reference-read method or iterator result
+//! variant payload store (`variant.make`, a move), and reference-read method or iterator result
 //! (`result_adapter`) names the constructor its value's struct records as
 //! its `constructor` operand, and each call naming a struct over one
 //! operand, the `copy=` construction the fill passes positionally
@@ -20,7 +19,7 @@
 //! rerunning this walk.
 
 use crate::mir::{
-    MirBlock, MirDeclarations, MirFunction, MirInstr, MirPlace, RegisterTable, UseMode,
+    MirBlock, MirDeclarations, MirFunction, MirInstr, RegisterTable, UseMode,
     instruction_regions_mut,
 };
 use mojito_ast::lang_items::LangItem;
@@ -53,33 +52,10 @@ pub const fn use_constructor_member(mode: UseMode) -> Option<&'static str> {
     }
 }
 
-/// The type of the payload a variant store selects by `index` among
+/// The type of the payload a variant construction selects by `index` among
 /// `alternatives`; none for an index only an instantiation resolves.
 pub fn variant_payload_ty<'a>(alternatives: &'a [Ty], index: &VariantIndex) -> Option<&'a Ty> {
     alternatives.get(index.known()?)
-}
-
-/// The type of the payload a store into the variant at `place` selects by
-/// `index`, read from the place's storage type.
-pub fn variant_place_payload_ty<'a, S: std::hash::BuildHasher>(
-    place: &'a MirPlace,
-    index: &VariantIndex,
-    var_tys: &'a HashMap<VarId, Ty, S>,
-) -> Option<&'a Ty> {
-    variant_place_alternatives(place, var_tys)
-        .and_then(|alternatives| variant_payload_ty(alternatives, index))
-}
-
-/// The alternatives of the variant at `place`, read from the place's
-/// storage type; `None` where that type is not a known variant.
-pub fn variant_place_alternatives<'a, S: std::hash::BuildHasher>(
-    place: &'a MirPlace,
-    var_tys: &'a HashMap<VarId, Ty, S>,
-) -> Option<&'a [Ty]> {
-    match place.storage_ty(var_tys)?.kind() {
-        TyKind::Variant(alternatives) => Some(alternatives.as_slice()),
-        _ => None,
-    }
 }
 
 fn name_in_blocks(
@@ -133,18 +109,6 @@ fn name_in_blocks(
                 constructor,
                 ..
             } => *constructor = moved(variant_payload_ty(alternatives, index)),
-            MirInstr::VariantSet {
-                place,
-                index,
-                constructor,
-                ..
-            }
-            | MirInstr::VariantReplace {
-                place,
-                input_index: index,
-                constructor,
-                ..
-            } => *constructor = moved(variant_place_payload_ty(place, index, var_tys)),
             MirInstr::MethodCall {
                 dest,
                 result_adapter: Some(adapter),

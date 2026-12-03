@@ -418,7 +418,7 @@ impl DeclaredAttributes {
 }
 
 /// One compile-time parameter of a compiler builtin, as upstream's library
-/// declares it (`List[T: AnyType, /]`, `Variant.replace[Tin, Tout]`): the
+/// declares it (`List[T: AnyType, /]`, `Variant.isa[T]`): the
 /// declaration the builtin's binder keys each bracket argument's attribute
 /// by ([`DeclaredAttributes::of_builtin`]).
 #[derive(Clone, Copy)]
@@ -504,10 +504,6 @@ pub(super) const T_PARAMS: &[BuiltinParam] = &[BuiltinParam::new("T")];
 /// A one-type list spelled `type`: `_unqualified_type_name[type:
 /// AnyType]`, `TypeList.contains[type: AnyType]`.
 pub(super) const TYPE_PARAMS: &[BuiltinParam] = &[BuiltinParam::new("type")];
-/// `Variant.replace[Tin: Movable & Deinitable, Tout: Movable]` and
-/// `unsafe_replace`.
-pub(super) const VARIANT_REPLACE_PARAMS: &[BuiltinParam] =
-    &[BuiltinParam::new("Tin"), BuiltinParam::new("Tout")];
 /// A value pack: the compiler-private `__param_list_address[*values]`.
 pub(super) const VALUE_PACK_PARAMS: &[BuiltinParam] = &[BuiltinParam::new("*values")];
 

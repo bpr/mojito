@@ -1032,7 +1032,8 @@ impl<'p> CallEdges<'p, '_> {
                 }
             }
             // A copy or a `^` transfer runs the constructor it names, and
-            // a variant payload store moves by the constructor it names.
+            // a variant construction moves its payload by the constructor
+            // it names.
             MirInstr::UseVar {
                 mode: mojito_mir::mir::UseMode::Move | mojito_mir::mir::UseMode::Copy,
                 constructor: Some(constructor),
@@ -1043,22 +1044,6 @@ impl<'p> CallEdges<'p, '_> {
                 ..
             }
             | MirInstr::MakeVariant {
-                constructor: Some(constructor),
-                ..
-            } => self.push_named(constructor),
-            // A variant store moves by the constructor it names and
-            // drops the replaced payload by the destructor it names for
-            // the active alternative.
-            MirInstr::VariantSet {
-                constructor,
-                destructors,
-                ..
-            } => {
-                for symbol in constructor.iter().chain(destructors.iter().flatten()) {
-                    self.push_named(symbol);
-                }
-            }
-            MirInstr::VariantReplace {
                 constructor: Some(constructor),
                 ..
             } => self.push_named(constructor),

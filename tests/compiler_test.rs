@@ -413,7 +413,8 @@ fn linked_std_utils_variant_constructs_tests_projects_and_sets() {
     assert_eq!(execution.output, "True False\nTrue\n7\nTrue\nmojo\n");
     // The template serves every instance: its storage operations select
     // `_get_type_index[T, *Ts]()`, which each instance closes. `Variant`'s
-    // bodies are the imported package's.
+    // bodies are the imported package's, and `set` is upstream's
+    // `self = Self(value^)`, whose construction selects the alternative.
     let instructions: Vec<&mojito::mir::MirInstr> = program
         .drop_elaborated_mir()
         .functions
@@ -423,13 +424,6 @@ fn linked_std_utils_variant_constructs_tests_projects_and_sets() {
     assert!(instructions.iter().any(|instruction| matches!(
         instruction,
         mojito::mir::MirInstr::MakeVariant {
-            index: mojito::types::VariantIndex::Expr(_),
-            ..
-        }
-    )));
-    assert!(instructions.iter().any(|instruction| matches!(
-        instruction,
-        mojito::mir::MirInstr::VariantSet {
             index: mojito::types::VariantIndex::Expr(_),
             ..
         }
@@ -863,14 +857,14 @@ fn variant_type_queries_take_and_replace_have_checked_ownership_semantics() {
             "from std.utils import Variant\n\ndef main():\n    var value = Variant[Int, String](7)\n    _ = value.unwrap[String]()\n",
             std::path::Path::new("/tmp/mojito_variant_wrong_take_tag.mojo"),
         )
-        .expect("a checked take validates its dynamic tag at runtime");
+        .expect("a checked take tests its dynamic tag at runtime");
     let wrong_tag = compiler
         .execute(&wrong_tag)
-        .expect_err("checked Variant.take must trap on a tag mismatch");
+        .expect_err("checked Variant.take must abort on a tag mismatch");
     assert!(matches!(
         wrong_tag,
-        CompilerError::Runtime(mojito::RuntimeError::TypeError(message))
-            if message.contains("holds 'Int', not 'String'")
+        CompilerError::Runtime(mojito::RuntimeError::Abort(message))
+            if message == "taking the wrong type!"
     ));
 
     let wrong_replace_tag = compiler
@@ -881,11 +875,11 @@ fn variant_type_queries_take_and_replace_have_checked_ownership_semantics() {
         .expect("a checked replace validates its dynamic output tag at runtime");
     let wrong_replace_tag = compiler
         .execute(&wrong_replace_tag)
-        .expect_err("checked Variant.replace must trap on a tag mismatch");
+        .expect_err("checked Variant.replace must abort on a tag mismatch");
     assert!(matches!(
         wrong_replace_tag,
-        CompilerError::Runtime(mojito::RuntimeError::TypeError(message))
-            if message.contains("holds 'Int', not 'String'")
+        CompilerError::Runtime(mojito::RuntimeError::Abort(message))
+            if message == "taking out the wrong type!"
     ));
 }
 

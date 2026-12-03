@@ -956,29 +956,23 @@ impl Decoder {
                     }
                 })
             }
-            "variant.set" => Some(MirInstr::VariantSet {
-                dest: self.req(value, fields, "dest", Self::reg)?,
-                place: self.req(value, fields, "place", Self::place)?,
-                index: self.req(value, fields, "index", Self::variant_index)?,
-                value: self.req(value, fields, "value", Self::reg)?,
-                constructor: self.lifecycle_symbol(fields, "constructor"),
-                destructors: self.lifecycle_symbols(fields, "destructors"),
-            }),
-            "variant.take" => Some(MirInstr::VariantTake {
-                dest: self.req(value, fields, "dest", Self::reg)?,
-                variant: self.req(value, fields, "variant", Self::reg)?,
-                index: self.req(value, fields, "index", Self::variant_index)?,
-                checked: self.req(value, fields, "checked", Self::boolean)?,
-            }),
-            "variant.replace" => Some(MirInstr::VariantReplace {
-                dest: self.req(value, fields, "dest", Self::reg)?,
-                place: self.req(value, fields, "place", Self::place)?,
-                input_index: self.req(value, fields, "input_index", Self::variant_index)?,
-                output_index: self.req(value, fields, "output_index", Self::variant_index)?,
-                value: self.req(value, fields, "value", Self::reg)?,
-                checked: self.req(value, fields, "checked", Self::boolean)?,
-                constructor: self.lifecycle_symbol(fields, "constructor"),
-            }),
+            "variant.take" => {
+                // Before schema 1.254 a take carried `checked`, a trap on
+                // a tag mismatch that `Variant.unwrap`'s body now tests;
+                // a checked one no longer loads.
+                if self.minor < 254 && self.req(value, fields, "checked", Self::boolean)? {
+                    self.error(
+                        value.span,
+                        "a checked `variant.take` older than schema 1.254 no longer loads",
+                    );
+                    return None;
+                }
+                Some(MirInstr::VariantTake {
+                    dest: self.req(value, fields, "dest", Self::reg)?,
+                    variant: self.req(value, fields, "variant", Self::reg)?,
+                    index: self.req(value, fields, "index", Self::variant_index)?,
+                })
+            }
             "simd.make" => Some(MirInstr::MakeSimd {
                 dest: self.req(value, fields, "dest", Self::reg)?,
                 dtype: self.req(value, fields, "dtype", Self::simd_dtype_slot)?,
@@ -1372,22 +1366,6 @@ impl Decoder {
         self.field(fields, key)
             .ok()
             .and_then(|value| self.symbol_ref(value))
-    }
-
-    /// The per-alternative destructors a variant store names
-    /// (`destructors`, schema 1.73), each present or absent; empty when the
-    /// field is absent, as before 1.73.
-    fn lifecycle_symbols(&mut self, fields: &[Field], key: &str) -> Vec<Option<SymbolRef>> {
-        let Ok(value) = self.field(fields, key) else {
-            return Vec::new();
-        };
-        let Ok(values) = self.list(value) else {
-            return Vec::new();
-        };
-        values
-            .iter()
-            .map(|value| self.option_symbol_ref(value))
-            .collect()
     }
 
     /// The `elif` arms of an `if`: each a condition region and the arm it

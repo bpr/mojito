@@ -1113,28 +1113,13 @@ pub enum VariantOp {
         alternatives: Vec<Ty>,
         index: mojito_types::types::VariantIndex,
     },
-    /// `storage.set[T](value^)`: replace the active alternative, destroying
-    /// the previous payload, with `value` as alternative `index`.
-    Set {
-        alternatives: Vec<Ty>,
-        index: mojito_types::types::VariantIndex,
-    },
-    /// `storage^.unwrap[T]()` (`checked`) or `unsafe_unwrap[T]()`: consume
-    /// the storage and move out alternative `index`'s payload, validating
-    /// the active tag when `checked`.
+    /// `storage^.unwrap[T]()`: consume the storage and move out alternative
+    /// `index`'s payload, whatever the active tag, as upstream's
+    /// `_VariantStorage.unwrap` takes the pointee. `Variant.unwrap` tests
+    /// the tag first.
     Take {
         alternatives: Vec<Ty>,
         index: mojito_types::types::VariantIndex,
-        checked: bool,
-    },
-    /// `storage.replace[Tin, Tout](value^)` (`checked`) or
-    /// `unsafe_replace`: install `value` as alternative `input_index` and
-    /// move out alternative `output_index`'s payload.
-    Replace {
-        alternatives: Vec<Ty>,
-        input_index: mojito_types::types::VariantIndex,
-        output_index: mojito_types::types::VariantIndex,
-        checked: bool,
     },
 }
 
@@ -1142,7 +1127,7 @@ impl VariantOp {
     /// The operands of syntax op `syntax` the op takes: a construction's
     /// payload, or its `init_with=` factory; otherwise the storage, the
     /// object of the method call's receiver or of the subscript, then the
-    /// value a set or replacement installs. `member_object` is the object
+    /// call's arguments. `member_object` is the object
     /// of the member read an invocation's callee is. `None` for a syntax op
     /// no variant op replaces.
     pub fn operands(
@@ -1185,13 +1170,7 @@ impl VariantOp {
             Self::Is { index, .. }
             | Self::Project { index, .. }
             | Self::Get { index, .. }
-            | Self::Set { index, .. }
             | Self::Take { index, .. } => vec![index],
-            Self::Replace {
-                input_index,
-                output_index,
-                ..
-            } => vec![input_index, output_index],
         };
         let mut types = Vec::new();
         let mut exprs = Vec::new();
@@ -1215,9 +1194,7 @@ impl VariantOp {
             | Self::Is { alternatives, .. }
             | Self::Project { alternatives, .. }
             | Self::Get { alternatives, .. }
-            | Self::Set { alternatives, .. }
-            | Self::Take { alternatives, .. }
-            | Self::Replace { alternatives, .. } => alternatives,
+            | Self::Take { alternatives, .. } => alternatives,
         }
     }
 }

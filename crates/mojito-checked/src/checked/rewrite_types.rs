@@ -796,20 +796,9 @@ impl RewriteTypes for VariantOp {
                 alternatives,
                 index: _,
             }
-            | Self::Set {
-                alternatives,
-                index: _,
-            }
             | Self::Take {
                 alternatives,
                 index: _,
-                checked: _,
-            }
-            | Self::Replace {
-                alternatives,
-                input_index: _,
-                output_index: _,
-                checked: _,
             } => alternatives.rewrite_types(rewrite),
         }
     }

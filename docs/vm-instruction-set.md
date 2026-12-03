@@ -145,9 +145,7 @@ stepped through only by a dereferencing segment.
 | `variant.make` | `MakeVariant` | Construct a checked tagged-union alternative, moving its payload in |
 | `variant.is` | `VariantIs` | Test a checker-selected Variant tag |
 | `variant.get` | `VariantGet` | Project a checked Variant alternative |
-| `variant.set` | `VariantSet` | Replace and destroy a Variant payload through a place, moving the new one in |
-| `variant.take` | `VariantTake` | Move a Variant payload out of an owned value |
-| `variant.replace` | `VariantReplace` | Replace a Variant payload, moving the new one in, and return the old payload |
+| `variant.take` | `VariantTake` | Move a Variant payload out of an owned value, whatever its tag (`Variant.unwrap` tests the tag in its body) |
 | `simd.make` | `MakeSimd` | Construct or splat a SIMD value |
 
 ### Exceptions and structured regions

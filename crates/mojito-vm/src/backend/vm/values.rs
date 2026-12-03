@@ -129,52 +129,6 @@ impl VmBackend {
         self.write_reference(&target, frame_id, vars, value)
     }
 
-    /// Store through a caller place that may itself be rooted in — or cross —
-    /// a reference handle. Intrinsic mutators and `mut self` write-backs
-    /// receive a materialized receiver value, so they update that value and
-    /// commit it through the handle instead of asking ordinary frame-place
-    /// navigation to interpret `Value::Ref`: a handle at the root, stored
-    /// along the place, or filling the final slot all re-root the write at
-    /// the storage the handle designates.
-    pub(super) fn store_at_call_place(
-        &mut self,
-        frame_id: FrameId,
-        place: &MirPlace,
-        value: Value,
-        regs: &[Value],
-        vars: &mut [Value],
-    ) -> Result<(), RuntimeError> {
-        let handle = Self::reference_to_place_parts(frame_id, regs, vars, place)?;
-        let Value::Ref { projection, .. } = &handle else {
-            unreachable!("reference_to_place_parts always returns a handle");
-        };
-        let crosses_reference = matches!(vars[place.root as usize], Value::Ref { .. }) || {
-            let mut current = &vars[place.root as usize];
-            let mut found = false;
-            for segment in projection {
-                if matches!(current, Value::PlacePointer { .. })
-                    && matches!(segment, RefProjection::Deref | RefProjection::Index(_))
-                {
-                    found = true;
-                    break;
-                }
-                match references::navigate_reference_step(current, segment) {
-                    Some(Value::Ref { .. }) => {
-                        found = true;
-                        break;
-                    }
-                    Some(next) => current = next,
-                    None => break,
-                }
-            }
-            found
-        };
-        if !crosses_reference {
-            return self.store_at_place(frame_id, place, value, regs, vars);
-        }
-        self.write_reference(&handle, frame_id, vars, value)
-    }
-
     /// Construct a struct through the compiled `constructor` a call names:
     /// build an uninitialized `self` skeleton (fields = `None` placeholders, value parameters
     /// reified), run `__init__(self, args…)`, and return the initialized `self`

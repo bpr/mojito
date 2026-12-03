@@ -2,9 +2,8 @@
 //!
 //! Upstream's destructor insertion leaves a call to the destructor at each
 //! point a value dies, so a symbol walk reaches it. A `drop.var`, a
-//! `drop.place`, a `drop.reg`, a cleanup-list drop, a storage destroy, a
-//! variant store (per alternative), and an owned closure capture name the
-//! destructor they run on the whole value, which a symbol walk follows, and that
+//! `drop.place`, a `drop.reg`, a cleanup-list drop, a storage destroy, and
+//! an owned closure capture name the destructor they run on the whole value, which a symbol walk follows, and that
 //! destructor's body names its fields'; the rest of what a body tears down
 //! names none, and the VM and the native backend find the struct's
 //! `__deinit__` from the value's type. This module answers which structs
@@ -12,9 +11,7 @@
 //! destructor tears down whole, and every field type such a teardown may
 //! reach field by field.
 
-use crate::mir::{
-    MirBlock, MirFunction, MirInstr, MirPlace, instruction_regions, variant_place_alternatives,
-};
+use crate::mir::{MirBlock, MirFunction, MirInstr, MirPlace, instruction_regions};
 use mojito_hir::hir::VarId;
 use mojito_types::types::{Ty, TyKind};
 use std::collections::{HashMap, HashSet};
@@ -141,22 +138,6 @@ impl Walk<'_> {
             MirInstr::ConsumeVar { var } => self.var(*var, false),
             MirInstr::DropPlace { place, destructor } => match destructor {
                 Some(destructor) => self.named(place.ty.as_ref(), Some(destructor)),
-                None => self.place(place, true),
-            },
-            // A variant store names, per alternative, the destructor the
-            // replaced payload runs under that tag; an alternative naming
-            // none, or a store naming none yet, tears down by type.
-            MirInstr::VariantSet {
-                place, destructors, ..
-            } => match variant_place_alternatives(place, self.var_tys) {
-                Some(alternatives) => {
-                    for (position, alternative) in alternatives.iter().enumerate() {
-                        match destructors.get(position).and_then(Option::as_deref) {
-                            Some(destructor) => self.named(Some(alternative), Some(destructor)),
-                            None => self.pending.push((alternative.clone(), true)),
-                        }
-                    }
-                }
                 None => self.place(place, true),
             },
             MirInstr::PointerStorageDestroy {

@@ -64,9 +64,7 @@ instruction	variant.make	supported	tagged aggregate construction over the normat
 instruction	variant.is	supported	checked tag comparison
 instruction	variant.tag	supported	the active alternative's discriminant widened to `Int`
 instruction	variant.get	supported	checked payload projection
-instruction	variant.set	supported	drop-active-payload then replace through a checked place
-instruction	variant.take	supported	checked and unchecked consuming payload extraction
-instruction	variant.replace	supported	owning replacement returning the previous payload
+instruction	variant.take	supported	consuming payload extraction, whatever the tag
 instruction	simd.make	supported	width-1 scalar aliases; multi-lane values assemble a fixed vector (insertelement/splat) with VM-exact lane conversion into lane-aligned storage
 instruction	simd.cast	partial	vector int rewrap and f64-mediated float conversion; float-to-int converts the whole vector inside the exactly-convertible range and saturates at i128 lane by lane outside it; bool casts reject in the checker
 instruction	simd.bitcast	supported	the operand's bits reinterpreted as the target type of the same total width, one LLVM `bitcast` over the compute types (a `bool` lane is an `i1`), so it matches the VM's `simd_bitcast` bit for bit

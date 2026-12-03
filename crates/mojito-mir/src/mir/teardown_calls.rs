@@ -1,10 +1,9 @@
 //! Teardown naming: upstream's destructor insertion naming the `__del__` a
 //! library body's teardown primitive runs.
 //!
-//! A storage destroy (`unsafe_deinit_pointee`, `MaybeUninit.unsafe_deinit`),
-//! a variant store's replaced payload (`Variant.set`, per alternative under
-//! its tag), and an owned closure capture released at the closure's death
-//! each name the `__deinit__` the value's struct records as a `destructor`
+//! A storage destroy (`unsafe_deinit_pointee`, `MaybeUninit.unsafe_deinit`)
+//! and an owned closure capture released at the closure's death each name
+//! the `__deinit__` the value's struct records as a `destructor`
 //! operand, as a `drop.var` does, so the symbol walk, the elaborator's
 //! respell, and `eliminate-dead-symbols` follow it as they follow a call's
 //! callee, and no backend looks the destructor up from the value's type
@@ -15,26 +14,17 @@
 //! rerunning this walk, as [`crate::mir::name_constructors`] does for
 //! copies and moves.
 
-use crate::mir::{
-    MirBlock, MirDeclarations, MirFunction, MirInstr, instruction_regions_mut,
-    variant_place_alternatives,
-};
-use mojito_hir::hir::VarId;
+use crate::mir::{MirBlock, MirDeclarations, MirFunction, MirInstr, instruction_regions_mut};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::Ty;
-use std::collections::HashMap;
 
-/// Name the destructor of every storage destroy, variant store, and owned
-/// closure capture in `function`, regions included.
+/// Name the destructor of every storage destroy and owned closure capture
+/// in `function`, regions included.
 pub fn name_teardown_destructors(function: &mut MirFunction, declarations: &MirDeclarations) {
-    name_in_blocks(&mut function.body, &function.var_tys, declarations);
+    name_in_blocks(&mut function.body, declarations);
 }
 
-fn name_in_blocks(
-    block: &mut MirBlock,
-    var_tys: &HashMap<VarId, Ty>,
-    declarations: &MirDeclarations,
-) {
+fn name_in_blocks(block: &mut MirBlock, declarations: &MirDeclarations) {
     let named = |ty: Option<&Ty>| {
         ty.and_then(|ty| declarations.destructor(ty))
             .map(SymbolRef::new)
@@ -51,19 +41,10 @@ fn name_in_blocks(
                 destructor,
                 ..
             } => *destructor = named(Some(element)),
-            MirInstr::VariantSet {
-                place, destructors, ..
-            } => {
-                *destructors = variant_place_alternatives(place, var_tys)
-                    .into_iter()
-                    .flatten()
-                    .map(|alternative| named(Some(alternative)))
-                    .collect();
-            }
             _ => {}
         }
         for region in instruction_regions_mut(instruction) {
-            name_in_blocks(region, var_tys, declarations);
+            name_in_blocks(region, declarations);
         }
     }
 }

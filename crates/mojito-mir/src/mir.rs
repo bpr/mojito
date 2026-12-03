@@ -85,10 +85,7 @@ mod callable_values;
 pub use callable_values::{callable_targets, nested_instructions};
 mod calls;
 mod constructor_calls;
-pub use constructor_calls::{
-    name_constructors, use_constructor_member, variant_payload_ty, variant_place_alternatives,
-    variant_place_payload_ty,
-};
+pub use constructor_calls::{name_constructors, use_constructor_member, variant_payload_ty};
 mod copies;
 pub use copies::{Relocated, StructDeclarations, relocated_structs};
 mod copy_calls;
@@ -5742,21 +5739,6 @@ fn close_register_types(
                     dest,
                     reg_types.get(&variant.0).and_then(|ty| match ty.kind() {
                         TyKind::Variant(alternatives) => index
-                            .known()
-                            .and_then(|index| alternatives.get(index))
-                            .cloned(),
-                        _ => None,
-                    }),
-                )),
-                MirInstr::VariantReplace {
-                    dest,
-                    place,
-                    output_index,
-                    ..
-                } => Some((
-                    dest,
-                    place.ty.as_ref().and_then(|ty| match ty.kind() {
-                        TyKind::Variant(alternatives) => output_index
                             .known()
                             .and_then(|index| alternatives.get(index))
                             .cloned(),

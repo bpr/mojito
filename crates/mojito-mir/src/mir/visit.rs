@@ -268,20 +268,6 @@ macro_rules! type_visitor {
                 I::VariantIs { index, .. }
                 | I::VariantGet { index, .. }
                 | I::VariantTake { index, .. } => visitor.visit_variant_index(index),
-                I::VariantSet { place, index, .. } => {
-                    visitor.visit_variant_index(index)?;
-                    visitor.visit_place(place)
-                }
-                I::VariantReplace {
-                    place,
-                    input_index,
-                    output_index,
-                    ..
-                } => {
-                    visitor.visit_variant_index(input_index)?;
-                    visitor.visit_variant_index(output_index)?;
-                    visitor.visit_place(place)
-                }
                 I::SimdCast {
                     dtype,
                     width,

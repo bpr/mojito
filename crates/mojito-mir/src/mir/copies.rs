@@ -148,21 +148,6 @@ impl Walk<'_> {
                 crate::mir::variant_payload_ty(alternatives, index),
                 constructor,
             ),
-            MirInstr::VariantSet {
-                place,
-                index,
-                constructor: Some(constructor),
-                ..
-            }
-            | MirInstr::VariantReplace {
-                place,
-                input_index: index,
-                constructor: Some(constructor),
-                ..
-            } => self.named(
-                crate::mir::variant_place_payload_ty(place, index, &self.function.var_tys),
-                constructor,
-            ),
             MirInstr::MethodCall {
                 dest,
                 result_adapter: Some(adapter),
@@ -176,9 +161,7 @@ impl Walk<'_> {
                 UseMode::Move => self.var(*var, true),
                 UseMode::BorrowShared | UseMode::BorrowMut | UseMode::Forward => {}
             },
-            MirInstr::MakeVariant { value, .. }
-            | MirInstr::VariantSet { value, .. }
-            | MirInstr::VariantReplace { value, .. } => self.register(*value),
+            MirInstr::MakeVariant { value, .. } => self.register(*value),
             MirInstr::MethodCall {
                 dest,
                 result_adapter: Some(_),

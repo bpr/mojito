@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2834**.
+Next free ID: **R2835**.
 
 ## Ordered Work
 
@@ -304,25 +304,6 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2735 `variant.take`, `variant.replace`, and `variant.set` each
-  carry a second meaning in a field**
-
-  `checked` makes a take or replace trap on a tag mismatch or not, and
-  `variant.set` destroys the old payload by tag through its `destructors`
-  list as well as writing.
-  - The lever: `lower-lit` rewrites a checked take or replace as a
-    `variant.is` test, an abort arm, and the unchecked op, as upstream's
-    `take` asserts before `unsafe_take`. It rewrites `variant.set` as a
-    tag switch over named destructor calls (upstream's `Variant.__del__`),
-    then the write.
-  - Both fields go.
-  - Sites: `vm/exec.rs` (3), Pliron `lower/variants.rs` and `instr.rs`
-    (3), `support.rs`; `mono/specializer.rs` (2); analysis `moves.rs` (4),
-    `loans.rs`, `scan.rs`, `interior.rs`.
-  - Bump the MIR text schema.
-  - Depends on R2724.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2736 A drop or copy with no named member runs code chosen by its
   operand's type in each backend**
 
@@ -333,8 +314,9 @@ slice.
   copy (40,368 `var.use copy` in 483 fixtures).
   - The lever: after elaboration, `lower_drops` (`mir/drop_calls.rs:36`)
     expands an unnamed drop that runs code into per-element named drops
-    (R2735's tag switch for a `Variant`), then erases every drop that
-    runs none. `drop.*` leaves the core.
+    (for a `Variant`'s storage, a tag switch over each alternative's
+    named destructor call, as upstream's `_DefaultVariantStorage.__deinit__`
+    is), then erases every drop that runs none. `drop.*` leaves the core.
   - The core typing of a constructor-less copy requires
     `MirDeclarations::copy_is_identity`. A failing copy is fixed in this
     slice.
@@ -346,7 +328,9 @@ slice.
     `mir::lower_pointer_consumes` leaves, since no unnamed `drop.reg` of
     a memory-only value is legal. Concrete verification refuses it; no
     corpus fixture reached one when R2733 landed.
-  - Depends on R2735, whose tag switch a `Variant` drop uses.
+  - Since R2735, `Variant.set` is upstream's `self = Self(value^)`, so the
+    payload it replaces dies through this by-type drop of the storage too.
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R2737 A pure op's value is computed by the folder and again by the
@@ -7768,6 +7752,28 @@ retained on purpose and re-probed rather than fixed; they are listed in
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
+- [ ] **R2834 Assigning a call's result through a `mut` reference runs the
+  call before destroying the old value, where the pin destroys it first**
+
+  `d = D(9)` over `mut d: D`, and `self = Self(v)` in a `mut self` method,
+  print the initializer's output before the old value's `__deinit__`; the
+  pin prints the `__deinit__` first.
+  - Upstream's indirect `checkDef` destroys the old value, and the call
+    then initializes its `out` result in place through the reference.
+  - Mojito's call defines a register, and `elaborate_store_drops`
+    (`analysis/store_drops.rs`) places the `drop.place` before the store
+    that follows it.
+  - Lever: place that drop before the call defining the stored register,
+    after its arguments are evaluated.
+  - Probe: `conformance/probes/assign_call_through_mut_reference.mojo`.
+  - Probe: `Variant.set` and `Variant.set(init_with=)` are upstream's
+    `self = Self(...)` since R2735, so `x.set[D](D(2))` over a `D(1)`
+    prints "del 1" after the new payload's move, where the pin prints it
+    before.
+  - Found while landing R2735 (2026-12-03).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 - [ ] **R2433 A value that is not implicitly trivially copyable is copied or
   moved across a non-default address space**
 
@@ -12306,10 +12312,10 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Port upstream's struct, with its conditional conformances and lifecycle
     bodies, once `__mlir_type` and `__mlir_op` accept the variant type and
     ops, and delete the intrinsic's checker arms.
-  - Probe (from R1868): the bundled `Variant.set(init_with=)` stores the
-    factory's result through `self._storage.set[T](init_with())` and
-    `deinit_with` hands its handler `self._storage.unsafe_unwrap[T]()`,
-    where upstream's `_DefaultVariantStorage` writes in place through
+  - Probe (from R1868): the bundled `Variant.set(init_with=)` assigns
+    `Self(init_with=init_with)`, which builds a fresh storage, and
+    `deinit_with` hands its handler `self._storage.unwrap[T]()`, where
+    upstream's `_DefaultVariantStorage` writes in place through
     `unsafe_ptr[T]().unsafe_write(init_with=)` and destroys through
     `unsafe_ptr[T]().unsafe_deinit_pointee_with(deinit_func)`.
   - Found while landing `enum` (2026-10-25).

@@ -141,8 +141,6 @@ pub struct PendingOp {
 pub enum Meaning {
     /// Every instance.
     Every,
-    /// A `variant.take` or `variant.replace` that traps on a tag mismatch.
-    Checked,
     /// A drop naming no destructor, which runs code chosen by its operand's
     /// type.
     ByType,
@@ -157,11 +155,6 @@ impl Meaning {
     const fn holds(self, instruction: &MirInstr) -> bool {
         match self {
             Self::Every => true,
-            Self::Checked => matches!(
-                instruction,
-                MirInstr::VariantTake { checked: true, .. }
-                    | MirInstr::VariantReplace { checked: true, .. }
-            ),
             Self::Storage => matches!(instruction, MirInstr::Index { call: None, .. }),
             Self::ByType => matches!(
                 instruction,
@@ -460,12 +453,6 @@ pub static CORE_OPS: &[CoreOp] = &[
         Typing::Structural,
     ),
     core(
-        "variant.replace",
-        "the payload's pop.load and pop.store through pop.variant.bitcast",
-        fixed(Effects::READS.with(Effects::WRITES)),
-        Typing::Structural,
-    ),
-    core(
         "variant.tag",
         "pop.load of pop.variant.discr_gep",
         pure(),
@@ -494,19 +481,6 @@ pub static PENDING_OPS: &[PendingOp] = &[
     // Upstream's `lit.ref.pack.create`, which `LowerLIT` makes a
     // `kgen.struct.create` of the elements' `!kgen.pointer`s.
     pending("lit.ref.pack.create", Meaning::Every, "R2832", pure()),
-    pending(
-        "variant.take",
-        Meaning::Checked,
-        "R2735",
-        fixed(Effects::ANY),
-    ),
-    pending(
-        "variant.replace",
-        Meaning::Checked,
-        "R2735",
-        fixed(Effects::ANY),
-    ),
-    pending("variant.set", Meaning::Every, "R2735", fixed(Effects::ANY)),
     pending("drop.reg", Meaning::ByType, "R2736", fixed(Effects::ANY)),
     pending("drop.var", Meaning::ByType, "R2736", fixed(Effects::ANY)),
     pending("drop.place", Meaning::ByType, "R2736", fixed(Effects::ANY)),

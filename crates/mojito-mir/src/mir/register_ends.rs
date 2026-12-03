@@ -103,8 +103,6 @@ impl<'f> RegisterEnds<'f> {
             | MirInstr::UninitStorageDestroy { storage: src, .. }
             | MirInstr::VariantTake { variant: src, .. }
             | MirInstr::MakeVariant { value: src, .. }
-            | MirInstr::VariantSet { value: src, .. }
-            | MirInstr::VariantReplace { value: src, .. }
             | MirInstr::Drop { reg: src, .. } => out.push(*src),
             MirInstr::UninitStorage { init, .. } => out.extend(init.iter().copied()),
             MirInstr::MakeTuple { dest, elems, .. }
@@ -716,7 +714,6 @@ pub fn owned_result_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
         | MirInstr::PointerStorageTake { dest, .. }
         | MirInstr::UninitStorageTake { dest, .. }
         | MirInstr::VariantTake { dest, .. }
-        | MirInstr::VariantReplace { dest, .. }
         | MirInstr::Const { dest, .. }
         | MirInstr::Rebind { dest, .. }
         | MirInstr::BinOp { dest, .. }
@@ -1235,7 +1232,6 @@ mod tests {
             dest: Reg(2),
             variant: Reg(1),
             index: mojito_types::types::VariantIndex::Known(0),
-            checked: true,
         };
         assert_eq!(consumed(&take, &declarations), vec![Reg(1)]);
         let make = MirInstr::MakeVariant {

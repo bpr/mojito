@@ -3,7 +3,6 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 
 /// The checked types a named call carries: the struct its result
@@ -233,32 +232,6 @@ impl VmBackend {
             self.drop_value(prog, value, ty)?;
         }
         Ok(())
-    }
-
-    /// Destroy the payload of the variant value `old` a store replaces, by
-    /// the destructor `destructors` names for its active alternative, as
-    /// upstream's `Variant.__del__` calls the alternative's `__del__` under
-    /// its tag test; a store naming none for it drops by type.
-    pub(super) fn drop_variant_payload(
-        &mut self,
-        prog: &Prog,
-        old: Value,
-        destructors: &[Option<SymbolRef>],
-    ) -> Result<(), RuntimeError> {
-        let Value::Variant {
-            alternatives,
-            index,
-            value,
-        } = old
-        else {
-            return self.drop_value(prog, old, None);
-        };
-        self.drop_named(
-            prog,
-            *value,
-            alternatives.get(index),
-            destructors.get(index).and_then(Option::as_deref),
-        )
     }
 
     /// Normalize an `Indexer` to the VM's signed index representation. Int-like

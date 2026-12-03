@@ -1,20 +1,9 @@
-//! Variant (`MakeVariant`/`VariantIs`/`Get`/`Take`/`Set`/`Replace`)
-//! lowering.
+//! Variant (`MakeVariant`/`VariantIs`/`Tag`/`Get`/`Take`) lowering.
 
-use super::*;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
-use mojito_types::symbol_ref::SymbolRef;
+use super::*;
 use mojito_types::types::TyKind;
 use mojito_types::types::VariantIndex;
-
-/// The lifecycle members a variant store names: the `__copyinit__` of the
-/// payload it copies in, and, per alternative, the `__deinit__` of the
-/// payload it replaces.
-#[derive(Clone, Copy)]
-pub(super) struct VariantStoreMembers<'m> {
-    pub constructor: Option<&'m str>,
-    pub destructors: &'m [Option<SymbolRef>],
-}
 
 impl FnLowering<'_> {
     /// A `Variant` operation's alternative: concrete MIR holds only known
@@ -181,21 +170,20 @@ impl FnLowering<'_> {
         self.load_from(ctx, payload, selected, dest)
     }
 
+    /// `variant.take`: the payload of alternative `index` moves out to
+    /// `dest`, whatever the tag, as upstream's `_VariantStorage.unwrap`
+    /// takes the pointee.
     pub(super) fn lower_variant_take(
         &mut self,
         ctx: &mut Context,
         dest: Reg,
         variant: Reg,
         index: usize,
-        checked: bool,
     ) -> Result<(), PlironError> {
         let (ptr, alternatives, layout) = self.variant_parts(ctx, variant, dest)?;
         let Some(selected) = alternatives.get(index).cloned() else {
-            return Err(self.unsupported_reg("Variant.take checked tag".into(), dest));
+            return Err(self.unsupported_reg("Variant.take tag".into(), dest));
         };
-        if checked {
-            self.emit_variant_tag_guard(ctx, ptr, index, dest)?;
-        }
         let payload = self.offset_address(ctx, ptr, layout.payload_offset);
         match lower_ty(
             self.name,
@@ -244,129 +232,20 @@ impl FnLowering<'_> {
         )
     }
 
-    /// `variant.set`: the previous payload drops by the destructor
-    /// `members` names for its alternative, and the new one takes `value`
-    /// by move, through the `__moveinit__` the store names.
-    pub(super) fn lower_variant_set(
-        &mut self,
-        ctx: &mut Context,
-        dest: Reg,
-        place: &MirPlace,
-        index: usize,
-        value: Reg,
-        members: VariantStoreMembers<'_>,
-    ) -> Result<(), PlironError> {
-        let (address, ty) = self.place_address(ctx, place, dest)?;
-        let TyKind::Variant(alternatives) = ty.kind() else {
-            return Err(self.unsupported_reg("Variant.set place type".into(), dest));
-        };
-        let Some(selected) = alternatives.get(index) else {
-            return Err(self.unsupported_reg("Variant.set checked tag".into(), dest));
-        };
-        let layout = self
-            .layout
-            .variant_layout(alternatives)
-            .map_err(|error| self.unsupported_reg(format!("Variant layout ({error})"), dest))?;
-        self.emit_drop_variant_payload(
-            ctx,
-            address,
-            alternatives,
-            layout.payload_offset,
-            members.destructors,
-        )?;
-        let tag = self.tag_constant(ctx, index as u32);
-        let store = StoreOp::new(ctx, tag, address);
-        self.append(ctx, store.get_operation(), Some(dest));
-        let payload = self.offset_address(ctx, address, layout.payload_offset);
-        self.move_reg_into(ctx, payload, selected, value, dest, members.constructor)?;
-        self.erased.insert(dest.0);
-        Ok(())
-    }
-
-    /// `variant.replace`: the previous payload moves out to `dest` and the
-    /// new one takes `value` by move, through `constructor`, the
-    /// `__moveinit__` the store names.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn lower_variant_replace(
-        &mut self,
-        ctx: &mut Context,
-        dest: Reg,
-        place: &MirPlace,
-        input_index: usize,
-        output_index: usize,
-        value: Reg,
-        checked: bool,
-        constructor: Option<&str>,
-    ) -> Result<(), PlironError> {
-        let (address, ty) = self.place_address(ctx, place, dest)?;
-        let TyKind::Variant(alternatives) = ty.kind() else {
-            return Err(self.unsupported_reg("Variant.replace place type".into(), dest));
-        };
-        let Some(input) = alternatives.get(input_index).cloned() else {
-            return Err(self.unsupported_reg("Variant.replace input tag".into(), dest));
-        };
-        let Some(output) = alternatives.get(output_index).cloned() else {
-            return Err(self.unsupported_reg("Variant.replace output tag".into(), dest));
-        };
-        if checked {
-            self.emit_variant_tag_guard(ctx, address, output_index, dest)?;
-        }
-        let layout = self
-            .layout
-            .variant_layout(alternatives)
-            .map_err(|error| self.unsupported_reg(format!("Variant layout ({error})"), dest))?;
-        let payload = self.offset_address(ctx, address, layout.payload_offset);
-        match lower_ty(
-            self.name,
-            &output,
-            &self.layout,
-            self.mir_declarations,
-            self.reg_span(dest),
-        )? {
-            LowerTy::Scalar(scalar) => {
-                let handle = scalar.handle(ctx);
-                let load = LoadOp::new(ctx, payload, handle);
-                self.define(ctx, dest, load.get_operation(), load.get_result(ctx))?;
-            }
-            LowerTy::Aggregate { layout, .. } => {
-                let storage = self.entry_alloca(ctx, layout.size, layout.align);
-                self.mem_copy(ctx, storage, payload, layout.size, dest);
-                self.reg_values.insert(dest.0, storage);
-            }
-            LowerTy::ZeroSized => {
-                self.erased.insert(dest.0);
-            }
-        }
-        let tag = self.tag_constant(ctx, input_index as u32);
-        let store = StoreOp::new(ctx, tag, address);
-        self.append(ctx, store.get_operation(), Some(dest));
-        self.move_reg_into(ctx, payload, &input, value, Reg(u32::MAX - 3), constructor)
-    }
-
     /// Drop the active payload of the variant at `ptr` under a tag switch,
-    /// each alternative by the destructor `destructors` names for it, as
-    /// upstream's `Variant.__del__` calls each alternative's `__del__` under
-    /// its tag test; a teardown naming none (a frame-exit release) finds
-    /// each alternative's from its type.
+    /// each alternative by the destructor its type records, as upstream's
+    /// `Variant.__del__` calls each alternative's `__del__` under its tag
+    /// test.
     pub(super) fn emit_drop_variant_payload(
         &mut self,
         ctx: &mut Context,
         ptr: Value,
         alternatives: &[Ty],
         payload_offset: u64,
-        destructors: &[Option<SymbolRef>],
     ) -> Result<(), PlironError> {
-        let destructor = |lowering: &Self, position: usize, alternative: &Ty| {
-            if destructors.is_empty() {
-                lowering.type_destructor(alternative)
-            } else {
-                destructors.get(position).and_then(Option::as_deref)
-            }
-        };
         if !alternatives
             .iter()
-            .enumerate()
-            .any(|(position, ty)| self.needs_named_drop(ty, destructor(self, position, ty)))
+            .any(|ty| self.needs_named_drop(ty, self.type_destructor(ty)))
         {
             return Ok(());
         }
@@ -379,7 +258,7 @@ impl FnLowering<'_> {
         continuation.insert_at_back(region, ctx);
         let mut next = self.current.expect("Variant drop has a current block");
         for (index, alternative) in alternatives.iter().enumerate() {
-            let named = destructor(self, index, alternative);
+            let named = self.type_destructor(alternative);
             if !self.needs_named_drop(alternative, named) {
                 continue;
             }

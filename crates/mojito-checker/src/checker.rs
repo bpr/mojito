@@ -4746,8 +4746,8 @@ mod iteration;
 mod type_resolution;
 use type_resolution::{
     BoundMutability, BoundOrigin, BoundParameters, BracketOrigins, BracketUse, DeclaredAttributes,
-    DependentValues, ExplicitTypes, T_PARAMS, TYPE_PARAMS, VALUE_PACK_PARAMS,
-    VARIANT_REPLACE_PARAMS, bracket_attribute, tyarg_is_symbolic, types_attributes,
+    DependentValues, ExplicitTypes, T_PARAMS, TYPE_PARAMS, VALUE_PACK_PARAMS, bracket_attribute,
+    tyarg_is_symbolic, types_attributes,
 };
 
 mod constraints;

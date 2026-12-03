@@ -1,6 +1,5 @@
 //! The per-function driver: block walk plus the [`MirInstr`] dispatch.
 
-use super::variants::VariantStoreMembers;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_types::types::TyKind;
@@ -630,32 +629,9 @@ impl FnLowering<'_> {
                 dest,
                 variant,
                 index,
-                checked,
             } => {
                 let index = self.known_variant_index(index)?;
-                self.lower_variant_take(ctx, *dest, *variant, index, *checked)
-            }
-            MirInstr::VariantReplace {
-                dest,
-                place,
-                input_index,
-                output_index,
-                value,
-                checked,
-                constructor,
-            } => {
-                let input_index = self.known_variant_index(input_index)?;
-                let output_index = self.known_variant_index(output_index)?;
-                self.lower_variant_replace(
-                    ctx,
-                    *dest,
-                    place,
-                    input_index,
-                    output_index,
-                    *value,
-                    *checked,
-                    constructor.as_deref(),
-                )
+                self.lower_variant_take(ctx, *dest, *variant, index)
             }
             // Elaboration names every subscript as the call of its
             // accessor.
@@ -783,21 +759,6 @@ impl FnLowering<'_> {
                 (handler_args, handler.as_deref()),
                 (else_args, orelse.as_deref()),
             ),
-            MirInstr::VariantSet {
-                dest,
-                place,
-                index,
-                value,
-                constructor,
-                destructors,
-            } => {
-                let index = self.known_variant_index(index)?;
-                let members = VariantStoreMembers {
-                    constructor: constructor.as_deref(),
-                    destructors,
-                };
-                self.lower_variant_set(ctx, *dest, place, index, *value, members)
-            }
             MirInstr::SourceLoc { .. } => Err(self.unsupported(
                 "a `kgen.source_loc` the driver did not resolve".to_string(),
                 None,

@@ -1,9 +1,8 @@
 //! The variant storage ops ([`CheckedOp::Variant`]), each lowered onto its
 //! `variant.*` instruction: a construction to `variant.make` (after calling
 //! an `init_with=` factory), the tag read to `variant.tag`, `isa` to
-//! `variant.is`, `unsafe_get` to `variant.get`, `set` to `variant.set` of
-//! the storage's place, a take to `variant.take` of the moved storage, and
-//! a replacement to `variant.replace`. A projection is a place
+//! `variant.is`, `unsafe_get` to `variant.get`, and `unwrap` to
+//! `variant.take` of the moved storage. A projection is a place
 //! ([`Proj::Variant`]) its value read loads.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
@@ -86,24 +85,7 @@ impl<'a> Flatten<'a> {
                 let place = self.place(*storage);
                 self.variant_payload_read(node, place, index.clone(), alternatives)
             }
-            (VariantOp::Set { index, .. }, [storage, value]) => {
-                let place = self
-                    .try_place(*storage)
-                    .expect("checked Variant.set receiver is a writable place");
-                let value = self.expr(*value);
-                let dest = self.fresh(node.location(), None);
-                self.emit_interior_invalidations(node, None);
-                self.emit(MirInstr::VariantSet {
-                    dest,
-                    place,
-                    index: index.clone(),
-                    value,
-                    constructor: None,
-                    destructors: Vec::new(),
-                });
-                dest
-            }
-            (VariantOp::Take { index, checked, .. }, [storage]) => {
+            (VariantOp::Take { index, .. }, [storage]) => {
                 let place = self
                     .try_place(*storage)
                     .expect("checked Variant.take receiver is an owned place");
@@ -118,33 +100,6 @@ impl<'a> Flatten<'a> {
                     dest,
                     variant,
                     index: index.clone(),
-                    checked: *checked,
-                });
-                dest
-            }
-            (
-                VariantOp::Replace {
-                    input_index,
-                    output_index,
-                    checked,
-                    ..
-                },
-                [storage, value],
-            ) => {
-                let place = self
-                    .try_place(*storage)
-                    .expect("checked Variant.replace receiver is writable");
-                let value = self.expr(*value);
-                let dest = self.fresh(node.location(), None);
-                self.emit_interior_invalidations(node, None);
-                self.emit(MirInstr::VariantReplace {
-                    dest,
-                    place,
-                    input_index: input_index.clone(),
-                    output_index: output_index.clone(),
-                    value,
-                    checked: *checked,
-                    constructor: None,
                 });
                 dest
             }

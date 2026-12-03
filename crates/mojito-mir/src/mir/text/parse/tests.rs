@@ -1558,28 +1558,10 @@ fn instruction_families_reprint_byte_identically() {
             variant: Reg(27),
             index: VariantIndex::Known(1),
         },
-        MirInstr::VariantSet {
-            dest: Reg(30),
-            place: place(0),
-            index: VariantIndex::Known(0),
-            value: Reg(1),
-            constructor: None,
-            destructors: Vec::new(),
-        },
         MirInstr::VariantTake {
             dest: Reg(31),
             variant: Reg(27),
             index: VariantIndex::Known(1),
-            checked: true,
-        },
-        MirInstr::VariantReplace {
-            dest: Reg(34),
-            place: place(0),
-            input_index: VariantIndex::Known(0),
-            output_index: VariantIndex::Known(1),
-            value: Reg(1),
-            checked: false,
-            constructor: None,
         },
         MirInstr::MakeSimd {
             dest: Reg(35),

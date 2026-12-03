@@ -511,22 +511,6 @@ pub(super) fn place_uses(
             .into_iter()
             .map(|place| (place.root, place_path(place), Touch::Read, *value))
             .collect(),
-        MirInstr::VariantSet { place, value, .. } => {
-            let path = place_path(place);
-            let mut parent = path.clone();
-            if matches!(place.steps().next_back(), Some(Proj::Field(_))) {
-                parent.pop();
-            }
-            vec![(place.root, path, Touch::Write { parent }, *value)]
-        }
-        MirInstr::VariantReplace { place, value, .. } => {
-            let path = place_path(place);
-            let mut parent = path.clone();
-            if matches!(place.steps().next_back(), Some(Proj::Field(_))) {
-                parent.pop();
-            }
-            vec![(place.root, path, Touch::Write { parent }, *value)]
-        }
         _ => Vec::new(),
     }
 }
@@ -564,10 +548,7 @@ pub(super) fn apply_effects(state: &mut [Node], i: &MirInstr, context: &MoveCont
         // A field or statically selected private Tuple-element store
         // reinitializes exactly that sub-place. A dynamic-index store cannot
         // precisely reinitialize one element, so it remains conservative.
-        MirInstr::Store { place, .. }
-        | MirInstr::StoreRef { place, .. }
-        | MirInstr::VariantSet { place, .. }
-        | MirInstr::VariantReplace { place, .. }
+        MirInstr::Store { place, .. } | MirInstr::StoreRef { place, .. }
             if matches!(
                 place.steps().next_back(),
                 Some(Proj::Field(_) | Proj::ConstIndex(_))

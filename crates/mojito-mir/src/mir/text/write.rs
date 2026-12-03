@@ -13,7 +13,6 @@ use mojito_types::origin::{
     RefTy, SigMutability, SigOrigin,
 };
 use mojito_types::param_expr::{MetaTy, PackQuery, ParamExpr, ParamKind};
-use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
     CallableDefault, ConstraintOperand, DependentType, FuncTy, GenericConstraint, GenericFuncTy,
     OriginMutability, PackPredicateRef, ParamDecl, TrivialLifecycle, Ty, TyArg,
@@ -1570,66 +1569,17 @@ fn instruction_value(instruction: &MirInstr) -> String {
             tag,
             &[("dest", reg_value(*dest)), ("variant", reg_value(*variant))],
         ),
-        MirInstr::VariantSet {
-            dest,
-            place,
-            index,
-            value,
-            constructor,
-            destructors,
-        } => record(
-            tag,
-            &with_symbols(
-                with_symbol(
-                    vec![
-                        ("dest", reg_value(*dest)),
-                        ("place", place_value(place)),
-                        ("index", variant_index(index)),
-                        ("value", reg_value(*value)),
-                    ],
-                    "constructor",
-                    constructor.as_deref(),
-                ),
-                "destructors",
-                destructors,
-            ),
-        ),
         MirInstr::VariantTake {
             dest,
             variant,
             index,
-            checked,
         } => record(
             tag,
             &[
                 ("dest", reg_value(*dest)),
                 ("variant", reg_value(*variant)),
                 ("index", variant_index(index)),
-                ("checked", checked.to_string()),
             ],
-        ),
-        MirInstr::VariantReplace {
-            dest,
-            place,
-            input_index,
-            output_index,
-            value,
-            checked,
-            constructor,
-        } => record(
-            tag,
-            &with_symbol(
-                vec![
-                    ("dest", reg_value(*dest)),
-                    ("place", place_value(place)),
-                    ("input_index", variant_index(input_index)),
-                    ("output_index", variant_index(output_index)),
-                    ("value", reg_value(*value)),
-                    ("checked", checked.to_string()),
-                ],
-                "constructor",
-                constructor.as_deref(),
-            ),
         ),
         MirInstr::MakeSimd {
             dest,
@@ -1990,26 +1940,6 @@ fn with_fastmath<'a>(
     fastmath: Option<&Const>,
 ) -> Vec<(&'a str, String)> {
     fields.extend(fastmath.map(|flag| ("fastmath", const_value(flag))));
-    fields
-}
-
-/// A variant store's fields, then the per-alternative `destructors` it
-/// names, each present or absent, omitted while it names none.
-fn with_symbols<'a>(
-    mut fields: Vec<(&'a str, String)>,
-    key: &'a str,
-    members: &[Option<SymbolRef>],
-) -> Vec<(&'a str, String)> {
-    if !members.is_empty() {
-        fields.push((
-            key,
-            list(
-                members
-                    .iter()
-                    .map(|member| option(member.as_deref().map(symbol))),
-            ),
-        ));
-    }
     fields
 }
 

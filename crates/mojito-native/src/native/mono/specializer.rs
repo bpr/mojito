@@ -5379,26 +5379,8 @@ fn elaboration_counts(
 type LifecycleNamer<'n> =
     dyn FnMut(&Ty, &'static str, &mut Option<SymbolRef>) -> Result<(), MonoError> + 'n;
 
-/// Name, through `name`, the destructor each alternative of the variant at
-/// `place` runs when a store replaces it: one `destructors` entry per
-/// alternative.
-fn name_variant_destructors(
-    place: &MirPlace,
-    destructors: &mut Vec<Option<SymbolRef>>,
-    var_tys: &HashMap<mojito_hir::hir::VarId, Ty>,
-    name: &mut LifecycleNamer<'_>,
-) -> Result<(), MonoError> {
-    let alternatives =
-        mojito_mir::mir::variant_place_alternatives(place, var_tys).unwrap_or_default();
-    destructors.resize(alternatives.len(), None);
-    alternatives
-        .iter()
-        .zip(destructors.iter_mut())
-        .try_for_each(|(alternative, destructor)| name(alternative, "__deinit__", destructor))
-}
-
 /// Call `name` on each `drop.var`, `drop.place`, `drop.reg`, cleanup-list drop,
-/// storage destroy, variant store (per alternative), owned closure capture
+/// storage destroy, variant payload move, owned closure capture
 /// (its constructor and its destructor), copying or moving `var.use`, and
 /// `value.copy` of `blocks`, regions included, with the value's type, the
 /// member the site runs, and its `destructor` or `constructor`.
@@ -5449,26 +5431,6 @@ fn for_each_lifecycle_site_mut(
                 constructor,
                 ..
             } => mojito_mir::mir::variant_payload_ty(alternatives, index)
-                .map(|ty| (ty, "__moveinit__", constructor)),
-            MirInstr::VariantSet {
-                place,
-                index,
-                constructor,
-                destructors,
-                ..
-            } => {
-                if let Some(ty) = mojito_mir::mir::variant_place_payload_ty(place, index, var_tys) {
-                    name(ty, "__moveinit__", constructor)?;
-                }
-                name_variant_destructors(place, destructors, var_tys, name)?;
-                None
-            }
-            MirInstr::VariantReplace {
-                place,
-                input_index: index,
-                constructor,
-                ..
-            } => mojito_mir::mir::variant_place_payload_ty(place, index, var_tys)
                 .map(|ty| (ty, "__moveinit__", constructor)),
             _ => None,
         };

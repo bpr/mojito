@@ -151,7 +151,7 @@ to compile), kept in `target/probes/plans/G/census.tsv`.
   - **`variant.take` and `variant.replace` carry `checked`**, so each is a
     trapping op and an unchecked one. `variant.set` both destroys the old
     payload by tag, through its `destructors` list, and writes the new
-    one.
+    one. (G12 removed all three meanings.)
   - **`drop.*` with no destructor runs code chosen by the operand's type.**
     Every drop in concrete MIR is unnamed, because named ones are already
     calls (`mir/drop_calls.rs::lower_drops`). Of 20,794 `drop.var`s in the
@@ -435,18 +435,19 @@ as it folded the cast. The planned arms below are as written.
   still emits the adjustment. This slice changes only what MIR holds
   below `lower-lit`.
 
-### G12. Variant storage ops have one meaning (R2735)
+### G12. Variant storage ops have one meaning (R2735, landed)
 
-- In `lower-lit`, a checked `variant.take` or `variant.replace` becomes a
-  `variant.is` test, an abort arm, and the unchecked op, as upstream's
-  library `take` asserts before its `unsafe_take`. The `checked` field
-  goes.
-- `variant.set` becomes a tag switch, with each alternative's named
-  destructor call under its arm (upstream's `Variant.__del__`), followed
-  by the unchecked write. Its `destructors` field goes.
-- Sites: the VM's `exec.rs` (3), Pliron's `variants.rs` and `instr.rs`,
-  the elaborator's `specializer.rs` (2), and `analysis/moves.rs`,
-  `loans.rs`, `scan.rs`, and `interior.rs`.
+- The check moved into the library, where upstream's is:
+  `Variant.unwrap` and `Variant.replace` test `isa` and `abort` with
+  upstream's messages ("taking the wrong type!", "taking out the wrong
+  type!") before the unchecked take. `variant.take` lost `checked`.
+- `variant.set` and `variant.replace` are gone rather than rewritten.
+  `Variant.set` is upstream's `self = Self(value^)`, `set(init_with=)`
+  is `self = Self(init_with=...)`, and `unsafe_replace` is upstream's
+  `self^.unsafe_unwrap[Tout]()` then `self = Self(value^)`. The replaced
+  payload dies through the storage's drop, which is G13's.
+- The `__VariantStorage` surface is `isa`, `unsafe_get`, the projection,
+  and the unchecked `unwrap` of upstream's `_VariantStorage`.
 
 ### G13. A drop or copy by type runs no code (R2736)
 
