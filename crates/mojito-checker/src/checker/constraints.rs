@@ -719,8 +719,9 @@ impl Checker {
     }
 
     /// The form a struct's associated member holds of its folded body
-    /// `value`: a type as itself, a closed value as its constant typed by
-    /// the value alone, and a residual interned.
+    /// `value`: a type as itself, a closed value as its constant with the
+    /// declared type a value argument keeps
+    /// ([`ParamContext::typed_value_argument`]), and a residual interned.
     fn associated_member(&self, value: ParamExpr) -> ParamExpr {
         if value.as_type().is_some() {
             return value;
@@ -728,8 +729,7 @@ impl Checker {
         match value.as_constant() {
             Some(constant) => self
                 .param_context
-                .constant(constant.clone())
-                .unwrap_or(value),
+                .typed_value_argument(constant.clone(), value.meta().clone()),
             None => self.param_context.intern(&value),
         }
     }

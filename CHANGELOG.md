@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A type's closed value argument and a struct's closed associated member
+  now keep their declared type, as upstream's typed attribute does, where
+  they were remade typed by the value alone. A trait at `VariadicPack`'s
+  `element_trait: type_of(AnyType)` slot is typed by that slot, a rewrite
+  or origin erasure of the argument rewrites the type with the value, and
+  MIR text writes such a constant as its typed `param_constant`. A declared
+  type naming a binder is not kept yet (R2824), and arguments still
+  compare by value (R2825). Program output is unchanged (R2769).
+
 - Every struct type the check emits now decides its origins' `mut=`
   slots, as upstream's does, so no struct's own `mut=` binder reaches MIR
   outside its declaration, and MIR verification and the elaborator no

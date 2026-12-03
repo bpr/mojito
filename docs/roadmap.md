@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2824**.
+Next free ID: **R2826**.
 
 ## Ordered Work
 
@@ -10396,23 +10396,58 @@ retained on purpose and re-probed rather than fixed; they are listed in
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2769 A closed value argument keeps no attribute type**
+- [ ] **R2824 A substitution leaves a constant's declared type
+  unsubstituted**
 
-  A type's closed value argument, and a struct's closed associated member,
-  are remade from the value alone, typed by `MetaTy::of_value`, where
-  upstream's typed attribute keeps its declared type (`#kgen.int<4> :
-  Int` against `: IntLiteral`).
-  - Sites: `TyArg::held_expr`'s constant arm (`types.rs`, which remakes
-    the node from its value through `TyArg::held`) and `associated_member`
-    (`constraints.rs`, through `ParamContext::constant`).
-  - Keeping the type would split argument identity by meta, so equality
-    must first be decided by the declared type, as the pin decides it.
-  - Probe: no common probe builds a constant whose meta differs from its
-    value's (R2755's instrumented run over the library check and 52
-    fixtures), so the divergence shows only through a constant typed by
-    `ParamContext::constant_typed` held as an argument.
-  - Found while landing R2755 (2026-11-30).
+  Replacing a binder rewrites a constant's value but not its type, so a
+  constant typed by a declared type that names a binder keeps that binder
+  after instantiation. Upstream's substitution rewrites an attribute's type
+  with its value.
+  - Sites: `ParamContext::replace_at`'s constant arm returns the node as
+    is (`param_expr.rs`).
+  - `types::substitute` skips a struct its value arguments call closed and
+    clones each value argument through `map_tyargs` (`types.rs`).
+  - `ParamContext::bound_value` converts at the reference's declared type
+    before the bindings solve the type binders it names, because
+    `substitute_assoc` substitutes values before types (`generics.rs`).
+    `MetaTy::has_free_parameters` sees only a bare `T`, not
+    `def(T.Element) -> R`.
+  - Workaround: `ParamContext::typed_value_argument` keeps a value
+    argument's declared type only when it is closed. On landing, drop its
+    `meta.is_symbolic()` arm.
+  - Probe: `assets/ok/std_iter_map.mojo`. Without that arm, `emit-mir`
+    prints `main`'s `_MapIterator[…, inc]` with `inc` typed by `map`'s own
+    `IterableType` and `ResultType` binders.
+  - Found while landing R2769 (2026-12-03).
   - Depends on nothing.
+  - Model: Fable, Not Planned.
+
+- [ ] **R2825 Value argument equality ignores the argument's declared
+  type**
+
+  Two value arguments compare equal when their values do
+  (`param_expr::same_parameter`, `TyArg`'s `PartialEq`), whatever types
+  they carry. The pin compares typed attributes, so `#kgen.int<4> : Int`
+  differs from `: IntLiteral`. Mojito cannot compare the type yet, because
+  builders type one slot's argument differently.
+  - `types::variadic_pack_over` types `VariadicPack`'s `element_trait` by
+    the trait itself (`AnyTrait[Writable]`). A spelled `VariadicPack[…]`
+    converts it to the slot's `type_of(AnyType)` (`ParamContext::constant_as`).
+    So does a type pack's `TypeList` trait in `classify_params_in_scope`
+    (`declarations.rs`).
+  - Other builders of `TyArg::value(CtValue::Trait(…))` to type at their
+    slot: `type_resolution.rs`, `traits.rs`, and the MIR text reader's
+    `packs.rs`.
+  - Probe: a temporary `eprintln!` in `same_parameter` when the values
+    match but the types differ. Over the corpus, R2769 counted about 4,300
+    such pairs. Nearly all are a trait at `AnyTrait[AnyType]` against its
+    own trait set (`assets/ok/application_value_pack.mojo` shows them). The
+    rest are function symbols typed by a stale slot type, which is R2824's
+    cause.
+  - Once every builder types at the slot, `same_parameter` compares the
+    type first, as the pin does.
+  - Found while landing R2769 (2026-12-03).
+  - Depends on R2824 (an unsubstituted type would split one argument).
   - Model: Fable, Not Planned.
 
 - [ ] **R2801 A call through a `ref[o]` argument binds `origin_of(self)`

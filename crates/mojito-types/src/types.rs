@@ -5193,10 +5193,10 @@ impl std::hash::Hash for TyArg {
 /// `TyArg`'s `PartialEq`, `Hash`, and `Display`; the `TyArg` arms of
 /// [`rewrite_tyargs`], [`erase_origins`], and `ty_arg_symbolic_in`; and the
 /// MIR text `value_arg` writer and reader. Every owner builds the payload
-/// through `held`, so a type with a free parameter is its type node, never
-/// a closed value: [`Self::as_value`] reads no open type, and a site
-/// reading a type, closed or not, asks [`Self::as_type_value`] or
-/// [`Self::spelled_value`].
+/// through `held`, `held_expr`, or `held_rewritten`, so a type with a free
+/// parameter is its type node, never a closed value: [`Self::as_value`]
+/// reads no open type, and a site reading a type, closed or not, asks
+/// [`Self::as_type_value`] or [`Self::spelled_value`].
 ///
 /// A site that reads an argument which may be a type pack's element list
 /// asks [`Self::type_list_elements`] before [`Self::as_value`] or
@@ -5490,9 +5490,31 @@ impl TyArg {
     }
 
     /// The value argument holding the node `expr`, as
-    /// [`ParamContext::argument_node`] remakes it.
+    /// [`ParamContext::argument_node`] remakes it: a type as its type node
+    /// or constant type, and a constant with its declared type.
     fn held_expr(expr: ParamExpr) -> Self {
         Self::Val(ParamContext::detached().argument_node(expr))
+    }
+
+    /// The value argument holding `value`, the constant node `expr`
+    /// rewritten: typed by the value alone when `expr` is, and otherwise by
+    /// `expr`'s declared type through `retype`
+    /// ([`ParamContext::typed_value_argument`]).
+    fn held_rewritten<E>(
+        expr: &ParamExpr,
+        value: CtValue,
+        retype: impl FnOnce(&MetaTy) -> Result<MetaTy, E>,
+    ) -> Result<Self, E> {
+        let declared = expr
+            .as_constant()
+            .is_some_and(|spelled| *expr.meta() != MetaTy::of_value(spelled));
+        if !declared {
+            return Ok(Self::held(value));
+        }
+        let meta = retype(expr.meta())?;
+        Ok(Self::Val(
+            ParamContext::detached().typed_value_argument(value, meta),
+        ))
     }
 }
 
@@ -5859,7 +5881,13 @@ pub fn erase_origins(ty: &Ty) -> Ty {
                 .map(|argument| match argument {
                     TyArg::Ty(inner) => TyArg::Ty(recur(inner)),
                     TyArg::Val(expr) => match (expr.as_constant(), expr.as_type()) {
-                        (Some(value), _) => TyArg::held(erase_value_origins(value)),
+                        (Some(value), _) => {
+                            let erased: Result<TyArg, std::convert::Infallible> =
+                                TyArg::held_rewritten(expr, erase_value_origins(value), |meta| {
+                                    Ok(meta.erase_origins())
+                                });
+                            erased.unwrap_or_else(|never| match never {})
+                        }
                         (None, Some(ty)) => TyArg::held(CtValue::Type(erase_origins(ty))),
                         (None, None) => argument.clone(),
                     },
@@ -9181,7 +9209,10 @@ fn rewrite_value_argument(
     rewrite: &mut dyn TyRewrite,
 ) -> Result<TyArg, ParamError> {
     if let Some(value) = expr.as_constant() {
-        return Ok(TyArg::held(rewrite_value(value, rewrite)?));
+        let value = rewrite_value(value, rewrite)?;
+        return TyArg::held_rewritten(expr, value, |meta| {
+            meta.try_map_types(&mut |ty| rewrite_ty(ty, rewrite))
+        });
     }
     if let Some(types) = residual_type_list(expr) {
         return Ok(TyArg::type_list(

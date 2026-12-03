@@ -151,15 +151,33 @@ impl ParamContext {
     }
 
     /// The node a value argument holds for the parameter expression
-    /// `expr`: a constant or a type node remade by [`Self::value_argument`],
-    /// so a closed one has its value's meta and a closed type node is its
-    /// constant type; any other residual as it is.
+    /// `expr`: a constant as [`Self::typed_value_argument`] keeps it, a
+    /// type node remade by [`Self::value_argument`], so a closed one is its
+    /// constant type, and any other residual as it is.
     pub fn argument_node(&self, expr: ParamExpr) -> ParamExpr {
         match expr.kind() {
-            ParamKind::Constant(value) => self.value_argument(value.clone()),
+            ParamKind::Constant(value) => {
+                self.typed_value_argument(value.clone(), expr.meta().clone())
+            }
             ParamKind::TypeShape(ty) => self.value_argument(CtValue::Type(ty.clone())),
             _ => expr,
         }
+    }
+
+    /// The constant node a value argument holds for `value` typed by
+    /// `meta`: a constant keeps a closed declared type, as upstream's typed
+    /// attribute does (`#kgen.int<4> : Int` against `: IntLiteral`), and
+    /// is otherwise [`Self::value_argument`]'s node, typed by the value
+    /// alone. A declared type naming a binder is not kept, because a
+    /// substitution does not rewrite a constant's type (R2824).
+    pub fn typed_value_argument(&self, value: CtValue, meta: MetaTy) -> ParamExpr {
+        if matches!(value, CtValue::Type(_))
+            || meta.is_symbolic()
+            || meta == MetaTy::of_value(&value)
+        {
+            return self.value_argument(value);
+        }
+        self.make(meta, ParamKind::Constant(value))
     }
 
     /// A closed constant typed by `meta`, which the value alone may not
@@ -5495,20 +5513,48 @@ impl MetaTy {
     /// value domain.
     #[must_use]
     pub fn erase_origins(&self) -> Self {
-        let each = |metas: &[Self]| metas.iter().map(Self::erase_origins).collect();
-        match self {
-            Self::Value(ty) => Self::value(crate::types::erase_origins(ty)),
-            Self::ParamList(element) => Self::ParamList(Box::new(element.erase_origins())),
-            Self::Tuple(elements) => Self::Tuple(each(elements)),
-            Self::List(elements) => Self::List(each(elements)),
-            Self::Set(elements) => Self::Set(each(elements)),
+        let erased: Result<Self, std::convert::Infallible> =
+            self.try_map_types(&mut |ty| Ok(crate::types::erase_origins(ty)));
+        erased.unwrap_or_else(|never| match never {})
+    }
+
+    /// This meta-type with `map` applied to each value domain.
+    pub fn try_map_types<E>(&self, map: &mut dyn FnMut(&Ty) -> Result<Ty, E>) -> Result<Self, E> {
+        let each = |metas: &[Self], map: &mut dyn FnMut(&Ty) -> Result<Ty, E>| {
+            metas
+                .iter()
+                .map(|meta| meta.try_map_types(map))
+                .collect::<Result<Vec<_>, E>>()
+        };
+        Ok(match self {
+            Self::Value(ty) => Self::value(map(ty)?),
+            Self::ParamList(element) => Self::ParamList(Box::new(element.try_map_types(map)?)),
+            Self::Tuple(elements) => Self::Tuple(each(elements, map)?),
+            Self::List(elements) => Self::List(each(elements, map)?),
+            Self::Set(elements) => Self::Set(each(elements, map)?),
             Self::Dict(entries) => Self::Dict(
                 entries
                     .iter()
-                    .map(|(key, value)| (key.erase_origins(), value.erase_origins()))
-                    .collect(),
+                    .map(|(key, value)| Ok((key.try_map_types(map)?, value.try_map_types(map)?)))
+                    .collect::<Result<_, E>>()?,
             ),
             Self::Type => Self::Type,
+        })
+    }
+
+    /// Whether a value domain in this meta-type is
+    /// [`crate::types::is_symbolic`] at any depth.
+    pub fn is_symbolic(&self) -> bool {
+        match self {
+            Self::Value(ty) => crate::types::is_symbolic(ty),
+            Self::ParamList(element) => element.is_symbolic(),
+            Self::Tuple(elements) | Self::List(elements) | Self::Set(elements) => {
+                elements.iter().any(Self::is_symbolic)
+            }
+            Self::Dict(entries) => entries
+                .iter()
+                .any(|(key, value)| key.is_symbolic() || value.is_symbolic()),
+            Self::Type => false,
         }
     }
 

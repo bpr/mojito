@@ -2130,3 +2130,64 @@ fn answer_propositions_folds_the_operators_above_an_answered_proposition() {
         .expect("nothing is answered");
     assert_eq!(left, not_copyable);
 }
+
+/// The type `AnyTrait[AnyType]`, `type_of(AnyType)`'s.
+fn any_type_trait() -> MetaTy {
+    MetaTy::value(TyKind::AnyTrait(vec!["AnyType".to_string()]).into())
+}
+
+/// The value arguments of the struct type `ty`.
+fn struct_arguments(ty: &Ty) -> Vec<TyArg> {
+    match ty.kind() {
+        TyKind::Struct(_, arguments) => arguments.clone(),
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn a_value_argument_keeps_a_closed_declared_type() {
+    let context = ParamContext::new();
+    let writable = CtValue::Trait(vec!["Writable".to_string()]);
+    let typed = context
+        .constant_typed(writable.clone(), any_type_trait())
+        .expect("a closed trait is a constant");
+    let argument = TyArg::expr(typed);
+    assert_eq!(
+        argument.as_expr().map(ParamExpr::meta),
+        Some(&any_type_trait())
+    );
+    // Arguments still compare by value (R2825).
+    assert_eq!(argument, TyArg::value(writable));
+
+    // A rewrite keeps the declared type with the value.
+    let pack: Ty = TyKind::Struct(crate::symbol_ref::SymbolRef::new("Pack"), vec![argument]).into();
+    let erased = struct_arguments(&crate::types::erase_origins(&pack));
+    assert_eq!(
+        erased.first().and_then(TyArg::as_expr).map(ParamExpr::meta),
+        Some(&any_type_trait())
+    );
+}
+
+#[test]
+fn a_value_argument_of_a_declared_type_naming_a_binder_is_typed_by_its_value() {
+    let context = ParamContext::new();
+    let binder: Ty = TyKind::Param {
+        binder: ParamRef {
+            id: ParamId::new("f", 0),
+            name: "T".into(),
+        },
+        bounds: Vec::new(),
+        callable_bound: None,
+        trait_param: None,
+    }
+    .into();
+    let value = CtValue::Int(4);
+    let typed = context
+        .constant_typed(value.clone(), MetaTy::value(binder))
+        .expect("a closed value is a constant");
+    let argument = TyArg::expr(typed);
+    assert_eq!(
+        argument.as_expr().map(ParamExpr::meta),
+        Some(&MetaTy::of_value(&value))
+    );
+}

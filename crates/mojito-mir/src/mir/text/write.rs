@@ -2519,14 +2519,18 @@ fn transfer_set(value: &mojito_checked::checked::TransferSet) -> String {
 fn ty_arg(value: &TyArg) -> String {
     match value {
         TyArg::Ty(v) => positional("type_arg", &ty_value(v)),
-        // A type node is written as its type, closed or not, a constant as
-        // its value, and any other residual as its expression.
+        // A type node is written as its type, closed or not, a constant
+        // its value alone spells the type of as its value, and any other
+        // node, a constant keeping its declared type included, as its
+        // expression.
         TyArg::Val(v) => positional(
             "value_arg",
             &match (v.as_type(), v.as_constant()) {
                 (Some(ty), _) => positional("ct_type", &ty_value(ty)),
-                (None, Some(constant)) => ct_value(constant),
-                (None, None) => positional("ct_expr", &param_expr(v)),
+                (None, Some(constant)) if *v.meta() == MetaTy::of_value(constant) => {
+                    ct_value(constant)
+                }
+                (None, _) => positional("ct_expr", &param_expr(v)),
             },
         ),
         TyArg::Origin(v) => positional("origin_arg", &origin(v)),

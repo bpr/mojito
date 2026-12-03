@@ -6404,3 +6404,37 @@ fn a_pre_1_224_function_binds_only_its_ref_tagged_slots() {
     let (_, read) = &parsed.program.functions[0];
     assert_eq!(read.ref_bindings, std::collections::BTreeSet::from([0]));
 }
+
+/// A value argument keeping a declared type its value does not spell is
+/// written as its typed `param_constant` and read back with that type.
+#[test]
+fn value_argument_declared_types_round_trip() {
+    let declared = MetaTy::value(TyKind::AnyTrait(vec!["AnyType".to_string()]).into());
+    let typed = ParamContext::detached()
+        .constant_typed(
+            CtValue::Trait(vec!["Writable".to_string()]),
+            declared.clone(),
+        )
+        .expect("a closed trait is a constant");
+    let pack = Ty::new(TyKind::Struct(
+        SymbolRef::new("Pack"),
+        vec![mojito_types::types::TyArg::expr(typed)],
+    ));
+    let program = program_with(vec![("main".into(), function_with(vec![pack], Vec::new()))]);
+    let text = write::program(&program);
+    assert!(text.contains("value_arg(ct_expr(param_constant {"));
+    assert_reprints(&program);
+    let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("parse artifact");
+    let meta = match parsed.program.functions[0]
+        .1
+        .reg_types
+        .get(&0)
+        .map(Ty::kind)
+    {
+        Some(TyKind::Struct(_, arguments)) => {
+            arguments[0].as_expr().map(|expr| expr.meta().clone())
+        }
+        _ => None,
+    };
+    assert_eq!(meta, Some(declared));
+}

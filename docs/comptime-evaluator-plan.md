@@ -537,8 +537,9 @@ stored it, through `ParamExpr::into_held_value`, which D7 deleted
     since R2776), and
     `CtValue::Expr` and `ParamExpr::into_value` are deleted. A type member
     oracle answers a `ParamExpr`. Output, instance names, and MIR text are
-    unchanged; `PACKAGE_FORMAT` 298. A closed argument's attribute type is
-    R2769's divergence.
+    unchanged; `PACKAGE_FORMAT` 298. A closed argument keeps its closed
+    attribute type since R2769. A type naming a binder is R2824's, and
+    equality by the type is R2825's.
   - **B's maps (landed, 2026-12-01, R2766).** A solution is one
     `ParamExpr`, as upstream's unifier binds a parameter to one typed
     attribute: the solved maps B kept as `TyArg`, the maps C and E kept
