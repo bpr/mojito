@@ -378,7 +378,6 @@ impl Checker {
                     overload_target: facts.overload_target.clone(),
                     implicit_conversion: facts.implicit_conversion.clone(),
                     index_normalization: facts.index_normalization.clone(),
-                    operation: facts.adjustment.clone(),
                     construction: facts.construction.clone(),
                     spelled: facts.spelled_construction,
                     decided: facts.operation.clone(),
@@ -400,7 +399,6 @@ impl Checker {
             let restores_any = snapshot.overload_target.is_some()
                 || snapshot.implicit_conversion.is_some()
                 || snapshot.index_normalization.is_some()
-                || snapshot.operation.is_some()
                 || snapshot.construction.is_some()
                 || snapshot.spelled.is_some()
                 || snapshot.decided.is_some()
@@ -418,7 +416,6 @@ impl Checker {
                 facts
                     .index_normalization
                     .clone_from(&snapshot.index_normalization);
-                facts.adjustment.clone_from(&snapshot.operation);
                 facts.construction.clone_from(&snapshot.construction);
                 facts.spelled_construction = snapshot.spelled;
                 facts.operation.clone_from(&snapshot.decided);

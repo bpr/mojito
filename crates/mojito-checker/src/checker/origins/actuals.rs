@@ -356,11 +356,8 @@ impl Checker {
         let Some(facts) = records.get_mut(&expr.source_span()) else {
             return;
         };
-        // A lifted read is no parameter value of its own: its temporary
-        // holds the lifted application's value.
-        let parameter_value = facts.adjustment.is_none()
-            && (facts.param_constant().is_some()
-                || (facts.construction.is_none() && facts.spelled_construction.is_none()));
+        let parameter_value = facts.param_constant().is_some()
+            || (facts.construction.is_none() && facts.spelled_construction.is_none());
         if parameter_value {
             facts.materialized_temporary = None;
         }
@@ -382,7 +379,6 @@ impl Checker {
         // The parameter read is the occurrence's one operation record.
         record.construction = None;
         record.spelled_construction = None;
-        record.adjustment = None;
         record.operation = Some(Box::new(DecidedOp::ParamConstant {
             value,
             literal_target,
@@ -396,7 +392,7 @@ impl Checker {
         self.emitter
             .borrow()
             .get(&expr.source_span())
-            .is_some_and(|facts| facts.adjustment.is_none() && facts.param_constant().is_some())
+            .is_some_and(|facts| facts.param_constant().is_some())
     }
 
     /// Whether `expr`, a parameter read ([`Self::is_parameter_read`]), is
@@ -583,10 +579,7 @@ impl Checker {
             return self.materialize_borrow_owner(&construction, mutable);
         }
         let mut record = self.record_at(expr.source_span());
-        let lent = match (
-            record.adjustment.as_deref(),
-            record.implicit_operation.as_deref(),
-        ) {
+        let lent = match record.implicit_operation.as_deref() {
             _ if matches!(
                 record.operation.as_deref(),
                 Some(DecidedOp::Address(AddressOp::MvalueAsLitRef { .. }))
@@ -598,21 +591,19 @@ impl Checker {
                 Some(arguments.iter().any(|(_, mutable)| *mutable))
             }
             _ if record.view_result.is_some() => Some(true),
-            (None, _) if record.param_constant().is_some() => Some(false),
-            (None, _) if let Some(construction) = record.construction.as_deref() => {
-                match construction {
-                    CheckedConstruction::Collection(_)
-                    | CheckedConstruction::ArrayLiteral { .. } => Some(true),
-                    _ => return Err(non_place_reference()),
+            _ if record.param_constant().is_some() => Some(false),
+            _ if let Some(construction) = record.construction.as_deref() => match construction {
+                CheckedConstruction::Collection(_) | CheckedConstruction::ArrayLiteral { .. } => {
+                    Some(true)
                 }
-            }
-            (None, _) if record.spelled_construction.is_some() => {
+                _ => return Err(non_place_reference()),
+            },
+            _ if record.spelled_construction.is_some() => {
                 return Err(non_place_reference());
             }
-            (None, Some(ImplicitOp::Materialize { .. })) => Some(true),
-            (None, _) if record.call_capture_accesses.is_some() => Some(true),
-            (None, _) => None,
-            (Some(_), _) => return Err(non_place_reference()),
+            Some(ImplicitOp::Materialize { .. }) => Some(true),
+            _ if record.call_capture_accesses.is_some() => Some(true),
+            _ => None,
         };
         if let Some(temporary) = &mut record.materialized_temporary {
             temporary.mutable = lent.unwrap_or(temporary.mutable || mutable);

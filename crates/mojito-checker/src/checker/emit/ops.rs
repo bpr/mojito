@@ -300,6 +300,7 @@ impl Ops<'_> {
                 where_clauses: self.values(where_clauses)?,
                 value: self.expr(value)?,
                 denotes: None,
+                display: None,
             },
             StmtKind::AugAssign { place, op, value } => CheckedStmtOp::AugAssign {
                 place: self.expr(place)?,

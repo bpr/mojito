@@ -486,7 +486,7 @@ fn raise_erases_rest_of_block() {
 }
 
 #[test]
-fn checked_hir_retains_semantic_identity_type_and_adjustments() {
+fn checked_hir_retains_semantic_identity_and_type() {
     let body = mojito::parse(
         "@fieldwise_init\nstruct V(ImplicitlyCopyable):\n    var x: Int\n    def __add__(self, o: Self) -> Self:\n        return o\n\ndef f(v: V) -> V:\n    return v\n\ndef main(a: V):\n    var y: V = f(a + a)\n",
     )
@@ -510,8 +510,16 @@ fn checked_hir_retains_semantic_identity_type_and_adjustments() {
         1,
         "the call retains its argument"
     );
+    // The argument's implicit operations wrap the operator's node.
+    let mut argument = &expression.children[0];
+    while matches!(
+        node(argument.node).op,
+        mojito::checked::CheckedOp::Implicit { .. }
+    ) {
+        argument = &argument.children[0];
+    }
     assert_eq!(
-        expression.children[0].children.len(),
+        argument.children.len(),
         2,
         "the argument retains both operator operands"
     );
@@ -712,22 +720,26 @@ fn checked_hir_retains_the_abstract_iterator_copy_adapter() {
     );
 }
 
-/// How many expressions carrying a lifted application the checked walk
+/// How many parameter constants of a lifted expression the checked walk
 /// reaches from `body`, given what it does at a nested `def`.
 fn lifted_applications_reached(
     tables: &mojito::checked::CheckedTables,
     body: &[mojito::checked::CheckedStmtId],
     at_def: mojito::checked::WalkResult,
 ) -> usize {
-    use mojito::checked::{CheckedStmtOp, SemanticAdjustment, WalkResult, Walked};
+    use mojito::checked::{CheckedOp, CheckedStmtOp, WalkResult, Walked};
     let mut reached = 0;
     tables.walk(body, &mut |node| match node {
         Walked::Statement(statement) if matches!(statement.op, CheckedStmtOp::Def(_)) => at_def,
         Walked::Statement(_) => WalkResult::Advance,
         Walked::Expression(expression) => {
-            reached += usize::from(expression.adjustments.iter().any(|adjustment| {
-                matches!(adjustment, SemanticAdjustment::ComptimeApplication { .. })
-            }));
+            reached += usize::from(matches!(
+                expression.op,
+                CheckedOp::ParamConstant {
+                    lifted: Some(_),
+                    ..
+                }
+            ));
             WalkResult::Advance
         }
     });

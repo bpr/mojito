@@ -22,7 +22,7 @@
 use crate::checked::{
     CheckedClosureStorage, CheckedClosureUses, CheckedDef, CheckedNodeId, CheckedOp,
     CheckedParamArg, CheckedProgram, CheckedStmt, CheckedStmtId, CheckedStmtOp, CheckedTables,
-    ComptimeIteration, GenericSite, SemanticAdjustment, WalkResult, Walked,
+    ComptimeIteration, GenericSite, WalkResult, Walked,
 };
 use crate::unit::LoweringUnit;
 use mojito_types::ct::FuncSymbolRef;
@@ -106,37 +106,28 @@ impl CheckedTables {
         defs
     }
 
-    /// The function the check lifted the expression of node `expression`
-    /// to, as upstream lifts a compile-time expression its interpreter
-    /// evaluates ([`SemanticAdjustment::ComptimeApplication`]): one lifted
-    /// from a body (`$comptime$<function>$c<k>`) or a module constant's
-    /// initializer (`$comptime$<constant>$module`). `None` for any other
-    /// expression, including a call of an evaluated default, which names
-    /// the default's own function.
+    /// The function the parameter constant of node `expression` applies
+    /// when the check lifted its operand to it, as upstream lifts a
+    /// compile-time expression its interpreter evaluates
+    /// ([`CheckedOp::ParamConstant`]'s `lifted`): one lifted from a body
+    /// (`$comptime$<function>$c<k>`) or a module constant's initializer
+    /// (`$comptime$<constant>$module`). `None` for any other expression,
+    /// including a call of an evaluated default, which names the default's
+    /// own function.
     pub fn lifted_function(&self, expression: CheckedNodeId) -> Option<&str> {
-        self.expression(expression)?
-            .adjustments
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                SemanticAdjustment::ComptimeApplication { application, .. } => {
-                    match application.kind() {
-                        mojito_types::param_expr::ParamKind::Apply { function, .. } => {
-                            Some(function.as_str())
-                        }
-                        _ => None,
-                    }
-                }
-                _ => None,
-            })
-            .filter(|function| {
-                matches!(
-                    mojito_symbol::symbol::lifted_owner(function),
-                    Some(
-                        mojito_symbol::symbol::LiftedOwner::Constant(_)
-                            | mojito_symbol::symbol::LiftedOwner::Numbered(_)
-                    )
+        match lifted_application(self.expression(expression)?)?.kind() {
+            mojito_types::param_expr::ParamKind::Apply { function, .. } => Some(function.as_str()),
+            _ => None,
+        }
+        .filter(|function| {
+            matches!(
+                mojito_symbol::symbol::lifted_owner(function),
+                Some(
+                    mojito_symbol::symbol::LiftedOwner::Constant(_)
+                        | mojito_symbol::symbol::LiftedOwner::Numbered(_)
                 )
-            })
+            )
+        })
     }
 
     /// The index the `comptime for` statement `id` binds, as its body sees
@@ -686,19 +677,11 @@ impl Collector<'_> {
     /// application names, in argument order, as MIR declares the lifted
     /// function's.
     fn lifted_parameters(&self, node: CheckedNodeId, scope: &BinderScope) -> Vec<ParamDecl> {
-        let Some(expression) = self.tables.expression(node) else {
-            return Vec::new();
-        };
-        expression
-            .adjustments
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                SemanticAdjustment::ComptimeApplication { application, .. } => {
-                    match application.kind() {
-                        mojito_types::param_expr::ParamKind::Apply { args, .. } => Some(args),
-                        _ => None,
-                    }
-                }
+        self.tables
+            .expression(node)
+            .and_then(lifted_application)
+            .and_then(|application| match application.kind() {
+                mojito_types::param_expr::ParamKind::Apply { args, .. } => Some(args),
                 _ => None,
             })
             .into_iter()
@@ -1009,7 +992,12 @@ fn binder_uses(tables: &CheckedTables, def: &CheckedDef, in_scope: &BinderScope)
                         exprs.push(expr.clone());
                     }
                 }
-                if let CheckedOp::ParamConstant { value, .. } = &expression.op {
+                if let CheckedOp::ParamConstant {
+                    value,
+                    lifted: None,
+                    ..
+                } = &expression.op
+                {
                     exprs.push(value.clone());
                 }
                 if let CheckedOp::Mlir { op, .. } = &expression.op {
@@ -1159,5 +1147,18 @@ impl mojito_types::types::TyRewrite for NestedReferences<'_> {
 
     fn visits_closed(&self) -> bool {
         true
+    }
+}
+
+/// The application `expression` is when it is the parameter constant of a
+/// lifted expression ([`CheckedOp::ParamConstant`]'s `lifted`).
+const fn lifted_application(expression: &crate::checked::CheckedExpr) -> Option<&ParamExpr> {
+    match &expression.op {
+        CheckedOp::ParamConstant {
+            value,
+            lifted: Some(_),
+            ..
+        } => Some(value),
+        _ => None,
     }
 }

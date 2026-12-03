@@ -981,6 +981,7 @@ impl DecidedOp {
                 value: value.clone(),
                 literal_target: literal_target.clone(),
                 applications: operands,
+                lifted: None,
             },
         }
     }
@@ -1439,42 +1440,6 @@ pub enum TransferVerdict {
     Destroy,
 }
 
-/// Checker decisions which lowering must apply explicitly.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[non_exhaustive]
-pub enum SemanticAdjustment {
-    /// The display a local `comptime` binding of a template body holds
-    /// (`comptime L = [n, n + 1]`), typed and not closed by the check. The
-    /// binding has no runtime form: MIR lifts the display as a function
-    /// over the binders in scope at the binding, and binds it at the head of
-    /// each function lifted for a compile-time expression that reads it.
-    ///
-    /// `sequence` is what the binding denotes in the parameter domain, a
-    /// list of its elements: the
-    /// application of the function MIR lifts, by the name the check gave
-    /// it, to the binders in scope. A loop over the name iterates it, and a
-    /// type or a parameter argument reading an element or the length
-    /// carries it.
-    ComptimeDisplay {
-        sequence: mojito_types::param_expr::ParamExpr,
-    },
-    /// A compile-time `Int` or `Bool` expression of a body that the check
-    /// compiles to no parameter expression (`h(L[0])`, `n > 2`), written in
-    /// a type or a parameter argument or bound by a local `comptime`. MIR
-    /// lifts it as a function over the binders it reads, by the name the
-    /// check gave it, and `application` is what the expression denotes in
-    /// the parameter domain: that function applied to those binders. Two
-    /// spellings of one expression over the same bindings carry one
-    /// application, as the pin identifies them by structure.
-    ///
-    /// `operation` is the expression's own checked operation, which this
-    /// record stands beside on the expression's span.
-    ComptimeApplication {
-        operation: Option<Box<Self>>,
-        application: mojito_types::param_expr::ParamExpr,
-    },
-}
-
 /// What a construction applies: the type it builds and the initializer
 /// it builds the type through.
 ///
@@ -1643,7 +1608,6 @@ pub struct CheckedExpr {
     pub category: ValueCategory,
     pub binding: Option<mojito_types::origin::OwnerId>,
     pub effects: EffectFacts,
-    pub adjustments: Vec<SemanticAdjustment>,
     /// Stable identities and storage types for generator binders introduced by
     /// a collection comprehension. Entries are in source `for`-clause order.
     /// Keeping these on the checked node prevents MIR from accidentally
@@ -1821,10 +1785,18 @@ pub enum CheckedOp {
     /// the syntax it replaced, whose thunks `value` applies (MIR lifts
     /// them; it never lowers them as values), as [`Self::TypeValue`]'s
     /// are.
+    ///
+    /// `lifted` is the expression the check lifted to the function `value`
+    /// applies, as upstream's `kgen.param.constant` of a `#pop.apply`: the
+    /// seal makes the constant the outermost op over the expression's
+    /// implicit operations, and the thunk MIR lifts for it returns its
+    /// value. It is the op's one value operand. `None` for a read of a
+    /// compile-time value.
     ParamConstant {
         value: mojito_types::param_expr::ParamExpr,
         literal_target: Option<Ty>,
         applications: Vec<CheckedNodeId>,
+        lifted: Option<CheckedNodeId>,
     },
     /// A prefix operator, how its result returns, and the dunder it
     /// calls.
@@ -2243,9 +2215,13 @@ impl CheckedOp {
             | Self::IsRunInComptimeInterpreter
             | Self::Identifier(..)
             | Self::TypeValue { .. }
-            | Self::ParamConstant { .. }
+            | Self::ParamConstant { lifted: None, .. }
             | Self::Lambda { .. } => {}
             Self::Prefix(_, value, ..)
+            | Self::ParamConstant {
+                lifted: Some(value),
+                ..
+            }
             | Self::Transfer { value, .. }
             | Self::Spread(value)
             | Self::Member { object: value, .. }
@@ -2374,8 +2350,14 @@ impl CheckedOp {
     fn reached(&self) -> Vec<CheckedNodeId> {
         let mut nodes = Vec::new();
         match self {
-            Self::TypeValue { applications, .. } | Self::ParamConstant { applications, .. } => {
+            Self::TypeValue { applications, .. } => nodes.extend(applications),
+            Self::ParamConstant {
+                applications,
+                lifted,
+                ..
+            } => {
                 nodes.extend(applications);
+                nodes.extend(lifted);
             }
             Self::Call {
                 param_args,
@@ -2458,10 +2440,12 @@ impl CheckedOp {
                 value,
                 literal_target,
                 applications,
+                lifted,
             } => Self::ParamConstant {
                 value: value.clone(),
                 literal_target: literal_target.clone(),
                 applications: values(map, applications),
+                lifted: lifted.map(|lifted| map.expression(lifted)),
             },
             Self::Prefix(op, value, result, selected) => {
                 Self::Prefix(*op, map.expression(*value), *result, selected.clone())
@@ -3094,6 +3078,16 @@ pub enum CheckedStmtOp {
         /// attribute: the binding has no storage, and each read is a
         /// materialization of it.
         denotes: Option<mojito_types::param_expr::ParamExpr>,
+        /// The sequence a local display binding denotes (`comptime L =
+        /// [n, n + 1]`), typed and not closed by the check, as upstream's
+        /// alias holds its value as its attribute: a list of the elements
+        /// of the application of the function MIR lifts from `value`, by
+        /// the name the check gave it, to the binders in scope. MIR binds
+        /// it at the head of each function lifted for a compile-time
+        /// expression that reads it; a loop over the name iterates it, and
+        /// a type or a parameter argument reading an element or the length
+        /// carries it.
+        display: Option<mojito_types::param_expr::ParamExpr>,
     },
     /// `comptime if`, upstream's `hlcf.comptime.if`: `values` holds each
     /// branch's `Bool` parameter value, in branch order, the `i1` attribute
@@ -3507,11 +3501,13 @@ impl CheckedStmtOp {
                 where_clauses,
                 value,
                 denotes,
+                display,
             } => Self::Comptime {
                 name: name.clone(),
                 where_clauses: values(map, where_clauses),
                 value: map.expression(*value),
                 denotes: denotes.clone(),
+                display: display.clone(),
             },
             Self::ComptimeIf {
                 branches: arms,
@@ -4966,6 +4962,19 @@ impl CheckedTables {
             id = *operand;
         }
         id
+    }
+
+    /// The expression the check lifted when `id` is its parameter
+    /// constant ([`CheckedOp::ParamConstant`]'s `lifted`): `id` itself for
+    /// any other node.
+    pub fn unlifted(&self, id: CheckedNodeId) -> CheckedNodeId {
+        match self.expression(id).map(|node| &node.op) {
+            Some(CheckedOp::ParamConstant {
+                lifted: Some(operand),
+                ..
+            }) => *operand,
+            _ => id,
+        }
     }
 
     /// The node whose value the uses at `id` take where it lies: a
@@ -6446,7 +6455,6 @@ pub(crate) fn expression_node(
         .with_projected_interior(facts.interior_reference.as_ref());
     CheckedExpr {
         id,
-        adjustments: node_adjustments(facts),
         category: value_category(facts, &op, bracket_base),
         op,
         span,
@@ -6640,7 +6648,37 @@ pub(crate) fn implicit_node(
         binding_ty: operand.binding_ty.clone(),
         binding: None,
         effects: EffectFacts::default(),
-        adjustments: Vec::new(),
+        comprehension_bindings: Vec::new(),
+        call_transfers: Vec::new(),
+    }
+}
+
+/// The node `id` of the parameter constant whose value is `application`,
+/// over `operand`, the expression the check lifted to the function the
+/// application applies ([`CheckedOp::ParamConstant`]'s `lifted`): an
+/// rvalue of the operand's type at the operand's occurrence.
+pub(crate) fn lifted_node(
+    id: CheckedNodeId,
+    application: mojito_types::param_expr::ParamExpr,
+    operand: &CheckedExpr,
+) -> CheckedExpr {
+    CheckedExpr {
+        id,
+        op: CheckedOp::ParamConstant {
+            value: application,
+            literal_target: None,
+            applications: Vec::new(),
+            lifted: Some(operand.id),
+        },
+        span: operand.span,
+        source: operand.source.clone(),
+        syntax_id: operand.syntax_id,
+        category: ValueCategory::Value,
+        place_ty: None,
+        ty: operand.ty.clone(),
+        binding_ty: operand.binding_ty.clone(),
+        binding: None,
+        effects: EffectFacts::default(),
         comprehension_bindings: Vec::new(),
         call_transfers: Vec::new(),
     }
@@ -6667,45 +6705,22 @@ pub(crate) fn statement_node(
 }
 
 /// The construction the check spelled for a sugar whose `facts` these are
-/// ([`NodeFacts::spelled_construction`]), and the lift its construction
-/// takes when the check lifted the sugar as a compile-time application.
-/// An operation record the check made of the sugar after spelling it
-/// replaces the construction, as the sugar's one operation record.
-pub(crate) fn spelled_construction(
-    facts: &NodeFacts,
-) -> Option<(CheckedNodeId, Option<SemanticAdjustment>)> {
-    let construction = facts.spelled_construction?;
-    if facts.param_constant().is_some() {
-        return None;
-    }
-    match facts.adjustment.as_deref() {
-        None => Some((construction, None)),
-        Some(SemanticAdjustment::ComptimeApplication {
-            operation: None,
-            application,
-        }) => Some((
-            construction,
-            Some(SemanticAdjustment::ComptimeApplication {
-                operation: None,
-                application: application.clone(),
-            }),
-        )),
-        Some(_) => None,
-    }
+/// ([`NodeFacts::spelled_construction`]). A compile-time value the check
+/// read the sugar as after spelling it replaces the construction, as the
+/// sugar's one operation record.
+pub(crate) fn spelled_construction(facts: &NodeFacts) -> Option<CheckedNodeId> {
+    facts
+        .spelled_construction
+        .filter(|_| facts.param_constant().is_none())
 }
 
 /// Give the node of a spelled sugar's construction what the sugar's
-/// `facts` record of its use, and the sugar's `lifted` lift. A binding the
-/// sugar initializes is initialized by its construction.
-pub(crate) fn apply_spelled(
-    constructed: &mut CheckedExpr,
-    facts: &NodeFacts,
-    lifted: Option<SemanticAdjustment>,
-) {
+/// `facts` record of its use: a binding the sugar initializes is
+/// initialized by its construction.
+pub(crate) fn apply_spelled(constructed: &mut CheckedExpr, facts: &NodeFacts) {
     if constructed.binding_ty.is_none() {
         constructed.binding_ty.clone_from(&facts.binding_ty);
     }
-    constructed.adjustments.extend(lifted);
 }
 
 /// A call's compile-time parameters as the binder `binding` laid out its
@@ -6771,12 +6786,9 @@ pub(crate) fn subscript_attribute(facts: &NodeFacts) -> Option<mojito_types::typ
 }
 
 /// Whether the check named a lifted function for the expression whose
-/// `facts` these are ([`SemanticAdjustment::ComptimeApplication`]).
-pub(crate) fn lifted(facts: &NodeFacts) -> bool {
-    matches!(
-        facts.adjustment.as_deref(),
-        Some(SemanticAdjustment::ComptimeApplication { .. })
-    )
+/// `facts` these are ([`NodeFacts::lifted_application`]).
+pub(crate) const fn lifted(facts: &NodeFacts) -> bool {
+    facts.lifted_application.is_some()
 }
 
 /// The outermost of a walk's lifted applications, chosen in walk order:
@@ -6954,23 +6966,6 @@ fn map_ids(map: &mut dyn NodeMap, ids: &[CheckedNodeId]) -> Vec<CheckedNodeId> {
     ids.iter().map(|id| map.expression(*id)).collect()
 }
 
-/// The adjustments the check's `facts` at a node whose op is `op` record,
-/// in the order lowering applies them.
-fn node_adjustments(facts: &NodeFacts) -> Vec<SemanticAdjustment> {
-    let mut adjustments = Vec::new();
-    if let Some(operation) = facts.adjustment.as_deref() {
-        adjustments.push(operation.clone());
-        if let SemanticAdjustment::ComptimeApplication {
-            operation: Some(inner),
-            ..
-        } = operation
-        {
-            adjustments.push((**inner).clone());
-        }
-    }
-    adjustments
-}
-
 /// The callee the check's `facts` at a node record it applies, as the op's
 /// own attribute ([`CheckedCallee`]): `None` when they record none.
 fn node_callee(facts: &NodeFacts) -> Option<Box<CheckedCallee>> {
@@ -7124,8 +7119,19 @@ node_facts! {
         /// The in-place dunder an augmented store's place takes
         /// ([`CheckedStmtOp::AugAssign`]'s `inplace`).
         augmented_in_place: Box<CheckedCallContract>,
-        /// The one operation record of the occurrence.
-        adjustment: Box<SemanticAdjustment>,
+        /// The application the check lifted the occurrence as: a
+        /// compile-time `Int` or `Bool` expression of a body that the check
+        /// compiles to no parameter expression (`h(L[0])`, `n > 2`), written
+        /// in a type or a parameter argument or bound by a local `comptime`,
+        /// applies the function MIR lifts over the binders it reads, by the
+        /// name the check gave it. Two spellings of one expression over the
+        /// same bindings carry one application, as the pin identifies them
+        /// by structure. The seal makes it the outermost
+        /// [`CheckedOp::ParamConstant`] over the occurrence ([`lifted_node`]).
+        lifted_application: Box<mojito_types::param_expr::ParamExpr>,
+        /// The sequence a local display binding denotes, recorded on its
+        /// statement ([`CheckedStmtOp::Comptime`]'s `display`).
+        comptime_display: Box<mojito_types::param_expr::ParamExpr>,
         /// See [`CheckedCallee::construction`]. Like the operation record
         /// it stands beside, recording either replaces the other.
         construction: Box<CheckedConstruction>,
@@ -7318,17 +7324,16 @@ impl NodeFacts {
         }
     }
 
-    /// Whether the occurrence holds an operation record: its adjustment,
-    /// or the compile-time value it reads ([`Self::param_constant`]).
+    /// Whether the occurrence holds an operation record: the compile-time
+    /// value it reads ([`Self::param_constant`]).
     pub fn has_operation_record(&self) -> bool {
-        self.adjustment.is_some() || self.param_constant().is_some()
+        self.param_constant().is_some()
     }
 
-    /// Clear the occurrence's one operation record: its adjustment, and
-    /// the compile-time value it reads ([`Self::param_constant`]), which a
-    /// later record of the occurrence replaces.
+    /// Clear the occurrence's one operation record: the compile-time value
+    /// it reads ([`Self::param_constant`]), which a later record of the
+    /// occurrence replaces.
     pub fn clear_operation_record(&mut self) {
-        self.adjustment = None;
         if self.param_constant().is_some() {
             self.operation = None;
         }

@@ -3315,7 +3315,8 @@ impl ComptimeThunks {
     }
 
     /// Request the function of each expression of the owner's `body` the
-    /// check lifted by name (`SemanticAdjustment::ComptimeApplication`): a
+    /// check lifted by name, the operand of a parameter constant
+    /// ([`CheckedOp::ParamConstant`]'s `lifted`): a
     /// type or a parameter argument, or a local `comptime` value, that
     /// computes an `Int` or a `Bool` some way the parameter domain does not
     /// express. The function's parameters are the binders the application
@@ -3326,10 +3327,6 @@ impl ComptimeThunks {
     fn request_applications(&mut self, checked: &CheckedProgram, body: &[CheckedStmtId]) {
         let tables = checked.tables();
         let mut found = Vec::new();
-        // An expression lifted under implicit operations is lifted with
-        // them: its function returns the outermost one's value, which the
-        // walk reaches first.
-        let mut wrapped = HashSet::new();
         // A `comptime for`'s iterator starts with its iteration's initial
         // application, requested where the walk reaches the construction
         // spelled for the iterable.
@@ -3350,24 +3347,21 @@ impl ComptimeThunks {
                 _ => WalkResult::Advance,
             },
             Walked::Expression(node) => {
-                let lifted = (!wrapped.contains(&node.id))
-                    .then(|| tables.expression(tables.core(node.id)))
-                    .flatten()
-                    .and_then(|core| lifted_application(&core.adjustments));
-                if lifted.is_some() {
-                    let mut inner = node;
-                    while let CheckedOp::Implicit { operand, .. } = &inner.op
-                        && let Some(operand) = tables.expression(*operand)
-                    {
-                        wrapped.insert(operand.id);
-                        inner = operand;
-                    }
+                // The lifted function returns the value of the constant's
+                // operand, the outermost of the expression's implicit
+                // operations.
+                if let CheckedOp::ParamConstant {
+                    value,
+                    lifted: Some(operand),
+                    ..
+                } = &node.op
+                {
+                    found.push((*operand, value.clone()));
                 }
                 found.extend(
-                    lifted
-                        .into_iter()
-                        .chain(iterations.remove(&node.id))
-                        .map(|found| (node.id, found)),
+                    iterations
+                        .remove(&node.id)
+                        .map(|initial| (node.id, initial)),
                 );
                 WalkResult::Advance
             }
@@ -3545,19 +3539,6 @@ fn origin_bearing_pointer(ty: Option<&Ty>) -> bool {
 /// upstream's instance binds every declared parameter.
 fn value_and_type_binders(declarations: &[ParamDecl]) -> impl Iterator<Item = &ParamDecl> {
     declarations.iter().filter(|decl| !decl.is_origin())
-}
-
-/// The application the check lifted an expression as, among the
-/// expression's `adjustments`.
-fn lifted_application(
-    adjustments: &[mojito_checked::checked::SemanticAdjustment],
-) -> Option<ParamExpr> {
-    adjustments.iter().find_map(|adjustment| match adjustment {
-        mojito_checked::checked::SemanticAdjustment::ComptimeApplication {
-            application, ..
-        } => Some(application.clone()),
-        _ => None,
-    })
 }
 
 /// The checked bindings the name nodes at and under node `node` read.
@@ -4621,7 +4602,7 @@ impl<'a> Flatten<'a> {
         }
         Some(
             match self
-                .value_binder_node(operand.id())
+                .node_binder_value(operand)
                 .filter(|value| value.as_constant().is_none() && value.meta().as_value().is_some())
             {
                 Some(value) => self.param_value_register(operand, value),
@@ -4774,25 +4755,19 @@ impl<'a> Flatten<'a> {
     /// lifts for it, or an expression that applies one (`lt(4, h(n))`).
     /// `None` inside that function, which computes the expression.
     fn comptime_application(&self, expression: Node<'a>) -> Option<ParamExpr> {
-        self.applied(expression.adjustments())
+        self.applied(expression.lifted_application())
     }
 
-    /// [`Self::comptime_application`] of node `node`.
-    fn node_application(&self, node: &mojito_checked::checked::CheckedExpr) -> Option<ParamExpr> {
-        self.applied(&node.adjustments)
-    }
-
-    /// The lifted application among `adjustments`, unless it applies the
-    /// function being lowered.
-    fn applied(
-        &self,
-        adjustments: &[mojito_checked::checked::SemanticAdjustment],
-    ) -> Option<ParamExpr> {
-        lifted_application(adjustments).filter(|application| {
-            !matches!(application.kind(),
-                mojito_types::param_expr::ParamKind::Apply { function, .. }
-                    if *function == self.comptime_thunks.owner)
-        })
+    /// The lifted `application`, unless it applies the function being
+    /// lowered.
+    fn applied(&self, application: Option<&ParamExpr>) -> Option<ParamExpr> {
+        application
+            .filter(|application| {
+                !matches!(application.kind(),
+                    mojito_types::param_expr::ParamKind::Apply { function, .. }
+                        if *function == self.comptime_thunks.owner)
+            })
+            .cloned()
     }
 
     /// Build a local display binding into its slot, for the crossing that
@@ -4831,9 +4806,31 @@ impl<'a> Flatten<'a> {
 
     /// Node `id` over the enclosing value binders, through the shared typed
     /// builder: names resolve here, operator semantics and canonical form
-    /// are [`ParamContext`]'s.
+    /// are [`ParamContext`]'s. A lifted expression's constant is its
+    /// expression, carrying the application.
     fn value_binder_node(&self, id: mojito_checked::checked::CheckedNodeId) -> Option<ParamExpr> {
-        use mojito_checked::checked::CheckedOp;
+        match self.checked.expression(id).map(|node| &node.op) {
+            Some(CheckedOp::ParamConstant {
+                value,
+                lifted: Some(operand),
+                ..
+            }) => self.binder_value(*operand, Some(value)),
+            _ => self.binder_value(id, None),
+        }
+    }
+
+    /// [`Self::value_binder_node`] of the expression handle `node`.
+    fn node_binder_value(&self, node: Node<'a>) -> Option<ParamExpr> {
+        self.binder_value(node.id(), node.lifted_application())
+    }
+
+    /// [`Self::value_binder_node`] of node `id`, which the check lifted as
+    /// `lifted` when it is set.
+    fn binder_value(
+        &self,
+        id: mojito_checked::checked::CheckedNodeId,
+        lifted: Option<&ParamExpr>,
+    ) -> Option<ParamExpr> {
         // A literal's materialization denotes the literal's value.
         let node = self.checked.expression(self.checked.core(id))?;
         // A compile-time query the checker recorded (`Self.Ts.length`, a
@@ -4841,7 +4838,7 @@ impl<'a> Flatten<'a> {
         if let CheckedOp::ParamConstant { value, .. } = &node.op {
             return Some(value.clone());
         }
-        if let Some(value) = self.node_application(node) {
+        if let Some(value) = self.applied(lifted) {
             return Some(value);
         }
         let context = ParamContext::detached();
@@ -4902,6 +4899,7 @@ impl<'a> Flatten<'a> {
         id: mojito_checked::checked::CheckedNodeId,
     ) -> Option<ParamExpr> {
         let value = self.value_binder_node(id)?;
+        let id = self.checked.unlifted(id);
         let expression = self.checked.expression(self.checked.core(id))?;
         let converts = expression
             .ty
@@ -6180,9 +6178,12 @@ impl EnclosingBinders {
                 CheckedOp::TypeValue { ty, .. } => {
                     ty.as_ref().is_some_and(|ty| self.mentioned_in(ty))
                 }
+                // A lifted expression's constant names what its expression
+                // names, which the walk visits.
                 CheckedOp::ParamConstant {
                     value,
                     literal_target,
+                    lifted: None,
                     ..
                 } => {
                     let mut types: Vec<Ty> = [&expression.ty, literal_target]

@@ -186,7 +186,6 @@ impl Checker {
     /// operation record, replacing any recorded before.
     fn record_decided_op(&self, span: SourceSpan, op: DecidedOp) {
         let mut record = self.record_at(span);
-        record.adjustment = None;
         record.construction = None;
         record.spelled_construction = None;
         record.operation = Some(Box::new(op));

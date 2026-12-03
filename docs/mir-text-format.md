@@ -1165,7 +1165,7 @@ unchanged.
 
 The package format moves to `mojito-package 217` when a call that
 records no contract records the conventions its selected callee binds its
-arguments by (`SemanticAdjustment::CallConventions`), and the per-operand
+arguments by (now `CheckedCallee::conventions`), and the per-operand
 `ReadTemporaryArgument` and `ForwardedArgument` adjustments are gone
 (R1419). The MIR text is unchanged.
 
@@ -1197,8 +1197,8 @@ whose `rebind` step was discharged keeps the rebound type. The syntax
 is unchanged. An older artifact's load of a `lit_ref_pack` is upgraded as
 it loads: a `rebind` of the pack to its pointers, which the load then
 takes. The package format moves to `mojito-package 218` with it, when a
-checked `kgen.struct.load_indirect` records
-`SemanticAdjustment::KgenStructLoadIndirect` (R1922).
+checked `kgen.struct.load_indirect` records its op (now
+`MlirOpKind::StructLoadIndirect`) (R1922).
 
 Schema 1.200 passes a `deinit` receiver as upstream's call takes it: a
 memory-only one as a mutable `ref.make` of the storage the call consumes,
@@ -1212,7 +1212,7 @@ call is upgraded as it loads (`drop_calls::upgrade_deinit_receivers`,
 which reads the receiver place the reader kept aside rather than the IR's
 field, left empty): the load of its receiver place becomes that `ref.make`, retyped as the reference,
 or the move. The package format moves to `mojito-package 225` with it,
-when the check records `SemanticAdjustment::RegisterPassableConsume` on a
+when the check records a by-value consume (now `ImplicitOp::Consume { by_address: false }`) on a
 register-passable `deinit` receiver (R2267).
 
 Schema 1.201 takes a `call.indirect`'s callee as the operand alone, as
@@ -1625,6 +1625,15 @@ A checked node reading a compile-time value at run time is the op
 adjustment. The text is unchanged; the package format moves to
 `mojito-package 321` (R2782).
 
+A compile-time expression the check lifted is the operand of an outermost
+`ParamConstant` whose `lifted` names it and whose value is the lifted
+function's application, as upstream's `kgen.param.constant` of a
+`#pop.apply`, and a local display binding's sequence is its
+`CheckedStmtOp::Comptime`'s `display`, the alias op's attribute. A checked
+node no longer encodes an `adjustments` attribute, which is gone with
+`SemanticAdjustment`. The text is unchanged; the package format moves to
+`mojito-package 322` (R2783).
+
 Schema 1.247 writes a binder no argument decides as its declaration
 reference, `ct_expr(param_decl_ref { … })`, as upstream's undecided
 parameter is its `#kgen.param.decl.ref`, where it was a `ct_deferred`
@@ -1869,7 +1878,7 @@ an address between them. The package format moves to
 Schema 1.215 adds the `pop` op `pointer_to_index`, upstream's
 `pop.pointer_to_index`: one `kgen_pointer` operand's address as a
 `!kgen.scalar<index>`, the storage of an `Int`. The checked handoff records
-upstream's pointer `__mlir_op`s as `SemanticAdjustment::MlirPointerOp`,
+upstream's pointer `__mlir_op`s as their op (now `MlirOpKind::Pointer`),
 which MIR lowering writes onto `pointer.convert`, `pointer.bitcast` (now
 also between two `kgen_pointer`s), the pointer `binary add`, this op,
 `ref.read`, and `ref.write`. The package format moves to

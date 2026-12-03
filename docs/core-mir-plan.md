@@ -442,7 +442,7 @@ not start it, and leaves it this ground:
 - **Method calls before elaboration.** `call.method` stays in parametric
   MIR (G7).
 - **What the checker emits.** Redesign C's entries (R2709–R2723) turn
-  `SemanticAdjustment`s into checked nodes, and they keep `emit-mir`
+  the checker's adjustments into checked nodes, and they keep `emit-mir`
   unchanged. G changes the MIR below lowering. Two of its slices, G11
   and G12, run after the matching C entries (R2709 and R2716) only by
   preference. Neither depends on the other.

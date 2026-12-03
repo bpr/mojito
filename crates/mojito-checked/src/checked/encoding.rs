@@ -20,7 +20,6 @@ masked_node! {
             ty,
             place_ty,
             binding,
-            adjustments,
             binding_ty,
             effects,
             comprehension_bindings,
@@ -270,7 +269,7 @@ use masked_node;
 
 #[cfg(test)]
 mod tests {
-    use super::super::{CheckedOp, SemanticAdjustment};
+    use super::super::{CheckedCallTransfer, CheckedOp, CheckedTransferDest};
     use super::*;
     use mojito_types::origin::OwnerId;
     use mojito_types::types::Ty;
@@ -288,7 +287,6 @@ mod tests {
             category: ValueCategory::Place,
             binding: None,
             effects: EffectFacts::default(),
-            adjustments: Vec::new(),
             comprehension_bindings: Vec::new(),
             call_transfers: Vec::new(),
         }
@@ -338,9 +336,11 @@ mod tests {
                 diverges: false,
                 invalidations: Vec::new(),
             },
-            adjustments: vec![SemanticAdjustment::ComptimeApplication {
-                operation: None,
-                application: mojito_types::param_expr::ParamContext::detached().boolean(true),
+            call_transfers: vec![CheckedCallTransfer {
+                dest: CheckedTransferDest::Receiver,
+                dest_path: Vec::new(),
+                sources: Vec::new(),
+                mutable: true,
             }],
             ..node()
         };
@@ -355,6 +355,7 @@ mod tests {
                 value: mojito_types::param_expr::ParamContext::detached().boolean(true),
                 literal_target: Some(Ty::int()),
                 applications: vec![super::super::CheckedNodeId(2)],
+                lifted: Some(super::super::CheckedNodeId(3)),
             },
             category: ValueCategory::Value,
             ..node()

@@ -224,13 +224,6 @@ impl<'a> Node<'a> {
             .or_else(|| self.hir.place.as_ref().map(|place| place.owner))
     }
 
-    /// The operation records the check left at this node's occurrence. An
-    /// implicit operation's are its core's ([`Node::core`]): the facts its
-    /// occurrence records that are not yet ops of their own.
-    pub(super) fn adjustments(self) -> &'a [mojito_checked::checked::SemanticAdjustment] {
-        &self.core().checked.adjustments
-    }
-
     /// Whether a borrowing-view call lends this place argument to its result,
     /// the place an argument's conversion converts
     /// ([`Self::unconverted`]): an aggregate place the callee could have
@@ -1243,7 +1236,7 @@ impl<'a> Flatten<'a> {
                 argument.value_expr()
             }
             _ => self
-                .value_binder_node(index.id())
+                .node_binder_value(index)
                 .filter(|value| value.as_constant().is_none()),
         };
     }

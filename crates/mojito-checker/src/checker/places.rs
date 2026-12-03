@@ -506,9 +506,7 @@ impl Checker {
     fn is_param_value_read(&self, expr: &Expr) -> bool {
         matches!(expr.kind, ExprKind::Identifier(_) | ExprKind::Member { .. })
             && self.has_fact(&expr.source_span(), |facts| {
-                facts.materialized_temporary.is_none()
-                    && facts.adjustment.is_none()
-                    && facts.param_constant().is_some()
+                facts.materialized_temporary.is_none() && facts.param_constant().is_some()
             })
     }
 

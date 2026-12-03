@@ -1257,8 +1257,9 @@ memory (`MirInstr::StoreToMem`, upstream's `store_to_mem`), which is never
 destroyed, so a result that borrows it (a `d.keys()` iterator) freezes its
 reference as `CtValue::StoreToMem` rather than dangling. A local
 `comptime` binding of such a display is a compile-time value with no runtime
-form, whatever reads it: the check types the name, records the binding on
-the display (`SemanticAdjustment::ComptimeDisplay`), steps a loop over the
+form, whatever reads it: the check types the name, records the display's
+sequence as the alias op's attribute (`CheckedStmtOp::Comptime`'s `display`,
+as upstream's alias holds its value), steps a loop over the
 name by its `__iter__()`, and rejects a read outside every
 compile-time position as the pin does. The binding denotes one value in the
 parameter domain, its sequence: the application of the function MIR lifts
@@ -1302,7 +1303,9 @@ they cross to runtime (`Flatten::crossing_display`, `build_display`). An `Int` o
 h(n)`) is an application too, of a function the check names for the
 expression (`Checker::lifted_application`, from `fold_ct_expr` and
 `compile_dependent_ct_expr` inside a `lifting_position`, recorded as
-`SemanticAdjustment::ComptimeApplication`): the function is applied to the
+`NodeFacts::lifted_application`, which the seal makes the outermost
+`CheckedOp::ParamConstant` over the expression, its `lifted` operand, as
+upstream's `kgen.param.constant` of a `#pop.apply`): the function is applied to the
 binders the expression reads (`binders_read`), or to every binder in scope
 but an origin when those are not known (`binders_in_scope`), an origin's
 `mut=` binder among them as an ordinary `Bool` binder the instance binds
@@ -1316,7 +1319,11 @@ such function once the body that spells its expression is lowered
 nodes with `CheckedTables::walk` and skips a nested declaration's body),
 over the narrowest scope that
 declares its binders, and reads the expression as that application wherever
-it denotes one (`Flatten::comptime_application`). The checked arena holds a
+it denotes one (`Flatten::comptime_application`). MIR's node handle folds
+the constant onto its operand and carries the application
+(`Node::lifted_application`), so an ordinary operand position still
+computes a lifted expression in place where the pin reads its constant
+(R2826). The checked arena holds a
 node for such an expression inside an annotation, which has none otherwise
 (`type_applications`, `checked.rs`), and the op that spells the annotation
 names it (`CheckedOp::TypeValue`, `CheckedParamArg::Attribute`,
@@ -3339,8 +3346,9 @@ the register produced from that same source occurrence; they are not used to
 re-resolve a type, overload, effect, or origin decision.
 
 Call targets, implicit conversions, moves, explicit-destruction decisions, and
-reference-handle preservation are stored canonically as `SemanticAdjustment`
-values on checked nodes. `HirExpr` names its node and recursively retains its
+reference-handle preservation are stored canonically on checked nodes, as op
+attributes (`CheckedCallee`, a `CheckedOp::Transfer`'s verdict) and as
+implicit-operation nodes (`CheckedOp::Implicit`). `HirExpr` names its node and recursively retains its
 operands' trees in `CheckedOp::operands` order, with the place HIR computed for
 each; it holds no syntax and no copy of a node attribute. MIR rebuilds no syntax
 for a body expression or statement; a local name is spelled as the slot
@@ -3748,7 +3756,7 @@ storage of the bundled `__VariantStorage[*Ts]` field behind `std.utils.Variant`
 (gated on `bundled_stdlib_declaration`, never the type of a public expression);
 it retains alternative order at the checked boundary. Storage construction and
 the parameterized `isa[T]`, projection, and `set[T]` operations record the
-selected alternative as a `SemanticAdjustment`; MIR therefore receives a
+selected alternative as their `CheckedOp::Variant`'s `VariantOp`; MIR therefore receives a
 numeric tag and never guesses one from source spelling. The public `Variant`
 API, its conditional conformances, and its `__eq__`/`__hash__`/`write_to`/
 `write_repr_to` bodies are Mojo in `stdlib/std/utils/variant.mojo`, specialized
@@ -7545,7 +7553,7 @@ current Mojo:
   as upstream's `(expression temporary)`, a
   condition reads it for its `x.__bool__()` test (`condition_value` over
   `truthiness_operand`, which passes an operand the check did not prove
-  register-passable, `SemanticAdjustment::RegisterPassableRead` on the
+  register-passable, an `ImplicitOp::Read { by_address: true }` on the
   operand an `ImplicitOp::Truthy` node wraps, as the address of its place or storage, the
   `!lit.ref` upstream's `x.__bool__()` takes, and reads a register-passable
   named place `Checker::record_truthiness` marked `BorrowReadArgument`
@@ -7977,7 +7985,7 @@ operand addresses (`MirInstr::consumed_receiver` over
 `OperandAddresses::made`): a memory-only receiver is a mutable `ref.make`
 of that storage (`Flatten::consume_receiver`, and `mir::lower_drops` for
 a dying part), and a register-passable one, which the check marks
-`SemanticAdjustment::RegisterPassableConsume`, is the owned value moved
+`ImplicitOp::Consume { by_address: false }`, is the owned value moved
 out of it (`MirInstr::take_place`), consuming no place at the call; the
 call names no place beside it. This is as upstream's call consumes its
 `DeinitMem` operand (`memConsume`, read by `checkConsume` in both

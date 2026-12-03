@@ -832,7 +832,6 @@ mod tests {
             category: ValueCategory::Value,
             binding: None,
             effects: EffectFacts::default(),
-            adjustments: Vec::new(),
             comprehension_bindings: Vec::new(),
             call_transfers: Vec::new(),
         });

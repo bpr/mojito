@@ -891,6 +891,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- A compile-time expression the check lifts to a function (`h(n)` in
+  `SIMD[DType.int32, h(n)]`, `comptime e = h(n)`, `flag[n > 2]()`) is now
+  the operand of an outermost `CheckedOp::ParamConstant` whose value
+  applies that function, as upstream's `kgen.param.constant` of a
+  `#pop.apply`, and a local display binding's sequence is its
+  `CheckedStmtOp::Comptime`'s `display`, as upstream's alias holds its
+  value. With these two, `SemanticAdjustment` and `CheckedExpr::adjustments`
+  are gone: every fact the check decides is an op, an op attribute, or a
+  node of its own. Program output and `emit-mir` are unchanged. The package
+  format moves to `mojito-package 322` (R2783).
+
 - A compile-time value read at run time (`Ts.length`, `len(Ts)`, a
   module constant, a value binder, a field chain of a compile-time
   binding) is now one `CheckedOp::ParamConstant` op, as upstream's

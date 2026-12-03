@@ -53,7 +53,7 @@ pub use ast::{Dtype, Expr, ImportName, ImportNames, InfixOp, Param, PrefixOp, St
 pub use backend::{Backend, BackendKind};
 pub use checked::{
     CheckedCapture, CheckedConst, CheckedExpr, CheckedNodeId, CheckedProgram, EffectFacts,
-    IterationMode, IterationProtocol, SemanticAdjustment, ValueCategory,
+    IterationMode, IterationProtocol, ValueCategory,
 };
 pub use checker::{Checker, check, check_program};
 pub use compiler::{

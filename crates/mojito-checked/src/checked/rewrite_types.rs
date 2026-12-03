@@ -23,8 +23,7 @@ use super::{
     CheckedSubscriptWriteBack, CheckedTables, CheckedTarget, CheckedTargetKind,
     CheckedTruthinessCall, CheckedTupleUnpackElement, ComptimeIteration, ConformanceFacts,
     ConversionMaterialization, DeclarationEffect, EffectFacts, ImplicitConstruct, ImplicitOp,
-    IterationProtocol, MlirOpKind, OmittedSliceOperand, ReflectedFieldStep, SemanticAdjustment,
-    VariantOp,
+    IterationProtocol, MlirOpKind, OmittedSliceOperand, ReflectedFieldStep, VariantOp,
 };
 use crate::declaration::{
     ParameterizedAssociatedType, ParameterizedAssociatedValue, TraitDeclaration, TraitRequirement,
@@ -491,22 +490,6 @@ impl RewriteTypes for ReflectedFieldStep {
     }
 }
 
-impl RewriteTypes for SemanticAdjustment {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
-        match self {
-            Self::ComptimeDisplay { sequence } => {
-                sequence.rewrite_types(rewrite);
-            }
-            Self::ComptimeApplication {
-                operation: _,
-                application,
-            } => {
-                application.rewrite_types(rewrite);
-            }
-        }
-    }
-}
-
 impl RewriteTypes for CheckedSliceLiteral {
     fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
         let Self {
@@ -561,7 +544,6 @@ impl RewriteTypes for CheckedExpr {
             category: _,
             binding: _,
             effects,
-            adjustments,
             comprehension_bindings,
             call_transfers: _,
         } = self;
@@ -570,7 +552,6 @@ impl RewriteTypes for CheckedExpr {
         place_ty.rewrite_types(rewrite);
         binding_ty.rewrite_types(rewrite);
         effects.rewrite_types(rewrite);
-        adjustments.rewrite_types(rewrite);
         comprehension_bindings.rewrite_types(rewrite);
     }
 }
@@ -588,6 +569,7 @@ impl RewriteTypes for CheckedOp {
                 value,
                 literal_target,
                 applications: _,
+                lifted: _,
             } => {
                 value.rewrite_types(rewrite);
                 literal_target.rewrite_types(rewrite);
@@ -981,8 +963,10 @@ impl RewriteTypes for CheckedStmtOp {
                 where_clauses: _,
                 value: _,
                 denotes,
+                display,
             } => {
                 denotes.rewrite_types(rewrite);
+                display.rewrite_types(rewrite);
             }
             Self::ComptimeAssert {
                 cond: _,
@@ -1428,7 +1412,7 @@ mod tests {
     }
 
     #[test]
-    fn rewrites_a_node_type_its_op_and_its_adjustments() {
+    fn rewrites_a_node_type_and_its_op() {
         let mut node = CheckedExpr {
             id: CheckedNodeId::default(),
             op: CheckedOp::Implicit {
@@ -1444,7 +1428,6 @@ mod tests {
             category: ValueCategory::Place,
             binding: None,
             effects: EffectFacts::default(),
-            adjustments: Vec::new(),
             comprehension_bindings: Vec::new(),
             call_transfers: Vec::new(),
         };

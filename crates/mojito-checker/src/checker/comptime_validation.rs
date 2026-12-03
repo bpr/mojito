@@ -2190,7 +2190,7 @@ impl Checker {
     /// builtin function is its body's expression instead. Any other
     /// expression of a body is the application of the function MIR lifts
     /// for it, named here, to the binders it reads
-    /// (`SemanticAdjustment::ComptimeApplication`, [`Self::binders_read`]).
+    /// (`NodeFacts::lifted_application`, [`Self::binders_read`]).
     /// Such an expression reads compile-time bindings alone. Source
     /// validation lifts one that names a binder or a local binding, and
     /// leaves a closed one to the elaborator.
@@ -4122,13 +4122,12 @@ impl Checker {
     }
 
     /// Record on each expression the executable check lifted the
-    /// application it denotes, beside the expression's own checked
-    /// operation (`SemanticAdjustment::ComptimeApplication`). A parameter
-    /// constant the expression reads stays its decided op
-    /// ([`mojito_checked::checked::DecidedOp::ParamConstant`]), which the
-    /// lift wraps no record of.
+    /// application it denotes (`NodeFacts::lifted_application`), which the
+    /// seal makes the outermost parameter constant over the expression's
+    /// own op and implicit operations, as upstream's `kgen.param.constant`
+    /// of a `#pop.apply` ([`mojito_checked::checked::CheckedOp::ParamConstant`]'s
+    /// `lifted`).
     pub(super) fn record_lifted_applications(&self) {
-        use mojito_checked::checked::SemanticAdjustment;
         // A lifted application no node holds was built inside an
         // enclosing application, whose attribute already folds it.
         for (span, application) in self
@@ -4137,15 +4136,7 @@ impl Checker {
             .iter()
             .filter(|(span, _)| self.emitter.borrow().holds(span))
         {
-            let mut record = self.record_at(span.clone());
-            let operation = match record.adjustment.take().map(|operation| *operation) {
-                Some(SemanticAdjustment::ComptimeApplication { operation, .. }) => operation,
-                operation => operation.map(Box::new),
-            };
-            record.adjustment = Some(Box::new(SemanticAdjustment::ComptimeApplication {
-                operation,
-                application: application.clone(),
-            }));
+            self.record_at(span.clone()).lifted_application = Some(Box::new(application.clone()));
         }
     }
 
@@ -4596,7 +4587,7 @@ impl Checker {
             // binds the display to.
             self.declare_immutable(name, ty.clone())?;
             self.record_statement_binding(stmt, name);
-            let display = self.record_display_binding(name, value, &element, ty)?;
+            let display = self.record_display_binding(stmt, name, value, &element, ty)?;
             self.local_comptime_displays
                 .last_mut()
                 .ok_or_else(|| {
@@ -5091,8 +5082,9 @@ impl Checker {
         .then_some((element, ty))
     }
 
-    /// Record the display the declared local `comptime` binding `name` holds
-    /// for MIR to lift (`SemanticAdjustment::ComptimeDisplay`). It is a
+    /// Record the display the declared local `comptime` binding `name` of
+    /// statement `stmt` holds for MIR to lift, as the alias op's attribute
+    /// (`CheckedStmtOp::Comptime`'s `display`). It is a
     /// compile-time value with no runtime form: a type or a parameter
     /// argument reads an element or the length as a parameter expression
     /// over its sequence, any other compile-time expression (a `comptime
@@ -5106,6 +5098,7 @@ impl Checker {
     /// the element the display spells.
     fn record_display_binding(
         &self,
+        stmt: &Stmt,
         name: &str,
         value: &Expr,
         element: &Ty,
@@ -5115,11 +5108,7 @@ impl Checker {
             TypeError::InvariantViolation(format!("comptime binding '{name}' has no owner"))
         })?;
         let sequence = self.display_sequence(owner, element);
-        self.record_at(value.source_span()).adjustment = Some(Box::new(
-            mojito_checked::checked::SemanticAdjustment::ComptimeDisplay {
-                sequence: sequence.clone(),
-            },
-        ));
+        self.record_at(stmt.source_span()).comptime_display = Some(Box::new(sequence.clone()));
         Ok(BoundDisplay {
             ty,
             sequence,
@@ -5458,8 +5447,7 @@ impl Checker {
             return;
         };
         let mut record = self.record_at(index.source_span());
-        if record.adjustment.is_none()
-            && record.construction.is_none()
+        if record.construction.is_none()
             && record.spelled_construction.is_none()
             && record.operation.is_none()
             && record.implicit_operation.is_none()

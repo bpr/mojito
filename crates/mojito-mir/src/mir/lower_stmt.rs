@@ -3177,8 +3177,21 @@ impl<'a> Flatten<'a> {
             }
 
             // --- Simple effectful statements -----------------------------------
-            (CheckedStmtOp::Comptime { name, denotes, .. }, &[value]) => {
-                self.lower_comptime_binding(node, name, denotes.as_ref(), value);
+            (
+                CheckedStmtOp::Comptime {
+                    name,
+                    denotes,
+                    display,
+                    ..
+                },
+                &[value],
+            ) => {
+                self.lower_comptime_binding(
+                    node,
+                    name,
+                    (denotes.as_ref(), display.as_ref()),
+                    value,
+                );
             }
             // `pass` has no runtime effect. Imports were consumed by linking and
             // are no-ops in a lowered module body.
@@ -3777,26 +3790,20 @@ impl<'a> Flatten<'a> {
     /// runtime form either: it is recorded here for the loops that iterate
     /// the name and the thunks that read it, and only a thunk binds it.
     /// `node` is the binding's statement node, `denotes` the application
-    /// the check bound it to, and `value` its value's handle.
+    /// the check bound it to, `display` the sequence a display binding
+    /// denotes, and `value` its value's handle.
     fn lower_comptime_binding(
         &mut self,
         node: &CheckedStmt,
         name: &str,
-        denotes: Option<&mojito_types::param_expr::ParamExpr>,
+        (denotes, display): (
+            Option<&mojito_types::param_expr::ParamExpr>,
+            Option<&mojito_types::param_expr::ParamExpr>,
+        ),
         value: Node<'a>,
     ) {
         let statement_binding = node.binding;
-        let display = value
-            .adjustments()
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::ComptimeDisplay {
-                    sequence, ..
-                } => Some(sequence),
-                _ => None,
-            })
-            .cloned();
-        if let Some(sequence) = display
+        if let Some(sequence) = display.cloned()
             && !self.enclosing_binders.lifted
         {
             if let Some((owner, ty)) = statement_binding.zip(value.ty()) {
@@ -3834,7 +3841,7 @@ impl<'a> Flatten<'a> {
         }
         // A thunk lifted after the binding reads it as the expression over
         // the binders it denotes (`comptime k = n + 1`).
-        let mut denoted = self.value_binder_node(value.id());
+        let mut denoted = self.node_binder_value(value);
         // A binding the check bound to an application (`comptime s =
         // label(3)`) is that application at each read, as upstream's alias
         // is: every read materializes it, so it has no slot.

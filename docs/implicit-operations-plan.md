@@ -5,9 +5,9 @@ first half (R764–R769, R2567–R2579) and Redesign B (B1–B3) landed. C2a
 (R2709), C2b (R2710), C2c (R2711), C2d (R2712), C2e (R2713), C2f
 (R2714), C2g (R2715), C2h (R2716), C2i (R2717), C2j (R2718), C2k
 (R2719), C2l (R2720), C2m (R2721), C2n (R2722), and C2o's first two
-parts (S1 and S2, R2723) landed 2026-12-01, and S3 (R2782) 2026-12-03.
-C2o's remaining parts are [`docs/roadmap.md`](roadmap.md)'s `mojo-shape`
-entries R2783 (S4) and R2784 (S5), chained by their Depends bullets; the earlier
+parts (S1 and S2, R2723) landed 2026-12-01, and S3 (R2782) and S4
+(R2783) 2026-12-03. C2o's remaining part is [`docs/roadmap.md`](roadmap.md)'s
+`mojo-shape` entry R2784 (S5); the earlier
 slices were R2709–R2723, one entry per slice below. This document is
 their design record. Update it as slices land.
 
@@ -904,7 +904,7 @@ C2o covers changes of different kinds, so it lands in five parts:
 | S1 | Compile-time tests as op fields (`ComptimeConditional`, `ComptimeCondition`, `ComptimeIteration`) | R2723, landed |
 | S2 | Instance assertions as `ImplicitOp::ParamAssert` (`InstanceAssertion`) | R2723, landed |
 | S3 | `ParamValue` as upstream's `kgen.param.constant`, a `CheckedOp::ParamConstant` | R2782, landed |
-| S4 | `ComptimeApplication` and `ComptimeDisplay` as ops, then the enum, `CheckedExpr::adjustments`, `NodeFacts::adjustment`, `node_adjustments`, and `Node::adjustments` go | R2783 |
+| S4 | `ComptimeApplication` and `ComptimeDisplay` as ops, then the enum, `CheckedExpr::adjustments`, `NodeFacts::adjustment`, `node_adjustments`, and `Node::adjustments` go | R2783, landed |
 | S5 | MIR types a wrapper by its own type, not its core's (`Node::ty`, `expr_unconverted`) | R2784 |
 
 The detailed plan for each of S3–S5 is its entry's plan file at the
@@ -981,6 +981,39 @@ S3 landed 2026-12-03 (R2782). As built:
   (`s.o.value()`) is the variadic pack's element reference itself. Every
   other difference is numbering.
 - The package format is `mojito-package 321`.
+
+S4 landed 2026-12-03 (R2783). As built:
+
+- A lifted expression is sealed under `CheckedOp::ParamConstant { value:
+  application, lifted: Some(expression), .. }`, upstream's
+  `kgen.param.constant` of a `#pop.apply`. The check records the
+  application as `NodeFacts::lifted_application`
+  (`record_lifted_applications`), and `Seal::wrap` pushes the constant
+  outermost, over the expression's implicit operations, since the thunk
+  returns the outermost value (`lifted_node`). Every sealing path goes
+  through `wrap`, a spelled sugar's hand-off included, so a sugar's lift
+  no longer rides on its construction's core. `lifted` is the op's one
+  value operand, so HIR builds the expression's tree and walks reach it.
+- A local display binding's sequence is `CheckedStmtOp::Comptime`'s
+  `display`, the alias op's attribute, recorded on the statement
+  (`NodeFacts::comptime_display`) rather than on the display.
+- A census before the change (1600 lifted nodes in the corpus, 62 display
+  bindings) found no lift wrapping another record, and no checker read of
+  the old `NodeFacts::adjustment` slot that ever saw one set, so the
+  lift's inner `operation` and those reads went with no replacement.
+- MIR's `Node::new` folds the lifted constant onto its operand's handle,
+  as it folds `ParamAssert`, carrying the application
+  (`Node::lifted_application`). `request_applications` requests a thunk at
+  each lifted constant, for its operand, and `value_binder_node` reads a
+  raw id's constant as its operand carrying the application
+  (`node_binder_value` for a handle). An ordinary operand position still
+  computes the lifted expression in place (R2826), and the check still
+  lifts about 150 parameter reads it also compiled to a constant (R2827).
+- `SemanticAdjustment`, `CheckedExpr::adjustments` and its encoding
+  attribute, `NodeFacts::adjustment`, `node_adjustments`, and
+  `Node::adjustments` are deleted.
+- The `emit-mir` sweep of all 3505 corpus fixtures is byte-identical.
+- The package format is `mojito-package 322`.
 
 ## Order
 

@@ -44,7 +44,7 @@ Every consuming position funnels through `Checker::check_consuming_as`
 (`src/checker/traits.rs`): a place that is not `Copyable` is the existing
 `NonCopyable` error; a place that is `Copyable` but not `ImplicitlyCopyable`
 is `TypeError::ImplicitCopy`; an `ImplicitlyCopyable` place records
-`copy_place_value_uses` → `SemanticAdjustment::CopyPlaceValue`. The
+`copy_place_value_uses` → an `ImplicitOp::Copy` node. The
 diagnostic mirrors upstream: the `^` note appears only when the value is
 `Movable` and the place's root binding is mutable or owned
 (`consider transferring the value with '^'`); the `.copy()` note whenever the

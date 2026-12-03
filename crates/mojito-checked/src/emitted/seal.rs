@@ -23,8 +23,8 @@ use crate::checked::{
     CheckedTrait, CheckedTraitComptime, CheckedTraitDefault, CheckedTraitMethod,
     CheckedTupleUnpackElement, ConformanceFacts, DecidedOp, DeclarationSites, DeclaredLeaf,
     MatchPlan, NodeFacts, NodeMap, Outermost, Signatures, TransferVerdict, apply_spelled,
-    expression_node, implicit_node, implicit_ops, lifted, map_params, parameter_layout,
-    spelled_construction, statement_node, subscript_attribute,
+    expression_node, implicit_node, implicit_ops, lifted, lifted_node, map_params,
+    parameter_layout, spelled_construction, statement_node, subscript_attribute,
 };
 use mojito_ast::ast::BindingMode;
 use mojito_common::token::{SourceSpan, Span, SyntaxId};
@@ -140,7 +140,7 @@ impl NodeMap for Seal<'_> {
             return self.missing_expression(Some(&node.at));
         };
         let facts = held(node.facts.as_deref());
-        if let Some((construction, lifted)) = spelled_construction(facts) {
+        if let Some(construction) = spelled_construction(facts) {
             // Only a substituted sugar hands its construction off: an
             // emitted slot never reaches the sealed tables as a record.
             if !substituted(op) {
@@ -148,7 +148,7 @@ impl NodeMap for Seal<'_> {
             }
             let id = self.expression(construction);
             let core = self.core(id);
-            apply_spelled(&mut self.nodes[core.0 as usize], facts, lifted);
+            apply_spelled(&mut self.nodes[core.0 as usize], facts);
             // The construction's own implicit operations (its conversion)
             // leave the value the sugar's binding is initialized with.
             let binding_ty = self.nodes[core.0 as usize].binding_ty.clone();
@@ -351,15 +351,25 @@ impl<'a> Seal<'a> {
     }
 
     /// Node `id` under the implicit operations its `facts` record, one
-    /// node per operation, innermost first: the outermost, which the
-    /// parent's operand names ([`implicit_ops`]).
+    /// node per operation, innermost first, and under the parameter
+    /// constant of the application the check lifted it as, outermost
+    /// because the lifted function returns the outermost value
+    /// ([`implicit_ops`], [`lifted_node`]): the outermost, which the
+    /// parent's operand names.
     fn wrap(&mut self, id: CheckedNodeId, facts: &NodeFacts) -> CheckedNodeId {
-        implicit_ops(facts).into_iter().fold(id, |operand, op| {
+        let outer = implicit_ops(facts).into_iter().fold(id, |operand, op| {
             let wrapper = CheckedNodeId(self.nodes.len() as u32);
             let node = implicit_node(wrapper, op, &self.nodes[operand.0 as usize]);
             self.nodes.push(node);
             wrapper
-        })
+        });
+        let Some(application) = facts.lifted_application.as_deref() else {
+            return outer;
+        };
+        let constant = CheckedNodeId(self.nodes.len() as u32);
+        let node = lifted_node(constant, application.clone(), &self.nodes[outer.0 as usize]);
+        self.nodes.push(node);
+        constant
     }
 
     /// The outermost lifted applications among `candidates`, the emitted
@@ -873,6 +883,7 @@ impl<'a> Seal<'a> {
                 where_clauses: where_clauses.clone(),
                 value: *value,
                 denotes: facts.comptime_value.as_deref().cloned(),
+                display: facts.comptime_display.as_deref().cloned(),
             },
             CheckedStmtOp::ComptimeAssert { cond, message, .. } => CheckedStmtOp::ComptimeAssert {
                 cond: *cond,
@@ -1001,9 +1012,8 @@ impl<'a> Seal<'a> {
     /// construction's ([`spelled_construction`]), any other node's own.
     fn constructed_facts(&self, slot: CheckedNodeId) -> &'a NodeFacts {
         let facts = self.expression_facts(slot);
-        spelled_construction(facts).map_or(facts, |(construction, _)| {
-            self.constructed_facts(construction)
-        })
+        spelled_construction(facts)
+            .map_or(facts, |construction| self.constructed_facts(construction))
     }
 
     /// The per-element extraction the check selected for the destructured

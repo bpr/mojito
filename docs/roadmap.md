@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2826**.
+Next free ID: **R2828**.
 
 ## Ordered Work
 
@@ -10504,32 +10504,6 @@ new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
-- [ ] **R2783 Lifted applications and display bindings are still
-  adjustments, and `SemanticAdjustment` still exists**
-
-  A compile-time expression the check lifts to a thunk carries
-  `ComptimeApplication`, and a local display binding's value carries
-  `ComptimeDisplay`. Upstream composes the first into a
-  `kgen.param.constant` of a `#pop.apply`, and the second is the alias
-  op's attribute.
-  - The lever (§C2o, slice S4): `ParamConstant`'s `lifted` operand,
-    pushed outermost by the seal, and `CheckedStmtOp::Comptime`'s
-    `display`.
-  - Producers: `record_lifted_applications`, `record_display_binding`,
-    and the seal's `spelled_construction`, `apply_spelled`, `lifted`,
-    `Outermost`, and `outermost`.
-  - Readers: `request_applications`, `lifted_application`, `applied`,
-    `lower_comptime_binding`, `closure_uses::lifted_function` and
-    `lifted_parameters`, and `tests/hir_test.rs`.
-  - Then deletes `SemanticAdjustment`, `CheckedExpr::adjustments` and its
-    encoding attribute, `NodeFacts::adjustment`, `node_adjustments`,
-    `Node::adjustments`, and the `src/lib.rs` re-export, and corrects
-    R2623's "`SemanticAdjustment::UninitStorage*` records".
-  - Acceptance: the `emit-mir` sweep is numbering-only.
-  - Plan: `R2783-lifted-applications-and-display-bindings-are-plan.md` (repository root).
-  - Depends on R2782.
-  - Model: Opus, Planned.
-
 - [ ] **R2784 MIR types an implicit operation by its core's type**
 
   `Node::ty` reads `Node::core`'s checked type, so a conversion's node
@@ -10545,6 +10519,45 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Plan: `R2784-mir-types-an-implicit-operation-by-plan.md` (repository root).
   - Depends on R2783.
   - Model: Opus, Planned.
+
+- [ ] **R2826 MIR computes a lifted expression in place where an
+  ordinary operand takes it, where upstream reads its parameter constant**
+
+  A compile-time expression the check lifts is the operand of an outermost
+  `CheckedOp::ParamConstant`, as upstream's `kgen.param.constant` of a
+  `#pop.apply`. MIR's `Node::new` folds the constant onto its operand, so
+  only a compile-time position (`display_read`, `value_binder_node`,
+  `request_applications`) reads the application. Every other position
+  lowers the expression itself through `expr`.
+  - About 1,000 lifted nodes are ordinary operands, nearly all in the
+    bundled library's `@always_inline("builtin")` bodies: run-time call
+    arguments, `Infix` and `Prefix` operands, tuple and list display
+    elements, `Index` objects, method receivers (`pick(True)._get_sum_discriminant()`),
+    `Member` objects (`W(mk(4), "out").q`), and `IfExpr` arms.
+  - Probe: `assets/ok/ctfe_display_tuple_subscript_in_body.mojo` (`(f(3), 4)`).
+  - The lever: lower the constant as its value wherever a value is taken,
+    as `ParamConstant`'s `lifted: None` reads are, and drop the fold in
+    `Node::new` and the `ParamConstant` arm of HIR's `checked_place`.
+  - Census method and parent breakdown: `R2783-lifted-applications-and-display-bindings-are-plan.md` §Census.
+  - Depends on R2784 (a constant read as its value is typed by its own
+    type, not its operand's core).
+  - Model: Opus, Not Planned.
+
+- [ ] **R2827 The check lifts an expression it also compiled to a
+  parameter constant**
+
+  About 150 nodes carry both a decided `DecidedOp::ParamConstant` (a
+  parameter read) and a lifted application, so the seal stacks a lifted
+  constant over a constant and MIR lifts a thunk that returns the inner
+  constant. Upstream emits the one constant.
+  - The lever: `record_lifted_applications` skips a record whose decided
+    op is a `ParamConstant`, and the reads of that lift (a bracket
+    argument's `value_binder_node`, a binding's `denotes`) take the inner
+    value, which `binder_value` already prefers.
+  - The thunks those lifts request leave the MIR, so the `emit-mir` sweep
+    differs by those functions only.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2819 Auto-parameterization reads a package struct's parameter
   list as source syntax**
@@ -12739,8 +12752,9 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   machinery have no use left, and upstream has none of it.
   - That machinery is `Value::UninitStorage`, the `UninitStorage`,
     `UninitStorageTake`, and `UninitStorageDestroy` MIR operations,
-    `Proj::UninitPayload`, the `SemanticAdjustment::UninitStorage*`
-    records, and their checker, analysis, VM, and Pliron sites.
+    `Proj::UninitPayload`, the `AddressOp::UninitStorage*` ops (each a
+    `DecidedOp::Address`), and their checker, analysis, VM, and Pliron
+    sites.
   - Delete them, and the `__UninitStorage` cases of the bundled-source
     predicates (`checker/overload_support.rs`).
   - Found while landing R2607 (2026-11-26).

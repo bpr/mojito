@@ -130,7 +130,7 @@ fn compiler_rejects_executable_file_scope() {
 }
 
 #[test]
-fn checked_boundary_carries_types_categories_edges_and_adjustments() {
+fn checked_boundary_carries_types_categories_and_edges() {
     let program = Compiler::default()
         .compile_unlinked(
             "def choose(value: Int) -> Int:\n    return value\ndef choose(value: String) -> Int:\n    return value.byte_length()\ndef main():\n    var result: Int = choose(42)\n    print(result)\n",
