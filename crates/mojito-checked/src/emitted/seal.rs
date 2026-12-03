@@ -21,10 +21,10 @@ use crate::checked::{
     CheckedParamArg, CheckedParameter, CheckedPathRead, CheckedStmtId, CheckedStmtOp,
     CheckedStruct, CheckedStructComptime, CheckedTables, CheckedTarget, CheckedTargetKind,
     CheckedTrait, CheckedTraitComptime, CheckedTraitDefault, CheckedTraitMethod,
-    CheckedTupleUnpackElement, ConformanceFacts, DeclarationSites, DeclaredLeaf, MatchPlan,
-    NodeFacts, NodeMap, Outermost, Signatures, TransferVerdict, apply_spelled, expression_node,
-    implicit_node, implicit_ops, lifted, map_params, parameter_layout, spelled_construction,
-    statement_node, subscript_attribute,
+    CheckedTupleUnpackElement, ConformanceFacts, DecidedOp, DeclarationSites, DeclaredLeaf,
+    MatchPlan, NodeFacts, NodeMap, Outermost, Signatures, TransferVerdict, apply_spelled,
+    expression_node, implicit_node, implicit_ops, lifted, map_params, parameter_layout,
+    spelled_construction, statement_node, subscript_attribute,
 };
 use mojito_ast::ast::BindingMode;
 use mojito_common::token::{SourceSpan, Span, SyntaxId};
@@ -381,6 +381,28 @@ impl<'a> Seal<'a> {
             .collect()
     }
 
+    /// The outermost lifted applications under emitted op `op`'s operands,
+    /// chosen in pre-order: a function type's among the candidates the
+    /// emitter recorded for it.
+    fn lifted_under(&self, op: &CheckedOp) -> Vec<CheckedNodeId> {
+        let mut candidates = Vec::new();
+        let mut pending: Vec<CheckedNodeId> = op.operands().into_iter().rev().collect();
+        while let Some(id) = pending.pop() {
+            let Some(node) = self.emitted.expressions.get(id.0 as usize) else {
+                continue;
+            };
+            candidates.push(id);
+            match &node.op {
+                Some(CheckedOp::TypeValue { .. }) => {
+                    candidates.extend(node.applications.iter().flatten());
+                }
+                Some(op) => pending.extend(op.operands().into_iter().rev()),
+                None => {}
+            }
+        }
+        self.outermost(Some(&candidates))
+    }
+
     /// The sealed nodes of a body's statements, its desugars spliced.
     fn block(&mut self, body: &[CheckedStmtId]) -> Vec<CheckedStmtId> {
         self.spliced(body)
@@ -556,7 +578,12 @@ impl<'a> Seal<'a> {
                 CheckedOp::Member { object, .. } => Some(*object),
                 _ => None,
             };
-            let Some(operands) = decided.operands(op, member_object) else {
+            let operands = if let DecidedOp::ParamConstant { .. } = decided.as_ref() {
+                Some(self.lifted_under(op))
+            } else {
+                decided.operands(op, member_object)
+            };
+            let Some(operands) = operands else {
                 self.unsealed.borrow_mut().miss(Some(&node.at));
                 return op.clone();
             };

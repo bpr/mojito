@@ -1857,12 +1857,11 @@ impl Checker {
     /// Record `value` as the member read at `span`. A read re-inferred
     /// keeps the conversion its use already applied to the literal.
     pub(super) fn record_member_value(&self, span: SourceSpan, value: ParamExpr) {
-        let literal_target = self.fact(&span, |facts| match facts.adjustment.as_deref() {
-            Some(mojito_checked::checked::SemanticAdjustment::ParamValue {
-                value: recorded,
-                literal_target,
-            }) if *recorded == value => literal_target.as_ref(),
-            _ => None,
+        let literal_target = self.fact(&span, |facts| {
+            facts
+                .param_constant()
+                .filter(|(recorded, _)| **recorded == value)
+                .and_then(|(_, literal_target)| literal_target)
         });
         self.record_param_read(span, value, literal_target);
     }

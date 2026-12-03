@@ -823,11 +823,7 @@ impl Checker {
         }
         let value = self.param_context.intern(value);
         let mut record = self.record_at(span.clone());
-        if let Some(mojito_checked::checked::SemanticAdjustment::ParamValue {
-            value: recorded,
-            literal_target,
-        }) = record.adjustment.as_deref_mut()
-        {
+        if let Some((recorded, literal_target)) = record.param_constant_mut() {
             *recorded = value;
             *literal_target = None;
         } else {

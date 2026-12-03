@@ -338,14 +338,28 @@ mod tests {
                 diverges: false,
                 invalidations: Vec::new(),
             },
-            adjustments: vec![SemanticAdjustment::ParamValue {
-                value: mojito_types::param_expr::ParamContext::detached().boolean(true),
-                literal_target: None,
+            adjustments: vec![SemanticAdjustment::ComptimeApplication {
+                operation: None,
+                application: mojito_types::param_expr::ParamContext::detached().boolean(true),
             }],
             ..node()
         };
         let bytes = assert_round_trips(&node);
         assert!(bytes[0] & 0x80 != 0, "a two-byte mask");
+    }
+
+    #[test]
+    fn a_parameter_constant_round_trips() {
+        let node = CheckedExpr {
+            op: CheckedOp::ParamConstant {
+                value: mojito_types::param_expr::ParamContext::detached().boolean(true),
+                literal_target: Some(Ty::int()),
+                applications: vec![super::super::CheckedNodeId(2)],
+            },
+            category: ValueCategory::Value,
+            ..node()
+        };
+        assert_round_trips(&node);
     }
 
     #[test]

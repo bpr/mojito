@@ -891,6 +891,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- A compile-time value read at run time (`Ts.length`, `len(Ts)`, a
+  module constant, a value binder, a field chain of a compile-time
+  binding) is now one `CheckedOp::ParamConstant` op, as upstream's
+  `kgen.param.constant` is, where it kept its syntax op beside a
+  `ParamValue` adjustment. It keeps only the lifted applications its
+  value applies. A method default now binds only the parameters it reads
+  from the start, a field of a memory-only constant is read from its
+  materialized temporary, and a constant's `ref` accessor result is passed
+  to a variadic pack directly. Program output is unchanged. The package
+  format moves to `mojito-package 321` (R2782).
+
 - The parser reads a compile-time binder's `Origin[mut=e]` type as an
   ordinary value type, as upstream's parser does, where it consumed it
   into a dedicated origin-mutability field. Auto-parameterization and the

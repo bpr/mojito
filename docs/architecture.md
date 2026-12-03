@@ -1241,7 +1241,7 @@ the value's typed constant, with nothing built at entry. A callable
 binder's read is its parameter constant too, and a pack of callables, as
 any value pack, is read as its `ParameterList`. A field chain off
 either (`q.a`, `q.i.v`) is upstream's struct extract on the parameter
-attribute: the checker records it as a `SemanticAdjustment::ParamValue`
+attribute: the checker records it as a `CheckedOp::ParamConstant`
 (`Checker::infer_member` over `struct_value_field`), its root never read,
 and `native::mono` answers the `Const::Param` per instance with the
 field's constant, typed by the read's register, a `String` field
@@ -1575,7 +1575,7 @@ A static call carries the spread too, after leading arguments or alone. A clone 
 read as a runtime value — `Ts.length`, `len(Ts)`, `Ts.contains[X]()`,
 `Ts.all_conforms_to[T]()` of a `def`'s or method's own pack — is upstream's
 `kgen.param.constant` with a symbolic attribute: the checker records the
-query as `SemanticAdjustment::ParamValue`, MIR lowers it as the constant
+query as `CheckedOp::ParamConstant`, MIR lowers it as the constant
 `Const::Param` (schema 1.20) without lowering the pack operand, the
 parametric verifier checks its binders and the concrete verifier rejects a
 survivor, and `native::mono` folds it per instance
@@ -1608,7 +1608,7 @@ binder is the bound type's own there too. A
 type parameter has no frame slot, as Mojo
 gives a type parameter no storage, and neither has a value binder, a
 callable one or a pack of them included: the check records each read of one as its parameter value
-(`SemanticAdjustment::ParamValue` of the binder's declaration reference,
+(`CheckedOp::ParamConstant` of the binder's declaration reference,
 `Checker::value_binder_read`), which MIR lowers as `Const::Param`, upstream's
 `kgen.param.constant`, and the elaborator answers per instance. A bracket
 argument over the binders (`f[n + 1]()`), which the check compiles without
@@ -1858,7 +1858,7 @@ every compile-time read folds with `Int`'s operators, while
 with the one parameter-expression builder — ahead of every declaration
 (`Checker::fold_module_constant`), or in its declaration pass when the
 initializer reads a declaration — and records a body's read as a
-`SemanticAdjustment::ParamValue` (`Checker::module_constant_value`), as
+`CheckedOp::ParamConstant` (`Checker::module_constant_value`), as
 is a read of a local `comptime` binding of an application, or of a field
 chain of one (`comptime s = H(mk(3)).c`, upstream's `load_from_mem` of the
 evaluated temporary, which runs no copy or move initializer and no
@@ -3203,7 +3203,15 @@ storage by ops rather than method calls, or an operator its right
 operand's reflected dunder answers, `CheckedOp::Reflected`, over an
 `Infix`'s fields, recorded by `Checker::record_reflected_operator`
 for `1 + m`, the call `m.__radd__(1)` with its left operand evaluated
-first; `Seal::shape_expression`, `DecidedOp::{operands, install}`),
+first, or a compile-time value read at run time,
+`CheckedOp::ParamConstant { value, literal_target, applications }`,
+recorded by `Checker::record_param_read` (and by `infer_string_op` and
+`record_element_index`), as upstream's `IREmitter` emits
+`kgen.param.constant`: it takes no value operand of its syntax op, only
+the outermost lifted applications under it, whose thunks `value`
+applies, as `CheckedOp::TypeValue`'s are (`Seal::lifted_under`), and its
+value category is `Value`; `Seal::shape_expression`,
+`DecidedOp::{operands, install}`),
 re-spells a call the check typed as another call before that
 (`Seal::respelled`): an instance method called through its type
 (`List[Int].__len__(xs)`, `NodeFacts::receiver_from_first_argument`) is
@@ -5582,7 +5590,7 @@ parameter expression over the struct's own binders
 (`ConformanceFacts::associated_values`, text schema 1.36). A read of a
 member through a type that is still a parameter (`T.K`, `Self.T.K`) is a
 `ParamKind::TypeMember` node, upstream's member lookup on a type the
-elaborator binds; the checker records it as `SemanticAdjustment::ParamValue`
+elaborator binds; the checker records it as `CheckedOp::ParamConstant`
 (`Checker::read_type_member`, `type_member_value`), MIR carries it as
 `Const::Param`, and `native::mono` answers it per instance
 (`ParamContext::answer_type_members` with `type_member_answer`,

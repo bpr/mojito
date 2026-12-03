@@ -1619,6 +1619,12 @@ that binder's read. An older artifact's `mutability_param(N)`, which named
 the origin binder whose `mut` it read, no longer loads. The package format
 moves to `mojito-package 320` (R2818).
 
+A checked node reading a compile-time value at run time is the op
+`ParamConstant { value, literal_target, applications }`, as upstream's
+`kgen.param.constant`, where it was its syntax op beside a `ParamValue`
+adjustment. The text is unchanged; the package format moves to
+`mojito-package 321` (R2782).
+
 Schema 1.247 writes a binder no argument decides as its declaration
 reference, `ct_expr(param_decl_ref { … })`, as upstream's undecided
 parameter is its `#kgen.param.decl.ref`, where it was a `ct_deferred`

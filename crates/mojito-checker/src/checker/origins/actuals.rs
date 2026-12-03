@@ -356,13 +356,11 @@ impl Checker {
         let Some(facts) = records.get_mut(&expr.source_span()) else {
             return;
         };
-        let parameter_value = match facts.adjustment.as_deref() {
-            None => facts.construction.is_none() && facts.spelled_construction.is_none(),
-            Some(adjustment) => matches!(
-                adjustment,
-                mojito_checked::checked::SemanticAdjustment::ParamValue { .. }
-            ),
-        };
+        // A lifted read is no parameter value of its own: its temporary
+        // holds the lifted application's value.
+        let parameter_value = facts.adjustment.is_none()
+            && (facts.param_constant().is_some()
+                || (facts.construction.is_none() && facts.spelled_construction.is_none()));
         if parameter_value {
             facts.materialized_temporary = None;
         }
@@ -382,28 +380,23 @@ impl Checker {
         let mut record = self.record_at(span);
         record.materialized_temporary = None;
         // The parameter read is the occurrence's one operation record.
-        record.operation = None;
         record.construction = None;
         record.spelled_construction = None;
-        record.adjustment = Some(Box::new(
-            mojito_checked::checked::SemanticAdjustment::ParamValue {
-                value,
-                literal_target,
-            },
-        ));
+        record.adjustment = None;
+        record.operation = Some(Box::new(DecidedOp::ParamConstant {
+            value,
+            literal_target,
+        }));
     }
 
     /// Whether the check compiled `expr` to its parameter value: a
     /// compile-time member of a type (`T.S`, `A.S`, `Self.S`) or a module
     /// `comptime` name, read as a run-time value.
     pub(in crate::checker) fn is_parameter_value_read(&self, expr: &Expr) -> bool {
-        matches!(
-            self.emitter
-                .borrow()
-                .get(&expr.source_span())
-                .and_then(|facts| facts.adjustment.as_deref()),
-            Some(mojito_checked::checked::SemanticAdjustment::ParamValue { .. })
-        )
+        self.emitter
+            .borrow()
+            .get(&expr.source_span())
+            .is_some_and(|facts| facts.adjustment.is_none() && facts.param_constant().is_some())
     }
 
     /// Whether `expr`, a parameter read ([`Self::is_parameter_read`]), is
@@ -583,9 +576,7 @@ impl Checker {
         expr: &Expr,
         mutable: bool,
     ) -> Result<mojito_types::origin::OwnerId, TypeError> {
-        use mojito_checked::checked::{
-            CheckedConstruction, ImplicitOp, MaterializedTemporary, SemanticAdjustment,
-        };
+        use mojito_checked::checked::{CheckedConstruction, ImplicitOp, MaterializedTemporary};
         // Sugar the checker spells as a construction (a value pack read as
         // its `ParameterList`) materializes that construction.
         if let Some(construction) = self.spelled_construction(expr) {
@@ -607,6 +598,7 @@ impl Checker {
                 Some(arguments.iter().any(|(_, mutable)| *mutable))
             }
             _ if record.view_result.is_some() => Some(true),
+            (None, _) if record.param_constant().is_some() => Some(false),
             (None, _) if let Some(construction) = record.construction.as_deref() => {
                 match construction {
                     CheckedConstruction::Collection(_)
@@ -620,7 +612,6 @@ impl Checker {
             (None, Some(ImplicitOp::Materialize { .. })) => Some(true),
             (None, _) if record.call_capture_accesses.is_some() => Some(true),
             (None, _) => None,
-            (Some(SemanticAdjustment::ParamValue { .. }), _) => Some(false),
             (Some(_), _) => return Err(non_place_reference()),
         };
         if let Some(temporary) = &mut record.materialized_temporary {

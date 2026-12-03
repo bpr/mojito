@@ -357,7 +357,7 @@ impl Checker {
         // The construction is the sugar's one operation record.
         let mut record = self.record_at(expression.source_span());
         record.ty = Some(ty.clone());
-        record.adjustment = None;
+        record.clear_operation_record();
         record.construction = None;
         record.spelled_construction = Some(node);
         Ok(())

@@ -93,9 +93,13 @@ impl Checker {
     /// Record that the operator at `span` is answered by its right
     /// operand's reflected dunder of `op`, which the seal installs in place
     /// of the operator ([`DecidedOp::Reflected`]). The operator's other
-    /// records stand: a parameter read over it still replaces it.
+    /// records stand: a parameter read over it still replaces it, and one
+    /// recorded first stands ([`DecidedOp::ParamConstant`]).
     pub(super) fn record_reflected_operator(&self, span: SourceSpan, op: InfixOp) {
-        self.record_at(span).operation = Some(Box::new(DecidedOp::Reflected(op)));
+        let mut record = self.record_at(span);
+        if record.param_constant().is_none() {
+            record.operation = Some(Box::new(DecidedOp::Reflected(op)));
+        }
     }
 
     /// Whether the check decided the operator at `span` is answered by its
@@ -173,7 +177,7 @@ impl Checker {
     /// replacing any recorded before.
     pub(super) fn record_construction(&self, span: SourceSpan, construction: CheckedConstruction) {
         let mut record = self.record_at(span);
-        record.adjustment = None;
+        record.clear_operation_record();
         record.spelled_construction = None;
         record.construction = Some(Box::new(construction));
     }

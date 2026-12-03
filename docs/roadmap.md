@@ -10504,31 +10504,6 @@ new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
-- [ ] **R2782 A parameter-value read is still an adjustment beside its
-  syntax op, where upstream emits `kgen.param.constant`**
-
-  `Ts.length`, `len(Ts)`, a module constant read at run time, and a field
-  chain of a compile-time binding keep their `Identifier`/`Member`/call op
-  and carry `SemanticAdjustment::ParamValue`. Upstream's `IREmitter`
-  materializes such a value as one `ParamConstantOp` with no operands.
-  - The lever (`docs/implicit-operations-plan.md` §C2o, slice S3):
-    `DecidedOp::ParamConstant { value, literal_target }` in the
-    `NodeFacts::operation` slot, installed as
-    `CheckedOp::ParamConstant`.
-  - Builders: `record_param_read` (`origins/actuals.rs`) and its ten
-    callers, `mlir_op.rs`, and `record_element_index`
-    (`comptime_validation.rs`).
-  - Readers: `mir.rs` (`recorded_param_value`, `param_value`,
-    `name_place_root`, `value_binder_node`), `mir/facts.rs`
-    (`recorded_value`, `param_literal_target`, `constant_param_value`),
-    their callers in `calls.rs`, `lower_stmt.rs`, `expr.rs`, and
-    `expr_access.rs`, and `closure_uses.rs`.
-  - Reword R788's "makes each read a `ParamValue`".
-  - Acceptance: the `emit-mir` sweep of the corpus is numbering-only.
-  - Plan: `R2782-a-parameter-value-read-is-still-plan.md` (repository root).
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R2783 Lifted applications and display bindings are still
   adjustments, and `SemanticAdjustment` still exists**
 
@@ -11860,7 +11835,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
   `comptime m = N + 1`, a folded `comptime n = 5`, `comptime m = f(1) + g(2)`, and an evaluated value (`comptime t = (L[0], L[1])`) each store one slot at the declaration, where Mojo's alias materializes every read.
   - The difference cannot be observed for these types (`Int`, `Bool`, trivially destroyed values), so this is structure only.
-  - A binding of an application, or of a field chain of one, already has no slot: `Checker::local_comptime_application` makes each read a `ParamValue`, and `CheckedStmtOp::Comptime::denotes` tells MIR.
+  - A binding of an application, or of a field chain of one, already has no slot: `Checker::local_comptime_application` makes each read a `CheckedOp::ParamConstant`, and `CheckedStmtOp::Comptime::denotes` tells MIR.
   - The fix widens that rule to every parameter expression the binding denotes, and gives `bind_evaluated` values a per-read evaluation.
   - A binding inside a lifted thunk (`EnclosingBinders::lifted`) also keeps a dead slot today; drop it in the same change.
   - Found while landing R523 (2026-10-13).

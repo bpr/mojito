@@ -507,10 +507,8 @@ impl Checker {
         matches!(expr.kind, ExprKind::Identifier(_) | ExprKind::Member { .. })
             && self.has_fact(&expr.source_span(), |facts| {
                 facts.materialized_temporary.is_none()
-                    && matches!(
-                        facts.adjustment.as_deref(),
-                        Some(mojito_checked::checked::SemanticAdjustment::ParamValue { .. })
-                    )
+                    && facts.adjustment.is_none()
+                    && facts.param_constant().is_some()
             })
     }
 

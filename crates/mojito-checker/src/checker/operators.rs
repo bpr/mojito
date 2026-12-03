@@ -721,7 +721,10 @@ impl Checker {
         if let Some(dunder) = op.dunder()
             && lt.kind().is_numeric_literal()
         {
-            let before = self.record_at(left.source_span()).adjustment.clone();
+            let before = {
+                let record = self.record_at(left.source_span());
+                (record.adjustment.clone(), record.operation.clone())
+            };
             self.record_literal_materializations(left, lt, &materialized)?;
             if let Some(ty) = self.infer_operator_method_call(
                 span,
@@ -732,7 +735,8 @@ impl Checker {
             )? {
                 return Ok(Some(ty));
             }
-            self.record_at(left.source_span()).adjustment = before;
+            let mut record = self.record_at(left.source_span());
+            (record.adjustment, record.operation) = before;
         }
         let (Some(reflected), Some(rt)) = (op.reflected_dunder(), rt) else {
             return Ok(None);

@@ -2689,7 +2689,7 @@ impl Checker {
         {
             // The inflation is the reference's one operation record.
             let mut record = self.record_at(expression.source_span());
-            record.adjustment = None;
+            record.clear_operation_record();
             record.implicit_operation =
                 Some(Box::new(mojito_checked::checked::ImplicitOp::Inflate {
                     ty: to.clone(),
@@ -2784,11 +2784,7 @@ impl Checker {
             // A literal parameter value read (`A.K` of `comptime K = 7`)
             // stays the literal, converted where it is used.
             let mut record = self.record_at(expression.source_span());
-            if let Some(mojito_checked::checked::SemanticAdjustment::ParamValue {
-                literal_target,
-                ..
-            }) = record.adjustment.as_deref_mut()
-            {
+            if let Some((_, literal_target)) = record.param_constant_mut() {
                 *literal_target = Some(to.clone());
                 return Ok(());
             }
@@ -2814,7 +2810,8 @@ impl Checker {
             // literal's is ([`Self::materialize_borrow_owner`]); one held
             // for the operation it replaces goes with it.
             let mut record = self.record_at(expression.source_span());
-            if record.adjustment.take().is_some() {
+            if record.has_operation_record() {
+                record.clear_operation_record();
                 record.materialized_temporary = None;
             }
             record.implicit_operation =

@@ -31,6 +31,26 @@ impl<'a> Node<'a> {
         matches!(self.op(), CheckedOp::Identifier(..))
     }
 
+    /// Whether this node reads a compile-time value as a run-time value
+    /// ([`CheckedOp::ParamConstant`]), an rvalue: a field read off it
+    /// reads its materialized temporary, as off a call's result.
+    pub(super) const fn is_param_constant(self) -> bool {
+        matches!(self.op(), CheckedOp::ParamConstant { .. })
+    }
+
+    /// Whether this node names a place a view can borrow: a name, a field
+    /// read, or a parameter constant with a slot, the one a borrow holds
+    /// it in or a module constant's own ([`CheckedOp::ParamConstant`]).
+    pub(super) fn names_place(self) -> bool {
+        match self.op() {
+            CheckedOp::Identifier(..) | CheckedOp::Member { .. } => true,
+            CheckedOp::ParamConstant { .. } => {
+                self.materialized().is_some() || self.checked.binding.is_some()
+            }
+            _ => false,
+        }
+    }
+
     /// Whether this is a call, invocation, or method call node, or an
     /// address builtin or a variant storage op that replaced one.
     pub(super) const fn is_call(self) -> bool {
@@ -219,15 +239,13 @@ impl<'a> Node<'a> {
     /// of a `Pointer[Int, o]` field is lent exactly like a `ref xs:
     /// List[Int]` source.
     pub(super) fn lends_to_view(self) -> bool {
-        matches!(
-            self.op(),
-            CheckedOp::Identifier(..) | CheckedOp::Member { .. }
-        ) && (self
-            .checked
-            .ty
-            .as_ref()
-            .is_some_and(|ty| ty.kind().is_non_simd_struct())
-            || self.retains_place())
+        self.names_place()
+            && (self
+                .checked
+                .ty
+                .as_ref()
+                .is_some_and(|ty| ty.kind().is_non_simd_struct())
+                || self.retains_place())
     }
 
     /// Whether this is a `mut` or `ref` argument its call keeps at its
@@ -476,12 +494,13 @@ impl<'a> Node<'a> {
     /// payload projection, or a subscript whose selected getter returns a
     /// reference (or that is a pointer's),
     /// and any implicitly converted operand, whose argument is the
-    /// conversion's result. A name or member reading a recorded parameter
-    /// value is a temporary too: it lowers to a fresh constant, as
-    /// upstream's parameter reference is an rvalue. A `^` transfer is
-    /// neither: a read parameter lends its place.
+    /// conversion's result. A parameter constant no borrow holds in a slot
+    /// is a temporary too: it lowers to a fresh constant, as upstream's
+    /// parameter reference is an rvalue. A `^` transfer is neither: a read
+    /// parameter lends its place.
     pub(super) fn binds_temporary(self) -> bool {
         let place = match self.op() {
+            CheckedOp::ParamConstant { .. } => self.materialized().is_some(),
             CheckedOp::Identifier(..)
             | CheckedOp::Member { .. }
             | CheckedOp::Variant {
@@ -528,30 +547,29 @@ impl<'a> Node<'a> {
             .or_else(|| self.read_reference().cloned())
     }
 
-    /// The parameter expression the checker recorded for this node, a
-    /// compile-time query read as a runtime value.
+    /// The compile-time value this node's core reads as a run-time value
+    /// ([`CheckedOp::ParamConstant`]).
     pub(super) fn recorded_value(self) -> Option<mojito_types::param_expr::ParamExpr> {
-        recorded_param_value(self.adjustments())
+        match self.core().op() {
+            CheckedOp::ParamConstant { value, .. } => Some(value.clone()),
+            _ => None,
+        }
     }
 
     /// The type the literal parameter value this node reads converts to at
     /// its use (`SIMD[dt, w](1) * K` of `comptime K = 3`).
     pub(super) fn param_literal_target(self) -> Option<Ty> {
-        self.adjustments()
-            .iter()
-            .find_map(|adjustment| match adjustment {
-                mojito_checked::checked::SemanticAdjustment::ParamValue {
-                    literal_target, ..
-                } => literal_target.clone(),
-                _ => None,
-            })
+        match self.core().op() {
+            CheckedOp::ParamConstant { literal_target, .. } => literal_target.clone(),
+            _ => None,
+        }
     }
 
     /// Whether this node reads a parameter value the check recorded that no
     /// temporary's slot holds (a module constant), which lowers as a value
     /// wherever it stands.
     pub(super) fn constant_param_value(self) -> bool {
-        param_value(self.adjustments()) && self.materialized().is_none()
+        self.recorded_value().is_some() && self.materialized().is_none()
     }
 
     /// The field step a `reflect[T].field_ref[idx](s)` reference takes into
@@ -860,10 +878,7 @@ impl<'a> Flatten<'a> {
         // explicit construction's borrowed arguments record.
         if let Some((conversion, source)) = conversion
             && let ConversionSource::Borrow { mutable } = conversion.source
-            && matches!(
-                source.op(),
-                CheckedOp::Identifier(..) | CheckedOp::Member { .. }
-            )
+            && source.names_place()
         {
             let place = self.place(source);
             return vec![MirLoan {
@@ -1598,10 +1613,7 @@ impl<'a> Flatten<'a> {
                     // `origin_of(xs)._get_owned_interior["element"]`): an
                     // element store coexists with it, and a structural
                     // mutation of the receiver stales it, as at the pin.
-                    if matches!(
-                        object.op(),
-                        CheckedOp::Identifier(..) | CheckedOp::Member { .. }
-                    ) {
+                    if object.names_place() {
                         let place = self.place(object);
                         let interiors = self.view_type_interior_loans(node, place.root);
                         if !interiors.is_empty() {
@@ -1773,10 +1785,7 @@ impl<'a> Flatten<'a> {
             }
             return loans;
         }
-        if !matches!(
-            source.op(),
-            CheckedOp::Identifier(..) | CheckedOp::Member { .. }
-        ) {
+        if !source.names_place() {
             return loans;
         }
         let place = self.place(source);

@@ -649,6 +649,11 @@ impl<'a> Flatten<'a> {
             // a shallow place read (`lower_call_argument`), and `x^` lowers
             // as `Move`.
             CheckedOp::Identifier(name, _) => self.identifier_read(node, name),
+            // A compile-time value read as a run-time value: its operands
+            // are compile-time, never lowered.
+            CheckedOp::ParamConstant { value, .. } => {
+                self.param_value_register(node, value.clone())
+            }
             CheckedOp::Named { target, value } => {
                 let (target, value) = (node.operand_of(*target)?, node.operand_of(*value)?);
                 match self.walrus_destination(node) {
@@ -665,25 +670,6 @@ impl<'a> Flatten<'a> {
     /// storage op other than a projection, or a callable type application:
     /// `None` for any other op, which another family lowers.
     fn call_family(&mut self, node: Node<'a>) -> Option<Reg> {
-        let checked = node.checked;
-        // A pack or reflection query, a parametric value's application, a
-        // folded builtin operator, or a type comparison, read as a runtime value is a parameter
-        // constant; its operands are compile-time, never lowered.
-        if matches!(
-            checked.op,
-            CheckedOp::Call { .. }
-                | CheckedOp::Infix(..)
-                | CheckedOp::Reflected(..)
-                | CheckedOp::Prefix(..)
-                | CheckedOp::Invoke { .. }
-                | CheckedOp::Member { .. }
-                | CheckedOp::MethodCall { .. }
-                | CheckedOp::Index { .. }
-                | CheckedOp::MultiIndex { .. }
-        ) && let Some(value) = recorded_param_value(&checked.adjustments)
-        {
-            return Some(self.param_value_register(node, value));
-        }
         Some(match node.op() {
             CheckedOp::Call { name, .. } => self.with_write_backs(|this| this.call_op(node, name)),
             CheckedOp::Invoke { .. } => self.with_write_backs(|this| this.invoke_expr(node)),
@@ -1019,11 +1005,6 @@ impl<'a> Flatten<'a> {
         let local = checked
             .binding
             .and_then(|owner| self.local_binding_var(owner, &name));
-        // A value binder or module constant is the parameter value the
-        // check recorded, even where a function shares its name.
-        if let Some(value) = recorded_param_value(&checked.adjustments) {
-            return self.param_value_register(node, value);
-        }
         if local.is_none() && self.overloads.is_function(&name) {
             return self.literal(checked, Const::Function(SymbolRef::new(name)));
         }

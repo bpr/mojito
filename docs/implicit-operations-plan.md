@@ -5,9 +5,9 @@ first half (R764–R769, R2567–R2579) and Redesign B (B1–B3) landed. C2a
 (R2709), C2b (R2710), C2c (R2711), C2d (R2712), C2e (R2713), C2f
 (R2714), C2g (R2715), C2h (R2716), C2i (R2717), C2j (R2718), C2k
 (R2719), C2l (R2720), C2m (R2721), C2n (R2722), and C2o's first two
-parts (S1 and S2, R2723) landed 2026-12-01. C2o's remaining parts are
-[`docs/roadmap.md`](roadmap.md)'s `mojo-shape` entries R2782 (S3), R2783
-(S4), and R2784 (S5), chained by their Depends bullets; the earlier
+parts (S1 and S2, R2723) landed 2026-12-01, and S3 (R2782) 2026-12-03.
+C2o's remaining parts are [`docs/roadmap.md`](roadmap.md)'s `mojo-shape`
+entries R2783 (S4) and R2784 (S5), chained by their Depends bullets; the earlier
 slices were R2709–R2723, one entry per slice below. This document is
 their design record. Update it as slices land.
 
@@ -126,7 +126,8 @@ Measured at `403f3f4a9`. The probe scripts are
 - **The materialized-temporary owner is spread over eight variants.**
   `MaterializeBorrowSource`, and the `materialized` field of
   `MaterializeLiteral`, `BorrowRefArguments`, `BorrowViewResult`,
-  `ConstructCollection`, `ConstructArrayLiteral`, `ParamValue`,
+  `ConstructCollection`, `ConstructArrayLiteral`, the then
+  `ParamValue` (S3's `CheckedOp::ParamConstant`),
   `CallableCaptureAccesses`, and `PointerToPlace`. They are read through
   `materialized_borrow_owner` (19 call sites) and
   `materialized_borrow_mutability`.
@@ -337,7 +338,8 @@ byte-identical. As built:
   (`CheckedTables::held`).
 - A parameter constant's read recorded anew holds no slot until a borrow
   materializes it again (`Checker::record_param_read`), as the owner
-  went with the `ParamValue` record that carried it, and a read a slot
+  went with the parameter read that carried it (S3's
+  `DecidedOp::ParamConstant`), and a read a slot
   holds is a place, not a value (`is_param_value_read`).
 - A borrow of an occurrence that is another operation (a variant op) is
   still rejected, as before: one library probe relies on falling back
@@ -347,8 +349,8 @@ byte-identical. As built:
 - Deletes `MaterializeBorrowSource`, and the `materialized` field of
   every other variant and op that carries one: `MaterializeLiteral`'s op,
   `BorrowRefArguments`, `BorrowViewResult`, `ConstructCollection`,
-  `ConstructArrayLiteral`, `ParamValue`, `CallableCaptureAccesses`, and
-  `PointerToPlace`.
+  `ConstructArrayLiteral`, the then `ParamValue`,
+  `CallableCaptureAccesses`, and `PointerToPlace`.
 - Adds `MaterializeTemporary { owner, mutable }`, a wrapper. It is
   upstream's temporary held in a slot for as long as its borrower lives.
 - `materialized_borrow_owner` and `materialized_borrow_mutability` go.
@@ -901,7 +903,7 @@ C2o covers changes of different kinds, so it lands in five parts:
 |---|---|---|
 | S1 | Compile-time tests as op fields (`ComptimeConditional`, `ComptimeCondition`, `ComptimeIteration`) | R2723, landed |
 | S2 | Instance assertions as `ImplicitOp::ParamAssert` (`InstanceAssertion`) | R2723, landed |
-| S3 | `ParamValue` as upstream's `kgen.param.constant`, a `CheckedOp::ParamConstant` | R2782 |
+| S3 | `ParamValue` as upstream's `kgen.param.constant`, a `CheckedOp::ParamConstant` | R2782, landed |
 | S4 | `ComptimeApplication` and `ComptimeDisplay` as ops, then the enum, `CheckedExpr::adjustments`, `NodeFacts::adjustment`, `node_adjustments`, and `Node::adjustments` go | R2783 |
 | S5 | MIR types a wrapper by its own type, not its core's (`Node::ty`, `expr_unconverted`) | R2784 |
 
@@ -948,6 +950,37 @@ byte-identical. As built:
   the `comptime.assert`s ahead of the op (`Node::assertions`), where the
   adjustment loop emitted them.
 - The package format is `mojito-package 315`.
+
+S3 landed 2026-12-03 (R2782). As built:
+
+- A compile-time value read at run time is `CheckedOp::ParamConstant {
+  value, literal_target, applications }`, upstream's
+  `kgen.param.constant`. The check records `DecidedOp::ParamConstant` in
+  the occurrence's `operation` slot (`Checker::record_param_read`,
+  `infer_string_op`, `record_element_index`), and
+  `SemanticAdjustment::ParamValue` is gone. A census before the change
+  found 6919 such reads in the corpus and 1644 in the bundled library,
+  none beside another decided op.
+- The op has no value operand. `applications` are the outermost lifted
+  applications under the syntax it replaced (`Seal::lifted_under`), kept
+  as `TypeValue`'s are: reached by the walk, never lowered as values. A
+  lifted parameter read's lift now wraps no operation record.
+- Its category is `Value`. A field read off it reads its materialized
+  temporary, as off a call's result (`Node::is_param_constant`), and a
+  view or conversion borrowing it borrows its slot, the borrow's or a
+  module constant's own (`Node::names_place`,
+  `Flatten::param_constant_place`).
+- MIR's binder discovery for a default or a lifted thunk reads the
+  constant's value and type (`named_by`), not the names under the dropped
+  syntax.
+- The `emit-mir` sweep of the corpus differs in six functions, each a
+  move toward the pin: a method default (`Box[n].get[m]`'s `x = Self.n +
+  1`) binds only `n` from the start instead of binding `m` and removing
+  it; a field of a memory-only constant (`Self.e.w`) is read from its
+  materialized temporary; and a constant receiver's `ref` accessor result
+  (`s.o.value()`) is the variadic pack's element reference itself. Every
+  other difference is numbering.
+- The package format is `mojito-package 321`.
 
 ## Order
 

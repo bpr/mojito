@@ -576,8 +576,8 @@ impl Checker {
                     .param_context
                     .op(op, &[string])
                     .map_err(|error| TypeError::Unsupported(error.to_string()))?;
-                self.record_at(span.clone()).adjustment = Some(Box::new(
-                    mojito_checked::checked::SemanticAdjustment::ParamValue {
+                self.record_at(span.clone()).operation = Some(Box::new(
+                    mojito_checked::checked::DecidedOp::ParamConstant {
                         value,
                         literal_target: None,
                     },

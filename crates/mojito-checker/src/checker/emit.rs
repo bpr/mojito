@@ -172,9 +172,7 @@ impl Emitter {
     /// `sugar`, when it spelled one.
     pub(super) fn construction(&self, sugar: &SourceSpan) -> Option<&Expr> {
         let facts = self.get(sugar)?;
-        facts
-            .adjustment
-            .is_none()
+        (!facts.has_operation_record())
             .then_some(facts.spelled_construction?)
             .and_then(|construction| self.constructions.get(&construction))
     }

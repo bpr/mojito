@@ -3533,30 +3533,6 @@ fn resolved_callable(op: &mojito_checked::checked::CheckedOp) -> Option<SymbolRe
     op.callee()?.target.as_deref().map(SymbolRef::new)
 }
 
-/// The parameter value the check recorded for an expression read as a
-/// runtime value, among the expression's `adjustments`.
-fn recorded_param_value(
-    adjustments: &[mojito_checked::checked::SemanticAdjustment],
-) -> Option<ParamExpr> {
-    adjustments.iter().find_map(|adjustment| match adjustment {
-        mojito_checked::checked::SemanticAdjustment::ParamValue { value, .. } => {
-            Some(value.clone())
-        }
-        _ => None,
-    })
-}
-
-/// Whether an expression reads a parameter value the check recorded, among
-/// the expression's `adjustments`.
-fn param_value(adjustments: &[mojito_checked::checked::SemanticAdjustment]) -> bool {
-    adjustments.iter().any(|adjustment| {
-        matches!(
-            adjustment,
-            mojito_checked::checked::SemanticAdjustment::ParamValue { .. }
-        )
-    })
-}
-
 /// Whether checked type `ty` is a pointer whose provenance designates a
 /// single checked place.
 fn origin_bearing_pointer(ty: Option<&Ty>) -> bool {
@@ -4561,6 +4537,22 @@ impl<'a> Flatten<'a> {
         std::mem::replace(&mut self.f.body, outer).instrs
     }
 
+    /// The place a parameter constant `expression` is read from where a
+    /// place is needed ([`CheckedOp::ParamConstant`]): the slot a borrow
+    /// holds it in, else, for a module constant (a method's receiver), a
+    /// hidden slot of its own under the constant's binding. `None` for a
+    /// constant with neither, which is a value only.
+    fn param_constant_place(&mut self, expression: Node<'a>) -> Option<MirPlace> {
+        if let Some(place) = self.materialized_parameter_place(expression) {
+            return Some(place);
+        }
+        let value = expression.recorded_value()?;
+        let owner = expression.checked.binding?;
+        let value = self.param_value_register(expression, value);
+        self.materialize_borrow_slot(expression, owner, value, false)
+            .1
+    }
+
     /// The place name `expression` roots, spelled `name` at runtime: its
     /// node's binding's slot, else the slot of that spelling.
     fn name_place_root(&mut self, name: &str, expression: Node<'a>) -> MirPlace {
@@ -4569,18 +4561,6 @@ impl<'a> Flatten<'a> {
         }
         let node = expression.checked;
         let binding = node.binding;
-        // A module constant read where a place is needed (a method's
-        // receiver) is materialized into a hidden slot of its own.
-        if expression.constant_param_value()
-            && let Some(value) = recorded_param_value(&node.adjustments)
-            && let Some(owner) = binding
-        {
-            let value = self.param_value_register(expression, value);
-            if let (_, Some(place)) = self.materialize_borrow_slot(expression, owner, value, false)
-            {
-                return place;
-            }
-        }
         let checked_var = binding.map(|owner| self.binding_var(owner, name));
         let var = checked_var.unwrap_or_else(|| self.var(name));
         debug_assert!(
@@ -4858,9 +4838,10 @@ impl<'a> Flatten<'a> {
         let node = self.checked.expression(self.checked.core(id))?;
         // A compile-time query the checker recorded (`Self.Ts.length`, a
         // `comptime for` index) is its parameter expression.
-        if let Some(value) =
-            recorded_param_value(&node.adjustments).or_else(|| self.node_application(node))
-        {
+        if let CheckedOp::ParamConstant { value, .. } = &node.op {
+            return Some(value.clone());
+        }
+        if let Some(value) = self.node_application(node) {
             return Some(value);
         }
         let context = ParamContext::detached();
@@ -6160,8 +6141,9 @@ impl EnclosingBinders {
     }
 
     /// Whether checked node `node` of `tables` spells `Self` or one of these
-    /// binders: a name or a call it reaches, a bracket argument or a type
-    /// in value position the check resolved over one of them, a spelled
+    /// binders: a name or a call it reaches, a bracket argument, a type in
+    /// value position, or a parameter constant the check resolved over one
+    /// of them, a spelled
     /// construction of an instance over one, or a lambda whose checked
     /// function type mentions one.
     fn named_by(
@@ -6197,6 +6179,22 @@ impl EnclosingBinders {
             resolved |= match &expression.op {
                 CheckedOp::TypeValue { ty, .. } => {
                     ty.as_ref().is_some_and(|ty| self.mentioned_in(ty))
+                }
+                CheckedOp::ParamConstant {
+                    value,
+                    literal_target,
+                    ..
+                } => {
+                    let mut types: Vec<Ty> = [&expression.ty, literal_target]
+                        .into_iter()
+                        .flatten()
+                        .cloned()
+                        .collect();
+                    value.visit(&mut |node| {
+                        types.extend(node.embedded_types().into_iter().cloned());
+                    });
+                    self.mentioned_in_argument(&TyArg::expr(value.clone()))
+                        || types.iter().any(|ty| self.mentioned_in(ty))
                 }
                 CheckedOp::Lambda { .. } => expression
                     .ty

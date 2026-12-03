@@ -4123,7 +4123,10 @@ impl Checker {
 
     /// Record on each expression the executable check lifted the
     /// application it denotes, beside the expression's own checked
-    /// operation (`SemanticAdjustment::ComptimeApplication`).
+    /// operation (`SemanticAdjustment::ComptimeApplication`). A parameter
+    /// constant the expression reads stays its decided op
+    /// ([`mojito_checked::checked::DecidedOp::ParamConstant`]), which the
+    /// lift wraps no record of.
     pub(super) fn record_lifted_applications(&self) {
         use mojito_checked::checked::SemanticAdjustment;
         // A lifted application no node holds was built inside an
@@ -5081,7 +5084,7 @@ impl Checker {
         }
         let ty = self.infer(value).ok()?;
         self.has_fact(&value.source_span(), |facts| {
-            facts.adjustment.is_some()
+            facts.has_operation_record()
                 || facts.construction.is_some()
                 || facts.spelled_construction.is_some()
         })
@@ -5463,8 +5466,8 @@ impl Checker {
             && record.materialized_temporary.is_none()
             && value.as_constant().is_none()
         {
-            record.adjustment = Some(Box::new(
-                mojito_checked::checked::SemanticAdjustment::ParamValue {
+            record.operation = Some(Box::new(
+                mojito_checked::checked::DecidedOp::ParamConstant {
                     value,
                     literal_target: None,
                 },

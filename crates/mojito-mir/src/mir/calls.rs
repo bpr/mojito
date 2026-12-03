@@ -487,15 +487,13 @@ impl<'a> Flatten<'a> {
 
     /// The objects `expression`'s accessor chain reads through, innermost
     /// last. A static call's receiver is a type, never a place, so the call
-    /// ends its chain as a free call does; a parameter value read through a
-    /// member (`Self.vs`) is a value, so it ends the chain too.
+    /// ends its chain as a free call does; a parameter constant (`Self.vs`)
+    /// has no object, so it ends the chain too.
     fn place_chain(&self, expression: Node<'a>) -> Vec<Node<'a>> {
         std::iter::successors(Some(expression), |node| {
             node.object().filter(|object| {
-                (!matches!(node.op(), CheckedOp::MethodCall { .. })
-                    || self.type_receiver_name(*object).is_none())
-                    && (node.recorded_value().is_none()
-                        || !matches!(node.op(), CheckedOp::Member { .. }))
+                !matches!(node.op(), CheckedOp::MethodCall { .. })
+                    || self.type_receiver_name(*object).is_none()
             })
         })
         .skip(1)
@@ -2034,7 +2032,10 @@ impl<'a> Flatten<'a> {
         // lane = dt`), or a slotless binding every read materializes
         // (`comptime n: Int = w` over a `SIMDLength`), is a value the
         // elaborator folds, not a place: the receiver is read as such and
-        // no place is retained.
+        // no place is retained. So is any parameter constant.
+        if expression.is_param_constant() {
+            return (self.expr(expression), None);
+        }
         if let Some(name) = self.name_spelled(expression)
             && (expression.constant_param_value()
                 || self
@@ -2166,7 +2167,10 @@ impl<'a> Flatten<'a> {
             contract.receiver_convention == Some(mojito_ast::ast::ArgConvention::Deinit)
         });
         if copied
-            && matches!(receiver.checked.op, CheckedOp::Identifier(..))
+            && matches!(
+                receiver.checked.op,
+                CheckedOp::Identifier(..) | CheckedOp::ParamConstant { .. }
+            )
             && !receiver.is_fresh_temporary()
         {
             let value = self.expr(receiver);
@@ -2454,7 +2458,7 @@ impl<'a> Flatten<'a> {
         field: &str,
     ) -> Option<Reg> {
         expression.ty()?;
-        let mut place = if object.is_fresh_temporary() {
+        let mut place = if object.is_fresh_temporary() || object.is_param_constant() {
             self.temporary_root_place(object)?
         } else {
             self.temporary_field_place(object)?
@@ -2480,10 +2484,10 @@ impl<'a> Flatten<'a> {
         let (CheckedOp::Member { field, .. }, Some(object)) = (e.op(), e.member_object()) else {
             return None;
         };
-        if e.recorded_value().is_some() || e.is_pointer_mlir_value_read() {
+        if e.is_pointer_mlir_value_read() {
             return None;
         }
-        let mut place = if object.is_fresh_temporary() {
+        let mut place = if object.is_fresh_temporary() || object.is_param_constant() {
             self.temporary_root_place(object)?
         } else {
             self.temporary_field_place(object)?
@@ -3041,7 +3045,14 @@ impl<'a> Flatten<'a> {
     /// A borrowed read of a bare aggregate-typed variable
     /// ([`Self::lower_borrowed_read_argument`]).
     fn lower_borrowed_name_read(&mut self, expression: Node<'a>) -> Option<Reg> {
-        let name = self.name_spelled(expression)?;
+        // A parameter constant has no name of its own: a borrow holds it
+        // in its slot ([`Self::materialized_parameter_place`]).
+        let constant = expression.is_param_constant();
+        let name = if constant {
+            None
+        } else {
+            Some(self.name_spelled(expression)?)
+        };
         // A closure's storage value is the declaration's slot, lent as any
         // local is; a body without storage is a value with no slot to lend.
         let closure_storage = self
@@ -3057,7 +3068,9 @@ impl<'a> Flatten<'a> {
             || closure_storage == Some(false)
             || expression.is_origin_bearing_pointer()
             || expression.constant_param_value()
-            || (!self.vars.contains(&name) && self.overloads.is_function(&name))
+            || name
+                .as_ref()
+                .is_some_and(|name| !self.vars.contains(name) && self.overloads.is_function(name))
         {
             return None;
         }
@@ -3082,8 +3095,8 @@ impl<'a> Flatten<'a> {
         }
         // A compile-time binding's read owns no slot: its place is the
         // hidden slot it materializes into, never an alias.
-        if expression.recorded_value().is_none() {
-            let var = self.expression_var(&name, expression);
+        if let Some(name) = &name {
+            let var = self.expression_var(name, expression);
             if self.aliases.contains_key(&var) || self.runtime_aliases.contains(&var) {
                 return None;
             }

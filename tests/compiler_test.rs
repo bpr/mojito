@@ -1,6 +1,6 @@
 use mojito::Ty;
 use mojito::checked::{CheckedOp, CheckedStmtOp, ImplicitOp, WalkResult, Walked};
-use mojito::{Compiler, CompilerError, SemanticAdjustment, ValueCategory};
+use mojito::{Compiler, CompilerError, ValueCategory};
 
 /// The callable the check resolved each node of `checked` to, by the
 /// occurrence the node was checked at: the target of the callee its op
@@ -27,13 +27,9 @@ fn compiler_driver_runs_the_authoritative_pipeline() {
     let execution = compiler.execute(&program).expect("execute");
     assert_eq!(execution.output, "5\n");
     // A module constant is a parameter expression, not a module binding:
-    // its read in `main` is the parameter value the check bound.
+    // its read in `main` is the parameter constant the check bound.
     assert!(program.checked().expressions().iter().any(|expression| {
-        matches!(&expression.op, mojito::checked::CheckedOp::Identifier(name, _) if name == "n")
-            && expression
-                .adjustments
-                .iter()
-                .any(|adjustment| matches!(adjustment, SemanticAdjustment::ParamValue { .. }))
+        matches!(&expression.op, CheckedOp::ParamConstant { value, .. } if value.to_string() == "5")
     }));
 }
 

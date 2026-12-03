@@ -1121,13 +1121,9 @@ impl Checker {
                     .or_else(|| self.local_comptime_application(name))
                 {
                     let recorded = self.has_fact(&expr.source_span(), |facts| {
-                        matches!(
-                            facts.adjustment.as_deref(),
-                            Some(mojito_checked::checked::SemanticAdjustment::ParamValue {
-                                value: recorded,
-                                ..
-                            }) if *recorded == value
-                        )
+                        facts
+                            .param_constant()
+                            .is_some_and(|(recorded, _)| *recorded == value)
                     });
                     if !recorded {
                         self.record_param_read(expr.source_span(), value, None);

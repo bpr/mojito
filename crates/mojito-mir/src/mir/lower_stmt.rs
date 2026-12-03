@@ -680,6 +680,11 @@ impl<'a> Flatten<'a> {
         {
             return MirPlace::root(var, self.var_types.get(&var).cloned());
         }
+        if e.is_param_constant()
+            && let Some(place) = self.param_constant_place(e)
+        {
+            return place;
+        }
         if let Some(name) = self.name_spelled(e) {
             return self.name_place_root(&name, e);
         }
@@ -2454,10 +2459,13 @@ impl<'a> Flatten<'a> {
         if let Some(place) = self.walrus_destination(e) {
             return Some(place);
         }
+        // A parameter constant is a value: its only place is the slot a
+        // borrow holds it in.
+        if e.is_param_constant() {
+            return self.materialized_parameter_place(e);
+        }
         if let Some(name) = self.name_spelled(e) {
-            // A module constant read is the parameter value the check
-            // recorded: a value, never a place.
-            return (!e.constant_param_value()).then(|| self.name_place_root(&name, e));
+            return Some(self.name_place_root(&name, e));
         }
         // A storage's payload projection, or `unsafe_get[T]()`, the method
         // spelling of `storage[T]`, which is the same payload place, as
@@ -2470,8 +2478,7 @@ impl<'a> Flatten<'a> {
         }
         match (e.op(), e.object()) {
             (CheckedOp::Member { field, .. }, Some(object)) => {
-                // A compile-time member read (`T.K`, `A.K`) is a value.
-                if e.recorded_value().is_some() || e.is_pointer_mlir_value_read() {
+                if e.is_pointer_mlir_value_read() {
                     return None;
                 }
                 let mut p = self.simple_place(object)?;
@@ -2498,6 +2505,9 @@ impl<'a> Flatten<'a> {
         if let Some(place) = self.walrus_destination(e) {
             return Some(place);
         }
+        if e.is_param_constant() {
+            return self.param_constant_place(e);
+        }
         if let Some(name) = self.name_spelled(e) {
             // `Self.<name>` (a reified value-parameter read, e.g. `Self.size`)
             // resolves off the receiver `self`: `Self` in expression position is
@@ -2509,8 +2519,7 @@ impl<'a> Flatten<'a> {
         }
         match (e.op(), e.object()) {
             (CheckedOp::Member { field, .. }, Some(object)) => {
-                // A compile-time member read (`T.K`, `A.K`) is a value.
-                if e.recorded_value().is_some() || e.is_pointer_mlir_value_read() {
+                if e.is_pointer_mlir_value_read() {
                     return None;
                 }
                 let mut p = self.pure_field_place(object)?;
@@ -2533,6 +2542,9 @@ impl<'a> Flatten<'a> {
         if let Some(place) = self.walrus_destination(e) {
             return Some(place);
         }
+        if e.is_param_constant() {
+            return self.param_constant_place(e);
+        }
         if let Some(name) = self.name_spelled(e) {
             return Some(self.name_place_root(&name, e));
         }
@@ -2541,8 +2553,7 @@ impl<'a> Flatten<'a> {
         }
         match (e.op(), e.object()) {
             (CheckedOp::Member { field, .. }, Some(object)) => {
-                // A compile-time member read (`T.K`, `A.K`) is a value.
-                if e.recorded_value().is_some() || e.is_pointer_mlir_value_read() {
+                if e.is_pointer_mlir_value_read() {
                     return None;
                 }
                 let mut p = self.try_place(object)?;

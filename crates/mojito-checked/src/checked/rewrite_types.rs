@@ -503,13 +503,6 @@ impl RewriteTypes for SemanticAdjustment {
             } => {
                 application.rewrite_types(rewrite);
             }
-            Self::ParamValue {
-                value,
-                literal_target,
-            } => {
-                value.rewrite_types(rewrite);
-                literal_target.rewrite_types(rewrite);
-            }
         }
     }
 }
@@ -590,6 +583,14 @@ impl RewriteTypes for CheckedOp {
                 applications: _,
             } => {
                 ty.rewrite_types(rewrite);
+            }
+            Self::ParamConstant {
+                value,
+                literal_target,
+                applications: _,
+            } => {
+                value.rewrite_types(rewrite);
+                literal_target.rewrite_types(rewrite);
             }
             Self::Call {
                 name: _,

@@ -1,9 +1,6 @@
 use mojito::Ty;
 use mojito::checked::{CheckedOp, ImplicitOp};
-use mojito::{
-    CheckedSource, Compiler, CompilerError, Lexer, Parser, SemanticAdjustment, TypeError, check,
-    parse,
-};
+use mojito::{CheckedSource, Compiler, CompilerError, Lexer, Parser, TypeError, check, parse};
 
 /// Parse `source` and run the type checker, returning its result.
 fn check_source(source: &str) -> Result<(), TypeError> {
@@ -10405,20 +10402,11 @@ fn leading_dot_chain_is_checked_as_its_resolved_construction() {
 fn value_parameter_field_read_is_a_parameter_value() {
     let source = "@fieldwise_init\nstruct Q(ImplicitlyCopyable):\n    var a: Int\n\n    def __deinit__(deinit self):\n        pass\n\ndef f[q: Q]():\n    print(q.a)\n\ndef main():\n    f[Q(8)]()\n";
     let checked = checked_with_std(source).expect("check");
-    let reads = |predicate: &dyn Fn(&SemanticAdjustment) -> bool| {
-        own_expressions(&checked)
-            .filter(|expression| expression.adjustments.iter().any(predicate))
-            .map(|expression| expression.op.clone())
-            .collect::<Vec<_>>()
-    };
-    let field_reads =
-        reads(&|adjustment| matches!(adjustment, SemanticAdjustment::ParamValue { .. }));
-    assert!(
-        field_reads.iter().any(
-            |kind| matches!(kind, mojito::checked::CheckedOp::Member { field, .. } if field == "a")
-        ),
-        "{field_reads:#?}"
-    );
+    let field_reads: Vec<&str> = own_expressions(&checked)
+        .filter(|expression| matches!(expression.op, CheckedOp::ParamConstant { .. }))
+        .map(|expression| &source[expression.span.0..expression.span.1])
+        .collect();
+    assert!(field_reads.contains(&"q.a"), "{field_reads:#?}");
     let materialized = materialized_temporaries(&checked);
     assert!(materialized.is_empty(), "{materialized:#?}");
 }
@@ -10473,10 +10461,14 @@ fn value_parameter_field_transfer_is_rejected() {
 
 const STRUCT_VALUE_FIELDS: &str = "@fieldwise_init\nstruct G[T: Copyable & Writable & Deinitable](Copyable, Movable):\n    var v: Self.T\n    var s: String\n\n@fieldwise_init\nstruct Outer(Copyable, Movable):\n    var g: G[Int]\n    var name: String\n\ncomptime MO = Outer(G[Int](12, \"inner\"), \"outer\")\n\ndef owns(var s: String):\n    print(s)\n\ndef r(x: G[Int]):\n    print(x.s)\n\n";
 
-/// The `ParamValue` adjustments on member reads of `field`, by whether a
-/// temporary's slot holds each read
+/// The parameter constants read as member reads of `field` in `source`, by
+/// whether a temporary's slot holds each read
 /// ([`mojito::checked::ImplicitOp::MaterializeTemporary`]).
-fn folded_field_reads(checked: &mojito::checked::CheckedProgram, field: &str) -> Vec<bool> {
+fn folded_field_reads(
+    checked: &mojito::checked::CheckedProgram,
+    source: &str,
+    field: &str,
+) -> Vec<bool> {
     let held: std::collections::HashSet<_> = own_expressions(checked)
         .filter_map(|expression| match &expression.op {
             mojito::checked::CheckedOp::Implicit {
@@ -10488,33 +10480,25 @@ fn folded_field_reads(checked: &mojito::checked::CheckedProgram, field: &str) ->
         .collect();
     own_expressions(checked)
         .filter(|expression| {
-            matches!(&expression.op, mojito::checked::CheckedOp::Member { field: f, .. } if f == field)
+            matches!(expression.op, CheckedOp::ParamConstant { .. })
+                && source[expression.span.0..expression.span.1].ends_with(&format!(".{field}"))
         })
-        .flat_map(|expression| {
-            expression.adjustments.iter().filter_map(|adjustment| match adjustment {
-                SemanticAdjustment::ParamValue { .. } => Some(held.contains(&expression.id)),
-                _ => None,
-            })
-        })
+        .map(|expression| held.contains(&expression.id))
         .collect()
 }
 
 #[test]
 fn owned_consumer_of_a_folded_field_takes_it_whole() {
-    let checked = checked_with_std(&format!(
-        "{STRUCT_VALUE_FIELDS}def main():\n    owns(MO.name)\n"
-    ))
-    .expect("check");
-    assert_eq!(folded_field_reads(&checked, "name"), vec![false]);
+    let source = format!("{STRUCT_VALUE_FIELDS}def main():\n    owns(MO.name)\n");
+    let checked = checked_with_std(&source).expect("check");
+    assert_eq!(folded_field_reads(&checked, &source, "name"), vec![false]);
 }
 
 #[test]
 fn field_chain_folds_through_a_generic_struct_value() {
-    let checked = checked_with_std(&format!(
-        "{STRUCT_VALUE_FIELDS}def main():\n    print(MO.g.s)\n"
-    ))
-    .expect("check");
-    assert_eq!(folded_field_reads(&checked, "s").len(), 1);
+    let source = format!("{STRUCT_VALUE_FIELDS}def main():\n    print(MO.g.s)\n");
+    let checked = checked_with_std(&source).expect("check");
+    assert_eq!(folded_field_reads(&checked, &source, "s").len(), 1);
 }
 
 #[test]

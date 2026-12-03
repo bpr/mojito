@@ -1009,10 +1009,8 @@ fn binder_uses(tables: &CheckedTables, def: &CheckedDef, in_scope: &BinderScope)
                         exprs.push(expr.clone());
                     }
                 }
-                for adjustment in &expression.adjustments {
-                    if let SemanticAdjustment::ParamValue { value, .. } = adjustment {
-                        exprs.push(value.clone());
-                    }
+                if let CheckedOp::ParamConstant { value, .. } = &expression.op {
+                    exprs.push(value.clone());
                 }
                 if let CheckedOp::Mlir { op, .. } = &expression.op {
                     exprs.extend(op.attributes().into_iter().cloned());

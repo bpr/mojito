@@ -923,6 +923,18 @@ pub enum DecidedOp {
     /// An operator answered by its right operand's reflected dunder
     /// ([`CheckedOp::Reflected`]) over the operator's two operands.
     Reflected(InfixOp),
+    /// A compile-time value read as a run-time value
+    /// ([`CheckedOp::ParamConstant`]), over no value operand of its syntax
+    /// op: the seal installs it with the lifted applications under the
+    /// syntax it replaces ([`Self::operands`] answers none, and the seal
+    /// never consults it for this op).
+    ParamConstant {
+        value: mojito_types::param_expr::ParamExpr,
+        /// The type a literal value (`comptime K = 3`) converts to where it
+        /// is used (`SIMD[dt, w](1) * K`): upstream's implicit literal
+        /// conversion applies at the use, and the alias stays the literal.
+        literal_target: Option<Ty>,
+    },
 }
 
 impl DecidedOp {
@@ -962,6 +974,14 @@ impl DecidedOp {
                     None,
                 )
             }
+            Self::ParamConstant {
+                value,
+                literal_target,
+            } => CheckedOp::ParamConstant {
+                value: value.clone(),
+                literal_target: literal_target.clone(),
+                applications: operands,
+            },
         }
     }
 
@@ -977,8 +997,10 @@ impl DecidedOp {
         syntax: &CheckedOp,
         member_object: impl Fn(CheckedNodeId) -> Option<CheckedNodeId>,
     ) -> Option<Vec<CheckedNodeId>> {
-        if let Self::Variant(op) = self {
-            return op.operands(syntax, member_object);
+        match self {
+            Self::Variant(op) => return op.operands(syntax, member_object),
+            Self::ParamConstant { .. } => return Some(Vec::new()),
+            _ => {}
         }
         match syntax {
             CheckedOp::MethodCall { object, args, .. } if matches!(self, Self::Address(_)) => Some(
@@ -1451,19 +1473,6 @@ pub enum SemanticAdjustment {
         operation: Option<Box<Self>>,
         application: mojito_types::param_expr::ParamExpr,
     },
-    /// A compile-time query read as a runtime value — `Ts.length`,
-    /// `len(Ts)`, or `Ts.contains[X]()` of a `def`'s own pack — lowered as a
-    /// constant of the parameter expression, which the elaborator folds per
-    /// instance. A field chain of a compile-time binding (`q.a` in
-    /// `def f[q: Q]()`) is one too: upstream's struct extract on the
-    /// parameter attribute, never a read of the whole struct.
-    ParamValue {
-        value: mojito_types::param_expr::ParamExpr,
-        /// The type a literal value (`comptime K = 3`) converts to where it
-        /// is used (`SIMD[dt, w](1) * K`): upstream's implicit literal
-        /// conversion applies at the use, and the alias stays the literal.
-        literal_target: Option<Ty>,
-    },
 }
 
 /// What a construction applies: the type it builds and the initializer
@@ -1799,6 +1808,22 @@ pub enum CheckedOp {
     /// ([`crate::emitted::EmittedExpr::applications`]).
     TypeValue {
         ty: Option<Ty>,
+        applications: Vec<CheckedNodeId>,
+    },
+    /// A compile-time value read as a run-time value, as upstream's
+    /// `kgen.param.constant`: `Ts.length`, `len(Ts)`, a module constant, a
+    /// value binder, or a field chain of a compile-time binding (`q.a` in
+    /// `def f[q: Q]()`, upstream's struct extract on the parameter
+    /// attribute, never a read of the whole struct). `value` is its
+    /// attribute, which the elaborator folds per instance;
+    /// `literal_target` is [`DecidedOp::ParamConstant`]'s. It has no value
+    /// operand: `applications` are the outermost lifted applications under
+    /// the syntax it replaced, whose thunks `value` applies (MIR lifts
+    /// them; it never lowers them as values), as [`Self::TypeValue`]'s
+    /// are.
+    ParamConstant {
+        value: mojito_types::param_expr::ParamExpr,
+        literal_target: Option<Ty>,
         applications: Vec<CheckedNodeId>,
     },
     /// A prefix operator, how its result returns, and the dunder it
@@ -2218,6 +2243,7 @@ impl CheckedOp {
             | Self::IsRunInComptimeInterpreter
             | Self::Identifier(..)
             | Self::TypeValue { .. }
+            | Self::ParamConstant { .. }
             | Self::Lambda { .. } => {}
             Self::Prefix(_, value, ..)
             | Self::Transfer { value, .. }
@@ -2348,7 +2374,9 @@ impl CheckedOp {
     fn reached(&self) -> Vec<CheckedNodeId> {
         let mut nodes = Vec::new();
         match self {
-            Self::TypeValue { applications, .. } => nodes.extend(applications),
+            Self::TypeValue { applications, .. } | Self::ParamConstant { applications, .. } => {
+                nodes.extend(applications);
+            }
             Self::Call {
                 param_args,
                 args,
@@ -2424,6 +2452,15 @@ impl CheckedOp {
             | Self::Identifier(..) => self.clone(),
             Self::TypeValue { ty, applications } => Self::TypeValue {
                 ty: ty.clone(),
+                applications: values(map, applications),
+            },
+            Self::ParamConstant {
+                value,
+                literal_target,
+                applications,
+            } => Self::ParamConstant {
+                value: value.clone(),
+                literal_target: literal_target.clone(),
                 applications: values(map, applications),
             },
             Self::Prefix(op, value, result, selected) => {
@@ -6638,6 +6675,9 @@ pub(crate) fn spelled_construction(
     facts: &NodeFacts,
 ) -> Option<(CheckedNodeId, Option<SemanticAdjustment>)> {
     let construction = facts.spelled_construction?;
+    if facts.param_constant().is_some() {
+        return None;
+    }
     match facts.adjustment.as_deref() {
         None => Some((construction, None)),
         Some(SemanticAdjustment::ComptimeApplication {
@@ -7251,6 +7291,47 @@ impl NodeFacts {
         self.materialized_temporary
             .as_ref()
             .map(|temporary| temporary.owner)
+    }
+
+    /// The compile-time value the occurrence reads as a run-time value,
+    /// and its literal target ([`DecidedOp::ParamConstant`]).
+    pub fn param_constant(&self) -> Option<(&mojito_types::param_expr::ParamExpr, Option<&Ty>)> {
+        match self.operation.as_deref() {
+            Some(DecidedOp::ParamConstant {
+                value,
+                literal_target,
+            }) => Some((value, literal_target.as_ref())),
+            _ => None,
+        }
+    }
+
+    /// [`Self::param_constant`], to rewrite in place.
+    pub fn param_constant_mut(
+        &mut self,
+    ) -> Option<(&mut mojito_types::param_expr::ParamExpr, &mut Option<Ty>)> {
+        match self.operation.as_deref_mut() {
+            Some(DecidedOp::ParamConstant {
+                value,
+                literal_target,
+            }) => Some((value, literal_target)),
+            _ => None,
+        }
+    }
+
+    /// Whether the occurrence holds an operation record: its adjustment,
+    /// or the compile-time value it reads ([`Self::param_constant`]).
+    pub fn has_operation_record(&self) -> bool {
+        self.adjustment.is_some() || self.param_constant().is_some()
+    }
+
+    /// Clear the occurrence's one operation record: its adjustment, and
+    /// the compile-time value it reads ([`Self::param_constant`]), which a
+    /// later record of the occurrence replaces.
+    pub fn clear_operation_record(&mut self) {
+        self.adjustment = None;
+        if self.param_constant().is_some() {
+            self.operation = None;
+        }
     }
 
     /// The target the check materializes the occurrence's literal to.
