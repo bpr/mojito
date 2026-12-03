@@ -1751,28 +1751,25 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
 - [ ] **R2821 A construction records the `mut=` argument its lent
   reference implies, not the instance its expected type fixes**
 
-  `V(self)` passed where `V[ImmOrigin(origin_of(self))]` is expected, over
-  `struct V[mut: Bool, //, origin: Origin[mut=mut]]` with `__init__(out
-  self, ref[Self.origin] s: S)`, inside `def it(ref self)`, fails
-  elaboration ("argument 0 of 'It.__init__$mono' has type V$mono$Vtrue,
-  declared V$mono$Vfalse"), where the pin prints the value.
-  - The check types the argument at the expected instance, but the
-    construction's recorded `instantiated_args` hold `$self_is_mut` and
+  `GraphemeSliceIter[ImmOrigin(origin_of(self))](StringSpan(self))` inside
+  `String.__iter__(ref self)` fails elaboration ("argument 0 of
+  'GraphemeSliceIter.__init__$mono' has type StringSpan$mono$Vtrue,
+  declared StringSpan$mono$Vfalse"), where the pin builds the iterator.
+  - The check types the argument at the expected immutable instance, but
+    the construction's recorded `instantiated_args` hold `$self_is_mut` and
     `origin_of(self)`, the binding its `ref` argument lends
     (`Checker::{declared_call_arguments, bind_constructed_origins}`,
     `checker/origins/construct.rs`, `checker/declarations.rs`).
-  - The elaborator used to erase `V`'s `mut`, which nothing read; a
-    `ref[Self.origin]` handle now reads it, as upstream's `!lit.ref` does,
-    so the instance keeps it and the two instances disagree.
+  - `StringSpan`'s pointer field reads its `mut`, so the instance keeps it
+    and the two instances disagree; a struct whose `mut` nothing reads has
+    it removed, which hides the fault.
   - Lever: bind the recorded struct prefix to the instance the argument's
     expected type fixes, as `bind_constructed_origins` does for a
     construction's own result.
-  - Probe: the shape above with `S.it` returning `It[ImmOrigin(origin_of(self))](V(self))`
-    over `struct It[origin: ImmOrigin]` holding a `V[Self.origin]`; the
-    pin prints the field it reads.
-  - Probe: `String.__iter__` and its siblings now spell
-    `StringSpan[ImmOrigin(origin_of(self))](self)` to avoid it
-    (`stdlib/std/string.mojo`).
+  - Probe: spell `StringSpan(self)` again in `String.__iter__` and its
+    siblings (`stdlib/std/string.mojo`, which now spell
+    `StringSpan[ImmOrigin(origin_of(self))](self)` to avoid it) and run
+    `assets/ok/string_grapheme_iteration.mojo`.
   - Found while landing R2818 (2026-12-02).
   - Depends on nothing.
   - Model: Fable, Not Planned.

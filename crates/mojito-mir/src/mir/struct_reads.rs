@@ -412,7 +412,7 @@ impl<'d, 'a> StructReads<'d, 'a> {
             TyKind::ComptimeList(item) | TyKind::VariadicPack(item) => {
                 self.member_parts(item, member, visiting)
             }
-            TyKind::Ref(_) | TyKind::Never => Vec::new(),
+            TyKind::Ref(_) | TyKind::KgenPointer { .. } | TyKind::Never => Vec::new(),
             pointer if pointer.is_pointer() => Vec::new(),
             _ if has_no_destructor(ty) => Vec::new(),
             _ => vec![(TyArg::Ty(ty.clone()), Need::Whole)],

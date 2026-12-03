@@ -1304,6 +1304,8 @@ struct Walker<'o, 'a, 'n> {
     nominal: usize,
     /// The name of each struct variant the walk is inside.
     struct_variants: Vec<&'static str>,
+    /// The name of each struct the walk is inside.
+    records: Vec<&'static str>,
     /// Which arguments the application whose function the walk last visited
     /// passes for binders that lifted body kept, when it is one an owner's.
     lifted_arguments: Option<LayoutReads>,
@@ -1373,6 +1375,7 @@ impl<'o, 'a, 'n> Walker<'o, 'a, 'n> {
             unread: 0,
             nominal: 0,
             struct_variants: Vec::new(),
+            records: Vec::new(),
             lifted_arguments: None,
             nested,
             callees: None,
@@ -1814,6 +1817,7 @@ impl<'o, 'a, 'n> Walker<'o, 'a, 'n> {
         let variants = self.variants.len();
         let sequences = self.sequences.len();
         let struct_variants = self.struct_variants.len();
+        let records = self.records.len();
         let (unread, nominal) = (self.unread, self.nominal);
         if let Err(Unwalkable(opaque)) = value.serialize(&mut *self) {
             self.reads_all |= opaque;
@@ -1822,6 +1826,7 @@ impl<'o, 'a, 'n> Walker<'o, 'a, 'n> {
         self.variants.truncate(variants);
         self.sequences.truncate(sequences);
         self.struct_variants.truncate(struct_variants);
+        self.records.truncate(records);
         (self.unread, self.nominal) = (unread, nominal);
     }
 
@@ -1933,6 +1938,25 @@ impl<'o, 'a, 'n> Walker<'o, 'a, 'n> {
                 .map(|(position, _)| position)
                 .collect(),
         ))
+    }
+
+    /// Walk the field `key` of the record `record`: a reference's
+    /// `mutability` (a `!lit.ref`'s, a reference pack's, a closure storage
+    /// field's) is no read of the `mut=` binder it names, as its origin is
+    /// none, since both erase from the layout.
+    fn mutability_field<T: Serialize + ?Sized>(
+        &mut self,
+        record: Option<&str>,
+        key: &str,
+        value: &T,
+    ) {
+        let unread = usize::from(
+            key == "mutability"
+                && matches!(record, Some("RefTy" | "LitRefPack" | "StorageReference")),
+        );
+        self.unread += unread;
+        self.visit(value);
+        self.unread -= unread;
     }
 
     fn element<T: Serialize + ?Sized>(&mut self, value: &T) {
@@ -2165,7 +2189,8 @@ impl ser::Serializer for &mut Walker<'_, '_, '_> {
         Ok(self.compound())
     }
 
-    fn serialize_struct(self, _: &'static str, _: usize) -> Result<Self, Unwalkable> {
+    fn serialize_struct(self, name: &'static str, _: usize) -> Result<Self, Unwalkable> {
+        self.records.push(name);
         Ok(self.compound())
     }
 
@@ -2290,14 +2315,16 @@ impl ser::SerializeStruct for &mut Walker<'_, '_, '_> {
 
     fn serialize_field<T: Serialize + ?Sized>(
         &mut self,
-        _: &'static str,
+        key: &'static str,
         value: &T,
     ) -> Result<(), Unwalkable> {
-        self.visit(value);
+        let record = self.records.last().copied();
+        self.mutability_field(record, key, value);
         Ok(())
     }
 
     fn end(self) -> Result<(), Unwalkable> {
+        self.records.pop();
         self.leaf = Leaf::Other;
         Ok(())
     }
@@ -2321,7 +2348,8 @@ impl ser::SerializeStructVariant for &mut Walker<'_, '_, '_> {
                 _ => {}
             }
         }
-        self.visit(value);
+        let record = self.struct_variants.last().copied();
+        self.mutability_field(record, key, value);
         Ok(())
     }
 
