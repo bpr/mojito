@@ -1172,6 +1172,7 @@ pub(super) mod tests {
             }],
             traits: Vec::new(),
             imported: None,
+            collectors: crate::mir::variadics::CollectorParams::default(),
         }
     }
 

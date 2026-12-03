@@ -2723,7 +2723,7 @@ impl Checker {
             let mut pty = declare_existential(resolved?, owner, &mut declared)?;
             pty = match p.kind {
                 mojito_ast::ast::ParamKind::Variadic => {
-                    mojito_types::types::variadic_collector_type(pty, p.convention)
+                    self.variadic_collector_ty(pty, p.convention)
                 }
                 mojito_ast::ast::ParamKind::KwVariadic => {
                     self.kwargs_collector_ty(pty, &format!("keyword collector '{}'", p.name))?

@@ -3033,6 +3033,25 @@ impl Checker {
         Ok(())
     }
 
+    /// The type a positional collector of `element`s binds in its callee's
+    /// body ([`mojito_types::types::variadic_collector_type`]), over the
+    /// declared lists of `VariadicList` and `VariadicPack`.
+    fn variadic_collector_ty(&self, element: Ty, convention: Option<ArgConvention>) -> Ty {
+        let params = |item: LangItem| {
+            self.structs
+                .get(item.linked())
+                .map_or(&[][..], |info| info.params.as_slice())
+        };
+        mojito_types::types::variadic_collector_type(
+            mojito_types::types::CollectorDecls {
+                list: params(LangItem::VariadicList),
+                pack: params(LangItem::VariadicPack),
+            },
+            element,
+            convention,
+        )
+    }
+
     /// Compiler-generated keyword collectors use the bundled self-hosted
     /// `StringDict`. Its current `List`/`DictEntry` implementation is copy-based,
     /// so accept only element types that it can store without duplicating a

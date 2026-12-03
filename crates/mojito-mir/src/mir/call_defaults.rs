@@ -479,6 +479,7 @@ fn fill_call(
     build_collector(
         &mut site,
         &shape,
+        caller.declarations,
         function,
         location.as_ref(),
         prelude,
@@ -1070,6 +1071,7 @@ fn keyword_collector_type(
 fn build_collector(
     site: &mut Site,
     shape: &CallShape<'_>,
+    declarations: &MirDeclarations,
     function: &mut MirFunction,
     location: Option<&SourceSpan>,
     prelude: &mut Vec<MirInstr>,
@@ -1147,6 +1149,7 @@ fn build_collector(
             .collect();
         let built = build_variadic_list(
             &mut CallFrame { function, location },
+            declarations.list_decls(),
             &element,
             owned,
             elements,
@@ -1162,6 +1165,7 @@ fn build_collector(
         };
         let mutable = shape.variadic_convention == Some(ArgConvention::Mut);
         let pack_ty = mojito_types::types::bound_variadic_pack_type(
+            declarations.collector_decls().pack,
             element,
             &element_types,
             mutable,

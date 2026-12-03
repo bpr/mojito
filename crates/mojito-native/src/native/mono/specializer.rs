@@ -92,6 +92,7 @@ impl<'a> Specializer<'a> {
     pub(super) const fn construction_decls(&self) -> ConstructionDecls<'_, 'a> {
         ConstructionDecls {
             functions: &self.declarations,
+            structs: &self.structs,
         }
     }
 
@@ -141,6 +142,7 @@ impl<'a> Specializer<'a> {
                 functions: self.output_function_decls,
                 traits: self.source.declarations.traits.clone(),
                 imported: None,
+                collectors: mojito_mir::mir::variadics::CollectorParams::default(),
             },
             invariant_errors: self.source.invariant_errors.clone(),
         };
@@ -2047,6 +2049,7 @@ impl<'a> Specializer<'a> {
                     .collect(),
                 traits: self.source.declarations.traits.clone(),
                 imported: None,
+                collectors: mojito_mir::mir::variadics::CollectorParams::default(),
             },
             invariant_errors: Vec::new(),
         };

@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The `VariadicList` a homogeneous `*args` call builds, the
+  `VariadicPack` a heterogeneous one builds, and the list constructor's
+  compile-time application are now spelled over the structs' and the
+  constructor's declared parameter lists, binder by binder, instead of a
+  fixed argument list. A binder the declaration gains, such as an
+  implicit `_mlir_origin`, is filled from its sibling origin, so the calls
+  still verify; with a fixed list every `*args` call in the library
+  carried one argument too few (R2815).
+
 - A parameter leaving unbound the origin of a struct whose origin binder
   is spelled with its raw sibling (`o: Origin[mut=m, _mlir_origin=r]`),
   such as `s: MySpan[Int, _]`, now checks and runs, as at the pin; it

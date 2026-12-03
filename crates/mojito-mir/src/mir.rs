@@ -308,6 +308,11 @@ pub struct MirDeclarations {
     /// The imported package's declarations, attached by
     /// [`link::link_declarations`].
     pub imported: Option<link::ImportedDeclarations>,
+    /// The declared lists of the collectors a body binds, which lowering
+    /// spells a `*xs` parameter's body type over before the package links;
+    /// a phase after the link reads them through
+    /// [`Self::collector_decls`].
+    pub collectors: variadics::CollectorParams,
 }
 
 impl MirDeclarations {
@@ -325,6 +330,33 @@ impl MirDeclarations {
             .iter()
             .find(|declaration| declaration.name == name)
             .or_else(|| self.imported.as_ref()?.structure(name))
+    }
+
+    /// The declared lists of `VariadicList` and `VariadicPack`, which a
+    /// collector's type is spelled over.
+    pub fn collector_decls(&self) -> mojito_types::types::CollectorDecls<'_> {
+        mojito_types::types::CollectorDecls {
+            list: self.struct_params(LangItem::VariadicList.linked()),
+            pack: self.struct_params(LangItem::VariadicPack.linked()),
+        }
+    }
+
+    /// The declared lists a `VariadicList`'s construction is spelled over:
+    /// the struct's and its `@implicit` constructor's.
+    pub fn list_decls(&self) -> variadics::ListDecls<'_> {
+        variadics::ListDecls {
+            list: self.struct_params(LangItem::VariadicList.linked()),
+            constructor: self
+                .function(mojito_ast::lang_items::LangMethod::VariadicListInit.symbol())
+                .map_or(&[][..], |declaration| declaration.param_decls.as_slice()),
+        }
+    }
+
+    /// The compile-time parameters the struct `name` declares, none for an
+    /// undeclared one.
+    pub fn struct_params(&self, name: &str) -> &[ParamDecl] {
+        self.structure(name)
+            .map_or(&[][..], |declaration| declaration.param_decls.as_slice())
     }
 
     /// The symbol of the lifecycle member `member` (`__deinit__`,
@@ -994,6 +1026,7 @@ impl MirDeclarations {
             functions: self.functions.clone(),
             traits: self.traits.clone(),
             imported: None,
+            collectors: self.collectors.clone(),
         };
         if let Some(imported) = &self.imported {
             imported.materialize_into(&mut declarations);
@@ -1403,7 +1436,12 @@ pub fn lower_package_unit(
         lowering,
         unit.program(),
         &mut functions,
-        &mut MirDeclarations::default(),
+        &mut MirDeclarations {
+            collectors: variadics::CollectorParams::of(|name| {
+                Some(declarations.struct_params(name)).filter(|params| !params.is_empty())
+            }),
+            ..MirDeclarations::default()
+        },
         &mut invariant_errors,
     );
     fill_omitted_arguments(&mut functions, declarations, &mut invariant_errors);
@@ -1567,6 +1605,12 @@ fn lower_program(
         .structs
         .extend(inflated_function_declarations(checked));
     declarations.decide_register_passability();
+    declarations.collectors = variadics::CollectorParams::of(|name| {
+        declarations
+            .structure(name)
+            .or_else(|| package?.structure(name))
+            .map(|declaration| declaration.param_decls.as_slice())
+    });
     let units = checked.lowering_units();
     let mut ranges = Vec::with_capacity(units.len());
     let mut lowered = |unit, functions: &mut Vec<_>, declarations: &mut _, errors: &mut _| {
@@ -2356,6 +2400,7 @@ fn lower_function(
                     &format!("parameter '{}' of function '{name}'", p.name),
                     invariant_errors,
                 ),
+                declarations.collectors.decls(),
             )
         })
         .collect();
@@ -2719,6 +2764,7 @@ fn lower_struct_member<P: DeclaredParam>(
                 &format!("parameter '{}' of method '{source_mangled}'", p.name()),
                 invariant_errors,
             ),
+            declarations.collectors.decls(),
         )
     }));
     owned.extend(caller_params().map(|(_, p)| is_owned(&p.convention())));
@@ -5297,10 +5343,14 @@ fn runtime_variadic_index<P: DeclaredParam>(params: &[P], marker: Option<usize>)
 /// single aggregate in the callee
 /// ([`mojito_types::types::variadic_collector_type`] for a positional one,
 /// the owning `StringDict` for a keyword one).
-fn body_parameter_ty<P: DeclaredParam>(parameter: &P, ty: Ty) -> Ty {
+fn body_parameter_ty<P: DeclaredParam>(
+    parameter: &P,
+    ty: Ty,
+    collectors: mojito_types::types::CollectorDecls<'_>,
+) -> Ty {
     match (parameter.kind(), ty.kind()) {
         (ParamKind::Variadic, _) => {
-            mojito_types::types::variadic_collector_type(ty, parameter.convention())
+            mojito_types::types::variadic_collector_type(collectors, ty, parameter.convention())
         }
         (ParamKind::KwVariadic, _) => TyKind::Struct(
             SymbolRef::from(LangItem::StringDict),

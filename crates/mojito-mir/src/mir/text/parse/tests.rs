@@ -2278,6 +2278,7 @@ fn declaration_metadata_reprints_byte_identically() {
         functions: vec![add, other],
         traits: metadata_traits(),
         imported: None,
+        collectors: crate::mir::variadics::CollectorParams::default(),
     };
     assert_reprints(&program);
 }

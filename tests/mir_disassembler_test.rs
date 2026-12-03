@@ -240,6 +240,7 @@ fn metadata_program() -> MirProgram {
         }],
         traits: Vec::new(),
         imported: None,
+        collectors: mojito::mir::variadics::CollectorParams::default(),
     };
     program
 }

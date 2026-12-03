@@ -34,7 +34,7 @@ use mojito_ast::lang_items::LangMethod;
 use mojito_hir::hir::VarId;
 use mojito_types::ct::CtValue;
 use mojito_types::origin::{Mutability, Origin, RefTy};
-use mojito_types::types::{Ty, TyArg, TyKind, variadic_list_type};
+use mojito_types::types::{CollectorDecls, ParamDecl, Ty, TyArg, TyKind, variadic_list_type};
 
 /// One element of the list a call builds.
 pub enum ListElement {
@@ -45,6 +45,48 @@ pub enum ListElement {
     Borrowed { pointer: Reg, roots: Vec<VarId> },
     /// A value the call holds, bound to a fresh slot of the caller's.
     Value(Reg),
+}
+
+/// The declared lists a list's construction is spelled over:
+/// `VariadicList`'s, its instance's, and its `@implicit` constructor's
+/// whole list, the constructor's application's.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ListDecls<'a> {
+    pub list: &'a [ParamDecl],
+    pub constructor: &'a [ParamDecl],
+}
+
+/// The declared lists of the collectors a body binds, `VariadicList`'s and
+/// `VariadicPack`'s, which a body's lowering holds while the package
+/// declaring them is not yet linked.
+#[derive(Debug, Clone, Default)]
+pub struct CollectorParams {
+    list: Vec<ParamDecl>,
+    pack: Vec<ParamDecl>,
+}
+
+impl CollectorParams {
+    /// The lists `structure` gives the two structs, none for one it does
+    /// not declare.
+    pub fn of<'a>(structure: impl Fn(&str) -> Option<&'a [ParamDecl]>) -> Self {
+        let params = |item: mojito_ast::lang_items::LangItem| {
+            structure(item.linked())
+                .map(<[ParamDecl]>::to_vec)
+                .unwrap_or_default()
+        };
+        Self {
+            list: params(mojito_ast::lang_items::LangItem::VariadicList),
+            pack: params(mojito_ast::lang_items::LangItem::VariadicPack),
+        }
+    }
+
+    /// The lists, borrowed.
+    pub fn decls(&self) -> CollectorDecls<'_> {
+        CollectorDecls {
+            list: &self.list,
+            pack: &self.pack,
+        }
+    }
 }
 
 /// The register and slot tables a list's construction extends.
@@ -95,7 +137,8 @@ pub const fn element_origin(mutable: bool) -> Origin {
 }
 
 /// The `VariadicList[element, owned]` over `elements`, in order, its
-/// `origin` the element references' ([`element_origin`]).
+/// `origin` the element references' ([`element_origin`]), spelled over
+/// `decls`.
 ///
 /// It is built as the call builds it ([`VariadicListConstruction`]): the
 /// element references' `!pop.array<size, …>`, empty for an empty call, in
@@ -107,6 +150,7 @@ pub const fn element_origin(mutable: bool) -> Origin {
 /// When the elements outnumber an `Int`.
 pub fn build_variadic_list(
     tables: &mut impl FrameTables,
+    decls: ListDecls<'_>,
     element: &Ty,
     owned: bool,
     elements: Vec<ListElement>,
@@ -173,6 +217,7 @@ pub fn build_variadic_list(
         place: MirPlace::root(array_slot, Some(array_ty)),
     });
     let list = tables.fresh_register(variadic_list_type(
+        decls.list,
         element.clone(),
         owned,
         owned,
@@ -186,20 +231,28 @@ pub fn build_variadic_list(
         capture_accesses: Vec::new(),
         param_arg_regs: Vec::new(),
         receiver: None,
-        // The constructor's whole declared list: the list's
-        // `elt_is_mutable`, `origin` (the element references'), `element_type`,
-        // and `is_owned`, then its own `size` and the array's
-        // `container_origin`.
-        instantiated_args: vec![
-            TyArg::value(CtValue::Bool(owned)),
-            TyArg::Origin(origin),
-            TyArg::Ty(element.clone()),
-            TyArg::value(CtValue::Bool(owned)),
-            TyArg::value(CtValue::Index(
-                i64::try_from(length).expect("a call's argument count fits an Int"),
-            )),
-            TyArg::Origin(Origin::Untracked { mutable: false }),
-        ],
+        // The constructor's whole declared list: the list's binders, its
+        // `origin` the element references', then its own `size` and the
+        // array's `container_origin`.
+        instantiated_args: ParamDecl::apply_named(
+            decls.constructor,
+            &[
+                ("elt_is_mutable", TyArg::value(CtValue::Bool(owned))),
+                ("origin", TyArg::Origin(origin)),
+                ("element_type", TyArg::Ty(element.clone())),
+                ("is_owned", TyArg::value(CtValue::Bool(owned))),
+                (
+                    "size",
+                    TyArg::value(CtValue::Index(
+                        i64::try_from(length).expect("a call's argument count fits an Int"),
+                    )),
+                ),
+                (
+                    "container_origin",
+                    TyArg::Origin(Origin::Untracked { mutable: false }),
+                ),
+            ],
+        ),
         spread: None,
     });
     let ended = ended

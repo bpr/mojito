@@ -1480,7 +1480,7 @@ fn lower_nested_node(
                 p.name
             )
         });
-        body_parameter_ty(p, ty)
+        body_parameter_ty(p, ty, declarations.collectors.decls())
     }));
     // A lifted invocation only borrows its storage or its captures; it
     // must neither destroy nor duplicate them on each call.

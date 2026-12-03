@@ -11322,26 +11322,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2815 `VariadicList` and `VariadicPack` applications the MIR
-  builds spell a fixed argument list, not the declared one**
-
-  `build_variadic_list` (`mir/variadics.rs`) writes `VariadicList.__init__`'s
-  compile-time arguments as six literals, and `variadic_list_type` and the
-  `VariadicPack` builder (`mojito-types/src/types.rs`) build the instance
-  by position, so neither follows the declaration when its list changes.
-  - Once R2816 declares the implicit `_mlir_origin` binders, the struct's
-    `origin` and the constructor's `container_origin: ImmOrigin` each gain
-    one, and the call carries 6 of 7 arguments ("call of
-    'VariadicList.__init__' carries 6 of its 7 compile-time arguments").
-  - Lever: build both from the declared list with
-    `ParamDecl::place_origins`, as `static_string_ty` (`checker/reflection.rs`)
-    now builds `StaticString`.
-  - Probe: R2816's prototype with `VariadicList` and `VariadicPack` not
-    exempted; every `*args` call in the library fails MIR verification.
-  - Found while landing R2371's checker half (2026-12-02).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2816 A binder typed by an `Origin` with an unbound `_mlir_origin`
   declares no implicit `_mlir_origin` binder**
 
@@ -11360,9 +11340,12 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     path does, and give an argument's `$origin_x` binder its own raw
     binder the same way.
   - With that, the library packages and the probes below print the pin's
-    lines once `Pointer`, `VariadicList`, and `VariadicPack` are exempted
-    and `ParamDecl::self_arguments` holds a raw binder at its sibling's
-    origin. Without that last step, a pattern's derived raw slot and
+    lines once `Pointer` is exempted and `ParamDecl::self_arguments` holds
+    a raw binder at its sibling's origin. `VariadicList` and `VariadicPack`
+    need no exemption: their instances and the list constructor's
+    application are built over the declared lists
+    (`ParamDecl::apply_named`), which a raw binder spelled into them
+    already follows. Without that last step, a pattern's derived raw slot and
     `Self`'s own raw binder bind one origin binder twice ("arguments bind
     conflicting origins for parameter 'iterable_origin'", `_SpanIter`).
   - Every MIR golden and snapshot that spells a `Span`, `StringSpan`, or

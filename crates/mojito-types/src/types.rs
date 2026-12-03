@@ -2719,14 +2719,30 @@ pub fn uninit_storage_element(ty: &Ty) -> Option<&Ty> {
     Some(element)
 }
 
-/// `VariadicList[elt_is_mutable, origin, element, is_owned]`, a `*xs:
-/// element` collector's type in its callee's body.
+/// The declared compile-time parameter lists of the collectors a `*xs`
+/// parameter binds in its callee's body.
+///
+/// Each is its struct's whole list: an instance of either is built over
+/// it, binder by binder, so it follows the declaration as upstream's does
+/// when it builds a lang item's instance.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CollectorDecls<'a> {
+    /// `VariadicList`'s.
+    pub list: &'a [ParamDecl],
+    /// `VariadicPack`'s.
+    pub pack: &'a [ParamDecl],
+}
+
+/// `VariadicList[elt_is_mutable, origin, element_type, is_owned]` over
+/// `decls`, the struct's declared list, a `*xs: element` collector's type
+/// in its callee's body.
 ///
 /// It is owned for a `var` collector, and its infer-only `origin`
-/// parameter, in place before `element`, holds `origin`: the callable's
-/// implicit pack origin in the body, mutable (`elt_is_mutable`) for a
-/// `var` or `mut` collector, as upstream's.
+/// parameter holds `origin`: the callable's implicit pack origin in the
+/// body, mutable (`elt_is_mutable`) for a `var` or `mut` collector, as
+/// upstream's.
 pub fn variadic_list_type(
+    decls: &[ParamDecl],
     element: Ty,
     mutable: bool,
     is_owned: bool,
@@ -2734,38 +2750,42 @@ pub fn variadic_list_type(
 ) -> Ty {
     TyKind::Struct(
         SymbolRef::from(LangItem::VariadicList),
-        vec![
-            TyArg::value(CtValue::Bool(mutable)),
-            TyArg::Origin(origin),
-            TyArg::Ty(element),
-            TyArg::value(CtValue::Bool(is_owned)),
-        ],
+        ParamDecl::apply_named(
+            decls,
+            &[
+                ("elt_is_mutable", TyArg::value(CtValue::Bool(mutable))),
+                ("origin", TyArg::Origin(origin)),
+                ("element_type", TyArg::Ty(element)),
+                ("is_owned", TyArg::value(CtValue::Bool(is_owned))),
+            ],
+        ),
     )
     .into()
 }
 
 /// `VariadicPack[origin=origin, element_trait=trait, is_owned, *Ts]` over
-/// the type pack `pack` (`*Ts`), a `read` heterogeneous collector's type in
-/// its body.
+/// `decls`, the struct's declared list, and the type pack `pack` (`*Ts`),
+/// a `read` heterogeneous collector's type in its body.
 ///
 /// It is spelled as the checker resolves that spelling: the struct's
 /// infer-only `origin` parameter holding `origin`, the infer-only element
 /// trait and pack list, the ownership flag, and the pack's zero-sized
-/// `TypeList` binder. The trait is the pack
-/// binder's bound.
+/// `TypeList` binder. The trait is the pack binder's bound.
 pub fn variadic_pack_type(
+    decls: &[ParamDecl],
     pack: Ty,
     mutable: bool,
     is_owned: bool,
     origin: crate::origin::Origin,
 ) -> Ty {
     let traits = pack_traits(&pack);
-    variadic_pack_over(traits, TyArg::Ty(pack), mutable, is_owned, origin)
+    variadic_pack_over(decls, traits, TyArg::Ty(pack), (mutable, is_owned), origin)
 }
 
 /// [`variadic_pack_type`] with the pack `pack` bound to `elements`, the
 /// list an instance's arguments hold in its place.
 pub fn bound_variadic_pack_type(
+    decls: &[ParamDecl],
     pack: &Ty,
     elements: &[Ty],
     mutable: bool,
@@ -2773,10 +2793,10 @@ pub fn bound_variadic_pack_type(
     origin: crate::origin::Origin,
 ) -> Ty {
     variadic_pack_over(
+        decls,
         pack_traits(pack),
         TyArg::type_list(elements.to_vec()),
-        mutable,
-        is_owned,
+        (mutable, is_owned),
         origin,
     )
 }
@@ -2843,7 +2863,11 @@ pub fn collector_pack_spread(ty: &Ty) -> Option<&Ty> {
 /// (`$pack`); and a homogeneous one upstream's `VariadicList[origin,
 /// element, is_owned]` over the same pack origin, owned for a `var`
 /// collector.
-pub fn variadic_collector_type(element: Ty, convention: Option<ArgConvention>) -> Ty {
+pub fn variadic_collector_type(
+    decls: CollectorDecls<'_>,
+    element: Ty,
+    convention: Option<ArgConvention>,
+) -> Ty {
     let owned = matches!(convention, Some(ArgConvention::Var));
     let mutable = matches!(convention, Some(ArgConvention::Var | ArgConvention::Mut));
     let heterogeneous = matches!(element.kind(), TyKind::RuntimePack(_))
@@ -2851,12 +2875,14 @@ pub fn variadic_collector_type(element: Ty, convention: Option<ArgConvention>) -
     let origin = crate::origin::Origin::Param(crate::origin::OriginParamId::pack_binder());
     match element.kind() {
         TyKind::RuntimePack(elements) if !owned => {
-            bound_variadic_pack_type(&element, elements, mutable, false, origin)
+            bound_variadic_pack_type(decls.pack, &element, elements, mutable, false, origin)
         }
-        _ if heterogeneous && !owned => variadic_pack_type(element, mutable, false, origin),
+        _ if heterogeneous && !owned => {
+            variadic_pack_type(decls.pack, element, mutable, false, origin)
+        }
         TyKind::RuntimePack(elements) => TyKind::Tuple(elements.clone()).into(),
         _ if heterogeneous => TyKind::VariadicPack(element).into(),
-        _ => variadic_list_type(element, mutable, owned, origin),
+        _ => variadic_list_type(decls.list, element, mutable, owned, origin),
     }
 }
 
@@ -4363,6 +4389,36 @@ impl ParamDecl {
         origins: impl IntoIterator<Item = crate::origin::Origin>,
     ) -> Vec<TyArg> {
         Self::place_origins_with(decls, view, origins, Self::static_mutability_slot)
+    }
+
+    /// The application of `decls`, a declaration's whole list, that binds
+    /// each binder `named` names (by its spelled name, a pack's without its
+    /// `*`) to the argument paired with it, each raw `_mlir_origin` binder
+    /// to the origin its sibling takes ([`Self::place_raw_origins`]), any
+    /// other origin binder to [`Origin::Unbound`](crate::origin::Origin::Unbound),
+    /// and any other binder to its own reference ([`TyArg::deferred`]): what
+    /// the compiler spells when it builds an instance of a declaration it
+    /// knows by its binders' names, so the instance follows the declared
+    /// list, implicit binders included.
+    pub fn apply_named(decls: &[Self], named: &[(&str, TyArg)]) -> Vec<TyArg> {
+        let mut arguments: Vec<TyArg> = decls
+            .iter()
+            .map(|decl| {
+                let name = decl.name().trim_start_matches('*');
+                named
+                    .iter()
+                    .find(|(binder, _)| *binder == name)
+                    .map_or_else(
+                        || match decl {
+                            Self::Origin { .. } => TyArg::Origin(crate::origin::Origin::Unbound),
+                            _ => TyArg::deferred(decl),
+                        },
+                        |(_, argument)| argument.clone(),
+                    )
+            })
+            .collect();
+        Self::place_raw_origins(decls, &mut arguments);
+        arguments
     }
 
     /// The value an origin's `mut=` binder `decl` holds in an instance whose
@@ -10662,26 +10718,30 @@ fn bind_reowned(bindings: &mut ParamBindings, decl: &ParamDecl, reowned: &ParamR
     }
 }
 
-/// The `VariadicPack` with the element trait `traits` over `pack`, the
-/// pack's argument, whose `origin` slot holds `origin`, mutable
-/// (`elt_is_mutable`) for a `var` or `mut` collector.
+/// The `VariadicPack` over `decls` with the element trait `traits` over
+/// `pack`, the pack's argument, whose `origin` slot holds `origin`,
+/// mutable (`elt_is_mutable`) for a `var` or `mut` collector, and owned as
+/// `is_owned` says.
 fn variadic_pack_over(
+    decls: &[ParamDecl],
     traits: Vec<String>,
     pack: TyArg,
-    mutable: bool,
-    is_owned: bool,
+    (mutable, is_owned): (bool, bool),
     origin: crate::origin::Origin,
 ) -> Ty {
     TyKind::Struct(
         SymbolRef::from(LangItem::VariadicPack),
-        vec![
-            TyArg::value(CtValue::Bool(mutable)),
-            TyArg::Origin(origin),
-            TyArg::value(CtValue::Trait(traits)),
-            pack,
-            TyArg::value(CtValue::Bool(is_owned)),
-            TyArg::value(ParamDecl::type_list_value()),
-        ],
+        ParamDecl::apply_named(
+            decls,
+            &[
+                ("elt_is_mutable", TyArg::value(CtValue::Bool(mutable))),
+                ("origin", TyArg::Origin(origin)),
+                ("element_trait", TyArg::value(CtValue::Trait(traits))),
+                ("Ts.values", pack),
+                ("is_owned", TyArg::value(CtValue::Bool(is_owned))),
+                ("Ts", TyArg::value(ParamDecl::type_list_value())),
+            ],
+        ),
     )
     .into()
 }
@@ -12082,18 +12142,88 @@ mod variadic_pack_origin_tests {
     use super::*;
     use crate::origin::{Origin, OriginParamId};
 
+    /// `VariadicPack[elt_is_mutable: Bool, origin:
+    /// Origin[mut=elt_is_mutable], element_trait, //, is_owned: Bool, *Ts:
+    /// element_trait]`'s declared list, with a raw `_mlir_origin` binder
+    /// ahead of `origin`, as an implicit one is declared.
+    fn pack_decls() -> Vec<ParamDecl> {
+        let value = |slot: usize, name: &str, infer_only: bool| ParamDecl::Value {
+            id: ParamId::new("VariadicPack", slot),
+            name: name.to_string(),
+            ty: Ty::bool(),
+            default: None,
+            callable_default: None,
+            infer_only,
+            variadic: false,
+            constraints: Vec::new(),
+        };
+        let mutable = ParamRef {
+            id: ParamId::new("VariadicPack", 1),
+            name: "elt_is_mutable".into(),
+        };
+        let mut decls = vec![
+            ParamDecl::Origin {
+                id: ParamId::new("VariadicPack", 0),
+                name: "$_mlir_origin_origin".into(),
+                origin: OriginParamId(0),
+                mutability: OriginMutability::Binder(mutable.clone()),
+                infer_only: true,
+                lit: true,
+                mlir_origin: None,
+            },
+            value(1, "elt_is_mutable", true),
+            ParamDecl::Origin {
+                id: ParamId::new("VariadicPack", 2),
+                name: "origin".into(),
+                origin: OriginParamId(2),
+                mutability: OriginMutability::Binder(mutable),
+                infer_only: true,
+                lit: false,
+                mlir_origin: Some(OriginParamId(0)),
+            },
+            value(3, "element_trait", true),
+            value(4, "is_owned", false),
+        ];
+        let pack = ParamDecl::Type {
+            id: ParamId::new("VariadicPack", 5),
+            name: "*Ts".to_string(),
+            bounds: Vec::new(),
+            trait_param: None,
+            callable_bound: None,
+            default: None,
+            infer_only: false,
+            variadic: true,
+            constraints: Vec::new(),
+        };
+        ParamDecl::push_type_pack(&mut decls, pack, &TyArg::value(CtValue::Trait(Vec::new())));
+        decls
+    }
+
     #[test]
-    fn a_read_collector_s_pack_carries_the_pack_origin_last() {
+    fn a_read_collector_s_pack_follows_the_declared_list() {
+        let decls = pack_decls();
         let elements = vec![Ty::int(), Ty::bool()];
-        let collector = variadic_collector_type(TyKind::RuntimePack(elements.clone()).into(), None);
+        let collector = variadic_collector_type(
+            CollectorDecls {
+                list: &[],
+                pack: &decls,
+            },
+            TyKind::RuntimePack(elements.clone()).into(),
+            None,
+        );
         let TyKind::Struct(name, arguments) = collector.kind() else {
             panic!("a read collector is a VariadicPack: {collector}");
         };
         assert_eq!(name, LangItem::VariadicPack.linked());
-        assert_eq!(
-            arguments.last(),
-            Some(&TyArg::Origin(Origin::Param(OriginParamId::pack_binder())))
-        );
+        assert_eq!(arguments.len(), decls.len());
+        let pack_origin = TyArg::Origin(Origin::Param(OriginParamId::pack_binder()));
+        let bound = |name: &str| {
+            ParamDecl::aligned_pairs(&decls, arguments)
+                .find(|(decl, _)| decl.name() == name)
+                .map(|(_, argument)| argument.clone())
+        };
+        assert_eq!(bound("origin"), Some(pack_origin.clone()));
+        assert_eq!(bound("$_mlir_origin_origin"), Some(pack_origin));
         assert_eq!(variadic_pack_owned(collector.kind()), Some(false));
         assert_eq!(variadic_pack_elements(collector.kind()), Some(elements));
     }

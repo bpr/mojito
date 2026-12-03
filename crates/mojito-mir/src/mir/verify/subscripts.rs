@@ -503,6 +503,7 @@ pub(super) fn verify_subscript_call(
             }
             let collector = declaration.variadic.clone().map(|variadic| {
                 mojito_types::types::variadic_collector_type(
+                    declarations.collector_decls(),
                     variadic,
                     declaration.variadic_convention,
                 )

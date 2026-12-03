@@ -938,9 +938,10 @@ impl Checker {
             for param in &wrapper.shape.params {
                 let pty = match param.kind {
                     ParamKind::Regular => regular.next().cloned(),
-                    ParamKind::Variadic => signature.variadic.clone().map(|element| {
-                        mojito_types::types::variadic_collector_type(element, param.convention)
-                    }),
+                    ParamKind::Variadic => signature
+                        .variadic
+                        .clone()
+                        .map(|element| self.variadic_collector_ty(element, param.convention)),
                     ParamKind::KwVariadic => signature
                         .kw_variadic
                         .clone()

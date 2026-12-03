@@ -1316,6 +1316,7 @@ mod tests {
                 functions: Vec::new(),
                 traits: Vec::new(),
                 imported: None,
+                collectors: mojito_mir::mir::variadics::CollectorParams::default(),
             },
             invariant_errors: Vec::new(),
         };

@@ -3589,10 +3589,7 @@ impl Checker {
                 for ((param, ty), opaque) in params.iter().zip(&param_tys).zip(&opaque_params) {
                     let bind_ty = match param.kind {
                         mojito_ast::ast::ParamKind::Variadic => {
-                            mojito_types::types::variadic_collector_type(
-                                ty.clone(),
-                                param.convention,
-                            )
+                            self.variadic_collector_ty(ty.clone(), param.convention)
                         }
                         mojito_ast::ast::ParamKind::KwVariadic => self.kwargs_collector_ty(
                             ty.clone(),
@@ -4812,7 +4809,7 @@ impl Checker {
                 }
                 let declared = match parameter.kind {
                     mojito_ast::ast::ParamKind::Variadic => {
-                        mojito_types::types::variadic_collector_type(
+                        self.variadic_collector_ty(
                             resolved.clone(),
                             parameter.convention,
                         )

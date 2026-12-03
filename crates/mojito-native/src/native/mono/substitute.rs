@@ -20,10 +20,12 @@ use mojito_types::types::TyKind;
 use mojito_types::types::{AddressSpaceSlot, ArraySize, FuncTy, VariantIndex};
 
 /// The declarations a reflected field-name list's construction names: the
-/// list-literal initializer ([`array_display_construction`]).
+/// list-literal initializer ([`array_display_construction`]), and the
+/// `VariadicList` it passes.
 #[derive(Clone, Copy)]
 pub(super) struct ConstructionDecls<'d, 'a> {
     pub(super) functions: &'d Catalog<'a, MirFunctionDeclaration>,
+    pub(super) structs: &'d Catalog<'a, MirStructDeclaration>,
 }
 
 impl<'a> ConstructionDecls<'_, 'a> {
@@ -40,6 +42,21 @@ impl<'a> ConstructionDecls<'_, 'a> {
                     )
                 })
         })
+    }
+
+    /// The declared lists the `VariadicList` a list-literal initializer
+    /// takes is built over.
+    fn list_decls(self) -> mojito_mir::mir::variadics::ListDecls<'a> {
+        mojito_mir::mir::variadics::ListDecls {
+            list: self
+                .structs
+                .get(LangItem::VariadicList.linked())
+                .map_or(&[][..], |declaration| declaration.param_decls.as_slice()),
+            constructor: self
+                .functions
+                .get(LangMethod::VariadicListInit.symbol())
+                .map_or(&[][..], |declaration| declaration.param_decls.as_slice()),
+        }
     }
 }
 
@@ -997,6 +1014,7 @@ pub(super) fn array_display_construction(
             instrs.extend(array_literal_construction(
                 dest,
                 (constructor, owned),
+                decls.list_decls(),
                 element,
                 args,
                 length,
@@ -1446,6 +1464,7 @@ fn array_instance_parts(ty: &Ty) -> Option<(&Ty, i64)> {
 fn array_literal_construction(
     dest: Reg,
     (constructor, owned): (&str, bool),
+    list_decls: mojito_mir::mir::variadics::ListDecls<'_>,
     element: &Ty,
     elements: Vec<Reg>,
     length: i64,
@@ -1453,6 +1472,7 @@ fn array_literal_construction(
 ) -> Vec<MirInstr> {
     let built = mojito_mir::mir::variadics::build_variadic_list(
         frame,
+        list_decls,
         element,
         owned,
         elements
