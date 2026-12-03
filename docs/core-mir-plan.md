@@ -255,12 +255,18 @@ bumps the MIR text schema.
   Concrete verification checks its operand and result types against the
   callee's C prototype.
 
-### G4. `Pointer`'s allocation members are library bodies (R2727)
+### G4. `Pointer`'s allocation members are library bodies (R2727, landed)
 
-- Declare `alloc`, `alloc_aligned`, `unsafe_dangling`, and `unsafe_free`
-  as upstream does, as bodies over `external_call` to the runtime's
-  `mjrt_alloc` and `mjrt_free` (`native-core/src/rt_abi.rs:139`, `:151`).
-  The symbols and signatures are unchanged, so no ABI bump is needed.
+- `unsafe_dangling` and `unsafe_free` are declared as upstream declares
+  them. `Pointer` has no `alloc` or `alloc_aligned`, as at the pin:
+  `std.memory.memory` declares upstream's `_malloc` and `_free`, bodies
+  over `external_call` to the runtime's `mjrt_alloc` and `mjrt_free`
+  (`native-core/src/rt_abi.rs`), which `unsafe_alloc`, `alloc`, and
+  `dealloc` call. The symbols and signatures are unchanged, so no ABI
+  bump is needed.
+- The elaborator lays out a generic struct instance from its
+  declaration (`InstanceLayouts`, `native/mono.rs`), so `size_of[T]()`
+  in `unsafe_alloc` folds at every element type (R1732).
 - `free` is withdrawn, as the pin has none (R2444). `unsafe_free` takes
   upstream's signature (R2495).
 - Deletes those names from `POINTER_RULE_MEMBERS`

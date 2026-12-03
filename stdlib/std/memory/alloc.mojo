@@ -8,10 +8,12 @@
 # is the raw-pointer migration spelling of the deprecated layout-less
 # `alloc[T](count)`.
 #
-# The heap primitive is the compiler's static allocation surface, reachable
-# only from bundled standard-library sources; user code allocates through
-# this module. Alignment 0 means the element's natural alignment; the VM
-# validates an explicit alignment when the storage is reserved.
+# Both allocate through `std.memory.memory._malloc`, as upstream's do. A
+# `Layout`'s alignment 0 means the element's natural alignment; the
+# runtime validates an explicit alignment when the storage is reserved.
+
+from std.memory.memory import _free, _malloc
+from std.sys import align_of, size_of
 
 struct Layout[T: AnyType](ImplicitlyCopyable, Movable):
     var _count: Int
@@ -85,30 +87,24 @@ struct Allocation[T: AnyType](Movable, Sized, not Deinitable):
 
 
 def alloc[T: AnyType](layout: Layout[T], /) -> Allocation[T]:
-    var thin = ThinAllocation[T](unsafe_owned_ptr=_RawAlloc[T](layout._count, layout._alignment).ptr)
+    var alignment = layout._alignment
+    if alignment == 0:
+        alignment = align_of[T]()
+    var thin = ThinAllocation[T](
+        unsafe_owned_ptr=unsafe_alloc[T](layout._count, alignment=alignment)
+    )
     return thin^.unsafe_with_layout(layout)
 
 
 def dealloc[T: AnyType](var allocation: Allocation[T], /):
-    var ptr = allocation^.unsafe_leak()
-    ptr.unsafe_free()
+    _free(allocation^.unsafe_leak())
 
 
 @inline(.always)
-def unsafe_alloc[T: AnyType](count: Int, *, alignment: Int = 0) -> Pointer[T, MutUntrackedOrigin]:
-    return _RawAlloc[T](count, alignment).ptr
-
-
-# The single crossing to the compiler's heap primitive, the compiler-private
-# static `Pointer[T, MutUntrackedOrigin].alloc[_aligned]`. A constructor
-# rather than a free helper because an expression-position `Pointer[...]`
-# with a bare generic parameter parses as runtime indexing; `Self.T` in a
-# struct body does not.
-struct _RawAlloc[T: AnyType](Movable):
-    var ptr: Pointer[Self.T, MutUntrackedOrigin]
-
-    def __init__(out self, count: Int, alignment: Int):
-        if alignment == 0:
-            self.ptr = Pointer[Self.T, MutUntrackedOrigin].alloc(count)
-        else:
-            self.ptr = Pointer[Self.T, MutUntrackedOrigin].alloc_aligned(count, alignment)
+def unsafe_alloc[
+    type: AnyType, /
+](count: Int, *, alignment: Int = align_of[type]()) -> Pointer[
+    type, MutUntrackedOrigin
+]:
+    comptime size_of_t = size_of[type]()
+    return _malloc[type](size_of_t * count, alignment=alignment)

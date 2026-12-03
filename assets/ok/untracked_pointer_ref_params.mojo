@@ -12,4 +12,4 @@ def main():
     observe_untracked(p[])
     mutate_unsafe(p[])
     print(p[])
-    p.free()
+    p.unsafe_free()

@@ -16,93 +16,51 @@ pub(super) struct StaticReceiver {
 }
 
 impl Checker {
-    /// Type a static method on a parameterized built-in type. Currently only
-    /// `Pointer[T, origin].unsafe_dangling()` and the compiler-private heap
-    /// primitive `Pointer[T, MutUntrackedOrigin].alloc(count: Int)` (plus
-    /// `alloc_aligned`), reachable only from bundled standard-library
-    /// sources: the pin's `Pointer` declares no static allocation, so user
-    /// code allocates through `std.memory`. A bracket binding no origin is
-    /// the partial application `Pointer[T, _]`: the pin looks the attribute
-    /// up on it first, then fails to infer the parent struct's parameters.
-    pub(in crate::checker) fn infer_static_method(
+    /// The error for a static call through a type application no declared
+    /// static answers. For `Pointer`, a bracket binding no origin is the
+    /// partial application
+    /// `Pointer[T, _]`: the pin looks the attribute up on it first, then
+    /// fails to infer the parent struct's parameters for a static it
+    /// declares.
+    pub(in crate::checker) fn pointer_static_error(
         &self,
-        receiver: &SourceSpan,
         tyname: &str,
         targs: &[mojito_ast::ast::ParamArg],
         method: &str,
-        args: &[Expr],
-    ) -> Result<Ty, TypeError> {
-        let source = receiver.source.as_deref();
+    ) -> TypeError {
         if tyname != LangItem::Pointer.linked() {
-            return Err(TypeError::NoSuchMethod {
+            return TypeError::NoSuchMethod {
                 object_type: format!("{tyname}[…]"),
                 method: method.to_string(),
-            });
+            };
         }
-        let bracket = self.pointer_bracket(targs)?;
+        let bracket = match self.pointer_bracket(targs) {
+            Ok(bracket) => bracket,
+            Err(error) => return error,
+        };
+        let declared_static = self
+            .structs
+            .get(tyname)
+            .and_then(|info| info.methods.get(method))
+            .is_some_and(|sigs| sigs.iter().any(|sig| !sig.has_self));
         if let (Some(element), None) = (&bracket.element, &bracket.origin) {
-            let user_source = source.is_some() && !is_bundled_stdlib_source(source);
-            return Err(match method {
+            return match method {
                 "dangling" => dangling_renamed(),
-                "alloc" | "alloc_aligned" if !user_source => {
-                    uninferred_parent_parameter(method, bracket.mutability)
-                }
-                "unsafe_dangling" => uninferred_parent_parameter(method, bracket.mutability),
+                _ if declared_static => uninferred_parent_parameter(method, bracket.mutability),
                 _ => TypeError::NoTypeAttribute {
                     type_name: format!("{}[{element}, _]", LangItem::Pointer.linked()),
                     attribute: method.to_string(),
                 },
-            });
+            };
         }
-        let (ptr_ty, attributes) = self.pointer_type(targs)?;
-        self.record_declared_attributes(receiver.clone(), &attributes);
-        match method {
-            "alloc" | "alloc_aligned" => {
-                // Sourceless expressions come from the stage-composed test
-                // seam, which retains the primitive; every linked user file
-                // carries its path and must allocate through std.memory.
-                if source.is_some() && !is_bundled_stdlib_source(source) {
-                    return Err(TypeError::NoTypeAttribute {
-                        type_name: ptr_ty.to_string(),
-                        attribute: method.to_string(),
-                    });
-                }
-                let expected = if method == "alloc" { 1 } else { 2 };
-                if args.len() != expected {
-                    return Err(TypeError::ArityMismatch {
-                        name: method.to_string(),
-                        expected,
-                        got: args.len(),
-                    });
-                }
-                for argument in args {
-                    let aty = self.infer(argument)?;
-                    if !self.coerces_by_origins(&aty, &Ty::int()) {
-                        return Err(TypeError::TypeMismatch {
-                            expected: ScalarKind::Int.name().to_string(),
-                            found: aty.to_string(),
-                            context: format!("argument to 'Pointer.{method}'"),
-                        });
-                    }
-                }
-                Ok(ptr_ty)
-            }
-            "unsafe_dangling" => {
-                if !args.is_empty() {
-                    return Err(TypeError::ArityMismatch {
-                        name: method.to_string(),
-                        expected: 0,
-                        got: args.len(),
-                    });
-                }
-                Ok(ptr_ty)
-            }
+        match (method, self.pointer_type(targs)) {
             // The pre-rename spelling is gone upstream and stays gone here.
-            "dangling" => Err(dangling_renamed()),
-            _ => Err(TypeError::NoSuchMethod {
+            ("dangling", _) => dangling_renamed(),
+            (_, Ok((ptr_ty, _))) => TypeError::NoSuchMethod {
                 object_type: ptr_ty.to_string(),
                 method: method.to_string(),
-            }),
+            },
+            (_, Err(error)) => error,
         }
     }
 

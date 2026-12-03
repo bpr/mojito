@@ -1,4 +1,4 @@
-//! Built-in receiver methods: Pointer, uninit storage, struct
+//! Built-in receiver methods: Pointer's rule members, uninit storage, struct
 //! dunders, List, and field invocations.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
@@ -6,20 +6,11 @@ use super::*;
 use mojito_types::types::TyKind;
 
 /// The members of the declared `Pointer` a checker rule answers ahead of
-/// the declaration: `infer_pointer_method`'s arms, the construction
-/// rules, and the static rules. A member off this list resolves to the
-/// declared body: the subscript syntax (`p[]`, `p[i]`,
+/// the declaration: the construction rules. A member off this list
+/// resolves to the declared body: the subscript syntax (`p[]`, `p[i]`,
 /// `p[unsafe_offset=i]`) and an explicit `p.__getitem__(…)` call both run
 /// a declared getter.
-pub(in crate::checker) const POINTER_RULE_MEMBERS: &[&str] = &[
-    "free",
-    "unsafe_free",
-    "__init__",
-    "__merge_with__",
-    "alloc",
-    "alloc_aligned",
-    "unsafe_dangling",
-];
+pub(in crate::checker) const POINTER_RULE_MEMBERS: &[&str] = &["__init__", "__merge_with__"];
 
 /// Whether a checker rule answers the declared `Pointer`'s `member`
 /// ([`POINTER_RULE_MEMBERS`]).
@@ -28,45 +19,6 @@ pub(in crate::checker) fn pointer_rule_member(member: &str) -> bool {
 }
 
 impl Checker {
-    /// Type the `Pointer[T]` instance members a checker rule answers: the
-    /// `free()`/`unsafe_free()` deallocation. Indexed load/store remain
-    /// ordinary public pointer subscript syntax; every other memory member
-    /// is a body of the declared struct.
-    pub(in crate::checker) fn infer_pointer_method(
-        &self,
-        object: &Expr,
-        method: &str,
-        reference: &mojito_types::origin::RefTy,
-        param_args: &[mojito_ast::ast::ParamArg],
-        args: &[Expr],
-        kwargs: &[mojito_ast::ast::KwArg],
-    ) -> Result<Ty, TypeError> {
-        reject_kwargs(kwargs)?;
-        if !param_args.is_empty() {
-            return Err(TypeError::BadCall {
-                func: format!("{}.{method}", LangItem::Pointer.name()),
-                reason: "compile-time parameter arguments are not supported here".to_string(),
-            });
-        }
-        match method {
-            "free" | "unsafe_free" => {
-                if reference.origin.pointer_loan_origin().is_some() {
-                    return Err(TypeError::Unsupported(format!(
-                        "{method}() is not supported on an origin-bearing Pointer; \
-                         it does not own an allocation"
-                    )));
-                }
-                no_arguments(method, args)?;
-                self.record_builtin_read_receiver(object);
-                Ok(Ty::none())
-            }
-            _ => Err(TypeError::NoSuchMethod {
-                object_type: Ty::pointer_from_lit_ref(reference).to_string(),
-                method: method.to_string(),
-            }),
-        }
-    }
-
     /// Type a compiler-private inline uninit-storage method
     /// (`__UninitStorage[T]`'s `unsafe_write`/`take`/`destroy`), reachable
     /// only from the bundled crossing module. `take` and `destroy` consume
@@ -378,16 +330,4 @@ impl Checker {
         }
         Ok(ret)
     }
-}
-
-/// Reject any argument to the nullary `Pointer` method `method`.
-fn no_arguments(method: &str, args: &[Expr]) -> Result<(), TypeError> {
-    if args.is_empty() {
-        return Ok(());
-    }
-    Err(TypeError::ArityMismatch {
-        name: method.to_string(),
-        expected: 0,
-        got: args.len(),
-    })
 }

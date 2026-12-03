@@ -17,9 +17,6 @@ pub const BUILTIN_CALLEES: &[&str] = &[
     "min",
     "max",
     "input",
-    "Pointer.alloc",
-    "Pointer.alloc_aligned",
-    "Pointer.unsafe_dangling",
 ];
 
 /// The methods of compiler-private values a method call may name without
@@ -28,15 +25,7 @@ pub const BUILTIN_CALLEES: &[&str] = &[
 /// They are the methods of strings, packs, SIMD vectors, and pointers: the
 /// arms of `backend::vm::invoke::method_call` that run before struct
 /// dispatch.
-pub const INTRINSIC_METHODS: &[&str] = &[
-    "__floor__",
-    "__ceil__",
-    "__trunc__",
-    "__len__",
-    "copy",
-    "free",
-    "unsafe_free",
-];
+pub const INTRINSIC_METHODS: &[&str] = &["__floor__", "__ceil__", "__trunc__", "__len__", "copy"];
 
 #[cfg(test)]
 mod tests {

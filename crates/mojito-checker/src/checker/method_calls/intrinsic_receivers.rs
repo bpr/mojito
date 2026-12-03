@@ -92,13 +92,12 @@ impl Checker {
                 "method '{method}' of an unbound pack"
             )));
         }
-        // Built-in `Pointer` methods: the public unsafe_* operation
-        // vocabulary. `unsafe_write(copy=v)` is the one keyword shape; every
-        // other pointer method rejects kwargs inside.
+        // A pointer member its declaration does not declare.
         if let Some(reference) = obj_ty.pointer_lit_ref() {
-            return self
-                .infer_pointer_method(object, method, &reference, param_args, args, kwargs)
-                .map(Some);
+            return Err(TypeError::NoSuchMethod {
+                object_type: Ty::pointer_from_lit_ref(&reference).to_string(),
+                method: method.to_string(),
+            });
         }
         // Compiler-private inline uninit storage (`MaybeUninit`'s field):
         // the write/take/destroy crossing vocabulary.

@@ -4482,11 +4482,12 @@ there (R2501); so do the elaborator's operator receivers and its
 provenance substitution. Its parameters (`p.origin`, `type_of(p).T`), `comptime`
 members (`_mlir_type`, `_mlir_lit_ref`), and conformances (`Intable`,
 `Writable`) are the declaration's, in the checker and the elaborator
-alike. The checker's rules still win for every member
-`POINTER_RULE_MEMBERS` names (`free`, `unsafe_free`, and the static
-rules), so those declared bodies are checked but no call selects them
-until the rules retire (R2444). `write` is upstream's declared
-custom-self method (below).
+alike. The checker's rules still win for the members
+`POINTER_RULE_MEMBERS` names (the construction rules `__init__` and
+`__merge_with__`). `unsafe_dangling` is the declared static and
+`unsafe_free` and `write` are upstream's declared custom-self methods
+(below); allocation is `std.memory.memory`'s `_malloc` and `_free`, which
+call the runtime through `external_call`.
 
 A method under `@__allow_legacy_custom_self_type` may annotate `self`
 with any application of its struct (`self: Pointer[U, _]`). The receiver
@@ -10121,7 +10122,9 @@ Runtime helpers implement:
 parameter expressions, applications of `kgen.get_sizeof` and
 `kgen.get_alignof` (`ParamContext::layout_query`), which only the
 elaborator answers, from the shared `native::layout::LayoutCx` under the
-target operand once it is the compilation's (`layout_query_answer`). This
+target operand once it is the compilation's (`layout_query_answer`), each
+declared struct the type reaches laid out from its declaration, a generic
+instance's fields at its arguments (`InstanceLayouts`). This
 keeps target layout below the checked-MIR waist without duplicating layout
 policy in either backend. The elaborator answers one wherever it stands in
 an expression (`symbolic::eval_ct_at`, `layout_answer`, and the demand in

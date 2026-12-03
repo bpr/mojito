@@ -5,5 +5,5 @@ from std.memory.alloc import unsafe_alloc
 def main():
     var pointer = unsafe_alloc[Int](1)
     var view = pointer
-    pointer.free()
-    view.free()
+    pointer.unsafe_free()
+    view.unsafe_free()

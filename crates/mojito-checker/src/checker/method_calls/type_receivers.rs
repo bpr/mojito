@@ -99,18 +99,23 @@ impl Checker {
         // its operands apply, not a value (`Dict[Int, Int].fromkeys(...)`,
         // `Box[String].filled(...)`), as upstream's `SubscriptNode` over a
         // struct type substitutes its parameters whatever the bracket's
-        // shape. A struct name is never a binding. The pointer family keeps
-        // its dedicated builtin path (including the removed-`alloc`
-        // diagnostic); a registered struct with a matching static
-        // dispatches through the struct-parameter-aware path.
+        // shape. A struct name is never a binding. A registered struct with
+        // a matching static dispatches through the struct-parameter-aware
+        // path. `Pointer`'s partial application `Pointer[T, _]` and its
+        // rule members keep the pointer family's own diagnostics.
         if let Some((name, targs)) = object.bracket_application()
             && self.lookup(name).is_none()
         {
             let pointer = name == LangItem::Pointer.linked();
+            let pointer_rule = pointer
+                && (super::builtin_types::pointer_rule_member(method)
+                    || self
+                        .pointer_bracket(&targs)
+                        .map_or(true, |bracket| bracket.origin.is_none()));
             let signatures = self
                 .structs
                 .get(name)
-                .filter(|_| !pointer)
+                .filter(|_| !pointer_rule)
                 .and_then(|info| info.methods.get(method));
             if signatures.is_some_and(|sigs| sigs.iter().any(|sig| !sig.has_self)) {
                 let (ty, receiver) = self.infer_struct_static_call(
@@ -140,9 +145,7 @@ impl Checker {
             // A bracket over a generic alias is the type it names, below.
             if pointer || !self.comptime_aliases.contains_key(name) {
                 reject_kwargs(kwargs)?;
-                return self
-                    .infer_static_method(&object.source_span(), name, &targs, method, args)
-                    .map(Some);
+                return Err(self.pointer_static_error(name, &targs, method));
             }
         }
         // A bracket over a generic type alias (`Scalar[DType.int]`, which

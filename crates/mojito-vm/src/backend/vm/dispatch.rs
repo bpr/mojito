@@ -7,14 +7,12 @@ use mojito_ast::lang_items::LangItem;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 
-/// The checked types a named call carries: its argument types, the struct
-/// its result declares, which a constructor call builds, and its result
-/// type, whose pointee an allocation records.
+/// The checked types a named call carries: its argument types and the
+/// struct its result declares, which a constructor call builds.
 #[derive(Default)]
 pub(super) struct CallTypes<'a> {
     pub(super) arg_types: &'a [Option<mojito_types::types::Ty>],
     pub(super) constructed: Option<&'a str>,
-    pub(super) result: Option<&'a Ty>,
 }
 
 impl VmBackend {
@@ -295,7 +293,6 @@ impl VmBackend {
         let CallTypes {
             arg_types,
             constructed,
-            result,
         } = *types;
         // A resolved constructor symbol — an overload, a closed instance's
         // own clone (`Box.__init__$y3:Int`), an owner-less instance, or the
@@ -453,45 +450,6 @@ impl VmBackend {
                     }
                     line => Ok(line),
                 }
-            }
-            // `Pointer[T].alloc(n)` — reserve `n` slots of `T` in the heap
-            // arena and return a pointer to the base.
-            "Pointer.alloc" => {
-                let n = crate::runtime::value_as_index(&arg1(name, args)?)?;
-                self.heap_alloc(
-                    n,
-                    std::mem::align_of::<Value>() as i64,
-                    result.and_then(crate::runtime::address_pointee),
-                )
-            }
-            "Pointer.alloc_aligned" => {
-                if args.len() != 2 {
-                    return Err(RuntimeError::ArityMismatch {
-                        name: name.to_string(),
-                        expected: 2,
-                        got: args.len(),
-                    });
-                }
-                let n = crate::runtime::value_as_index(&args[0])?;
-                let alignment = crate::runtime::value_as_index(&args[1])?;
-                self.heap_alloc(
-                    n,
-                    alignment,
-                    result.and_then(crate::runtime::address_pointee),
-                )
-            }
-            "Pointer.unsafe_dangling" => {
-                if !args.is_empty() {
-                    return Err(RuntimeError::ArityMismatch {
-                        name: name.to_string(),
-                        expected: 0,
-                        got: args.len(),
-                    });
-                }
-                Ok(Value::Pointer {
-                    allocation: 0,
-                    offset: 0,
-                })
             }
             _ => match prog.index_of(name) {
                 Some(idx) => {

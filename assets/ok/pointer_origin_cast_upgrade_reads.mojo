@@ -10,4 +10,4 @@ def main():
     var p = unsafe_alloc[Int](1)
     p[] = 41
     print(peek(p))
-    p.free()
+    p.unsafe_free()

@@ -1,4 +1,5 @@
-//! The closed libc callee table behind the `external_call` builtin.
+//! The closed libc callee table behind the `external_call` builtin, with
+//! the runtime's heap entry points.
 //!
 //! Mojito accepts upstream's `external_call[callee, return_type, ...](*args)`
 //! spelling only for the callees listed here (a strict subset of Mojo's
@@ -284,6 +285,22 @@ pub const CALLEES: &[FfiCallee] = &[
         params: &[CType::Int, CType::ConstCharPtr, CType::VoidPtr],
         variadic_extra: &[],
         ret: CType::Int,
+        nullable_ret: false,
+    },
+    // The runtime's heap (`mojito_native_core::rt_abi::RT_SYMBOLS`), which
+    // `std.memory.memory`'s `_malloc` and `_free` call.
+    FfiCallee {
+        name: "mjrt_alloc",
+        params: &[CType::SizeT, CType::SizeT],
+        variadic_extra: &[],
+        ret: CType::VoidPtr,
+        nullable_ret: false,
+    },
+    FfiCallee {
+        name: "mjrt_free",
+        params: &[CType::VoidPtr],
+        variadic_extra: &[],
+        ret: CType::Void,
         nullable_ret: false,
     },
 ];

@@ -39,7 +39,7 @@ def main():
     p[1] = 8
     var raw: Span[Int, MutUntrackedOrigin] = Span(unsafe_ptr=p, length=2)
     print(raw[0], raw[1], total(raw))
-    p.free()
+    p.unsafe_free()
 
     var text = String("hello")
     var bytes = text.as_bytes()

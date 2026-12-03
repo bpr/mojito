@@ -8,7 +8,7 @@ def main():
     p[] = 41
     p[] += 1
     print(p[])
-    p.free()
+    p.unsafe_free()
     var x = 5
     var q = Pointer(to=x)
     q[] += 1

@@ -6,20 +6,6 @@ use super::*;
 use mojito_types::types::TyKind;
 
 impl FnLowering<'_> {
-    /// `Pointer.unsafe_dangling`: the null pointer (the VM's `allocation: 0`
-    /// sentinel). Dereference and free misuse are off-gate runtime errors;
-    /// the VM rejects `free` of a dangling pointer while `mjrt_free(null)` is
-    /// a no-op — a recorded divergence.
-    pub(super) fn lower_dangling_builtin(
-        &mut self,
-        ctx: &mut Context,
-        dest: Reg,
-    ) -> Result<(), PlironError> {
-        let ptr_ty: TypeHandle = PointerType::get(ctx, 0).into();
-        let null = ZeroOp::new(ctx, ptr_ty);
-        self.define(ctx, dest, null.get_operation(), null.get_result(ctx))
-    }
-
     /// `_mojito_float_text(value, out)`, `std.builtin._format_float`'s
     /// staged leaf: the runtime's float display written at `out`, and its
     /// byte count.
@@ -268,8 +254,7 @@ impl FnLowering<'_> {
     }
 
     /// Pointer-receiver method intrinsics — the VM's `Value::Pointer` method
-    /// dispatch: `free`/`unsafe_free` release through the runtime's size-less
-    /// free, `copy` is the pointer itself, as a register copy is, and
+    /// dispatch: `copy` is the pointer itself, as a register copy is, and
     /// `__int__` is the address (0 for null on both backends). A member the
     /// elaborator resolved to a declared body never reaches here; anything
     /// else stays unsupported.
@@ -282,20 +267,6 @@ impl FnLowering<'_> {
         args: &[Reg],
     ) -> Result<(), PlironError> {
         match method {
-            "free" | "unsafe_free" if args.is_empty() => {
-                let ptr = self.reg_value(ctx, recv, ScalarTy::PTR)?;
-                let ptr = self.generic_address(ctx, ptr, dest);
-                let free_ty = self.shared.ensure_rt(ctx, "mjrt_free");
-                let call = CallOp::new(
-                    ctx,
-                    CallOpCallable::Direct("mjrt_free".try_into().expect("valid identifier")),
-                    free_ty,
-                    vec![ptr],
-                );
-                self.append(ctx, call.get_operation(), Some(dest));
-                self.erased.insert(dest.0);
-                Ok(())
-            }
             "copy" if args.is_empty() => self.lower_copy_value(ctx, dest, recv, None),
             "__int__" if args.is_empty() => {
                 let ptr = self.reg_value(ctx, recv, ScalarTy::PTR)?;

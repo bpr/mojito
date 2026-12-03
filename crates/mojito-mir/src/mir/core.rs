@@ -488,16 +488,6 @@ pub static PENDING_OPS: &[PendingOp] = &[
     pending(
         "call",
         Meaning::Callee(&[
-            "Pointer.alloc",
-            "Pointer.alloc_aligned",
-            "Pointer.unsafe_dangling",
-        ]),
-        "R2727",
-        fixed(Effects::ANY),
-    ),
-    pending(
-        "call",
-        Meaning::Callee(&[
             "_mojito_abort",
             "_mojito_float_text",
             "abs",

@@ -18,9 +18,6 @@ impl FnLowering<'_> {
         name: &str,
         args: &[Reg],
     ) -> Result<(), PlironError> {
-        if intercepted_call(name) {
-            return self.lower_unsafe_alloc(ctx, dest, args);
-        }
         if !self.signatures.contains_key(name) {
             // The numeric/IO builtins the VM's `call_named` implements
             // directly. Nominal-receiver `len`/`abs` were rewritten to
@@ -33,18 +30,6 @@ impl FnLowering<'_> {
                     return self.lower_min_max_builtin(ctx, dest, name == "min", args);
                 }
                 "input" => return self.lower_input_builtin(ctx, dest, args),
-                "Pointer.alloc" if args.len() == 1 => {
-                    return self.lower_alloc_core(ctx, dest, args[0], None);
-                }
-                "Pointer.alloc_aligned" => {
-                    let [_, alignment] = args else {
-                        return Err(self.unsupported_reg("allocation call contract".into(), dest));
-                    };
-                    return self.lower_alloc_core(ctx, dest, args[0], Some(*alignment));
-                }
-                "Pointer.unsafe_dangling" if args.is_empty() => {
-                    return self.lower_dangling_builtin(ctx, dest);
-                }
                 "_mojito_abort" if args.len() == 1 => {
                     return self.lower_abort_builtin(ctx, dest, args[0]);
                 }

@@ -33,4 +33,4 @@ def main() raises:
     bump(values["a"].data[cursor.next()])
     observe(values["a"].data[cursor.next()])
     print(values["a"].data[0], cursor.calls)
-    data.free()
+    data.unsafe_free()

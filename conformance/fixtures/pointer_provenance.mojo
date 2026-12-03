@@ -9,4 +9,4 @@ def main():
     base[1] = 20
     var next = base + 1
     print(next[0], next - base, next == base + 1)
-    base.free()
+    base.unsafe_free()

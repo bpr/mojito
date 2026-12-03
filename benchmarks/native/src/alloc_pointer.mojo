@@ -27,7 +27,7 @@ def main():
         while k > 0:
             k -= 1
             ptr_sum += p[k]
-        p.free()
+        p.unsafe_free()
         rnd += 1
 
     print("churn_sum:", churn_sum)

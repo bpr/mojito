@@ -13,4 +13,4 @@ def main():
     var q: Pointer[Int, MutUntrackedOrigin] = p
     q[0] = 99
     print(p[0])
-    p.free()
+    p.unsafe_free()

@@ -253,29 +253,6 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2727 `Pointer.alloc`, `alloc_aligned`, `unsafe_dangling`, `free`,
-  and `unsafe_free` are checker rules both backends implement by name**
-
-  Upstream declares them as library bodies over `external_call`; Mojito
-  answers them in the checker (`POINTER_RULE_MEMBERS`) and each backend
-  implements the call (3,786, 655, and 7,525 uses in 483 fixtures).
-  - The lever: declare the members verbatim over `external_call` to the
-    runtime's `mjrt_alloc` and `mjrt_free` (`native-core/src/rt_abi.rs`
-    `:139`, `:151`); symbols and signatures stay, so no ABI bump.
-  - Withdraws `free` (absorbs R2444) and declares `unsafe_free` with
-    upstream's signature (absorbs R2495).
-  - Sites: `checker/method_calls/builtin_types.rs` (`POINTER_RULE_MEMBERS`
-    and the `free`/`unsafe_free` arm, 3), `statics.rs` (7),
-    `inference.rs` (1); `vm/builtins.rs` (5 rows), `vm/dispatch.rs` (3),
-    `vm/invoke.rs` (2 arms); Pliron `lower/calls.rs` (3),
-    `lower/builtins.rs` (`free` arm), `lower/vars.rs` (1).
-  - The VM implements `mjrt_alloc` and `mjrt_free` in its external table
-    over the arena.
-  - Respell the eight fixtures' `.free()` as `.unsafe_free()` (R2444's
-    list).
-  - Depends on R2726, the op the bodies call.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2728 A `call` may name a builtin no program function declares**
 
   `_mojito_abort` (1,511 in 483 fixtures), `_mojito_float_text` (95 in
@@ -7567,33 +7544,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R1732 A layout query over a generic struct instance the program
-  never constructs has no layout**
-
-  `size_of[List[Int]]()` stops with "keeps the parameter constant
-  `kgen.get_sizeof[List[Int]](…)` in elaborated MIR", where the pin prints
-  `24`.
-  - The elaborator's layout oracle (`layout_query_answer`,
-    `native::mono`) lays out non-generic structs from
-    `StructCatalog::fill_layout` and generic instances only once the
-    elaboration has discovered them, so an instance the query alone names
-    has no fields.
-  - Upstream's `get_sizeof` lays out the instance's fields from the
-    struct's declaration at its arguments.
-  - The failure is swallowed into the verifier's message, since
-    `Specializer::param_constant` keeps a parameter constant whose
-    evaluation fails `Unsupported`.
-  - Probe: `size_of[G[Int]]()` in `def sz[G: __generator_type[T:
-    AnyType] AnyType]()`, called as `sz[Pair]()` over `comptime Pair[T:
-    AnyType] = Tuple[Int, Int]`, stops the same way, where the pin prints
-    `16`. Over a non-generic struct body it prints its size.
-  - Probe: `size_of[MaybeUninit[Int]]()` and `align_of[MaybeUninit[Int]]()`
-    stop the same way, where the pin prints `8` and `8`: the bundled
-    `MaybeUninit` is generic, though its layout is now `T`'s.
-  - Found while landing R1634 (2026-10-30).
-  - Depends on nothing.
-  - Model: Fable, Not Planned.
-
 - [ ] **R1733 A layout query under a target other than the compilation's is
   rejected, where the pin lays out under that target**
 
@@ -10283,31 +10233,6 @@ retained on purpose and re-probed rather than fixed; they are listed in
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2444 `Pointer.free()` resolves, where the pin's `Pointer` has only
-  `unsafe_free`**
-
-  `p.free()` over a heap pointer runs, where the pin reports
-  "'Pointer[Int, MutUntrackedOrigin]' value has no attribute 'free'".
-  - The checker answers both names (`POINTER_RULE_MEMBERS` and the
-    `"free" | "unsafe_free"` arm of `infer_pointer_method`,
-    `method_calls/builtin_types.rs`), as "the deprecated `free()` bridge".
-  - Withdraw it sites-first: respell every `.free()` as `.unsafe_free()`,
-    then delete the name from the rule.
-  - Sites (`rg -c '\.free\(\)'`): eight `assets/ok` fixtures
-    (`unsafe_pointer`, `copyinit_moveinit`, `loop_binding_consuming_copy`,
-    `pointer_empty_deref`, `pointer_origin_cast_upgrade_reads`,
-    `span_pointer_construction`, `unspelled_loan_carrying_type_argument`,
-    `untracked_pointer_ref_params`), two `runtime_error`, two
-    `type_error`, two conformance fixtures, two benchmarks, and
-    `checker_test.rs`, `evaluator_test.rs`, `mir_test.rs`, `vm_test.rs`.
-  - Probe: the pin rejects `assets/ok/unsafe_pointer.mojo`,
-    `copyinit_moveinit.mojo`, `loop_binding_consuming_copy.mojo`, and
-    `conformance/fixtures/projected_pointer_subscript.mojo` for this name
-    alone; respelled, it accepts them.
-  - Found while landing R2416 (2026-11-20).
-  - Depends on R2727 (Redesign G's slice, which closes this entry).
-  - Model: Opus, Not Planned.
-
 - [ ] **R2456 An instance method named through its type reports a
   missing attribute**
 
@@ -11210,23 +11135,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `Pointer(to=x)` resolves through the declared `__init__` at the pin.
   - Found while landing R2419 (2026-11-20).
   - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R2495 `Pointer.unsafe_free` is a checker rule, where upstream
-  declares a custom-self method**
-
-  Upstream declares `unsafe_free(self: MutPointer[Self.T, ...])` under
-  `@__allow_legacy_custom_self_type`, calling `_free(self)`; the checker's
-  `"free" | "unsafe_free"` arm of `infer_pointer_method` answers it instead.
-  - The rule rejects an origin-bearing pointer ("does not own an
-    allocation"), where the pin accepts any mutable pointer.
-  - Declare it verbatim, drop it from `POINTER_RULE_MEMBERS`, and delete
-    the arm once R2444 has withdrawn `free`.
-  - Probe: `var x = 1; Pointer(to=x).unsafe_free()` is rejected by the
-    rule and compiles at the pin.
-  - Found while landing R2468 (2026-11-22).
-  - Depends on R2444 and R2727 (Redesign G's slice, which closes this
-    entry).
   - Model: Opus, Not Planned.
 
 - [ ] **R2496 `Pointer.swap_pointees` and the `unsafe_load`/`unsafe_store`
@@ -12728,8 +12636,11 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     the whole surface; nothing needs a runtime alignment field.
   - `assets/ok/layout_allocation.mojo` is the fixture the pin rejects
     (`conformance/assets-mojo-rejects.tsv`, family `layout-alignment`).
-  - The lever is `stdlib/std/memory/alloc.mojo` (`Layout`, `alloc`,
-    `_RawAlloc`) plus the VM's reservation check.
+  - The lever is `stdlib/std/memory/alloc.mojo` (`Layout`, `alloc`) plus
+    the runtime's reservation check.
+  - Probe: `size_of[List[Int]]()` prints `32`, where the pin prints `24`:
+    the bundled `List` holds an `Allocation`, whose `Layout` carries the
+    field.
   - Moving a field to a parameter changes every `Layout` value's type, so the
     plan must first find what depends on the field.
   - Depends on nothing.
@@ -13094,6 +13005,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     environment slots (`pliron/lower/support.rs`,
     `pliron/lower/closures.rs`), keeping the two-word callable value's
     layout until a thin function value needs no environment word.
+  - Probe: `size_of[def(Int) thin -> Int]()` prints `16`, where the pin
+    prints `8`, a thin function value being one code pointer.
   - Respell the pass cases that build a capturing `closure.make`
     (`inline-parametric/capturing_callable_binder`,
     `canonicalize/dead_reference_closure`,

@@ -8,6 +8,19 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `Pointer`'s allocation members are library bodies, as upstream's are.
+  `unsafe_dangling` and `unsafe_free` (upstream's custom-self method over
+  any mutable pointer) are declared, `free` is withdrawn, and the
+  compiler-private `Pointer.alloc`/`alloc_aligned` are gone: `alloc`,
+  `unsafe_alloc`, and `dealloc` call upstream's `_malloc` and `_free`
+  (`std/memory/memory.mojo`), `external_call`s of the runtime's
+  `mjrt_alloc` and `mjrt_free`, which the VM implements over its arena
+  and the native backend calls. The checker rules, the VM's builtin
+  callees and pointer methods, and Pliron's allocation intercepts go.
+  The elaborator now lays out a generic struct instance from its
+  declaration, so `size_of[List[Int]]()` and `size_of[MaybeUninit[Int]]()`
+  fold (R2727, R2444, R2495, R1732).
+
 - `external_call[...]` now reaches MIR as its own `external_call` op,
   upstream's `pop.external_call`, instead of a `call` of a name no
   function has. The checker records it as the decided op, MIR lowers its

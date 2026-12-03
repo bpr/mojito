@@ -976,10 +976,6 @@ impl<'p> CallEdges<'p, '_> {
     /// names, and the members its lowered expansion dispatches to.
     fn dispatch_edges(&mut self, instr: &'p MirInstr) {
         match instr {
-            // Intercepted allocation entry points lower as runtime
-            // intrinsics; their element-erased stdlib bodies must not
-            // be declared.
-            MirInstr::Call { func, .. } if lower::intercepted_call(&func.0) => {}
             MirInstr::Call { func, .. } => {
                 if let Some((callee, _)) = self.functions.get_key_value(func.0.as_str()) {
                     self.targets.push(*callee);

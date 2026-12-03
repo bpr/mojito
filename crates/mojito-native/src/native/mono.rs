@@ -625,11 +625,14 @@ impl LayoutOracle {
 
 /// `query`'s answer for the concrete `ty` laid out for `native` over the
 /// structs `catalog` fills into `structs`, under the `!kgen.target`
-/// `target`. A layout under any target other than `native`'s is not
-/// supported yet: the elaborator lays out for its own.
+/// `target`. A generic struct instance lays out from its declaration's
+/// fields at its arguments ([`InstanceLayouts`]), as upstream's
+/// `get_sizeof` lays one out, whether or not the elaboration has met it.
+/// A layout under any target other than `native`'s is not supported yet:
+/// the elaborator lays out for its own.
 fn layout_query_answer(
     native: &NativeTarget,
-    catalog: &StructCatalog,
+    catalog: &Rc<StructCatalog>,
     structs: &RefCell<StructFieldIndex>,
     query: LayoutQuery,
     ty: &Ty,
@@ -646,6 +649,16 @@ fn layout_query_answer(
                 .to_string(),
         ));
     }
+    let mut instances = InstanceLayouts {
+        catalog,
+        structs,
+        error: None,
+    };
+    let ty = &mojito_types::types::rewrite_ty(ty, &mut instances)
+        .map_err(|error| construct(error.to_string()))?;
+    if let Some(error) = instances.error {
+        return Err(error);
+    }
     catalog.fill_layout(structs, ty);
     let structs = structs.borrow();
     let layout = mojito_native_core::layout::LayoutCx {
@@ -659,6 +672,98 @@ fn layout_query_answer(
             LayoutQuery::Align => layout.align as i64,
         })
         .map_err(|error| construct(error.to_string()))
+}
+
+/// The rewrite recording in `structs` the fields of each declared struct
+/// a type reaches, as upstream's `get_sizeof` lays a struct out from its
+/// declaration: a generic instance's are the declaration's field types at
+/// its arguments, recorded under the instance's spelling, which names it
+/// in the rewritten type, and a non-generic struct's under its name. Each
+/// field is rewritten the same way. A struct the index already names (an
+/// instance the elaboration declared) stays as it is.
+struct InstanceLayouts<'a> {
+    catalog: &'a Rc<StructCatalog>,
+    structs: &'a RefCell<StructFieldIndex>,
+    /// The first instance whose fields do not substitute.
+    error: Option<MonoError>,
+}
+
+impl InstanceLayouts<'_> {
+    /// The fields of `instance`, each substituted and rewritten.
+    fn instance_fields(&mut self, instance: &StructInstance<'_>) -> Result<Vec<Ty>, MonoError> {
+        instance
+            .declaration
+            .fields
+            .iter()
+            .map(|(_, field)| {
+                let field = substitute_ty(field, &instance.bindings)?;
+                mojito_types::types::rewrite_ty(&field, self).map_err(|error| MonoError {
+                    kind: MonoErrorKind::Unsupported,
+                    function: None,
+                    construct: error.to_string(),
+                })
+            })
+            .collect()
+    }
+}
+
+impl mojito_types::types::TyRewrite for InstanceLayouts<'_> {
+    fn whole(&mut self, ty: &Ty) -> Option<Ty> {
+        if self.error.is_some() || ty.is_simd() || ty.kind().pointer_layout().is_some() {
+            return None;
+        }
+        let (name, _) = ty.kind().as_non_simd_struct()?;
+        if self.structs.borrow().get(name).is_some() {
+            return None;
+        }
+        let bindings = Bindings {
+            structs: Rc::clone(self.catalog),
+            ..Bindings::default()
+        };
+        let instance = match declared_struct_instance(ty, &bindings) {
+            Ok(instance) => instance?,
+            Err(error) => {
+                self.error = Some(error);
+                return None;
+            }
+        };
+        let generic = instance.declaration.argument_binders().next().is_some();
+        let key = if generic {
+            ty.to_string()
+        } else {
+            name.to_string()
+        };
+        let named = generic.then(|| {
+            Ty::from(mojito_types::types::TyKind::Struct(
+                SymbolRef::new(key.clone()),
+                Vec::new(),
+            ))
+        });
+        if self.structs.borrow().get(&key).is_some() {
+            return named;
+        }
+        // A field reaching the struct again through a pointer finds its
+        // name recorded.
+        self.structs.borrow_mut().insert(key.clone(), Vec::new());
+        match self.instance_fields(&instance) {
+            Ok(fields) => {
+                self.structs.borrow_mut().insert(key, fields);
+                named
+            }
+            Err(error) => {
+                self.structs.borrow_mut().remove(&key);
+                self.error = Some(error);
+                None
+            }
+        }
+    }
+
+    fn expr(
+        &mut self,
+        expr: &ParamExpr,
+    ) -> Result<ParamExpr, mojito_types::param_expr::ParamError> {
+        Ok(expr.clone())
+    }
 }
 
 struct Specializer<'a> {

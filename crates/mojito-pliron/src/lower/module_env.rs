@@ -251,11 +251,17 @@ impl ModuleShared {
     /// once and return its call type. The declared C signature comes from the
     /// row: `open` is variadic (`int open(const char *, int, ...)`), so its
     /// `mode` travels as a promoted `i32` vararg exactly as C passes it.
+    /// A runtime entry point (`mjrt_alloc`) is the one declaration its
+    /// runtime contract row gives ([`Self::ensure_rt`]), which the row's C
+    /// kinds lay out alike.
     pub(super) fn ensure_extern(
         &mut self,
         ctx: &mut Context,
         row: &'static super::externs::LibcCallee,
     ) -> TypedHandle<FuncType> {
+        if mojito_native::native::rt_abi::find_symbol(row.name).is_some() {
+            return self.ensure_rt(ctx, row.name);
+        }
         if let Some(ty) = self.extern_types.get(row.name) {
             return *ty;
         }
@@ -686,16 +692,6 @@ pub fn stamp_target_attributes(
         attrs.set("target-features", LlvmAttrValue::Str(features.clone()));
         func.set_attr_llvm_func_attrs(ctx, attrs);
     }
-}
-
-/// Calls the backend lowers as runtime-ABI intrinsics instead of compiling
-/// their stdlib bodies: the `std.memory` allocation entry points allocate
-/// through element-erased builtins (the VM's slot arena) whose element sizes
-/// only exist at the specialized call sites the backend intercepts.
-/// `reachable_set` skips these edges so the erased bodies are never declared.
-pub fn intercepted_call(name: &str) -> bool {
-    name == "__module$std$memory$alloc$unsafe_alloc"
-        || name.starts_with("__module$std$memory$alloc$unsafe_alloc$")
 }
 
 /// The outcome of a raising callee returning a reference to `referent`: the

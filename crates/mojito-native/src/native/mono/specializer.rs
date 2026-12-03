@@ -4272,7 +4272,7 @@ impl<'a> Specializer<'a> {
                 // was discovered first. Sharing is benign only when the field
                 // substitutions are equivalent modulo pointer element types
                 // (every pointer is one opaque target word and drops inertly
-                // — the `_RawAlloc`/`List` shape); anything else rejects
+                // — the `ThinAllocation`/`List` shape); anything else rejects
                 // contextually instead of laying out against the wrong
                 // instance. Renaming concrete applications to instance
                 // symbols is the Collections slice's canonicalization

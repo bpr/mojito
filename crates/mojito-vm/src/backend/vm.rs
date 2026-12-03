@@ -230,6 +230,28 @@ impl VmBackend {
         alignment: i64,
         element: Option<&Ty>,
     ) -> Result<Value, RuntimeError> {
+        self.heap_reserve(n, alignment, element, false)
+    }
+
+    /// Reserve storage of zero-size `element` values: one slot every
+    /// index addresses, as every element of a field-less type is one
+    /// value at one address, which a take or destroy leaves in place, as
+    /// native code touches no memory for it.
+    fn heap_alloc_zero_sized(
+        &mut self,
+        alignment: i64,
+        element: &Ty,
+    ) -> Result<Value, RuntimeError> {
+        self.heap_reserve(1, alignment, Some(element), true)
+    }
+
+    fn heap_reserve(
+        &mut self,
+        n: i64,
+        alignment: i64,
+        element: Option<&Ty>,
+        zero_sized: bool,
+    ) -> Result<Value, RuntimeError> {
         if n < 0 {
             return Err(RuntimeError::TypeError(
                 "vm: Pointer allocation count must be non-negative".to_string(),
@@ -246,6 +268,7 @@ impl VmBackend {
             alignment: alignment as usize,
             live: true,
             element: element.map(crate::runtime::bitcast_form),
+            zero_sized,
         });
         Ok(Value::Pointer {
             allocation: self.heap.len() as u64,
@@ -281,6 +304,9 @@ impl VmBackend {
         let i = base
             .checked_add(offset)
             .ok_or_else(|| RuntimeError::TypeError("vm: Pointer offset overflow".to_string()))?;
+        if region.zero_sized {
+            return Ok((allocation_index, 0));
+        }
         if i < 0 || i as usize >= region.slots.len() {
             return Err(RuntimeError::TypeError(
                 "vm: Pointer access out of bounds".to_string(),
@@ -362,8 +388,11 @@ impl VmBackend {
     /// container's reallocation forwarding a never-written slot) re-marks
     /// the slot.
     fn heap_store(&mut self, region: usize, slot: usize, value: Value) {
-        self.forget_written(views::StorageRoot::Heap(region, slot), &[]);
         let never_written = matches!(value, Value::Moved | Value::Undef);
+        if never_written && self.heap[region].zero_sized {
+            return;
+        }
+        self.forget_written(views::StorageRoot::Heap(region, slot), &[]);
         self.heap[region].never_written[slot] = never_written;
         let held = &mut self.heap[region].slots[slot];
         *held = if never_written {
@@ -386,6 +415,13 @@ impl VmBackend {
         offset: i64,
     ) -> Result<Value, RuntimeError> {
         let (region, slot) = self.heap_index(allocation, base, offset)?;
+        if self.heap[region].zero_sized {
+            return Ok(if self.heap[region].never_written[slot] {
+                Value::Undef
+            } else {
+                self.heap[region].slots[slot].clone()
+            });
+        }
         if std::mem::replace(&mut self.heap[region].never_written[slot], false) {
             return Ok(Value::Undef);
         }
@@ -412,6 +448,9 @@ impl VmBackend {
         destructor: Option<&str>,
     ) -> Result<(), RuntimeError> {
         let (region, slot) = self.heap_index(allocation, base, offset)?;
+        if self.heap[region].zero_sized && self.heap[region].never_written[slot] {
+            return Ok(());
+        }
         if std::mem::replace(&mut self.heap[region].never_written[slot], false) {
             return Ok(());
         }
@@ -1961,6 +2000,9 @@ struct HeapAllocation {
     /// what an integer address into the allocation decodes against. A
     /// free keeps it.
     element: Option<Ty>,
+    /// Storage of zero-size elements: its one slot stands for every index
+    /// ([`VmBackend::heap_alloc_zero_sized`]).
+    zero_sized: bool,
 }
 
 struct ReturnContinuation {

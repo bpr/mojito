@@ -1,6 +1,6 @@
 # std.memory.pointer — upstream's `Pointer` and its aliases, ported with
 # these departures. The compiler folds every application of the struct into
-# its own pointer type, and its rules still answer `unsafe_free`; every
+# its own pointer type; every
 # initializer, `Pointer(to=)` included, every
 # `__getitem__`, the subscript syntax `p[]`, `p[i]`, and
 # `p[unsafe_offset=i]` included, and every member no rule answers, the
@@ -18,15 +18,15 @@
 # - `as_unsafe_any_origin`: `UnsafeAnyOrigin[mut=Self.mut]` keeps no
 #   symbolic `mut` (R2384).
 # - `__bool__`: `@unavailable` on a method is rejected (R1162).
-# - the memory members `unsafe_free`, `swap_pointees`, `unsafe_load`,
-#   `unsafe_store`, and the strided, gather, and scatter forms: a rule
-#   still answers `unsafe_free`, and the rest are not yet declared
-#   (R2495, R2496).
+# - the memory members `swap_pointees`, `unsafe_load`, `unsafe_store`,
+#   and the strided, gather, and scatter forms: not yet declared (R2496).
 # - the `ref base` overload of `_get_ref_with_unsafe_interior_origin`: its
 #   body's `comptime res_origin = origin_of(base)...` reads `origin_of` as
 #   a compile-time value (R2392).
 # - `unsafe_as_noalias` and `_as_origin_superset`: `where O.contains[…]`
-#   (R2381); `unsafe_dangling`: the plugin hook.
+#   (R2381).
+# - `unsafe_dangling`'s `CurrentPlugin.unsafe_dangling_fn` branch: the
+#   hook's type is not bundled.
 # - `NicheStorage`, `write_niche`, `isa_niche`, the `DevicePassable`
 #   members, and the `PythonObject` downcast initializer: their traits and
 #   `PythonObject` are not bundled.
@@ -50,9 +50,10 @@ from std.memory import Pointer
 
 from std.collections.optional import Optional
 from std.builtin.int import Indexer, index
-from std.sys import bit_width_of, size_of
+from std.sys import align_of, bit_width_of, size_of
 from std.builtin.debug_assert import debug_assert
 from std.memory.address_space import AddressSpace
+from std.memory.memory import _free
 from std.builtin.format_int import _write_int
 from std.format._utils import FormatStruct, Named, TypeNames
 from std.traits import IsTriviallyDeinitable
@@ -738,6 +739,44 @@ struct Pointer[
                 byte_diff._mlir_value, size_of[Self.T]()._mlir_value
             )
         )
+
+    @inline(.always)
+    @staticmethod
+    def unsafe_dangling() -> Self:
+        """Creates a new `Pointer` that is dangling, but well-aligned.
+
+        This is useful for initializing types which lazily allocate.
+
+        Note that the address of the returned pointer may potentially be that
+        of a valid pointer, which means this must not be used as a "not yet
+        initialized" sentinel value. Types that lazily allocate must track
+        initialization by some other means.
+
+        Returns:
+            A dangling but well-aligned `Pointer`.
+
+        Safety:
+
+        - The returned pointer does not point to any valid storage. Reading
+          from or writing through it is undefined behavior until it has been
+          reassigned to point at real, live memory.
+
+        Example:
+
+        ```mojo
+        var ptr = Pointer[Int, MutUntrackedOrigin].unsafe_dangling()
+        # Important: don't try to access the value of `ptr` without
+        # initializing it first! The pointer is not null but isn't valid either!
+        ```
+        """
+        comptime alignment = align_of[Self.T]()
+        return Self(unsafe_from_address=alignment)
+
+    @__allow_legacy_custom_self_type
+    @inline(.always)
+    def unsafe_free(self: MutPointer[Self.T, ...]):
+        """Frees the memory referenced by the pointer."""
+        _free(self)
 
     @always_inline("builtin")
     @stable(since="1.3")

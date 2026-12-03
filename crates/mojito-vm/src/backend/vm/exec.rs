@@ -945,10 +945,10 @@ impl VmBackend {
                         self.value_operand(prog, function, (frame_id, regs, vars), *register)
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-                let stack_base = self.push_caller_mirror(frame_id, regs, vars);
-                let outcome = self.external_call(symbol, &argv);
-                self.restore_caller_mirror(stack_base, vars)?;
                 let target = prog.mir.functions[function].1.reg_types.get(&dest.0);
+                let stack_base = self.push_caller_mirror(frame_id, regs, vars);
+                let outcome = self.external_call(symbol, &argv, target);
+                self.restore_caller_mirror(stack_base, vars)?;
                 regs[dest.0 as usize] = self.materialize_checked_result(prog, outcome?, target)?;
             }
             MirInstr::UseVar {
@@ -1209,7 +1209,6 @@ impl VmBackend {
                         &CallTypes {
                             arg_types: &arg_types,
                             constructed,
-                            result: prog.mir.functions[function].1.reg_types.get(&dest.0),
                         },
                     );
                     self.restore_caller_mirror(stack_base, vars)?;

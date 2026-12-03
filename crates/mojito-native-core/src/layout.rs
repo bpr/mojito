@@ -71,6 +71,10 @@ impl StructFieldIndex {
     pub fn get(&self, name: &str) -> Option<&[Ty]> {
         self.fields.get(name).map(Vec::as_slice)
     }
+
+    pub fn remove(&mut self, name: &str) {
+        self.fields.remove(name);
+    }
 }
 
 /// Layout computation context: the target (for pointer size) plus the struct
@@ -174,7 +178,11 @@ impl LayoutCx<'_> {
             // A retained callable is the two-word `{ invoke: ptr, env: ptr }`
             // value; the environment record it points at is frame-local
             // storage of its creating `MakeClosure`, not part of the value.
-            TyKind::Func(_) => Ok(compose(&[self.pointer(), self.pointer()]).layout),
+            // A generic function's value is the same callable, as upstream
+            // lays a parametric function type out as its function value.
+            TyKind::Func(_) | TyKind::GenericFunc(_) => {
+                Ok(compose(&[self.pointer(), self.pointer()]).layout)
+            }
             unsupported => Err(LayoutError::Unsupported(format!(
                 "type has no native layout yet: {unsupported}"
             ))),

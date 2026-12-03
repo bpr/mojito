@@ -10,4 +10,4 @@ def main():
     var p = unsafe_alloc[Span[Int, origin_of(xs)]](1)
     p.unsafe_write(Span(xs))
     print(p[0][1])
-    p.free()
+    p.unsafe_free()

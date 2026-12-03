@@ -5616,10 +5616,10 @@ fn explicit_origin_argument_binds_the_result_type_origin_slots() {
     // pointer and the span written through it do not alias.
     let declarations = "from std.memory.alloc import unsafe_alloc\n\ndef slots[o: ImmOrigin](n: Int) -> Pointer[Span[Int, o], MutUntrackedOrigin]:\n    return unsafe_alloc[Span[Int, o]](n)\n\n";
     ok_std(&format!(
-        "{declarations}def run(xs: List[Int]):\n    var r = slots[origin_of(xs)](1)\n    r.unsafe_write(Span(xs))\n    r.free()\n\ndef main():\n    run([4, 5, 6])\n"
+        "{declarations}def run(xs: List[Int]):\n    var r = slots[origin_of(xs)](1)\n    r.unsafe_write(Span(xs))\n    r.unsafe_free()\n\ndef main():\n    run([4, 5, 6])\n"
     ));
     let error = err_std(&format!(
-        "{declarations}def run(xs: List[Int], ys: List[Int]):\n    var r = slots[origin_of(xs)](1)\n    r.unsafe_write(Span(ys))\n    r.free()\n\ndef main():\n    run([4, 5, 6], [7])\n"
+        "{declarations}def run(xs: List[Int], ys: List[Int]):\n    var r = slots[origin_of(xs)](1)\n    r.unsafe_write(Span(ys))\n    r.unsafe_free()\n\ndef main():\n    run([4, 5, 6], [7])\n"
     ));
     assert!(
         matches!(&error, TypeError::BadCall { func, reason } if func == "unsafe_write"
@@ -5995,7 +5995,7 @@ fn origin_bearing_pointer_writes_require_mutable_provenance() {
 }
 
 #[test]
-fn origin_bearing_pointer_rejects_allocation_operations() {
+fn origin_bearing_pointer_rejects_only_its_rule_operations() {
     assert!(matches!(
         err("def main():\n    var x = 1\n    var p = Pointer(to=x)\n    print(p[1])\n"),
         TypeError::Unsupported(message) if message.contains("only offset 0")
@@ -6005,10 +6005,14 @@ fn origin_bearing_pointer_rejects_allocation_operations() {
     ok_std(
         "def main():\n    var x = 1\n    var p = Pointer(to=x)\n    var q = Pointer(to=x)\n    print(p == q, p.unsafe_offset(0) <= q)\n",
     );
-    assert!(matches!(
-        err("def main():\n    var x = 1\n    var p = Pointer(to=x)\n    p.free()\n"),
-        TypeError::Unsupported(message) if message.contains("does not own an allocation")
-    ));
+    // `unsafe_free` is the declared custom-self member over any mutable
+    // pointer, as at the pin, and `free` is no member of it.
+    ok_std("def main():\n    var x = 1\n    var p = Pointer(to=x)\n    p.unsafe_free()\n");
+    let error = err_std("def main():\n    var x = 1\n    var p = Pointer(to=x)\n    p.free()\n");
+    assert!(
+        matches!(&error, TypeError::NoSuchMethod { method, .. } if method == "free"),
+        "got {error:?}"
+    );
 }
 
 #[test]
@@ -6970,7 +6974,7 @@ fn truthiness_test_is_a_bool_call_in_the_enclosing_effect_context() {
 fn unsafe_pointer_typing() {
     // alloc + index read/write + free type-check.
     ok_std(
-        "from std.memory.alloc import unsafe_alloc\n\ndef main():\n    var p: Pointer[Int, MutUntrackedOrigin] = unsafe_alloc[Int](4)\n    p[0] = 1\n    var x: Int = p[0]\n    p.free()\n",
+        "from std.memory.alloc import unsafe_alloc\n\ndef main():\n    var p: Pointer[Int, MutUntrackedOrigin] = unsafe_alloc[Int](4)\n    p[0] = 1\n    var x: Int = p[0]\n    p.unsafe_free()\n",
     );
     // `unsafe_alloc` needs an Int count.
     assert!(matches!(

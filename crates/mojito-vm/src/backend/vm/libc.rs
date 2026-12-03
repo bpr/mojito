@@ -91,13 +91,31 @@ impl VmBackend {
     /// `symbol`, over its operands' values. Every buffer byte a callee
     /// writes is stored as a `UInt8` lane whatever the pointer's element
     /// type (`c_char` buffers included), so `Byte` and `c_char` views of
-    /// one buffer agree on every lane value.
+    /// one buffer agree on every lane value. `result` is the op's result
+    /// type, whose pointee `mjrt_alloc` reserves slots of.
     pub(super) fn external_call(
         &mut self,
         callee: &str,
         args: &[Value],
+        result: Option<&Ty>,
     ) -> Result<Value, RuntimeError> {
         match callee {
+            "mjrt_alloc" => {
+                let size = int_arg(callee, args, 0)?;
+                let alignment = int_arg(callee, args, 1)?;
+                self.runtime_alloc(size, alignment, result)
+            }
+            "mjrt_free" => match pointer_arg(callee, args, 0)? {
+                // Null and the zero-size sentinels free nothing.
+                None => Ok(Value::None),
+                Some(Value::Pointer { allocation, offset }) => {
+                    self.heap_free(allocation, offset)?;
+                    Ok(Value::None)
+                }
+                Some(_) => Err(RuntimeError::TypeError(
+                    "vm: free requires a live allocation-base pointer".to_string(),
+                )),
+            },
             "open" => {
                 let path = self.c_string_arg(callee, args, 0)?;
                 let flags = int_arg(callee, args, 1)?;
@@ -581,6 +599,37 @@ impl VmBackend {
 
     fn write_bytes(&mut self, pointer: &Value, bytes: &[u8]) -> Result<(), RuntimeError> {
         self.write_byte_run(pointer, bytes, NO_FRAME, &mut [])
+    }
+
+    /// `mjrt_alloc(size, alignment)` over the arena: `size` bytes reserved
+    /// as slots of `result`'s pointee, whose stride divides them, as the
+    /// `!kgen.pointer` the allocation returns addresses them.
+    fn runtime_alloc(
+        &mut self,
+        size: i64,
+        alignment: i64,
+        result: Option<&Ty>,
+    ) -> Result<Value, RuntimeError> {
+        let element = result
+            .and_then(crate::runtime::address_pointee)
+            .ok_or_else(|| {
+                RuntimeError::TypeError("vm: mjrt_alloc returns no typed pointer".to_string())
+            })?;
+        if size < 0 {
+            return Err(RuntimeError::TypeError(
+                "vm: Pointer allocation count must be non-negative".to_string(),
+            ));
+        }
+        let count = match self.layout_size(element)? {
+            0 => return self.heap_alloc_zero_sized(alignment, element),
+            stride if size % stride == 0 => size / stride,
+            _ => {
+                return Err(RuntimeError::TypeError(format!(
+                    "vm: {size} bytes are no whole number of `{element}` elements"
+                )));
+            }
+        };
+        self.heap_alloc(count, alignment, Some(element))
     }
 
     /// A fresh byte allocation holding `bytes` plus a NUL terminator, as the

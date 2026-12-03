@@ -173,7 +173,7 @@ impl VmBackend {
         // receiver dispatches as its box, which the method's frame entry
         // unboxes.
         let pointer_rule = resolved.is_none()
-            && matches!(method, "free" | "unsafe_free" | "__int__")
+            && method == "__int__"
             && receiver_ty
                 .map(peel_references)
                 .is_some_and(|ty| ty.kind().is_pointer_layout());
@@ -219,16 +219,11 @@ impl VmBackend {
             Value::Tuple(_) => Err(RuntimeError::Unsupported(format!(
                 "vm: internal tuple-pack storage has no runtime method '{method}'; public Tuple methods require nominal lowering"
             ))),
-            // `Pointer`'s rule methods: `free()` releases the allocation (a
-            // no-op in the arena model — the arena never reclaims), and
-            // `__int__()` is the synthetic address, which a place pointer
-            // also has. A member the elaborator resolved to a declared body
-            // (`write_to`) runs that body instead.
+            // `Pointer`'s rule method `__int__()` is the synthetic address,
+            // which a place pointer also has. A member the elaborator
+            // resolved to a declared body (`write_to`) runs that body
+            // instead.
             Value::Pointer { allocation, offset } if declared_owner.is_none() => match method {
-                "free" | "unsafe_free" => {
-                    self.heap_free(*allocation, *offset)?;
-                    Ok(Value::None)
-                }
                 "__int__" if args.is_empty() => Ok(Value::Int(crate::runtime::pointer_address(
                     *allocation,
                     *offset,

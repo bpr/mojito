@@ -22,17 +22,17 @@ def run(xs: List[Int]):
     p.unsafe_offset(0).unsafe_write(Span(xs))
     p.unsafe_offset(1).unsafe_write(Span(xs))
     print(len(p[0]), p[1][2])
-    p.free()
+    p.unsafe_free()
 
     var q = make[Span[Int, origin_of(xs)]](1)
     q.unsafe_write(Span(xs))
     print(q[0][1])
-    q.free()
+    q.unsafe_free()
 
     var r = slots[origin_of(xs)](1)
     r.unsafe_write(Span(xs))
     print(r[0][0])
-    r.free()
+    r.unsafe_free()
     print(xs[2])
 
 

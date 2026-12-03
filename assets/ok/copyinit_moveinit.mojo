@@ -29,7 +29,7 @@ struct Buf:
         self.data = move.data
 
     def __deinit__(deinit self):
-        self.data.free()
+        self.data.unsafe_free()
 
     def set(mut self, i: Int, v: Int):
         self.data[i] = v

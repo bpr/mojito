@@ -478,7 +478,7 @@ fn colliding_instances_share_only_modulo_pointer_elements() {
             mojito_types::types::AddressSpaceSlot::GENERIC,
         )
     };
-    // The `_RawAlloc`/`List` shape: fields differing only behind a
+    // The `ThinAllocation`/`List` shape: fields differing only behind a
     // pointer are one opaque word and drop inertly — benign to share.
     assert!(fields_equivalent(
         &[("ptr".into(), pointer(Ty::int()))],

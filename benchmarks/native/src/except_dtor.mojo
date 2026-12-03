@@ -55,4 +55,4 @@ def main():
     print("finally_hits:", finally_hits)
     print("id_sum:", id_sum)
     print("drops:", drops[0])
-    drops.free()
+    drops.unsafe_free()

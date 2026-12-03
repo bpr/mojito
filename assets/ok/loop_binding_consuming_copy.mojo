@@ -20,7 +20,7 @@ struct Buf(ImplicitlyCopyable, Movable, Writable):
         self.data = move.data^
 
     def __deinit__(deinit self):
-        self.data.free()
+        self.data.unsafe_free()
 
     def write_to(self, mut writer: Some[Writer]):
         writer.write("buf")
