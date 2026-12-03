@@ -8,6 +8,21 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- Every `call` in concrete MIR names a program function, as upstream's
+  `kgen.call` names a `kgen.func`, and concrete verification rejects one
+  that does not. `std.os.abort(message)` is a body over an
+  `external_call` of the runtime's `mjrt_abort`, which the library's trap
+  sites call in place of the compiler's `_mojito_abort`; `_write_float`
+  calls the runtime's `mjrt_fmt_f64` the same way, through a new C
+  `double` kind in the callee table, in place of `_mojito_float_text`.
+  `input` is upstream's library function in `std/io/io.mojo`, reading
+  standard input through libc `read`, so a native run now raises `EOF` at
+  end of input as the VM and upstream do. The checker's builtin `len`,
+  `range`, `abs`, `min`, `max`, and `input` are gone: with no library
+  linked each is an undefined name, as at the pin. `BUILTIN_CALLEES`, the
+  VM's builtin dispatch arms, and Pliron's builtin lowerings go with them
+  (R2728, R2077).
+
 - `Pointer`'s allocation members are library bodies, as upstream's are.
   `unsafe_dangling` and `unsafe_free` (upstream's custom-self method over
   any mutable pointer) are declared, `free` is withdrawn, and the

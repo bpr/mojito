@@ -16,6 +16,7 @@ from std.builtin.enum_like import UnionLike
 from std.builtin.variadics import ParameterList, TypeList, _MLIR
 from std.hash.hasher import Hasher
 from std.format.repr import repr
+from std.os import abort
 
 @fieldwise_init
 struct EmptyOptionalError[T: AnyType](ImplicitlyCopyable, Movable, Writable):
@@ -254,7 +255,7 @@ struct Optional[T: AnyType](
     @inline(.always)
     def value(ref self) -> ref[origin_of(self)._get_owned_interior["element"]] Self.T:
         if self._size == 0:
-            _mojito_abort("Optional.value on an empty Optional")
+            abort("Optional.value on an empty Optional")
         return self.data[0]
 
     # Unchecked read: an empty Optional is a deterministic abort on the VM
@@ -309,7 +310,7 @@ struct Optional[T: AnyType](
 
     def take(mut self) -> Self.T where conforms_to(Self.T, Movable):
         if self._size == 0:
-            _mojito_abort("Optional.take on an empty Optional")
+            abort("Optional.take on an empty Optional")
         self._size = 0
         return self.data.unsafe_take_pointee()
 
@@ -324,7 +325,7 @@ struct Optional[T: AnyType](
 
     def deinit_assert_empty(deinit self):
         if self._size == 1:
-            _mojito_abort("Optional.deinit_assert_empty on a non-empty Optional")
+            abort("Optional.deinit_assert_empty on a non-empty Optional")
         self.data.unsafe_free()
 
     def deinit_with[F: def(var Self.T)](deinit self, deinit_func: F, /):

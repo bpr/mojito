@@ -3,15 +3,13 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_ast::lang_items::LangItem;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 
-/// The checked types a named call carries: its argument types and the
-/// struct its result declares, which a constructor call builds.
+/// The checked types a named call carries: the struct its result
+/// declares, which a constructor call builds.
 #[derive(Default)]
 pub(super) struct CallTypes<'a> {
-    pub(super) arg_types: &'a [Option<mojito_types::types::Ty>],
     pub(super) constructed: Option<&'a str>,
 }
 
@@ -280,9 +278,8 @@ impl VmBackend {
         }
     }
 
-    /// Dispatch a call by name: a built-in intrinsic, a struct constructor, or a
-    /// user function, whose operands the call passes in its layout.
-    #[allow(clippy::too_many_lines, reason = "TODO: split this pass")]
+    /// Dispatch a call by name: a struct constructor or a program function,
+    /// whose operands the call passes in its layout.
     pub(super) fn call_named(
         &mut self,
         prog: &Prog,
@@ -290,10 +287,7 @@ impl VmBackend {
         args: Vec<Value>,
         types: &CallTypes<'_>,
     ) -> Result<Value, RuntimeError> {
-        let CallTypes {
-            arg_types,
-            constructed,
-        } = *types;
+        let CallTypes { constructed } = *types;
         // A resolved constructor symbol — an overload, a closed instance's
         // own clone (`Box.__init__$y3:Int`), an owner-less instance, or the
         // copy or move constructor a copy or move calls — constructs the
@@ -303,176 +297,24 @@ impl VmBackend {
         {
             return self.construct_via_init(prog, struct_name, name, args);
         }
-        match name {
-            // Unlinked VM-CTFE programs have the checker-known `range` builtin
-            // but no nominal std.range declarations. Materialize its finite
-            // compile-time sequence explicitly; GetIter/HasNext/Next reserve
-            // their method-free path for this `ComptimeList` representation.
-            // Normal linked execution resolves the source `range` overloads and
-            // never reaches this branch.
-            "range" if self.ctfe_fuel.is_some() => {
-                if !(1..=3).contains(&args.len()) {
-                    return Err(RuntimeError::ArityMismatch {
-                        name: name.to_string(),
-                        expected: if args.is_empty() { 1 } else { 3 },
-                        got: args.len(),
-                    });
-                }
-                let bounds = args
-                    .iter()
-                    .map(value_as_index)
-                    .collect::<Result<Vec<_>, _>>()?;
-                let (mut current, stop, step) = match bounds.as_slice() {
-                    [stop] => (0, *stop, 1),
-                    [start, stop] => (*start, *stop, 1),
-                    [start, stop, step] => (*start, *stop, *step),
-                    _ => unreachable!("range arity checked above"),
-                };
-                let limit = self.ctfe_fuel.unwrap_or(0);
-                let mut values = Vec::new();
-                while (step > 0 && current < stop) || (step < 0 && current > stop) {
-                    if values.len() >= limit {
-                        return Err(RuntimeError::Unsupported(
-                            "compile-time execution exceeded the VM CTFE fuel quota".to_string(),
-                        ));
-                    }
-                    values.push(Value::Int(current));
-                    current = current.checked_add(step).ok_or_else(|| {
-                        RuntimeError::TypeError("range() iteration overflowed Int".to_string())
-                    })?;
-                }
-                Ok(Value::ComptimeList(values))
+        let Some(idx) = prog.index_of(name) else {
+            return Err(RuntimeError::Unsupported(format!(
+                "vm: the callee '{name}' is no program function"
+            )));
+        };
+        // Bind the operands to the parameter slots (fill defaults) when a
+        // signature is known; else a plain positional call.
+        let bound = match prog.sigs.get(name) {
+            Some(sig) => self.bind_for_call(prog, name, sig, &args)?,
+            None => args,
+        };
+        // An initializer of a receiver the VM holds as a value (a `SIMD`)
+        // enters with that value's unwritten storage.
+        match prog.constructed(name, &prog.mir.functions[idx].1.param_types) {
+            Some(Constructed::Value(skeleton)) => {
+                self.construct_entered(prog, skeleton, name, bound)
             }
-            // `std.builtin._format_float`'s staged leaf: the float's
-            // display bytes written at the pointer, and their count.
-            "_mojito_float_text" => {
-                let [Value::Float64(value), Value::Pointer { allocation, offset }] =
-                    args.as_slice()
-                else {
-                    return Err(RuntimeError::TypeError(
-                        "vm: _mojito_float_text takes a Float64 and a byte pointer".to_string(),
-                    ));
-                };
-                let (allocation, offset) = (*allocation, *offset);
-                let text = crate::runtime::float_display(*value);
-                for (index, byte) in (0_i64..).zip(text.bytes()) {
-                    let (region, slot) = self.heap_index(allocation, offset, index)?;
-                    self.heap_store(
-                        region,
-                        slot,
-                        Value::Simd {
-                            dtype: mojito_ast::ast::Dtype::UInt8,
-                            lanes: crate::runtime::SimdLanes::Int(vec![i128::from(byte)]),
-                        },
-                    );
-                }
-                Ok(Value::Int(
-                    i64::try_from(text.len()).expect("a float's text length fits i64"),
-                ))
-            }
-            // The `std.os.abort` crossing: an uncatchable trap carrying the
-            // nominal String message (only `Raised` is catchable).
-            "_mojito_abort" => {
-                let message = match args
-                    .first()
-                    .map(|value| literal_text_argument(value, arg_types, 0))
-                {
-                    Some(value @ Value::Struct { .. }) => {
-                        match self.string_struct_literal(&value)? {
-                            Value::Str(text) => text,
-                            _ => unreachable!("the string bridge returns a builtin string"),
-                        }
-                    }
-                    Some(Value::Str(text)) => text,
-                    _ => String::new(),
-                };
-                Err(RuntimeError::Abort(message))
-            }
-            // The compiler's own `len`: a pack cursor's length, and CTFE's
-            // over a compile-time list. A program's `len` is the library's.
-            "len" => match args
-                .first()
-                .map(|value| literal_text_argument(value, arg_types, 0))
-            {
-                Some(Value::Str(s)) => Ok(Value::Int(s.len() as i64)),
-                Some(Value::ComptimeList(items)) if self.ctfe_fuel.is_some() => {
-                    Ok(Value::Int(items.len() as i64))
-                }
-                Some(Value::Tuple(items)) => Ok(Value::Int(items.len() as i64)),
-                Some(Value::Simd { lanes, .. }) => Ok(Value::Int(lanes.width() as i64)),
-                Some(Value::Int(_) | Value::UInt(_) | Value::Float64(_)) => Ok(Value::Int(1)),
-                _ => Err(RuntimeError::Unsupported(
-                    "vm: len supports String, internal Tuple storage, and SIMD and its scalars"
-                        .into(),
-                )),
-            },
-            // Utility numeric built-ins use the shared runtime value helpers; a
-            // struct operand routes through the same dunder the checker resolved.
-            "abs" => {
-                let value = arg1(name, args)?;
-                if let Value::Struct { name: sname, .. } = &value {
-                    let sname = sname.clone();
-                    return self.call_dunder(prog, &sname, "__abs__", vec![value]);
-                }
-                builtin_abs(value)
-            }
-            "min" => {
-                let (a, b) = arg2(name, args)?;
-                builtin_min_max(true, &a, &b)
-            }
-            "max" => {
-                let (a, b) = arg2(name, args)?;
-                builtin_min_max(false, &a, &b)
-            }
-            "input" => {
-                let mut prompt = literal_text_argument(&arg1(name, args)?, arg_types, 0);
-                // A nominal String prompt reads back through the bridge.
-                if matches!(&prompt, Value::Struct { name, .. }
-                    if mojito_symbol::symbol::is_stdlib_string_struct(name))
-                {
-                    prompt = self.string_struct_literal(&prompt)?;
-                }
-                let line = if self.input_override.is_some() {
-                    self.input_from_override(prompt)
-                } else {
-                    builtin_input(prompt)
-                };
-                // End of input raises the library `Error` over its message.
-                let line = match line {
-                    Err(RuntimeError::Raised(Value::Str(message))) => {
-                        return Err(RuntimeError::Raised(self.error_value(prog, &message)?));
-                    }
-                    line => line?,
-                };
-                match line {
-                    Value::Str(text) if constructed == Some(LangItem::String.linked()) => {
-                        self.nominal_string_value(prog, &text)
-                    }
-                    line => Ok(line),
-                }
-            }
-            _ => match prog.index_of(name) {
-                Some(idx) => {
-                    // Bind the operands to the parameter slots (fill
-                    // defaults) when a signature is known; else a plain
-                    // positional call.
-                    let bound = match prog.sigs.get(name) {
-                        Some(sig) => self.bind_for_call(prog, name, sig, &args)?,
-                        None => args,
-                    };
-                    // An initializer of a receiver the VM holds as a value
-                    // (a `SIMD`) enters with that value's unwritten storage.
-                    match prog.constructed(name, &prog.mir.functions[idx].1.param_types) {
-                        Some(Constructed::Value(skeleton)) => {
-                            self.construct_entered(prog, skeleton, name, bound)
-                        }
-                        _ => self.call_function(prog, idx, bound),
-                    }
-                }
-                None => Err(RuntimeError::Unsupported(format!(
-                    "vm backend does not support the built-in or callee '{name}' yet"
-                ))),
-            },
+            _ => self.call_function(prog, idx, bound),
         }
     }
 
@@ -595,21 +437,6 @@ pub(super) fn erased_instance_value(prog: &Prog, value: Value, ty: &Ty) -> Value
         }
         value => value,
     }
-}
-
-/// A compiler builtin's argument `index` as the builtin reads it: a string
-/// literal is the empty struct whose text its type carries, which the
-/// builtin takes as that text; any other value is itself.
-fn literal_text_argument(
-    value: &Value,
-    arg_types: &[Option<mojito_types::types::Ty>],
-    index: usize,
-) -> Value {
-    arg_types
-        .get(index)
-        .and_then(Option::as_ref)
-        .and_then(|ty| ty.kind().string_literal_text())
-        .map_or_else(|| value.clone(), |text| Value::Str(text.to_string()))
 }
 
 /// `value` with the struct instance names of `original`, field by field:

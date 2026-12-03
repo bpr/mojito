@@ -16,6 +16,7 @@ from std.iter import Iterable, Iterator, StopIteration
 from std.collections.optional import Optional
 from std.string import String, StringSpan
 from std.builtin.len import len
+from std.os import abort
 
 # The audited head's strict-slice abort messages with the index and valid
 # range interpolated, mirroring `std.string.check_slice_bounds`. This module
@@ -47,7 +48,7 @@ def _span_bounds_abort(idx: Int, size: Int):
     message.write(
         "index ", idx, " is out of bounds, valid range is 0 to ", size - 1
     )
-    _mojito_abort(message.text)
+    abort(message.text)
 
 
 def _check_span_slice_bounds(start: Int, end: Int, length: Int):
@@ -56,19 +57,19 @@ def _check_span_slice_bounds(start: Int, end: Int, length: Int):
         message.write(
             "slice start index ", start, " is out of bounds, valid range is 0 to ", length
         )
-        _mojito_abort(message.text)
+        abort(message.text)
     if end < 0 or end > length:
         var message = _BoundsMessage()
         message.write(
             "slice end index ", end, " is out of bounds, valid range is 0 to ", length
         )
-        _mojito_abort(message.text)
+        abort(message.text)
     if start > end:
         var message = _BoundsMessage()
         message.write(
             "slice start index ", start, " is greater than slice end index ", end
         )
-        _mojito_abort(message.text)
+        abort(message.text)
 
 
 struct Span[mut: Bool, //, T: AnyType, origin: Origin[mut=mut]](

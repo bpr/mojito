@@ -2,13 +2,17 @@ use mojito::Ty;
 use mojito::checked::{CheckedOp, ImplicitOp};
 use mojito::{CheckedSource, Compiler, CompilerError, Lexer, Parser, TypeError, check, parse};
 
+/// The prelude functions whose call makes a snippet link the library.
+const LIBRARY_CALLS: &[&str] = &["print(", "len(", "range(", "abs(", "min(", "max(", "input("];
+
 /// Parse `source` and run the type checker, returning its result.
 fn check_source(source: &str) -> Result<(), TypeError> {
-    // `print` is the prelude's library function, as upstream's is, a
-    // `Pointer` construction is the bundled struct's initializer, and an
+    // `print`, `len`, `range`, `abs`, `min`, `max`, and `input` are the
+    // prelude's library functions, as upstream's are, a `Pointer`
+    // construction is the bundled struct's initializer, and an
     // `Origin[mut=m]` bound names the bundled `Origin`, so a snippet that
-    // prints, constructs a pointer, or binds an origin links the prelude.
-    if source.contains("print(")
+    // calls one, constructs a pointer, or binds an origin links the prelude.
+    if LIBRARY_CALLS.iter().any(|call| source.contains(call))
         || source.contains("Pointer(")
         || source.contains("(to=")
         || source.contains("Origin[")
@@ -1055,13 +1059,19 @@ fn rejects_for_over_non_range() {
 #[test]
 fn rejects_range_with_non_int_argument() {
     let e = err("for i in range(True):\n    pass\n");
-    assert!(matches!(e, TypeError::TypeMismatch { .. }), "got {e:?}");
+    assert!(
+        matches!(&e, TypeError::BadCall { func, .. } if func == "range"),
+        "got {e:?}"
+    );
 }
 
 #[test]
 fn rejects_range_with_no_arguments() {
     let e = err("for i in range():\n    pass\n");
-    assert!(matches!(e, TypeError::ArityMismatch { .. }), "got {e:?}");
+    assert!(
+        matches!(&e, TypeError::BadCall { func, .. } if func == "range"),
+        "got {e:?}"
+    );
 }
 
 #[test]
@@ -3372,7 +3382,7 @@ fn rejects_len_of_non_string() {
     // function. (An `Int` is a `SIMD` scalar, so `len(5)` is one.)
     let e = err("var n: Int = len(True)\n");
     assert!(
-        matches!(&e, TypeError::NoMatchingFunction { name } if name == "len"),
+        matches!(&e, TypeError::BadCall { func, .. } if func == "len"),
         "got {e:?}"
     );
 }
@@ -3393,14 +3403,13 @@ fn rejects_round_of_an_int() {
 
 #[test]
 fn rejects_builtin_arity_mismatch() {
-    assert!(matches!(
-        err("var a: Int = abs(1, 2)\n"),
-        TypeError::ArityMismatch { .. }
-    ));
-    assert!(matches!(
-        err("var a: Int = min(1)\n"),
-        TypeError::ArityMismatch { .. }
-    ));
+    // `abs` is `std.math`'s one-argument library function. (`min(1)` is
+    // upstream's `min(x, *ys)`, so it is no arity error.)
+    let e = err("var a: Int = abs(1, 2)\n");
+    assert!(
+        matches!(&e, TypeError::ArityMismatch { name, .. } if name == "abs"),
+        "got {e:?}"
+    );
 }
 
 // --- List (Step 1: construction / read / iterate / len) ---
@@ -7361,7 +7370,7 @@ fn any_type_bound_does_not_permit_len() {
     // (Phase 5 stop point: `Sized` enables container helpers, `AnyType` does not).
     assert!(matches!(
         err("def is_empty[T: AnyType](x: T) -> Bool:\n    return len(x) == 0\n"),
-        TypeError::NoMatchingFunction { name } if name == "len"
+        TypeError::BadCall { func, .. } if func == "len"
     ));
 }
 

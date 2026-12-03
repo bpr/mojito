@@ -363,18 +363,26 @@ fn a_comptime_if_arm_break_is_a_comptime_break() {
 }
 
 #[test]
-fn for_loop_tests_its_has_next_slot_before_binding() {
-    let c = checked_cfg("for i in range(3):\n    pass\n");
+fn for_loop_calls_next_in_a_try_before_binding() {
+    // The library `range`'s iterator raises `StopIteration`, so the loop
+    // body calls `__next__` in a `try` whose handler leaves the loop, as
+    // upstream's `emitForStmt` does, then binds the element.
+    let c = linked_function_cfg(
+        "def main():\n    for i in range(3):\n        pass\n",
+        "main",
+    );
     let (label, body) = the_loop(&c, &c.root);
-    let (cond, exit) = loop_test(&c, body);
-    assert!(matches!(cond, HirCond::Slot(_)));
+    let (next, except) = the_try(&c, body);
+    assert!(matches!(
+        entry_instrs(&c, next),
+        [HirInstr::CallNext { .. }]
+    ));
+    let exit = &except.expect("the exhaustion handler").body;
     assert!(matches!(last_term(&c, exit), Terminator::Break(l) if *l == label));
     assert!(matches!(
         entry_instrs(&c, body),
         [
-            HirInstr::HasNext { .. },
-            HirInstr::If { .. },
-            HirInstr::Next { .. },
+            HirInstr::Try { .. },
             HirInstr::BindIteration { .. },
             HirInstr::Stmt(_), // `pass`
         ]

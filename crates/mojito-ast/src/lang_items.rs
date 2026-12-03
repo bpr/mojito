@@ -223,6 +223,7 @@ lang_item_table! {
         TrivialRegisterPassable => "std.builtin.value", "TrivialRegisterPassable", Trait;
         Len => "std.builtin.len", "len", Function, "__module$std$builtin$len$len";
         Range => "std.range", "range", Function, "__module$std$range$range";
+        Input => "std.io.io", "input", Function, "__module$std$io$io$input";
         MakeTString => "std.format.tstring", "__make_tstring", Function,
             "__module$std$format$tstring$__make_tstring";
         DebugAssert => "std.builtin.debug_assert", "debug_assert", Function,

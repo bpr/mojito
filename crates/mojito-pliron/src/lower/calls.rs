@@ -8,9 +8,8 @@ use mojito_types::types::FuncTy;
 use mojito_types::types::TyKind;
 
 impl FnLowering<'_> {
-    /// Lower a direct call: builtin scalar conversions intercept by name
-    /// exactly like the VM; everything else binds its operands, passed in
-    /// the callee's layout, against the compiled signature.
+    /// Lower a direct call of a program function: its operands, passed in
+    /// the callee's layout, bind against the compiled signature.
     pub(super) fn lower_call(
         &mut self,
         ctx: &mut Context,
@@ -19,29 +18,7 @@ impl FnLowering<'_> {
         args: &[Reg],
     ) -> Result<(), PlironError> {
         if !self.signatures.contains_key(name) {
-            // The numeric/IO builtins the VM's `call_named` implements
-            // directly. Nominal-receiver `len`/`abs` were rewritten to
-            // `__len__`/`__abs__` method calls during monomorphization; only
-            // the scalar/pack forms arrive here.
-            match name {
-                "len" => return self.lower_len_builtin(ctx, dest, args),
-                "abs" => return self.lower_abs_builtin(ctx, dest, args),
-                "min" | "max" => {
-                    return self.lower_min_max_builtin(ctx, dest, name == "min", args);
-                }
-                "input" => return self.lower_input_builtin(ctx, dest, args),
-                "_mojito_abort" if args.len() == 1 => {
-                    return self.lower_abort_builtin(ctx, dest, args[0]);
-                }
-                "_mojito_float_text" if args.len() == 2 => {
-                    return self.lower_float_text_builtin(ctx, dest, args[0], args[1]);
-                }
-                _ => {}
-            }
-            return Err(self.unsupported_reg(
-                format!("call to unknown or builtin function `{name}`"),
-                dest,
-            ));
+            return Err(self.unsupported_reg(format!("call to unknown function `{name}`"), dest));
         }
 
         let params = self.signatures[name].params.clone();

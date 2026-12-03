@@ -23,6 +23,7 @@ from std.builtin.rebind import rebind_var
 
 from std.collections.optional import Optional
 from std.builtin.len import len
+from std.os import abort
 from std.format.repr import repr
 
 
@@ -324,7 +325,7 @@ struct List[T: AnyType](
     # current length.
     def shrink(mut self, new_length: Int) where conforms_to(Self.T, Deinitable):
         if self._len < new_length:
-            _mojito_abort("shrink: new size is bigger than current")
+            abort("shrink: new size is bigger than current")
         var i = new_length
         while i < self._len:
             self._storage._alloc._ptr.unsafe_offset(i).unsafe_deinit_pointee()

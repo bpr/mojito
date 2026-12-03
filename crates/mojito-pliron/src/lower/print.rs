@@ -1,38 +1,10 @@
-//! Display: stdout writes (the `input` prompt), intrinsic scalar
-//! formatting, and string comparison operators.
+//! Display: intrinsic scalar formatting, string text parts, and string
+//! comparison operators.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 
 impl FnLowering<'_> {
-    /// Write the UTF-8 bytes of a string-valued register to stdout when the
-    /// register holds one of the supported string shapes — a string
-    /// constant (a literal's text its type carries), a runtime string pair,
-    /// or a nominal String or `StringSpan`. Returns whether the register was such a string.
-    pub(super) fn try_write_string_bytes(
-        &mut self,
-        ctx: &mut Context,
-        arg: Reg,
-        dest: Reg,
-    ) -> Result<bool, PlironError> {
-        if let Some(bytes) = self.string_constant(arg) {
-            self.write_literal_bytes(ctx, &bytes, dest);
-            return Ok(true);
-        }
-        if let Some(descriptor) = self.str_runtime.get(&arg.0).copied() {
-            self.write_stdout(ctx, descriptor.data, descriptor.len, dest);
-            return Ok(true);
-        }
-        // A nominal String's byte buffer (the VM's `write_to` bridge reads
-        // the same bytes), or a `StringSpan` view's (`{data, size}` at the
-        // same offsets).
-        if let Some((data, size)) = self.stored_string_parts(ctx, arg, dest)? {
-            self.write_stdout(ctx, data, size, dest);
-            return Ok(true);
-        }
-        Ok(false)
-    }
-
     /// The `(data, size)` of a nominal String or `StringSpan` register, or
     /// of the one a reference register addresses (a memory-only `read`
     /// operand passed as its `!lit.ref`), when `arg` is either: a String
@@ -143,38 +115,6 @@ impl FnLowering<'_> {
             len = selected_len.get_result(ctx);
         }
         (data, len)
-    }
-
-    /// Intern `bytes` and write them to stdout.
-    pub(super) fn write_literal_bytes(&mut self, ctx: &mut Context, bytes: &[u8], dest: Reg) {
-        let global = self.shared.intern_string(ctx, bytes);
-        self.write_global(ctx, &global, bytes.len() as u64, dest);
-    }
-
-    /// Write `len` bytes of a constant-pool global to stdout.
-    pub(super) fn write_global(
-        &mut self,
-        ctx: &mut Context,
-        global: &Identifier,
-        len: u64,
-        dest: Reg,
-    ) {
-        let data = self.global_address(ctx, global, dest);
-        let len = self.uint_constant(ctx, len);
-        self.write_stdout(ctx, data, len, dest);
-    }
-
-    /// `mjrt_write_stdout(data, len)` — writes exactly the given bytes or
-    /// traps (category 4).
-    pub(super) fn write_stdout(&mut self, ctx: &mut Context, data: Value, len: Value, dest: Reg) {
-        let write_ty = self.shared.ensure_rt(ctx, "mjrt_write_stdout");
-        let call = CallOp::new(
-            ctx,
-            CallOpCallable::Direct("mjrt_write_stdout".try_into().expect("valid identifier")),
-            write_ty,
-            vec![data, len],
-        );
-        self.append(ctx, call.get_operation(), Some(dest));
     }
 
     /// The address of a module global in the current block.

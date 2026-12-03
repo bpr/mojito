@@ -79,14 +79,19 @@ def abort() -> Never:
     _abort_base()
 
 
-# Mojito's abort: an uncatchable trap carrying the message, returning
-# `Never` as upstream's does, so a call to it ends its path. It differs
-# from upstream's in lacking the `prefix` and `location` parameters and
-# the `TString` overload, and in trapping through the compiler crossing
-# `_mojito_abort` rather than reporting and then calling `_abort_base()`.
+# Upstream's, except that it lacks the `prefix` and `location` parameters
+# and the `TString` overload, and that it reports the message and traps in
+# one call of the runtime's `mjrt_abort`, where upstream's `_abort_impl`
+# prints the report and then calls `_abort_base()`.
 @inline(.always)
 def abort(message: String) -> Never:
-    _mojito_abort(message)
+    external_call["mjrt_abort", NoneType](
+        message.unsafe_ptr(), message.byte_length()
+    )
+
+    # We need to satisfy the noreturn checker.
+    while True:
+        pass
 
 
 def remove[PathLike: stdPathLike](path: PathLike) raises:

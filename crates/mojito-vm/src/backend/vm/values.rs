@@ -362,38 +362,6 @@ impl VmBackend {
             .unwrap_or(Value::UninitStorage(None))
     }
 
-    /// `input()` under [`Self::set_input_override`]: append the prompt to the
-    /// captured output (a native executable writes prompts to stdout, which the
-    /// differential compares byte-for-byte), then serve one line from the
-    /// override buffer — trailing `\n` then `\r` stripped; EOF raises `EOF`.
-    pub(super) fn input_from_override(&mut self, prompt: Value) -> Result<Value, RuntimeError> {
-        let Value::Str(prompt) = prompt else {
-            return Err(RuntimeError::TypeError(format!(
-                "input() expects a String prompt, got {}",
-                crate::runtime::type_name(&prompt)
-            )));
-        };
-        self.output.push_str(&prompt);
-        let cursor = self
-            .input_override
-            .as_mut()
-            .expect("input_from_override requires an installed override");
-        let mut line = String::new();
-        let read = std::io::BufRead::read_line(cursor, &mut line).map_err(|e| {
-            RuntimeError::Unsupported(format!("input(): failed to read stdin: {e}"))
-        })?;
-        if read == 0 {
-            return Err(crate::runtime::input_eof());
-        }
-        if line.ends_with('\n') {
-            line.pop();
-            if line.ends_with('\r') {
-                line.pop();
-            }
-        }
-        Ok(Value::Str(line))
-    }
-
     /// Read a nominal `String` value's text back into a builtin string
     /// value — the reverse of [`Self::materialize_string_struct`]. An inline
     /// String (`FLAG_IS_INLINE` in its capacity word) holds its bytes in its
@@ -469,38 +437,6 @@ impl VmBackend {
             fields,
         };
         self.materialize_string_struct(skeleton, text)
-    }
-
-    /// The library `Error` over `message`, as its `String` initializer
-    /// builds it: the struct holding the nominal `String` of the text.
-    pub(super) fn error_value(
-        &mut self,
-        prog: &Prog,
-        message: &str,
-    ) -> Result<Value, RuntimeError> {
-        let error = LangItem::Error.linked();
-        let Some(def) = prog.structs.get(error) else {
-            return Err(RuntimeError::Unsupported(
-                "vm: raising an `Error` needs the linked `std.builtin.error`".to_string(),
-            ));
-        };
-        let fields = def
-            .fields
-            .iter()
-            .map(|(field, _)| {
-                Ok((
-                    field.clone(),
-                    match field.as_str() {
-                        ERROR_MESSAGE_FIELD => self.nominal_string_value(prog, message)?,
-                        other => unreachable!("unexpected Error field '{other}'"),
-                    },
-                ))
-            })
-            .collect::<Result<_, RuntimeError>>()?;
-        Ok(Value::Struct {
-            name: error.to_string(),
-            fields,
-        })
     }
 
     /// The message of a library `Error` value, or `None` for any other

@@ -101,7 +101,6 @@ impl VmBackend {
                     vec![checked_const_value(arg, parameter.as_ref())?],
                     &CallTypes {
                         constructed: prog.declared_struct(sig.param_types.get(i)),
-                        ..CallTypes::default()
                     },
                 ),
                 Some(CheckedConst::Evaluate { function, .. }) => {

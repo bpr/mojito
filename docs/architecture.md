@@ -2686,8 +2686,7 @@ parameter, `ConversionSource::Borrow`, immutably for a memory-only `read`
 one, `ConversionSource::Read`), and a closure storage's reference capture
 where `Flatten::build_closure_storage` emits its `__init__`, as is a
 `var` capture's value there when the check judged the `__init__`'s `read`
-parameter by address (`CheckedStorageField::by_address`). A builtin
-intrinsic (`input`, `_mojito_abort`) takes its operand by value. A copy
+parameter by address (`CheckedStorageField::by_address`). A copy
 construction's source (`S(copy=x)`, `T(copy=x)`) is passed as the check
 bound it (`Flatten::copy_construction_keywords`), and where
 `name_constructors` folds `S(copy=x)` to a value copy
@@ -9826,8 +9825,7 @@ effects (`Effects`: pure, `READS`, `WRITES`, `MAY_TRAP`, `CALLS`, by an
 not: whole ops (`call.method`, `index.*`, `tuple.make`,
 `lit.ref.pack.create`, `iter.*`, `pointer.take`/`destroy`, `scalar.cast`,
 `variant.set`, `consume.var`, `uninit.*`) and meanings of core ops (a
-`call` of a builtin name, a checked
-`variant.take`/`replace`, a drop naming no destructor). Each row names the
+checked `variant.take`/`replace`, a drop naming no destructor). Each row names the
 roadmap entry that removes it.
 
 Concrete verification (`verify/concrete.rs::require_core`) refuses an op
@@ -9836,7 +9834,12 @@ never hands a backend an op outside them. It also refuses an operand a
 core row's `Typing::Lanes` refuses (`mir::core::lane_typing_violation`):
 `binary` and `unary`, upstream's `pop` lane ops, take lanes of one scalar
 or SIMD storage type, or `Bool`, never a pointer, a string, or a struct;
-`pop.offset` is its own `pop` op (`PopOp::Offset`). The passes that ask what an op
+`pop.offset` is its own `pop` op (`PopOp::Offset`). And it refuses a
+`call` whose callee is no program function (`verify_concrete_program`),
+as upstream's `kgen.call` names a `kgen.func`: the runtime services a
+library body needs (`std.os.abort`'s report and trap, `_write_float`'s
+digits) are `external_call`s, and `len`, `range`, `abs`, `min`, `max`,
+and `input` are library functions with no checker builtin beside them. The passes that ask what an op
 does to memory read `mir::core::effects`: `cse::free_of_effects`,
 `hoist-trivial-invariants`' speculatability, and `copy_calls::writes_nothing`.
 So `struct.create`, as upstream's `kgen.struct.create`, is pure: `cse`

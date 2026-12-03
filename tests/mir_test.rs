@@ -1892,7 +1892,7 @@ fn builtin_reads_a_string_parameter_in_place() {
     let place = instructions
         .iter()
         .find_map(|instruction| match instruction {
-            MirInstr::Call { func, args, .. } if func.0 == "input" => {
+            MirInstr::Call { func, args, .. } if func.0 == LangItem::Input.linked() => {
                 args.first().map(|arg| addresses.made(*arg))
             }
             _ => None,
@@ -8596,9 +8596,9 @@ fn spread_pack_and_external_call_operands_are_values() {
 
 #[test]
 fn read_builtin_operand_is_its_storage_reference_or_a_value() {
-    // Upstream's `input(prompt: String)` takes a memory-only `read` as a
-    // `!lit.ref` of its storage, and a register-passable one by value with
-    // no place.
+    // Upstream's `input(prompt: String)` takes its memory-only `read` as a
+    // `!lit.ref` of its storage: a named `String`'s slot, and a literal's
+    // converted `String` temporary's.
     let src = "def main():\n    var prompt = String(\"name? \")\n    try:\n        print(input(prompt))\n        print(input(\"again? \"))\n    except e:\n        print(e)\n";
     let compiled = Compiler::default()
         .compile_source(src, Path::new("mir_test.mojo"))
@@ -8616,7 +8616,7 @@ fn read_builtin_operand_is_its_storage_reference_or_a_value() {
     let operands = instructions
         .iter()
         .filter_map(|instruction| match instruction {
-            MirInstr::Call { func, args, .. } if func.0 == "input" => {
+            MirInstr::Call { func, args, .. } if func.0 == LangItem::Input.linked() => {
                 Some((args[0], addresses.made(args[0]).is_some()))
             }
             _ => None,
@@ -8627,8 +8627,8 @@ fn read_builtin_operand_is_its_storage_reference_or_a_value() {
     };
     assert!(made.contains(named), "the String prompt is a ref.make");
     assert!(
-        !made.contains(literal) && !literal_place,
-        "the literal is a value"
+        made.contains(literal) && *literal_place,
+        "the converted literal is a ref.make of its temporary"
     );
 }
 

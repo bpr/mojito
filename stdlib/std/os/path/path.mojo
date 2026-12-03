@@ -6,6 +6,7 @@ from ..pathlike import PathLike as stdPathLike
 from .._linux_x86 import _lstat, _stat
 from ..env import getenv
 from std.builtin.len import len
+from std.math import max
 
 # `os.sep`; spelled locally so this module does not import `os` (which
 # imports it).

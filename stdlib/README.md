@@ -304,9 +304,9 @@ point, as upstream's toolchain does.
   `listdir` over a private `opendir`/`readdir` stream read as glibc `dirent`
   bytes, `mkdir`/`makedirs`, `remove`/`unlink`, `rmdir`/`removedirs`, and
   upstream's no-argument `abort() -> Never`, and
-  `abort(message)` — the uncatchable trap crossing to the VM through the
-  compiler-private `_mojito_abort` primitive, which stdlib-internal trap sites
-  call directly to avoid import cycles, and upstream's `_abort_base() -> Never`
+  `abort(message)` — an `external_call` of the runtime's `mjrt_abort`, which
+  reports the message and traps, and which the library's own trap sites call
+  through `from std.os import abort` — and upstream's `_abort_base() -> Never`
   over ``__mlir_op.`llvm.intr.trap`()``, which `abort()` and the `paramfor_*` stubs call),
   `env.mojo` (`getenv`/`setenv`/
   `unsetenv`), `pathlike.mojo` (re-exports the `PathLike` trait declared beside

@@ -1198,19 +1198,7 @@ impl VmBackend {
                         .map(&mut operand)
                         .collect::<Result<Vec<_>, _>>()?;
                     let stack_base = self.push_caller_mirror(frame_id, regs, vars);
-                    let arg_types: Vec<Option<mojito_types::types::Ty>> = args
-                        .iter()
-                        .map(|reg| reg_types.get(&reg.0).cloned())
-                        .collect();
-                    let outcome = self.call_named(
-                        prog,
-                        &func.0,
-                        argv,
-                        &CallTypes {
-                            arg_types: &arg_types,
-                            constructed,
-                        },
-                    );
+                    let outcome = self.call_named(prog, &func.0, argv, &CallTypes { constructed });
                     self.restore_caller_mirror(stack_base, vars)?;
                     outcome?
                 };

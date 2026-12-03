@@ -79,17 +79,16 @@ impl FnLowering<'_> {
             return Err(self.unsupported_reg("String struct-to-literal bridge".into(), dest));
         }
         // `Sized` spelled on a specialized pack's storage: it has no nominal
-        // struct to resolve the method onto, so the static count answers it
-        // exactly as the `len` builtin does.
+        // struct to resolve the method onto, so the static count answers it.
         if resolved.is_none()
             && method == "__len__"
             && args.is_empty()
-            && matches!(
-                self.func.reg_types.get(&recv.0).map(Ty::kind),
-                Some(TyKind::Tuple(_) | TyKind::RuntimePack(_))
-            )
+            && let Some(TyKind::Tuple(elements) | TyKind::RuntimePack(elements)) =
+                self.func.reg_types.get(&recv.0).map(Ty::kind)
         {
-            return self.lower_len_builtin(ctx, dest, &[recv]);
+            let length = self.int_constant(ctx, elements.len() as i64);
+            self.reg_values.insert(dest.0, length);
+            return Ok(());
         }
         // An unresolved scalar-receiver rounding dunder is the VM's
         // non-struct intrinsic dispatch (`builtin_round_dir`), an integer
@@ -186,35 +185,6 @@ impl FnLowering<'_> {
             )?);
         }
         self.emit_bound_call(ctx, dest, resolved, lowered)
-    }
-
-    /// `_mojito_abort(message)` — the `std.os.abort` crossing: report the
-    /// dynamic message with the distinct uncatchable abort category.
-    pub(super) fn lower_abort_builtin(
-        &mut self,
-        ctx: &mut Context,
-        dest: Reg,
-        message: Reg,
-    ) -> Result<(), PlironError> {
-        let (data, len) = self.writer_argument_text(ctx, message, false, dest)?;
-        let abort_ty = self.shared.ensure_rt(ctx, "mjrt_abort");
-        let call = CallOp::new(
-            ctx,
-            CallOpCallable::Direct("mjrt_abort".try_into().expect("valid identifier")),
-            abort_ty,
-            vec![data, len],
-        );
-        self.append(ctx, call.get_operation(), Some(dest));
-        let unreachable = UnreachableOp::new(ctx);
-        self.append(ctx, unreachable.get_operation(), None);
-        // Dead continuation for the rest of the MIR block; the unreachable
-        // pruning pass removes it.
-        let region = self.region.expect("lowering is inside a function region");
-        let dead = BasicBlock::new(ctx, None, vec![]);
-        dead.insert_at_back(region, ctx);
-        self.current = Some(dead);
-        self.erased.insert(dest.0);
-        Ok(())
     }
 
     /// The display bytes of one `Writer.write` argument as a `(data, len)`

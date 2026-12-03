@@ -116,6 +116,29 @@ impl VmBackend {
                     "vm: free requires a live allocation-base pointer".to_string(),
                 )),
             },
+            "mjrt_fmt_f64" => {
+                let value = float_arg(callee, args, 0)?;
+                let Some(out) = pointer_arg(callee, args, 1)? else {
+                    return Err(RuntimeError::TypeError(
+                        "vm: mjrt_fmt_f64 writes through a null pointer".to_string(),
+                    ));
+                };
+                let text = crate::runtime::float_display(value);
+                self.write_bytes(&out, text.as_bytes())?;
+                Ok(Value::Int(text.len() as i64))
+            }
+            // An uncatchable trap carrying the message (only `Raised` is
+            // catchable), as the runtime's reports it and exits.
+            "mjrt_abort" => {
+                let count = usize::try_from(int_arg(callee, args, 1)?).unwrap_or(0);
+                let bytes = match pointer_arg(callee, args, 0)? {
+                    Some(data) if count > 0 => self.read_bytes(&data, count)?,
+                    _ => Vec::new(),
+                };
+                Err(RuntimeError::Abort(
+                    String::from_utf8_lossy(&bytes).into_owned(),
+                ))
+            }
             "open" => {
                 let path = self.c_string_arg(callee, args, 0)?;
                 let flags = int_arg(callee, args, 1)?;
@@ -792,6 +815,26 @@ fn c_integer(callee: &str, index: usize, value: &Value) -> Result<i64, RuntimeEr
             index + 1,
             type_name(other)
         ))),
+    }
+}
+
+fn float_arg(callee: &str, args: &[Value], index: usize) -> Result<f64, RuntimeError> {
+    match args.get(index) {
+        Some(Value::Float64(value)) => Ok(*value),
+        Some(Value::Simd {
+            lanes: SimdLanes::Float(lanes),
+            ..
+        }) if lanes.len() == 1 => Ok(lanes[0]),
+        Some(other) => Err(RuntimeError::TypeError(format!(
+            "vm: external_call[\"{callee}\"] argument {} must be a Float64, got {}",
+            index + 1,
+            type_name(other)
+        ))),
+        None => Err(RuntimeError::ArityMismatch {
+            name: format!("external_call[\"{callee}\"]"),
+            expected: index + 1,
+            got: args.len(),
+        }),
     }
 }
 

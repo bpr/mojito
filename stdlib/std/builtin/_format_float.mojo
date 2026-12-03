@@ -2,11 +2,12 @@
 # writer `SIMD.write_to` calls for a floating-point lane. Upstream's body is
 # Dragonbox over `UInt128` tables; until R159 ports it, this body is a
 # staged leaf that writes the shortest round-trip text of the value widened
-# to `Float64`, which the compiler's `_mojito_float_text` puts in a byte
-# buffer. The leaf and its builtin go with R159.
+# to `Float64`, which the runtime's `mjrt_fmt_f64` puts in a byte buffer.
+# The leaf and its callee go with R159.
 """Implements the float writer `SIMD.write_to` calls."""
 
 from std.collections import Array
+from std.ffi import external_call
 from std.span import Span
 from std.string import StringSlice
 
@@ -25,7 +26,7 @@ def _write_float[
         value: The float to write into the Writer.
     """
     var digits = Array[Byte, 32](uninitialized=True)
-    var length = _mojito_float_text(
+    var length = external_call["mjrt_fmt_f64", Int](
         value.cast[DType.float64](), digits.unsafe_ptr()
     )
     writer.write_string(

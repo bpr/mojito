@@ -4,8 +4,9 @@
 builtin exported from this module: it accepts upstream's spelling for the
 allowlisted libc functions only (open, read, write, close, lseek, unlink,
 mkdir, rmdir, opendir, readdir, closedir, getcwd, getenv, setenv, unsetenv,
-strerror, __errno_location, memcpy, strlen, __xstat, __lxstat) and the
-runtime's heap entry points `mjrt_alloc` and `mjrt_free`. The VM executes each
+strerror, __errno_location, memcpy, strlen, __xstat, __lxstat), the
+runtime's heap entry points `mjrt_alloc` and `mjrt_free`, its float display
+`mjrt_fmt_f64`, and its reporting trap `mjrt_abort`. The VM executes each
 callee in Rust with libc's return, `errno`, and buffer contract; the native
 backend calls the C function directly.
 """

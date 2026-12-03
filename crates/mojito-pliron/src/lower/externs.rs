@@ -37,6 +37,8 @@ impl FnLowering<'_> {
             let kind = row.param(index).expect("arity checked above");
             let operand = if kind.is_integer() {
                 self.c_integer_operand(ctx, *reg, kind, dest)?
+            } else if kind == CType::Double {
+                self.reg_value(ctx, *reg, ScalarTy::Float64)?
             } else {
                 self.c_pointer_operand(ctx, *reg, dest)?
             };
@@ -198,6 +200,7 @@ pub(super) fn c_type(ctx: &Context, kind: CType) -> TypeHandle {
         CType::SizeT | CType::SSizeT | CType::OffT => {
             IntegerType::get(ctx, 64, Signedness::Signless).into()
         }
+        CType::Double => FP64Type::get(ctx).into(),
         CType::ConstCharPtr | CType::CharPtr | CType::VoidPtr | CType::IntPtr => {
             PointerType::get(ctx, 0).into()
         }

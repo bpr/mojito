@@ -1,23 +1,9 @@
-//! The names the VM answers without a program function.
+//! The methods of compiler-private values the VM answers itself.
 //!
-//! These are the direct callees its builtin dispatch handles and the
-//! methods of compiler-private values it implements itself. A consumer
-//! that has to decide whether a call target resolves (the A1 shadow core's
-//! legality rule) reads these tables rather than keeping its own copy; the
-//! tests below pin each name to the dispatch source that implements it.
-
-/// The direct callees `backend::vm::dispatch` handles without a program
-/// function, in the order of its arms.
-pub const BUILTIN_CALLEES: &[&str] = &[
-    "range",
-    "_mojito_abort",
-    "_mojito_float_text",
-    "len",
-    "abs",
-    "min",
-    "max",
-    "input",
-];
+//! A consumer that has to decide whether a method call resolves (the A1
+//! shadow core's legality rule) reads this table rather than keeping its
+//! own copy; the tests below pin each name to the dispatch source that
+//! implements it.
 
 /// The methods of compiler-private values a method call may name without
 /// a checker-selected symbol.
@@ -31,40 +17,12 @@ pub const INTRINSIC_METHODS: &[&str] = &["__floor__", "__ceil__", "__trunc__", "
 mod tests {
     use super::*;
 
-    const DISPATCH: &str = include_str!("backend/vm/dispatch.rs");
     const EXEC: &str = include_str!("backend/vm/exec.rs");
     const INVOKE: &str = include_str!("backend/vm/invoke.rs");
     const RUNTIME: &str = include_str!("runtime.rs");
 
     fn quoted(source: &str, name: &str) -> bool {
         source.contains(&format!("\"{name}\""))
-    }
-
-    #[test]
-    fn every_builtin_callee_has_a_dispatch_arm() {
-        for name in BUILTIN_CALLEES {
-            assert!(quoted(DISPATCH, name), "`{name}` has no arm in dispatch.rs");
-        }
-    }
-
-    #[test]
-    fn every_builtin_callee_is_a_pending_core_meaning() {
-        use mojito_mir::mir::core::{Meaning, PENDING_OPS};
-        let pending: Vec<&str> = PENDING_OPS
-            .iter()
-            .filter_map(|row| match row.meaning {
-                Meaning::Callee(names) => Some(names),
-                _ => None,
-            })
-            .flatten()
-            .copied()
-            .collect();
-        for name in BUILTIN_CALLEES {
-            assert!(
-                pending.contains(name),
-                "`{name}` is no pending `call` meaning in `mir::core`"
-            );
-        }
     }
 
     #[test]

@@ -1,10 +1,12 @@
-"""Upstream's `std/io/io.mojo` subset: `print`. `input` is a compiler
-builtin here."""
+"""Upstream's `std/io/io.mojo` subset: `print` and `input`."""
 
+from std.builtin.len import len
+from std.collections.list import List
 from std.format._utils import _FlushingWriteBuffer
 from std.range import range
-from std.string import StringSlice
-from std.sys import stdout
+from std.string import String, StringSlice
+from std.span import Span
+from std.sys import stdin, stdout
 from .file_descriptor import RawFileDescriptor
 
 
@@ -53,3 +55,42 @@ def print[
     buffer.flush()
     # Upstream's `if flush: _flush(file=file)` waits on the libc stream
     # callees `_flush` needs (R1883); nothing here writes through C stdio.
+
+
+def input(prompt: String = "") raises -> String:
+    """Reads a line of input from the user.
+
+    Reads a line from standard input, converts it to a string, and returns that string.
+    If the prompt argument is present, it is written to standard output without a trailing newline.
+
+    Args:
+        prompt: An optional string to be printed before reading input.
+
+    Returns:
+        A string containing the line read from the user input.
+
+    Raises:
+        If the operation fails.
+    """
+    if prompt != "":
+        print(prompt, end="")
+    # Upstream reads the line through `_fdopen["r"](stdin).readline()`, an
+    # unbuffered C stream over libc's `fdopen`, `setvbuf`, and `getdelim`,
+    # which the callee table lacks. This reads standard input a byte at a
+    # time through `read`, as that unbuffered stream does, and raises `EOF`
+    # where `getdelim` fails, when the input ends before any byte.
+    var fd = stdin
+    var byte = List[Byte](length=1, fill=0)
+    var line = List[Byte]()
+    var read_any = False
+    while fd.read_bytes(Span(byte)) == 1:
+        read_any = True
+        var next: Byte = byte[0]
+        if next == 10:
+            break
+        line.append(next)
+    if not read_any:
+        raise Error("EOF")
+    if len(line) > 0 and line[len(line) - 1] == 13:
+        _ = line.pop()
+    return String(StringSlice(unsafe_from_utf8=Span(line)))

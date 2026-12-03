@@ -491,8 +491,8 @@ it through its `RawFileDescriptor`'s `write_bytes`, an
 short write. The VM runs the same instances, so print parity is structural:
 there is one implementation of the join and of every value's display text,
 not a matched pair. A `SIMD` value's text comes from its declared
-`write_to`/`write_repr_to`; `mjrt_fmt_f64`, behind `_write_float`'s staged
-leaf, still produces the VM's float text (Rust's `{:?}` shortest round
+`write_to`/`write_repr_to`; `mjrt_fmt_f64`, which `_write_float`'s staged
+leaf calls through `external_call`, still produces the VM's float text (Rust's `{:?}` shortest round
 trip — `3.0`, `1e300`, `NaN`, `inf`). A program's own `write(1, ...)`
 through `external_call` and `print`'s flushes are both unbuffered syscalls in
 program order, so they interleave as on the VM, which appends both to its
@@ -500,9 +500,12 @@ captured stdout in the same order. `print(file=)` changes only the
 descriptor; `flush` is a no-op.
 
 `mjrt_write_stdout(data, len)` writes exactly the given bytes (interrupt
-retries included) and traps (category 4) on failure. Generated code calls it
-only for `input`'s prompt, which it writes before `mjrt_read_line` so the
-prompt lands first even when stdout is piped.
+retries included) and traps (category 4) on failure. Generated code no
+longer calls it: `input` is the bundled library function, which prints its
+prompt and reads standard input a byte at a time through libc `read`,
+raising `EOF` when the input ends before any byte, as upstream's does.
+`mjrt_read_line` is likewise uncalled; both rows wait for R18's bump to
+retire them.
 
 ## The runtime library
 
@@ -523,15 +526,15 @@ failure behavior. Summary (authoritative rows in `native::rt_abi`):
 | `mjrt_free(ptr)` | Consumes any live nonzero `mjrt_alloc` allocation; null and zero-size sentinels are no-ops; a repeated free traps (category 10). |
 | `mjrt_pointer_status(ptr) -> u32` | Borrows pointer identity; returns 0 for live/ordinary, 1 for a dangling sentinel, and 2 for an address within a freed allocation. Generated dereferences map those states to categories 8 and 9; a zero-size pointee's dereference touches no memory and is not guarded, so the sentinel a zero-size `mjrt_alloc` returns reads as its element. |
 | `mjrt_dealloc(ptr, size, align)` | Consumes a live nonzero `mjrt_alloc` allocation, validating `size`/`align` against its header (mismatch traps, category 3); null and zero-size sentinels are no-ops; a repeated deallocation traps (category 10). |
-| `mjrt_write_stdout(data, len)` | Borrows; full write with interrupt retry; traps (category 4) on failure. Generated code calls it only for `input`'s prompt; `print` writes through libc `write`. |
+| `mjrt_write_stdout(data, len)` | Borrows; full write with interrupt retry; traps (category 4) on failure. Generated code no longer calls it; `print` and `input`'s prompt write through libc `write`. |
 | `mjrt_fmt_i64/u64(value, out) -> u64` | Borrows `out` (≥ 20 bytes); returns bytes written; no NUL. **Unused by generated code** since integer display moved to the stdlib's Mojo bodies; the rows stay until the next `MJRT_ABI_VERSION` bump retires them. |
-| `mjrt_fmt_f64(value, out) -> u64` | Borrows `out` (≥ 32 bytes); VM display text. |
+| `mjrt_fmt_f64(value, out) -> u64` | Borrows `out` (≥ 32 bytes); VM display text. `_write_float` calls it through `external_call`. |
 | `mjrt_repr_string(data, len, out) -> u64` | Borrows `data` and `out` (≥ `2 * len + 2` bytes); returns the VM's single-quoted, escaped string repr; no NUL. **Unused by generated code** since `repr` of a String moved to the compiled `String.write_repr_to`; the row stays until the next `MJRT_ABI_VERSION` bump retires it. |
 | `mjrt_trap(category) -> !` | Reports on stderr, exits `64 + category` (clamped to 127); runs no destructors. |
 | `mjrt_unhandled_error(data, len) -> !` | Borrows the raised UTF-8 message; reports `unhandled error: <message>` on stderr and exits `64 + 5`; runs no destructors. |
-| `mjrt_abort(data, len) -> !` | Borrows the abort's UTF-8 message; reports `abort: <message>` on stderr and exits `64 + 7`; runs no destructors. |
+| `mjrt_abort(data, len) -> !` | Borrows the abort's UTF-8 message; reports `abort: <message>` on stderr and exits `64 + 7`; runs no destructors. `std.os.abort(message)` calls it through `external_call`. |
 | `mjrt_trace(kind, data, len)` | Borrows the UTF-8 payload; reports one ordered lifecycle event (`mjtrace <kind> <payload>`) on stderr. Emitted only by trace-instrumented builds, never by default emission; write errors are ignored so tracing cannot perturb behavior. Kinds: 1 drop, 2 consume, 3 cleanup, 4 raise, 5 catch. |
-| `mjrt_read_line(out)` | Borrows `out` (≥ 24 bytes) and writes an `MjString` of the line (trailing `\n` then `\r` stripped), as the library builds a String of its length: up to 23 bytes inline (`MJ_STRING_FLAG_IS_INLINE`, the length in `cap`'s top byte, the rest zero), a longer line owned, `data` 8 bytes into a fresh caller-owned `mjrt_alloc` allocation that holds a reference count of 1 and then the length rounded up to 8 bytes, `cap` its 8-byte units flagged `MJ_STRING_FLAG_IS_REF_COUNTED`, and `size` the length. EOF yields the empty inline string (nothing to free, never blocks noninteractive runs); a read error traps (category 6). |
+| `mjrt_read_line(out)` | Borrows `out` (≥ 24 bytes) and writes an `MjString` of the line (trailing `\n` then `\r` stripped), as the library builds a String of its length: up to 23 bytes inline (`MJ_STRING_FLAG_IS_INLINE`, the length in `cap`'s top byte, the rest zero), a longer line owned, `data` 8 bytes into a fresh caller-owned `mjrt_alloc` allocation that holds a reference count of 1 and then the length rounded up to 8 bytes, `cap` its 8-byte units flagged `MJ_STRING_FLAG_IS_REF_COUNTED`, and `size` the length. EOF yields the empty inline string (nothing to free, never blocks noninteractive runs); a read error traps (category 6). Generated code no longer calls it. |
 
 Trap categories (shared with the backend's `TrapCategory` codes and exit
 codes `64 + category`): 1 div/mod by zero (exit 65), 2 `**` exponent range

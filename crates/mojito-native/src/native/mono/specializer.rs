@@ -3391,36 +3391,6 @@ impl<'a> Specializer<'a> {
                     self.apply_nested_generator(owner, &mut func.0, instantiated_args)?;
                 }
             }
-            // `abs` on a nominal receiver is a checker-typed dunder
-            // dispatch the VM performs by name (`call_dunder`); rewrite
-            // it into an ordinary method call so the shared resolver and
-            // the `MethodCall` arm below monomorphize the dunder instance
-            // like any other method.
-            if let MirInstr::Call {
-                dest,
-                func,
-                args,
-                raises,
-                ..
-            } = instruction
-                && func.0 == "abs"
-                && !self.functions.contains_key(func.0.as_str())
-                && args.len() == 1
-                && args
-                    .first()
-                    .and_then(|arg| function.reg_types.get(&arg.0))
-                    .map(peel_refs)
-                    .is_some_and(|operand| operand.is_non_simd_struct())
-            {
-                *instruction = dunder_method_call(
-                    *dest,
-                    args[0],
-                    "__abs__",
-                    None,
-                    raises.take(),
-                    args[1..].to_vec(),
-                );
-            }
             if let Some(folded) = folded_literal_operator(instruction, &function.reg_types) {
                 *instruction = folded;
                 continue;
@@ -5126,7 +5096,7 @@ fn erase_callee_definitions(block: &mut MirBlock, dead: &HashSet<u32>, erased: &
     }
 }
 
-/// The first callee that reads the program's input (the builtin `input`)
+/// The first callee that reads the program's input (the library `input`)
 /// `entry` reaches in `program`, through every edge by which one function
 /// names another; `template_of` names the template an instance closes. A
 /// compile-time `print` runs, its output the elaboration's
@@ -5150,8 +5120,8 @@ fn effectful_callee(
         collect_referenced_functions(&function.body.instrs, &mut referenced);
         for callee in referenced {
             let template = template_of(&callee);
-            if template == "input" {
-                return Some(template);
+            if template == mojito_ast::lang_items::LangItem::Input.linked() {
+                return Some(mojito_ast::lang_items::LangItem::Input.name().to_string());
             }
             pending.push(callee);
         }

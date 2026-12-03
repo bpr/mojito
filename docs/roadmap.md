@@ -253,30 +253,6 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2728 A `call` may name a builtin no program function declares**
-
-  `_mojito_abort` (1,511 in 483 fixtures), `_mojito_float_text` (95 in
-  76), and the checker's `len`, `abs`, `min`, `max`, `input`, and `range`
-  callees reach the backends as calls of names that only
-  `BUILTIN_CALLEES` and Pliron's `lower_call` know.
-  - The lever: `abort(message)` (`stdlib/std/os/os.mojo:88`) calls
-    `external_call["mjrt_abort"]` (`rt_abi.rs:261`); `_format_float`
-    (`builtin/_format_float.mojo:28`) calls the runtime formatter through
-    `external_call`; the checker resolves the numeric and IO callees to
-    the library functions their lang-item rows name, and rejects them
-    with no library linked.
-  - Sites: `checker/call_inference.rs:199–226` (9),
-    `checker/builtins.rs` (10); `vm/dispatch.rs` (10 arms),
-    `vm/builtins.rs` (`BUILTIN_CALLEES`, deleted); Pliron
-    `lower/calls.rs::lower_call` (9), `lower/builtins.rs`,
-    `lower/methods.rs` (1), `capability.rs` (1); the elaborator's `abs`
-    and `input` tests (`mono/specializer.rs:3285`, `:5032`).
-  - Concrete verification then rejects a `call` whose callee is no
-    program function.
-  - Depends on R2726, the op the bodies call, and R2727, which empties
-    the rest of `BUILTIN_CALLEES`.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2729 A method call may reach a backend with no resolved method**
 
   `__len__` on a specialized pack's storage, the rounding dunders on a
@@ -1610,14 +1586,10 @@ change that needs a new `MJRT_ABI_VERSION`.
     `String.write_repr_to`, same day). Nothing emits calls to them; the
     rows, the runtime implementations, and their `docs/native-abi.md`
     entries all go together.
-  - Native `input()` never raises `EOF`. `mjrt_read_line` writes an empty
-    `MjString` both for an empty line and at end of input, so the lowering
-    cannot tell them apart. The checker and the VM already raise `EOF`, as
-    upstream does.
-  - The fix is a `mjrt_read_line` result that reports end of input, and a
-    raising `lower_input_builtin` that turns it into `Error("EOF")`.
-    `assets/ok/pliron_input_echo.mojo` catches the error, so its text is the
-    same on both backends in the meantime.
+  - `mjrt_read_line` and `mjrt_write_stdout` have no caller since `input`
+    became the library body over libc `read` (R2728): delete both rows,
+    their runtime implementations, the stdin-failure trap category, and
+    their `docs/native-abi.md` entries.
   - R1799 already moved a one-field `TrivialRegisterPassable` struct's
     signature classification to its field (`docs/native-abi.md`
     §Calling convention) without a version bump, since only
@@ -10870,26 +10842,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2077 The VM and Pliron keep a compiler `len` callee beside the
-  library `len`**
-
-  The VM dispatch and Pliron's `lower_len_builtin` still answer a bare
-  `len` callee over strings, tuple storage, `SIMD`, and CTFE's
-  compile-time lists, where upstream has only the library overloads.
-  - Every compile-time pack `len` is now the library application (R1284),
-    so the callee's remaining producers are the checker's `infer_len` for
-    a program linked without the prelude (`checker/builtins.rs`) and
-    CTFE's `Value::ComptimeList` operand (`vm/dispatch.rs`).
-  - Pliron's `__len__` of a `Tuple`/`RuntimePack` register
-    (`lower/methods.rs`) reuses the same builtin lowering.
-  - Done when `len` leaves `BUILTIN_CALLEES` (`mojito-vm/src/builtins.rs`)
-    and both lowerings are deleted.
-  - Probe: `rg '"len"' crates/mojito-vm crates/mojito-pliron` lists the
-    arms to delete.
-  - Found while landing R1284 (2026-11-09).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R561 A package body's types name the package check's binding
   owners**
 
@@ -11782,12 +11734,11 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `format/__init__.mojo`, `format/_utils.mojo`, and `format/tstring.mojo`
     import `range` from `std.range` explicitly.
   - Probe: `builtin/builtin_slice.mojo` (`Slice.indices`) and
-    `os/path/path.mojo` call `max` without an import, so they reach the
-    checker's builtin `min`/`max` rule (`Checker::infer_min_max`), the VM's
-    `builtin_min_max`, and Pliron's `lower_min_max_builtin`, where every
-    other module calls `std.math`'s library overloads. `simd.mojo` imports
-    `max` and `min` from `std.math` for `clamp`, and
-    `builtin/format_int.mojo` imports `abs` and `max`.
+    `os/path/path.mojo` import `max` from `std.math`, `simd.mojo` imports
+    `max` and `min` for `clamp`, and `builtin/format_int.mojo` imports
+    `abs` and `max`: the checker has no builtin `len`, `range`, `abs`,
+    `min`, `max`, or `input` since R2728, so an unimported one is an
+    undefined name in a bootstrap module.
   - Probe: `simd.mojo` imports `Optional` and `StaticString`, and
     `builtin/format_int.mojo` and `builtin/_format_float.mojo` import
     `StaticString`, `StringSlice`, and `Span`, which upstream's read from
@@ -11795,16 +11746,10 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     package build ("not a compile-time Int constant: StaticString",
     "no overload matches" `write_string`).
   - Fix: bind the prelude's names in bootstrap modules too, then drop the
-    six `range` imports, `simd.mojo`'s `max`/`min` import, and
-    `format_int.mojo`'s `abs` and `max` imports, and delete the `min`/`max` and `abs`
-    rules (`Checker::infer_min_max`, `infer_abs`), their
-    `call_inference.rs` arms, the VM's `"min"`/`"max"`/`"abs"`
-    `BUILTIN_CALLEES` entries and arms, and Pliron's
-    `lower_min_max_builtin` and `lower_abs_builtin` with their `calls.rs`
-    arms. `abs`'s elaborator rewrite (`mono/specializer.rs`) goes with it.
+    six `range` imports, the `max` imports of `builtin_slice.mojo` and
+    `path.mojo`, `simd.mojo`'s `max`/`min` import, and `format_int.mojo`'s
+    `abs` and `max` imports.
   - Found while landing R791 (2026-10-14).
-  - `from std.math import max` in `builtin/builtin_slice.mojo` and
-    `os/path/path.mojo` packages, so `std.math` links ahead of them.
   - Probe: `std/atomic/atomic.mojo` imports `StaticString` from
     `std.string` and `ImmPointer` and `MutPointer` from
     `std.memory.pointer`, which upstream's reads from the prelude: the
@@ -11971,8 +11916,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `68104130396160.0`, the pin `68104130000000.0`.
   - The lever: port upstream's `std/builtin/_format_float.mojo`, which is
     already Mojo, in place of the bundled module's staged `_write_float`
-    leaf, and delete the `_mojito_float_text` builtin with its checker,
-    VM, and Pliron arms.
+    leaf, and delete its `external_call` of the runtime's `mjrt_fmt_f64`
+    with that callee's `mojito_types::ffi` row.
   - Its `float64` cache is `UInt128` tables, which need R2221's lane.
   - Probe: `Float64(-2.25).write_to(b)` into a writer that marks each
     `write_string` with `|` and wraps each `write` in `<`/`>` gives

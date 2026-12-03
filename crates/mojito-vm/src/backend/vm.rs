@@ -8,8 +8,7 @@
 
 use crate::runtime::RuntimeError;
 use crate::runtime::{
-    RefProjection, Value, apply_infix, apply_prefix, builtin_abs, builtin_input, builtin_min_max,
-    simd_from_values, value_as_index,
+    RefProjection, Value, apply_infix, apply_prefix, simd_from_values, value_as_index,
 };
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use calls::*;
@@ -1736,20 +1735,6 @@ struct ResultAdapter<'a> {
     ty: Option<&'a Ty>,
 }
 
-/// Take the single argument of a one-arg built-in (the checker guarantees arity;
-/// a mismatch is a defensive clean error, never a panic).
-fn arg1(name: &str, args: Vec<Value>) -> Result<Value, RuntimeError> {
-    let mut args = args;
-    if args.len() != 1 {
-        return Err(RuntimeError::ArityMismatch {
-            name: name.to_string(),
-            expected: 1,
-            got: args.len(),
-        });
-    }
-    Ok(args.pop().expect("arity checked above"))
-}
-
 /// A free function's calling signature (the MIR doesn't keep it), for matching
 /// a call's positional operands to parameter slots — filling defaults and
 /// collecting a trailing `*args`. Covers only the *regular* parameters;
@@ -1905,22 +1890,6 @@ fn ct_value_as_runtime(value: CtValue) -> Option<Value> {
         | CtValue::FuncSymbol(_)
         | CtValue::RemovedArg => return None,
     })
-}
-
-/// Take the two arguments of a two-arg built-in (`min`/`max`).
-fn arg2(name: &str, args: Vec<Value>) -> Result<(Value, Value), RuntimeError> {
-    if args.len() != 2 {
-        return Err(RuntimeError::ArityMismatch {
-            name: name.to_string(),
-            expected: 2,
-            got: args.len(),
-        });
-    }
-    let mut it = args.into_iter();
-    Ok((
-        it.next().expect("arity checked above"),
-        it.next().expect("arity checked above"),
-    ))
 }
 
 struct Frame {
@@ -2892,43 +2861,6 @@ mod pointer_storage_tests {
         .expect("no-op drop");
         vm.drop_value(&empty_program(), Value::UninitStorage(None), None)
             .expect("no-op drop of uninitialized storage");
-    }
-}
-
-#[cfg(test)]
-mod input_override_tests {
-    use super::*;
-
-    #[test]
-    fn input_override_serves_lines_and_echoes_prompts_to_output() {
-        let mut vm = VmBackend::default();
-        vm.set_input_override(b"World\r\n".to_vec());
-
-        let first = vm
-            .input_from_override(Value::Str("Name: ".to_string()))
-            .expect("first injected line");
-        assert_eq!(first, Value::Str("World".to_string()));
-
-        // The buffer is exhausted: EOF raises, the same as builtin_input on
-        // closed stdin and as upstream's `input()`.
-        let second = vm
-            .input_from_override(Value::Str("Again: ".to_string()))
-            .expect_err("EOF raises");
-        assert!(
-            matches!(&second, RuntimeError::Raised(Value::Str(message)) if message == "EOF"),
-            "{second:?}"
-        );
-
-        // Prompts land in the captured output byte-for-byte (no newline),
-        // matching a native executable writing prompts to stdout.
-        assert_eq!(vm.output(), "Name: Again: ");
-    }
-
-    #[test]
-    fn input_override_rejects_a_non_string_prompt() {
-        let mut vm = VmBackend::default();
-        vm.set_input_override(Vec::new());
-        assert!(vm.input_from_override(Value::Int(3)).is_err());
     }
 }
 

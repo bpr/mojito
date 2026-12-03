@@ -144,8 +144,6 @@ pub struct PendingOp {
 pub enum Meaning {
     /// Every instance.
     Every,
-    /// A `call` of one of these names, which no program function has.
-    Callee(&'static [&'static str]),
     /// A `variant.take` or `variant.replace` that traps on a tag mismatch.
     Checked,
     /// A drop naming no destructor, which runs code chosen by its operand's
@@ -155,12 +153,9 @@ pub enum Meaning {
 
 impl Meaning {
     /// Whether `instruction` is an instance this meaning covers.
-    fn holds(self, instruction: &MirInstr) -> bool {
+    const fn holds(self, instruction: &MirInstr) -> bool {
         match self {
             Self::Every => true,
-            Self::Callee(names) => {
-                matches!(instruction, MirInstr::Call { func, .. } if names.contains(&func.0.as_str()))
-            }
             Self::Checked => matches!(
                 instruction,
                 MirInstr::VariantTake { checked: true, .. }
@@ -485,21 +480,6 @@ pub static CORE_OPS: &[CoreOp] = &[
 /// The ops, and meanings of core ops, that concrete MIR still carries
 /// though upstream's does not, each with the entry that removes it.
 pub static PENDING_OPS: &[PendingOp] = &[
-    pending(
-        "call",
-        Meaning::Callee(&[
-            "_mojito_abort",
-            "_mojito_float_text",
-            "abs",
-            "input",
-            "len",
-            "max",
-            "min",
-            "range",
-        ]),
-        "R2728",
-        fixed(Effects::ANY),
-    ),
     pending("call.method", Meaning::Every, "R2730", fixed(Effects::ANY)),
     // Upstream's `lit.ownership.mark_destroyed`, which `LowerLIT` erases.
     pending(

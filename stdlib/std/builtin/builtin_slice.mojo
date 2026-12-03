@@ -7,6 +7,7 @@
 # `Slice` one.
 
 from std.format._utils import FormatStruct, Named
+from std.math import max
 
 
 # A slice expression: the value slice syntax builds within square brackets.

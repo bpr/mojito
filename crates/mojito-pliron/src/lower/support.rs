@@ -524,11 +524,7 @@ fn borrowed_operands(
                 Some(declaration) if declaration.kw_variadic.is_none() => {
                     borrowed_slots(declaration, args)
                 }
-                Some(_) => Vec::new(),
-                None if matches!(func.0.as_str(), "len" | "abs") => {
-                    args.iter().map(|reg| reg.0).collect()
-                }
-                None => Vec::new(),
+                Some(_) | None => Vec::new(),
             }
         }
         _ => Vec::new(),

@@ -4,7 +4,8 @@
 2026-12-03: `mir/core.rs` holds the core and pending tables, and concrete
 verification refuses an op in neither. Its census found two more non-core
 ops in concrete MIR, now pending: `lit.ref.pack.create` (G8, R2731) and
-`consume.var` (R2830). The remaining tasks are on
+`consume.var` (R2830). G2 through G5 (R2725–R2728) have landed. The
+remaining tasks are on
 [`docs/roadmap.md`](roadmap.md)'s `pmir` track, one entry per slice below
 (R2725–R2738, and R2830), chained by their Depends bullets.
 This document is their design record. Update it as slices land.
@@ -277,20 +278,23 @@ bumps the MIR text schema.
 - The VM implements `mjrt_alloc` and `mjrt_free` in its external table
   over its arena.
 
-### G5. Every `call` names a function (R2728)
+### G5. Every `call` names a function (R2728, landed)
 
-- `abort(message)` (`stdlib/std/os/os.mojo:88`) becomes a body over
-  `external_call["mjrt_abort"]` (`rt_abi.rs:261`).
-- `_format_float` (`builtin/_format_float.mojo:28`) calls the runtime's
-  float formatter through `external_call` rather than through
-  `_mojito_float_text`.
-- The checker's builtin callees `len`, `abs`, `min`, `max`, `input`, and
-  `range` (`checker/call_inference.rs:199–226`, `builtins.rs`) resolve to
-  the library functions their lang-item rows name. Where no library is
-  linked they reject.
-- `BUILTIN_CALLEES` is deleted, along with the VM's `dispatch.rs` arms
-  (10) and Pliron's name match in `lower_call` (9). Concrete
-  verification rejects a `call` whose callee is no program function.
+- `abort(message)` (`stdlib/std/os/os.mojo`) is a body over
+  `external_call["mjrt_abort"]`, and the library's trap sites call it
+  through `from std.os import abort`.
+- `_write_float` (`builtin/_format_float.mojo`) calls the runtime's
+  `mjrt_fmt_f64` through `external_call`; the callee table
+  (`mojito_types::ffi`) gained the C `double` kind for it.
+- The checker has no builtin `len`, `abs`, `min`, `max`, `input`, or
+  `range`: a call binds the library function the prelude or an import
+  names, and with no library linked the name is undefined, as at the pin.
+  `input` is the library body upstream's `std/io/io.mojo` declares, over
+  libc `read` rather than `_fdopen`, so native `input` raises `EOF` too.
+- `BUILTIN_CALLEES`, the VM's `dispatch.rs` arms, and Pliron's builtin
+  lowerings and `lower_call` name match are deleted. Concrete verification
+  rejects a `call` whose callee is no program function
+  (`verify/concrete.rs`), as upstream's `kgen.call` names a `kgen.func`.
 
 ### G6. Every method call names its method (R2729)
 

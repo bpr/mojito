@@ -1,5 +1,6 @@
 //! The closed libc callee table behind the `external_call` builtin, with
-//! the runtime's heap entry points.
+//! the runtime entry points the bundled library calls: its heap, its float
+//! display, and its reporting trap.
 //!
 //! Mojito accepts upstream's `external_call[callee, return_type, ...](*args)`
 //! spelling only for the callees listed here (a strict subset of Mojo's
@@ -36,6 +37,8 @@ pub enum CType {
     SSizeT,
     /// `off_t`.
     OffT,
+    /// `double`.
+    Double,
     /// `const char *`: a NUL-terminated string (a `CStringSlice` or a
     /// `Pointer` to `Int8`/`UInt8` bytes).
     ConstCharPtr,
@@ -68,8 +71,8 @@ impl CType {
         )
     }
 
-    /// The C ABI width in bits of an integer kind (`int` is 32-bit, the
-    /// `size_t` family 64-bit on the LP64 target).
+    /// The C ABI width in bits of a scalar kind (`int` is 32-bit, the
+    /// `size_t` family and `double` 64-bit on the LP64 target).
     pub const fn bits(self) -> u32 {
         match self {
             Self::Int | Self::UInt => 32,
@@ -89,6 +92,7 @@ impl CType {
             Self::SizeT => integer("size_t", LangItem::UInt),
             Self::SSizeT => integer("ssize_t", LangItem::Int),
             Self::OffT => integer("off_t", LangItem::Int64),
+            Self::Double => format!("a C double ({})", LangItem::Float64.name()),
             Self::ConstCharPtr => format!(
                 "a C string ({} or {pointer}[{}]/{pointer}[{}])",
                 LangItem::CStringSlice.name(),
@@ -303,6 +307,23 @@ pub const CALLEES: &[FfiCallee] = &[
         ret: CType::Void,
         nullable_ret: false,
     },
+    // The runtime's float display, which `std.builtin._format_float`'s
+    // `_write_float` calls, and its reporting trap, which `std.os.abort`
+    // calls.
+    FfiCallee {
+        name: "mjrt_fmt_f64",
+        params: &[CType::Double, CType::CharPtr],
+        variadic_extra: &[],
+        ret: CType::SizeT,
+        nullable_ret: false,
+    },
+    FfiCallee {
+        name: "mjrt_abort",
+        params: &[CType::CharPtr, CType::SizeT],
+        variadic_extra: &[],
+        ret: CType::Void,
+        nullable_ret: false,
+    },
 ];
 
 /// The row for `name`, when it is allowlisted.
@@ -341,6 +362,7 @@ pub fn accepts_arg(kind: CType, ty: &Ty) -> bool {
             TyKind::Struct(name, _) => is_c_string_slice_struct(name),
             _ => false,
         },
+        CType::Double => ty.is_float64() || matches!(scalar_simd_dtype(ty), Some(Dtype::Float64)),
         CType::Void => false,
     }
 }
@@ -362,6 +384,7 @@ pub fn accepts_ret(kind: CType, ty: &Ty) -> bool {
             )
         }),
         CType::ConstCharPtr | CType::CharPtr | CType::VoidPtr => ty.is_pointer(),
+        CType::Double => ty.is_float64() || matches!(scalar_simd_dtype(ty), Some(Dtype::Float64)),
         CType::Void => matches!(ty.kind(), TyKind::None) || ty.kind().is_none_type(),
     }
 }

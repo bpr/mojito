@@ -7,7 +7,6 @@
 use mojito_ast::lang_items::LangItem;
 use std::cmp::Ordering;
 use std::fmt;
-use std::io::{self, Write};
 
 use mojito_ast::ast::{Dtype, InfixOp, PrefixOp};
 use mojito_types::ct::{
@@ -738,74 +737,6 @@ pub fn value_as_index(v: &Value) -> Result<i64, RuntimeError> {
         ))),
     }
 }
-
-/// `min(a, b)` / `max(a, b)`: promote the operands to a common numeric kind (as
-/// arithmetic does) and return the smaller/larger, rebuilt in that kind.
-pub fn builtin_min_max(is_min: bool, a: &Value, b: &Value) -> Result<Value, RuntimeError> {
-    let (Some(na), Some(nb)) = (as_num(a), as_num(b)) else {
-        return Err(RuntimeError::TypeError(format!(
-            "min()/max() expect numeric values, got {} and {}",
-            type_name(a),
-            type_name(b)
-        )));
-    };
-    Ok(match na.rank().max(nb.rank()) {
-        2 => {
-            let (x, y) = (na.as_f64(), nb.as_f64());
-            Value::Float64(if (x <= y) == is_min { x } else { y })
-        }
-        1 => {
-            let (x, y) = (na.as_u64(), nb.as_u64());
-            Value::UInt(if (x <= y) == is_min { x } else { y })
-        }
-        _ => {
-            let (x, y) = (na.as_i64(), nb.as_i64());
-            Value::Int(if (x <= y) == is_min { x } else { y })
-        }
-    })
-}
-
-/// `input(prompt)`: write the prompt immediately, read one line from standard
-/// input, and return it without the trailing line ending.
-///
-/// End of input raises `Error("EOF")`, as upstream's raising `input` does.
-pub fn builtin_input(prompt: Value) -> Result<Value, RuntimeError> {
-    let Value::Str(prompt) = prompt else {
-        return Err(RuntimeError::TypeError(format!(
-            "input() expects a String prompt, got {}",
-            type_name(&prompt)
-        )));
-    };
-
-    print!("{prompt}");
-    io::stdout()
-        .flush()
-        .map_err(|e| RuntimeError::Unsupported(format!("input(): failed to flush stdout: {e}")))?;
-
-    let mut line = String::new();
-    let read = io::stdin()
-        .read_line(&mut line)
-        .map_err(|e| RuntimeError::Unsupported(format!("input(): failed to read stdin: {e}")))?;
-    if read == 0 {
-        return Err(input_eof());
-    }
-    if line.ends_with('\n') {
-        line.pop();
-        if line.ends_with('\r') {
-            line.pop();
-        }
-    }
-    Ok(Value::Str(line))
-}
-
-/// The error `input()` raises when standard input is exhausted: its
-/// message, which the VM's `input` dispatch constructs the `Error` of.
-pub fn input_eof() -> RuntimeError {
-    RuntimeError::Raised(Value::Str(INPUT_EOF_MESSAGE.to_string()))
-}
-
-/// The message of the `Error` `input()` raises at end of input.
-pub const INPUT_EOF_MESSAGE: &str = "EOF";
 
 /// The synthetic byte address of a VM pointer to elements `stride` bytes
 /// wide.
@@ -2378,19 +2309,6 @@ pub fn bounds_check(idx: i64, len: usize, what: &str) -> Result<usize, RuntimeEr
 // These operate on already-evaluated `Value`s so ordinary VM execution and
 // VM-backed CTFE apply identical semantics. The checker guarantees arity and
 // typing; these functions are the runtime realization only.
-
-/// `abs(x)`: absolute value of a numeric (`UInt` is already non-negative).
-pub fn builtin_abs(v: Value) -> Result<Value, RuntimeError> {
-    match v {
-        Value::Int(n) => Ok(Value::Int(n.wrapping_abs())),
-        Value::Float64(x) => Ok(Value::Float64(x.abs())),
-        Value::UInt(n) => Ok(Value::UInt(n)),
-        other => Err(RuntimeError::TypeError(format!(
-            "abs() expects a numeric value, got {}",
-            type_name(&other)
-        ))),
-    }
-}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum RuntimeError {

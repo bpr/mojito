@@ -9,16 +9,14 @@ pub use mojito_types::types::{builtin_copy_is_value_read, callable_environment_c
 pub(super) use mojito_types::conformance::{is_numeric, is_scalar, simd_valued_ty};
 pub(super) use mojito_types::types::default_literal;
 
-/// Whether a call's linked callee is `len`: the library's lang item, or the
-/// checker's own builtin of a program linked without the prelude.
+/// Whether a call's linked callee is the library's `len`.
 pub(super) fn names_len(callee: &str) -> bool {
-    callee == LangItem::Len.linked() || callee == "len"
+    callee == LangItem::Len.linked()
 }
 
-/// Whether a call's linked callee is `range`: the library's lang item, or
-/// the checker's own builtin of a program linked without the prelude.
+/// Whether a call's linked callee is the library's `range`.
 pub(super) fn names_range(callee: &str) -> bool {
-    callee == LangItem::Range.linked() || callee == "range"
+    callee == LangItem::Range.linked()
 }
 
 /// Enforce that a builtin-driven dunder (`__len__`/`__str__`/`__contains__`)
@@ -53,8 +51,8 @@ pub(super) fn common_numeric(a: &Ty, b: &Ty) -> Option<Ty> {
     }
 }
 
-/// Type inference for compiler-known builtin free functions
-/// (`print`, `len`, `range`, conversions, …). Moved from `checker.rs`.
+/// Typing rules for compiler-known builtin types and operations, and the
+/// dtype-inferred scalar `range` family.
 impl Checker {
     /// Whether `ty` is an opaque type parameter, or a conditional type whose
     /// condition is still open, conforming to the named trait `bound`, by a
@@ -96,31 +94,6 @@ impl Checker {
         })
     }
 
-    /// Type the built-in `input(prompt)`: the prompt is a compile-time or
-    /// nominal `String`, the line read from standard input materializes as
-    /// the nominal `String`, and the call raises `Error` at end of input.
-    pub(super) fn infer_input(&self, span: SourceSpan, args: &[Expr]) -> Result<Ty, TypeError> {
-        let tys = self.builtin_args("input", 1, args)?;
-        self.bind_read_builtin_argument(&span, &args[0], &tys[0]);
-        let nominal_prompt = (tys[0])
-            .kind()
-            .as_non_pointer_struct()
-            .is_some_and(|(name, args)| {
-                args.is_empty() && mojito_symbol::symbol::is_stdlib_string_struct(name)
-            });
-        if tys[0].is_string_literal() || nominal_prompt {
-            self.record_call_effect(span, Ty::error());
-            self.require_error("call to raising function 'input'", Ty::error())?;
-            self.builtin_string_result("input")
-        } else {
-            Err(TypeError::TypeMismatch {
-                expected: LangItem::String.name().to_string(),
-                found: tys[0].to_string(),
-                context: "argument to 'input'".to_string(),
-            })
-        }
-    }
-
     /// Require a built-in call to have exactly `n` arguments, and return the
     /// inferred type of each.
     pub(super) fn builtin_args(
@@ -157,28 +130,10 @@ impl Checker {
         }
     }
 
-    /// Bind `argument`, of type `ty`, as the `read` parameter of upstream's
-    /// library function a builtin stands for (`input`, `abort`) binds it:
-    /// a memory-only operand is passed as the `!lit.ref` of its storage (a
-    /// named place or reference result where it lies, an owned temporary
-    /// in its call-result slot, which the caller destroys once the call
-    /// returns), and a register-passable one by value.
-    pub(super) fn bind_read_builtin_argument(&self, site: &SourceSpan, argument: &Expr, ty: &Ty) {
-        self.borrow_reference_result_argument(argument);
-        self.record_read_temporary_argument(argument);
-        self.record_operand_convention(
-            site,
-            mojito_checked::checked::CheckedCallArgumentSource::Positional(0),
-            None,
-            self.memory_only(ty),
-        );
-    }
-
-    /// A read-only builtin (`len`, `print`) over a named nominal place reads
-    /// it in place, as a `read` parameter would, rather than taking the
-    /// lifecycle copy: `len(xs)` never copies the list (and never reads
-    /// slots an `unsafe_uninit_length` construction left unwritten), and
-    /// `print(e)` never copies the `Error`, upstream's library struct.
+    /// A read-only operand (an operator's, a condition's) over a named
+    /// nominal place reads it in place, as a `read` parameter would, rather
+    /// than taking the lifecycle copy: it never copies an `Error`,
+    /// upstream's library struct.
     pub(super) fn borrow_nominal_place_argument(&self, argument: &Expr, ty: &Ty) {
         let nominal = ty
             .kind()
@@ -204,179 +159,6 @@ impl Checker {
             self.record_at(argument.source_span())
                 .borrowed_read_call_place = true;
         }
-    }
-
-    /// `len` over a named tuple or pack reads the storage where it lies, as
-    /// upstream's `len[T: Sized](value: T)` takes it by `read`: taking the
-    /// length copies no element.
-    pub(super) fn borrow_storage_place_argument(&self, argument: &Expr, ty: &Ty) {
-        if matches!(argument.kind, ExprKind::Identifier(_))
-            && matches!(
-                ty.kind(),
-                TyKind::Tuple(_) | TyKind::RuntimePack(_) | TyKind::VariadicPack(_)
-            )
-        {
-            self.record_at(argument.source_span())
-                .borrowed_read_call_place = true;
-        }
-    }
-
-    /// Type `abs(x)`: a numeric argument, returning the same numeric type.
-    /// A call reaches this rule only where no `abs` binding exists — a
-    /// module loaded while the prelude bootstraps, or a program linked
-    /// without the prelude; elsewhere it calls `std.math.abs`.
-    pub(super) fn infer_abs(&self, args: &[Expr]) -> Result<Ty, TypeError> {
-        let tys = self.builtin_args("abs", 1, args)?;
-        // A numeric value, or an opaque `T: Absable` — `abs` returns the same type
-        // (`__abs__(self) -> Self`); the concrete impl runs after type erasure.
-        if is_numeric(&tys[0]) || self.param_has_bound(&tys[0], LangItem::Absable.linked()) {
-            Ok(tys[0].clone())
-        } else if let Some(result) =
-            self.struct_operation(&tys[0], LangItem::Absable.linked(), "__abs__", &[])
-        {
-            // A concrete struct routes through `__abs__(self) -> Self`.
-            result
-        } else {
-            Err(TypeError::TypeMismatch {
-                expected: "a numeric value".to_string(),
-                found: tys[0].to_string(),
-                context: "argument to 'abs'".to_string(),
-            })
-        }
-    }
-
-    /// Type `min(a, b)` / `max(a, b)`: two numeric arguments unified like an
-    /// operator (no concrete-type mixing), returning their common type. A
-    /// call reaches this rule only where no `max`/`min` binding exists — a
-    /// module loaded while the prelude bootstraps, or a program linked
-    /// without the prelude; elsewhere it calls `std.math`'s overloads.
-    /// Two literals of different values materialize, to `Float64` beside
-    /// a float and else `Int`, the result of the `std.math` overload the
-    /// rule stands in for.
-    pub(super) fn infer_min_max(&self, name: &str, args: &[Expr]) -> Result<Ty, TypeError> {
-        let tys = self.builtin_args(name, 2, args)?;
-        if tys[0] != tys[1] && tys.iter().all(|ty| ty.kind().is_numeric_literal()) {
-            let target = if tys.iter().any(Ty::is_float_literal) {
-                Ty::float64()
-            } else {
-                Ty::int()
-            };
-            for (arg, ty) in args.iter().zip(&tys) {
-                self.record_literal_materializations(arg, ty, &target)?;
-            }
-            return Ok(target);
-        }
-        let result = common_numeric(&tys[0], &tys[1]).ok_or_else(|| TypeError::BadOperator {
-            op: name.to_string(),
-            operands: format!("{} and {}", tys[0], tys[1]),
-        })?;
-        for (arg, ty) in args.iter().zip(&tys) {
-            if ty.kind().is_numeric_literal() && *ty != result {
-                self.record_literal_materializations(arg, ty, &result)?;
-            }
-        }
-        Ok(result)
-    }
-
-    pub(super) fn len_result_for_type(&self, ty: &Ty) -> Result<Option<Ty>, TypeError> {
-        if let TyKind::Dependent(dependent) = ty.kind()
-            && let Some((elements, _)) = dependent.selection()
-        {
-            for element in elements {
-                match self.len_result_for_type(element)?.as_ref().map(Ty::kind) {
-                    Some(kind) if kind.is_int() => {}
-                    _ => return Ok(None),
-                }
-            }
-            return Ok(Some(Ty::int()));
-        }
-        // `len(c)` on a struct dispatches to `c.__len__()` (`Sized`), which
-        // must return `Int`: a vector's or scalar's is `SIMD`'s, and a literal
-        // argument materializes to one first.
-        if let Some(result) = self.struct_dunder(&default_literal(ty), "__len__", &[]) {
-            return result
-                .and_then(|ret| require_dunder_ret(ret, &Ty::int(), "__len__"))
-                .map(Some);
-        }
-        // A pack's storage answers `Sized` where it stands.
-        if mojito_types::conformance::modelled_declares(
-            &default_literal(ty),
-            LangItem::Sized.linked(),
-            &mut |_, _| true,
-        ) {
-            return Ok(Some(Ty::int()));
-        }
-        if let Some((name, _)) = ty.kind().as_non_pointer_struct()
-            && !self.structs.contains_key(name)
-            && (list_element(ty).is_some()
-                || set_element(ty).is_some()
-                || dict_elements(ty).is_some()
-                || tuple_elements(ty).is_some()
-                || mojito_types::types::is_range_type(ty)
-                || mojito_types::types::scalar_range_parts(ty).is_some())
-        {
-            return Ok(Some(Ty::int()));
-        }
-        // `len(x)` on an opaque type parameter is permitted when it conforms
-        // to either of upstream's `len` overload bounds, `Sized` or
-        // `SizedRaising` — the concrete type's `__len__` runs after
-        // elaboration.
-        if matches!(ty.kind(), TyKind::Param { .. })
-            && [LangItem::Sized, LangItem::SizedRaising]
-                .into_iter()
-                .any(|item| self.conforms_to(ty, item.linked()))
-        {
-            return Ok(Some(Ty::int()));
-        }
-        Ok(None)
-    }
-
-    /// Type `len(x)` for a program linked without the prelude, as a phase
-    /// test links, where every possible type of a dependent input must
-    /// fulfill the same `Sized`/`__len__ -> Int` contract the library `len`
-    /// asks.
-    pub(super) fn infer_len(&self, args: &[Expr]) -> Result<Ty, TypeError> {
-        let tys = self.builtin_args("len", 1, args)?;
-        self.borrow_nominal_place_argument(&args[0], &tys[0]);
-        self.borrow_storage_place_argument(&args[0], &tys[0]);
-        if let Some(result) = self.len_result_for_type(&tys[0])? {
-            return Ok(result);
-        }
-        Err(TypeError::NoMatchingFunction {
-            name: "len".to_string(),
-        })
-    }
-
-    /// Type the built-in `range(stop)` / `range(start, stop)` /
-    /// `range(start, stop, step)`. All arguments must be `Int`; the result is a
-    /// `range`. A zero `step` is valid and produces an empty sequence.
-    pub(super) fn infer_range(&self, args: &[Expr]) -> Result<Ty, TypeError> {
-        if args.is_empty() {
-            return Err(TypeError::ArityMismatch {
-                name: "range".to_string(),
-                expected: 1,
-                got: 0,
-            });
-        }
-        if args.len() > 3 {
-            return Err(TypeError::ArityMismatch {
-                name: "range".to_string(),
-                expected: 3,
-                got: args.len(),
-            });
-        }
-        for (i, arg) in args.iter().enumerate() {
-            let arg_ty = self.infer(arg)?;
-            if !self.coerces_by_origins(&arg_ty, &Ty::int()) {
-                return Err(TypeError::TypeMismatch {
-                    expected: ScalarKind::Int.name().to_string(),
-                    found: arg_ty.to_string(),
-                    context: format!("argument {} to 'range'", i + 1),
-                });
-            }
-            self.record_literal_materializations(arg, &arg_ty, &Ty::int())?;
-        }
-        Ok(range_type())
     }
 
     /// Scalar `range` inference for the dtype-inferred family. Upstream's
@@ -516,29 +298,5 @@ impl Checker {
         let ty = self.infer(&construction)?;
         self.record_spelled_construction(&sugar, construction, &ty)?;
         Ok(Some(ty))
-    }
-
-    /// The result of the `std.math` operation `method` on a concrete struct
-    /// `ty`, which upstream's library function reaches only through its
-    /// `trait_name` bound. `None` for a type that is no struct.
-    fn struct_operation(
-        &self,
-        ty: &Ty,
-        trait_name: &str,
-        method: &str,
-        args: &[&Ty],
-    ) -> Option<Result<Ty, TypeError>> {
-        if !ty.kind().is_non_pointer_struct() {
-            return None;
-        }
-        if !self.conforms_to(ty, trait_name) {
-            return Some(Err(TypeError::TraitNotSatisfied {
-                param: "T".to_string(),
-                ty: ty.to_string(),
-                trait_name: trait_name.to_string(),
-                reason: self.trait_failure_reason(ty, trait_name),
-            }));
-        }
-        self.struct_dunder(ty, method, args)
     }
 }

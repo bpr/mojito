@@ -7,7 +7,6 @@ use super::origins::CallValues;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangItem;
-use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 use mojito_types::types::{FuncTy, GenericFuncTy};
 
@@ -167,11 +166,6 @@ impl Checker {
                     mojito_types::param_expr::TypeNameForm::Unqualified,
                 )
             }
-            // Compiler-private crossing for `std.os.abort`: an uncatchable
-            // VM trap carrying a nominal String message. Typed as returning
-            // None — the call never returns at runtime, and stdlib call
-            // sites keep a normal control-flow path after it rather than
-            // relying on bottom-type flow analysis.
             // The `with` desugar's liveness anchor: a named local kept
             // alive to this statement without a copy or a move (HIR
             // lowers the statement to `KeepAlive`).
@@ -195,34 +189,6 @@ impl Checker {
                 self.infer(argument)?;
                 Ok(Ty::none())
             }
-            "_mojito_float_text" => self.infer_float_text(args),
-            "_mojito_abort" => {
-                let tys = self.builtin_args("_mojito_abort", 1, args)?;
-                self.bind_read_builtin_argument(&span, &args[0], &tys[0]);
-                match (tys[0]).kind() {
-                    // A literal message avoids an os-module import cycle
-                    // for stdlib-internal trap sites; the VM reads either
-                    // spelling.
-                    kind if kind.is_string_literal() => Ok(Ty::never()),
-                    struct_ty
-                        if let Some((name, targs)) = struct_ty.as_non_pointer_struct()
-                            && targs.is_empty()
-                            && mojito_symbol::symbol::is_stdlib_string_struct(name) =>
-                    {
-                        Ok(Ty::never())
-                    }
-                    other => Err(TypeError::TypeMismatch {
-                        expected: LangItem::String.name().to_string(),
-                        found: other.to_string(),
-                        context: "argument to '_mojito_abort'".to_string(),
-                    }),
-                }
-            }
-            "abs" => self.infer_abs(args),
-            "min" | "max" => self.infer_min_max(name, args),
-            "input" => self.infer_input(span, args),
-            "len" => self.infer_len(args),
-            "range" => self.infer_range(args),
             _ if name == LangItem::List.linked() => {
                 self.infer_list_construction(&span, param_args, args)
             }
@@ -488,21 +454,6 @@ impl Checker {
             Err(failure @ TypeError::ComptimeCrossing(_)) => CandidateOutcome::Argument(failure),
             Err(_) => CandidateOutcome::Rejected,
         }
-    }
-
-    /// The result of a builtin that builds the nominal `String` itself
-    /// (`input`), as upstream's function returns one: the stdlib struct.
-    /// An unlinked seam without it has no type for a run-time string.
-    pub(super) fn builtin_string_result(&self, builtin: &str) -> Result<Ty, TypeError> {
-        let name = LangItem::String.linked();
-        self.structs
-            .contains_key(name)
-            .then(|| Ty::new(TyKind::Struct(SymbolRef::new(name), Vec::new())))
-            .ok_or_else(|| {
-                TypeError::Unsupported(format!(
-                    "'{builtin}' without the bundled 'String' to return"
-                ))
-            })
     }
 
     /// The type a value of `ty` materializes to where it becomes a run-time
@@ -3122,33 +3073,6 @@ impl Checker {
             &mojito_types::origin::Mutability::Immutable,
             mojito_types::types::AddressSpaceSlot::GENERIC,
         ))
-    }
-
-    /// `_mojito_float_text(value, out)`, `std.builtin._format_float`'s
-    /// staged leaf: the shortest round-trip text of a `Float64` as bytes at
-    /// `out`, returning how many, until R159's Dragonbox body writes it in
-    /// Mojo.
-    fn infer_float_text(&self, args: &[Expr]) -> Result<Ty, TypeError> {
-        let tys = self.builtin_args("_mojito_float_text", 2, args)?;
-        if !tys[0].is_float64() {
-            return Err(TypeError::TypeMismatch {
-                expected: ScalarKind::Float64.name().to_string(),
-                found: tys[0].to_string(),
-                context: "argument to '_mojito_float_text'".to_string(),
-            });
-        }
-        if !tys[1].pointer_element().is_some_and(|element| {
-            mojito_types::types::simd_slots(element).is_some_and(|(dtype, _)| {
-                dtype == mojito_types::types::SimdDtype::Known(mojito_ast::ast::Dtype::UInt8)
-            })
-        }) {
-            return Err(TypeError::TypeMismatch {
-                expected: format!("{}[{}]", LangItem::Pointer.name(), LangItem::Byte.name()),
-                found: tys[1].to_string(),
-                context: "argument to '_mojito_float_text'".to_string(),
-            });
-        }
-        Ok(Ty::int())
     }
 
     /// Upstream's rejection of an argument the element bound of `name`'s

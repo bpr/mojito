@@ -126,9 +126,11 @@ pub fn llvm_translation_findings(function: &MirFunction) -> Vec<String> {
 /// The program-wide concreteness findings: every function body, and every
 /// declaration the bodies are checked against. A declaration's availability
 /// clauses and conformance conditions are decided when it is instantiated,
-/// and an instance has no enclosing binders, so none survives. A struct's
-/// member table names only lifecycle members the program defines, and its
-/// witness tables, which name template members, are gone.
+/// and an instance has no enclosing binders, so none survives. A `call`
+/// names a function the program defines, as upstream's `kgen.call` names a
+/// `kgen.func` symbol. A struct's member table names only lifecycle members
+/// the program defines, and its witness tables, which name template members,
+/// are gone.
 pub(super) fn verify_concrete_program(program: &MirProgram, errors: &mut Vec<String>) {
     for (name, function) in &program.functions {
         errors.extend(concrete_function_findings(
@@ -164,6 +166,18 @@ pub(super) fn verify_concrete_program(program: &MirProgram, errors: &mut Vec<Str
         .iter()
         .map(|(name, _)| name.as_str())
         .collect();
+    for (name, function) in &program.functions {
+        for instruction in crate::mir::nested_instructions(&function.body) {
+            if let MirInstr::Call { func, .. } = instruction
+                && !defined.contains(func.0.as_str())
+            {
+                errors.push(format!(
+                    "MIR function '{name}' calls `{}`, which no program function is",
+                    func.0
+                ));
+            }
+        }
+    }
     for declaration in &program.declarations.structs {
         let head = format!("MIR struct '{}' declaration", declaration.name);
         require_no_parameters(&head, &declaration.param_decls, errors);

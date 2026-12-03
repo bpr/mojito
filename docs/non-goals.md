@@ -194,11 +194,10 @@ than fixed.
 ### Rust runtime services that stay in Rust
 
 The `mojo-shape` track of `docs/roadmap.md` lists the Mojito stdlib shortcuts to port back to pure
-Mojo. These four are not on it: upstream draws the same boundary, so a Mojo
+Mojo. These three are not on it: upstream draws the same boundary, so a Mojo
 implementation would be the wrong shape, not a better one.
 
-- `_mojito_abort` (`os.abort`)
-- `mjrt_read_line` (`input`)
+- `mjrt_abort` (`os.abort`'s report and trap, through `external_call`)
 - allocation
 - traps
 

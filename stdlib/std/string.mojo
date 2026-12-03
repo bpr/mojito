@@ -19,6 +19,7 @@
 from std.memory.alloc import alloc, dealloc, Layout, ThinAllocation
 from std.atomic import Atomic, Ordering, fence
 from std._plugin import CurrentPlugin
+from std.os import abort
 
 from std.collections.list import List
 from std.collections.optional import Optional
@@ -70,7 +71,7 @@ def _bounds_abort(idx: Int, size: Int):
     message.write(
         "index ", idx, " is out of bounds, valid range is 0 to ", size - 1
     )
-    _mojito_abort(message.text)
+    abort(message.text)
 
 
 @inline(.always)
@@ -80,19 +81,19 @@ def check_slice_bounds(start: Int, end: Int, length: Int):
         message.write(
             "slice start index ", start, " is out of bounds, valid range is 0 to ", length
         )
-        _mojito_abort(message.text)
+        abort(message.text)
     if end < 0 or end > length:
         var message = _BoundsMessage()
         message.write(
             "slice end index ", end, " is out of bounds, valid range is 0 to ", length
         )
-        _mojito_abort(message.text)
+        abort(message.text)
     if start > end:
         var message = _BoundsMessage()
         message.write(
             "slice start index ", start, " is greater than slice end index ", end
         )
-        _mojito_abort(message.text)
+        abort(message.text)
 
 
 # Fixed-width hex-record tables (`std._string_tables`, generated from the
@@ -1249,7 +1250,7 @@ struct String(
     # violations abort with upstream's assertion texts.
     def resize(mut self, length: Int, fill_byte: UInt8 = 0):
         if Int(fill_byte) >= 128:
-            _mojito_abort("Fill byte is the start of a multi-byte character.")
+            abort("Fill byte is the start of a multi-byte character.")
         self._clear_nul_terminator()
         var old_len = self.byte_length()
         if length > old_len:
@@ -1263,7 +1264,7 @@ struct String(
             message.write(
                 "String shrunk to length ", length, " which does not lie on a codepoint boundary."
             )
-            _mojito_abort(message)
+            abort(message)
         self._set_byte_length(length)
 
     # Grow leaving the new bytes uninitialized (written through
@@ -1279,7 +1280,7 @@ struct String(
                 unsafe_uninit_length,
                 " which does not lie on a codepoint boundary.",
             )
-            _mojito_abort(message)
+            abort(message)
         self._set_byte_length(unsafe_uninit_length)
 
     def append(mut self, codepoint: Codepoint):
@@ -1433,9 +1434,9 @@ struct String(
         var end = byte.end.or_else(self.byte_length())
         check_slice_bounds(start, end, self.byte_length())
         if not self._is_codepoint_boundary(start):
-            _mojito_abort("String byte slice endpoint is not a codepoint boundary")
+            abort("String byte slice endpoint is not a codepoint boundary")
         if not self._is_codepoint_boundary(end):
-            _mojito_abort("String byte slice endpoint is not a codepoint boundary")
+            abort("String byte slice endpoint is not a codepoint boundary")
         var view = StringSpan[origin_of(self)._get_owned_interior["bytes"]](
             unsafe_from_utf8=Span[Byte, origin_of(self)._get_owned_interior["bytes"]](
                 unsafe_ptr=self.unsafe_ptr(), length=self.byte_length()
@@ -2212,7 +2213,7 @@ struct StringSpan[mut: Bool, //, origin: Origin[mut=mut]](
     # immutable views keeping this one's provenance.
     def split_at_grapheme(self, n: Int) -> Tuple[Self.Immutable, Self.Immutable]:
         if n < 0:
-            _mojito_abort("grapheme split index must be non-negative")
+            abort("grapheme split index must be non-negative")
         var at = 0
         var seen = 0
         while seen < n and at < self._size:
@@ -2226,9 +2227,9 @@ struct StringSpan[mut: Bool, //, origin: Origin[mut=mut]](
         var end = byte.end.or_else(self._size)
         check_slice_bounds(start, end, self._size)
         if not self._boundary(start):
-            _mojito_abort("StringSpan byte slice endpoint is not a codepoint boundary")
+            abort("StringSpan byte slice endpoint is not a codepoint boundary")
         if not self._boundary(end):
-            _mojito_abort("StringSpan byte slice endpoint is not a codepoint boundary")
+            abort("StringSpan byte slice endpoint is not a codepoint boundary")
         return self._sub_view(start, end)
 
     @inline(.always)
@@ -2411,7 +2412,7 @@ struct StringSpan[mut: Bool, //, origin: Origin[mut=mut]](
         var seen = 0
         while seen < count:
             if index >= self._size:
-                _mojito_abort("StringSpan codepoint slice bounds out of range")
+                abort("StringSpan codepoint slice bounds out of range")
             index += self._width_at(index)
             seen += 1
         return index
@@ -2422,7 +2423,7 @@ struct StringSpan[mut: Bool, //, origin: Origin[mut=mut]](
         var seen = 0
         while seen < count:
             if index >= self._size:
-                _mojito_abort("StringSpan grapheme slice bounds out of range")
+                abort("StringSpan grapheme slice bounds out of range")
             index = self._next_grapheme_end(index)
             seen += 1
         return index
@@ -2804,7 +2805,7 @@ struct _FormatUtils:
         try:
             Self.format_to_runtime(writer, format, *args)
         except e:
-            _mojito_abort(String(e))
+            abort(String(e))
 
     @staticmethod
     def format_to_runtime[
