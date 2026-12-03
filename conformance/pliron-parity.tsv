@@ -295,6 +295,7 @@ assets/ok/comptime_member_chain_across_structs.mojo	main	exe-differential	saniti
 assets/ok/comptime_member_initializer_on_demand.mojo	main	exe-differential	sanitized
 assets/ok/comptime_member_read_before_struct.mojo	main	exe-differential	sanitized
 assets/ok/comptime_method_call_contract.mojo	main	exe-differential	sanitized
+assets/ok/comptime_module_alias_above_constant.mojo	main	exe-differential	sanitized
 assets/ok/comptime_module_alias_constructs_later_struct.mojo	main	exe-differential	sanitized
 assets/ok/comptime_module_constant_parameter_values.mojo	main	exe-differential	sanitized
 assets/ok/comptime_module_display_parameter_argument.mojo	main	exe-differential	sanitized

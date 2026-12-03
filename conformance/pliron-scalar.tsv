@@ -294,6 +294,7 @@ assets/ok/comptime_member_chain_across_structs.mojo	-	ineligible	no-scalar-entry
 assets/ok/comptime_member_initializer_on_demand.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_member_read_before_struct.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_method_call_contract.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/comptime_module_alias_above_constant.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_module_alias_constructs_later_struct.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_module_constant_parameter_values.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_module_display_parameter_argument.mojo	-	ineligible	no-scalar-entry-shape

@@ -175,28 +175,6 @@ slice.
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
-- [ ] **R2778 A module alias over a module constant still to settle
-  waits for the aliases phase**
-
-  The shells loop of `check_module` (`checker/statements.rs`) skips an
-  alias whose body reads a module constant still pending, and the
-  aliases phase registers it later in `alias_dependency_order`. Upstream
-  has no phases: a read of a pending constant emits it on demand, and a
-  read already records `Demand::Alias`.
-  - Delete the shells loop's `continue` over pending module constants,
-    then the aliases phase's second registration pass.
-  - Value constants are re-typed in the aliases phase today (`registered`
-    is false for a value); deleting the phase must keep each one's
-    binding.
-  - Removing the `continue` alone was measured in R2773's planning
-    (`target/probes/R2773/mojito-noskip`): the library's package strings
-    and the corpus `check` sweep were unchanged.
-  - Probe: `comptime V4 = SIMD[D, 4]` above `comptime D = DType.int16`
-    runs, and the library's package strings are unchanged.
-  - Found while planning R2773 (2026-12-01).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2779 A struct's member types wait for another struct's member
   types**
 

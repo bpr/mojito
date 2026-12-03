@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A module alias over a module constant still to settle (`comptime V4 =
+  SIMD[D, 4]` above `comptime D = DType.int16`) now registers at its
+  statement beside the struct shells, settling the constant it reads on
+  demand, as upstream emits a declaration at its first use. The checker's
+  separate aliases phase, which registered such an alias later in
+  dependency order, is gone (R2778).
 - Whether a module `comptime` constant is one lifted compile-time
   application is now decided by its typing where it binds
   (`Checker::lifts_module_constant`), from the declarations registered

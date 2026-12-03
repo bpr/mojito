@@ -289,32 +289,11 @@ impl Checker {
         // Each shell and alias here is a declaration item: a struct, alias,
         // trait, member, or function it reads before that registers is
         // registered first (`struct H[w: W]` above `W`).
-        let module_constants: HashSet<&str> = stmts
-            .iter()
-            .filter_map(|statement| match &statement.kind {
-                StmtKind::Comptime {
-                    name, type_params, ..
-                } if type_params.is_empty() => Some(name.as_str()),
-                _ => None,
-            })
-            .collect();
         for (index, statement) in stmts.iter().enumerate() {
-            // An alias over a module constant that has yet to settle
-            // (`comptime V4 = SIMD[D, 4]` above `comptime D = DType.int16`)
-            // registers once the constant has: a settled value constant is
-            // bound, and reads as its binding.
-            if let StmtKind::Comptime { value, .. } = &statement.kind
-                && names_read(value).iter().any(|read| {
-                    module_constants.contains(read.as_str())
-                        && self.comptime_aliases.is_pending(read)
-                })
-            {
-                continue;
-            }
-            // A type-parameter default may still spell the alias it names
-            // (`H: Hasher = default_hasher`): registering module-level
-            // aliases in source order beside the shells lets a shell resolve
-            // an earlier alias and an alias body an earlier shell.
+            // Each module alias registers at its statement beside the
+            // shells; an alias, shell, or constant its body reads that has
+            // yet to settle registers first, on demand
+            // (`comptime V4 = SIMD[D, 4]` above `comptime D = DType.int16`).
             self.register_alias_demanded(
                 &mut driver,
                 statement,
@@ -367,30 +346,9 @@ impl Checker {
         // A trait constant's set canonicalizes over the registered
         // refinements.
         self.bind_module_trait_constants(stmts, &mut driver, true)?;
-        // A struct header's condition naming a trait this module declares
-        // compiles once the trait has registered.
-        self.compile_pending_header_conditions(stmts);
-        // Generic comptime aliases register before struct types and method
-        // signatures: a field annotation or a synthesized conditional-method
-        // availability (e.g. `copy()` gated on a `Copyable where MyPred[T]`
-        // condition) may reference an alias regardless of declaration order.
-        // The pass registers an alias after the aliases its body names, in
-        // dependency order, as the pin resolves declarations on demand
-        // (`comptime c_int = Int32` in `std.ffi` above `std.simd`'s
-        // `Int32`).
-        drop(phase);
-        let phase = timing::span("declarations.aliases");
-        for index in alias_dependency_order(stmts) {
-            self.register_alias_demanded(
-                &mut driver,
-                &stmts[index],
-                Self::register_module_alias,
-                |()| true,
-            )?;
-        }
-        // A shell's default naming an alias that registered here (`H:
-        // Hasher = default_hasher`) completes before the struct types read
-        // it.
+        // A shell whose defaults wait for a trait, and a struct header's
+        // condition naming a trait this module declares, complete once the
+        // traits have registered.
         self.complete_shell_defaults(stmts, &mut driver, false)?;
         self.compile_pending_header_conditions(stmts);
         self.resolve_materialization_targets(stmts, true)?;
