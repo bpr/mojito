@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1402
+# swept-count	1403
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/address_space_unknown_name.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/assoc_result_concrete_base_param_origin.mojo	runs	subset	the pin runs it; Mojito rejects: a result type that is a concrete base's associated member over a parameter's origin
@@ -90,6 +90,7 @@ assets/type_error/none_result_not_writable.mojo	compile-reject	agree	error: inva
 assets/type_error/none_type_to_none_argument.mojo	compile-reject	agree	error: invalid call to 'f': value passed to 'x' cannot be converted from 'NoneType' to 'None'
 assets/type_error/none_type_to_none_return.mojo	compile-reject	agree	error: cannot implicitly convert 'NoneType' value to 'None' in return value
 assets/type_error/none_value_not_writable.mojo	compile-reject	agree	error: invalid call to 'print': an element of 'values' with type 'None' does not conform to trait 'Writable'; either prove the conformance with 'conforms_to', or add conformance
+assets/type_error/origin_binder_mut_names_explicit_parameter.mojo	compile-reject	agree	error: inferred parameter of type 'LITOrigin[m]' cannot depend on non-inferred parameter 'm'
 assets/type_error/origin_binder_value_not_int.mojo	compile-reject	agree	error: cannot implicitly convert 'ImmOrigin' value to 'Int'
 assets/type_error/origin_binder_where_self_mut_immutable.mojo	compile-reject	agree	error: invalid call to 'get': violated constraint
 assets/type_error/origin_bound_positional_mutability.mojo	compile-reject	agree	error: unexpected parameter

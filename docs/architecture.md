@@ -2442,8 +2442,8 @@ origin binder; the call's `instantiated_args` hold a value for every
 parameter of that list, as upstream's call holds an attribute for each:
 the check records each origin binder's solved origin and each `mut=`
 binder's mutability in place (`Checker::declared_call_arguments`; a raw
-binder a sibling's declared `_mlir_origin=` names, as an alias-typed
-`[o: O]`'s implicit `$_mlir_origin_o`, takes that sibling's origin,
+binder a sibling's declared `_mlir_origin=` names, as every origin
+binder's implicit `$_mlir_origin_o`, takes that sibling's origin,
 `ParamDecl::raw_origin_source`, as upstream infers it from `o`'s type), a
 construction's struct origins from the instance it builds (a struct's raw
 binder at its sibling's origin there too, and in every placed instance and

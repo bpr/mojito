@@ -4092,7 +4092,11 @@ impl ParamDecl {
             } => mutability.binder_type(*lit),
         };
         let name = decl.name();
-        let name = mojito_ast::ast::ref_binder_display(name).unwrap_or(name);
+        // An origin binder's implicit `$mut_o` is spelled as upstream's
+        // `Origin` declares it.
+        let name = mojito_ast::ast::ref_binder_display(name)
+            .or_else(|| mojito_ast::ast::auto_binder_owner(name, "mut").map(|_| "mut"))
+            .unwrap_or(name);
         Some((name.to_string(), declared))
     }
 

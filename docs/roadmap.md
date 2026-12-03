@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2817**.
+Next free ID: **R2818**.
 
 ## Ordered Work
 
@@ -3155,10 +3155,10 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   = origin._get_owned_interior["element"]` is rejected ("an origin
   argument computed by applying a comptime alias or member"), where the
   pin prints `1` for `first(l)[0]`.
-  - The alias binder `origin` declares no implicit `_mlir_origin` binder
-    (R2816), so its value's type is `Origin[mut, Projected(Param(own),
-    …)]` over `Origin`'s own `_mlir_origin`. An application binds no
-    origin into it.
+  - The alias binder `origin` declares its implicit `mut` and
+    `_mlir_origin` binders since R2816; whether an application binds the
+    origin into its value's type through them is untested while the
+    rejection below stands.
   - `Checker::applies_origin_generator` (`origins/binders.rs`) rejects
     the argument explicitly, and keeps the signature leniency from
     leaving it unbound.
@@ -4413,6 +4413,32 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     (`view_conversion_actual`, `checker/call_inference.rs`).
   - Depends on nothing.
   - Model: Opus, Planned.
+
+- [ ] **R2817 An initializer's refined `out self` loses a value argument
+  that follows an origin binder of its struct**
+
+  `R3(1)` over `struct R3[o: ImmOrigin, n: Int]` and `def __init__(v: Int,
+  out self: R3[ImmStaticOrigin, n=5])` fails "cannot infer type parameter
+  'n' of 'R3' from the arguments", where the pin prints `5` for its `n`.
+  - The same initializer over `struct R2[n: Int, o: ImmOrigin]`, origin
+    last, runs.
+  - The refined result is read against the struct's declared list by
+    `Checker::refined_self_binding` (`checker/inference.rs`) and
+    `refinement_admits` (`checker/declarations.rs`); the cause is not
+    traced yet.
+  - Probe: `R(R[origin_of(x), 3]())` over `def __init__[q: ImmOrigin, k:
+    Int](v: R[q, k], out self: R[q, n=k + 1])` fails the same way; the pin
+    prints `4`.
+  - Probe: over `struct P[mut: Bool, _mlir_origin:
+    _lit_origin_type_of_mut[mut], //, n: Int]`, an initializer `out self:
+    P[mut=False, _mlir_origin=r, n=5]` builds a value whose `n` prints
+    `False`, where the pin prints `5`; `out self: P[mut=False,
+    _mlir_origin=v._mlir_origin, n=v.n + 1]` over `v: P[_]` prints `False`
+    for `n` too, where the pin prints `2`.
+  - Found while landing R2816 (2026-12-02); `8e9a629dd` fails each probe
+    the same way.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R1774 An `@implicit` initializer over a type pack does not
   convert**
@@ -7463,23 +7489,26 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
 - [ ] **R1680 `reflect[T].name()` spells an origin-parametric type with
   Mojito's parameter list, not upstream's**
 
-  `reflect[StaticString].name()` prints `std.string.StringSpan[{}]`, where
-  the pin prints `std.collections.string.string_span.StringSpan[{}, {}]`.
+  `reflect[StaticString].name()` prints `std.string.StringSpan[False, {},
+  {}]`, where the pin prints
+  `std.collections.string.string_span.StringSpan[{}, {}]`: upstream's
+  `StringSpan` declares `[origin: ImmOrigin]`, Mojito's a `mut` binder
+  beside its origin.
   - `#kgen.get_type_name` spells every parameter of the type, the inferred
     `mut` and the defaulted `address_space` included, where
     `TypeNameSpeller` (`mojito-symbol`) sees only the arguments a
     `TyKind::Struct` carries, and Mojito's `Span` declares no
     `address_space`.
-  - The pin's second `{}` beside an origin is the binder's implicit
-    `_mlir_origin` binder (R2816). A variadic type pack already spells as
-    the pin's `<unprintable>, {}` (`Tuple`, `Variant`).
+  - A variadic type pack already spells as the pin's `<unprintable>, {}`
+    (`Tuple`, `Variant`).
   - Probe: `_unqualified_type_name[StaticString]()` prints
-    `StringSpan[ImmStaticOrigin]`, where the pin prints `StringSpan[{}, {}]`
-    (`unqualified_instance_name`, `mojito-symbol`).
+    `StringSpan[False, ImmStaticOrigin, ImmStaticOrigin]`, where the pin
+    prints `StringSpan[{}, {}]` (`unqualified_instance_name`,
+    `mojito-symbol`).
   - Probe: `reflect[T].name()` in `def f[T: AnyType](x: T)` over
-    `f(Span(xs))` prints `std.span.Span[SIMD[DType.int, 1], {}]`, where the
-    pin prints `std.collections.span.Span[True, {}, SIMD[DType.int, 1], {},
-    0]`.
+    `f(Span(xs))` prints `std.span.Span[True, {}, SIMD[DType.int, 1], {}]`,
+    where the pin prints `std.collections.span.Span[True, {}, SIMD[DType.int,
+    1], {}, 0]`.
   - Probe: the same `f(xs.unsafe_ptr())` prints `Pointer[Int,
     ImmStaticOrigin]`, where the pin prints
     `std.memory.pointer.Pointer[True, {}, SIMD[DType.int, 1], {}, 0]`:
@@ -7495,9 +7524,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     where the pin prints `_FlushingWriteBuffer[{}, {},
     std.io.file_descriptor.RawFileDescriptor, 4096 : SIMD[DType.int, 1]]`:
     the infer-only origin and writer parameters are omitted.
-  - Probe: `reflect[A[origin_of(x)]].name()` for `struct A[mut: Bool, //,
-    o: Origin[mut=mut]]` prints `A[True, {}]`, where the pin prints
-    `A[True, {}, {}]`: the origin's implicit `_mlir_origin` binder again.
   - The module paths in these probes are R1679's.
   - Found while landing R1669 (2026-10-30).
   - Depends on nothing.
@@ -10454,11 +10480,12 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   `auto_parameterize` runs on AST before the check and recognizes an origin
   binder by `TypeParam::is_erased_origin_param` (`bounds == ["Origin"]`),
   where upstream's `addImplicitTypeParams` runs on the resolved type.
-  - It skips a bare `Origin` binder and passes `_` for a struct's
-    `Origin`-spelled slot only where a partial alias leaves it a hole
-    (R2441), while an alias-typed one (`[o: O]` over
-    `comptime O = Origin`) gains upstream's implicit `mut` and
-    `_mlir_origin` binders, so the two spellings differ before the check.
+  - It recognizes an origin binder's type by its spelling
+    (`Declared::origin_spelling`): `Origin`, `Origin[mut=e]`, or an alias
+    of `Origin` it expands by name, unapplied or applied with no hole
+    (`ImmOrigin`). An alias it cannot expand by name declares no implicit
+    binders, and a struct's `Origin`-spelled slot takes `_` only where a
+    partial alias leaves it a hole (R2441).
   - Once it goes, the parser drops its `Origin[mut=…]` special case
     (`parser/types.rs`) and `TypeParam::origin_mutability`, taking
     `TypeParam::{is_erased_origin_param, is_origin_mutability_binder}`
@@ -10469,24 +10496,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - `InstalledInterfaces::struct_parameters` hands a package struct's
     `StructInfo::source_params` to `auto_parameterize` for the same reason;
     once this and R1649 land, nothing reads that field, and it goes.
-  - Because a bare `o: Origin` binder declares no `mut` binder, a body
-    cannot read its mutability: `Pointer(to=x).mut` in `def b[o:
-    Origin](ref[o] x: Int)`, called on a `var` and from a read-only
-    caller, stops at elaboration ("'mut' is not a compile-time constant
-    here"), where the pin prints `True False`.
-  - Probe: `var g = b` for that `b` is accepted, where the pin rejects it
-    as a parametric function naming its binder `mut`.
-  - Probe: `return o.mut` in `def by[o: Origin](ref[o] x: S) -> Bool`,
-    and in a method `peek[o: Origin](ref[o] self) -> Bool`, stops at
-    elaboration ("keeps the parameter constant `_`"), where the pin prints
-    `True` for a place and `False` for a temporary. The read names the
-    binder's `_` placeholder `mut`, which no call binds.
-  - Probe: `self.b = o.mut` in `__init__[o: Origin](out self, ref[o] x:
-    Int)` stops at elaboration the same way ("keeps the parameter
-    constant `mut`"), both for `W(a)` and through the initializer as an
-    `@implicit` conversion.
-  - With every origin binder declaring its `mut`, a pointer's `mut`
-    argument is that binder's read. The reserved `$origin_mut` reference
+  - Every origin binder now declares its `mut`, so a pointer's `mut`
+    argument can be that binder's read. The reserved `$origin_mut` reference
     (`Mutability::mut_argument`, `origin.rs`) and
     `OriginBindings::undecided_mut_binders` (`checker/origins/subst.rs`),
     which leaves a pointer's origin binder unbound when nothing decides
@@ -11321,68 +11332,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Found while landing R2429 (2026-11-21).
   - Depends on nothing.
   - Model: Opus, Not Planned.
-
-- [ ] **R2816 A binder typed by an `Origin` with an unbound `_mlir_origin`
-  declares no implicit `_mlir_origin` binder**
-
-  `reflect[type_of(S[origin_of(x)]())].name()` over `struct S[o:
-  ImmOrigin]` prints `S[{}]`, where the pin prints `S[{}, {}]`: upstream
-  auto-parameterizes the binder's infer-only `_mlir_origin` into an
-  implicit binder ahead of `o`.
-  - An alias-typed `[o: O]` (`comptime O = Origin`) already declares it,
-    and its instances bind it (`assets/ok/origin_alias_binder_struct_instance.mojo`);
-    what remains is `auto_parameterize` treating every origin binder the
-    same way.
-  - Prototype (2026-12-02): in `parameterize_with_receiver`, bind an
-    erased origin binder's `Origin` spelling (`Origin[mut=e]` from
-    `origin_mutability`, a bare `Origin`, or `ImmOrigin`/`MutOrigin`
-    expanded through a hole-free alias application) as the alias-typed
-    path does, and give an argument's `$origin_x` binder its own raw
-    binder the same way.
-  - With that, the library packages and the probes below print the pin's
-    lines once `Pointer` is exempted and `ParamDecl::self_arguments` holds
-    a raw binder at its sibling's origin. `VariadicList` and `VariadicPack`
-    need no exemption: their instances and the list constructor's
-    application are built over the declared lists
-    (`ParamDecl::apply_named`), which a raw binder spelled into them
-    already follows. Without that last step, a pattern's derived raw slot and
-    `Self`'s own raw binder bind one origin binder twice ("arguments bind
-    conflicting origins for parameter 'iterable_origin'", `_SpanIter`).
-  - Every MIR golden and snapshot that spells a `Span`, `StringSpan`, or
-    other origin-parametric instance gains a slot; update them in the
-    same session.
-  - With a bare `o: Origin`, both `mut` and `_mlir_origin` are
-    auto-parameterized, so the pin prints `S[True, {}, {}]`.
-  - Probe: `U[origin_of(x), Int]` over `struct U[o: ImmOrigin, T:
-    AnyType]` prints `U[{}, SIMD[DType.int, 1]]`; the pin prints `U[{},
-    {}, SIMD[DType.int, 1]]`.
-  - It is R1680's second `{}` beside an origin.
-  - Probe: `def f[m: Bool, o: Origin[mut=m]]` (`m` not infer-only) is
-    accepted, where the pin rejects it ("inferred parameter of type
-    'LITOrigin[m]' cannot depend on non-inferred parameter 'm'"): the
-    implicit `_mlir_origin` binder is upstream's reason, and a check that
-    an infer-only binder names no later explicit one has to come with it.
-  - Probe: `def __init__(v: P[_]) -> P[mut=False, _mlir_origin=
-    v._mlir_origin, n=v.n + 1]` over `struct P[mut: Bool, _mlir_origin:
-    _lit_origin_type_of_mut[mut], //, n: Int]`: `P[_]` declares no own
-    `_mlir_origin` binder, so the result's origin is unbound and
-    `print(d.mut)` is "Undefined variable 'mut'"; the pin prints `False`.
-  - Probe: `assets/ok/method_origin_binder_argument.mojo` fails at HEAD
-    (`e6e0074f8`): `S().first(Span(l))` over a method `first[T, o:
-    Origin](self, s: Span[T, o])` is "no overload matches". The same
-    method over `o: ImmOrigin`, and the same bare binder on a free
-    function, both run; re-check it once the bare binder declares its
-    implicit binders.
-  - Probe: `hole(b: B[Int, _])` over `struct B[T: AnyType, o: O]`
-    (`comptime O = Origin`), calling a method that reads `Self.o.mut`,
-    fails at elaboration ("parameter `$mut_o` is read, but an instance
-    that removed it erased its struct argument"); the pin prints `True`.
-    The hole binds a lone `$o_b: O` with no implicit binders of its own,
-    while `[o: O](b: B[Int, o])` and the spelled
-    `o: Origin[mut=m, _mlir_origin=r]` shape both run.
-  - `Pointer`'s own list stays exempt until R2501.
-  - Depends on R2814, R2815.
-  - Model: Fable, Not Planned.
 
 - [ ] **R2501 Above the MIR waist a pointer's copies, loans, and origin
   binding are still the compiler's rules, not the declared `Pointer`

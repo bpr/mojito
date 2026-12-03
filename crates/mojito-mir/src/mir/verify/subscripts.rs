@@ -446,10 +446,18 @@ pub(super) fn verify_subscript_call(
                         argument.convention, call.target, declared_convention
                     ));
                 }
-                // An elaborated instance names its own `VariadicList`.
+                // An elaborated instance names its own `VariadicList`, whose
+                // element is the declared collector's: symbol elimination
+                // may have dropped the template the collector type is
+                // spelled over.
+                let positional = matches!(
+                    argument.source,
+                    mojito_checked::checked::CheckedCallArgumentSource::Positional(_)
+                );
                 let list_elements = (
                     mojito_types::types::variadic_list_element(&argument.parameter_ty),
-                    mojito_types::types::variadic_list_element(expected),
+                    mojito_types::types::variadic_list_element(expected)
+                        .or_else(|| declaration.variadic.as_ref().filter(|_| positional)),
                 );
                 if !types_compatible(&argument.parameter_ty, expected)
                     && !matches!(list_elements, (Some(found), Some(declared))
@@ -535,10 +543,18 @@ pub(super) fn verify_subscript_call(
                     }
                     continue;
                 };
-                // An elaborated instance names its own `VariadicList`.
+                // An elaborated instance names its own `VariadicList`, whose
+                // element is the declared collector's: symbol elimination
+                // may have dropped the template the collector type is
+                // spelled over.
+                let positional = matches!(
+                    argument.source,
+                    mojito_checked::checked::CheckedCallArgumentSource::Positional(_)
+                );
                 let list_elements = (
                     mojito_types::types::variadic_list_element(&argument.parameter_ty),
-                    mojito_types::types::variadic_list_element(expected),
+                    mojito_types::types::variadic_list_element(expected)
+                        .or_else(|| declaration.variadic.as_ref().filter(|_| positional)),
                 );
                 if !types_compatible(&argument.parameter_ty, expected)
                     && !matches!(list_elements, (Some(found), Some(declared))

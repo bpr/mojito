@@ -1142,6 +1142,9 @@ impl Checker {
             if !seen.insert(tp.name.clone()) {
                 return Err(TypeError::Redeclaration(tp.name.clone()));
             }
+            if let Some(error) = inferred_dependency_error(tp, &tps[index + 1..]) {
+                return Err(error);
+            }
             // An origin binder is a value parameter whose type resolves to
             // `std.origin`'s `Origin`, as upstream resolves its annotation,
             // declared in place; the infer-only `Bool` binding a sibling
@@ -8100,4 +8103,66 @@ fn canonical_arguments(name: &str, arguments: &[TyArg]) -> Vec<TyArg> {
         || arguments.to_vec(),
         |(_, arguments)| arguments.into_owned(),
     )
+}
+
+/// The error of infer-only parameter `tp` whose type reads a parameter of
+/// `later`, the rest of its list, that the caller binds explicitly: upstream
+/// infers every infer-only parameter ahead of the explicit ones, so its
+/// type cannot depend on one (`$_mlir_origin_o: _lit_origin_type_of_mut[m]`
+/// of `def f[m: Bool, o: Origin[mut=m]]`).
+fn inferred_dependency_error(
+    tp: &mojito_ast::ast::TypeParam,
+    later: &[mojito_ast::ast::TypeParam],
+) -> Option<TypeError> {
+    struct Reads(Vec<String>);
+    impl mojito_ast::visit::Visitor for Reads {
+        fn visit_expr(&mut self, expr: &Expr) {
+            if let ExprKind::Identifier(name) = &expr.kind {
+                self.0.push(name.clone());
+            }
+        }
+    }
+    if !tp.infer_only {
+        return None;
+    }
+    let annotation = tp.value_type.as_ref()?;
+    let mut reads = Reads(Vec::new());
+    mojito_ast::visit::walk_expr(&mut reads, annotation);
+    let param = later
+        .iter()
+        .filter(|sibling| !sibling.infer_only)
+        .find(|sibling| reads.0.contains(&sibling.name))?;
+    Some(TypeError::InferredDependsOnExplicit {
+        ty: inferred_type_spelling(annotation),
+        param: param.name.clone(),
+    })
+}
+
+/// An infer-only parameter's annotation as upstream prints its type in
+/// [`TypeError::InferredDependsOnExplicit`]: the raw origin type
+/// `_lit_origin_type_of_mut[m]` as `LITOrigin[m]`, any other application
+/// or name as spelled.
+fn inferred_type_spelling(annotation: &Expr) -> String {
+    let operand = |argument: &mojito_ast::ast::ParamArg| match argument {
+        mojito_ast::ast::ParamArg::Value(Expr {
+            kind: ExprKind::Identifier(name),
+            ..
+        }) => name.clone(),
+        _ => "...".to_string(),
+    };
+    match &annotation.kind {
+        ExprKind::Identifier(name) => name.clone(),
+        _ => annotation.bracket_application().map_or_else(
+            || "...".to_string(),
+            |(name, args)| {
+                let name = if name.rsplit('$').next() == Some("_lit_origin_type_of_mut") {
+                    "LITOrigin"
+                } else {
+                    name
+                };
+                let args: Vec<String> = args.iter().map(operand).collect();
+                format!("{name}[{}]", args.join(", "))
+            },
+        ),
+    }
 }

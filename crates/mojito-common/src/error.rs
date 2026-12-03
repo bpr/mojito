@@ -125,6 +125,13 @@ pub enum TypeError {
         name: String,
         param: String,
     },
+    /// An infer-only parameter's type reads a later parameter the caller
+    /// binds explicitly (`m` of `def f[m: Bool, o: Origin[mut=m]]`, whose
+    /// implicit `_mlir_origin` binder is inferred ahead of `m`).
+    InferredDependsOnExplicit {
+        ty: String,
+        param: String,
+    },
     /// An executable statement appeared at module scope. Mojo modules contain
     /// declarations and compile-time constants; runtime work belongs in a
     /// function such as `main`.
@@ -810,6 +817,10 @@ impl fmt::Display for TypeError {
             Self::CannotInferParam { name, param } => write!(
                 f,
                 "'{name}' failed to infer parameter '{param}'; specify the parameter or use '_' or '...' to unbind the parameter explicitly"
+            ),
+            Self::InferredDependsOnExplicit { ty, param } => write!(
+                f,
+                "inferred parameter of type '{ty}' cannot depend on non-inferred parameter '{param}'"
             ),
             Self::InvalidModuleScope(statement) => write!(
                 f,

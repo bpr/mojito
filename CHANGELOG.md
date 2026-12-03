@@ -8,6 +8,23 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- Every compile-time binder typed by an `Origin` that leaves its
+  `_mlir_origin` unbound now declares upstream's implicit `_mlir_origin`
+  binder just ahead of it, and a bare `o: Origin` its implicit `mut` too:
+  `o: ImmOrigin`, `o: Origin`, `o: Origin[mut=m]`, and the origin binder a
+  parameter's struct type leaves unbound, a function type's `def[...]` list
+  included. `reflect[type_of(S[origin_of(x)]())].name()`
+  over `struct S[o: ImmOrigin]` prints the pin's `S[{}, {}]`, a bare
+  binder's `o.mut` reads per call, and `S().first(Span(l))` over a method
+  `first[T, o: Origin](self, s: Span[T, o])` now selects it. `def f[m:
+  Bool, o: Origin[mut=m]]` is rejected, as at the pin, since the implicit
+  binder's type reads the explicit `m`. A trait requirement's own origin
+  binders are numbered past the conformer's parameters when the conformance
+  is checked, so they no longer alias the conformer's own origin binders.
+  The specialized-MIR verifier compares a variadic subscript's collector
+  element with the callee's declared one, since symbol elimination may
+  drop the `VariadicList` template (R2816).
+
 - The `VariadicList` a homogeneous `*args` call builds, the
   `VariadicPack` a heterogeneous one builds, and the list constructor's
   compile-time application are now spelled over the structs' and the
@@ -34,9 +51,7 @@ to evolve under the `0.x` compatibility rules.
   `reflect[type_of(B[origin_of(x)]())].name()` prints `B[True, {}, {}]`.
   Both shapes failed with "type mismatch for value passed to
   '_mlir_origin' of 'Origin'" (R2371). `StaticString`'s checked type is now
-  built from `StringSpan`'s declared list. A binder spelled `Origin`,
-  `ImmOrigin`, or `Origin[mut=m]` still declares no implicit binder
-  (R2816).
+  built from `StringSpan`'s declared list.
 
 - A struct's member types no longer wait for another struct's: the
   checker's types phase deferred a struct whose member read a struct

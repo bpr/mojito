@@ -48,6 +48,12 @@ use super::*;
 /// solves each at each call, so the elaborator instantiates the declaration
 /// per argument type. `$` keeps the binders unspellable in source.
 ///
+/// An origin binder whose type leaves `Origin`'s `_mlir_origin` unbound
+/// (`o: ImmOrigin`, `o: Origin[mut=m]`, a bare `o: Origin`, an argument's
+/// `$origin_x`) is bound the same way, its implicit `_mlir_origin` binder,
+/// after a bare one's `mut`, just ahead of it, as upstream's
+/// `addImplicitTypeParams` parameterizes every parameter's type.
+///
 /// A `ref` argument whose clause names no origin (`ref x`, `ref[_] x`,
 /// `ref[AddressSpace.GENERIC] x`, `ref self`) declares the infer-only pair
 /// `$x_is_mut: Bool` and `$x_is_origin: Origin[mut=$x_is_mut]` beside its
@@ -77,6 +83,10 @@ struct Declared<'a> {
     /// Each module alias whose body names a struct unapplied (`comptime Q
     /// = P`), as the struct whose generator it is.
     generator_aliases: HashMap<String, String>,
+    /// Each module alias whose body applies a struct with no hole
+    /// (`comptime ImmOrigin = Origin[mut=False]`), as the struct and its
+    /// arguments.
+    applied_aliases: HashMap<String, (String, Vec<ParamArg>)>,
     installed: Option<&'a InstalledInterfaces>,
 }
 
@@ -88,6 +98,7 @@ impl<'a> Declared<'a> {
             others: HashSet::new(),
             partial_aliases: HashMap::new(),
             generator_aliases: HashMap::new(),
+            applied_aliases: HashMap::new(),
             installed,
         };
         for statement in program {
@@ -105,11 +116,13 @@ impl<'a> Declared<'a> {
                 } => {
                     if let Some((applied, args)) = value.bracket_application()
                         && type_params.is_empty()
-                        && args.iter().any(|argument| hole(argument).is_some())
                     {
-                        declared
-                            .partial_aliases
-                            .insert(name.clone(), (applied.to_string(), args.into_owned()));
+                        let aliases = if args.iter().any(|argument| hole(argument).is_some()) {
+                            &mut declared.partial_aliases
+                        } else {
+                            &mut declared.applied_aliases
+                        };
+                        aliases.insert(name.clone(), (applied.to_string(), args.into_owned()));
                     }
                     if let ExprKind::Identifier(applied) = &value.kind
                         && type_params.is_empty()
@@ -191,6 +204,61 @@ impl<'a> Declared<'a> {
             .then_some((applied, args))
     }
 
+    /// The library `Origin` application origin binder `parameter`'s type
+    /// spells, before its implicit binders are declared: its value type
+    /// (`Origin[mut=m, _mlir_origin=r]`), the `Origin[mut=e]` the parser
+    /// read into its `origin_mutability`, a bare `Origin`, or an alias of
+    /// `Origin` expanded, unapplied (`comptime O = Origin`) or applied with
+    /// no hole (`ImmOrigin`, `Origin[mut=False]`). `None` for any other
+    /// type.
+    fn origin_spelling(&self, parameter: &TypeParam, span: Span) -> Option<Expr> {
+        let origin = LangItem::Origin.linked();
+        let is_origin =
+            |annotation: &Expr| applied_name(annotation).is_some_and(|(name, _)| name == origin);
+        if let Some(value_type) = &parameter.value_type {
+            return is_origin(value_type).then(|| value_type.clone());
+        }
+        let name = parameter.lone_bound()?;
+        if let Some(mutability) = &parameter.origin_mutability {
+            let mutability = ParamArg::Named {
+                name: "mut".to_string(),
+                value: Box::new(ParamArg::Value(mutability.clone())),
+            };
+            return mojito_ast::ast::named_subscript(origin, &[mutability], span);
+        }
+        let name = self
+            .generator_alias(name)
+            .unwrap_or_else(|| name.to_string());
+        if name == origin {
+            return Some(Expr::new(ExprKind::Identifier(name), span));
+        }
+        let (applied, args) = self.applied_alias(&name)?;
+        (applied == origin)
+            .then(|| mojito_ast::ast::named_subscript(&applied, &args, span))
+            .flatten()
+    }
+
+    /// The struct and arguments the alias `name` applies with no hole: the
+    /// program's own module alias, or, unless another declaration of the
+    /// program hides it, the `installed` package's (`comptime ImmOrigin =
+    /// Origin[mut=False]`).
+    fn applied_alias(&self, name: &str) -> Option<(String, Vec<ParamArg>)> {
+        if let Some(alias) = self.applied_aliases.get(name) {
+            return Some(alias.clone());
+        }
+        if self.structs.contains_key(name) || self.others.contains(name) {
+            return None;
+        }
+        let installed = self.installed?;
+        if installed.parametric_alias_parameters(name).is_some() {
+            return None;
+        }
+        let (applied, args) = installed.alias_application(name)?;
+        args.iter()
+            .all(|argument| hole(argument).is_none())
+            .then_some((applied, args))
+    }
+
     /// Parameterize one declaration's compile-time parameters
     /// `type_params` and arguments `params`; `enclosing` holds the
     /// enclosing struct's parameters, which a bare name may also spell.
@@ -238,15 +306,31 @@ impl<'a> Declared<'a> {
             .collect();
         let mut implicit_origins = Vec::new();
         for (index, (parameter, erased)) in type_params.iter_mut().zip(erased).enumerate() {
-            if erased || parameter.callable_bound.is_some() || parameter.origin_mutability.is_some()
-            {
+            if parameter.callable_bound.is_some() {
                 continue;
             }
             let mut implicit = Vec::new();
-            let bound = match (&mut parameter.value_type, parameter.bounds.as_slice()) {
+            // An origin binder's implicit binders (`o.mut` of a bare
+            // `Origin`, `o._mlir_origin` of every one) sit just ahead of
+            // it, as upstream's do; any other parameter's join the
+            // argument ones.
+            if receiver.binds_origins
+                && let Some(spelled) = self.origin_spelling(parameter, span)
+            {
+                if let Some(bound) =
+                    self.bind(&spelled, &parameter.name, &in_scope, &mut implicit, span)
+                {
+                    parameter.value_type = Some(bound);
+                }
+                implicit_origins.push((index, implicit));
+                continue;
+            }
+            if erased || parameter.origin_mutability.is_some() {
+                continue;
+            }
+            match (&mut parameter.value_type, parameter.bounds.as_slice()) {
                 (Some(annotation), _) => {
                     self.rebind(annotation, &parameter.name, &in_scope, &mut implicit);
-                    parameter.value_type.as_ref()
                 }
                 (
                     None,
@@ -259,21 +343,10 @@ impl<'a> Declared<'a> {
                 ) => {
                     parameter.value_type =
                         self.bind(spelled, &parameter.name, &in_scope, &mut implicit, span);
-                    parameter.value_type.as_ref()
                 }
-                _ => None,
-            };
-            // An origin binder's implicit binders (`o.mut`, `o._mlir_origin`
-            // of an alias-typed `[o: O]`) sit just ahead of it, as
-            // upstream's do; any other parameter's join the argument ones.
-            if bound
-                .and_then(applied_name)
-                .is_some_and(|(name, _)| name == LangItem::Origin.linked())
-            {
-                implicit_origins.push((index, implicit));
-            } else {
-                binders.extend(implicit);
+                _ => {}
             }
+            binders.extend(implicit);
         }
         if let Some(annotation) = receiver.annotation {
             self.rebind(annotation, "self", &in_scope, &mut binders);
@@ -304,12 +377,36 @@ impl<'a> Declared<'a> {
                 span,
             );
         }
+        let binders = self.with_implicit_origins(binders, &in_scope, span);
         place_implicit_origins(type_params, implicit_origins);
         let at = type_params
             .iter()
             .take_while(|parameter| parameter.infer_only)
             .count();
         type_params.splice(at..at, binders);
+    }
+
+    /// The argument binders `binders`, each origin binder among them
+    /// preceded by the implicit binders its type leaves unbound (`$o_x:
+    /// Origin[mut=$mut_x]` of an argument's struct gains its raw
+    /// `_mlir_origin` binder), as the declaration's own origin binders are.
+    fn with_implicit_origins(
+        &self,
+        binders: Vec<TypeParam>,
+        in_scope: &HashSet<String>,
+        span: Span,
+    ) -> Vec<TypeParam> {
+        let mut declared = Vec::with_capacity(binders.len());
+        for mut binder in binders {
+            if let Some(spelled) = self.origin_spelling(&binder, span)
+                && let Some(bound) =
+                    self.bind(&spelled, &binder.name, in_scope, &mut declared, span)
+            {
+                binder.value_type = Some(bound);
+            }
+            declared.push(binder);
+        }
+        declared
     }
 
     /// [`Self::bind`] in place: `annotation`, keeping its source, is
@@ -367,6 +464,12 @@ impl<'a> Declared<'a> {
         let mut positional = Vec::new();
         let mut keyword = Vec::new();
         let mut in_order = true;
+        let absent: HashSet<&str> = declared
+            .iter()
+            .zip(&slots.0)
+            .filter(|(parameter, slot)| parameter.infer_only && matches!(slot, Slot::Absent))
+            .map(|(parameter, _)| parameter.name.as_str())
+            .collect();
         for (parameter, slot) in declared.iter().zip(slots.0) {
             let argument = match slot {
                 Slot::Absent => {
@@ -446,6 +549,25 @@ impl<'a> Declared<'a> {
                     ParamArg::Value(Expr::new(ExprKind::Spread(Box::new(pack)), span))
                 }
                 Slot::Unbound => {
+                    // An omitted infer-only sibling its type reads (`mut` of
+                    // `_mlir_origin: _lit_origin_type_of_mut[mut]`) is left
+                    // undetermined with it, so it takes its binder first.
+                    for sibling in declared.iter().filter(|sibling| {
+                        absent.contains(sibling.name.as_str())
+                            && names_parameter(parameter, &sibling.name)
+                    }) {
+                        if arguments.contains_key(&sibling.name) {
+                            continue;
+                        }
+                        let binder = auto_binder_name(&sibling.name, owner);
+                        binders.push(binder_for(sibling, &binder, &arguments, span));
+                        let argument = identifier(&binder, span);
+                        leading.push(ParamArg::Named {
+                            name: sibling.name.clone(),
+                            value: Box::new(argument.clone()),
+                        });
+                        arguments.insert(sibling.name.clone(), argument);
+                    }
                     let binder = auto_binder_name(&parameter.name, owner);
                     binders.push(binder_for(parameter, &binder, &arguments, span));
                     identifier(&binder, span)
@@ -479,9 +601,18 @@ impl<'a> Declared<'a> {
     }
 }
 
-/// Each declaration, a `def` nested in a body included, parameterized as it
-/// is visited.
+/// Each declaration, a `def` nested in a body included, and each function
+/// type, parameterized as it is visited.
 impl MutVisitor for Declared<'_> {
+    /// A function type's own `def[...]` list is a signature's too
+    /// (`def[o: Origin](ref[o] Int)`, a callable conformance's contract).
+    fn visit_expr_mut(&mut self, expr: &mut Expr) {
+        let span = expr.span;
+        if let ExprKind::FunctionType(callable) = &mut expr.kind {
+            self.parameterize(&mut callable.type_params, &mut [], &[], span);
+        }
+    }
+
     fn visit_stmt_mut(&mut self, statement: &mut Stmt) {
         let span = statement.span;
         match &mut statement.kind {
@@ -494,12 +625,17 @@ impl MutVisitor for Declared<'_> {
                 self.parameterize(type_params, &mut [], &[], span);
             }
             StmtKind::Struct {
+                name,
                 type_params,
                 associated,
                 methods,
                 ..
             } => {
-                self.parameterize(type_params, &mut [], &[], span);
+                let receiver = Receiver {
+                    binds_origins: name != LangItem::Pointer.linked(),
+                    ..Receiver::default()
+                };
+                self.parameterize_with_receiver(type_params, &mut [], receiver, &[], span);
                 let enclosing = type_params.clone();
                 for member in associated.iter_mut() {
                     self.parameterize(&mut member.params, &mut [], &enclosing, span);
@@ -512,6 +648,7 @@ impl MutVisitor for Declared<'_> {
                         annotation: method.self_type.as_mut().filter(|_| custom),
                         convention: method.self_convention,
                         clause: method.has_self.then_some(&mut method.self_origin),
+                        binds_origins: true,
                     };
                     self.parameterize_with_receiver(
                         &mut method.type_params,
@@ -535,6 +672,7 @@ impl MutVisitor for Declared<'_> {
                         annotation: None,
                         convention: method.self_convention,
                         clause: Some(&mut method.self_origin),
+                        binds_origins: true,
                     };
                     self.parameterize_with_receiver(
                         &mut method.type_params,
@@ -551,14 +689,28 @@ impl MutVisitor for Declared<'_> {
 }
 
 /// A method's receiver, as [`Declared::parameterize_with_receiver`] reads
-/// it.
-#[derive(Default)]
+/// it, and whether the declaration's own origin binders declare their
+/// implicit binders.
 struct Receiver<'m> {
     /// The custom receiver annotation, parameterized first.
     annotation: Option<&'m mut Expr>,
     convention: Option<ArgConvention>,
     /// The receiver's `ref[...]` clause, `None` without a receiver.
     clause: Option<&'m mut Option<OriginSpec>>,
+    /// `false` only for `Pointer`'s own list, whose four slots the
+    /// compiler still fixes (R2501).
+    binds_origins: bool,
+}
+
+impl Default for Receiver<'_> {
+    fn default() -> Self {
+        Self {
+            annotation: None,
+            convention: None,
+            clause: None,
+            binds_origins: true,
+        }
+    }
 }
 
 /// Declare the implicit pair of the argument `owner` when its convention is
@@ -1135,6 +1287,29 @@ mod tests {
         );
         let (binders, clause) = ref_clause("def f(x: Int):\n    pass\n");
         assert!(binders.is_empty() && clause.is_empty());
+    }
+
+    /// A stand-in for `std.origin`: `Origin`'s header and an alias fixing
+    /// its `mut`.
+    const ORIGIN: &str = "struct L[m: Bool]:\n    var n: Int\n\nstruct Origin[mut: Bool, _mlir_origin: L[mut], //]:\n    var n: Int\n\ncomptime ImmOrigin = Origin[mut=False]\n\n";
+
+    #[test]
+    fn every_origin_binder_declares_its_implicit_binders_ahead_of_it() {
+        let binders = |signature: &str| {
+            parameterized(&format!("{ORIGIN}def f{signature}(x: Int):\n    pass\n")).0
+        };
+        assert_eq!(binders("[o: Origin]"), ["$mut_o", "$_mlir_origin_o", "o"]);
+        assert_eq!(binders("[o: ImmOrigin]"), ["$_mlir_origin_o", "o"]);
+        assert_eq!(
+            binders("[m: Bool, //, o: Origin[mut=m]]"),
+            ["m", "$_mlir_origin_o", "o"]
+        );
+        // An explicit `m` follows the infer-only binder whose type reads it,
+        // which the check rejects, as upstream does.
+        assert_eq!(
+            binders("[m: Bool, o: Origin[mut=m]]"),
+            ["$_mlir_origin_o", "m", "o"]
+        );
     }
 
     #[test]

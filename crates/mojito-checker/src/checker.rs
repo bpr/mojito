@@ -3923,7 +3923,10 @@ fn instance_with_origin(
             }
             _ => argument.clone(),
         })
-        .collect();
+        .collect::<Vec<_>>();
+    // A raw `_mlir_origin` binder holds the origin its sibling now does.
+    let mut arguments = arguments;
+    ParamDecl::place_raw_origins(params, &mut arguments);
     TyKind::Struct(SymbolRef::new(name), arguments).into()
 }
 

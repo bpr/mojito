@@ -2174,7 +2174,10 @@ impl Checker {
                         method: mname.clone(),
                     })?;
             for req_sig in req_sigs {
-                let want = self.requirement_at(req_sig, self_ty);
+                let want = self.requirement_at(
+                    &own_origins_past(req_sig, struct_info.params.len()),
+                    self_ty,
+                );
                 let got = got_sigs
                     .iter()
                     .find(|got| {

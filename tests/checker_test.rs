@@ -428,7 +428,7 @@ fn nominal_callable_rejects_a_reference_result_from_the_wrong_parameter() {
 #[test]
 fn nominal_callable_accepts_alpha_equivalent_mutability_binders() {
     ok(
-        "struct Good(def[is_mutable: Bool, origin: Origin[mut=is_mutable]](ref[origin] Int) -> ref[origin] Int):\n    def __call__[mutable: Bool, other: Origin[mut=mutable]](self, ref[other] value: Int, /) -> ref[other] Int:\n        return value\n",
+        "struct Good(def[is_mutable: Bool, origin: Origin[mut=is_mutable], //](ref[origin] Int) -> ref[origin] Int):\n    def __call__[mutable: Bool, other: Origin[mut=mutable], //](self, ref[other] value: Int, /) -> ref[other] Int:\n        return value\n",
     );
 }
 

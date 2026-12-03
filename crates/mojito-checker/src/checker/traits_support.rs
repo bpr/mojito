@@ -226,6 +226,91 @@ pub(super) fn method_satisfies_requirement(got: &MethodSig, required: &MethodSig
     got.error == required.error
 }
 
+/// `requirement`, a trait method's signature, with each of its own origin
+/// binders, and each binder index its `ref` contracts read, numbered past
+/// `offset` parameters, as a conformer's own method numbers its own past
+/// its struct's: at the conformer, `Self`'s origin binders then never alias
+/// the requirement's.
+pub(super) fn own_origins_past(requirement: &MethodSig, offset: usize) -> MethodSig {
+    use mojito_types::origin::{
+        InteriorTag, Origin, OriginParamId, OriginSeg, RefSig, SigMutability, SigOrigin,
+    };
+    fn shift_sig_origin(
+        origin: &SigOrigin,
+        origins: &HashMap<u32, Origin>,
+        offset: usize,
+    ) -> SigOrigin {
+        match origin {
+            SigOrigin::Bound(bound) => SigOrigin::Bound(bound.substitute_params(origins)),
+            SigOrigin::Projected(base, path) => SigOrigin::Projected(
+                Box::new(shift_sig_origin(base, origins, offset)),
+                path.iter()
+                    .map(|segment| match segment {
+                        OriginSeg::Interior(InteriorTag::Binder(index)) => {
+                            OriginSeg::Interior(InteriorTag::Binder(index + offset))
+                        }
+                        other => other.clone(),
+                    })
+                    .collect(),
+            ),
+            SigOrigin::Union(members) => SigOrigin::Union(
+                members
+                    .iter()
+                    .map(|member| shift_sig_origin(member, origins, offset))
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+    let shifted =
+        |id: OriginParamId| OriginParamId(id.0 + u32::try_from(offset).unwrap_or(u32::MAX - id.0));
+    let origins: HashMap<u32, Origin> = requirement
+        .declared
+        .iter()
+        .filter_map(|decl| match decl {
+            ParamDecl::Origin { origin, .. } => Some((origin.0, Origin::Param(shifted(*origin)))),
+            _ => None,
+        })
+        .collect();
+    if offset == 0 || origins.is_empty() {
+        return requirement.clone();
+    }
+    let ty = |ty: &Ty| mojito_types::types::bind_origin_params(ty, &origins);
+    let sig = |sig: &RefSig| RefSig {
+        origin: shift_sig_origin(&sig.origin, &origins, offset),
+        mutability: match sig.mutability {
+            SigMutability::BoolParam(index) => SigMutability::BoolParam(index + offset),
+            ref other => other.clone(),
+        },
+        address_space: sig.address_space.clone(),
+    };
+    let mut shifted_sig = requirement.clone();
+    for decl in &mut shifted_sig.declared {
+        if let ParamDecl::Origin {
+            origin,
+            mlir_origin,
+            ..
+        } = decl
+        {
+            *origin = shifted(*origin);
+            *mlir_origin = mlir_origin.map(shifted);
+        }
+    }
+    shifted_sig.params = requirement.params.iter().map(ty).collect();
+    shifted_sig.ret = ty(&requirement.ret);
+    shifted_sig.variadic = requirement.variadic.as_ref().map(ty);
+    shifted_sig.kw_variadic = requirement.kw_variadic.as_ref().map(ty);
+    shifted_sig.error = requirement.error.as_ref().map(ty);
+    shifted_sig.self_ref = requirement.self_ref.as_ref().map(sig);
+    shifted_sig.ref_params = requirement
+        .ref_params
+        .iter()
+        .map(|ref_sig| ref_sig.as_ref().map(sig))
+        .collect();
+    shifted_sig.ref_return = requirement.ref_return.as_ref().map(sig);
+    shifted_sig
+}
+
 /// Whether `a` and `b` return one `ref` contract up to their own binders,
 /// each named by its place in its method's list ([`canonicalize_ref_sigs`]).
 pub(super) fn same_ref_return(a: &MethodSig, b: &MethodSig) -> bool {

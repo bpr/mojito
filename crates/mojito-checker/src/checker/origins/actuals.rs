@@ -1268,6 +1268,8 @@ impl Checker {
         {
             *argument = TyArg::Origin(origin.clone());
         }
+        // A raw `_mlir_origin` binder holds the origin its sibling now does.
+        ParamDecl::place_raw_origins(&info.params, &mut arguments);
         if let Some(index) = ParamDecl::governing_mutability_binder(&info.params, slot)
             .and_then(|decl| {
                 info.params
