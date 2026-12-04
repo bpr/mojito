@@ -115,29 +115,6 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2836 A `simd.make`'s lanes are computed by the folder and again
-  by the VM**
-
-  `MirInstr::folded_constant` builds a folded `simd.make`'s lanes by
-  `ct::simd_construction_lanes` (`CtLane::from_value`, `from_element`),
-  and the VM by `runtime::simd_from_values` (`value_to_int_lane`,
-  `value_to_float_lane`, `value_to_bool_lane`). Upstream's `pop.simd.splat`
-  and constant lanes fold by its interpreter's semantics.
-  - The cause: `mojito_types::mlir` has no evaluator for an element's lane
-    in a `simd.make`, so the core row names none (`mir::core::Evaluator`),
-    as `binary`, `unary`, and `simd.cast` now do.
-  - The rules differ at the edges: only the folder takes a literal element
-    (`CtLane::of_int_literal`), and only the VM reads a one-lane integer
-    vector into a float lane.
-  - The lever: an `mlir` evaluator of one lane from an element lane and
-    its dtype (`cast_lane` over the element kinds the construction
-    admits), which both call. The core row names it, and
-    `vm::evaluator_tests` adds its grid.
-  - Probe: `every_pure_core_op_folds_as_the_vm_runs_it`
-    (`mojito-vm/src/backend/vm.rs`) lists the evaluated rows.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2074 `stack-reuse` counts a `ref.make` of a slot as an escape**
 
   Upstream's `StackReuse` follows a stack allocation's views

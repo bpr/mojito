@@ -15,10 +15,10 @@
 //! [`pop_int_lane`], [`pop_float_lane`], and [`pop_bool_lane`].
 //!
 //! The pure core ops' lanes are computed here once: [`binary_lane`],
-//! [`unary_lane`], and [`cast_lane`] are the evaluators of `binary`,
-//! `unary`, and `simd.cast`, which MIR's core table names, and which the
-//! folder and the VM both call, as upstream's folder is its interpreter's
-//! semantics.
+//! [`unary_lane`], [`cast_lane`], and [`splat_lane`] are the evaluators of
+//! `binary`, `unary`, `simd.cast`, and `simd.make`, which MIR's core table
+//! names, and which the folder and the VM both call, as upstream's folder
+//! is its interpreter's semantics.
 
 use mojito_ast::ast::{Dtype, InfixOp, PrefixOp};
 
@@ -1246,6 +1246,25 @@ pub fn cast_lane(source: Dtype, target: Dtype, a: Lane) -> Lane {
     }
 }
 
+/// One lane of `simd.make`, upstream's `pop.simd.splat`, from the lane `a`
+/// of an element of dtype `element` into a vector of `target`.
+///
+/// The element is the `!pop.scalar<target>` the op's verifier requires (a
+/// mask's a `Bool`), so its lane is the vector's own, [`cast_lane`] to its
+/// own dtype. An element of another dtype, or a lane not of the dtype's
+/// kind, is [`LaneFault::Undefined`]: a literal reaches the op through its
+/// materialization, and another dtype through `pop.cast`.
+pub fn splat_lane(element: Dtype, target: Dtype, a: Lane) -> Result<Lane, LaneFault> {
+    let of_kind = match a {
+        Lane::Int(_) => !target.is_float() && target != Dtype::Bool,
+        Lane::Float(_) => target.is_float(),
+        Lane::Bool(_) => target == Dtype::Bool,
+    };
+    (element == target && of_kind)
+        .then(|| cast_lane(element, target, a))
+        .ok_or(LaneFault::Undefined)
+}
+
 fn int_binary_lane(op: InfixOp, dtype: Dtype, a: i128, b: i128) -> Result<i128, LaneFault> {
     let lane = match op {
         InfixOp::Add => a.wrapping_add(b),
@@ -1563,6 +1582,23 @@ mod tests {
         assert_eq!(
             cast_lane(Dtype::Bool, Dtype::Float32, bit(true)),
             Lane::Float(1.0)
+        );
+        assert_eq!(splat_lane(Dtype::UInt8, Dtype::UInt8, int(7)), Ok(int(7)));
+        assert_eq!(
+            splat_lane(Dtype::Float32, Dtype::Float32, Lane::Float(0.5)),
+            Ok(Lane::Float(0.5))
+        );
+        assert_eq!(
+            splat_lane(Dtype::Bool, Dtype::Bool, bit(true)),
+            Ok(bit(true))
+        );
+        assert_eq!(
+            splat_lane(Dtype::Int32, Dtype::Float32, int(1)),
+            Err(LaneFault::Undefined)
+        );
+        assert_eq!(
+            splat_lane(Dtype::Float32, Dtype::Float32, int(1)),
+            Err(LaneFault::Undefined)
         );
     }
 

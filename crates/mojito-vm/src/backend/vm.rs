@@ -7,9 +7,7 @@
 //! primitives. See `docs/features.md` for the supported language surface.
 
 use crate::runtime::RuntimeError;
-use crate::runtime::{
-    RefProjection, Value, apply_infix, apply_prefix, simd_from_values, value_as_index,
-};
+use crate::runtime::{RefProjection, Value, apply_infix, apply_prefix, simd_make, value_as_index};
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use calls::*;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
@@ -2691,13 +2689,19 @@ mod evaluator_tests {
         let evaluated: Vec<Evaluator> = CORE_OPS.iter().filter_map(|row| row.evaluator).collect();
         assert_eq!(
             evaluated,
-            [Evaluator::Binary, Evaluator::Cast, Evaluator::Unary]
+            [
+                Evaluator::Binary,
+                Evaluator::Cast,
+                Evaluator::Splat,
+                Evaluator::Unary
+            ]
         );
         for evaluator in evaluated {
             let folds = match evaluator {
                 Evaluator::Binary => binary_grid(),
                 Evaluator::Unary => unary_grid(),
                 Evaluator::Cast => cast_grid(),
+                Evaluator::Splat => splat_grid(),
             };
             assert!(folds > 0, "{evaluator:?} folds nothing on the grid");
         }
@@ -2766,6 +2770,104 @@ mod evaluator_tests {
                     let run = apply_prefix(op, &const_value(a).expect("a grid value"));
                     let operands = std::slice::from_ref(a);
                     folds += usize::from(agree(&instruction, &reg_types, operands, run, true));
+                }
+            }
+        }
+        folds
+    }
+
+    /// `simd.make` of one lane scalar (a splat) and of one per lane, over
+    /// elements of every grid dtype into vectors of every grid dtype.
+    fn splat_grid() -> usize {
+        let dtypes = [
+            Dtype::Int,
+            Dtype::UInt,
+            Dtype::Int8,
+            Dtype::UInt8,
+            Dtype::Int64,
+            Dtype::Float32,
+            Dtype::Float64,
+            Dtype::Bool,
+        ];
+        let lane_const = |dtype: Dtype, lane: CtLane| match (dtype, lane) {
+            (Dtype::Int, CtLane::Int(n)) => Const::Int(n as i64),
+            (Dtype::UInt, CtLane::Int(n)) => Const::Value(CtValue::UInt(n as u64)),
+            (Dtype::Float64, CtLane::Float(bits)) => Const::Float(f64::from_bits(bits)),
+            (Dtype::Bool, CtLane::Bool(b)) => Const::Bool(b),
+            (dtype, lane) => Const::Value(CtValue::Simd {
+                dtype,
+                lanes: vec![lane],
+            }),
+        };
+        let elements = dtypes.map(|dtype| {
+            let lanes: Vec<CtLane> = if dtype == Dtype::Bool {
+                vec![CtLane::Bool(false), CtLane::Bool(true)]
+            } else if dtype.is_float() {
+                [0.5, -0.0, f64::NAN, 3.0e38]
+                    .map(|x| CtLane::Float(dtype.round_lane(x).to_bits()))
+                    .to_vec()
+            } else {
+                [0, 1, -1, 127, 300]
+                    .map(|n| CtLane::Int(mojito_types::ct::wrap_lane(dtype, n)))
+                    .to_vec()
+            };
+            let ty = if dtype == Dtype::Bool {
+                Ty::bool()
+            } else {
+                mojito_types::types::kgen_simd_ty(dtype, 1)
+            };
+            let constants: Vec<Const> = lanes.into_iter().map(|l| lane_const(dtype, l)).collect();
+            (dtype, ty, constants)
+        });
+        let run = |target, width, operands: &[(Dtype, &Const)]| {
+            let elements: Vec<(Dtype, Value)> = operands
+                .iter()
+                .map(|(dtype, constant)| (*dtype, const_value(constant).expect("a grid value")))
+                .collect();
+            // A one-lane mask's constant is held as its vector (`ct_const`),
+            // the run's as its `Bool`: the same lane to every op.
+            crate::runtime::simd_make(target, width, &elements).map(|value| match value {
+                Value::Bool(lane) => Value::Simd {
+                    dtype: Dtype::Bool,
+                    lanes: crate::runtime::SimdLanes::Bool(vec![lane]),
+                },
+                value => value,
+            })
+        };
+        let mut folds = 0;
+        for (dtype, ty, constants) in &elements {
+            for target in dtypes {
+                let make = |width: usize, elems: usize| {
+                    let dest = u32::try_from(elems).expect("a few elements");
+                    let mut reg_types: HashMap<u32, Ty> =
+                        (0..dest).map(|reg| (reg, ty.clone())).collect();
+                    reg_types.insert(
+                        dest,
+                        mojito_types::types::kgen_simd_ty(target, width as i64),
+                    );
+                    let instruction = MirInstr::MakeSimd {
+                        dest: Reg(dest),
+                        dtype: SimdDtype::Known(target),
+                        width: SimdWidth::Known(width as i64),
+                        elems: (0..dest).map(Reg).collect(),
+                    };
+                    (instruction, reg_types)
+                };
+                for width in [1, 2, 4] {
+                    let (instruction, reg_types) = make(width, 1);
+                    for a in constants {
+                        let operands = std::slice::from_ref(a);
+                        let ran = run(target, width, &[(*dtype, a)]);
+                        folds += usize::from(agree(&instruction, &reg_types, operands, ran, true));
+                    }
+                }
+                let (instruction, reg_types) = make(2, 2);
+                for a in constants {
+                    for b in constants {
+                        let operands = [a.clone(), b.clone()];
+                        let ran = run(target, 2, &[(*dtype, a), (*dtype, b)]);
+                        folds += usize::from(agree(&instruction, &reg_types, &operands, ran, true));
+                    }
                 }
             }
         }

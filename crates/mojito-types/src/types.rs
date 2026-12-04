@@ -2473,6 +2473,18 @@ pub fn kgen_simd_slots(ty: &TyKind) -> Option<(SimdDtype, SimdWidth)> {
     }
 }
 
+/// The slots of a lane scalar, the element `simd.make` splats.
+///
+/// That is a `!kgen.simd` storage's, or the one `bool` lane of a `Bool` or
+/// `i1`, which upstream's `pop.simd.splat` takes into a mask. `None` for
+/// any other type.
+pub fn lane_scalar_slots(ty: &TyKind) -> Option<(SimdDtype, SimdWidth)> {
+    kgen_simd_slots(ty).or_else(|| {
+        (ty.is_bool() || matches!(ty, TyKind::I1))
+            .then_some((SimdDtype::Known(Dtype::Bool), SimdWidth::Known(1)))
+    })
+}
+
 /// The type LLVM translation sees for a vector, its `!kgen.simd` storage,
 /// as upstream's `LowerKGENToLLVM` lowers the `SIMD` struct to its field;
 /// any other type itself.

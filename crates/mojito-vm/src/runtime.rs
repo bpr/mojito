@@ -938,9 +938,6 @@ pub fn builtin_convert(target: ScalarConversion, v: Value) -> Result<Value, Runt
     }
 }
 
-/// Read lane `i` of a SIMD as a width-1 SIMD (scalar) of the same dtype — the
-/// shared core of `v[i]` reads and SIMD-lane read-modify-write.
-///
 /// Build a SIMD value of `dtype`/`width` from element `values`: exactly
 /// `width` elements (one per lane) or a single element splatted to every lane.
 pub fn simd_from_values(
@@ -972,6 +969,50 @@ pub fn simd_from_values(
     Ok(simd_value(dtype, lanes))
 }
 
+/// `simd.make`'s vector of `dtype` and `width` from its `elements`.
+///
+/// Each element is a lane scalar of the dtype paired with it: one element
+/// splats, and `width` elements give one lane each, by the core table's
+/// evaluator ([`mojito_types::mlir::splat_lane`]), which the folder calls
+/// too.
+pub fn simd_make(
+    dtype: Dtype,
+    width: usize,
+    elements: &[(Dtype, Value)],
+) -> Result<Value, RuntimeError> {
+    let undefined = |value: &Value| {
+        RuntimeError::TypeError(format!(
+            "cannot splat {} into a {} vector",
+            type_name(value),
+            dtype.name()
+        ))
+    };
+    if elements.len() != 1 && elements.len() != width {
+        return Err(RuntimeError::TypeError(format!(
+            "simd.make of {} elements builds no {width}-lane vector",
+            elements.len()
+        )));
+    }
+    let lanes = elements
+        .iter()
+        .map(|(element, value)| {
+            let Some(&[lane]) = simd_parts(value).map(|(_, lanes)| lanes.lanes()).as_deref() else {
+                return Err(undefined(value));
+            };
+            mojito_types::mlir::splat_lane(*element, dtype, lane).map_err(|_| undefined(value))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let lanes = match lanes.as_slice() {
+        &[lane] => vec![lane; width],
+        _ => lanes,
+    };
+    let lanes = SimdLanes::of_lanes(dtype, lanes)
+        .ok_or_else(|| RuntimeError::TypeError(format!("no {} lanes", dtype.name())))?;
+    Ok(simd_value(dtype, lanes))
+}
+
+/// Read lane `i` of a SIMD as a width-1 SIMD (scalar) of the same dtype — the
+/// shared core of `v[i]` reads and SIMD-lane read-modify-write.
 pub fn read_simd_lane(dtype: Dtype, lanes: &SimdLanes, i: i64) -> Result<Value, RuntimeError> {
     let idx = bounds_check(i, lanes.width(), "SIMD lane")?;
     let lane = match lanes {

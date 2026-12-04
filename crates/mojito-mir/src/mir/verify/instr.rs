@@ -963,20 +963,40 @@ fn verify_simd_instruction(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &mu
                 MirInstr::SimdCast { value, .. } | MirInstr::SimdBitcast { value, .. } => {
                     storage_slots(cx, *value, mnemonic, "operand", errors);
                 }
-                // An element is a lane scalar, as upstream's `pop.simd.splat`
-                // takes one: a literal reaches it through `literal.materialize`.
-                MirInstr::MakeSimd { elems, .. } => {
+                // An element is a lane scalar of the result's dtype, the
+                // `!pop.scalar<dtype>` upstream's `pop.simd.splat` takes (a
+                // mask's a `Bool`): a literal reaches it through
+                // `literal.materialize`, another dtype through `simd.cast`.
+                MirInstr::MakeSimd { elems, dtype, .. } => {
                     for element in elems {
-                        match cx.reg_ty(*element) {
-                            Some(ty) if ty.kind().as_simd().is_some() => {
-                                errors.push(non_storage_finding(prefix, mnemonic, "element", ty));
-                            }
-                            Some(ty) if ty.is_numeric_literal() => errors.push(format!(
+                        let Some(ty) = cx.reg_ty(*element) else {
+                            continue;
+                        };
+                        if ty.is_numeric_literal() {
+                            errors.push(format!(
                                 "{prefix}: {mnemonic} element r{} is the literal {ty}, \
                                  which no conversion materialized",
                                 element.0
-                            )),
-                            _ => {}
+                            ));
+                            continue;
+                        }
+                        let Some(lane) = mojito_types::types::lane_scalar_slots(ty.kind()) else {
+                            errors.push(non_storage_finding(prefix, mnemonic, "element", ty));
+                            continue;
+                        };
+                        let closed = |found: &mojito_types::types::SimdDtype| {
+                            found.known().zip(dtype.known())
+                        };
+                        if lane.1.known().is_some_and(|width| width != 1)
+                            || closed(&lane.0).is_some_and(|(found, expected)| found != expected)
+                        {
+                            errors.push(format!(
+                                "{prefix}: {mnemonic} element r{} is {ty}, not a lane of {}",
+                                element.0,
+                                dtype
+                                    .known()
+                                    .map_or("its dtype", mojito_ast::ast::Dtype::name)
+                            ));
                         }
                     }
                 }

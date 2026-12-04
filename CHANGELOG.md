@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A `simd.make`'s lanes, upstream's `pop.simd.splat`, are computed by one
+  evaluator, `mlir::splat_lane`, which the core table names and which the
+  folder and the VM both call, as upstream's folder is its interpreter's
+  semantics. Its element is a lane scalar of the vector's dtype, which MIR
+  verification now requires as the op's verifier does, so the folder no
+  longer takes a literal element and the VM no longer reads a one-lane
+  integer vector into a float lane. Program output is unchanged (R2836).
 - A call through a capture-free function value naming an instance method
   (`var f = S.get; f(s)`) or a generic function's instance (`S.gen[3]`,
   `P[Int].get`) is the direct call of that callee, as upstream folds a call

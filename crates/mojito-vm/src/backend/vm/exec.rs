@@ -1462,17 +1462,24 @@ impl VmBackend {
                 elems,
             } => {
                 let reg_types = &prog.mir.functions[function].1.reg_types;
-                // A `Bool` element is its held `!kgen.scalar<bool>` lane, as
-                // upstream's `SIMD.__init__(value: Bool)` reads it.
-                let vals: Vec<Value> = elems
+                let elements = elems
                     .iter()
-                    .map(|r| match reg_types.get(&r.0) {
-                        Some(ty) if ty.is_bool() => regs[r.0 as usize].clone(),
-                        ty => prog.boxed(regs[r.0 as usize].clone(), ty),
+                    .map(|element| {
+                        let lane = reg_types
+                            .get(&element.0)
+                            .and_then(|ty| mojito_types::types::lane_scalar_slots(ty.kind()))
+                            .and_then(|(dtype, _)| dtype.known())
+                            .ok_or_else(|| {
+                                RuntimeError::TypeError(format!(
+                                    "simd.make element r{} is no lane scalar",
+                                    element.0
+                                ))
+                            })?;
+                        Ok((lane, regs[element.0 as usize].clone()))
                     })
-                    .collect();
+                    .collect::<Result<Vec<_>, RuntimeError>>()?;
                 let (dtype, width) = concrete_simd_slots(&(dtype.clone(), width.clone()))?;
-                regs[dest.0 as usize] = simd_from_values(dtype, width, &vals)?;
+                regs[dest.0 as usize] = simd_make(dtype, width, &elements)?;
             }
             MirInstr::SimdCast {
                 dest,

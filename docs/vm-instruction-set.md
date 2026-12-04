@@ -779,9 +779,12 @@ simd.make %dest, DType.Int32, 4, [%r0, %r1, %r2, %r3]
 simd.make %dest, DType.Float64, 8, [%r0]
 ```
 
-Constructs a SIMD value with the specified element type and width. Supplying one
-element splats it across all lanes; otherwise the element count must match the
-width. Scalar aliases can also lower through this operation with width one.
+Constructs a SIMD value with the specified element type and width, upstream's
+`pop.simd.splat`. Supplying one element splats it across all lanes; otherwise
+the element count must match the width. Each element is a lane scalar of the
+vector's dtype (`!kgen.scalar<dtype>`, or a `Bool` into a mask), which MIR
+verification requires; its lane is computed by `mlir::splat_lane`, the
+evaluator the folder calls too.
 
 ## Iteration
 

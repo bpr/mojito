@@ -8985,11 +8985,9 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   an operand is, and overdefined otherwise. The fold covers built-in
   operators with no checker-selected dunder and no `raises`, `not`, `-`,
   and `~`, a literal materialized to `Int`, `UInt`, `Float64`, or a
-  one-lane SIMD type, a one-element `simd.make` of a literal at any known
-  width, and above one lane a `simd.make` with one element (upstream's
-  splat `SIMD.__init__`) or one element per lane (upstream's
-  `SIMD.__init__(*elems: Scalar[dtype])`), each element a literal, a
-  one-lane constant of its dtype, or a `Bool` into a `bool` vector, a scalar's truth test
+  one-lane SIMD type, a `simd.make` at any known width with one element
+  (upstream's `pop.simd.splat`) or one element per lane, each a constant
+  lane scalar of the vector's dtype, a scalar's truth test
   (`MirInstr::ScalarCast`, `scalar.cast`, which `lower-lit`, or the
   elaborator for a symbolic operand, writes as its `__bool__` body, so
   only a template body or a pass test still holds one), and an identity
@@ -8998,27 +8996,23 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   `ct::convert_lane`, the rule the VM's `runtime::builtin_convert` and the
   comptime evaluator call too, and folds nothing for a float converted to
   `Int` or `UInt` that is out of range or not finite, which the pin's
-  interpreter refuses and only run time saturates. A materialization or a one-lane `simd.make` folds to the value
-  `CtValue::materialize_as` gives, and a wider `simd.make` to the lanes
-  `ct::simd_construction_lanes` gives, each element's lane by
-  `CtLane::from_element` (upstream's implicit conversion to
-  `Scalar[dtype]`) and a single value's by `CtLane::from_value` (the
-  cast), the construction rule the checker's constraint evaluator shares;
-  a splat folds only a value `from_element` takes. The literal lane rule
+  interpreter refuses and only run time saturates. A materialization folds to the value
+  `CtValue::materialize_as` gives. The literal lane rule
   (`CtLane::of_int_literal`, `CtLane::of_float_literal`) is the VM's own,
-  which `runtime::materialize_literal` and `runtime::simd_from_values` call;
+  which `runtime::materialize_literal` calls;
   a `UInt` or SIMD result is a `Const::Value`, upstream's
   `kgen.param.constant` over a typed attribute. The operator fold is
   `param_expr::fold`, the one compile-time folder, for an operator over
   two numeric literals (the literal parameter expression it stands for). A
-  `binary`, `unary`, or `simd.cast` over constant lanes folds by the
-  evaluator the core table names for it (`mir::core::Evaluator`):
-  `mlir::{binary_lane, unary_lane, cast_lane}`, which the VM's
-  `apply_infix`, `simd_binop`, `apply_prefix`, and `simd_cast` call too,
-  as upstream's folder is its interpreter's semantics. It folds nothing
-  where the evaluator computes no lane (a zero integer divisor, `**`, an
-  operator the lanes do not take), so the run-time op stays and traps
-  there. `param_expr::fold` computes a machine scalar's or a SIMD lane's
+  `binary`, `unary`, `simd.cast`, or `simd.make` over constant lanes
+  folds by the evaluator the core table names for it
+  (`mir::core::Evaluator`): `mlir::{binary_lane, unary_lane, cast_lane,
+  splat_lane}`, which the VM's `apply_infix`, `simd_binop`,
+  `apply_prefix`, `simd_cast`, and `simd_make` call too, as upstream's
+  folder is its interpreter's semantics. It folds nothing where the
+  evaluator computes no lane (a zero integer divisor, `**`, an operator
+  the lanes do not take, a `simd.make` element of another dtype), so the
+  run-time op stays and traps there. `param_expr::fold` computes a machine scalar's or a SIMD lane's
   operator dunder by the same evaluator, adding what the dunder adds
   around its `pop` op: an integer `//` or `%` by zero is the zero lane
   `SIMD.__floordiv__` selects, a shift outside the lane is refused, and a

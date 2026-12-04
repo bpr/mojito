@@ -126,6 +126,8 @@ pub enum Evaluator {
     Unary,
     /// [`mojito_types::mlir::cast_lane`].
     Cast,
+    /// [`mojito_types::mlir::splat_lane`].
+    Splat,
 }
 
 /// One op concrete MIR may hold.
@@ -337,7 +339,8 @@ pub static CORE_OPS: &[CoreOp] = &[
         "pop.simd.splat, or kgen.param.constant of the lanes",
         pure(),
         Typing::Structural,
-    ),
+    )
+    .evaluated(Evaluator::Splat),
     core(
         "simd.reduce",
         "pop.simd.reduce_*",

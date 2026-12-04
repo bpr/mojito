@@ -222,8 +222,8 @@ pub enum SimdConstructionError {
 /// width, and `width > 1` values give one lane each (upstream's `*elems:
 /// Scalar[dtype]`), each by [`CtLane::from_element`].
 ///
-/// The checker's constraint evaluator and `sccp`'s `simd.make` fold build a
-/// construction's lanes by this one rule.
+/// The checker's constraint evaluator builds a construction's lanes by
+/// this rule.
 pub fn simd_construction_lanes(
     dtype: mojito_ast::ast::Dtype,
     width: usize,

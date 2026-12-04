@@ -1725,4 +1725,38 @@ mod tests {
             "simd.make element r1 is the literal IntLiteral[0], which no conversion materialized",
         );
     }
+
+    #[test]
+    fn a_simd_make_element_of_another_dtype_is_a_finding() {
+        use mojito_ast::ast::Dtype;
+        use mojito_types::types::kgen_simd_ty;
+        let make = |element: Ty| {
+            let mut function = function_with(vec![MirInstr::MakeSimd {
+                dest: Reg(2),
+                dtype: mojito_types::types::SimdDtype::Known(Dtype::Int32),
+                width: mojito_types::types::SimdWidth::Known(4),
+                elems: vec![Reg(1)],
+            }]);
+            function.reg_types.insert(1, element);
+            function.reg_types.insert(2, kgen_simd_ty(Dtype::Int32, 4));
+            findings(&function)
+        };
+        assert!(
+            !make(kgen_simd_ty(Dtype::Int32, 1))
+                .iter()
+                .any(|finding| finding.contains("simd.make")),
+        );
+        let found = make(kgen_simd_ty(Dtype::UInt8, 1));
+        assert!(
+            found
+                .iter()
+                .any(|finding| finding.contains("simd.make element r1 is")
+                    && finding.contains("not a lane of int32")),
+            "{found:?}"
+        );
+        assert_finding(
+            &make(Ty::int()),
+            "simd.make element is the struct Int, not its !kgen.simd storage",
+        );
+    }
 }

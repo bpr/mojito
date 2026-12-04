@@ -507,13 +507,14 @@ as it folded the cast. The planned arms below are as written.
   `numeric_op` and `simd_binop` go.
 - The core table names each op's evaluator, and a unit test runs every
   pure core op's evaluator against the VM arm on a lane grid.
-- Landed for `binary`, `unary`, and `simd.cast`
-  (`mlir::{binary_lane, unary_lane, cast_lane}`, `mir::core::Evaluator`,
-  `vm::evaluator_tests`). `fold_infix` serves the folder only for an
+- Landed for `binary`, `unary`, `simd.cast`, and `simd.make`
+  (`mlir::{binary_lane, unary_lane, cast_lane, splat_lane}`,
+  `mir::core::Evaluator`, `vm::evaluator_tests`). `fold_infix` serves the folder only for an
   operator over two numeric literals, the literal parameter expression,
   and computes a machine operand's dunder by the same evaluators. The
   VM's `numeric_op` is gone; `simd_binop` only splats.
-- `simd.make`'s element rule is still computed twice (R2836).
+- `simd.make`'s element is a lane scalar of the vector's dtype, which MIR
+  verification requires as `pop.simd.splat`'s verifier does (R2836).
 
 ### G15. The core is closed (R2738)
 

@@ -3371,27 +3371,24 @@ impl MirInstr {
     /// an attribute, which upstream's `SCCP` asks.
     ///
     /// Only a built-in operator, a literal materialization to `Int`, `UInt`,
-    /// `Float64`, or a one-lane SIMD type, a one-lane `simd.make` of a
-    /// host integer into an integer lane (`Int64(n)`, which wraps), a wider
-    /// `simd.make` with one element (upstream's splat `SIMD.__init__`) or
-    /// one element per lane (upstream's `SIMD.__init__(*elems:
-    /// Scalar[dtype])`), each a one-lane constant of its dtype or a `Bool`
-    /// into a `bool` vector, a built-in scalar conversion
+    /// `Float64`, or a one-lane SIMD type, a `simd.make` with one element
+    /// (upstream's `pop.simd.splat`) or one element per lane, each a lane
+    /// scalar of its dtype, a built-in scalar conversion
     /// ([`Self::ScalarCast`], upstream's inlined `pop.cast`), a `SIMD`'s
     /// `struct.create` from its storage and `field.get` of it (upstream's
     /// `kgen.struct` folds), a constant `Bool`'s `_mlir_value`, its one
     /// `bool` lane, and a forwarded copy fold, and only over values
     /// whose constant kind is the one their register's type names. A
-    /// materialization folds to the lane the VM materializes (`CtValue::materialize_as`), a wider one to the lanes
-    /// `ct::simd_construction_lanes` gives (the comptime evaluator's own
-    /// construction rule), a `UInt` or SIMD one to a
+    /// materialization folds to the lane the VM materializes (`CtValue::materialize_as`), a `UInt` or SIMD one to a
     /// `Const::Value`.
-    /// A `binary`, `unary`, or `simd.cast` over constant lanes folds by the
-    /// evaluator the core table names for it, which the VM runs too
-    /// ([`mojito_types::mlir::binary_lane`], [`mojito_types::mlir::unary_lane`],
-    /// [`mojito_types::mlir::cast_lane`]), so where the evaluator computes no
-    /// lane (a zero integer divisor, an operator the lanes do not take)
-    /// nothing folds and the run-time operation stays. An operator over two
+    /// A `binary`, `unary`, `simd.cast`, or `simd.make` over constant lanes
+    /// folds by the evaluator the core table names for it, which the VM
+    /// runs too ([`mojito_types::mlir::binary_lane`],
+    /// [`mojito_types::mlir::unary_lane`], [`mojito_types::mlir::cast_lane`],
+    /// [`mojito_types::mlir::splat_lane`]), so where the evaluator computes
+    /// no lane (a zero integer divisor, an operator the lanes do not take,
+    /// an element of another dtype) nothing folds and the run-time
+    /// operation stays. An operator over two
     /// numeric literals is the literal parameter expression it stands for
     /// (`#pop<int_literal_bin>`), which the parameter folder computes. A
     /// scalar conversion folds by the VM's own rule
@@ -3502,40 +3499,35 @@ impl MirInstr {
                 elems,
             } => {
                 let width = usize::try_from(*width).ok().filter(|width| *width > 0)?;
-                let values = elems
+                if elems.len() != 1 && elems.len() != width {
+                    return None;
+                }
+                let lanes = elems
                     .iter()
-                    .map(|element| operand(*element))
+                    .map(|element| {
+                        let (element_dtype, _) = mojito_types::types::lane_scalar_slots(
+                            reg_types.get(&element.0)?.kind(),
+                        )?;
+                        let (_, lanes) = constant_lanes(&operand(*element)?)?;
+                        let [lane] = lanes.as_slice() else {
+                            return None;
+                        };
+                        mojito_types::mlir::splat_lane(element_dtype.known()?, *dtype, lane.lane())
+                            .ok()
+                            .map(mojito_types::ct::CtLane::of_lane)
+                    })
                     .collect::<Option<Vec<_>>>()?;
-                let folded = match values.as_slice() {
-                    // A one-lane constant of the dtype is the vector itself.
-                    [value @ CtValue::Simd { dtype: lane, lanes }]
-                        if width == 1 && lane == dtype && lanes.len() == 1 =>
-                    {
-                        value.clone()
-                    }
-                    // A host integer into one integer lane wraps, as the
-                    // VM builds it (`Int64(n)` over a folded `n`).
-                    [value @ (CtValue::Int(_) | CtValue::UInt(_))]
-                        if width == 1 && dtype.is_integral() =>
-                    {
-                        CtValue::Simd {
-                            dtype: *dtype,
-                            lanes: vec![mojito_types::ct::CtLane::from_value(value, *dtype)?],
-                        }
-                    }
-                    _ if width == 1 => return None,
-                    // A splat folds only the element a scalar construction
-                    // takes; another one-value cast stays the run time's.
-                    [value] if mojito_types::ct::CtLane::from_element(value, *dtype).is_none() => {
-                        return None;
-                    }
-                    _ => CtValue::Simd {
-                        dtype: *dtype,
-                        lanes: mojito_types::ct::simd_construction_lanes(*dtype, width, &values)
-                            .ok()?,
-                    },
+                let lanes = match lanes.as_slice() {
+                    [lane] => vec![lane.clone(); width],
+                    _ => lanes,
                 };
-                (dest, folded)
+                (
+                    dest,
+                    CtValue::Simd {
+                        dtype: *dtype,
+                        lanes,
+                    },
+                )
             }
             Self::CopyValue { dest, .. } => (
                 dest,
@@ -5560,11 +5552,10 @@ mod tests {
 
     #[test]
     fn folded_constant_folds_lane_splats() {
-        use mojito_common::literal::{FloatLiteral, IntLiteral};
+        use mojito_common::literal::IntLiteral;
         use mojito_types::ct::CtLane;
-        use mojito_types::types::canonical_simd_ty;
+        use mojito_types::types::{canonical_simd_ty, kgen_simd_ty};
         let none = MirDeclarations::default();
-        let literal = |value: i64| Const::IntLiteral(IntLiteral::from(value));
         let byte = |value| {
             Const::Value(CtValue::Simd {
                 dtype: Dtype::UInt8,
@@ -5572,7 +5563,7 @@ mod tests {
             })
         };
         let splat = |element: Const, source: Ty, dtype, width: i64| {
-            let reg_types = HashMap::from([(0, source), (1, canonical_simd_ty(dtype, width))]);
+            let reg_types = HashMap::from([(0, source), (1, kgen_simd_ty(dtype, width))]);
             MirInstr::MakeSimd {
                 dest: Reg(1),
                 dtype: mojito_types::types::SimdDtype::Known(dtype),
@@ -5585,44 +5576,29 @@ mod tests {
             Some(Const::Value(CtValue::Simd { lanes, .. })) => Some(lanes),
             _ => None,
         };
-        let int_literal = Ty::int_literal_of(&0.into());
-        assert_eq!(
-            lanes_of(splat(literal(300), int_literal.clone(), Dtype::UInt8, 4)),
-            Some(vec![CtLane::Int(44); 4])
-        );
-        let tenth = FloatLiteral::parse_decimal("0.1").expect("decimal literal");
-        assert_eq!(
-            lanes_of(splat(
-                Const::FloatLiteral(tenth),
-                Ty::float_literal_of(&mojito_common::literal::FloatLiteral::from_int(&0.into())),
-                Dtype::Float32,
-                8
-            )),
-            Some(vec![CtLane::Float(f64::from(0.1f32).to_bits()); 8])
-        );
-        // A literal at a `bool` lane is whether it is nonzero.
-        assert_eq!(
-            lanes_of(splat(literal(2), int_literal, Dtype::Bool, 4)),
-            Some(vec![CtLane::Bool(true); 4])
-        );
-        let uint8 = canonical_simd_ty(Dtype::UInt8, 1);
+        let uint8 = kgen_simd_ty(Dtype::UInt8, 1);
         assert_eq!(
             lanes_of(splat(byte(7), uint8.clone(), Dtype::UInt8, 4)),
             Some(vec![CtLane::Int(7); 4])
         );
+        // The element is a lane scalar of the vector's dtype, as
+        // `pop.simd.splat` takes one: another dtype, a literal, or an
+        // `Int` folds nothing.
         assert!(splat(byte(7), uint8, Dtype::Int8, 4).is_none());
-        let bool_ty = Ty::bool();
+        assert!(
+            splat(
+                Const::IntLiteral(IntLiteral::from(300)),
+                Ty::int_literal_of(&0.into()),
+                Dtype::UInt8,
+                4
+            )
+            .is_none()
+        );
+        assert!(splat(Const::Int(300), Ty::int(), Dtype::UInt8, 1).is_none());
         assert_eq!(
-            lanes_of(splat(Const::Bool(true), bool_ty.clone(), Dtype::Bool, 4)),
+            lanes_of(splat(Const::Bool(true), Ty::bool(), Dtype::Bool, 4)),
             Some(vec![CtLane::Bool(true); 4])
         );
-        assert!(splat(Const::Bool(true), bool_ty, Dtype::Bool, 1).is_none());
-        let int = Ty::new(Ty::int().kind().clone());
-        assert_eq!(
-            lanes_of(splat(Const::Int(300), int.clone(), Dtype::UInt8, 1)),
-            Some(vec![CtLane::Int(44)])
-        );
-        assert!(splat(Const::Int(3), int, Dtype::Float32, 1).is_none());
 
         let quad = canonical_simd_ty(Dtype::Int32, 4);
         let ones = Const::Value(CtValue::Simd {
@@ -5706,26 +5682,16 @@ mod tests {
 
     #[test]
     fn folded_constant_folds_per_lane_construction() {
-        use mojito_common::literal::{FloatLiteral, IntLiteral};
+        use mojito_common::literal::IntLiteral;
         use mojito_types::ct::CtLane;
-        use mojito_types::types::canonical_simd_ty;
+        use mojito_types::types::kgen_simd_ty;
         let none = MirDeclarations::default();
-        let literal = |value: i64| {
-            (
-                Const::IntLiteral(IntLiteral::from(value)),
-                mojito_types::types::Ty::int_literal_at(mojito_types::types::TyArg::value(
-                    mojito_types::ct::CtValue::PopIntLiteral(0.into()),
-                ))
-                .kind()
-                .clone(),
-            )
-        };
-        let make = |elements: Vec<(Option<Const>, TyKind)>, dtype, width: i64| {
+        let make = |elements: Vec<(Option<Const>, Ty)>, dtype, width: i64| {
             let dest = elements.len() as u32;
             let mut reg_types: HashMap<u32, Ty> = (0..dest)
-                .zip(elements.iter().map(|(_, kind)| Ty::new(kind.clone())))
+                .zip(elements.iter().map(|(_, ty)| ty.clone()))
                 .collect();
-            reg_types.insert(dest, canonical_simd_ty(dtype, width));
+            reg_types.insert(dest, kgen_simd_ty(dtype, width));
             let folded = MirInstr::MakeSimd {
                 dest: Reg(dest),
                 dtype: mojito_types::types::SimdDtype::Known(dtype),
@@ -5742,57 +5708,31 @@ mod tests {
                 _ => None,
             }
         };
-        let some = |constant: Const, kind| (Some(constant), kind);
-        let literals = |values: &[i64]| -> Vec<(Option<Const>, TyKind)> {
+        let lane = |dtype, lane: CtLane| {
+            (
+                Some(Const::Value(CtValue::Simd {
+                    dtype,
+                    lanes: vec![lane],
+                })),
+                kgen_simd_ty(dtype, 1),
+            )
+        };
+        let ints = |dtype, values: &[i128]| -> Vec<(Option<Const>, Ty)> {
             values
                 .iter()
-                .map(|value| {
-                    let (constant, kind) = literal(*value);
-                    some(constant, kind)
-                })
+                .map(|value| lane(dtype, CtLane::Int(*value)))
                 .collect()
         };
         assert_eq!(
-            make(literals(&[1, 2, 3, 4]), Dtype::Int32, 4),
+            make(ints(Dtype::Int32, &[1, 2, 3, 4]), Dtype::Int32, 4),
             Some((1..=4).map(CtLane::Int).collect())
         );
+        let floats = vec![
+            lane(Dtype::Float32, CtLane::Float(f64::from(0.1f32).to_bits())),
+            lane(Dtype::Float32, CtLane::Float(1f64.to_bits())),
+        ];
         assert_eq!(
-            make(literals(&[300, -1, 2, 3]), Dtype::UInt8, 4),
-            Some(vec![
-                CtLane::Int(44),
-                CtLane::Int(255),
-                CtLane::Int(2),
-                CtLane::Int(3)
-            ])
-        );
-        let tenth = FloatLiteral::parse_decimal("0.1").expect("decimal literal");
-        assert_eq!(
-            make(
-                vec![
-                    some(
-                        Const::FloatLiteral(tenth),
-                        mojito_types::types::Ty::float_literal_at(
-                            mojito_types::types::TyArg::value(
-                                mojito_types::ct::CtValue::PopFloatLiteral(
-                                    mojito_common::literal::FloatLiteral::from_int(&0.into())
-                                )
-                            )
-                        )
-                        .kind()
-                        .clone()
-                    ),
-                    some(
-                        literal(1).0,
-                        mojito_types::types::Ty::int_literal_at(mojito_types::types::TyArg::value(
-                            mojito_types::ct::CtValue::PopIntLiteral(0.into())
-                        ))
-                        .kind()
-                        .clone()
-                    )
-                ],
-                Dtype::Float32,
-                2
-            ),
+            make(floats, Dtype::Float32, 2),
             Some(vec![
                 CtLane::Float(f64::from(0.1f32).to_bits()),
                 CtLane::Float(1f64.to_bits())
@@ -5801,57 +5741,25 @@ mod tests {
         assert_eq!(
             make(
                 vec![
-                    some(Const::Bool(true), Ty::bool().kind().clone()),
-                    some(Const::Bool(false), Ty::bool().kind().clone())
+                    (Some(Const::Bool(true)), Ty::bool()),
+                    (Some(Const::Bool(false)), Ty::bool())
                 ],
                 Dtype::Bool,
                 2
             ),
             Some(vec![CtLane::Bool(true), CtLane::Bool(false)])
         );
-        let seven = Const::Value(CtValue::Simd {
-            dtype: Dtype::Int32,
-            lanes: vec![CtLane::Int(7)],
-        });
-        let int32 = canonical_simd_ty(Dtype::Int32, 1).kind().clone();
-        assert_eq!(
-            make(
-                vec![
-                    some(seven, int32),
-                    some(
-                        literal(2).0,
-                        mojito_types::types::Ty::int_literal_at(mojito_types::types::TyArg::value(
-                            mojito_types::ct::CtValue::PopIntLiteral(0.into())
-                        ))
-                        .kind()
-                        .clone()
-                    )
-                ],
-                Dtype::Int32,
-                2
-            ),
-            Some(vec![CtLane::Int(7), CtLane::Int(2)])
+        let mut mixed = ints(Dtype::Int32, &[7, 2]);
+        mixed[1] = lane(Dtype::UInt8, CtLane::Int(2));
+        assert!(make(mixed, Dtype::Int32, 2).is_none());
+        let mut literal = ints(Dtype::Int32, &[7, 2]);
+        literal[1] = (
+            Some(Const::IntLiteral(IntLiteral::from(2))),
+            Ty::int_literal_of(&0.into()),
         );
-        assert!(
-            make(
-                vec![
-                    some(Const::Int(7), Ty::int().kind().clone()),
-                    some(
-                        literal(2).0,
-                        mojito_types::types::Ty::int_literal_at(mojito_types::types::TyArg::value(
-                            mojito_types::ct::CtValue::PopIntLiteral(0.into())
-                        ))
-                        .kind()
-                        .clone()
-                    )
-                ],
-                Dtype::Int32,
-                2
-            )
-            .is_none()
-        );
-        assert!(make(literals(&[1, 2, 3]), Dtype::Int32, 4).is_none());
-        let mut unknown = literals(&[1, 2]);
+        assert!(make(literal, Dtype::Int32, 2).is_none());
+        assert!(make(ints(Dtype::Int32, &[1, 2, 3]), Dtype::Int32, 4).is_none());
+        let mut unknown = ints(Dtype::Int32, &[1, 2]);
         unknown[1].0 = None;
         assert!(make(unknown, Dtype::Int32, 2).is_none());
     }
