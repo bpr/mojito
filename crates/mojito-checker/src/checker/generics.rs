@@ -2763,13 +2763,17 @@ impl Checker {
                     // `mut xs` is `True`).
                     Err(_)
                         if self.signature_origin_leniency.get()
-                            && super::type_resolution::syntactic_origin_argument(argument)
-                            && !self.applies_origin_generator(argument) =>
+                            && super::type_resolution::syntactic_origin_argument(argument) =>
                     {
                         let mutability =
                             super::type_resolution::origin_of_root(argument, |expression| {
                                 self.origin_projection(expression)
                                     .map(|projection| projection.base)
+                                    .or_else(|| {
+                                        self.applied_origin_projection(expression)
+                                            .filter(|application| application.follows_operand)
+                                            .map(|application| application.operand)
+                                    })
                             })
                             .and_then(|root| self.argument_mutability(root));
                         (Origin::Unbound, mutability)

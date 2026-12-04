@@ -1607,8 +1607,7 @@ impl Checker {
                 // application's origin tail may: it is left to the call.
                 Err(_)
                     if self.signature_origin_leniency.get()
-                        && syntactic_origin_argument(argument)
-                        && !self.applies_origin_generator(argument) =>
+                        && syntactic_origin_argument(argument) =>
                 {
                     Ok(TyArg::Origin(mojito_types::origin::Origin::Unbound))
                 }
@@ -5684,9 +5683,10 @@ pub(super) fn immutable_slot_origin(
 
 /// The argument an `origin_of(...)` application argument roots its places
 /// at (`xs` in `origin_of(xs.items)`), seen through the origin projections
-/// `projection` peels to their base (`origin_of(xs)._get_owned_interior
-/// ["element"]`, which upstream types at its base's mutability), `None` for
-/// any other argument.
+/// and `Origin`-valued applications `projection` peels to the operand whose
+/// mutability they take (`origin_of(xs)._get_owned_interior["element"]`,
+/// which upstream types at its base's mutability, or `Elem[origin_of(xs)]`
+/// over it), `None` for any other argument.
 pub(super) fn origin_of_root<'a>(
     argument: &'a mojito_ast::ast::ParamArg,
     projection: impl for<'e> Fn(&'e Expr) -> Option<&'e Expr>,
@@ -5729,7 +5729,10 @@ pub(super) fn syntactic_origin_argument(argument: &mojito_ast::ast::ParamArg) ->
                     syntactic_origin_argument(&mojito_ast::ast::ParamArg::Value(operand.clone()))
                 })
             }
-            ExprKind::Identifier(_) | ExprKind::Member { .. } | ExprKind::Index { .. } => true,
+            ExprKind::Identifier(_)
+            | ExprKind::Member { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::MultiIndex { .. } => true,
             // A method building an origin from an origin receiver
             // (`o.unsafe_mut_cast[False]()`).
             ExprKind::Invoke {

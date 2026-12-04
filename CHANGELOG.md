@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- An origin argument may apply an `Origin`-valued comptime alias or
+  struct member (`-> Span[Int, Elem[origin_of(l)]]` over `comptime
+  Elem[origin: Origin] = origin._get_owned_interior["element"]`, or
+  upstream's `List._InteriorOrigin[origin_of(l)]`) where it was rejected:
+  the application binds its operand's origin into the value's type, so the
+  result borrows that interior of a `ref`, `mut`, or read argument, at the
+  argument's mutability, and an `append` before the view's use stales it,
+  as at the pin. `Elem[origin_of(l)].mut` also reads, and the bundled
+  `List` declares `_InteriorOrigin` and spells its element views through
+  it, as upstream does (R2806).
 - A `def`'s view result over a parameter's owned interior (`-> Span[Int,
   origin_of(l)._get_owned_interior["element"]]`) now borrows its
   argument's interior, so `l.append(2)` or `l = [5]` before the view's use

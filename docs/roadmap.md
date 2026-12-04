@@ -2688,33 +2688,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
-- [ ] **R2806 An origin argument that applies an `Origin`-valued alias or
-  member is rejected**
-
-  `-> Span[Int, Elem[origin_of(l)]]` over `comptime Elem[origin: Origin]
-  = origin._get_owned_interior["element"]` is rejected ("an origin
-  argument computed by applying a comptime alias or member"), where the
-  pin prints `1` for `first(l)[0]`.
-  - The alias binder `origin` declares its implicit `mut` and
-    `_mlir_origin` binders since R2816; whether an application binds the
-    origin into its value's type through them is untested while the
-    rejection below stands.
-  - `Checker::applies_origin_generator` (`origins/binders.rs`) rejects
-    the argument explicitly, and keeps the signature leniency from
-    leaving it unbound.
-  - Once the application binds the origin, read the argument's origin from
-    its folded value's type in `explicit_origin_argument`.
-  - Probe: the alias above, with `def first(ref l: List[Int]) -> Span[Int,
-    Elem[origin_of(l)]]: return l[0:len(l)]`.
-  - Probe: the same alias as a struct member (upstream's
-    `List._InteriorOrigin`), read as `H[Int]._InteriorOrigin[o]`, fails
-    the same way.
-  - Probe: `l.append(2)` before the use is "use of invalidated interior
-    reference 'l["element"]'" at the pin, which also needs R2807.
-  - Found while landing R2803 (2026-12-02).
-  - Depends on R2816, R2807.
-  - Model: Fable, Not Planned.
-
 - [ ] **R2384 A named origin whose `mut` is symbolic is rejected**
 
   `S[UntrackedOrigin[mut=m]]()` inside `def f[m: Bool]()` is rejected ("a
@@ -8818,6 +8791,13 @@ retained on purpose and re-probed rather than fixed; they are listed in
     in a `ref[o] self` method runs and prints `3`; the pin rejects the
     cast ("use of a never-initialized interior reference
     'o._mlir_origin["element"]'").
+  - Probe: `def first(l: List[Int]) -> Span[Int, origin_of(l)._subtree]:
+    return l[0:len(l)]` runs and prints `2` for `first(l)[1]`; the pin
+    rejects the return ("use of a never-initialized interior reference
+    'origin_of(l).subtree'").
+  - Probe: the same result spelled through `comptime Sub[origin: Origin]
+    = origin._subtree` as `Span[Int, Sub[origin_of(l)]]` fails in MIR
+    verification with an unsolved `mut`; the pin rejects it alike.
   - Ledger name: `pointer-type-argument-uninitialized-interior`.
   - Depends on nothing.
   - Model: Opus, Not Planned.

@@ -922,6 +922,7 @@ assets/ok/optional_owning_api.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/optional_raising_subscript.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/optional_string_from_stringify.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/optional_value_protocols.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/origin_alias_application_argument.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/origin_alias_binder_comptime_application.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/origin_alias_binder_mutability.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/origin_alias_binder_struct_instance.mojo	-	ineligible	no-scalar-entry-shape

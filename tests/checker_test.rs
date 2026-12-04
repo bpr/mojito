@@ -11729,23 +11729,26 @@ fn a_reference_at_a_binder_interior_returns_under_its_contract() {
 }
 
 #[test]
-fn an_origin_argument_applying_an_origin_valued_alias_is_rejected() {
-    // The alias binder's own `_mlir_origin` is not bound by an application
-    // (R2371), so the origin is rejected rather than left unbound (R2806).
+fn an_origin_argument_applying_an_origin_valued_alias_binds_its_operand() {
+    // The application binds the alias binder's implicit `_mlir_origin` from
+    // its operand, so its value's type names the operand's projected
+    // origin, as at the pin, through an alias or a struct member.
     for declaration in [
         "comptime Elem[origin: Origin] = origin._get_owned_interior[\"element\"]\n\ndef first(ref l: List[Int]) -> Span[Int, Elem[origin_of(l)]]:\n",
         "struct H:\n    comptime Elem[origin: Origin] = origin._get_owned_interior[\"element\"]\n    var x: Int\n\ndef first(ref l: List[Int]) -> Span[Int, H.Elem[origin_of(l)]]:\n",
+        "comptime Elem[origin: Origin] = origin._get_owned_interior[\"element\"]\n\ndef first(l: List[Int]) -> Span[Int, Elem[origin_of(l)]]:\n",
     ] {
         let source = format!(
             "{declaration}    return l[0:len(l)]\n\ndef main():\n    var l: List[Int] = [1]\n    print(first(l)[0])\n"
         );
-        match check_with_std(&source) {
-            Err(TypeError::Unsupported(reason)) => {
-                assert!(reason.contains("(R2806)"), "{reason}");
-            }
-            other => panic!("{declaration}: {other:?}"),
-        }
+        assert_eq!(check_with_std(&source), Ok(()), "{declaration}");
     }
+    // The whole list is not the interior the alias projects.
+    let whole = "comptime Elem[origin: Origin] = origin._get_owned_interior[\"element\"]\n\ndef first(ref l: List[Int]) -> ref[Elem[origin_of(l)]] List[Int]:\n    return l\n\ndef main():\n    var l: List[Int] = [1]\n    print(len(first(l)))\n";
+    assert_eq!(
+        check_with_std(whole),
+        Err(TypeError::ReturnOriginIncompatible)
+    );
 }
 
 #[test]

@@ -362,47 +362,129 @@ impl Checker {
 
     /// Whether `argument` applies a value-bodied comptime alias or struct
     /// member whose value is an `Origin` (`Elem[origin_of(l)]` over
-    /// `comptime Elem[o: Origin] = o._get_owned_interior["element"]`).
-    /// Its origin over the applied binder is not read: the binder declares
-    /// no `_mlir_origin` of its own for the application to bind (R2371).
+    /// `comptime Elem[o: Origin] = o._get_owned_interior["element"]`),
+    /// whose origin [`Self::applied_origin_value`] reads.
     pub(in crate::checker) fn applies_origin_generator(
         &self,
         argument: &mojito_ast::ast::ParamArg,
     ) -> bool {
-        let origin_typed = |value: &ParamExpr| {
-            value
-                .meta()
-                .as_value()
-                .and_then(|ty| ty.kind().as_non_pointer_struct())
-                .is_some_and(|(head, _)| self.is_library_origin(head))
-        };
-        let mojito_ast::ast::ParamArg::Value(expression) = argument else {
-            return false;
-        };
-        let (ExprKind::Index { object, .. } | ExprKind::MultiIndex { object, .. }) =
-            &expression.kind
-        else {
-            return false;
-        };
-        match &object.kind {
-            ExprKind::Identifier(name) => self.comptime_aliases.get(name).is_some_and(
-                |alias| matches!(&alias.body, AliasBody::Value(body) if origin_typed(body)),
-            ),
-            ExprKind::Member { object, field } => self
-                .member_subject(object)
-                .and_then(|subject| {
-                    let (head, _) = subject.kind().as_non_pointer_struct()?;
-                    let member = self
-                        .structs
-                        .get(head)?
-                        .parameterized_associated
-                        .get(field)?;
-                    Some(matches!(&member.template,
-                        MemberTemplate::Value { body, .. } if origin_typed(body)))
+        matches!(argument, mojito_ast::ast::ParamArg::Value(expression)
+            if self.origin_generator(expression).is_some())
+    }
+
+    /// The application `expr` of an `Origin`-valued alias or member
+    /// ([`Self::applies_origin_generator`]) as the path its declared value
+    /// projects from one of its `Origin` binders, and the bracket operand
+    /// that binder takes: `Elem[origin_of(l)]` over `comptime Elem[origin:
+    /// Origin] = origin._get_owned_interior["element"]` is `["element"]`
+    /// below `origin_of(l)`, as upstream's binding substitutes the operand's
+    /// origin into the value's `Origin[_mlir_origin=...]` type. `None` when
+    /// `expr` applies no such generator, or its value's origin is no closed
+    /// path below one binder.
+    pub(in crate::checker) fn applied_origin_projection<'e>(
+        &self,
+        expr: &'e Expr,
+    ) -> Option<super::OriginApplication<'e>> {
+        use mojito_types::origin::{InteriorTag, Origin, OriginSeg};
+        let (decls, body) = self.origin_generator(expr)?;
+        let (_, arguments) = body.meta().as_value()?.kind().as_non_pointer_struct()?;
+        let (binder, path) = arguments.iter().find_map(|argument| match argument {
+            TyArg::Origin(Origin::Param(binder)) => Some((*binder, Vec::new())),
+            TyArg::Origin(Origin::Projected(base, path)) => match **base {
+                Origin::Param(binder) => Some((binder, path.clone())),
+                _ => None,
+            },
+            _ => None,
+        })?;
+        // A raw `_mlir_origin` binder holds its sibling's origin.
+        let binder = ParamDecl::raw_origin_source(&decls, binder).unwrap_or(binder);
+        let position = decls.iter().position(
+            |decl| matches!(decl, ParamDecl::Origin { origin, .. } if *origin == binder),
+        )?;
+        // The value's `mut` is the binder's own when it reads the binder's
+        // governing `mut` (`Origin[mut=origin.mut]`).
+        let follows_operand = arguments.iter().any(|argument| {
+            argument
+                .as_residual()
+                .and_then(ParamExpr::as_decl_ref)
+                .and_then(|reference| ParamDecl::governing_origin_position(&decls, &reference.id))
+                == Some(position)
+        });
+        let operands: Vec<(Option<&str>, &Expr)> = match &expr.kind {
+            ExprKind::Index { index, .. } => vec![(None, index.as_ref())],
+            ExprKind::MultiIndex { args, .. } => args
+                .iter()
+                .map(|argument| match argument {
+                    SubscriptArg::Index(value) => (None, value),
+                    SubscriptArg::Keyword { name, value } => (Some(name.as_str()), value),
                 })
-                .unwrap_or(false),
-            _ => false,
-        }
+                .collect(),
+            _ => return None,
+        };
+        let keywords: Vec<Option<&str>> = operands.iter().map(|(name, _)| *name).collect();
+        let slots = mojito_ast::call::bind_parameter_slots(&decls, &keywords);
+        let operand_at = |position: usize| {
+            slots
+                .iter()
+                .zip(&operands)
+                .find_map(|(slot, (_, value))| (*slot == Ok(position)).then_some(*value))
+        };
+        let operand = operand_at(position)?;
+        // A tag the value reads from one of the application's own binders
+        // (`origin._get_owned_interior[name]`) is that binder's operand.
+        let path = path
+            .into_iter()
+            .map(|segment| match segment {
+                OriginSeg::Interior(InteriorTag::Expr(tag)) => {
+                    let binder = tag.as_decl_ref()?;
+                    let operand =
+                        operand_at(decls.iter().position(|decl| *decl.id() == binder.id)?)?;
+                    InteriorTag::of(self.fold_ct_expr(operand).ok()?)
+                        .ok()
+                        .map(OriginSeg::Interior)
+                }
+                OriginSeg::Interior(InteriorTag::Binder(_)) => None,
+                segment => Some(segment),
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(super::OriginApplication {
+            operand,
+            path,
+            follows_operand,
+        })
+    }
+
+    /// The origin the application `expr` of an `Origin`-valued alias or
+    /// member names ([`Self::applies_origin_generator`]): the `_mlir_origin`
+    /// its folded value's type `Origin[mut=m, _mlir_origin=r]` holds, the
+    /// application having bound each `Origin` binder's implicit raw binder
+    /// from its argument, as upstream's `#kgen.bind_params` does. `None`
+    /// when `expr` applies no parametric value.
+    pub(in crate::checker) fn applied_origin_value(
+        &self,
+        expr: &Expr,
+    ) -> Option<Result<mojito_types::origin::Origin, TypeError>> {
+        let value = match self.parametric_value_application(expr)? {
+            Ok(value) => value,
+            Err(error) => return Some(Err(error)),
+        };
+        let origin = value
+            .meta()
+            .as_value()
+            .and_then(|ty| ty.kind().as_non_pointer_struct())
+            .filter(|(head, _)| self.is_library_origin(head))
+            .and_then(|(_, arguments)| {
+                arguments.iter().find_map(|argument| match argument {
+                    TyArg::Origin(origin) => Some(origin.clone()),
+                    _ => None,
+                })
+            })
+            .filter(|origin| !matches!(origin, mojito_types::origin::Origin::Unbound));
+        Some(origin.ok_or_else(|| TypeError::TypeMismatch {
+            expected: "an applied 'Origin' value".to_string(),
+            found: format!("'{value}', whose origin the application leaves unbound"),
+            context: "explicit origin argument".to_string(),
+        }))
     }
 
     /// The origin an `Origin` conversion `X(o)` names, and its mutability,
@@ -664,11 +746,16 @@ impl Checker {
             _ if let Some(read) = self.named_origin_value(argument) => {
                 read.map(|(origin, _)| origin)
             }
-            _ if self.applies_origin_generator(argument) => Err(TypeError::Unsupported(
-                "an origin argument computed by applying a comptime alias or member \
-                 ('Elem[origin_of(x)]', 'List[T]._InteriorOrigin[o]') (R2806)"
-                    .to_string(),
-            )),
+            // An application of an `Origin`-valued alias or member names
+            // the origin its folded value's type holds as `_mlir_origin`,
+            // as upstream binds the applied binder's into the body's.
+            _ if self.applies_origin_generator(argument) => {
+                self.applied_origin_value(expression).unwrap_or_else(|| {
+                    Err(TypeError::NotComptime(
+                        "an origin argument applying a comptime alias or member".to_string(),
+                    ))
+                })
+            }
             // A bare name (or `Self.name`) may spell an in-scope Origin
             // parameter directly, mirroring the `ref[o]` annotation channel:
             // `EntryIter[Self.K, Self.V, iterable_origin]`.
@@ -1119,6 +1206,10 @@ impl super::OriginDecls for Checker {
         self.origin_projection(expr)
     }
 
+    fn application<'e>(&self, expr: &'e Expr) -> Option<super::OriginApplication<'e>> {
+        self.applied_origin_projection(expr)
+    }
+
     fn address_space(
         &self,
         expr: &Expr,
@@ -1128,6 +1219,44 @@ impl super::OriginDecls for Checker {
 }
 
 impl Checker {
+    /// The declared binders and value of the `Origin`-valued comptime alias
+    /// or struct member `expr` applies (`Elem[...]`, `H[Int]._InteriorOrigin
+    /// [...]`). `None` when `expr` applies no such generator.
+    fn origin_generator(&self, expr: &Expr) -> Option<(Vec<ParamDecl>, ParamExpr)> {
+        let (ExprKind::Index { object, .. } | ExprKind::MultiIndex { object, .. }) = &expr.kind
+        else {
+            return None;
+        };
+        let (decls, body) = match &object.kind {
+            ExprKind::Identifier(name) => {
+                let alias = self.comptime_aliases.get(name)?;
+                match &alias.body {
+                    AliasBody::Value(body) => (alias.decls.clone(), body),
+                    _ => return None,
+                }
+            }
+            ExprKind::Member { object, field } => {
+                let subject = self.member_subject(object)?;
+                let (head, _) = subject.kind().as_non_pointer_struct()?;
+                let member = self
+                    .structs
+                    .get(head)?
+                    .parameterized_associated
+                    .get(field)?;
+                match &member.template {
+                    MemberTemplate::Value { decls, body } => (decls.clone(), body),
+                    MemberTemplate::Type { .. } => return None,
+                }
+            }
+            _ => return None,
+        };
+        body.meta()
+            .as_value()
+            .and_then(|ty| ty.kind().as_non_pointer_struct())
+            .is_some_and(|(head, _)| self.is_library_origin(head))
+            .then(|| (decls, body.clone()))
+    }
+
     /// [`Self::named_origin_value`] under `bindings`, the arguments an
     /// enclosing generic origin value's binders took.
     fn origin_value_in(

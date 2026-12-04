@@ -171,6 +171,10 @@ struct List[T: AnyType](
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
     ] = _ListReversedIter[Self.T, iterable_origin]
 
+    comptime _InteriorOrigin[origin: Origin] = origin._get_owned_interior[
+        "element"
+    ]
+
     # The storage backing the list; its `Layout` carries the capacity.
     var _storage: Allocation[Self.T]
     var _len: Int
@@ -369,7 +373,7 @@ struct List[T: AnyType](
     @inline(.always)
     def __getitem__(
         ref self, index: Int
-    ) -> ref[origin_of(self)._get_owned_interior["element"]] Self.T:
+    ) -> ref[Self._InteriorOrigin[origin_of(self)]] Self.T:
         check_bounds(index, self._len)
         return self._storage._alloc._ptr[index]
 
@@ -377,7 +381,7 @@ struct List[T: AnyType](
     @inline(.always)
     def __getitem__(
         ref self, idx: Some[Indexer]
-    ) -> ref[origin_of(self)._get_owned_interior["element"]] Self.T:
+    ) -> ref[Self._InteriorOrigin[origin_of(self)]] Self.T:
         var i = index(idx)
         check_bounds(i, self._len)
         return self._storage._alloc._ptr[i]
@@ -418,7 +422,7 @@ struct List[T: AnyType](
     @inline(.always)
     def __getitem__(
         ref self, slice: ContiguousSlice
-    ) -> Span[Self.T, origin_of(self)._get_owned_interior["element"]]:
+    ) -> Span[Self.T, Self._InteriorOrigin[origin_of(self)]]:
         var start = slice.start.or_else(0)
         var end = slice.end.or_else(self._len)
         check_slice_bounds(start, end, self._len)
@@ -433,7 +437,7 @@ struct List[T: AnyType](
     @inline(.always)
     def unsafe_get(
         ref self, idx: Int
-    ) -> ref[origin_of(self)._get_owned_interior["element"]] Self.T:
+    ) -> ref[Self._InteriorOrigin[origin_of(self)]] Self.T:
         return self._storage._alloc._ptr[idx]
 
     @inline(.always)

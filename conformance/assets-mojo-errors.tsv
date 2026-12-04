@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1407
+# swept-count	1408
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/address_space_unknown_name.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/assoc_result_concrete_base_param_origin.mojo	runs	subset	the pin runs it; Mojito rejects: a result type that is a concrete base's associated member over a parameter's origin
@@ -200,6 +200,7 @@ assets/ownership_error/mut_parameter_transfer_implicit_return.mojo	compile-rejec
 assets/ownership_error/mut_parameter_transfer_left_uninitialized.mojo	compile-reject	agree	error: 'x' is uninitialized at return from this function
 assets/ownership_error/mut_parameter_transfer_raise_path.mojo	compile-reject	agree	error: use of uninitialized value 'x'
 assets/ownership_error/mut_self_transfer_left_uninitialized.mojo	compile-reject	agree	error: 'self' is uninitialized at return from this function
+assets/ownership_error/origin_alias_application_stale_after_append.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["element"]'
 assets/ownership_error/pack_struct_use_after_move.mojo	compile-reject	agree	error: use of uninitialized value 'p'
 assets/ownership_error/partial_move_branch_sibling_read.mojo	compile-reject	agree	error: value 'c.first' cannot be consumed, because 'c' is used later
 assets/ownership_error/partial_move_conditional_sibling_use.mojo	compile-reject	agree	error: value 'p.a' cannot be consumed, because 'p' is used later

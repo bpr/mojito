@@ -957,10 +957,14 @@ impl Checker {
         let context = &self.param_context;
         if let Some(closed) = arguments.iter().cloned().collect::<Option<Vec<_>>>() {
             self.bind_declared(&mut bindings, decls, &closed)?;
+            // An origin binder binds in the value's type too, so an
+            // `Origin`-valued body names its argument's origin.
             let value = context
                 .replace(body, &bindings)
                 .and_then(|replaced| context.fold(&replaced))
                 .map_err(param_error)?;
+            let value =
+                context.bind_value_origins(value, &declared_origin_bindings(decls, &closed));
             return Ok((value, arguments));
         }
         let body = context.replace(body, &bindings).map_err(param_error)?;
@@ -7554,7 +7558,16 @@ fn struct_origin_bindings(
     info: &StructInfo,
     arguments: &[TyArg],
 ) -> HashMap<u32, mojito_types::origin::Origin> {
-    ParamDecl::aligned_pairs(&info.params, arguments)
+    declared_origin_bindings(&info.params, arguments)
+}
+
+/// The origin each origin binder of `decls` is bound to by `arguments`,
+/// one per declared binder, keyed by its binder's slot.
+fn declared_origin_bindings(
+    decls: &[ParamDecl],
+    arguments: &[TyArg],
+) -> HashMap<u32, mojito_types::origin::Origin> {
+    ParamDecl::aligned_pairs(decls, arguments)
         .filter_map(|(decl, argument)| match (decl, argument) {
             (ParamDecl::Origin { origin, .. }, TyArg::Origin(bound)) => {
                 Some((origin.0, bound.clone()))

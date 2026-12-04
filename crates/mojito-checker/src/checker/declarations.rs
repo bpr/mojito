@@ -5750,7 +5750,15 @@ impl Checker {
         decls
             .iter()
             .map(|decl| match decl {
-                ParamDecl::Origin { origin: id, .. } => bound_origin(id).map(TyArg::Origin),
+                // A raw origin binder holds the origin its sibling binds.
+                ParamDecl::Origin { origin: id, .. } => bound_origin(id)
+                    .or_else(|| {
+                        decl.is_raw_origin_binder(decls)
+                            .then(|| ParamDecl::raw_origin_source(decls, *id))
+                            .flatten()
+                            .and_then(|source| bound_origin(&source))
+                    })
+                    .map(TyArg::Origin),
                 _ if decl.is_origin_mutability_binder(decls) => {
                     let origin = bound_origin(&ParamDecl::governing_origin(decls, decl.id())?)?;
                     Some(TyArg::expr(

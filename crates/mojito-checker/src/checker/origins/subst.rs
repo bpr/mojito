@@ -265,6 +265,15 @@ pub(in crate::checker) fn lower_sig_origin_expression(
             vec![mojito_types::origin::OriginSeg::Interior(tag)],
         ));
     }
+    if let Some(application) = values.application(expression) {
+        let base =
+            lower_sig_origin_expression(application.operand, decls, params, struct_params, values)?;
+        return Ok(if application.path.is_empty() {
+            base
+        } else {
+            SigOrigin::Projected(Box::new(base), application.path)
+        });
+    }
     match &expression.kind {
         ExprKind::Identifier(name) if name == "self" => Ok(SigOrigin::Self_),
         ExprKind::Identifier(name) => {

@@ -43,6 +43,11 @@ pub(in crate::checker) trait OriginDecls {
     /// other expression.
     fn projection<'e>(&self, expr: &'e Expr) -> Option<OriginProjection<'e>>;
 
+    /// An application of an `Origin`-valued alias or member as the path
+    /// below the operand it projects ([`Checker::applied_origin_projection`]);
+    /// `None` for any other expression.
+    fn application<'e>(&self, expr: &'e Expr) -> Option<OriginApplication<'e>>;
+
     /// The address space a `ref[...]` clause operand
     /// [`is_address_space_operand`] names ([`Checker::address_space_arg`]).
     fn address_space(
@@ -62,6 +67,19 @@ pub(in crate::checker) struct OriginProjection<'e> {
     /// The interior projection's `StringLiteral` tag operand (`"element"`,
     /// or a binder `name`); `None` for the subtree projection.
     pub(in crate::checker) tag: Option<&'e Expr>,
+}
+
+/// An application of an `Origin`-valued comptime alias or member
+/// (`Elem[origin_of(l)]`, `List[T]._InteriorOrigin[o]`), read through its
+/// declared value's `Origin[_mlir_origin=...]` type
+/// ([`Checker::applied_origin_projection`]).
+pub(in crate::checker) struct OriginApplication<'e> {
+    /// The bracket operand the value's origin projects from.
+    pub(in crate::checker) operand: &'e Expr,
+    /// The closed path the value's origin takes below the operand's.
+    pub(in crate::checker) path: Vec<mojito_types::origin::OriginSeg>,
+    /// Whether the value's `mut` is the operand's own.
+    pub(in crate::checker) follows_operand: bool,
 }
 
 /// Whether the `ref[...]` clause operand `expr` is the reference's address
@@ -208,9 +226,11 @@ pub(in crate::checker) fn value_result<'a>(
 /// The owned-interior tags a struct-typed return annotation projects on its
 /// receiver origin, innermost first:
 /// `StringSpan[origin_of(self)._get_owned_interior["bytes"]]` gives
-/// `["bytes"]`. A base under `self` (`origin_of(self.items)`) widens to the
-/// receiver, as an abstract signature's `origin_of` does. Any other return,
-/// or a projection over a non-receiver base, gives no tags.
+/// `["bytes"]`, as does an `Origin`-valued application projecting it
+/// (`Span[Self.T, Self._InteriorOrigin[origin_of(self)]]`). A base under
+/// `self` (`origin_of(self.items)`) widens to the receiver, as an abstract
+/// signature's `origin_of` does. Any other return, or a projection over a
+/// non-receiver base, gives no tags.
 pub(in crate::checker) fn view_return_interior_tags(
     ret: Option<&Expr>,
     values: &dyn OriginDecls,
@@ -232,16 +252,31 @@ pub(in crate::checker) fn view_return_interior_tags(
                 },
             };
             let mut tags = Vec::new();
-            while let Some(OriginProjection {
-                base,
-                tag: Some(tag),
-            }) = values.projection(expression)
-            {
-                let ExprKind::Str(tag) = &tag.kind else {
-                    return None;
-                };
-                tags.push(tag.clone());
-                expression = base;
+            loop {
+                if let Some(OriginProjection {
+                    base,
+                    tag: Some(tag),
+                }) = values.projection(expression)
+                {
+                    let ExprKind::Str(tag) = &tag.kind else {
+                        return None;
+                    };
+                    tags.push(tag.clone());
+                    expression = base;
+                } else if let Some(application) = values.application(expression) {
+                    for segment in application.path.iter().rev() {
+                        let mojito_types::origin::OriginSeg::Interior(
+                            mojito_types::origin::InteriorTag::Known(tag),
+                        ) = segment
+                        else {
+                            return None;
+                        };
+                        tags.push(tag.clone());
+                    }
+                    expression = application.operand;
+                } else {
+                    break;
+                }
             }
             if tags.is_empty() {
                 return None;
@@ -343,6 +378,9 @@ pub(in crate::checker) fn validate_origin_expr(
             return Err(reject_subtree_origin_here("a reference origin clause"));
         }
         return validate_origin_expr(projection.base, origin_params, value_params, values);
+    }
+    if let Some(application) = values.application(expr) {
+        return validate_origin_expr(application.operand, origin_params, value_params, values);
     }
     match &expr.kind {
         ExprKind::Identifier(name)
@@ -929,6 +967,25 @@ pub(in crate::checker) fn lower_ref_sig(
             ));
             continue;
         }
+        // An `Origin`-valued application lowers as the origin its value
+        // projects from its operand, at the operand binder's mutability
+        // when its value's `mut` is that binder's.
+        if let Some(application) = values.application(expression) {
+            if application.follows_operand
+                && let Some(base_name) = origin_binder_name(application.operand)
+                && let Some((decl, _)) = origin_decl(decls, base_name)
+            {
+                mutability = origin_decl_mutability(decl, decls);
+            }
+            members.push(lower_sig_origin_expression(
+                expression,
+                decls,
+                params,
+                struct_params,
+                values,
+            )?);
+            continue;
+        }
         match &expression.kind {
             ExprKind::Identifier(name) if name == "_" => members.push(SigOrigin::Infer),
             ExprKind::Identifier(name) if name == "self" => members.push(SigOrigin::Self_),
@@ -1194,6 +1251,8 @@ fn origin_roots<'a>(expression: &'a Expr, values: &dyn OriginDecls, roots: &mut 
             expression = receiver;
         } else if let Some(projection) = values.projection(expression) {
             expression = projection.base;
+        } else if let Some(application) = values.application(expression) {
+            expression = application.operand;
         } else {
             break;
         }
