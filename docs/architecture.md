@@ -9715,7 +9715,13 @@ concrete verifier rejects a reference slot read as its handle.
   `$comptime$` thunks, leave the concrete program. Compile-time
   evaluation runs fragments built apart (`Specializer::fragments`), so the
   pruning changes no evaluation. The elaboration counts keep only the
-  instances that remain.
+  instances that remain. Upstream runs both symbol passes out of the
+  elaborator at `-O0` too, and `EliminateDeadSymbols` again after its
+  mandatory lowering, so the pre-elaboration switch keeps them: with it
+  off, `CompiledProgram::concrete_mir` runs
+  `analysis::eliminate_elaborated_symbols` before `MANDATORY_PIPELINE` and
+  `analysis::eliminate_mandatory_symbols` (`MANDATORY_SYMBOL_PASSES`,
+  `eliminate-dead-symbols` alone) after it (R2799).
 
 - **Duplicate functions.** Before that first dead-symbol run, upstream's
   `EliminateDuplicateFunctions` keeps one of each set of identical
@@ -9850,7 +9856,8 @@ concrete verifier rejects a reference slot read as its handle.
 - **The switch.** `MOJITO_PRE_ELABORATION=0` and
   `Compiler::with_pre_elaboration(false)` turn this pipeline off along with
   the pre-elaboration one, so the `pre_elaboration::*` differential covers
-  both. What the switch never turns off is `MANDATORY_PIPELINE`, which the
+  both. What the switch never turns off is the symbol passes around the
+  pipeline (§Dead symbols) and `MANDATORY_PIPELINE`, which the
   driver runs over the concrete program in their place
   (`lower_mandatory_program`), before it resolves `kgen.source_loc`:
   `lower-arg-conventions` (`analysis::LOWER_ARG_CONVENTIONS`), then the

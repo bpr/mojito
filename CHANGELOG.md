@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- With the pre-elaboration pipeline off (`MOJITO_PRE_ELABORATION=0`), the
+  concrete program runs the symbol passes the pin runs at `-O0`:
+  `eliminate-duplicate-functions` and `eliminate-dead-symbols` straight out
+  of the elaborator, and `eliminate-dead-symbols` again after
+  `always-inline`. So no instance only a compile-time application reached
+  reaches a backend, and `print(Float64(2) ** Float64(0.5))` no longer
+  fails natively with "unsupported pointer element layout" (R2799).
 - `_ = next(it)` over a `List` iterator in a raising function runs, as at
   the pin, rather than failing elaboration with "read before the error
   region decides it is defined": where the inlined `next`'s error region is

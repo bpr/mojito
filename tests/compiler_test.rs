@@ -4676,14 +4676,15 @@ fn compile_time_only_instances_leave_the_concrete_program() {
             .map(|(name, _)| name.clone())
             .collect::<Vec<_>>()
     };
-    let compile_time_only = |name: &String| name.contains("paramfor_");
-    assert!(
-        names(Compiler::default().with_pre_elaboration(false))
-            .iter()
-            .any(compile_time_only)
-    );
-    let pruned = names(Compiler::default().with_pre_elaboration(true));
-    assert!(!pruned.iter().any(compile_time_only), "{pruned:?}");
+    // Upstream runs `EliminateDeadSymbols` straight out of the elaborator
+    // at every optimization level, so the switch keeps no such instance.
+    for run in [false, true] {
+        let pruned = names(Compiler::default().with_pre_elaboration(run));
+        assert!(
+            !pruned.iter().any(|name| name.contains("paramfor_")),
+            "{pruned:?}"
+        );
+    }
 }
 
 #[test]
@@ -4704,7 +4705,8 @@ fn identical_instances_merge_into_one() {
             .filter(|name| name.starts_with("pick"))
             .count()
     };
-    assert_eq!(names(Compiler::default().with_pre_elaboration(false)), 3);
+    // `EliminateDuplicateFunctions` runs at every optimization level.
+    assert_eq!(names(Compiler::default().with_pre_elaboration(false)), 2);
     assert_eq!(names(Compiler::default().with_pre_elaboration(true)), 2);
 }
 

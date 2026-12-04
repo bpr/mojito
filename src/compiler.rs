@@ -172,15 +172,12 @@ impl CompiledProgram {
                         self.target.as_ref(),
                     )
                 });
+                let concrete = concrete.and_then(|concrete| {
+                    concrete.pruned(&self.exports, crate::analysis::eliminate_elaborated_symbols)
+                });
                 let concrete = if self.pre_elaboration {
                     let _passes = timing::span("post_elaboration");
                     concrete
-                        .and_then(|concrete| {
-                            concrete.pruned(
-                                &self.exports,
-                                crate::analysis::eliminate_elaborated_symbols,
-                            )
-                        })
                         .and_then(|concrete| {
                             concrete.rewritten(|functions, declarations| {
                                 let mut changed = crate::analysis::post_elaborate_program(
@@ -196,14 +193,21 @@ impl CompiledProgram {
                         })
                         .and_then(SpecializedProgram::translated)
                 } else {
-                    concrete.and_then(|concrete| {
-                        concrete.rewritten(|functions, declarations| {
-                            let mut changed =
-                                crate::analysis::lower_mandatory_program(functions, declarations);
-                            changed.extend(self.sources.resolve(functions));
-                            changed
+                    concrete
+                        .and_then(|concrete| {
+                            concrete.rewritten(|functions, declarations| {
+                                let mut changed = crate::analysis::lower_mandatory_program(
+                                    functions,
+                                    declarations,
+                                );
+                                changed.extend(self.sources.resolve(functions));
+                                changed
+                            })
                         })
-                    })
+                        .and_then(|concrete: SpecializedProgram| {
+                            concrete
+                                .pruned(&self.exports, crate::analysis::eliminate_mandatory_symbols)
+                        })
                 };
                 if let Ok(concrete) = &concrete {
                     timing::count(

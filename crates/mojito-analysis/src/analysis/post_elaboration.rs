@@ -81,6 +81,13 @@ pub const ELABORATED_SYMBOL_PASSES: &[ProgramPass] = &[
 pub const FINAL_SYMBOL_PASSES: &[ProgramPass] =
     &[DEAD_ARGUMENT_ELIMINATION, ELIMINATE_DEAD_CONCRETE_SYMBOLS];
 
+/// The symbol passes upstream's `-O0` pipeline ends with, in order.
+///
+/// They run over the concrete program after [`MANDATORY_PIPELINE`], whose
+/// `always-inline` leaves each inlined callee nothing names:
+/// `EliminateDeadSymbols` alone.
+pub const MANDATORY_SYMBOL_PASSES: &[ProgramPass] = &[ELIMINATE_DEAD_CONCRETE_SYMBOLS];
+
 /// Run [`ELABORATED_SYMBOL_PASSES`] over the concrete program `program`,
 /// which exports `exports` beside its entry roots, each pass under its own
 /// timing span.
@@ -96,6 +103,16 @@ pub fn eliminate_elaborated_symbols(program: &mut MirProgram, exports: &[String]
 /// timing span.
 pub fn eliminate_final_symbols(program: &mut MirProgram, exports: &[String]) {
     for pass in FINAL_SYMBOL_PASSES {
+        let _pass = timing::span(pass.name);
+        (pass.run)(program, exports);
+    }
+}
+
+/// Run [`MANDATORY_SYMBOL_PASSES`] over the concrete program `program`,
+/// which exports `exports` beside its entry roots, each pass under its own
+/// timing span.
+pub fn eliminate_mandatory_symbols(program: &mut MirProgram, exports: &[String]) {
+    for pass in MANDATORY_SYMBOL_PASSES {
         let _pass = timing::span(pass.name);
         (pass.run)(program, exports);
     }

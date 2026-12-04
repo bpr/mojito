@@ -107,42 +107,11 @@ slice.
     whose verifier error lists each failing call.
   - Probe: `assets/ok/simd_abi_crossings.mojo`,
     `simd_bitwise_reductions.mojo`, and `simd_dynamic_shuffle.mojo` fail
-    the same way, as does `simd_pow_dunders.mojo` (`llvm.is.fpclass`)
-    once R2799 lands.
+    the same way, as does `simd_pow_dunders.mojo` (`llvm.is.fpclass`),
+    and so does `print(Float64(2) ** Float64(0.5))`.
   - A pin probe must compile a fresh copy of the source: `mojo` caches
     compilations.
   - Found while landing R2160.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R2799 With the pre-elaboration pipeline off, the concrete
-  program keeps the instances only a compile-time application reached**
-
-  With `MOJITO_PRE_ELABORATION=0`, `print(Float64(2) ** Float64(0.5))`
-  runs on the VM but fails natively: "unsupported pointer element layout"
-  in the `__deinit__` of an `Optional` over
-  `def[dtype: DType, width: SIMDLength](SIMD[dtype, width], SIMD[dtype,
-  width]) thin -> SIMD[dtype, width]`, the type of `_pow`'s `comptime
-  hook` (`stdlib/std/simd.mojo`). Upstream runs `EliminateDeadSymbols`
-  straight out of the elaborator (`docs/architecture.md` §Dead symbols),
-  so no compile-time-only instance reaches its backend.
-  - `Compiler::concrete_mir` (`src/compiler.rs`) runs
-    `analysis::eliminate_elaborated_symbols` only with the pipeline on,
-    and Pliron lowers every concrete function it is handed.
-  - Measured 2026-12-02: adding that pruning to the pipeline-off branch
-    removes the failure, and the run then stops at R2167's immarg
-    failure (`llvm.is.fpclass`).
-  - First confirm from a fresh pin `mojo build -O0 --mlir-timing
-    --mlir-timing-display=tree` that the post-elaboration
-    `EliminateDuplicateFunctions` and `EliminateDeadSymbols` run at `-O0`.
-    If they do, run them in the pipeline-off branch, and update
-    `compile_time_only_instances_leave_the_concrete_program` and
-    `identical_instances_merge_into_one` (`tests/compiler_test.rs`),
-    which pin that the switch keeps those instances.
-  - Probe: the one-line `main` above, and `assets/ok/simd_pow_dunders.mojo`,
-    with `MOJITO_PRE_ELABORATION=0 --backend pliron`, reach R2167's
-    failure instead.
-  - Found while landing R2785 (2026-12-02).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
