@@ -438,13 +438,13 @@ pub const INSTR_CAPABILITIES: &[(&str, CapabilityStatus, &str)] = &[
     ),
     (
         "drop.reg",
-        CapabilityStatus::Supported,
-        "drop elaboration's death of an owned register; MIR lowers a named one to its destructor call, and an unnamed one destroys at the register's storage as `drop.var` does",
+        CapabilityStatus::Unsupported,
+        "the elaborator writes every drop as its parts' destructor calls; concrete MIR carries none",
     ),
     (
         "drop.var",
-        CapabilityStatus::Partial,
-        "destroys a whole slot unconditionally, through its destructor or field by field; a slot some part of which an instruction ended rejects",
+        CapabilityStatus::Unsupported,
+        "the elaborator writes every drop as its parts' destructor calls; concrete MIR carries none",
     ),
     (
         "consume.var",
@@ -453,8 +453,8 @@ pub const INSTR_CAPABILITIES: &[(&str, CapabilityStatus, &str)] = &[
     ),
     (
         "drop.place",
-        CapabilityStatus::Supported,
-        "destroys one part at its address, unconditionally",
+        CapabilityStatus::Unsupported,
+        "the elaborator writes every drop as its parts' destructor calls; concrete MIR carries none",
     ),
     (
         "ownership.mark_initialized",

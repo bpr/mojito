@@ -1818,17 +1818,6 @@ impl VmBackend {
                 regs[dest.0 as usize] = crate::runtime::read_at(value, place.ty.as_ref())?;
             }
             MirInstr::DeclareVar { .. } => {}
-            // ASAP destruction: drop the value at the variable's last use,
-            // running the destructor the drop names.
-            MirInstr::DropVar { var, destructor } => {
-                let v = std::mem::replace(&mut vars[*var as usize], Value::None);
-                self.drop_named(
-                    prog,
-                    v,
-                    prog.mir.functions[function].1.var_tys.get(var),
-                    destructor.as_deref(),
-                )?;
-            }
             // The end of a value whose parts drop elaboration has already
             // destroyed, upstream's exit `mark_destroyed`: the slot holds
             // nothing left to destroy.
@@ -1848,26 +1837,14 @@ impl VmBackend {
                     self.record_lifecycle(format!("consume {name}"));
                 }
             }
-            MirInstr::DropPlace { place, destructor } => {
-                let value = self.take_place(
-                    prog.holds_address(function, place.root),
-                    frame_id,
-                    place,
-                    regs,
-                    vars,
-                )?;
-                self.drop_named(prog, value, place.ty.as_ref(), destructor.as_deref())?;
-            }
-            // An owned register's death, its value's fields dropped by
-            // their types when it names no destructor.
-            MirInstr::Drop { reg, destructor } => {
-                let value = std::mem::replace(&mut regs[reg.0 as usize], Value::Moved);
-                self.drop_named(
-                    prog,
-                    value,
-                    prog.mir.functions[function].1.reg_types.get(&reg.0),
-                    destructor.as_deref(),
-                )?;
+            // The elaborator writes every drop as the destructor calls of
+            // its value's parts; concrete verification refuses one that
+            // survives.
+            MirInstr::DropVar { .. } | MirInstr::DropPlace { .. } | MirInstr::Drop { .. } => {
+                return Err(RuntimeError::Unsupported(
+                    "vm: concrete MIR holds a drop, which the elaborator writes as destructor calls"
+                        .to_string(),
+                ));
             }
             MirInstr::Unsupported(what) => {
                 return Err(RuntimeError::Unsupported(format!(

@@ -306,14 +306,14 @@ fn concrete_block(
                 MirInstr::ComptimeFor { binder, .. } => errors.push(format!(
                     "{head} keeps a compile-time loop over `{binder}` in elaborated MIR"
                 )),
-                _ => require_core(&head, function, instruction, errors),
+                _ => require_core(&head, function, declarations, instruction, errors),
             }
             for region in regions {
                 concrete_block(name, function, declarations, region, errors);
             }
             continue;
         }
-        concrete_instruction(&head, function, instruction, errors);
+        concrete_instruction(&head, function, declarations, instruction, errors);
         reference_read(&head, function, instruction, errors);
         bitcast_width(&head, function, instruction, errors);
         concrete_llvm_intrinsic(&head, function, declarations, instruction, errors);
@@ -332,13 +332,24 @@ fn concrete_block(
 }
 
 /// Refuse an op that is neither a core op nor a pending one
-/// ([`crate::mir::core::standing`]): no backend implements it.
+/// ([`crate::mir::core::standing`]): no backend implements it. With the
+/// program's `declarations`, a copy naming no constructor is refused too
+/// where its copy runs code ([`crate::mir::core::copy_typing_violation`]).
 fn require_core(
     head: &str,
     function: &MirFunction,
+    declarations: Option<&MirDeclarations>,
     instruction: &MirInstr,
     errors: &mut Vec<String>,
 ) {
+    if let Some(violation) = declarations.and_then(|declarations| {
+        crate::mir::core::copy_typing_violation(instruction, function, declarations)
+    }) {
+        errors.push(format!(
+            "{head} keeps a `{}` of {violation} in elaborated MIR",
+            instruction_mnemonic(instruction)
+        ));
+    }
     if crate::mir::core::standing(instruction).is_none() {
         errors.push(format!(
             "{head} keeps `{}`, which is neither a core op nor a pending one, in elaborated MIR",
@@ -372,6 +383,7 @@ fn require_known_alternative(
 fn concrete_instruction(
     head: &str,
     function: &MirFunction,
+    declarations: Option<&MirDeclarations>,
     instruction: &MirInstr,
     errors: &mut Vec<String>,
 ) {
@@ -403,20 +415,17 @@ fn concrete_instruction(
                 instruction_mnemonic(instruction)
             ));
         }
-        MirInstr::DropVar {
-            destructor: Some(destructor),
-            ..
-        }
-        | MirInstr::Drop {
-            destructor: Some(destructor),
-            ..
-        }
-        | MirInstr::DropPlace {
-            destructor: Some(destructor),
-            ..
-        } => errors.push(format!(
-            "{head} keeps the drop `{}` naming `{destructor}` in elaborated MIR",
-            instruction_mnemonic(instruction)
+        // The elaborator writes every drop as the destructor calls of its
+        // value's parts, upstream's destructor calls, and erases one that
+        // runs no code.
+        MirInstr::DropVar { destructor, .. }
+        | MirInstr::Drop { destructor, .. }
+        | MirInstr::DropPlace { destructor, .. } => errors.push(format!(
+            "{head} keeps the drop `{}`{} in elaborated MIR",
+            instruction_mnemonic(instruction),
+            destructor
+                .as_ref()
+                .map_or_else(String::new, |destructor| format!(" naming `{destructor}`"))
         )),
         // Upstream has no method-call op: its method call is a `kgen.call`
         // of the method, the receiver its operand 0.
@@ -456,7 +465,7 @@ fn concrete_instruction(
                 "{head} keeps the symbolic vector slots `SIMD[{dtype}, {width}]` in elaborated MIR"
             ));
         }
-        _ => require_core(head, function, instruction, errors),
+        _ => require_core(head, function, declarations, instruction, errors),
     }
     let mut cx = ConcreteCx {
         head,
@@ -1144,6 +1153,33 @@ mod tests {
                 concrete_function_findings("f", &function_with(marker, Ty::none()), None);
             assert_eq!(findings.len(), 1, "{findings:?}");
             assert!(findings[0].contains(&format!("keeps the lifetime marker `{mnemonic}`")));
+        }
+    }
+
+    #[test]
+    fn a_drop_named_or_not_is_refused_in_elaborated_mir() {
+        let named = Some(mojito_types::symbol_ref::SymbolRef::new("S.__deinit__"));
+        for drop in [
+            MirInstr::DropVar {
+                var: 0,
+                destructor: None,
+            },
+            MirInstr::Drop {
+                reg: Reg(0),
+                destructor: named.clone(),
+            },
+            MirInstr::DropPlace {
+                place: MirPlace::root(0, Some(ref_int())),
+                destructor: None,
+            },
+        ] {
+            let findings = concrete_function_findings("f", &function_with(drop, Ty::int()), None);
+            assert!(
+                findings
+                    .iter()
+                    .any(|finding| finding.contains("keeps the drop")),
+                "{findings:?}"
+            );
         }
     }
 

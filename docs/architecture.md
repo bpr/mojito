@@ -7266,15 +7266,26 @@ a synthesized or written destructor's field ends, a `deinit self`'s
 remaining fields, a store's overwritten field, through a `mut self` too,
 and a whole value a store through a reference replaces. A destructor
 available only under a `where` clause stays a drop before elaboration, for
-the elaborator to name per instance (R302); the concrete verifier refuses
-a named drop, so a backend sees a `drop.var` or `drop.place` only for a
-type with no `__deinit__` of its own. A `drop.reg` is the death of an
+the elaborator to name per instance (R302). A drop still naming no
+destructor once the elaborator has named an instance's is the drop of a
+value whose type has no `__deinit__` of its own, and the elaborator writes
+it as the named drops of its parts (`mir::expand_by_type_drops`,
+`mir/by_type_drops.rs`, over the `DropParts` the elaborator answers from
+its laid-out instances), as upstream's synthesized `__del__` and
+`_DefaultVariantStorage.__deinit__` are: a struct's fields, tuple or pack
+storage's elements, and `Variant` storage's active payload, under a
+`variant.is` test of each alternative whose destroy runs code, by a named
+drop of the `Proj::Variant` payload place. A struct instance whose
+`IsTriviallyDeinitable` row holds calls nothing, as upstream calls no
+destructor whose `__del__is_trivial` witness holds, and a drop no part of
+which names a destructor is erased. `lower_drops` then writes the named
+parts as their calls, so concrete MIR holds no `drop.*` op: the concrete
+verifier refuses one, and neither backend runs a drop by type. A `drop.reg`
+is the death of an
 owned register (upstream's direct `ValueToDestroy`, MIR text 1.99): it
 names its destructor as a `drop.var` does, and a named one becomes the
 `MethodCall` of the destructor with the register itself as its `deinit`
-receiver; the VM runs an unnamed one through `drop_named`, and Pliron
-destroys it at the register's storage (`lower_drop_reg`), a variant's
-active payload under its tag. Drop elaboration places it: `DropValues`
+receiver. Drop elaboration places it: `DropValues`
 numbers the owned registers after the variables, one bit each, as
 upstream's `ValueSet::addValue` numbers an owned SSA value, and orders a
 register among the values dying with it by discovery, after the variables
@@ -9861,9 +9872,10 @@ effects (`Effects`: pure, `READS`, `WRITES`, `MAY_TRAP`, `CALLS`, by an
 `PENDING_OPS` lists what concrete MIR still carries though upstream's does
 not: whole ops (`call.method`, `index.*`, `tuple.make`,
 `lit.ref.pack.create`, `iter.*`,
-`consume.var`, `uninit.*`) and meanings of core ops (a drop naming no
-destructor). Each row names the
-roadmap entry that removes it.
+`consume.var`, `uninit.*`) and meanings of core ops (an `index.get`
+naming no accessor). Each row names the roadmap entry that removes it.
+No drop is either: the elaborator writes every drop as its parts'
+destructor calls (`mir::expand_by_type_drops`).
 
 Concrete verification (`verify/concrete.rs::require_core`) refuses an op
 `mir::core::standing` places in neither list, so `ConcreteMir::verified`
@@ -9871,7 +9883,14 @@ never hands a backend an op outside them. It also refuses an operand a
 core row's `Typing::Lanes` refuses (`mir::core::lane_typing_violation`):
 `binary` and `unary`, upstream's `pop` lane ops, take lanes of one scalar
 or SIMD storage type, or `Bool`, never a pointer, a string, or a struct;
-`pop.offset` is its own `pop` op (`PopOp::Offset`). And it refuses a
+`pop.offset` is its own `pop` op (`PopOp::Offset`). With the program's
+declarations, it refuses a `var.use copy` or `value.copy` naming no
+constructor of a value whose copy runs code
+(`mir::core::copy_typing_violation`, `Typing::IdentityCopy`): a copy is
+a bit copy unless it names its `__copyinit__`, as upstream's
+`IsTriviallyCopyable` answers (`MirDeclarations::copy_runs_no_code`). A
+copy of `Variant` storage is still copied by its alternatives' types in
+each backend (R2835). And it refuses a
 `call` whose callee is no program function (`verify_concrete_program`),
 as upstream's `kgen.call` names a `kgen.func`: the runtime services a
 library body needs (`std.os.abort`'s report and trap, `_write_float`'s

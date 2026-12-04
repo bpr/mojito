@@ -3710,6 +3710,12 @@ impl<'a> Flatten<'a> {
             .get(dest as usize)
             .is_some_and(|name| name.starts_with(mojito_hir::hir::DISCARD_SLOT))
         {
+            // `_ = ` of a reference result discards the reference alone,
+            // as upstream does: its referent is neither read nor copied.
+            if value.reference_result().is_some() {
+                self.with_statement_loans(|this| this.reference_handle(value));
+                return;
+            }
             self.bind_operand(value, Some(OperandBinding::Owned));
         }
         let mut src = self.expr(value);

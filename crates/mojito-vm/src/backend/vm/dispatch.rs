@@ -13,12 +13,11 @@ pub(super) struct CallTypes<'a> {
 }
 
 impl VmBackend {
-    /// Destroy `value`, which a `drop.var` or `drop.place` of the static
-    /// type `ty` ends, by running `destructor`, the `__deinit__` the drop
+    /// Destroy `value`, the payload an `uninit.destroy` of the static type
+    /// `ty` ends, by running `destructor`, the `__deinit__` the destroy
     /// names, on the whole value, else by dropping its fields at their
-    /// declared types: the value holds every part (`mir::verify`'s slot-end
-    /// rule). A field, and what a cleanup list or any other teardown ends,
-    /// still finds its destructor in its struct's member table. A held
+    /// declared types. A field still finds its destructor in its struct's
+    /// member table. A held
     /// struct ([`Prog::boxed`]) is destroyed as its box, its members being
     /// its type's. A destructor the compiler synthesized runs untraced: the
     /// source declares none.

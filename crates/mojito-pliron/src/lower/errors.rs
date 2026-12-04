@@ -199,14 +199,6 @@ impl FnLowering<'_> {
         self.store_raised(ctx, err_slot, src)
     }
 
-    /// The death of the function's error slot, holding an error a `return`
-    /// a `finally` copied over the raise replaced: the staged `MjError` is
-    /// released.
-    pub(super) fn drop_function_error(&mut self, ctx: &mut Context) -> Result<(), PlironError> {
-        let err_slot = self.ensure_err_slot(ctx);
-        self.emit_release_storage(ctx, err_slot, &Ty::error())
-    }
-
     /// A `try.raise`: jump to the landing block of the `try` labelled
     /// `label`, carrying `values` into the handler's arguments. The raise
     /// stored its error into the `try`'s slot first ([`Self::stage_error`]).
@@ -273,7 +265,7 @@ impl FnLowering<'_> {
             return Ok(());
         }
         self.fieldless_error(var, raises.flag)?;
-        self.emit_release_storage(ctx, storage, &Ty::error())
+        self.emit_drop_value(ctx, storage, &Ty::error())
     }
 
     /// Whether the slot `var` holds its error as an owned `MjError`: an

@@ -2772,11 +2772,25 @@ fn loaded_slot_across_regions(block: &MirBlock, index: usize, argument: Reg) -> 
                 MirInstr::LoadPlace { dest, place } if *dest == argument => Some((position, place)),
                 _ => None,
             })?;
+    let between = &block.instrs[load + 1..index];
     (place.is_whole_root()
-        && !block.instrs[load + 1..index]
+        && !between
             .iter()
-            .any(|instruction| names_slot(instruction, place.root)))
+            .any(|instruction| names_slot(instruction, place.root))
+        && referent_unwritten(place, between))
     .then(|| place.clone())
+}
+
+/// Whether `place` still holds the value a load read before `between`: a
+/// place read through a reference does only while nothing in `between` may
+/// write memory (`core::effects`), as a call may write, or free, the storage
+/// the reference addresses without naming its slot.
+fn referent_unwritten(place: &MirPlace, between: &[MirInstr]) -> bool {
+    let no_types = HashMap::new();
+    place.through.is_none()
+        || between.iter().all(|instruction| {
+            mojito_mir::mir::core::effects(instruction, &no_types).writes_nothing()
+        })
 }
 
 /// Whether `instruction` or, at any depth, its regions name the slot `slot`.
@@ -3523,7 +3537,8 @@ fn closed_blocks(block: &MirBlock) -> bool {
 /// call at `index`, in its run ([`run_start`]), directly or through a reference the block made to it
 /// (`self.copy()` in `__iter__`, a `ref.make` of `self` read by the
 /// `copy=` argument), when nothing between the load, or the reference's
-/// making, and the call names the place's root but another load.
+/// making, and the call names the place's root but another load, and
+/// nothing writes a referent it reads through ([`referent_unwritten`]).
 fn loaded_place(block: &MirBlock, index: usize, argument: Reg) -> Option<MirPlace> {
     let run = run_start(block, index);
     let defining = |reg: Reg| {
@@ -3551,15 +3566,14 @@ fn loaded_place(block: &MirBlock, index: usize, argument: Reg) -> Option<MirPlac
     };
     let (load, place) = defining(argument)?;
     let roots = [Some(place.root), place.through];
-    block.instrs[load + 1..index]
-        .iter()
-        .all(|instruction| {
-            matches!(instruction, MirInstr::LoadPlace { .. })
-                || !instruction_slots(instruction)
-                    .iter()
-                    .any(|var| roots.contains(&Some(*var)))
-        })
-        .then(|| place.clone())
+    let between = &block.instrs[load + 1..index];
+    (between.iter().all(|instruction| {
+        matches!(instruction, MirInstr::LoadPlace { .. })
+            || !instruction_slots(instruction)
+                .iter()
+                .any(|var| roots.contains(&Some(*var)))
+    }) && referent_unwritten(place, between))
+    .then(|| place.clone())
 }
 
 /// The callee's place `inner`, rooted at a parameter bound to the caller's

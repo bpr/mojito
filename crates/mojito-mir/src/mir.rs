@@ -94,6 +94,8 @@ mod teardown_calls;
 pub use teardown_calls::name_teardown_destructors;
 mod destroys;
 pub use destroys::{Destroyed, StructFields, destroyed_structs};
+mod by_type_drops;
+pub use by_type_drops::{DropParts, expand_by_type_drops};
 mod drop_calls;
 pub use drop_calls::lower_drops;
 mod pointer_consumes;
@@ -810,10 +812,12 @@ impl MirDeclarations {
     /// Whether dropping a value of `ty` runs no code, as upstream's
     /// `IsTriviallyDeinitable` answers: a compiler-known scalar
     /// ([`has_no_destructor`]), a pointer or reference, a parametric
-    /// function type no runtime value has, a `Tuple`'s private
-    /// storage (upstream's trivially destructible `!kgen.struct`; the
-    /// declared `Tuple.__deinit__` destroys the elements), a pack of such
-    /// types, a struct with no explicit-destroy obligation whose
+    /// function type no runtime value has, a function value that captures
+    /// nothing, a `Tuple`'s private storage (upstream's trivially
+    /// destructible `!kgen.struct`; the declared `Tuple.__deinit__`
+    /// destroys the elements), a pack or `Variant` storage of such types,
+    /// as `_DefaultVariantStorage`'s `__del__is_trivial` answers,
+    /// `MaybeUninit`'s storage, which never destroys its payload, a struct with no explicit-destroy obligation whose
     /// `IsTriviallyDeinitable` row holds at its arguments, as upstream's
     /// `CheckLifetimes` binds a destructor's `__del__is_trivial` witness to
     /// the instance's parameters and calls none where it is `True`
@@ -833,26 +837,44 @@ impl MirDeclarations {
     }
 
     /// Whether copying a value of `ty` runs no initializer, as upstream's
-    /// `IsTriviallyCopyable` answers: a struct whose `IsTriviallyCopyable`
-    /// row holds at its arguments, which a struct declaring its own copy
-    /// initializer never has. Upstream copies such a value bit for bit, so
-    /// its lifetime check sees no copy initialization to turn into a move.
-    /// Anything else, and a row the arguments leave open, answers no.
+    /// `IsTriviallyCopyable` answers: a value whose copy is the identity
+    /// ([`Self::copy_is_identity`]), a compiler-known value with no
+    /// destructor ([`has_no_destructor`]), a pointer or reference, a
+    /// function value that captures nothing, compiler-private tuple, pack,
+    /// array, or `Variant` storage of such types, as
+    /// `_DefaultVariantStorage`'s `__copy_ctor_is_trivial` answers, or a
+    /// struct whose `IsTriviallyCopyable` row holds at its arguments, which
+    /// a struct declaring its own copy initializer never has. Upstream
+    /// copies such a value bit for bit, so its lifetime check sees no copy
+    /// initialization to turn into a move. Anything else, and a row the
+    /// arguments leave open, answers no.
     pub fn copy_runs_no_code(&self, ty: &Ty) -> bool {
-        let Some((name, arguments)) = ty.kind().as_non_simd_struct() else {
-            return false;
-        };
-        self.structure(name).is_some_and(|declaration| {
-            declaration.conformances.iter().any(|row| {
-                row.trait_name == "IsTriviallyCopyable"
-                    && row_holds_at(
-                        &row.conditions,
-                        &declaration.argument_view(),
-                        &declaration.view_arguments(arguments),
-                        &|_, _| None,
-                    ) == Some(true)
-            })
-        })
+        if self.copy_is_identity(ty) || has_no_destructor(ty) {
+            return true;
+        }
+        match ty.kind() {
+            TyKind::KgenPointer { .. } | TyKind::Ref(_) | TyKind::LitRefPack { .. } => true,
+            TyKind::Func(func) => func.environment.captures().is_none(),
+            pointer if pointer.is_pointer() => true,
+            TyKind::Tuple(items) | TyKind::RuntimePack(items) | TyKind::Variant(items) => {
+                items.iter().all(|item| self.copy_runs_no_code(item))
+            }
+            TyKind::PopArray { element, .. } => self.copy_runs_no_code(element),
+            struct_ty if let Some((name, arguments)) = struct_ty.as_non_simd_struct() => {
+                self.structure(name).is_some_and(|declaration| {
+                    declaration.conformances.iter().any(|row| {
+                        row.trait_name == "IsTriviallyCopyable"
+                            && row_holds_at(
+                                &row.conditions,
+                                &declaration.argument_view(),
+                                &declaration.view_arguments(arguments),
+                                &|_, _| None,
+                            ) == Some(true)
+                    })
+                })
+            }
+            _ => false,
+        }
     }
 
     /// [`Self::drop_runs_no_code`], `visiting` the structs under way: a
@@ -863,13 +885,17 @@ impl MirDeclarations {
         }
         match ty.kind() {
             TyKind::KgenPointer { .. } | TyKind::Ref(_) | TyKind::LitRefPack { .. } => true,
-            // A parametric function type no runtime value has.
+            // A parametric function type no runtime value has, and a
+            // function value that captures nothing.
             TyKind::GenericFunc(_) if !ty.is_runtime_function() => true,
+            TyKind::Func(func) => func.environment.captures().is_none(),
             pointer if pointer.is_pointer() => true,
             TyKind::Tuple(_) => true,
-            TyKind::RuntimePack(items) => items
+            TyKind::RuntimePack(items) | TyKind::Variant(items) => items
                 .iter()
                 .all(|item| self.drop_runs_no_code_within(item, visiting)),
+            // `MaybeUninit`'s storage never destroys its payload.
+            _ if mojito_types::types::uninit_storage_element(ty).is_some() => true,
             TyKind::PopArray { element, .. } => self.drop_runs_no_code_within(element, visiting),
             struct_ty
                 if let Some((name, arguments)) = struct_ty.as_non_simd_struct()

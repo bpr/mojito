@@ -466,15 +466,12 @@ impl FnLowering<'_> {
             }
             // The slot's alloca already exists from function entry.
             MirInstr::DeclareVar { .. } => Ok(()),
-            MirInstr::DropVar { var, destructor } => {
-                self.lower_drop_var(ctx, *var, destructor.as_deref())
-            }
-            MirInstr::Drop { reg, destructor } => {
-                self.lower_drop_reg(ctx, *reg, destructor.as_deref())
-            }
             MirInstr::ConsumeVar { var } => self.lower_consume_var(ctx, *var),
-            MirInstr::DropPlace { place, destructor } => {
-                self.lower_drop_place(ctx, place, destructor.as_deref())
+            // The elaborator writes every drop as the destructor calls of
+            // its value's parts; concrete verification refuses one that
+            // survives.
+            MirInstr::DropVar { .. } | MirInstr::Drop { .. } | MirInstr::DropPlace { .. } => {
+                Err(self.unsupported("a drop after elaboration".to_string(), None))
             }
             // `lower-lit` erases every lifetime-only marker; concrete
             // verification refuses one that survives.

@@ -449,24 +449,34 @@ as it folded the cast. The planned arms below are as written.
 - The `__VariantStorage` surface is `isa`, `unsafe_get`, the projection,
   and the unchecked `unwrap` of upstream's `_VariantStorage`.
 
-### G13. A drop or copy by type runs no code (R2736)
+### G13. A drop or copy by type runs no code (R2736, landed)
 
-- After elaboration, the drop lowering (`mir/drop_calls.rs::lower_drops`)
-  expands an unnamed drop of a type whose drop runs code into per-part
-  named drops:
-  - a `!kgen.struct` literal or pack drops each element;
-  - a `Variant` storage uses G12's tag switch.
-- It then erases each drop that runs no code.
-- `drop_runs_no_code` learns that a `!kgen.string` is trivial. That
-  accounts for the 9,516 `drop.reg`s in the 161-fixture sample.
-- Concrete MIR then holds no drop, so `drop.var`, `drop.reg`, and
-  `drop.place` leave the core.
+- After `name_lifecycle_calls`, the elaborator writes every drop still
+  naming no destructor as the named drops of its parts
+  (`mir/by_type_drops.rs::expand_by_type_drops`): a struct's fields,
+  tuple or pack storage's elements, and `Variant` storage's active
+  payload under a `variant.is` test per alternative, as upstream's
+  `_DefaultVariantStorage.__deinit__` is. An instance whose
+  `IsTriviallyDeinitable` row holds calls nothing, and a drop no part of
+  which runs code is erased. `lower_drops` then writes the calls.
+- `drop_runs_no_code` calls a `!kgen.string`, a `!kgen.generator`, a
+  capture-free function value, `MaybeUninit`'s storage, and `Variant`
+  storage of trivial alternatives trivial.
+- `drop.var`, `drop.reg`, and `drop.place` left the core: concrete
+  verification refuses one, and the VM's and Pliron's `drop.*` arms
+  report a verifier bypass. Pliron's recursive by-type drop and its
+  `release.rs` walker went; what remains destroys a released `Error` and
+  an `uninit.destroy` payload (R2622).
 - The core typing of a constructor-less `var.use copy` or `value.copy`
-  requires a type whose copy is the identity
-  (`MirDeclarations::copy_is_identity`). Any copy that fails the check
-  is fixed in this slice.
-- Deletes Pliron's recursive `emit_drop` and its `release.rs` walkers (834
-  lines between the two files), and the VM's by-type drop.
+  requires a bit copy (`MirDeclarations::copy_runs_no_code`, upstream's
+  `IsTriviallyCopyable`, extended to the compiler-private kinds). The
+  identity alone (`copy_is_identity`) would refuse every trivially
+  copyable memory-only struct, which upstream copies bit for bit. The
+  one failing site outside `Variant` storage, a discarded reference
+  result, now discards the reference, as upstream does.
+- A copy of `Variant` storage whose alternatives' copies run code is
+  still copied by type (R2835): MIR has no op that copy-constructs a
+  payload in place in fresh storage, upstream's `unsafe_write(copy=)`.
 
 ### G14. Each pure op's value is one function (R2737)
 

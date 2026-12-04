@@ -1193,6 +1193,9 @@ impl<'a> Specializer<'a> {
         );
         // A symbolic scalar's truth test is its instance's `__bool__` body.
         mojito_mir::mir::lower_scalar_truth(&mut function);
+        // A drop naming no destructor destroys its parts, each by the
+        // destructor it names.
+        self.expand_by_type_drops(&key.template, &mut function)?;
         mojito_mir::mir::lower_drops(&mut function, &|_| true, &|ty| {
             self.source.declarations.register_passable(ty)
         });
@@ -4685,6 +4688,25 @@ impl<'a> Specializer<'a> {
         )
     }
 
+    /// Write every drop of `function`, an instance of `owner`, that names no
+    /// destructor as the named drops of its parts
+    /// ([`mojito_mir::mir::expand_by_type_drops`]), demanding each part's
+    /// destructor instance.
+    fn expand_by_type_drops(
+        &mut self,
+        owner: &str,
+        function: &mut MirFunction,
+    ) -> Result<(), MonoError> {
+        let mut parts = InstanceDropParts {
+            specializer: self,
+            owner,
+            destructors: HashMap::new(),
+            error: None,
+        };
+        mojito_mir::mir::expand_by_type_drops(function, &mut parts);
+        parts.error.map_or(Ok(()), Err)
+    }
+
     /// The one `member` instance of the struct instance `ty`, `None` when it
     /// has none, or when it is a copy or move constructor keeping a
     /// parameter `ty` erased, which no generator copying or moving it
@@ -5639,4 +5661,60 @@ fn read_reference_result(
             },
         ],
     ))
+}
+
+/// The struct facts an instance's drop expansion reads
+/// ([`mojito_mir::mir::DropParts`]): each struct's destructor instance,
+/// demanded once, and its laid-out fields.
+struct InstanceDropParts<'s, 'a> {
+    specializer: &'s mut Specializer<'a>,
+    owner: &'s str,
+    destructors: HashMap<Ty, Option<SymbolRef>>,
+    error: Option<MonoError>,
+}
+
+impl mojito_mir::mir::DropParts for InstanceDropParts<'_, '_> {
+    fn trivially_deinitable(&mut self, ty: &Ty) -> bool {
+        self.declaration(ty).is_some_and(|declaration| {
+            declaration.conformances.iter().any(|row| {
+                row.trait_name == "IsTriviallyDeinitable"
+                    && row.conditions == [GenericConstraint::Bool(true)]
+            })
+        })
+    }
+
+    fn destructor(&mut self, ty: &Ty) -> Option<SymbolRef> {
+        if let Some(named) = self.destructors.get(ty) {
+            return named.clone();
+        }
+        let named = match self
+            .specializer
+            .lifecycle_instance(self.owner, ty, "__deinit__")
+        {
+            Ok(instance) => instance.map(SymbolRef::new),
+            Err(error) => {
+                self.error.get_or_insert(error);
+                None
+            }
+        };
+        self.destructors.insert(ty.clone(), named.clone());
+        named
+    }
+
+    fn fields(&mut self, ty: &Ty) -> Option<Vec<(String, Ty)>> {
+        self.declaration(ty)
+            .map(|declaration| declaration.fields.clone())
+    }
+}
+
+impl InstanceDropParts<'_, '_> {
+    /// The laid-out declaration of the struct instance `ty`.
+    fn declaration(&self, ty: &Ty) -> Option<&MirStructDeclaration> {
+        let (name, _) = ty.kind().as_non_simd_struct()?;
+        let position = *self
+            .specializer
+            .output_struct_positions
+            .get(name.as_str())?;
+        Some(&self.specializer.output_structs[position])
+    }
 }

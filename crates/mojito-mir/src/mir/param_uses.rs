@@ -296,7 +296,9 @@ pub fn method_owner_params<'a>(
     method_struct(name, declarations).map_or_else(Vec::new, |(_, decls)| decls)
 }
 
-/// A compiler-known scalar, whose drop runs no code.
+/// A compiler-known scalar or KGEN value, whose drop runs no code: a
+/// `!kgen.string` is a borrowed descriptor of static text, and a
+/// `!kgen.generator` holds nothing.
 pub fn has_no_destructor(ty: &Ty) -> bool {
     ty.is_simd()
         || ty.is_bool()
@@ -310,8 +312,10 @@ pub fn has_no_destructor(ty: &Ty) -> bool {
                 | TyKind::I1
                 | TyKind::Ui8
                 | TyKind::KgenDtype
+                | TyKind::KgenString
                 | TyKind::KgenSimd { .. }
                 | TyKind::KgenAddressSimd { .. }
+                | TyKind::Generator(_)
         )
 }
 

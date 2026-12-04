@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2835**.
+Next free ID: **R2836**.
 
 ## Ordered Work
 
@@ -304,32 +304,31 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2736 A drop or copy with no named member runs code chosen by its
-  operand's type in each backend**
+- [ ] **R2835 A copy of `Variant` storage runs its alternatives' copy
+  constructors by type in each backend**
 
-  Every concrete drop is unnamed, so Pliron's `emit_drop` and the VM walk
-  the type. In a 161-fixture sample, 5 `drop.var`s of a `Variant` storage
-  run code, and all 9,516 `drop.reg`s drop a `!kgen.string`, which
-  `drop_runs_no_code` does not call trivial. No rule bounds a by-type
-  copy (40,368 `var.use copy` in 483 fixtures).
-  - The lever: after elaboration, `lower_drops` (`mir/drop_calls.rs:36`)
-    expands an unnamed drop that runs code into per-element named drops
-    (for a `Variant`'s storage, a tag switch over each alternative's
-    named destructor call, as upstream's `_DefaultVariantStorage.__deinit__`
-    is), then erases every drop that runs none. `drop.*` leaves the core.
-  - The core typing of a constructor-less copy requires
-    `MirDeclarations::copy_is_identity`. A failing copy is fixed in this
-    slice.
-  - Sites: `mir/drop_calls.rs`, `mir.rs::drop_runs_no_code` (`:799`);
-    Pliron `lower/drops.rs` (389 lines) and `release.rs` (445); the VM's
-    drop by type.
-  - Probe: a `pointer.destroy` naming no destructor, of a memory-only
-    element whose drop runs code by type, is the one destroy
-    `mir::lower_pointer_consumes` leaves, since no unnamed `drop.reg` of
-    a memory-only value is legal. Concrete verification refuses it; no
-    corpus fixture reached one when R2733 landed.
-  - Since R2735, `Variant.set` is upstream's `self = Self(value^)`, so the
-    payload it replaces dies through this by-type drop of the storage too.
+  A `value.copy` or `var.use copy` of `Variant` storage whose alternatives'
+  copies run code names no constructor, so the VM (`clone_value_as`) and
+  Pliron (`copy_value`, `clone_needs_work`) copy the active payload by its
+  type. Upstream's `_DefaultVariantStorage.__init__(copy=)` copies it under
+  a discriminant test into the new storage.
+  - The cause: MIR has no op that copy-constructs a payload in place in
+    fresh `Variant` storage (upstream's `unsafe_write(copy=)` through
+    `pop.variant.bitcast`). A `variant.make` of the copied payload adds a
+    move the pin's trace does not show.
+  - The lever: such an op (or a payload place an initializer writes), then
+    the elaborator writes the copy as a tag switch over each alternative's
+    named copy, as `mir/by_type_drops.rs` writes a drop. Then
+    `mir::core::copy_typing_violation` drops its `Variant` exemption, and
+    both backends' by-type copy paths go.
+  - Probe: `assets/extensions/ok/union_payload_lifecycle.mojo`,
+    `union_case_map.mojo`, `union_generic_payloads.mojo`,
+    `union_many_cases.mojo` (the `union`'s synthesized `copy`), and
+    `assets/ok/variant_hash_dict_key.mojo` (a `Variant[Int, String]` copy
+    in `main`).
+  - Probe: `union_payload_lifecycle.mojo` and `union_case_map.mojo` fail
+    natively ("argument count mismatch"): Pliron's by-type copy calls the
+    empty `Tuple`'s `__copyinit__` with the operands of a non-empty one.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -367,7 +366,8 @@ slice.
     R2733, R2734, R2735, R2736, and R2737, the slices that empty the list,
     R2622, which removes the `uninit.*` ops, R2830, which removes
     `consume.var`, R2832, which removes `lit.ref.pack.create` and the
-    storage `index.get`, and R2197, which removes `tuple.make`.
+    storage `index.get`, R2197, which removes `tuple.make`, and R2835,
+    which removes the `Variant` storage copy the copy typing still admits.
   - Model: Opus, Not Planned.
 
 - [ ] **R2074 `stack-reuse` counts a `ref.make` of a slot as an escape**

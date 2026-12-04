@@ -15,7 +15,7 @@
 //! Terminators are not rows: every `MirTerm` is HLCF's or `lit.try`'s.
 
 use crate::mir::text::instruction_mnemonic;
-use crate::mir::{Const, MirInstr, UseMode};
+use crate::mir::{Const, MirDeclarations, MirFunction, MirInstr, UseMode};
 use mojito_ast::ast::InfixOp;
 use mojito_types::ct::CtValue;
 use mojito_types::mlir::PopOp;
@@ -141,9 +141,6 @@ pub struct PendingOp {
 pub enum Meaning {
     /// Every instance.
     Every,
-    /// A drop naming no destructor, which runs code chosen by its operand's
-    /// type.
-    ByType,
     /// An `index.get` naming no accessor: an element read of
     /// compiler-private pack storage. A subscript naming its accessor is
     /// that accessor's `call`.
@@ -156,19 +153,6 @@ impl Meaning {
         match self {
             Self::Every => true,
             Self::Storage => matches!(instruction, MirInstr::Index { call: None, .. }),
-            Self::ByType => matches!(
-                instruction,
-                MirInstr::DropVar {
-                    destructor: None,
-                    ..
-                } | MirInstr::Drop {
-                    destructor: None,
-                    ..
-                } | MirInstr::DropPlace {
-                    destructor: None,
-                    ..
-                }
-            ),
         }
     }
 }
@@ -481,9 +465,6 @@ pub static PENDING_OPS: &[PendingOp] = &[
     // Upstream's `lit.ref.pack.create`, which `LowerLIT` makes a
     // `kgen.struct.create` of the elements' `!kgen.pointer`s.
     pending("lit.ref.pack.create", Meaning::Every, "R2832", pure()),
-    pending("drop.reg", Meaning::ByType, "R2736", fixed(Effects::ANY)),
-    pending("drop.var", Meaning::ByType, "R2736", fixed(Effects::ANY)),
-    pending("drop.place", Meaning::ByType, "R2736", fixed(Effects::ANY)),
     pending("uninit.make", Meaning::Every, "R2622", fixed(Effects::ANY)),
     pending("uninit.take", Meaning::Every, "R2622", fixed(Effects::ANY)),
     pending(
@@ -540,6 +521,38 @@ pub fn lane_typing_violation<S: BuildHasher>(
         )),
         _ => None,
     }
+}
+
+/// What of `instruction`, an op of `function`, its row's
+/// [`Typing::IdentityCopy`] refuses, described with its type.
+///
+/// That is a `var.use copy` or `value.copy` naming no constructor of a
+/// value whose copy runs code ([`MirDeclarations::copy_runs_no_code`]), as
+/// upstream calls the `__copyinit__` of every value it does not copy bit
+/// for bit. `Variant` storage is still copied by its alternatives' types
+/// in each backend (R2835). `None` when the copy is well typed, or its row
+/// types it otherwise.
+pub fn copy_typing_violation(
+    instruction: &MirInstr,
+    function: &MirFunction,
+    declarations: &MirDeclarations,
+) -> Option<String> {
+    let ty = match instruction {
+        MirInstr::UseVar {
+            var,
+            mode: UseMode::Copy,
+            constructor: None,
+            ..
+        } => function.var_tys.get(var)?,
+        MirInstr::CopyValue {
+            value,
+            constructor: None,
+            ..
+        } => function.reg_types.get(&value.0)?,
+        _ => return None,
+    };
+    (!declarations.copy_runs_no_code(ty) && !matches!(ty.kind(), TyKind::Variant(_)))
+        .then(|| format!("a value of type {ty}, whose copy runs code it names no constructor for"))
 }
 
 /// Whether `ty` is lanes of one scalar or SIMD storage type, or `Bool`:
@@ -791,6 +804,58 @@ mod tests {
             let (instruction, reg_types) = add(types);
             assert!(lane_typing_violation(&instruction, &reg_types).is_some());
         }
+    }
+
+    fn copy_of(ty: Ty, constructor: Option<&str>) -> Option<String> {
+        let instruction = MirInstr::CopyValue {
+            dest: crate::mir::Reg(1),
+            value: crate::mir::Reg(0),
+            constructor: constructor.map(mojito_types::symbol_ref::SymbolRef::new),
+        };
+        let function = MirFunction {
+            reg_types: HashMap::from([(0, ty.clone()), (1, ty)]),
+            ..MirFunction::default()
+        };
+        copy_typing_violation(&instruction, &function, &MirDeclarations::default())
+    }
+
+    #[test]
+    fn a_copy_naming_no_constructor_is_a_bit_copy() {
+        let thin = TyKind::Func(Box::new(mojito_types::types::FuncTy {
+            environment: mojito_types::origin::CallableEnvironment::Thin,
+            params: Vec::new(),
+            names: Vec::new(),
+            ret: Ty::none(),
+            required: Vec::new(),
+            variadic: None,
+            kw_variadic: None,
+            positional_only: None,
+            keyword_only: None,
+            raises: false,
+            error: None,
+            conventions: Vec::new(),
+            ref_params: Vec::new(),
+            ref_return: None,
+            transfers: mojito_types::types::TransferSet::default(),
+        }))
+        .into();
+        let lanes = TyKind::Tuple(vec![Ty::int(), Ty::new(TyKind::KgenString)]).into();
+        for ty in [Ty::int(), Ty::new(TyKind::KgenString), thin, lanes] {
+            assert_eq!(copy_of(ty, None), None);
+        }
+    }
+
+    #[test]
+    fn a_copy_that_runs_code_names_its_constructor() {
+        let noisy = Ty::new(TyKind::Struct(
+            mojito_types::symbol_ref::SymbolRef::new("Noisy"),
+            Vec::new(),
+        ));
+        assert!(copy_of(noisy.clone(), None).is_some());
+        assert!(copy_of(TyKind::Tuple(vec![noisy.clone()]).into(), None).is_some());
+        assert_eq!(copy_of(noisy.clone(), Some("Noisy.__copyinit__")), None);
+        // `Variant` storage is still copied by type (R2835).
+        assert_eq!(copy_of(TyKind::Variant(vec![noisy]).into(), None), None);
     }
 
     #[test]

@@ -1,7 +1,9 @@
-//! Drop elaboration lowering: drop/consume vars and recursive value drops.
-//! Every drop is static, as drop elaboration decided it: the MIR verifier
-//! holds every `drop.var` and `var.consume` to a slot every path reaching
-//! it holds, and a part's drop destroys at the address it names.
+//! Slot ends and the destroys the native ABI still runs by type.
+//!
+//! Concrete MIR holds no drop: the elaborator writes each as the destructor
+//! calls of its value's parts. A `var.consume` ends a slot whose parts drop
+//! elaboration has destroyed. A staged `Error` the error ABI releases, and
+//! the payload an `uninit.destroy` ends, are destroyed here by their type.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
@@ -34,102 +36,6 @@ impl<'a> FnLowering<'a> {
             .filter(|(_, symbol)| self.declarations.contains_key(*symbol))
     }
 
-    /// `DropVar` — the VM's `drop_named`: nothing for scalars other than a
-    /// held struct (a one-field register-passable one, held as its field),
-    /// which drops as an aggregate does; for aggregates call `destructor`, the compiled `__deinit__` the drop names (its body
-    /// consumes the receiver's fields), else destroy the fields in
-    /// declaration order. The slot holds its value on every path reaching
-    /// the drop, and every part of it (`mir::verify`'s slot-end rule), so
-    /// the drop is unconditional.
-    pub(super) fn lower_drop_var(
-        &mut self,
-        ctx: &mut Context,
-        var: u32,
-        destructor: Option<&str>,
-    ) -> Result<(), PlironError> {
-        if self.func.error_slot == Some(var) {
-            return self.drop_function_error(ctx);
-        }
-        match self.var_lower_ty(var)? {
-            // An empty register-passable value holds nothing, but a
-            // destructor it names still runs.
-            LowerTy::ZeroSized => match self.func.var_tys.get(&var).cloned() {
-                Some(ty) if self.needs_named_drop(&ty, destructor) => {
-                    let ptr = self.var_slots[var as usize];
-                    self.emit_drop(ctx, ptr, &ty, destructor)
-                }
-                _ => Ok(()),
-            },
-            LowerTy::Scalar(_) => match self.func.var_tys.get(&var).cloned() {
-                Some(ty) if self.held_struct_needs_drop(&ty, destructor) => {
-                    let ptr = self.var_slots[var as usize];
-                    self.emit_drop(ctx, ptr, &ty, destructor)
-                }
-                _ => Ok(()),
-            },
-            LowerTy::Aggregate { ty, .. } => {
-                if !self.needs_named_drop(&ty, destructor) {
-                    return Ok(());
-                }
-                let ptr = self.var_slots[var as usize];
-                self.emit_drop(ctx, ptr, &ty, destructor)
-            }
-        }
-    }
-
-    /// `Drop`: destroy the owned value in `reg`, drop elaboration's death of
-    /// a register, at the storage it addresses, as [`Self::lower_drop_var`]
-    /// destroys a slot's. `lower_drops` has lowered a named one to its
-    /// destructor's call, so the value's type usually has none and its
-    /// fields drop by their types.
-    pub(super) fn lower_drop_reg(
-        &mut self,
-        ctx: &mut Context,
-        reg: Reg,
-        destructor: Option<&str>,
-    ) -> Result<(), PlironError> {
-        let Some(ty) = self.func.reg_types.get(&reg.0).cloned() else {
-            return Err(self.unsupported_reg(format!("untyped register %r{}", reg.0), reg));
-        };
-        match lower_ty(
-            self.name,
-            &ty,
-            &self.layout,
-            self.mir_declarations,
-            self.reg_span(reg),
-        )? {
-            LowerTy::ZeroSized => {
-                if !self.needs_named_drop(&ty, destructor) {
-                    return Ok(());
-                }
-                let ptr = self.entry_alloca(ctx, 0, 1);
-                self.emit_drop(ctx, ptr, &ty, destructor)
-            }
-            LowerTy::Scalar(scalar) => {
-                if !self.held_struct_needs_drop(&ty, destructor) {
-                    return Ok(());
-                }
-                // The held value spills to storage, the address the drop
-                // destroys at, as an aggregate register's storage is.
-                let value = self.reg_value(ctx, reg, scalar)?;
-                let layout = self.layout.layout_of(&ty).map_err(|err| {
-                    self.unsupported_reg(format!("layout of held `{ty}`: {err}"), reg)
-                })?;
-                let ptr = self.entry_alloca(ctx, layout.size, layout.align);
-                let store = StoreOp::new(ctx, value, ptr);
-                self.append(ctx, store.get_operation(), None);
-                self.emit_drop(ctx, ptr, &ty, destructor)
-            }
-            LowerTy::Aggregate { ty, .. } => {
-                if !self.needs_named_drop(&ty, destructor) {
-                    return Ok(());
-                }
-                let ptr = self.reg_value(ctx, reg, ScalarTy::PTR)?;
-                self.emit_drop(ctx, ptr, &ty, destructor)
-            }
-        }
-    }
-
     /// Whether the body being lowered is one the compiler synthesized (a
     /// struct's fieldwise `__deinit__`), whose lifecycle events the trace
     /// leaves out, as the VM's does.
@@ -159,28 +65,10 @@ impl<'a> FnLowering<'a> {
         Ok(())
     }
 
-    /// `DropPlace`: destroy one part at its address, unconditionally, as
-    /// drop elaboration emits a part's drop only where the part holds its
-    /// value. `destructor` is the place value's own `__deinit__` the drop
-    /// names.
-    pub(super) fn lower_drop_place(
-        &mut self,
-        ctx: &mut Context,
-        place: &MirPlace,
-        destructor: Option<&str>,
-    ) -> Result<(), PlironError> {
-        let (address, ty) = self.place_address(ctx, place, Reg(0))?;
-        if self.needs_named_drop(&ty, destructor) {
-            self.emit_drop(ctx, address, &ty, destructor)
-        } else {
-            Ok(())
-        }
-    }
-
-    /// Emit the VM's `drop_value` over storage no instruction names a
-    /// destructor for (a field of a struct without one, a frame-exit
-    /// release): [`Self::emit_drop`] with the `__deinit__` the member table
-    /// of `ty`'s struct records.
+    /// Destroy the value of type `ty` at `ptr`, which no instruction names
+    /// a destructor for (a released `Error`, a field of a struct without a
+    /// destructor): [`Self::emit_drop`] with the `__deinit__` the member
+    /// table of `ty`'s struct records.
     pub(super) fn emit_drop_value(
         &mut self,
         ctx: &mut Context,
@@ -193,7 +81,7 @@ impl<'a> FnLowering<'a> {
     /// Emit the drop of the value of type `ty` at `ptr`: a call of
     /// `destructor`, a struct's compiled `__deinit__` (its own body destroys
     /// the receiver's fields), else recurse into fields in
-    /// declaration order; a variant destroys its active payload.
+    /// declaration order.
     pub(super) fn emit_drop(
         &mut self,
         ctx: &mut Context,
@@ -273,87 +161,31 @@ impl<'a> FnLowering<'a> {
                 }
                 Ok(())
             }
-            TyKind::Tuple(elements) | TyKind::RuntimePack(elements) => {
-                let elements = elements.clone();
-                let composed = self
-                    .layout
-                    .struct_layout(&elements)
-                    .map_err(|error| self.unsupported(format!("drop layout ({error})"), None))?;
-                for (position, element) in elements.iter().enumerate() {
-                    if !self.needs_drop(element) {
-                        continue;
-                    }
-                    let offset = composed.offsets[position];
-                    let address = if offset == 0 {
-                        ptr
-                    } else {
-                        self.gep_byte_unspanned(ctx, ptr, offset)
-                    };
-                    self.emit_drop_value(ctx, address, element)?;
-                }
-                Ok(())
-            }
-            // The active payload, under its tag, by its type's destructor.
-            TyKind::Variant(alternatives) => {
-                let alternatives = alternatives.clone();
-                let layout = self
-                    .layout
-                    .variant_layout(&alternatives)
-                    .map_err(|error| self.unsupported(format!("drop layout ({error})"), None))?;
-                self.emit_drop_variant_payload(ctx, ptr, &alternatives, layout.payload_offset)
-            }
             _ => Ok(()),
         }
     }
 
     /// Whether dropping a value of `ty` performs any work: a struct with a
-    /// `__deinit__`, any transitive field/element that does, the built-in
-    /// error (its message buffer frees on drop), or a retained callable
-    /// (its environment record may carry owned droppable captures — a
-    /// null-guarded header dispatch, free when there are none).
+    /// `__deinit__`, the built-in error (its message buffer frees on drop),
+    /// or a struct a transitive field of which does.
     pub(super) fn needs_drop(&self, ty: &Ty) -> bool {
-        self.needs_named_drop(ty, self.type_destructor(ty))
+        self.type_destructor(ty).is_some()
+            || ty.kind().is_error()
+            || ty.kind().as_non_simd_struct().is_some_and(|(name, _)| {
+                self.struct_decls
+                    .get(name.as_str())
+                    .is_some_and(|decl| decl.fields.iter().any(|(_, field)| self.needs_drop(field)))
+            })
     }
 
     /// The `__deinit__` the member table of `ty`'s struct records, for a
-    /// teardown no drop instruction names a destructor for: a frame exit's
-    /// backstop drop of a still-live slot.
+    /// destroy no instruction names a destructor for.
     pub(super) fn type_destructor(&self, ty: &Ty) -> Option<&'a str> {
         match ty.kind() {
             struct_ty if let Some((name, _)) = struct_ty.as_non_simd_struct() => {
                 self.lifecycle_symbol(name, "__deinit__")
             }
             _ => None,
-        }
-    }
-
-    /// Whether a drop of `ty` held as a scalar destroys anything: `ty` is a
-    /// held struct, a one-field register-passable one, whose drop names its
-    /// destructor or whose field needs one.
-    pub(super) fn held_struct_needs_drop(&self, ty: &Ty, destructor: Option<&str>) -> bool {
-        ty.kind().as_non_simd_struct().is_some() && self.needs_named_drop(ty, destructor)
-    }
-
-    /// [`Self::needs_drop`] for a drop naming `destructor` as `ty`'s own.
-    pub(super) fn needs_named_drop(&self, ty: &Ty, destructor: Option<&str>) -> bool {
-        destructor.is_some() || ty.kind().is_error() || self.fields_need_drop(ty)
-    }
-
-    /// Whether any transitive field/element of `ty` performs drop work
-    /// (excluding `ty`'s own whole-value destructor).
-    pub(super) fn fields_need_drop(&self, ty: &Ty) -> bool {
-        match ty.kind() {
-            struct_ty if let Some((name, _)) = struct_ty.as_non_simd_struct() => self
-                .struct_decls
-                .get(name.as_str())
-                .is_some_and(|decl| decl.fields.iter().any(|(_, field)| self.needs_drop(field))),
-            TyKind::Tuple(elements) | TyKind::RuntimePack(elements) => {
-                elements.iter().any(|element| self.needs_drop(element))
-            }
-            TyKind::Variant(alternatives) => alternatives
-                .iter()
-                .any(|alternative| self.needs_drop(alternative)),
-            _ => false,
         }
     }
 

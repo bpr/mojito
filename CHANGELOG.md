@@ -8,6 +8,21 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- Concrete MIR holds no `drop.var`, `drop.reg`, or `drop.place`. The
+  elaborator writes a drop naming no destructor as the destructor calls of
+  its value's parts, as upstream's synthesized `__del__` and
+  `_DefaultVariantStorage.__deinit__` are: a struct's fields, tuple or
+  pack storage's elements, and a `Variant` storage's active payload under
+  a tag test per alternative, a trivially deinitable instance calling
+  nothing. A drop running no code, a `!kgen.string`'s among them, is
+  erased. The VM's and Pliron's by-type drops are gone. A constructor-less
+  copy must now be a bit copy, `Variant` storage aside (R2835), and a
+  discarded reference result no longer copies its referent. The inliner
+  no longer rebinds a `read` argument loaded through a reference to that
+  place across a call that may write it, which re-read an element after
+  its collection's destructor with the pre-elaboration pipeline off
+  (R2736).
+
 - `Variant.unwrap` and `Variant.replace` test the tag in their library
   bodies and abort with upstream's "taking the wrong type!" and "taking
   out the wrong type!", where a checked MIR op trapped with "Variant holds

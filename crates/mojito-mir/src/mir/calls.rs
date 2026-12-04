@@ -2735,6 +2735,12 @@ impl<'a> Flatten<'a> {
     /// `^` is a copy the check decided, which stays in its register.
     pub(super) fn discard_result(&mut self, expression: &'a mojito_hir::hir::HirExpr) {
         let handle = self.handle(expression);
+        // A discarded reference result is the reference alone, as upstream
+        // discards it: its referent is neither read nor copied.
+        if handle.reference_result().is_some() {
+            self.reference_handle_hir(expression);
+            return;
+        }
         if handle.transfer_operand().is_none()
             || handle.transfer_verdict()
                 == Some(mojito_checked::checked::TransferVerdict::TrivialCopy)
