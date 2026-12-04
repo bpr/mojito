@@ -17,9 +17,10 @@
 //!
 //! The same binding builds the positional collector a callee's `*xs`
 //! takes, as upstream's call builds the `VariadicPack` or `VariadicList` it
-//! passes: a `tuple.make` of the call's overflow operands, or a homogeneous
-//! collector's `VariadicList` over pointers to them
-//! ([`crate::mir::variadics`]), passed as one operand. It
+//! passes: a heterogeneous collector's `VariadicPack` over references to
+//! the call's overflow operands, or a homogeneous collector's
+//! `VariadicList` over pointers to them ([`crate::mir::variadics`]),
+//! passed as one operand. It
 //! builds the keyword collector a callee's `**kwargs` takes as upstream's
 //! call builds the dictionary: the collector's empty constructor, one
 //! `_insert` per collected keyword, and the filled collector passed as the
@@ -1057,13 +1058,15 @@ fn keyword_collector_type(
 /// operand the call builds, as upstream's call builds the `VariadicPack` or
 /// `VariadicList` its callee's `*xs` takes, emitted onto `prelude` and
 /// passed after every regular positional operand, its position the call's
-/// `spread`. A heterogeneous collector is a `tuple.make` of the overflow
-/// operands, typed under the call's bindings ([`collector_type`]); a
-/// homogeneous one is the `VariadicList[T, is_owned]` over pointers to
-/// them ([`build_variadic_list`]), a `read` collector's element a place
-/// the caller reads borrowed where it lies ([`borrowed_element`]), and what
-/// keeps its elements live through the call goes onto `postlude`, after
-/// it. A regular slot before the collector that a keyword fills moves to
+/// `spread`. A heterogeneous collector is the `VariadicPack` over
+/// references to the overflow operands, typed under the call's bindings
+/// ([`collector_type`], [`build_variadic_pack`]), an owned one taking each
+/// operand's slot over; a homogeneous one is the `VariadicList[T,
+/// is_owned]` over pointers to them ([`build_variadic_list`]). A `read`
+/// collector's element is a place the caller reads borrowed where it lies
+/// ([`borrowed_element`]), and what keeps its elements live through the
+/// call goes onto `postlude`, after it. An owned pack the call spreads
+/// whole is rebuilt as the callee's ([`convert_forwarded_pack`]). A regular slot before the collector that a keyword fills moves to
 /// its position, so the shared matcher binds the collector operand alone
 /// ([`mojito_ast::call::bind_spread`]). A call that leaves such a slot out,
 /// or whose collector type the call's operands do not determine, keeps its
@@ -1079,6 +1082,17 @@ fn build_collector(
 ) {
     // A call spreading the caller's own pack passes it as the collector.
     let (Some(element), None) = (shape.variadic, site.spread) else {
+        if let (Some(element), Some(position)) = (shape.variadic, site.spread)
+            && shape.variadic_convention == Some(ArgConvention::Var)
+        {
+            convert_forwarded_pack(
+                &mut site.args[position],
+                element,
+                declarations,
+                &mut CallFrame { function, location },
+                prelude,
+            );
+        }
         return;
     };
     let skip = site.leading;
@@ -1158,33 +1172,34 @@ fn build_collector(
         prelude.extend(built.ended);
         postlude.extend(built.after);
         built.list
-    } else if shape.variadic_convention != Some(ArgConvention::Var) {
-        let element_types = match ty.kind() {
-            TyKind::Tuple(types) => types.clone(),
-            _ => return,
+    } else {
+        let TyKind::Tuple(element_types) = ty.kind() else {
+            return;
         };
-        let mutable = shape.variadic_convention == Some(ArgConvention::Mut);
+        let owned = shape.variadic_convention == Some(ArgConvention::Var);
+        let mutable = owned || shape.variadic_convention == Some(ArgConvention::Mut);
         let pack_ty = mojito_types::types::bound_variadic_pack_type(
             declarations.collector_decls().pack,
             element,
-            &element_types,
+            element_types,
             mutable,
-            false,
+            owned,
             element_origin(mutable),
         );
-        // A value read shallowly (a reference result's referent) belongs to
-        // its owner, which the slot the pack binds it to must not destroy,
-        // and which the call keeps live as upstream's reference into it
-        // does.
+        // An owned pack takes each element's value: the slot the pack binds
+        // it to gives it up to the pack, which destroys it. A value read
+        // shallowly (a reference result's referent) belongs to its owner,
+        // which the slot the pack binds it to must not destroy, and which
+        // the call keeps live as upstream's reference into it does.
         let shallow: Vec<Reg> = elements
             .iter()
             .copied()
-            .filter(|&register| !owned_in(prelude, register))
+            .filter(|&register| owned || !owned_in(prelude, register))
             .collect();
         let element_owners: Vec<Vec<MirPlace>> = elements
             .iter()
             .map(|register| {
-                if shallow.contains(register) {
+                if !owned && shallow.contains(register) {
                     element_owners(prelude, *register, &function.var_tys)
                 } else {
                     Vec::new()
@@ -1193,9 +1208,13 @@ fn build_collector(
             .collect();
         let elements: Vec<ListElement> = elements
             .into_iter()
-            .zip(&element_types)
+            .zip(element_types)
             .map(|(register, element)| {
-                pack_reference(prelude, register, element, mutable, function, location)
+                (!owned)
+                    .then(|| {
+                        pack_reference(prelude, register, element, mutable, function, location)
+                    })
+                    .flatten()
                     .unwrap_or(ListElement::Value(register))
             })
             .collect();
@@ -1214,7 +1233,7 @@ fn build_collector(
         let built = build_variadic_pack(
             &mut CallFrame { function, location },
             pack_ty,
-            &element_types,
+            element_types,
             mutable,
             elements,
             (kept, shallow),
@@ -1223,20 +1242,6 @@ fn build_collector(
         prelude.extend(built.ended);
         postlude.extend(built.after);
         built.list
-    } else {
-        // An owned collector over the caller's own pack leaves its
-        // elements' types to the elaborator.
-        let element_types = match ty.kind() {
-            TyKind::Tuple(types) => Some(types.clone()),
-            _ => None,
-        };
-        let storage = fresh_register(function, ty, location);
-        prelude.push(MirInstr::MakeTuple {
-            dest: storage,
-            elems: elements,
-            element_types,
-        });
-        storage
     };
     site.spread = Some(args.len());
     args.push(collector);
@@ -1246,6 +1251,102 @@ fn build_collector(
         index += 1;
         !moved.contains(&(index - 1))
     });
+}
+
+/// Rebuild `forwarded`, an owned `VariadicPack` a call spreads whole
+/// (`Tuple(*args^)`), as the callee's collector of `element`s when the
+/// callee bounds the pack by another trait, as upstream's call rebuilds the
+/// pack over its `!lit.ref.pack`: the moved pack is bound to a slot, its
+/// `_value` loaded, the slot given up, and the callee's pack type created
+/// over the loaded value. The moved register is typed by the slot it was
+/// moved out of.
+fn convert_forwarded_pack(
+    forwarded: &mut Reg,
+    element: &Ty,
+    declarations: &MirDeclarations,
+    frame: &mut CallFrame<'_, '_>,
+    prelude: &mut Vec<MirInstr>,
+) {
+    let moved = *forwarded;
+    let found = frame.function.reg_types.get(&moved.0).cloned().or_else(|| {
+        prelude
+            .iter()
+            .rev()
+            .find_map(|instruction| match instruction {
+                MirInstr::UseVar { dest, var, .. } if *dest == moved => {
+                    frame.function.var_tys.get(var).cloned()
+                }
+                _ => None,
+            })
+    });
+    let Some(found) =
+        found.filter(|found| mojito_types::types::variadic_pack_owned(found.kind()) == Some(true))
+    else {
+        return;
+    };
+    let callee = mojito_types::types::variadic_collector_type(
+        declarations.collector_decls(),
+        element.clone(),
+        Some(ArgConvention::Var),
+    );
+    let trait_of = |ty: &Ty| match ty.kind() {
+        TyKind::Struct(_, arguments) => arguments
+            .iter()
+            .position(|argument| matches!(argument.as_value(), Some(CtValue::Trait(_))))
+            .map(|at| (at, arguments[at].clone())),
+        _ => None,
+    };
+    let (Some((at, found_trait)), Some((_, callee_trait))) = (trait_of(&found), trait_of(&callee))
+    else {
+        return;
+    };
+    if found_trait == callee_trait {
+        return;
+    }
+    let TyKind::Struct(name, arguments) = found.kind() else {
+        return;
+    };
+    let mut converted_arguments = arguments.clone();
+    converted_arguments[at] = callee_trait;
+    let expected: Ty = TyKind::Struct(name.clone(), converted_arguments).into();
+    // The pack's `_value`, its `!lit.ref.pack` over its elements' list
+    // under its origin, mutable as an owned pack's elements are.
+    let elements = mojito_types::types::variadic_pack_elements(found.kind()).or_else(|| {
+        mojito_types::types::collector_pack_spread(&found).map(|pack| vec![pack.clone()])
+    });
+    let origin = arguments.iter().find_map(|argument| match argument {
+        TyArg::Origin(origin) => Some(origin.clone()),
+        _ => None,
+    });
+    let (Some(elements), Some(origin)) = (elements, origin) else {
+        return;
+    };
+    let value_ty: Ty = TyKind::LitRefPack {
+        elements,
+        origin,
+        mutability: Mutability::Mutable,
+    }
+    .into();
+    let slot = frame.fresh_slot(format!("$forwarded_pack_r{}", moved.0), found.clone());
+    prelude.push(MirInstr::DefVar {
+        var: slot,
+        src: moved,
+        binding_ty: Some(found.clone()),
+        in_place: false,
+    });
+    let mut place = MirPlace::root(slot, Some(found.clone()));
+    place.project(Proj::Field("_value".to_string()), value_ty.clone());
+    let value = frame.fresh_register(value_ty);
+    prelude.push(MirInstr::LoadPlace { dest: value, place });
+    prelude.push(MirInstr::MarkDestroyed {
+        place: MirPlace::root(slot, Some(found)),
+    });
+    let converted = frame.fresh_register(expected);
+    prelude.push(MirInstr::MakeStruct {
+        dest: converted,
+        fields: vec![value],
+    });
+    *forwarded = converted;
 }
 
 /// Whether `register` holds a value of its own: the last instruction of

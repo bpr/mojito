@@ -411,6 +411,12 @@ prints the element it read out of it.
 - A `comptime for` over the pack, a homogeneous `var *a: T` collector, and a
   read `*a: *Ts` pack consume the element first on both sides, which is the
   order Mojito keeps everywhere.
+- A reference bound to an element (`ref r = a[0]`, then `print("before")`,
+  then `print(r)`) names the pack's own origin, as at the pin, so `a` ends
+  at the subscript on both sides and its elements die before `before`
+  prints. Reading `r` then reads a destroyed element: the native backend
+  prints it, as the pin does, and the VM traps on the read (R2197,
+  2026-12-03).
 - Probe:
   `conformance/probes/owned_pack_literal_index_destroyed_before_use.mojo`.
 - Revisit when a re-pin prints the element first, and promote the probe to

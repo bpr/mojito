@@ -131,13 +131,16 @@ impl<'de> Deserialize<'de> for SymbolRef {
 ///
 /// It is the spelling before `.member`, which ends the symbol or precedes a
 /// `$`-mangled overload or specialization suffix (`E2.__init__$ov$Int$Int`
-/// is `E2`'s); `None` for any other symbol.
+/// is `E2`'s); `None` for any other symbol. A suffix is sanitized, so one
+/// holding a `.` names a member of a body nested in that member instead
+/// (`S.__init__$g$__storage.__deinit__`, the destructor of a closure an
+/// initializer declares), which is no member `member` of `S`.
 /// `mojito_symbol::symbol::lifecycle_constructor` reads a constructor's
 /// struct through it, and a parameter expression displays an `__init__`
 /// application under it.
 pub fn member_owner<'s>(symbol: &'s str, member: &str) -> Option<&'s str> {
     let (owner, rest) = symbol.rsplit_once(&format!(".{member}"))?;
-    (rest.is_empty() || rest.starts_with('$')).then_some(owner)
+    (rest.is_empty() || rest.starts_with('$') && !rest.contains('.')).then_some(owner)
 }
 
 /// The symbol name `0`, encoded as the newtype [`SYMBOL_REF`].
@@ -152,6 +155,18 @@ impl Serialize for Tagged<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_member_of_a_nested_body_has_no_member_owner() {
+        assert_eq!(
+            member_owner("E2.__init__$ov$Int$Int", "__init__"),
+            Some("E2")
+        );
+        assert_eq!(
+            member_owner("S.__init__$g$__storage.__deinit__", "__init__"),
+            None
+        );
+    }
 
     #[test]
     fn a_reference_encodes_as_its_bare_name() {

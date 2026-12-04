@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- An owned heterogeneous collector (`var *args: *Ts`) is upstream's owned
+  `VariadicPack` rather than a tuple of its values, and `Tuple.__init__(var
+  *args)` takes upstream's `consume_elements` body, so a tuple display or
+  construction runs one move initializer per element, as the pin does, and
+  `get_loaded_kgen_pack()` runs on an owned pack. Concrete MIR no longer
+  holds `tuple.make`: every literal struct is a `struct.create`, and the
+  elaborator's `__len__` fold on pack storage is gone. The elaborator now
+  answers a `conforms_to` bracket argument over a `comptime for` element
+  (`_constrained_conforms_to[conforms_to(Self.Ts[i], Deinitable), ...]`),
+  and no longer takes the destructor of a closure an initializer declares
+  (`S.__init__$g$__storage.__deinit__`) for a constructor.
 - A literal struct is built and read with `struct.create` and the new
   `struct.extract` (MIR schema 1.256, package 329), upstream's
   `kgen.struct.create` and `kgen.struct.extract`. `kgen.struct.extract`

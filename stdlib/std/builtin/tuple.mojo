@@ -41,7 +41,14 @@ struct Tuple[*Ts: Movable](
 
     @inline(.nodebug)
     def __init__(out self, var *args: *Self.Ts):
-        self.storage = __RuntimeTuple(*args^)
+        __mlir_op.`lit.ownership.mark_initialized`(
+            __get_mvalue_as_litref(self.storage)
+        )
+
+        def init_elt[idx: Int](var elt: Self.Ts[idx]) {mut self}:
+            Pointer(to=self[idx]).unsafe_write(elt^)
+
+        args^.consume_elements(init_elt)
 
     @inline(.nodebug)
     def __init__[F: def[idx: Int]() -> Self.Ts[idx]](out self, *, init_with: F):

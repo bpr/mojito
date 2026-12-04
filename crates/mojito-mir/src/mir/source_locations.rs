@@ -161,15 +161,10 @@ fn constant_tuple(function: &mut MirFunction, dest: Reg, point: &SourcePoint) ->
         });
         items.push(register);
     }
-    let storage = fresh_register(
-        function,
-        TyKind::Tuple(elements.clone()).into(),
-        span.as_ref(),
-    );
-    instructions.push(MirInstr::MakeTuple {
+    let storage = fresh_register(function, TyKind::Tuple(elements).into(), span.as_ref());
+    instructions.push(MirInstr::MakeStruct {
         dest: storage,
-        elems: items,
-        element_types: Some(elements),
+        fields: items,
     });
     instructions.push(MirInstr::MakeStruct {
         dest,

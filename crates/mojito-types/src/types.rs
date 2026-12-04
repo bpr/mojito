@@ -2847,13 +2847,12 @@ pub fn collector_pack_spread(ty: &Ty) -> Option<&Ty> {
 /// The type a positional collector of `element`s (`*xs: element`) has in
 /// its callee's body.
 ///
-/// A `read` or `mut` heterogeneous one (`*args: *Ts`) is upstream's
+/// A heterogeneous one (`*args: *Ts`) is upstream's
 /// `VariadicPack` over the pack, whose origin is the callable's implicit
-/// pack origin ([`crate::origin::OriginParamId::pack_binder`]); an owned one (`var *args: *Ts`) the
-/// compiler's pack storage, the tuple of its elements once specialized
-/// (`$pack`); and a homogeneous one upstream's `VariadicList[origin,
-/// element, is_owned]` over the same pack origin, owned for a `var`
-/// collector.
+/// pack origin ([`crate::origin::OriginParamId::pack_binder`]), owned for
+/// a `var` collector (`var *args: *Ts`); and a homogeneous one upstream's
+/// `VariadicList[origin, element, is_owned]` over the same pack origin,
+/// owned for a `var` collector.
 pub fn variadic_collector_type(
     decls: CollectorDecls<'_>,
     element: Ty,
@@ -2865,14 +2864,10 @@ pub fn variadic_collector_type(
         || pack_spread(std::slice::from_ref(&element)).is_some();
     let origin = crate::origin::Origin::Param(crate::origin::OriginParamId::pack_binder());
     match element.kind() {
-        TyKind::RuntimePack(elements) if !owned => {
-            bound_variadic_pack_type(decls.pack, &element, elements, mutable, false, origin)
+        TyKind::RuntimePack(elements) => {
+            bound_variadic_pack_type(decls.pack, &element, elements, mutable, owned, origin)
         }
-        _ if heterogeneous && !owned => {
-            variadic_pack_type(decls.pack, element, mutable, false, origin)
-        }
-        TyKind::RuntimePack(elements) => TyKind::Tuple(elements.clone()).into(),
-        _ if heterogeneous => TyKind::VariadicPack(element).into(),
+        _ if heterogeneous => variadic_pack_type(decls.pack, element, mutable, owned, origin),
         _ => variadic_list_type(decls.list, element, mutable, owned, origin),
     }
 }

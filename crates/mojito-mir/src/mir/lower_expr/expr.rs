@@ -572,7 +572,10 @@ impl<'a> Flatten<'a> {
         })
     }
 
-    /// Tuple display `node`, whose operands are its elements in order.
+    /// Tuple display `node`, whose operands are its elements in order. Its
+    /// constructor's owned collector (`Tuple.__init__(var *args)`) takes
+    /// each element as an owned call argument, so a `^` transfer hands its
+    /// slot over without the move initializer.
     pub(super) fn tuple_literal(&mut self, node: Node<'a>) -> Reg {
         if let Some(CollectionPlan {
             target,
@@ -582,6 +585,9 @@ impl<'a> Flatten<'a> {
         }) = collection_plan(node.checked)
         {
             let elements: Vec<Node<'a>> = node.operands().collect();
+            for &element in &elements {
+                self.bind_operand(element, Some(OperandBinding::Owned));
+            }
             let regs = self.display_elements(node, &elements);
             let dest = self.fresh_typed(node.location(), None, target.clone());
             self.record_call(dest, Some(SymbolRef::new(constructor.to_string())), 0);

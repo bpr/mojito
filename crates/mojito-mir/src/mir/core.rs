@@ -482,12 +482,7 @@ pub static CORE_OPS: &[CoreOp] = &[
 
 /// The ops, and meanings of core ops, that concrete MIR still carries
 /// though upstream's does not, each with the entry that removes it.
-pub static PENDING_OPS: &[PendingOp] = &[pending(
-    "tuple.make",
-    Meaning::Every,
-    "R2197",
-    fixed(Effects::ANY),
-)];
+pub static PENDING_OPS: &[PendingOp] = &[];
 
 /// Where `instruction` stands: a pending row covering it, else its core
 /// row, else `None`, an op concrete MIR may not hold.
@@ -670,20 +665,6 @@ const fn core(
         effects,
         typing,
         evaluator: None,
-    }
-}
-
-const fn pending(
-    mnemonic: &'static str,
-    meaning: Meaning,
-    removed_by: &'static str,
-    effects: EffectRule,
-) -> PendingOp {
-    PendingOp {
-        mnemonic,
-        meaning,
-        removed_by,
-        effects,
     }
 }
 

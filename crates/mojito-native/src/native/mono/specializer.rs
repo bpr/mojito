@@ -2434,11 +2434,19 @@ impl<'a> Specializer<'a> {
             // the callee's instance is keyed by.
             // One that applies a lowered function once closed keys it by
             // that application, unevaluated ([`symbolic::closed_argument`]).
+            // A `conforms_to` query in one is the `Bool` the instance
+            // answers, as in a bracket's recorded argument
+            // ([`substitute_function`]).
             for argument in mojito_mir::mir::instruction_param_args_mut(&mut instruction) {
                 if let Some(expr) = &argument.expr {
-                    argument.expr = Some(match symbolic::closed_argument(expr, bindings) {
+                    let expr = mojito_types::param_expr::ParamContext::detached()
+                        .answer_conformances(expr, &mut |subject, trait_name| {
+                            self.subject_conforms(subject, trait_name, bindings)
+                        })
+                        .unwrap_or_else(|_| expr.clone());
+                    argument.expr = Some(match symbolic::closed_argument(&expr, bindings) {
                         Ok(closed) if symbolic::is_closed_residual(&closed) => closed,
-                        _ => self.applied(template, expr, bindings)?,
+                        _ => self.applied(template, &expr, bindings)?,
                     });
                 }
             }
@@ -2821,7 +2829,7 @@ impl<'a> Specializer<'a> {
     /// `trait_name`; `None` for a subject the instance leaves open. A type
     /// shape is the type the instance substitutes, each application in it
     /// answered (`H[_current_target()]`).
-    fn subject_conforms(
+    pub(super) fn subject_conforms(
         &self,
         subject: &ParamExpr,
         trait_name: &str,
@@ -3511,9 +3519,7 @@ impl<'a> Specializer<'a> {
                     self.apply_nested_generator(owner, &mut func.0, instantiated_args)?;
                 }
             }
-            if let Some(folded) = folded_literal_operator(instruction, &function.reg_types)
-                .or_else(|| pack_storage_length(instruction, &function.reg_types))
-            {
+            if let Some(folded) = folded_literal_operator(instruction, &function.reg_types) {
                 *instruction = folded;
                 continue;
             }
@@ -5480,36 +5486,6 @@ fn names_instance_of(arg: &ParamExpr, owner: &str) -> bool {
             .is_some_and(|(name, _)| nominal_template(name) == owner),
         _ => false,
     }
-}
-
-/// The constant a `__len__` call on pack storage is: an owned collector's
-/// specialized storage stands in for upstream's owned `VariadicPack`
-/// (R2197), whose `__len__` is `Self.Ts.length`, so the call is the closed
-/// element count, as the pin's elaborated body is.
-fn pack_storage_length(instruction: &MirInstr, reg_types: &HashMap<u32, Ty>) -> Option<MirInstr> {
-    let MirInstr::MethodCall {
-        dest,
-        recv,
-        method,
-        args,
-        raises: None,
-        ..
-    } = instruction
-    else {
-        return None;
-    };
-    if method != "__len__" || !args.is_empty() {
-        return None;
-    }
-    let (TyKind::Tuple(elements) | TyKind::RuntimePack(elements)) =
-        peel_refs(reg_types.get(&recv.0)?).kind()
-    else {
-        return None;
-    };
-    Some(MirInstr::Const {
-        dest: *dest,
-        k: Const::Int(i64::try_from(elements.len()).ok()?),
-    })
 }
 
 /// Whether an operator on a receiver of `ty` calls its declared dunder: a

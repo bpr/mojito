@@ -209,14 +209,20 @@ pub(super) fn substitute_declaration(
     Ok(())
 }
 
+/// Substitute `bindings` through `block`, a region copy's, answering each
+/// `conforms_to` query in a call's bracket argument as
+/// [`substitute_function`] does: a query over the copy's own element
+/// (`conforms_to(Self.Ts[i], Deinitable)` in a `comptime for`) closes only
+/// under the copy's bindings.
 pub(super) fn substitute_blocks_metadata(
     block: &mut MirBlock,
     bindings: &Bindings,
+    conforms: &ConformsAnswer<'_>,
 ) -> Result<(), MonoError> {
     walk_blocks_mut(
         &mut Substitution {
             bindings,
-            conforms: None,
+            conforms: Some(conforms),
         },
         block,
     )

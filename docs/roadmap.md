@@ -164,6 +164,17 @@ slice.
     `Bindings::erase_origins` (`mono.rs`) does for struct arguments.
   - Probe: the fixture above with `MOJITO_PRE_ELABORATION=0`
     (`scripts/focused` reports it).
+  - Probe: since R2197 these stop at the same collision with the pipeline
+    off, where they stopped earlier before: `comptime_for_borrowing_iterator`,
+    `collection_display_default`, `comptime_collections`,
+    `comptime_for_display_binding`, `comptime_for_display_over_binder`,
+    `container_hashable`, `ctfe_module_display_constant_requests`,
+    `display_argument_built_at_call_setup`,
+    `display_element_read_at_construction`,
+    `generic_display_argument_infers_parameter`, `iterator_bounds`,
+    `len_library_overloads`, `template_method_bound_display_argument`,
+    and `template_method_variadic_initializer` in `assets/ok/`, and
+    `assets/extensions/ok/container_owning_family_apis.mojo`.
   - Found while landing R2780 (2026-12-03).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -1763,19 +1774,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - `return c^` from a local moves once at both.
   - Found while landing R1017 (2026-10-16).
   - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R739 A Tuple display over a dying copy runs one move initializer
-  where the pin runs two**
-
-  Problem: `(M(copy=b), 3)` at `b`'s last use prints `t 1002`, where the
-  pin prints `t 2002`.
-  - `(b^, 3)` matches the pin at `t 1002`.
-  - Tuple's initializer stores its pack whole without element move
-    initializers (R2197), and a display element is not a forwarded
-    argument.
-  - Found while landing R730 (2026-10-13).
-  - Depends on R2197.
   - Model: Opus, Not Planned.
 
 - [ ] **R732 A `@fieldwise_init` construction stores its `var` arguments
@@ -10743,79 +10741,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2197 An owned heterogeneous collector is the tuple of its
-  elements' values, where upstream's is an owned `VariadicPack` of their
-  references**
-
-  `var *args: *Ts` binds `TyKind::VariadicPack(*Ts)` in its body, which
-  `native::mono::substitute_ty` rewrites to the `Tuple` of the bound
-  elements, and the call builds a `tuple.make` of the moved values, where
-  the pin types it `VariadicPack[..., is_owned=True, *Ts]` over slots the
-  call moves each argument into.
-  - Probe: concrete MIR's `tuple.make`, still pending in `mir/core.rs`:
-    365 in R2731's 165-fixture census, every one `Tuple`-typed, from tuple
-    displays (`Tuple.__init__(var *args)`), empty owned packs
-    (`assets/ok/os_path_functions.mojo`), and `sroa`'s collector rule,
-    which writes one after elaboration too. The row goes with this entry.
-  - Lever: `variadic_collector_type`'s owned arms return
-    `bound_variadic_pack_type(.., true)` and `variadic_pack_type(.., true)`.
-    `build_collector`'s owned branch (`call_defaults.rs`) builds through
-    `build_variadic_pack` with every element a `ListElement::Value` slot
-    it marks destroyed, as an owned `VariadicList` does.
-  - `Tuple.__init__(var *args)` must take upstream's body in the same
-    change, since `__RuntimeTuple(*args^)` no longer packages: mark
-    `self.storage` initialized, `def init_elt[idx: Int](var elt:
-    Self.Ts[idx]) {mut self}` writing `Pointer(to=self[idx])
-    .unsafe_write(elt^)`, then `args^.consume_elements(init_elt)`.
-  - A forwarded owned pack whose callee's element trait differs
-    (`Tuple(*args^)` from `*Ts: Movable & Deinitable` into `*Ts:
-    Movable`) fails verification after inlining ("binding of
-    VariadicPack[Movable & Deinitable, ...] to a slot of type
-    VariadicPack[Movable, ...]"). Convert it at the call: in
-    `build_collector`'s spread case, bind the moved pack to a slot, load its
-    `_value`, mark the slot destroyed, and `struct.create` the callee's
-    type. The moved register is untyped there; take its type from the
-    `var.use`'s slot.
-  - With that conversion, the 60 fixtures that build or forward an owned
-    pack or construct a `Tuple` kept their output on the VM. The
-    upstream-shaped `Tuple.__init__`'s `Pointer(to=self[idx])` writes
-    store each element, pointers included, on both backends.
-  - `VariadicPack.__deinit__` then destroys the elements last to first.
-  - The elaborator's `pack_storage_length` (`mono/specializer.rs`), which
-    folds the stand-in's `__len__` to its count, goes too: `len(args)`
-    calls the owned `VariadicPack`'s declared `__len__`.
-    Probe: `pack_template_served.mojo` and
-    `pack_drop_names_element_destructors.mojo` keep their output.
-  - Probe: `owned_pack_destroyed_in_reverse.mojo`,
-    `pack_constructor_spread_served.mojo`, `pack_struct_getitem.mojo`,
-    `tuple_one_element.mojo`, and `tuple_move_runs_element_moves.mojo`
-    keep their output on both backends.
-  - Probe: `var t = (M(20), 3)` and `Tuple(k^, 3)` print one `move` per
-    element, as the pin does.
-  - Probe: `get_loaded_kgen_pack()` on an owned pack (`def f[*Ts:
-    Movable](var *args: *Ts)`) runs, as the pin's does: it is the owned
-    `VariadicPack`'s declared member, which the tuple stand-in lacks.
-  - Probe: once a pack's drop runs `__deinit__`, an empty pack must still
-    inline it: `scaled[2]()` over `def scaled[n: Int, *Us: Writable &
-    Movable](var *extra: *Us)` and `take()` print as the pin.
-  - Side probe: the pin destroys the pack in `take(n^)` over `def
-    take[*Ts: Writable & Movable](var *a: *Ts): print("in take", a[0])`
-    before the print (`del 10`, `in take M10`); Mojito prints the
-    reverse.
-  - Probe: `def held[*Ts: Writable & Movable](var *args: *Ts): ref r =
-    args[0]; print("before"); print(r)` over two moved `Noisy` prints
-    `before`, `Noisy(1)`, `del 2`, `del 1` here; the pin ends `args` at
-    the subscript and prints `del 2`, `del 1`, `before`, `Noisy(1)`. The
-    owned arms must pass `OriginParamId::pack_binder()` to the pack type,
-    so `r` names the pack origin rather than `args`.
-  - Absorbs R2025, the `Tuple.__init__` body, which cannot land apart
-    from the flip.
-  - Split from R1927 (2026-11-14), which landed the closure witness's
-    owned-argument forwarding and the instance symbol's erasure of
-    origins inside a value argument.
-  - Depends on R2196.
-  - Model: Fable, Not Planned.
-
 - [ ] **R2198 The owned collector's tuple stand-in outlives R2197**
 
   Once an owned collector is an owned `VariadicPack`, the code that made it
@@ -10831,6 +10756,11 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     and `Tuple(_)` admissions.
   - The `__RuntimeTuple(*args^)` spread arm (`lower_expr/expr_call.rs`)
     and `Checker::infer_unbound_pack_construction` go.
+  - That arm is the last producer of `tuple.make`, which concrete MIR no
+    longer admits: with it gone, remove `MirInstr::MakeTuple`, its VM and
+    Pliron arms, and its text form (bump the MIR text version), and
+    rewrite the `tuple.make` lines of the `inline-parametric` and
+    `elaborate-drops` pass cases as `struct.create`.
   - Audit the remaining owned-collector cases of `TyKind::VariadicPack`
     (checker indexing and iteration, `mir/facts.rs`'s `VariadicStorage`,
     `mono/spread.rs`, `mono/infer.rs`). If `VariadicStorage` loses its last

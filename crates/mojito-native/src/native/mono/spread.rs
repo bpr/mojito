@@ -5,7 +5,7 @@
 //! intrinsic call (upstream's loaded `!kgen.pack` operand) takes the bound
 //! pack's elements instead. A value pack
 //! spread into a bracket (`f[*vs]()`) retires once the call names its
-//! instance. The collector a call builds (`tuple.make`, wrapped in a
+//! instance. The collector a call builds (a `VariadicPack`, or a
 //! homogeneous collector's `VariadicList`) stays the one operand it passes.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
@@ -109,7 +109,7 @@ fn expand_in_block(block: &mut MirBlock, tables: &mut SpreadTables<'_>) -> Resul
             Some(TyKind::Tuple(elements))
                 if matches!(&block.instrs[index], MirInstr::CallLlvmIntrinsic { .. })
                     && read.is_none_or(|read| {
-                        !matches!(block.instrs[read], MirInstr::MakeTuple { .. })
+                        literal_tuple(&block.instrs[read], tables.reg_types).is_none()
                             && collector_read(&block.instrs[read], pack, tables.var_tys).is_none()
                     }) =>
             {
@@ -131,9 +131,9 @@ fn expand_in_block(block: &mut MirBlock, tables: &mut SpreadTables<'_>) -> Resul
         // (`VariadicPack`'s expanded `kgen.struct.load_indirect`)
         // passes them.
         if matches!(&block.instrs[index], MirInstr::CallLlvmIntrinsic { .. })
-            && let MirInstr::MakeTuple { elems, .. } = &block.instrs[read]
+            && let Some(elems) = literal_tuple(&block.instrs[read], tables.reg_types)
         {
-            let elems = elems.clone();
+            let elems = elems.to_vec();
             let call = spread_operands(&mut block.instrs[index])
                 .expect("the spread call was matched above");
             call.args.splice(position..=position, elems);
@@ -144,7 +144,7 @@ fn expand_in_block(block: &mut MirBlock, tables: &mut SpreadTables<'_>) -> Resul
         // The collector the call builds is the one operand it passes, as
         // is a homogeneous collector's `VariadicList` and a forwarded
         // `VariadicPack`.
-        if matches!(block.instrs[read], MirInstr::MakeTuple { .. })
+        if literal_tuple(&block.instrs[read], tables.reg_types).is_some()
             || tables.reg_types.get(&pack.0).is_some_and(|ty| {
                 mojito_types::types::variadic_list_element(ty).is_some()
                     || mojito_types::types::variadic_pack_owned(ty).is_some()
@@ -277,8 +277,8 @@ const fn spread_operands(instruction: &mut MirInstr) -> Option<SpreadOperands<'_
 /// Expand each `kgen.struct.load_indirect` of `blocks` over a bound
 /// literal struct of `!kgen.pointer`s into a load through each pointer
 /// (its `struct.extract`, converted to a `!lit.ref`, then `ref.read`)
-/// and the `tuple.make` of the values, as upstream's LLVM lowering loads
-/// each pointer.
+/// and the `struct.create` of the values' literal struct, as upstream's
+/// LLVM lowering loads each pointer.
 fn expand_load_indirect(block: &mut MirBlock, tables: &mut SpreadTables<'_>) {
     let mut index = 0;
     while index < block.instrs.len() {
@@ -336,10 +336,9 @@ fn expand_load_indirect(block: &mut MirBlock, tables: &mut SpreadTables<'_>) {
             });
             values.push(value);
         }
-        reads.push(MirInstr::MakeTuple {
+        reads.push(MirInstr::MakeStruct {
             dest,
-            elems: values,
-            element_types: Some(elements),
+            fields: values,
         });
         let inserted = reads.len();
         block.instrs.splice(index..=index, reads);
@@ -379,13 +378,29 @@ fn element_constant(element_index: usize) -> Const {
     Const::Int(i64::try_from(element_index).expect("a pack's arity fits an Int"))
 }
 
+/// The elements `instruction` gathers when it is the `struct.create` of a
+/// literal struct of values (a `TyKind::Tuple`), upstream's
+/// `kgen.struct.create`.
+fn literal_tuple<'i>(instruction: &'i MirInstr, reg_types: &HashMap<u32, Ty>) -> Option<&'i [Reg]> {
+    match instruction {
+        MirInstr::MakeStruct { dest, fields }
+            if reg_types
+                .get(&dest.0)
+                .is_some_and(|ty| matches!(ty.kind(), TyKind::Tuple(_))) =>
+        {
+            Some(fields)
+        }
+        _ => None,
+    }
+}
+
 fn defines(instruction: &MirInstr, register: Reg) -> bool {
     matches!(
         instruction,
         MirInstr::LoadPlace { dest, .. }
             | MirInstr::MovePlace { dest, .. }
             | MirInstr::UseVar { dest, .. }
-            | MirInstr::MakeTuple { dest, .. }
+            | MirInstr::MakeStruct { dest, .. }
             if *dest == register
     )
 }

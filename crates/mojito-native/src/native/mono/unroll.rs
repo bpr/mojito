@@ -398,7 +398,10 @@ impl Specializer<'_> {
                 reg_types: tables.reg_types,
             },
         )?;
-        substitute_blocks_metadata(blocks, iteration)?;
+        let conforms = |subject: &ParamExpr, trait_name: &str| {
+            self.subject_conforms(subject, trait_name, iteration)
+        };
+        substitute_blocks_metadata(blocks, iteration, &conforms)?;
         self.answer_param_constants(
             template,
             blocks,

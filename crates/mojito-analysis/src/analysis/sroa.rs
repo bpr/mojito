@@ -30,9 +30,10 @@
 //! A heterogeneous collector slot (upstream's loaded `!kgen.pack`) of
 //! trivially register-passable elements splits too, one slot per element,
 //! its places' `ConstIndex` steps naming them, when every whole store
-//! stores a `tuple.make` and no pack spread reads it whole: the store
-//! becomes one `var.store` per element of the `tuple.make`, which goes once
-//! nothing else reads it, and a whole read rebuilds the `tuple.make`. So a
+//! stores the `struct.create` of its literal struct and no pack spread
+//! reads it whole: the store becomes one `var.store` per element of the
+//! `struct.create`, which goes once nothing else reads it, and a whole read
+//! rebuilds the `struct.create`. So a
 //! constant passed through an `llvm_intrinsic` pack folds to the immediate
 //! LLVM translation requires, as upstream's canonicalization extracts it
 //! from the promoted pack.
@@ -116,7 +117,7 @@ pub fn sroa(_name: &str, function: &mut MirFunction, declarations: &MirDeclarati
             retired.insert(var);
         }
         let mut blocks = std::mem::take(&mut function.body);
-        let makes = tuple_makes(&blocks);
+        let makes = tuple_creates(&blocks, &function.reg_types);
         let mut splitter = Splitter {
             split,
             makes,
@@ -132,7 +133,7 @@ pub fn sroa(_name: &str, function: &mut MirFunction, declarations: &MirDeclarati
                 .into_iter()
                 .filter(|reg| reads.get(*reg as usize) == Some(&0))
                 .collect();
-            remove_tuple_makes(&mut blocks, &dead);
+            remove_tuple_creates(&mut blocks, &dead);
             function.reg_types.retain(|reg, _| !dead.contains(reg));
         }
         function.body = blocks;
@@ -376,7 +377,7 @@ fn unkept_census(
         .filter(|var| is_collector(function, *var))
         .collect();
     if !collectors.is_empty() {
-        let makes = tuple_makes(&function.body);
+        let makes = tuple_creates(&function.body, &function.reg_types);
         let mut spread = HashSet::new();
         spread_packs(&function.body, &mut spread);
         for var in collectors {
@@ -614,32 +615,38 @@ fn spread_packs(block: &MirBlock, packs: &mut HashSet<u32>) {
     }
 }
 
-/// Remove each `tuple.make` in `blocks` and the regions they hold whose
-/// register is one of `dead`.
-fn remove_tuple_makes(block: &mut MirBlock, dead: &HashSet<u32>) {
+/// Remove each `struct.create` in `blocks` and the regions they hold
+/// whose register is one of `dead`, a collector's literal struct
+/// ([`tuple_creates`]).
+fn remove_tuple_creates(block: &mut MirBlock, dead: &HashSet<u32>) {
     if dead.is_empty() {
         return;
     }
     block.instrs.retain(
-        |instruction| !matches!(instruction, MirInstr::MakeTuple { dest, .. } if dead.contains(&dest.0)),
+        |instruction| !matches!(instruction, MirInstr::MakeStruct { dest, .. } if dead.contains(&dest.0)),
     );
     for instruction in &mut block.instrs {
         for region in instruction_regions_mut(instruction) {
-            remove_tuple_makes(region, dead);
+            remove_tuple_creates(region, dead);
         }
     }
 }
 
-/// The elements of each register a `tuple.make` in `blocks` or the
-/// regions they hold defines, by register number.
-fn tuple_makes(block: &MirBlock) -> HashMap<u32, Vec<Reg>> {
+/// The elements of each register the `struct.create` of a literal struct
+/// of values (a `TyKind::Tuple`, upstream's `kgen.struct.create`) in
+/// `blocks` or the regions they hold defines, by register number.
+fn tuple_creates(block: &MirBlock, reg_types: &HashMap<u32, Ty>) -> HashMap<u32, Vec<Reg>> {
     let mut makes = HashMap::new();
     for instruction in &block.instrs {
         for region in instruction_regions(instruction) {
-            makes.extend(tuple_makes(region));
+            makes.extend(tuple_creates(region, reg_types));
         }
-        if let MirInstr::MakeTuple { dest, elems, .. } = instruction {
-            makes.insert(dest.0, elems.clone());
+        if let MirInstr::MakeStruct { dest, fields } = instruction
+            && reg_types
+                .get(&dest.0)
+                .is_some_and(|ty| matches!(ty.kind(), TyKind::Tuple(_)))
+        {
+            makes.insert(dest.0, fields.clone());
         }
     }
     makes
@@ -684,11 +691,11 @@ fn whole_mention(instruction: &MirInstr) -> Option<(VarId, Whole)> {
 /// One round's rewrite: each mention of a split slot becomes its fields'.
 struct Splitter<'a> {
     split: HashMap<VarId, Rc<[FieldSlot]>>,
-    /// The elements of each `tuple.make` register, which a split
-    /// collector's whole store stores per element.
+    /// The elements of each collector `struct.create` register, which a
+    /// split collector's whole store stores per element.
     makes: HashMap<u32, Vec<Reg>>,
-    /// The `tuple.make` registers split collectors' whole stores stored,
-    /// whose `tuple.make` goes once nothing else reads it, so each element
+    /// The collector `struct.create` registers split collectors' whole
+    /// stores stored, whose `struct.create` goes once nothing else reads it, so each element
     /// register is read by its own store alone, as `mem-2-reg` requires.
     stored: HashSet<u32>,
     /// The function, its blocks taken out.
@@ -717,7 +724,7 @@ impl Splitter<'_> {
 
     /// The per-field instructions of the whole mention `whole` of a slot
     /// split into `fields`, pushed onto `out`. A `collector` slot stores
-    /// the elements its `tuple.make` built and rebuilds a whole read with
+    /// the elements its `struct.create` built and rebuilds a whole read with
     /// one.
     fn expand(
         &mut self,
@@ -778,17 +785,9 @@ impl Splitter<'_> {
                         value
                     })
                     .collect();
-                out.push(if collector {
-                    MirInstr::MakeTuple {
-                        dest,
-                        elems: values,
-                        element_types: Some(fields.iter().map(|field| field.ty.clone()).collect()),
-                    }
-                } else {
-                    MirInstr::MakeStruct {
-                        dest,
-                        fields: values,
-                    }
+                out.push(MirInstr::MakeStruct {
+                    dest,
+                    fields: values,
                 });
             }
             Whole::Declare => out.extend(

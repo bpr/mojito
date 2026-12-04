@@ -31,7 +31,7 @@ artifact {
             instructions: [
               const { dest: %r0, value: value(ct_simd { dtype: int64, lanes: [lane_int(4)] }) },
               const { dest: %r1, value: value(ct_simd { dtype: int32, lanes: [lane_int(0), lane_int(1), lane_int(2), lane_int(3), lane_int(4), lane_int(5), lane_int(6), lane_int(7)] }) },
-              tuple.make { dest: %r2, elems: [%r1, %r0], element_types: present([simd { dtype: int32, width: 8 }, simd { dtype: int64, width: 1 }]) },
+              struct.create { dest: %r2, fields: [%r1, %r0] },
               var.store { var: $v0, src: %r2, binding_type: present(tuple([simd { dtype: int32, width: 8 }, simd { dtype: int64, width: 1 }])), in_place: false },
               var.use { dest: %r3, var: $v0, mode: copy },
               var.store { var: $v1, src: %r3, binding_type: present(tuple([simd { dtype: int32, width: 8 }, simd { dtype: int64, width: 1 }])), in_place: false },

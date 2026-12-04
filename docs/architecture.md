@@ -1519,10 +1519,12 @@ construction in each unrolled copy. A type pack crosses the waist the same way: 
 pack-keyed `def` keeps its body, as upstream's does
 (`is_specializable_declaration` never names one, so no type-pack `def` is
 cloned); the checker
-types a `read` collector (`*args: *Ts`) as the bundled `VariadicPack`
-(`mojito_types::types::variadic_pack_type`, over its `!lit.ref.pack` field
-`TyKind::LitRefPack`), and an owned one (`var *args: *Ts`) as the
-compiler's `TyKind::VariadicPack` of the symbolic pack, each `args[i]` the
+types a heterogeneous collector (`*args: *Ts`) as the bundled
+`VariadicPack` (`mojito_types::types::variadic_pack_type`, over its
+`!lit.ref.pack` field `TyKind::LitRefPack`), owned for a `var *args: *Ts`
+(`is_owned=True`), whose call moves each argument into a slot the pack
+takes over and whose `__deinit__` destroys the elements last to first,
+each `args[i]` the
 dependent `Ts[i]` (`ParamKind::ListGet`; the nominal pack's
 `__getitem_param__`), and the pack's length — `args.__len__()`,
 `Ts.length`, `len(Ts)`, as the pin reads them at compile time — a
@@ -7869,9 +7871,9 @@ it, as upstream destroys in descending discovery order. Struct destruction runs:
 A `Tuple` destroys its elements left-to-right through its declared
 `__deinit__`, a `comptime for` of `unsafe_deinit_pointee`, as upstream's;
 its `storage` field is trivially destructible, so the field's `DropPlace`
-in a `deinit self` body destroys nothing. An owning `var *args` collector — the slot
-`MirFunctionDeclaration::owned_pack_slot` names — drops them last to first,
-matching current Mojo's pack lifecycle, in the VM and natively. Public
+in a `deinit self` body destroys nothing. An owning `var *args` collector, an
+owned `VariadicPack`, drops them last to first through its declared
+`__deinit__`, as upstream's does, in the VM and natively. Public
 collections, including `Tuple`, are nominal structs and follow the ordinary
 declaration order for fields; their library destructors own any
 element-specific teardown. A `deinit` parameter's fields die in the one drop
@@ -9880,8 +9882,10 @@ effects (`Effects`: pure, `READS`, `WRITES`, `MAY_TRAP`, `CALLS`, by an
 (`Typing`).
 
 `PENDING_OPS` lists what concrete MIR still carries though upstream's does
-not: today only `tuple.make`, the owned heterogeneous collector. Each row
-names the roadmap entry that removes it. A literal struct's element read is
+not, each row naming the roadmap entry that removes it; it is empty. An
+owned heterogeneous collector is upstream's owned `VariadicPack`, and every
+literal struct of values (a `Tuple`'s storage, a source location's) is a
+`struct.create`, so no `tuple.make` reaches concrete MIR. A literal struct's element read is
 the core `struct.extract` (upstream's `kgen.struct.extract`) and its
 construction `struct.create`, so `lit.ref.pack.create` and a storage
 `index.get` are in neither list.
@@ -9909,10 +9913,8 @@ digits) are `external_call`s, and `len`, `range`, `abs`, `min`, `max`,
 and `input` are library functions with no checker builtin beside them.
 It refuses a `call.method` with no resolved method, or one naming no
 program function, too, so neither backend answers a method by name: a
-`Tuple`'s `__len__(self)` is upstream's `Self.__len__()`, and the
-elaborator folds a `__len__` on an owned collector's specialized pack
-storage, the stand-in for upstream's owned `VariadicPack` (R2197), to its
-element count (`pack_storage_length`). The passes that ask what an op
+`Tuple`'s `__len__(self)` is upstream's `Self.__len__()`, as an owned
+`VariadicPack`'s is. The passes that ask what an op
 does to memory read `mir::core::effects`: `cse::free_of_effects`,
 `hoist-trivial-invariants`' speculatability, and `copy_calls::writes_nothing`.
 So `struct.create`, as upstream's `kgen.struct.create`, is pure: `cse`
