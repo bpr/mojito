@@ -8987,17 +8987,20 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   which `runtime::materialize_literal` and `runtime::simd_from_values` call;
   a `UInt` or SIMD result is a `Const::Value`, upstream's
   `kgen.param.constant` over a typed attribute. The operator fold is
-  `param_expr::fold`, the one compile-time folder. Over SIMD lanes it
-  computes by the VM's own lane rule (`ct::{int_lane_binop,
-  float_lane_binop, lane_compare, bool_lane_binop}`, which `simd_binop`
-  calls), as upstream's `pop` ops fold their `#pop.simd` attributes: a
-  literal or a one-lane operand splats, an integer lane's zero divisor
-  gives a zero lane, a narrow float lane rounds once, and a comparison
-  folds to a `bool` mask. It folds nothing where that folder and the VM
-  could disagree (a zero scalar divisor, a scalar shift of 64 or more, a
-  lane shift outside the lane width, an overflowing `**`, a NaN or
-  infinite scalar comparison, `Float64` `//`, `%`, and `**`, float-lane
-  `//`, `%`, and `**`, `Bool` operators but `==` and `!=`).
+  `param_expr::fold`, the one compile-time folder, for an operator over
+  two numeric literals (the literal parameter expression it stands for). A
+  `binary`, `unary`, or `simd.cast` over constant lanes folds by the
+  evaluator the core table names for it (`mir::core::Evaluator`):
+  `mlir::{binary_lane, unary_lane, cast_lane}`, which the VM's
+  `apply_infix`, `simd_binop`, `apply_prefix`, and `simd_cast` call too,
+  as upstream's folder is its interpreter's semantics. It folds nothing
+  where the evaluator computes no lane (a zero integer divisor, `**`, an
+  operator the lanes do not take), so the run-time op stays and traps
+  there. `param_expr::fold` computes a machine scalar's or a SIMD lane's
+  operator dunder by the same evaluator, adding what the dunder adds
+  around its `pop` op: an integer `//` or `%` by zero is the zero lane
+  `SIMD.__floordiv__` selects, a shift outside the lane is refused, and a
+  float `%` does not fold.
   The rewrite replaces each instruction that folds over the final lattice
   by a `const` of the same register, which keeps its type and span, through
   the replacement `canonicalize` shares (`analysis/fold.rs`), and

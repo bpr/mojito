@@ -9,10 +9,8 @@ use std::cmp::Ordering;
 use std::fmt;
 
 use mojito_ast::ast::{Dtype, InfixOp, PrefixOp};
-use mojito_types::ct::{
-    CtLane, CtValue, ScalarConversion, bool_lane_binop, convert_lane, float_lane_binop,
-    int_lane_binop, lane_compare, wrap_lane,
-};
+use mojito_types::ct::{CtLane, CtValue, ScalarConversion, convert_lane, wrap_lane};
+use mojito_types::mlir::{Lane, LaneFault, binary_lane, cast_lane, unary_lane};
 use mojito_types::types::{ScalarKind, Ty};
 
 /// A runtime value produced by evaluating an expression.
@@ -177,6 +175,51 @@ impl SimdLanes {
             Self::Float(v) => v.len(),
             Self::Bool(v) => v.len(),
         }
+    }
+
+    /// Every lane, as the pure core ops' evaluators read it.
+    pub fn lanes(&self) -> Vec<Lane> {
+        match self {
+            Self::Int(v) => v.iter().copied().map(Lane::Int).collect(),
+            Self::Float(v) => v.iter().copied().map(Lane::Float).collect(),
+            Self::Bool(v) => v.iter().copied().map(Lane::Bool).collect(),
+        }
+    }
+
+    /// The lanes of `dtype` an evaluator computed, or `None` when a lane is
+    /// not of the dtype's kind.
+    pub fn of_lanes(dtype: Dtype, lanes: Vec<Lane>) -> Option<Self> {
+        Some(if dtype == Dtype::Bool {
+            Self::Bool(
+                lanes
+                    .into_iter()
+                    .map(|lane| match lane {
+                        Lane::Bool(b) => Some(b),
+                        _ => None,
+                    })
+                    .collect::<Option<_>>()?,
+            )
+        } else if dtype.is_float() {
+            Self::Float(
+                lanes
+                    .into_iter()
+                    .map(|lane| match lane {
+                        Lane::Float(x) => Some(x),
+                        _ => None,
+                    })
+                    .collect::<Option<_>>()?,
+            )
+        } else {
+            Self::Int(
+                lanes
+                    .into_iter()
+                    .map(|lane| match lane {
+                        Lane::Int(n) => Some(n),
+                        _ => None,
+                    })
+                    .collect::<Option<_>>()?,
+            )
+        })
     }
 }
 
@@ -622,100 +665,62 @@ pub fn simd_bitcast(target: Dtype, width: usize, value: &Value) -> Result<Value,
     Ok(simd_value(target, lanes))
 }
 
-/// Apply a unary operator to an already-evaluated operand for VM execution and
-/// VM-backed compile-time evaluation.
-pub fn apply_prefix(op: PrefixOp, value: Value) -> Result<Value, RuntimeError> {
-    match (op, value) {
-        (PrefixOp::Neg, Value::Int(n)) => Ok(Value::Int(n.wrapping_neg())),
-        (PrefixOp::Neg, Value::Float64(x)) => Ok(Value::Float64(-x)),
-        (PrefixOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
-        // A `Bool` is held as its `!kgen.scalar<bool>` storage, a one-lane
-        // `bool` vector, which `Bool(x)` of a struct returns.
-        (
-            PrefixOp::Not,
-            Value::Simd {
-                dtype: Dtype::Bool,
-                lanes: SimdLanes::Bool(bits),
-            },
-        ) if bits.len() == 1 => Ok(Value::Bool(!bits[0])),
-        // Bitwise inversion: logical on `Bool`.
-        (PrefixOp::Invert, Value::Bool(b)) => Ok(Value::Bool(!b)),
-        (
-            PrefixOp::Invert,
-            Value::Simd {
-                dtype,
-                lanes: SimdLanes::Bool(v),
-            },
-        ) => Ok(simd_value(
-            dtype,
-            SimdLanes::Bool(v.into_iter().map(|x| !x).collect()),
-        )),
-        // Elementwise negation wraps integer lanes at the element width;
-        // float lanes negate exactly (a sign flip never re-rounds).
-        (PrefixOp::Neg, Value::Simd { dtype, lanes }) => match lanes {
-            SimdLanes::Int(v) => Ok(simd_value(
-                dtype,
-                SimdLanes::Int(
-                    v.into_iter()
-                        .map(|x| wrap_lane(dtype, x.wrapping_neg()))
-                        .collect(),
-                ),
-            )),
-            SimdLanes::Float(v) => Ok(simd_value(
-                dtype,
-                SimdLanes::Float(v.into_iter().map(|x| -x).collect()),
-            )),
-            SimdLanes::Bool(_) => Err(RuntimeError::TypeError(
-                "cannot negate a bool SIMD mask".to_string(),
-            )),
-        },
-        (PrefixOp::Pos, v) => Err(RuntimeError::TypeError(format!(
-            "unary '+' over {} is its `__pos__` call",
-            type_name(&v)
-        ))),
-        (PrefixOp::Neg, v) => Err(RuntimeError::TypeError(format!(
-            "cannot negate {}",
-            type_name(&v)
-        ))),
-        (PrefixOp::Not, v) => Err(RuntimeError::TypeError(format!(
-            "'not' requires Bool, got {}",
-            type_name(&v)
-        ))),
-        (PrefixOp::Invert, v) => Err(RuntimeError::TypeError(format!(
-            "cannot invert {}",
-            type_name(&v)
-        ))),
-    }
+/// The `unary` op `op` over lanes of one scalar or SIMD storage type, or
+/// `Bool`, each lane by its evaluator ([`unary_lane`]).
+pub fn apply_prefix(op: PrefixOp, value: &Value) -> Result<Value, RuntimeError> {
+    let undefined = || {
+        RuntimeError::TypeError(format!(
+            "unary '{op:?}' is not defined for {}",
+            type_name(value)
+        ))
+    };
+    // A `Bool` is held as its `!kgen.scalar<bool>` storage, a one-lane
+    // `bool` vector, which `Bool(x)` of a struct returns.
+    let held_vector = match value {
+        Value::Simd {
+            dtype: Dtype::Bool,
+            lanes,
+        } if op == PrefixOp::Not && lanes.width() == 1 => false,
+        held => matches!(held, Value::Simd { .. }),
+    };
+    let (dtype, lanes) = simd_parts(value).ok_or_else(undefined)?;
+    let lanes = lanes
+        .lanes()
+        .into_iter()
+        .map(|lane| unary_lane(op, dtype, lane).map_err(|fault| lane_fault(fault, &undefined)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let lanes = SimdLanes::of_lanes(dtype, lanes).ok_or_else(undefined)?;
+    Ok(if held_vector {
+        Value::Simd { dtype, lanes }
+    } else {
+        simd_value(dtype, lanes)
+    })
 }
 
 /// The `binary` op `op` over lanes of one scalar or SIMD storage type, or
-/// `Bool`, the operands concrete verification admits.
+/// `Bool`, the operands concrete verification admits, each lane by its
+/// evaluator ([`binary_lane`]).
 pub fn apply_infix(op: InfixOp, l: &Value, r: &Value) -> Result<Value, RuntimeError> {
     if matches!(l, Value::Simd { .. }) || matches!(r, Value::Simd { .. }) {
         return simd_binop(op, l, r);
     }
-    if let (Some(a), Some(b)) = (as_num(l), as_num(r)) {
-        return numeric_op(op, a, b);
-    }
-    // `Bool`'s equality, its `Comparable` order, `False` before `True`,
-    // and its bitwise ops.
-    match (op, l, r) {
-        (InfixOp::Eq, Value::Bool(a), Value::Bool(b)) => Ok(Value::Bool(a == b)),
-        (InfixOp::Ne, Value::Bool(a), Value::Bool(b)) => Ok(Value::Bool(a != b)),
-        (InfixOp::Lt, Value::Bool(a), Value::Bool(b)) => Ok(Value::Bool(a < b)),
-        (InfixOp::Le, Value::Bool(a), Value::Bool(b)) => Ok(Value::Bool(a <= b)),
-        (InfixOp::Gt, Value::Bool(a), Value::Bool(b)) => Ok(Value::Bool(a > b)),
-        (InfixOp::Ge, Value::Bool(a), Value::Bool(b)) => Ok(Value::Bool(a >= b)),
-        (InfixOp::BitAnd, Value::Bool(a), Value::Bool(b)) => Ok(Value::Bool(a & b)),
-        (InfixOp::BitOr, Value::Bool(a), Value::Bool(b)) => Ok(Value::Bool(a | b)),
-        (InfixOp::BitXor, Value::Bool(a), Value::Bool(b)) => Ok(Value::Bool(a ^ b)),
-        _ => Err(RuntimeError::TypeError(format!(
+    let undefined = || {
+        RuntimeError::TypeError(format!(
             "operator {:?} is not defined for {} and {}",
             op,
             type_name(l),
             type_name(r)
-        ))),
+        ))
+    };
+    let ((dtype, xs), (other, ys)) = (
+        host_scalar_parts(l).ok_or_else(undefined)?,
+        host_scalar_parts(r).ok_or_else(undefined)?,
+    );
+    if dtype != other {
+        return Err(undefined());
     }
+    let lanes = binary_lanes(op, dtype, xs.lanes(), ys.lanes(), &undefined)?;
+    Ok(simd_value(lanes.0, lanes.1))
 }
 
 /// A `Value` used as an index, requiring it to be an `Int`.
@@ -1017,14 +1022,12 @@ pub fn set_value_lane(
     Some(set_simd_lane(dtype, &mut lanes, i, value).map(|()| *target = simd_value(dtype, lanes)))
 }
 
-/// Apply an elementwise SIMD operator.
+/// The `binary` op `op` over SIMD values, each lane by its evaluator
+/// ([`binary_lane`]).
 ///
 /// One operand may be a scalar that splats to the other's dtype and width.
-/// Integer arithmetic is bit-accurate; `float32` rounds each result to single
-/// precision. Comparisons yield a `bool` mask. (The checker guarantees
-/// dtype/width agreement and operator validity.)
+/// Comparisons yield a `bool` mask.
 pub fn simd_binop(op: InfixOp, l: &Value, r: &Value) -> Result<Value, RuntimeError> {
-    use InfixOp::{Eq, Ge, Gt, Le, Lt, Ne};
     // The result takes the wider operand's width: a width-1 SIMD operand (a
     // `Int32`-typed scalar) splats exactly like a bare scalar.
     let (dtype, width) = match (simd_shape(l), simd_shape(r)) {
@@ -1036,80 +1039,33 @@ pub fn simd_binop(op: InfixOp, l: &Value, r: &Value) -> Result<Value, RuntimeErr
             ));
         }
     };
-    let is_cmp = matches!(op, Eq | Ne | Lt | Gt | Le | Ge);
-    match dtype {
-        Dtype::Bool => {
-            let xs = to_bool_lanes(l, width)?;
-            let ys = to_bool_lanes(r, width)?;
-            let out: Vec<bool> = xs
-                .iter()
-                .zip(&ys)
-                // Only the `SIMD.lt`/`le`/`gt`/`ge` methods reach the ordered
-                // comparisons: the checker rejects the infix operators, and
-                // every other operator on bool lanes.
-                .map(|(a, b)| bool_lane_binop(op, *a, *b).unwrap_or(false))
-                .collect();
-            Ok(Value::Simd {
-                dtype: Dtype::Bool,
-                lanes: SimdLanes::Bool(out),
-            })
-        }
-        d if d.is_float() => {
-            let xs = to_float_lanes(l, dtype, width)?;
-            let ys = to_float_lanes(r, dtype, width)?;
-            if is_cmp {
-                let out = xs
-                    .iter()
-                    .zip(&ys)
-                    .map(|(a, b)| lane_compare(op, *a, *b).unwrap_or(false))
-                    .collect();
-                Ok(Value::Simd {
-                    dtype: Dtype::Bool,
-                    lanes: SimdLanes::Bool(out),
-                })
-            } else {
-                let out: Vec<f64> = xs
-                    .iter()
-                    .zip(&ys)
-                    .map(|(a, b)| float_lane_binop(op, dtype, *a, *b).unwrap_or(0.0))
-                    .collect();
-                Ok(Value::Simd {
-                    dtype,
-                    lanes: SimdLanes::Float(out),
-                })
-            }
-        }
-        d => {
-            let xs = to_int_lanes(l, d, width)?;
-            let ys = to_int_lanes(r, d, width)?;
-            if is_cmp {
-                let out = xs
-                    .iter()
-                    .zip(&ys)
-                    .map(|(a, b)| lane_compare(op, *a, *b).unwrap_or(false))
-                    .collect();
-                Ok(Value::Simd {
-                    dtype: Dtype::Bool,
-                    lanes: SimdLanes::Bool(out),
-                })
-            } else {
-                if op == InfixOp::Div && ys.contains(&0) {
-                    return Err(RuntimeError::TypeError(
-                        "integer division or modulo by zero".to_string(),
-                    ));
-                }
-                let out: Vec<i128> = xs
-                    .iter()
-                    .zip(&ys)
-                    .map(|(a, b)| int_lane_binop(op, d, *a, *b).unwrap_or(0))
-                    .collect();
-                Ok(Value::Simd {
-                    dtype: d,
-                    lanes: SimdLanes::Int(out),
-                })
-            }
-        }
-    }
+    let lanes_of = |value: &Value| -> Result<Vec<Lane>, RuntimeError> {
+        Ok(if dtype == Dtype::Bool {
+            to_bool_lanes(value, width)?
+                .into_iter()
+                .map(Lane::Bool)
+                .collect()
+        } else if dtype.is_float() {
+            to_float_lanes(value, dtype, width)?
+                .into_iter()
+                .map(Lane::Float)
+                .collect()
+        } else {
+            to_int_lanes(value, dtype, width)?
+                .into_iter()
+                .map(Lane::Int)
+                .collect()
+        })
+    };
+    let undefined = || {
+        RuntimeError::TypeError(format!(
+            "operator {:?} is not defined for {} lanes",
+            op,
+            dtype.name()
+        ))
+    };
+    let (dtype, lanes) = binary_lanes(op, dtype, lanes_of(l)?, lanes_of(r)?, &undefined)?;
+    Ok(Value::Simd { dtype, lanes })
 }
 
 /// Compute upstream's `pop` lane op `op` over `operands`, SIMD values of one
@@ -1485,13 +1441,6 @@ enum Num {
 }
 
 impl Num {
-    const fn kind_name(self) -> &'static str {
-        match self {
-            Self::I(_) => "Int",
-            Self::U(_) => "UInt",
-            Self::F(_) => "Float64",
-        }
-    }
     const fn rank(self) -> u8 {
         match self {
             Self::I(_) => 0,
@@ -1736,42 +1685,6 @@ fn as_finite_numeric(value: &Value) -> Option<ExactNum> {
     }
 }
 
-fn nonzero(y: i64) -> Result<i64, RuntimeError> {
-    (y != 0)
-        .then_some(y)
-        .ok_or_else(|| RuntimeError::TypeError("integer division or modulo by zero".to_string()))
-}
-
-/// Python/Mojo floor division: round toward negative infinity. The one
-/// overflowing case, `i64::MIN // -1`, is defined to wrap to `i64::MIN`
-/// (its remainder is 0, so no floor adjustment applies).
-const fn floor_div(x: i64, y: i64) -> i64 {
-    let q = x.wrapping_div(y);
-    let r = x.wrapping_rem(y);
-    if r != 0 && ((r < 0) != (y < 0)) {
-        q - 1
-    } else {
-        q
-    }
-}
-
-fn nonzero_u(y: u64) -> Result<u64, RuntimeError> {
-    (y != 0)
-        .then_some(y)
-        .ok_or_else(|| RuntimeError::TypeError("integer division or modulo by zero".to_string()))
-}
-
-/// Python/Mojo modulo: the result takes the sign of the divisor.
-/// `i64::MIN % -1` is 0 (see `floor_div` on the wrapped quotient).
-const fn floor_mod(x: i64, y: i64) -> i64 {
-    let r = x.wrapping_rem(y);
-    if r != 0 && ((r < 0) != (y < 0)) {
-        r + y
-    } else {
-        r
-    }
-}
-
 fn value_to_int_lane(v: &Value, dtype: Dtype) -> Result<i128, RuntimeError> {
     Ok(wrap_lane(dtype, value_to_int(v)?))
 }
@@ -1893,52 +1806,25 @@ pub fn ctfe_float_to_int(target: Dtype, value: &Value) -> Result<(), RuntimeErro
     }
 }
 
-/// Elementwise dtype conversion, upstream's `pop.cast`.
-///
-/// Integer targets re-wrap at the new element width, float targets convert
-/// numerically (`float32` rounds), and a float source converts to an integer
-/// lane by truncating toward zero (saturating at the 128-bit intermediate) and
-/// then wrapping — Mojito's pinned bit-accurate policy. A `bool` lane widens
-/// to 0 or 1, and a `bool` target takes the low bit (`trunc` to `i1`) of the
-/// integer lane or of the float lane truncated.
+/// Elementwise dtype conversion, upstream's `pop.cast`, each lane by its
+/// evaluator ([`cast_lane`]).
 pub fn simd_cast(target: Dtype, value: &Value) -> Result<Value, RuntimeError> {
     let (source, lanes) = simd_parts(value).ok_or_else(|| {
         RuntimeError::TypeError(format!("cannot cast {} as a SIMD value", type_name(value)))
     })?;
-    if target == Dtype::Bool {
-        let low_bit = match &lanes {
-            SimdLanes::Int(v) => v.iter().map(|x| x & 1 != 0).collect(),
-            SimdLanes::Float(v) => v.iter().map(|x| (x.trunc() as i128) & 1 != 0).collect(),
-            SimdLanes::Bool(v) => v.clone(),
-        };
-        return Ok(simd_value(target, SimdLanes::Bool(low_bit)));
-    }
-    let cast = match (&lanes, target.is_float()) {
-        (SimdLanes::Int(v), false) => {
-            SimdLanes::Int(v.iter().map(|x| wrap_lane(target, *x)).collect())
-        }
-        (SimdLanes::Int(v), true) => {
-            SimdLanes::Float(v.iter().map(|x| target.round_lane(*x as f64)).collect())
-        }
-        (SimdLanes::Float(v), false) => SimdLanes::Int(
-            v.iter()
-                .map(|x| wrap_lane(target, x.trunc() as i128))
-                .collect(),
-        ),
-        (SimdLanes::Float(v), true) if source == target => SimdLanes::Float(v.clone()),
-        // A conversion between float widths quiets a signaling NaN, as
-        // `fpext` and `fptrunc` do.
-        (SimdLanes::Float(v), true) => SimdLanes::Float(
-            v.iter()
-                .map(|x| target.round_lane(mojito_common::float::quiet_nan(*x)))
-                .collect(),
-        ),
-        (SimdLanes::Bool(v), false) => SimdLanes::Int(v.iter().map(|x| i128::from(*x)).collect()),
-        (SimdLanes::Bool(v), true) => {
-            SimdLanes::Float(v.iter().map(|x| f64::from(u8::from(*x))).collect())
-        }
-    };
-    Ok(simd_value(target, cast))
+    let lanes = lanes
+        .lanes()
+        .into_iter()
+        .map(|lane| cast_lane(source, target, lane))
+        .collect();
+    let lanes = SimdLanes::of_lanes(target, lanes).ok_or_else(|| {
+        RuntimeError::TypeError(format!(
+            "cannot cast {} to {}",
+            type_name(value),
+            target.name()
+        ))
+    })?;
+    Ok(simd_value(target, lanes))
 }
 
 /// Lane gather for `v.shuffle[*mask]()`, `v.slice[...]()`, and `v.join(w)`.
@@ -2127,123 +2013,36 @@ fn to_bool_lanes(v: &Value, width: usize) -> Result<Vec<bool>, RuntimeError> {
     }
 }
 
-/// Apply a numeric binary operator, promoting operands to a common kind. The
-/// checker rejects mixing two *concrete* numeric types, so any kind difference
-/// here comes from a materialized literal — promotion resolves it soundly.
-/// `op` over two host scalars of one kind, as concrete verification types
-/// a `binary`: lanes of one storage type.
-fn numeric_op(op: InfixOp, a: Num, b: Num) -> Result<Value, RuntimeError> {
-    match (a, b) {
-        (Num::F(x), Num::F(y)) => float_op(op, x, y),
-        (Num::U(x), Num::U(y)) => uint_op(op, x, y),
-        (Num::I(x), Num::I(y)) => int_op(op, x, y),
-        _ => Err(RuntimeError::TypeError(format!(
-            "operator {op:?} takes lanes of one type, not {} and {}",
-            a.kind_name(),
-            b.kind_name()
-        ))),
+/// The `binary` lanes of `op` over `xs` and `ys`, lanes of `dtype`, and
+/// their dtype: a comparison's is `bool`.
+fn binary_lanes(
+    op: InfixOp,
+    dtype: Dtype,
+    xs: Vec<Lane>,
+    ys: Vec<Lane>,
+    undefined: &impl Fn() -> RuntimeError,
+) -> Result<(Dtype, SimdLanes), RuntimeError> {
+    let lanes = xs
+        .into_iter()
+        .zip(ys)
+        .map(|(a, b)| binary_lane(op, dtype, a, b).map_err(|fault| lane_fault(fault, undefined)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let dtype = match lanes.first() {
+        Some(Lane::Bool(_)) => Dtype::Bool,
+        _ => dtype,
+    };
+    let lanes = SimdLanes::of_lanes(dtype, lanes).ok_or_else(undefined)?;
+    Ok((dtype, lanes))
+}
+
+/// The error an evaluator's `fault` is: a zero divisor traps.
+fn lane_fault(fault: LaneFault, undefined: &impl Fn() -> RuntimeError) -> RuntimeError {
+    match fault {
+        LaneFault::ZeroDivisor => {
+            RuntimeError::TypeError("integer division or modulo by zero".to_string())
+        }
+        LaneFault::Undefined => undefined(),
     }
-}
-
-fn int_op(op: InfixOp, x: i64, y: i64) -> Result<Value, RuntimeError> {
-    use InfixOp::{
-        Add, And, BitAnd, BitOr, BitXor, Div, Eq, FloorDiv, Ge, Gt, In, Is, IsNot, Le, Lt, MatMul,
-        Mod, Mul, Ne, NotIn, Or, Pow, Shl, Shr, Sub,
-    };
-    Ok(match op {
-        // Int overflow is defined two's-complement wrapping (the native ABI
-        // contract, docs/native-abi.md); `//`, `%`, and `**` keep their
-        // checked zero-divisor/exponent traps.
-        Add => Value::Int(x.wrapping_add(y)),
-        Sub => Value::Int(x.wrapping_sub(y)),
-        Mul => Value::Int(x.wrapping_mul(y)),
-        // Upstream's `pop.div`: truncating, and `MIN / -1` wraps.
-        Div => Value::Int(x.wrapping_div(nonzero(y)?)),
-        FloorDiv => Value::Int(floor_div(x, nonzero(y)?)),
-        Mod => Value::Int(floor_mod(x, nonzero(y)?)),
-        Shl => Value::Int(x.wrapping_shl(y as u32)),
-        Shr => Value::Int(x.wrapping_shr(y as u32)),
-        BitAnd => Value::Int(x & y),
-        BitOr => Value::Int(x | y),
-        BitXor => Value::Int(x ^ y),
-        Lt => Value::Bool(x < y),
-        Gt => Value::Bool(x > y),
-        Le => Value::Bool(x <= y),
-        Ge => Value::Bool(x >= y),
-        Eq => Value::Bool(x == y),
-        Ne => Value::Bool(x != y),
-        // `**` is `SIMD.__pow__`'s declared body.
-        Pow | MatMul | And | Or | In | NotIn | Is | IsNot => {
-            return Err(RuntimeError::TypeError(format!(
-                "operator '{op:?}' is invalid for integer dispatch"
-            )));
-        }
-    })
-}
-
-fn uint_op(op: InfixOp, x: u64, y: u64) -> Result<Value, RuntimeError> {
-    use InfixOp::{
-        Add, And, BitAnd, BitOr, BitXor, Div, Eq, FloorDiv, Ge, Gt, In, Is, IsNot, Le, Lt, MatMul,
-        Mod, Mul, Ne, NotIn, Or, Pow, Shl, Shr, Sub,
-    };
-    Ok(match op {
-        // UInt overflow wraps mod 2^64 (the native ABI contract).
-        Add => Value::UInt(x.wrapping_add(y)),
-        Sub => Value::UInt(x.wrapping_sub(y)),
-        Mul => Value::UInt(x.wrapping_mul(y)),
-        // Unsigned: true and floor division and modulo are plain `/` and `%`.
-        Div | FloorDiv => Value::UInt(x / nonzero_u(y)?),
-        Mod => Value::UInt(x % nonzero_u(y)?),
-        Shl => Value::UInt(x.wrapping_shl(y as u32)),
-        Shr => Value::UInt(x.wrapping_shr(y as u32)),
-        BitAnd => Value::UInt(x & y),
-        BitOr => Value::UInt(x | y),
-        BitXor => Value::UInt(x ^ y),
-        Lt => Value::Bool(x < y),
-        Gt => Value::Bool(x > y),
-        Le => Value::Bool(x <= y),
-        Ge => Value::Bool(x >= y),
-        Eq => Value::Bool(x == y),
-        Ne => Value::Bool(x != y),
-        // `**` is `SIMD.__pow__`'s declared body.
-        Pow | MatMul | And | Or | In | NotIn | Is | IsNot => {
-            return Err(RuntimeError::TypeError(format!(
-                "operator '{op:?}' is invalid for unsigned dispatch"
-            )));
-        }
-    })
-}
-
-#[allow(
-    clippy::float_cmp,
-    reason = "exact comparison is the semantics of Mojo `==` on Float64"
-)]
-fn float_op(op: InfixOp, x: f64, y: f64) -> Result<Value, RuntimeError> {
-    use InfixOp::{
-        Add, And, BitAnd, BitOr, BitXor, Div, Eq, FloorDiv, Ge, Gt, In, Is, IsNot, Le, Lt, MatMul,
-        Mod, Mul, Ne, NotIn, Or, Pow, Shl, Shr, Sub,
-    };
-    Ok(match op {
-        Add => Value::Float64(x + y),
-        Sub => Value::Float64(x - y),
-        Mul => Value::Float64(x * y),
-        Div => Value::Float64(x / y),
-        FloorDiv => Value::Float64((x / y).floor()),
-        Mod => Value::Float64(y.mul_add(-(x / y).floor(), x)),
-        Lt => Value::Bool(x < y),
-        Gt => Value::Bool(x > y),
-        Le => Value::Bool(x <= y),
-        Ge => Value::Bool(x >= y),
-        Eq => Value::Bool(x == y),
-        // `pop.cmp ne` is the unordered predicate: a NaN is unequal to
-        // everything.
-        Ne => Value::Bool(x != y),
-        Pow | MatMul | Shl | Shr | BitAnd | BitOr | BitXor | And | Or | In | NotIn | Is | IsNot => {
-            return Err(RuntimeError::TypeError(format!(
-                "operator '{op:?}' is invalid for float dispatch"
-            )));
-        }
-    })
 }
 
 /// A scalar value's integer content, for building an integer SIMD lane.
@@ -2422,6 +2221,7 @@ mod tests {
     #[test]
     fn integer_overflow_wraps_by_definition() {
         let int = |value| Value::Int(value);
+        let int_op = |op, a, b| apply_infix(op, &int(a), &int(b));
         assert_eq!(int_op(InfixOp::Add, i64::MAX, 1).unwrap(), int(i64::MIN));
         assert_eq!(int_op(InfixOp::Sub, i64::MIN, 1).unwrap(), int(i64::MAX));
         assert_eq!(int_op(InfixOp::Mul, i64::MAX, 2).unwrap(), int(-2));
@@ -2434,6 +2234,7 @@ mod tests {
         assert!(int_op(InfixOp::FloorDiv, 1, 0).is_err());
 
         let uint = |value| Value::UInt(value);
+        let uint_op = |op, a, b| apply_infix(op, &uint(a), &uint(b));
         assert_eq!(uint_op(InfixOp::Sub, 0, 1).unwrap(), uint(u64::MAX));
         assert_eq!(uint_op(InfixOp::Add, u64::MAX, 1).unwrap(), uint(0));
         assert_eq!(
@@ -2443,9 +2244,9 @@ mod tests {
         assert!(uint_op(InfixOp::Mod, 1, 0).is_err());
     }
 
-    /// Sized integer lanes wrap like the scalars, and `//`/`%` follow
-    /// upstream's integer `SIMD` rule: floor semantics with a zero divisor
-    /// selecting a zero lane.
+    /// Sized integer lanes wrap like the scalars, and `//`/`%` floor, as
+    /// `pop.floordiv` does; a zero divisor, which `SIMD.__floordiv__` masks
+    /// before the op, traps.
     #[test]
     fn simd_integer_lanes_wrap_and_floor_divide() {
         let lane = |dtype, value: i128| Value::Simd {
@@ -2460,13 +2261,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(product, lane(Dtype::UInt64, 1));
-        let floor =
-            |op, a, b| simd_binop(op, &lane(Dtype::Int64, a), &lane(Dtype::Int64, b)).unwrap();
-        assert_eq!(floor(InfixOp::FloorDiv, -7, 2), lane(Dtype::Int64, -4));
-        assert_eq!(floor(InfixOp::Mod, -7, 2), lane(Dtype::Int64, 1));
-        assert_eq!(floor(InfixOp::FloorDiv, 7, -2), lane(Dtype::Int64, -4));
-        assert_eq!(floor(InfixOp::Mod, 7, 0), lane(Dtype::Int64, 0));
-        assert_eq!(floor(InfixOp::FloorDiv, 7, 0), lane(Dtype::Int64, 0));
+        let floor = |op, a, b| simd_binop(op, &lane(Dtype::Int64, a), &lane(Dtype::Int64, b));
+        assert_eq!(
+            floor(InfixOp::FloorDiv, -7, 2).unwrap(),
+            lane(Dtype::Int64, -4)
+        );
+        assert_eq!(floor(InfixOp::Mod, -7, 2).unwrap(), lane(Dtype::Int64, 1));
+        assert_eq!(
+            floor(InfixOp::FloorDiv, 7, -2).unwrap(),
+            lane(Dtype::Int64, -4)
+        );
+        assert!(floor(InfixOp::Mod, 7, 0).is_err());
+        assert!(floor(InfixOp::FloorDiv, 7, 0).is_err());
         let unsigned = simd_binop(
             InfixOp::FloorDiv,
             &lane(Dtype::UInt64, u64_max),

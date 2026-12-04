@@ -102,47 +102,39 @@ impl CtLane {
         }
     }
 
-    /// The one lane of a scalar value: a host `Int`, `UInt`, `Float64`, or
-    /// `Bool`, or a one-lane vector. `None` for any other value.
-    pub fn of_scalar(value: &CtValue) -> Option<Self> {
+    /// The one lane of a scalar value and its dtype: a host `Int`, `UInt`,
+    /// `Float64`, or `Bool`, or a one-lane vector. `None` for any other
+    /// value.
+    pub fn of_scalar(value: &CtValue) -> Option<(mojito_ast::ast::Dtype, Self)> {
+        use mojito_ast::ast::Dtype;
         Some(match value {
-            CtValue::Int(n) => Self::Int(i128::from(*n)),
-            CtValue::UInt(n) => Self::Int(i128::from(*n)),
-            CtValue::Float(bits) => Self::Float(*bits),
-            CtValue::Bool(b) => Self::Bool(*b),
-            CtValue::Simd { lanes, .. } if let [lane] = lanes.as_slice() => lane.clone(),
+            CtValue::Int(n) => (Dtype::Int, Self::Int(i128::from(*n))),
+            CtValue::UInt(n) => (Dtype::UInt, Self::Int(i128::from(*n))),
+            CtValue::Float(bits) => (Dtype::Float64, Self::Float(*bits)),
+            CtValue::Bool(b) => (Dtype::Bool, Self::Bool(*b)),
+            CtValue::Simd { dtype, lanes } if let [lane] = lanes.as_slice() => {
+                (*dtype, lane.clone())
+            }
             _ => return None,
         })
     }
 
-    /// This lane as one of `dtype`, as upstream's `pop.cast` converts a
-    /// scalar: an integer wraps or rounds into the lane, a float truncates
-    /// toward zero then wraps or rounds, a `bool` is 0/1, and into a `bool`
-    /// lane only the low bit is kept, as the VM's `simd_cast` converts.
-    #[must_use]
-    pub fn cast(&self, dtype: mojito_ast::ast::Dtype) -> Self {
-        if dtype == mojito_ast::ast::Dtype::Bool {
-            return Self::Bool(match self {
-                Self::Int(n) => n & 1 != 0,
-                Self::Float(bits) => (f64::from_bits(*bits).trunc() as i128) & 1 != 0,
-                Self::Bool(b) => *b,
-            });
+    /// This lane as the pure core ops' evaluators read it
+    /// ([`crate::mlir::Lane`]).
+    pub const fn lane(&self) -> crate::mlir::Lane {
+        match self {
+            Self::Int(n) => crate::mlir::Lane::Int(*n),
+            Self::Float(bits) => crate::mlir::Lane::Float(f64::from_bits(*bits)),
+            Self::Bool(b) => crate::mlir::Lane::Bool(*b),
         }
-        match (self, dtype.is_float()) {
-            (Self::Int(n), false) => Self::Int(wrap_lane(dtype, *n)),
-            (Self::Int(n), true) => Self::Float(dtype.round_lane(*n as f64).to_bits()),
-            (Self::Float(bits), false) => {
-                Self::Int(wrap_lane(dtype, f64::from_bits(*bits).trunc() as i128))
-            }
-            // A lane cast converts between float widths, quieting a
-            // signaling NaN as `fpext` and `fptrunc` do.
-            (Self::Float(bits), true) => Self::Float(
-                dtype
-                    .round_lane(mojito_common::float::quiet_nan(f64::from_bits(*bits)))
-                    .to_bits(),
-            ),
-            (Self::Bool(b), false) => Self::Int(i128::from(*b)),
-            (Self::Bool(b), true) => Self::Float(f64::from(u8::from(*b)).to_bits()),
+    }
+
+    /// The lane an evaluator computed.
+    pub const fn of_lane(lane: crate::mlir::Lane) -> Self {
+        match lane {
+            crate::mlir::Lane::Int(n) => Self::Int(n),
+            crate::mlir::Lane::Float(x) => Self::Float(x.to_bits()),
+            crate::mlir::Lane::Bool(b) => Self::Bool(b),
         }
     }
 
@@ -287,90 +279,6 @@ pub fn wrap_lane(dtype: mojito_ast::ast::Dtype, value: i128) -> i128 {
     }
 }
 
-/// One integer lane of `op` over two lanes of `dtype`, as upstream's `pop`
-/// arithmetic computes it.
-///
-/// `None` is an operator integer lanes do not define, or `/` by a zero
-/// lane, which traps. `+ - *` wrap, `/` truncates (upstream's `pop.div`,
-/// wrapping the overflowing `MIN / -1`), `//` and `%` floor and give a
-/// zero lane for a zero divisor, and a shift masks
-/// its amount to the lane width (a logical right shift for an unsigned
-/// lane). The VM's `simd_binop` and the compile-time
-/// fold both compute lanes through this one rule.
-pub fn int_lane_binop(
-    op: mojito_ast::ast::InfixOp,
-    dtype: mojito_ast::ast::Dtype,
-    a: i128,
-    b: i128,
-) -> Option<i128> {
-    use mojito_ast::ast::InfixOp;
-    let lane = match op {
-        InfixOp::Add => a.wrapping_add(b),
-        InfixOp::Sub => a.wrapping_sub(b),
-        // Two 64-bit lanes can overflow the i128 product; wrapping to the
-        // dtype width preserves the wrapped product.
-        InfixOp::Mul => a.wrapping_mul(b),
-        InfixOp::Div if b == 0 => return None,
-        InfixOp::Div => a.wrapping_div(b),
-        // Upstream's integer `SIMD.__floordiv__`/`__mod__`: floor semantics,
-        // and a zero divisor selects a zero lane rather than trapping.
-        InfixOp::FloorDiv | InfixOp::Mod if b == 0 => 0,
-        InfixOp::FloorDiv => {
-            let q = a.wrapping_div(b);
-            if (a % b != 0) && ((a < 0) != (b < 0)) {
-                q - 1
-            } else {
-                q
-            }
-        }
-        InfixOp::Mod => {
-            let r = a.wrapping_rem(b);
-            if r != 0 && ((r < 0) != (b < 0)) {
-                r + b
-            } else {
-                r
-            }
-        }
-        InfixOp::BitAnd => a & b,
-        InfixOp::BitOr => a | b,
-        InfixOp::BitXor => a ^ b,
-        InfixOp::Shl | InfixOp::Shr => {
-            let amount = (b as u32) & (dtype.bit_width() - 1);
-            match op {
-                InfixOp::Shl => a << amount,
-                _ if dtype.is_unsigned() => ((a as u128) >> amount) as i128,
-                _ => a >> amount,
-            }
-        }
-        _ => return None,
-    };
-    Some(wrap_lane(dtype, lane))
-}
-
-/// One float lane of `op` over two lanes of `dtype`, or `None` for an
-/// operator other than `+ - * / //`.
-///
-/// The lane is computed at double precision and rounded once to the lane,
-/// which is exact IEEE arithmetic at `float32` and `float16`. `//` is
-/// upstream's `pop.floordiv`: the floor of the lane-rounded quotient.
-pub fn float_lane_binop(
-    op: mojito_ast::ast::InfixOp,
-    dtype: mojito_ast::ast::Dtype,
-    a: f64,
-    b: f64,
-) -> Option<f64> {
-    use mojito_ast::ast::InfixOp;
-    let lane = match op {
-        InfixOp::Add => a + b,
-        InfixOp::Sub => a - b,
-        InfixOp::Mul => a * b,
-        InfixOp::Div => a / b,
-        InfixOp::FloorDiv => dtype.round_lane(a / b).floor(),
-        _ => return None,
-    };
-    Some(dtype.round_lane(lane))
-}
-
 /// A lane comparison under `pop.cmp`'s predicates, or `None` for an
 /// operator that is not one.
 ///
@@ -393,23 +301,6 @@ pub fn lane_compare<T: PartialOrd + Copy>(
         InfixOp::Ge => matches!(order, Some(Greater | Equal)),
         _ => return None,
     })
-}
-
-/// One `bool` lane of `op`, or `None` for an operator `bool` lanes do not
-/// define.
-///
-/// `False` orders below `True`, as the `i1` unsigned predicates do, and
-/// `+`, `-`, and `*` are `i1`'s wrapping arithmetic, as the pin folds a
-/// builtin dunder over a mask.
-pub fn bool_lane_binop(op: mojito_ast::ast::InfixOp, a: bool, b: bool) -> Option<bool> {
-    use mojito_ast::ast::InfixOp;
-    match op {
-        InfixOp::BitAnd | InfixOp::Mul => Some(a & b),
-        InfixOp::Add | InfixOp::Sub => Some(a ^ b),
-        InfixOp::BitOr => Some(a | b),
-        InfixOp::BitXor => Some(a ^ b),
-        _ => lane_compare(op, a, b),
-    }
 }
 
 /// The target of a built-in scalar conversion: `Int(x)`, `UInt(x)`,
@@ -1387,7 +1278,7 @@ impl CtValue {
             Self::FloatLiteral(value) if target == ScalarConversion::Bool => {
                 return Some(Self::Bool(!value.is_zero()));
             }
-            scalar => CtLane::of_scalar(scalar)?,
+            scalar => CtLane::of_scalar(scalar)?.1,
         };
         let range = match target {
             ScalarConversion::Int => Some(-(2f64.powi(63))..2f64.powi(63)),
@@ -2272,48 +2163,6 @@ mod tests {
             simd_construction_lanes(Dtype::UInt8, 2, &[CtValue::Int(300)]),
             Ok(vec![CtLane::Int(44); 2])
         );
-    }
-
-    #[test]
-    fn lane_operators_follow_the_pop_semantics() {
-        use super::{bool_lane_binop, float_lane_binop, int_lane_binop, lane_compare};
-        use mojito_ast::ast::InfixOp;
-        assert_eq!(int_lane_binop(InfixOp::Add, Dtype::UInt8, 250, 10), Some(4));
-        assert_eq!(
-            int_lane_binop(InfixOp::FloorDiv, Dtype::UInt8, 7, 0),
-            Some(0)
-        );
-        assert_eq!(
-            int_lane_binop(InfixOp::FloorDiv, Dtype::Int8, -7, 2),
-            Some(-4)
-        );
-        assert_eq!(int_lane_binop(InfixOp::Mod, Dtype::Int8, -7, 2), Some(1));
-        assert_eq!(
-            int_lane_binop(InfixOp::FloorDiv, Dtype::Int8, -128, -1),
-            Some(-128)
-        );
-        assert_eq!(int_lane_binop(InfixOp::Pow, Dtype::Int8, 2, 2), None);
-        assert_eq!(
-            float_lane_binop(
-                InfixOp::Add,
-                Dtype::Float32,
-                f64::from(0.1f32),
-                f64::from(0.2f32)
-            ),
-            Some(f64::from(0.1f32 + 0.2f32))
-        );
-        assert_eq!(
-            float_lane_binop(InfixOp::FloorDiv, Dtype::Float32, 7.5, 2.0),
-            Some(3.0)
-        );
-        assert_eq!(lane_compare(InfixOp::Eq, f64::NAN, f64::NAN), Some(false));
-        assert_eq!(lane_compare(InfixOp::Ne, f64::NAN, f64::NAN), Some(true));
-        assert_eq!(lane_compare(InfixOp::Lt, f64::NAN, f64::NAN), Some(false));
-        assert_eq!(bool_lane_binop(InfixOp::Lt, false, true), Some(true));
-        assert_eq!(bool_lane_binop(InfixOp::Add, true, true), Some(false));
-        assert_eq!(bool_lane_binop(InfixOp::Sub, false, true), Some(true));
-        assert_eq!(bool_lane_binop(InfixOp::Mul, true, false), Some(false));
-        assert_eq!(bool_lane_binop(InfixOp::Div, true, true), None);
     }
 
     #[test]

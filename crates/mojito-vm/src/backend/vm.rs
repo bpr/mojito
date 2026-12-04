@@ -2624,3 +2624,230 @@ mod invoke;
 mod libc;
 mod values;
 mod views;
+
+#[cfg(test)]
+mod evaluator_tests {
+    use super::*;
+    use crate::runtime::{apply_infix, apply_prefix, simd_cast};
+    use mojito_ast::ast::{Dtype, InfixOp, PrefixOp};
+    use mojito_mir::mir::core::{CORE_OPS, Evaluator};
+    use mojito_mir::mir::{MirDeclarations, Reg};
+    use mojito_types::ct::CtLane;
+    use mojito_types::types::{SimdDtype, SimdWidth, canonical_simd_ty};
+
+    /// Each lane type of the grid, with constants of it.
+    fn grid() -> Vec<(Ty, Vec<Const>)> {
+        let vectors = |dtype, lanes: Vec<CtLane>| {
+            let pairs = (0..lanes.len()).map(|index| {
+                Const::Value(CtValue::Simd {
+                    dtype,
+                    lanes: vec![
+                        lanes[index].clone(),
+                        lanes[(index + 1) % lanes.len()].clone(),
+                    ],
+                })
+            });
+            (canonical_simd_ty(dtype, 2), pairs.collect())
+        };
+        let ints = |values: &[i128]| values.iter().map(|value| CtLane::Int(*value)).collect();
+        let floats = |values: &[f64]| {
+            values
+                .iter()
+                .map(|value| CtLane::Float(value.to_bits()))
+                .collect()
+        };
+        let float_values = [0.0, -0.0, 1.5, -7.5, 2.0, f64::NAN, f64::INFINITY, 3.0e38];
+        vec![
+            (
+                Ty::int(),
+                [0, 1, -1, 2, 7, -7, 63, 64, 65, i64::MAX, i64::MIN]
+                    .map(Const::Int)
+                    .to_vec(),
+            ),
+            (
+                Ty::uint(),
+                [0, 1, 2, 7, 64, u64::MAX]
+                    .map(|value| Const::Value(CtValue::UInt(value)))
+                    .to_vec(),
+            ),
+            (Ty::float64(), float_values.map(Const::Float).to_vec()),
+            (Ty::bool(), vec![Const::Bool(false), Const::Bool(true)]),
+            vectors(Dtype::Int8, ints(&[0, 1, -1, 7, -128, 127, 8, 9])),
+            vectors(Dtype::UInt8, ints(&[0, 1, 7, 8, 200, 255])),
+            vectors(Dtype::Float32, floats(&float_values)),
+            vectors(Dtype::Bool, vec![CtLane::Bool(false), CtLane::Bool(true)]),
+        ]
+    }
+
+    /// The type a comparison over operands of type `operand` gives.
+    fn mask_of(operand: &Ty) -> Ty {
+        match operand.kind().known_simd() {
+            Some((_, width))
+                if !operand.is_int() && !operand.is_uint() && !operand.is_float64() =>
+            {
+                canonical_simd_ty(Dtype::Bool, width)
+            }
+            _ => Ty::bool(),
+        }
+    }
+
+    /// What the folder folds `instruction` over `operands` to, as the VM
+    /// holds it.
+    fn folded(
+        instruction: &MirInstr,
+        reg_types: &HashMap<u32, Ty>,
+        operands: &[Const],
+    ) -> Option<Value> {
+        instruction
+            .folded_constant(
+                |reg| operands.get(reg.0 as usize).cloned(),
+                reg_types,
+                &MirDeclarations::default(),
+            )
+            .map(|constant| const_value(&constant).expect("a folded constant is a run-time value"))
+    }
+
+    /// The folder and the VM agree on `instruction` over `operands`: a
+    /// fold is the VM's value, and, when `both_ways`, the VM computes a
+    /// value only where the folder folds one. Whether it folded.
+    fn agree(
+        instruction: &MirInstr,
+        reg_types: &HashMap<u32, Ty>,
+        operands: &[Const],
+        run: Result<Value, RuntimeError>,
+        both_ways: bool,
+    ) -> bool {
+        let fold = folded(instruction, reg_types, operands);
+        match (&fold, &run) {
+            (Some(fold), Ok(run)) => assert_eq!(
+                format!("{fold:?}"),
+                format!("{run:?}"),
+                "{instruction:?} over {operands:?}"
+            ),
+            (None, Err(_)) => {}
+            (None, Ok(_)) if !both_ways => {}
+            _ => panic!("{instruction:?} over {operands:?}: folds to {fold:?}, runs to {run:?}"),
+        }
+        fold.is_some()
+    }
+
+    #[test]
+    fn every_pure_core_op_folds_as_the_vm_runs_it() {
+        let evaluated: Vec<Evaluator> = CORE_OPS.iter().filter_map(|row| row.evaluator).collect();
+        assert_eq!(
+            evaluated,
+            [Evaluator::Binary, Evaluator::Cast, Evaluator::Unary]
+        );
+        for evaluator in evaluated {
+            let folds = match evaluator {
+                Evaluator::Binary => binary_grid(),
+                Evaluator::Unary => unary_grid(),
+                Evaluator::Cast => cast_grid(),
+            };
+            assert!(folds > 0, "{evaluator:?} folds nothing on the grid");
+        }
+    }
+
+    fn binary_grid() -> usize {
+        let mut folds = 0;
+        use InfixOp::{
+            Add, BitAnd, BitOr, BitXor, Div, Eq, FloorDiv, Ge, Gt, Le, Lt, Mod, Mul, Ne, Pow, Shl,
+            Shr, Sub,
+        };
+        for (ty, constants) in grid() {
+            for op in [
+                Add, Sub, Mul, Div, FloorDiv, Mod, Pow, Shl, Shr, BitAnd, BitOr, BitXor, Eq, Ne,
+                Lt, Le, Gt, Ge,
+            ] {
+                let dest = if matches!(op, Eq | Ne | Lt | Le | Gt | Ge) {
+                    mask_of(&ty)
+                } else {
+                    ty.clone()
+                };
+                let reg_types = HashMap::from([(0, ty.clone()), (1, ty.clone()), (2, dest)]);
+                let instruction = MirInstr::BinOp {
+                    op,
+                    dest: Reg(2),
+                    a: Reg(0),
+                    b: Reg(1),
+                    resolved: None,
+                    raises: None,
+                    refined_bound: None,
+                    fastmath: None,
+                };
+                for a in &constants {
+                    for b in &constants {
+                        let run = apply_infix(
+                            op,
+                            &const_value(a).expect("a grid value"),
+                            &const_value(b).expect("a grid value"),
+                        );
+                        let operands = [a.clone(), b.clone()];
+                        folds += usize::from(agree(&instruction, &reg_types, &operands, run, true));
+                    }
+                }
+            }
+        }
+        folds
+    }
+
+    fn unary_grid() -> usize {
+        let mut folds = 0;
+        for (ty, constants) in grid() {
+            for op in [
+                PrefixOp::Neg,
+                PrefixOp::Not,
+                PrefixOp::Invert,
+                PrefixOp::Pos,
+            ] {
+                let reg_types = HashMap::from([(0, ty.clone()), (1, ty.clone())]);
+                let instruction = MirInstr::UnOp {
+                    op,
+                    dest: Reg(1),
+                    a: Reg(0),
+                    raises: None,
+                };
+                for a in &constants {
+                    let run = apply_prefix(op, &const_value(a).expect("a grid value"));
+                    let operands = std::slice::from_ref(a);
+                    folds += usize::from(agree(&instruction, &reg_types, operands, run, true));
+                }
+            }
+        }
+        folds
+    }
+
+    fn cast_grid() -> usize {
+        let mut folds = 0;
+        let targets = [
+            Dtype::Int8,
+            Dtype::UInt8,
+            Dtype::Int32,
+            Dtype::Int64,
+            Dtype::UInt64,
+            Dtype::Float32,
+            Dtype::Float64,
+            Dtype::Bool,
+        ];
+        for (ty, constants) in grid() {
+            for target in targets {
+                let width = ty.kind().known_simd().map_or(1, |(_, width)| width);
+                let reg_types =
+                    HashMap::from([(0, ty.clone()), (1, canonical_simd_ty(target, width))]);
+                let instruction = MirInstr::SimdCast {
+                    dest: Reg(1),
+                    value: Reg(0),
+                    dtype: SimdDtype::Known(target),
+                    width: SimdWidth::Known(width),
+                    fastmath: None,
+                };
+                for a in &constants {
+                    let run = simd_cast(target, &const_value(a).expect("a grid value"));
+                    let operands = std::slice::from_ref(a);
+                    folds += usize::from(agree(&instruction, &reg_types, operands, run, false));
+                }
+            }
+        }
+        folds
+    }
+}

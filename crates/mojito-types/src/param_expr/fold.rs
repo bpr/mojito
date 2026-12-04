@@ -14,19 +14,22 @@
 //! `param_expr_overflow.mojo`). A literal beside a machine operand converts
 //! to the machine type first.
 //!
-//! SIMD lanes follow the VM's own lane rule ([`int_lane_binop`],
-//! [`float_lane_binop`], [`lane_compare`], [`bool_lane_binop`]): a literal or
-//! a width-1 operand beside a lane splats through
-//! [`CtLane::of_int_literal`]/[`CtLane::of_float_literal`], and a comparison
-//! is `pop.cmp`, which gives a `bool` mask under its predicates (a NaN lane
-//! is unequal to everything, and ordered under no other predicate).
+//! A machine scalar or SIMD lane is the `binary` or `unary` lane its
+//! operator dunder's body computes, by the evaluator the VM runs
+//! ([`binary_lane`], [`unary_lane`]), with what the dunder adds around the
+//! op: an integer `//` or `%` by zero is the zero lane `SIMD.__floordiv__`
+//! selects, and a shift outside the lane is refused, as the pin refuses the
+//! poison. A literal or a width-1 operand beside a lane splats through
+//! [`CtLane::of_int_literal`]/[`CtLane::of_float_literal`], and a
+//! comparison is `pop.cmp`, which gives a `bool` mask under its predicates
+//! (a NaN lane is unequal to everything, and ordered under no other
+//! predicate).
 
 use super::{ParamError, ParamOp};
-use crate::ct::{
-    CtLane, CtValue, bool_lane_binop, float_lane_binop, int_lane_binop, lane_compare, wrap_lane,
-};
+use crate::ct::{CtLane, CtValue, lane_compare};
+use crate::mlir::{Lane, binary_lane, unary_lane};
 use crate::types::{Ty, TyKind, same_type};
-use mojito_ast::ast::{Dtype, InfixOp};
+use mojito_ast::ast::{Dtype, InfixOp, PrefixOp};
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -159,16 +162,15 @@ pub fn fold_infix(op: InfixOp, left: &CtValue, right: &CtValue) -> Result<CtValu
 /// inversion, as the pin folds `pop.neg` over a mask.
 pub fn fold_neg(value: &CtValue) -> Result<CtValue, ParamError> {
     match value {
-        CtValue::Int(value) => Ok(CtValue::Int(value.wrapping_neg())),
         CtValue::IntLiteral(value) => Ok(CtValue::IntLiteral(value.neg())),
         CtValue::FloatLiteral(value) => Ok(CtValue::FloatLiteral(value.neg())),
-        CtValue::Float(bits) => Ok(CtValue::Float((-f64::from_bits(*bits)).to_bits())),
         CtValue::Simd { dtype, lanes } => map_lanes(*dtype, lanes, |lane| match lane {
-            CtLane::Int(x) => Some(CtLane::Int(wrap_lane(*dtype, x.wrapping_neg()))),
-            CtLane::Float(bits) => Some(CtLane::Float((-f64::from_bits(*bits)).to_bits())),
             CtLane::Bool(x) => Some(CtLane::Bool(!x)),
+            lane => unary(PrefixOp::Neg, *dtype, lane),
         })
         .ok_or_else(|| unsupported("unary '-' expects numeric or bool SIMD lanes")),
+        CtValue::Int(_) | CtValue::Float(_) => scalar_unary(PrefixOp::Neg, value)
+            .ok_or_else(|| unsupported("unary '-' expects a comptime numeric value")),
         _ => Err(unsupported("unary '-' expects a comptime numeric value")),
     }
 }
@@ -177,19 +179,18 @@ pub fn fold_neg(value: &CtValue) -> Result<CtValue, ParamError> {
 /// inversion, which an exact literal takes as `-value - 1`.
 pub fn fold_invert(value: &CtValue) -> Result<CtValue, ParamError> {
     match value {
-        CtValue::Int(value) => Ok(CtValue::Int(!value)),
-        CtValue::UInt(value) => Ok(CtValue::UInt(!value)),
         CtValue::Index(value) => Ok(CtValue::Index(!value)),
         CtValue::IntLiteral(value) => Ok(CtValue::IntLiteral(
             value.neg().sub(&IntLiteral::from(1i64)),
         )),
-        CtValue::Bool(value) => Ok(CtValue::Bool(!value)),
-        CtValue::Simd { dtype, lanes } => map_lanes(*dtype, lanes, |lane| match lane {
-            CtLane::Int(x) => Some(CtLane::Int(wrap_lane(*dtype, !x))),
-            CtLane::Bool(x) => Some(CtLane::Bool(!x)),
-            CtLane::Float(_) => None,
-        })
-        .ok_or_else(|| unsupported("unary '~' expects integer or bool SIMD lanes")),
+        CtValue::Simd { dtype, lanes } => {
+            map_lanes(*dtype, lanes, |lane| unary(PrefixOp::Invert, *dtype, lane))
+                .ok_or_else(|| unsupported("unary '~' expects integer or bool SIMD lanes"))
+        }
+        CtValue::Int(_) | CtValue::UInt(_) | CtValue::Bool(_) => {
+            scalar_unary(PrefixOp::Invert, value)
+                .ok_or_else(|| unsupported("unary '~' expects a comptime integer value"))
+        }
         _ => Err(unsupported("unary '~' expects a comptime integer value")),
     }
 }
@@ -629,7 +630,7 @@ pub fn fold_string_address(string: &CtValue) -> Result<CtValue, ParamError> {
 /// `!kgen.simd` storage type `ty`.
 ///
 /// Its lane converts to the dtype of the vector `ty` stores
-/// ([`CtLane::cast`]), an exact literal by the literal rule
+/// ([`crate::mlir::cast_lane`]), an exact literal by the literal rule
 /// ([`CtLane::from_value`]), in every lane, held as [`fold_literal_convert`]
 /// holds a vector.
 pub fn fold_lane_op(
@@ -647,7 +648,9 @@ pub fn fold_lane_op(
     let (dtype, width) = crate::types::simd_shape(vector_ty.kind()).ok_or_else(no_value)?;
     let lane = match value {
         CtValue::IntLiteral(_) | CtValue::FloatLiteral(_) => CtLane::from_value(value, dtype),
-        scalar => CtLane::of_scalar(scalar).map(|lane| lane.cast(dtype)),
+        scalar => CtLane::of_scalar(scalar).map(|(source, lane)| {
+            CtLane::of_lane(crate::mlir::cast_lane(source, dtype, lane.lane()))
+        }),
     }
     .ok_or_else(no_value)?;
     let width = usize::try_from(width).map_err(|_| no_value())?;
@@ -690,8 +693,7 @@ pub fn splat_lanes(value: &CtValue, dtype: Dtype, width: usize) -> Option<Vec<Ct
     Some(vec![lane; width])
 }
 
-/// Fold `left op right` lane by lane, as the VM's `simd_binop` computes it:
-/// a width-1 SIMD operand or a literal splats to the other operand's shape,
+/// Fold `left op right` lane by lane ([`operator_lane`]): a width-1 SIMD operand or a literal splats to the other operand's shape,
 /// and a comparison gives a `bool` mask. A shift whose amount is outside the
 /// lane width is refused, since the pinned Mojo rejects it as a constant.
 fn fold_lanes(op: InfixOp, left: &CtValue, right: &CtValue) -> Result<CtValue, ParamError> {
@@ -713,27 +715,10 @@ fn fold_lanes(op: InfixOp, left: &CtValue, right: &CtValue) -> Result<CtValue, P
             xs.iter()
                 .zip(&ys)
                 .map(|pair| match pair {
-                    (CtLane::Int(a), CtLane::Int(b)) if is_compare => {
-                        lane_compare(op, a, b).map(CtLane::Bool)
-                    }
                     (CtLane::Int(_), CtLane::Int(b)) if matches!(op, Shl | Shr) && !in_width(b) => {
                         None
                     }
-                    (CtLane::Int(a), CtLane::Int(b)) => {
-                        int_lane_binop(op, dtype, *a, *b).map(CtLane::Int)
-                    }
-                    (CtLane::Float(a), CtLane::Float(b)) => {
-                        let (a, b) = (f64::from_bits(*a), f64::from_bits(*b));
-                        if is_compare {
-                            lane_compare(op, a, b).map(CtLane::Bool)
-                        } else {
-                            float_lane_binop(op, dtype, a, b).map(|x| CtLane::Float(x.to_bits()))
-                        }
-                    }
-                    (CtLane::Bool(a), CtLane::Bool(b)) => {
-                        bool_lane_binop(op, *a, *b).map(CtLane::Bool)
-                    }
-                    _ => None,
+                    (a, b) => operator_lane(op, dtype, a.lane(), b.lane()).map(CtLane::of_lane),
                 })
                 .collect::<Option<Vec<_>>>()
         })
@@ -765,75 +750,85 @@ fn exact(value: &CtValue) -> Option<FloatLiteral> {
 }
 
 fn fold_int(op: InfixOp, a: i64, b: i64) -> Result<i64, ParamError> {
-    Ok(match op {
-        InfixOp::Add => a.wrapping_add(b),
-        InfixOp::Sub => a.wrapping_sub(b),
-        InfixOp::Mul => a.wrapping_mul(b),
-        // `pop.div` truncates, and the overflowing `MIN / -1` wraps.
-        InfixOp::Div if b == 0 => return Err(zero_divisor(a, b)),
-        InfixOp::Div => a.wrapping_div(b),
-        // `SIMD.__floordiv__`/`__mod__` mask a zero divisor to a zero lane.
-        InfixOp::FloorDiv | InfixOp::Mod if b == 0 => 0,
-        InfixOp::FloorDiv => {
-            let quotient = a.wrapping_div(b);
-            if a.wrapping_rem(b) != 0 && ((a < 0) != (b < 0)) {
-                quotient.wrapping_sub(1)
-            } else {
-                quotient
-            }
-        }
-        InfixOp::Mod => {
-            let remainder = a.wrapping_rem(b);
-            if remainder != 0 && ((remainder < 0) != (b < 0)) {
-                remainder.wrapping_add(b)
-            } else {
-                remainder
-            }
-        }
+    match op {
         // `SIMD.__pow__`'s `_powi`, over the exponent cast to `Int32`.
-        InfixOp::Pow => match b as i32 {
-            exponent if exponent < 0 => match a {
-                1 => 1,
-                -1 if exponent % 2 == 0 => 1,
-                -1 => -1,
-                _ => 0,
-            },
-            exponent => a.wrapping_pow(exponent.unsigned_abs()),
-        },
-        InfixOp::Shl => a.wrapping_shl(shift_amount(b)?),
-        InfixOp::Shr => a.wrapping_shr(shift_amount(b)?),
-        InfixOp::BitAnd => a & b,
-        InfixOp::BitOr => a | b,
-        InfixOp::BitXor => a ^ b,
-        _ => return Err(unsupported("unsupported compile-time operator")),
-    })
+        InfixOp::Pow => {
+            return Ok(match b as i32 {
+                exponent if exponent < 0 => match a {
+                    1 => 1,
+                    -1 if exponent % 2 == 0 => 1,
+                    -1 => -1,
+                    _ => 0,
+                },
+                exponent => a.wrapping_pow(exponent.unsigned_abs()),
+            });
+        }
+        InfixOp::Div if b == 0 => return Err(zero_divisor(a, b)),
+        InfixOp::Shl | InfixOp::Shr => {
+            shift_amount(b)?;
+        }
+        _ => {}
+    }
+    match operator_lane(op, Dtype::Int, Lane::Int(a.into()), Lane::Int(b.into())) {
+        Some(Lane::Int(lane)) => Ok(lane as i64),
+        _ => Err(unsupported("unsupported compile-time operator")),
+    }
 }
 
 fn fold_uint(op: InfixOp, a: u64, b: u64) -> Result<u64, ParamError> {
-    Ok(match op {
-        InfixOp::Add => a.wrapping_add(b),
-        InfixOp::Sub => a.wrapping_sub(b),
-        InfixOp::Mul => a.wrapping_mul(b),
-        InfixOp::Div if b == 0 => return Err(zero_divisor(a, b)),
-        InfixOp::FloorDiv | InfixOp::Mod if b == 0 => 0,
-        InfixOp::Div | InfixOp::FloorDiv => a / b,
-        InfixOp::Mod => a % b,
+    match op {
         // `SIMD.__pow__`'s `_powi`, over the exponent cast to `Int32`.
-        InfixOp::Pow => match b as i32 {
-            exponent if exponent < 0 => match a {
-                1 => 1,
-                u64::MAX if exponent % 2 == 0 => 1,
-                u64::MAX => u64::MAX,
-                _ => 0,
-            },
-            exponent => a.wrapping_pow(exponent.unsigned_abs()),
-        },
-        InfixOp::Shl => a.wrapping_shl(shift_amount(i64::try_from(b).unwrap_or(-1))?),
-        InfixOp::Shr => a.wrapping_shr(shift_amount(i64::try_from(b).unwrap_or(-1))?),
-        InfixOp::BitAnd => a & b,
-        InfixOp::BitOr => a | b,
-        InfixOp::BitXor => a ^ b,
-        _ => return Err(unsupported("unsupported compile-time operator")),
+        InfixOp::Pow => {
+            return Ok(match b as i32 {
+                exponent if exponent < 0 => match a {
+                    1 => 1,
+                    u64::MAX if exponent % 2 == 0 => 1,
+                    u64::MAX => u64::MAX,
+                    _ => 0,
+                },
+                exponent => a.wrapping_pow(exponent.unsigned_abs()),
+            });
+        }
+        InfixOp::Div if b == 0 => return Err(zero_divisor(a, b)),
+        InfixOp::Shl | InfixOp::Shr => {
+            shift_amount(i64::try_from(b).unwrap_or(-1))?;
+        }
+        _ => {}
+    }
+    match operator_lane(op, Dtype::UInt, Lane::Int(a.into()), Lane::Int(b.into())) {
+        Some(Lane::Int(lane)) => Ok(lane as u64),
+        _ => Err(unsupported("unsupported compile-time operator")),
+    }
+}
+
+/// One lane of the source operator `op` over two lanes of `dtype`, as the
+/// pin folds `SIMD`'s operator dunder: the `binary` lane its body computes
+/// ([`binary_lane`]), where an integer `//` or `%` by a zero lane is the
+/// zero lane the dunder selects. A float `%`, which the dunder computes
+/// from a truncated quotient, does not fold.
+fn operator_lane(op: InfixOp, dtype: Dtype, a: Lane, b: Lane) -> Option<Lane> {
+    match (op, a, b) {
+        (InfixOp::FloorDiv | InfixOp::Mod, Lane::Int(_), Lane::Int(0)) => Some(Lane::Int(0)),
+        (InfixOp::Mod, Lane::Float(_), _) => None,
+        _ => binary_lane(op, dtype, a, b).ok(),
+    }
+}
+
+/// One `unary` lane of `op` over a lane of `dtype` ([`unary_lane`]).
+fn unary(op: PrefixOp, dtype: Dtype, lane: &CtLane) -> Option<CtLane> {
+    unary_lane(op, dtype, lane.lane()).ok().map(CtLane::of_lane)
+}
+
+/// The `unary` lane of `op` over a host `Int`, `UInt`, `Float64`, or
+/// `Bool`, as that scalar again.
+fn scalar_unary(op: PrefixOp, value: &CtValue) -> Option<CtValue> {
+    let (dtype, lane) = CtLane::of_scalar(value)?;
+    Some(match (value, unary(op, dtype, &lane)?) {
+        (CtValue::Int(_), CtLane::Int(lane)) => CtValue::Int(lane as i64),
+        (CtValue::UInt(_), CtLane::Int(lane)) => CtValue::UInt(lane as u64),
+        (CtValue::Float(_), CtLane::Float(bits)) => CtValue::Float(bits),
+        (CtValue::Bool(_), CtLane::Bool(lane)) => CtValue::Bool(lane),
+        _ => return None,
     })
 }
 
@@ -887,14 +882,17 @@ fn fold_float_literal(
 /// Machine `Float64` arithmetic is IEEE and is never reassociated; only the
 /// four field operations fold.
 fn fold_float(op: InfixOp, a: f64, b: f64) -> Result<CtValue, ParamError> {
-    let value = match op {
-        InfixOp::Add => a + b,
-        InfixOp::Sub => a - b,
-        InfixOp::Mul => a * b,
-        InfixOp::Div => a / b,
-        _ => return Err(unsupported("unsupported compile-time operands")),
-    };
-    Ok(CtValue::Float(value.to_bits()))
+    match op {
+        InfixOp::Add | InfixOp::Sub | InfixOp::Mul | InfixOp::Div => {
+            binary_lane(op, Dtype::Float64, Lane::Float(a), Lane::Float(b)).ok()
+        }
+        _ => None,
+    }
+    .and_then(|lane| match lane {
+        Lane::Float(value) => Some(CtValue::Float(value.to_bits())),
+        _ => None,
+    })
+    .ok_or_else(|| unsupported("unsupported compile-time operands"))
 }
 
 fn machine_int(value: &IntLiteral) -> Result<i64, ParamError> {

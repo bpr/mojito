@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2836**.
+Next free ID: **R2837**.
 
 ## Ordered Work
 
@@ -332,23 +332,27 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2737 A pure op's value is computed by the folder and again by the
-  VM**
+- [ ] **R2836 A `simd.make`'s lanes are computed by the folder and again
+  by the VM**
 
-  `MirInstr::folded_constant` (`mir/ir.rs:3368`, over
-  `param_expr::fold::fold_infix`) and the VM's `apply_infix`,
-  `numeric_op`, and `simd_binop` each compute `binary`, `unary`, and the
-  `simd.*` ops. Upstream's folder is its interpreter's semantics.
-  - The lever: one evaluator per op in `mojito-types::mlir`, beside the
-    `pop_*_lane` functions, which the folder and the VM both call. The
-    core table names it.
-  - A unit test runs every pure core op's evaluator against the VM arm on
-    a lane grid.
-  - Sites: `mir/ir.rs` (`folded_constant`, `fold_binary`), `fold.rs`;
-    `vm/runtime.rs` (`apply_infix`, `numeric_op`, `simd_binop`),
-    `vm/values.rs`.
-  - `fold_infix` keeps only what parameter expressions need.
-  - Depends on R2725, which leaves `binary` one meaning to share.
+  `MirInstr::folded_constant` builds a folded `simd.make`'s lanes by
+  `ct::simd_construction_lanes` (`CtLane::from_value`, `from_element`),
+  and the VM by `runtime::simd_from_values` (`value_to_int_lane`,
+  `value_to_float_lane`, `value_to_bool_lane`). Upstream's `pop.simd.splat`
+  and constant lanes fold by its interpreter's semantics.
+  - The cause: `mojito_types::mlir` has no evaluator for an element's lane
+    in a `simd.make`, so the core row names none (`mir::core::Evaluator`),
+    as `binary`, `unary`, and `simd.cast` now do.
+  - The rules differ at the edges: only the folder takes a literal element
+    (`CtLane::of_int_literal`), and only the VM reads a one-lane integer
+    vector into a float lane.
+  - The lever: an `mlir` evaluator of one lane from an element lane and
+    its dtype (`cast_lane` over the element kinds the construction
+    admits), which both call. The core row names it, and
+    `vm::evaluator_tests` adds its grid.
+  - Probe: `every_pure_core_op_folds_as_the_vm_runs_it`
+    (`mojito-vm/src/backend/vm.rs`) lists the evaluated rows.
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R2738 The core list still has a pending list beside it**
@@ -9608,8 +9612,8 @@ retained on purpose and re-probed rather than fixed; they are listed in
     `BuiltinAssertions::Dropped`, which counts `comptime assert`s, not
     the `pop` operand constraints `checker/method_calls/pop_ops.rs`
     records for the instance.
-  - Probe: `print(b * b)` as above. The lane fold (`bool_lane_binop`)
-    already computes `*` over `bool` lanes as `and`.
+  - Probe: `print(b * b)` as above. The lane evaluator
+    (`mlir::binary_lane`) already computes `*` over `bool` lanes as `and`.
   - Found while landing R1992 (2026-11-08).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -9907,7 +9911,7 @@ retained on purpose and re-probed rather than fixed; they are listed in
   reports "unsupported SIMD lanes of DType.uint128".
   - Cause: an integer lane is an `i128` (`CtLane::Int`, the VM's
     `SimdLanes::Int`), which holds every `int128` but not a `uint128` above
-    `i128::MAX`, and `int_lane_binop`'s wrapping relies on the lane being
+    `i128::MAX`, and `mlir::binary_lane`'s wrapping relies on the lane being
     wider than 64 bits.
   - `Dtype::has_lane` admits neither. `lane_layout` (16/16) and
     `integer_dtype_bits` already answer them.

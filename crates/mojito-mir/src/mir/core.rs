@@ -10,7 +10,9 @@
 //! Concrete verification refuses an op that is neither
 //! ([`standing`]), or an operand its row's typing refuses
 //! ([`lane_typing_violation`]), and the passes that ask what an op does to memory read
-//! [`effects`].
+//! [`effects`]. A pure op's row names the [`Evaluator`] that computes its
+//! lanes, which the folder ([`MirInstr::folded_constant`]) and the VM both
+//! call.
 //!
 //! Terminators are not rows: every `MirTerm` is HLCF's or `lit.try`'s.
 
@@ -114,6 +116,19 @@ pub enum Typing {
     IdentityCopy,
 }
 
+/// The `mojito_types::mlir` evaluator that computes a pure op's lanes, the
+/// one the folder ([`MirInstr::folded_constant`]) and the VM both call, as
+/// upstream's folder is its interpreter's semantics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Evaluator {
+    /// [`mojito_types::mlir::binary_lane`].
+    Binary,
+    /// [`mojito_types::mlir::unary_lane`].
+    Unary,
+    /// [`mojito_types::mlir::cast_lane`].
+    Cast,
+}
+
 /// One op concrete MIR may hold.
 #[derive(Clone, Copy, Debug)]
 pub struct CoreOp {
@@ -122,6 +137,18 @@ pub struct CoreOp {
     pub upstream: &'static str,
     pub effects: EffectRule,
     pub typing: Typing,
+    /// The evaluator computing its lanes, for a pure lane op.
+    pub evaluator: Option<Evaluator>,
+}
+
+impl CoreOp {
+    /// This row, its lanes computed by `evaluator`.
+    const fn evaluated(self, evaluator: Evaluator) -> Self {
+        Self {
+            evaluator: Some(evaluator),
+            ..self
+        }
+    }
 }
 
 /// One op, or one meaning of a core op, that concrete MIR still carries
@@ -207,7 +234,8 @@ pub static CORE_OPS: &[CoreOp] = &[
         "the pop op of SIMD's operator body (pop.add, pop.cmp, ...)",
         EffectRule::Operator,
         Typing::Lanes,
-    ),
+    )
+    .evaluated(Evaluator::Binary),
     core(
         "builtin.cast",
         "pop.cast_to_builtin or pop.cast_from_builtin",
@@ -342,7 +370,7 @@ pub static CORE_OPS: &[CoreOp] = &[
     ),
     core("select", "pop.select", pure(), Typing::Structural),
     core("simd.bitcast", "pop.bitcast", pure(), Typing::Structural),
-    core("simd.cast", "pop.cast", pure(), Typing::Structural),
+    core("simd.cast", "pop.cast", pure(), Typing::Structural).evaluated(Evaluator::Cast),
     core(
         "simd.extract",
         "pop.simd.extractelement",
@@ -392,7 +420,8 @@ pub static CORE_OPS: &[CoreOp] = &[
         "the pop op of SIMD's operator body (pop.neg, pop.xor, ...)",
         EffectRule::Operator,
         Typing::Lanes,
-    ),
+    )
+    .evaluated(Evaluator::Unary),
     core(
         "unsupported",
         "none: an explicit later-phase boundary, which traps",
@@ -655,6 +684,7 @@ const fn core(
         upstream,
         effects,
         typing,
+        evaluator: None,
     }
 }
 

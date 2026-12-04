@@ -1040,7 +1040,7 @@ impl VmBackend {
             }
             MirInstr::UnOp { op, dest, a, .. } => {
                 let operand = operand_value(prog, function, regs, *a);
-                regs[dest.0 as usize] = apply_prefix(*op, operand)?;
+                regs[dest.0 as usize] = apply_prefix(*op, &operand)?;
             }
             MirInstr::BinOp { op, dest, a, b, .. }
                 if is_literal_register(prog, function, *a)

@@ -3390,17 +3390,17 @@ impl MirInstr {
     /// `ct::simd_construction_lanes` gives (the comptime evaluator's own
     /// construction rule), a `UInt` or SIMD one to a
     /// `Const::Value`.
-    /// An operator over `UInt` or SIMD lanes folds by the VM's own lane rule
-    /// (`mojito_types::ct::int_lane_binop` and its siblings), and a lane
-    /// comparison folds to a `bool` mask. A scalar comparison of a NaN or an
-    /// infinity folds by `pop.cmp`'s predicates, as the VM runs it.
-    /// The fold is the compile-time folder's; where it and the VM could
-    /// disagree (a zero scalar divisor, an out-of-range shift, an
-    /// overflowing `**`, `Float64` `//`, `%`, `**`, float-lane `//`, `%`, `**`, and
-    /// `Bool` operators other than `==`/`!=`, a float converted to `Int` or
-    /// `UInt` out of range or not finite), nothing folds and the run-time
-    /// operation stays. A scalar conversion folds by the VM's own rule
-    /// (`CtValue::folded_conversion`).
+    /// A `binary`, `unary`, or `simd.cast` over constant lanes folds by the
+    /// evaluator the core table names for it, which the VM runs too
+    /// ([`mojito_types::mlir::binary_lane`], [`mojito_types::mlir::unary_lane`],
+    /// [`mojito_types::mlir::cast_lane`]), so where the evaluator computes no
+    /// lane (a zero integer divisor, an operator the lanes do not take)
+    /// nothing folds and the run-time operation stays. An operator over two
+    /// numeric literals is the literal parameter expression it stands for
+    /// (`#pop<int_literal_bin>`), which the parameter folder computes. A
+    /// scalar conversion folds by the VM's own rule
+    /// (`CtValue::folded_conversion`), but for a float converted to `Int` or
+    /// `UInt` out of range or not finite.
     pub fn folded_constant(
         &self,
         constant: impl Fn(Reg) -> Option<Const>,
@@ -3437,21 +3437,12 @@ impl MirInstr {
                 ..
             } => {
                 let (left, right) = (operand(*a)?, operand(*b)?);
-                let bool_operands = matches!(left, CtValue::Bool(_));
-                if bool_operands && !matches!(op, InfixOp::Eq | InfixOp::Ne) {
-                    return None;
-                }
-                // The folder masks a zero divisor as `SIMD.__floordiv__`
-                // does, where a scalar's run-time `//` and `%` trap.
-                if matches!(op, InfixOp::FloorDiv | InfixOp::Mod)
-                    && matches!(
-                        right,
-                        CtValue::Int(0) | CtValue::UInt(0) | CtValue::Index(0)
-                    )
-                {
-                    return None;
-                }
-                (dest, fold_infix(*op, &left, &right).ok()?)
+                let value = if is_numeric_literal(&left) && is_numeric_literal(&right) {
+                    fold_infix(*op, &left, &right).ok()?
+                } else {
+                    binary_constant(*op, &left, &right)?
+                };
+                (dest, value)
             }
             Self::UnOp {
                 op,
@@ -3460,12 +3451,12 @@ impl MirInstr {
                 raises: None,
             } => {
                 let value = operand(*a)?;
-                let folded = match (op, value) {
-                    (PrefixOp::Neg, value) => fold_neg(&value).ok()?,
-                    (PrefixOp::Invert, value) => fold_invert(&value).ok()?,
-                    (PrefixOp::Pos, value) => value,
-                    (PrefixOp::Not, CtValue::Bool(value)) => CtValue::Bool(!value),
-                    (PrefixOp::Not, _) => return None,
+                let folded = match op {
+                    _ if !is_numeric_literal(&value) => unary_constant(*op, &value)?,
+                    PrefixOp::Neg => fold_neg(&value).ok()?,
+                    PrefixOp::Invert => fold_invert(&value).ok()?,
+                    PrefixOp::Pos => value,
+                    PrefixOp::Not => return None,
                 };
                 (dest, folded)
             }
@@ -3619,11 +3610,13 @@ impl MirInstr {
                 if !matches!(value, CtValue::Int(_) | CtValue::UInt(_)) {
                     return None;
                 }
+                let (source, lane) = mojito_types::ct::CtLane::of_scalar(&value)?;
+                let lane = mojito_types::mlir::cast_lane(source, *dtype, lane.lane());
                 (
                     dest,
                     CtValue::Simd {
                         dtype: *dtype,
-                        lanes: vec![mojito_types::ct::CtLane::from_value(&value, *dtype)?],
+                        lanes: vec![mojito_types::ct::CtLane::of_lane(lane)],
                     },
                 )
             }
@@ -4124,6 +4117,81 @@ fn const_ct_value(constant: &Const, ty: &Ty) -> Option<CtValue> {
         }
         _ => None,
     }
+}
+
+/// Whether `value` is an exact numeric literal, an `IntLiteral` or
+/// `FloatLiteral`.
+const fn is_numeric_literal(value: &CtValue) -> bool {
+    matches!(value, CtValue::IntLiteral(_) | CtValue::FloatLiteral(_))
+}
+
+/// The `binary` op `op` over two constants of one lane type, by its
+/// evaluator ([`mojito_types::mlir::binary_lane`]); `None` where the
+/// evaluator computes no lane.
+fn binary_constant(op: InfixOp, left: &CtValue, right: &CtValue) -> Option<CtValue> {
+    let ((dtype, xs), (other, ys)) = (constant_lanes(left)?, constant_lanes(right)?);
+    if dtype != other || xs.len() != ys.len() {
+        return None;
+    }
+    let lanes = xs
+        .iter()
+        .zip(&ys)
+        .map(|(a, b)| mojito_types::mlir::binary_lane(op, dtype, a.lane(), b.lane()).ok())
+        .map(|lane| lane.map(mojito_types::ct::CtLane::of_lane))
+        .collect::<Option<Vec<_>>>()?;
+    lanes_constant(left, dtype, lanes)
+}
+
+/// The `unary` op `op` over a constant of a lane type, by its evaluator
+/// ([`mojito_types::mlir::unary_lane`]); `None` where the evaluator
+/// computes no lane.
+fn unary_constant(op: PrefixOp, value: &CtValue) -> Option<CtValue> {
+    let (dtype, lanes) = constant_lanes(value)?;
+    let lanes = lanes
+        .iter()
+        .map(|lane| mojito_types::mlir::unary_lane(op, dtype, lane.lane()).ok())
+        .map(|lane| lane.map(mojito_types::ct::CtLane::of_lane))
+        .collect::<Option<Vec<_>>>()?;
+    lanes_constant(value, dtype, lanes)
+}
+
+/// A constant of a lane type as its dtype and lanes: a vector's own, or
+/// the one lane of a host `Int`, `UInt`, `index`, `Float64`, or `Bool`.
+fn constant_lanes(value: &CtValue) -> Option<(Dtype, Vec<mojito_types::ct::CtLane>)> {
+    match value {
+        CtValue::Simd { dtype, lanes } => Some((*dtype, lanes.clone())),
+        CtValue::Index(n) => Some((Dtype::Int, vec![mojito_types::ct::CtLane::Int((*n).into())])),
+        scalar => {
+            mojito_types::ct::CtLane::of_scalar(scalar).map(|(dtype, lane)| (dtype, vec![lane]))
+        }
+    }
+}
+
+/// The constant `lanes` computed over operands shaped as `operand` is: a
+/// vector of them, its dtype `dtype` or, for a comparison's `bool` lanes,
+/// `bool`, or the host scalar of `operand`'s kind holding the one lane, a
+/// comparison's a `Bool`.
+fn lanes_constant(
+    operand: &CtValue,
+    dtype: Dtype,
+    lanes: Vec<mojito_types::ct::CtLane>,
+) -> Option<CtValue> {
+    use mojito_types::ct::CtLane;
+    let dtype = match lanes.first() {
+        Some(CtLane::Bool(_)) => Dtype::Bool,
+        _ => dtype,
+    };
+    if matches!(operand, CtValue::Simd { .. }) {
+        return Some(CtValue::Simd { dtype, lanes });
+    }
+    Some(match (operand, lanes.as_slice()) {
+        (_, [CtLane::Bool(lane)]) => CtValue::Bool(*lane),
+        (CtValue::Int(_), [CtLane::Int(lane)]) => CtValue::Int(*lane as i64),
+        (CtValue::Index(_), [CtLane::Int(lane)]) => CtValue::Index(*lane as i64),
+        (CtValue::UInt(_), [CtLane::Int(lane)]) => CtValue::UInt(*lane as u64),
+        (CtValue::Float(_), [CtLane::Float(bits)]) => CtValue::Float(*bits),
+        _ => return None,
+    })
 }
 
 /// The value a built-in comparison `op` of one register of type `operand`
@@ -4970,11 +5038,23 @@ mod tests {
         ));
         for (op, a, b) in [
             (InfixOp::FloorDiv, Const::Int(7), Const::Int(0)),
-            (InfixOp::Shl, Const::Int(1), Const::Int(64)),
+            (InfixOp::Mod, Const::Int(7), Const::Int(0)),
             (InfixOp::Div, Const::Int(7), Const::Int(0)),
+            (InfixOp::Pow, Const::Int(2), Const::Int(3)),
         ] {
             assert!(binary(op, a, b, Ty::int().kind().clone(), Ty::int().kind().clone()).is_none());
         }
+        // A shift masks its amount to the lane width, as the VM's does.
+        assert!(matches!(
+            binary(
+                InfixOp::Shl,
+                Const::Int(1),
+                Const::Int(64),
+                Ty::int().kind().clone(),
+                Ty::int().kind().clone()
+            ),
+            Some(Const::Int(1))
+        ));
         assert!(
             binary(
                 InfixOp::Add,
@@ -4985,16 +5065,16 @@ mod tests {
             )
             .is_none()
         );
-        assert!(
+        assert!(matches!(
             binary(
                 InfixOp::BitAnd,
                 Const::Bool(true),
                 Const::Bool(false),
                 Ty::bool().kind().clone(),
                 Ty::bool().kind().clone()
-            )
-            .is_none()
-        );
+            ),
+            Some(Const::Bool(false))
+        ));
         // An ordered float comparison over NaN is `False`, as the VM's
         // `pop.cmp` computes it.
         let nan = Const::Float(f64::NAN);
@@ -5247,7 +5327,6 @@ mod tests {
 
     #[test]
     fn folded_arithmetic_computes_only_what_the_vm_computes_alike() {
-        use mojito_common::literal::IntLiteral;
         use mojito_types::ct::CtLane;
         let none = MirDeclarations::default();
         let ty = |kind| Ty::new(kind);
@@ -5319,13 +5398,32 @@ mod tests {
         };
         let byte = |value| simd(Dtype::UInt8, CtLane::Int(value));
         assert!(matches!(
-            lanes(InfixOp::Add, byte(250), literal(10), lane(Dtype::UInt8), lane(Dtype::UInt8)),
+            lanes(InfixOp::Add, byte(250), byte(10), lane(Dtype::UInt8), lane(Dtype::UInt8)),
             Some(Const::Value(CtValue::Simd { lanes, .. })) if lanes == [CtLane::Int(4)]
         ));
-        assert!(matches!(
-            lanes(InfixOp::FloorDiv, byte(7), byte(0), lane(Dtype::UInt8), lane(Dtype::UInt8)),
-            Some(Const::Value(CtValue::Simd { lanes, .. })) if lanes == [CtLane::Int(0)]
-        ));
+        // A lane beside a literal is no `binary` the VM runs.
+        assert!(
+            lanes(
+                InfixOp::Add,
+                byte(250),
+                literal(10),
+                lane(Dtype::UInt8),
+                lane(Dtype::UInt8)
+            )
+            .is_none()
+        );
+        // `pop.floordiv` by a zero lane is undefined: `SIMD.__floordiv__`
+        // masks it before the op.
+        assert!(
+            lanes(
+                InfixOp::FloorDiv,
+                byte(7),
+                byte(0),
+                lane(Dtype::UInt8),
+                lane(Dtype::UInt8)
+            )
+            .is_none()
+        );
         assert!(matches!(
             lanes(InfixOp::Lt, byte(3), byte(4), lane(Dtype::UInt8), lane(Dtype::Bool)),
             Some(Const::Value(CtValue::Simd { dtype: Dtype::Bool, lanes }))
@@ -5341,24 +5439,23 @@ mod tests {
             )
             .is_none()
         );
-        assert!(
+        // A shift masks its amount to the lane width, as the VM's does.
+        assert!(matches!(
             lanes(
                 InfixOp::Shl,
                 byte(1),
                 byte(9),
                 lane(Dtype::UInt8),
                 lane(Dtype::UInt8)
-            )
-            .is_none()
-        );
+            ),
+            Some(Const::Value(CtValue::Simd { lanes, .. })) if lanes == [CtLane::Int(2)]
+        ));
         let single = |value: f64| simd(Dtype::Float32, CtLane::Float(value.to_bits()));
         assert!(matches!(
             lanes(
                 InfixOp::Mul,
                 single(1.5),
-                Const::FloatLiteral(mojito_common::literal::FloatLiteral::from_int(
-                    &IntLiteral::from(2i64)
-                )),
+                single(2.0),
                 lane(Dtype::Float32),
                 lane(Dtype::Float32)
             ),
@@ -5533,11 +5630,11 @@ mod tests {
             dtype: Dtype::Int32,
             lanes: vec![CtLane::Int(1); 4],
         });
-        let reg_types = HashMap::from([
-            (0, quad.clone()),
-            (1, Ty::int_literal_of(&0.into())),
-            (2, quad),
-        ]);
+        let twos = Const::Value(CtValue::Simd {
+            dtype: Dtype::Int32,
+            lanes: vec![CtLane::Int(2); 4],
+        });
+        let reg_types = HashMap::from([(0, quad.clone()), (1, quad.clone()), (2, quad)]);
         let sum = MirInstr::BinOp {
             op: InfixOp::Add,
             dest: Reg(2),
@@ -5549,7 +5646,7 @@ mod tests {
             fastmath: None,
         }
         .folded_constant(
-            |reg| [ones.clone(), literal(2)].get(reg.0 as usize).cloned(),
+            |reg| [ones.clone(), twos.clone()].get(reg.0 as usize).cloned(),
             &reg_types,
             &none,
         );

@@ -13,8 +13,14 @@
 //! as upstream's op verifier does and records the [`MlirOp`]. MIR lowering
 //! reads [`MlirOp::lowering`], and the backends compute a [`PopOp`] lane by
 //! [`pop_int_lane`], [`pop_float_lane`], and [`pop_bool_lane`].
+//!
+//! The pure core ops' lanes are computed here once: [`binary_lane`],
+//! [`unary_lane`], and [`cast_lane`] are the evaluators of `binary`,
+//! `unary`, and `simd.cast`, which MIR's core table names, and which the
+//! folder and the VM both call, as upstream's folder is its interpreter's
+//! semantics.
 
-use mojito_ast::ast::{Dtype, InfixOp};
+use mojito_ast::ast::{Dtype, InfixOp, PrefixOp};
 
 /// One admitted `pop` or `index` operation, named after upstream's
 /// spelling; a compare carries its predicate attribute.
@@ -1135,6 +1141,167 @@ pub fn pop_float_lane(op: PopOp, dtype: Dtype, lanes: &[f64]) -> Option<f64> {
     Some(dtype.round_lane(lane))
 }
 
+/// One lane of a pure core op's operand or result.
+///
+/// An integer lane is held sign- or zero-extended as its dtype reads it
+/// ([`crate::ct::wrap_lane`]), a float lane at double precision, already
+/// rounded to its dtype.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Lane {
+    Int(i128),
+    Float(f64),
+    Bool(bool),
+}
+
+/// Why a pure core op's evaluator computes no lane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaneFault {
+    /// The op takes no lane of this kind, or names no `pop` op.
+    Undefined,
+    /// An integer division or remainder by a zero lane, which upstream
+    /// leaves undefined: the VM traps, and the folder folds nothing.
+    ZeroDivisor,
+}
+
+/// One lane of the `binary` op `op` over two lanes of `dtype`: the `pop` op
+/// of `SIMD`'s operator body it stands for, as upstream's interpreter
+/// computes it.
+///
+/// Integer `+ - *` wrap, `/` truncates (`pop.div`, wrapping `MIN / -1`),
+/// `//` and `%` floor, and a shift masks its amount to the lane width (a
+/// logical right shift for an unsigned lane); a zero divisor is
+/// [`LaneFault::ZeroDivisor`], since `SIMD.__floordiv__` and `__mod__`
+/// mask it before the op. A float lane is computed at double precision and
+/// rounded once to the lane: `//` is `pop.floordiv`, the floor of the
+/// lane-rounded quotient, and `%` the floored remainder. `bool` lanes take
+/// `& | ^`, and `+ - *` as `i1`'s wrapping arithmetic. A comparison is
+/// `pop.cmp`, a `bool` lane ([`crate::ct::lane_compare`]), and `**` is no
+/// `pop` op.
+pub fn binary_lane(op: InfixOp, dtype: Dtype, a: Lane, b: Lane) -> Result<Lane, LaneFault> {
+    use crate::ct::lane_compare;
+    let is_compare = matches!(
+        op,
+        InfixOp::Eq | InfixOp::Ne | InfixOp::Lt | InfixOp::Le | InfixOp::Gt | InfixOp::Ge
+    );
+    let compare = |order: Option<bool>| order.map(Lane::Bool).ok_or(LaneFault::Undefined);
+    match (a, b) {
+        (Lane::Int(a), Lane::Int(b)) if is_compare => compare(lane_compare(op, a, b)),
+        (Lane::Float(a), Lane::Float(b)) if is_compare => compare(lane_compare(op, a, b)),
+        (Lane::Bool(a), Lane::Bool(b)) if is_compare => compare(lane_compare(op, a, b)),
+        (Lane::Int(a), Lane::Int(b)) => int_binary_lane(op, dtype, a, b).map(Lane::Int),
+        (Lane::Float(a), Lane::Float(b)) => float_binary_lane(op, dtype, a, b).map(Lane::Float),
+        (Lane::Bool(a), Lane::Bool(b)) => match op {
+            InfixOp::BitAnd | InfixOp::Mul => Ok(Lane::Bool(a & b)),
+            InfixOp::BitOr => Ok(Lane::Bool(a | b)),
+            InfixOp::BitXor | InfixOp::Add | InfixOp::Sub => Ok(Lane::Bool(a ^ b)),
+            _ => Err(LaneFault::Undefined),
+        },
+        _ => Err(LaneFault::Undefined),
+    }
+}
+
+/// One lane of the `unary` op `op` over a lane of `dtype`.
+///
+/// `-` is `pop.neg` (an integer lane wraps, a float lane flips its sign), `~` an
+/// integer lane's inversion, wrapped, or a `bool` lane's, and `not` a
+/// `bool` lane's. `+` names no `pop` op, nor does `-` over `bool` lanes,
+/// which `SIMD.__neg__`'s constraint refuses.
+pub fn unary_lane(op: PrefixOp, dtype: Dtype, a: Lane) -> Result<Lane, LaneFault> {
+    match (op, a) {
+        (PrefixOp::Neg, Lane::Int(x)) => {
+            Ok(Lane::Int(crate::ct::wrap_lane(dtype, x.wrapping_neg())))
+        }
+        (PrefixOp::Neg, Lane::Float(x)) => Ok(Lane::Float(-x)),
+        (PrefixOp::Invert, Lane::Int(x)) => Ok(Lane::Int(crate::ct::wrap_lane(dtype, !x))),
+        (PrefixOp::Invert | PrefixOp::Not, Lane::Bool(x)) => Ok(Lane::Bool(!x)),
+        _ => Err(LaneFault::Undefined),
+    }
+}
+
+/// One lane of `simd.cast`, upstream's `pop.cast`, of a `source` lane to
+/// `target`.
+///
+/// An integer target re-wraps at its width, a float target converts
+/// numerically and rounds to the lane, and a float lane converts to an
+/// integer one by truncating toward zero (saturating at the 128-bit
+/// intermediate) and then wrapping. A conversion between float widths
+/// quiets a signaling NaN, as `fpext` and `fptrunc` do. A `bool` lane
+/// widens to 0 or 1, and a `bool` target takes the low bit (`trunc` to
+/// `i1`) of the integer lane or of the float lane truncated.
+pub fn cast_lane(source: Dtype, target: Dtype, a: Lane) -> Lane {
+    use crate::ct::wrap_lane;
+    match (a, target) {
+        (Lane::Int(x), Dtype::Bool) => Lane::Bool(x & 1 != 0),
+        (Lane::Float(x), Dtype::Bool) => Lane::Bool((x.trunc() as i128) & 1 != 0),
+        (Lane::Bool(x), _) if target.is_float() => Lane::Float(f64::from(u8::from(x))),
+        (Lane::Bool(x), Dtype::Bool) => Lane::Bool(x),
+        (Lane::Bool(x), _) => Lane::Int(i128::from(x)),
+        (Lane::Int(x), _) if target.is_float() => Lane::Float(target.round_lane(x as f64)),
+        (Lane::Int(x), _) => Lane::Int(wrap_lane(target, x)),
+        (Lane::Float(x), _) if !target.is_float() => {
+            Lane::Int(wrap_lane(target, x.trunc() as i128))
+        }
+        (Lane::Float(x), _) if source == target => Lane::Float(x),
+        (Lane::Float(x), _) => Lane::Float(target.round_lane(mojito_common::float::quiet_nan(x))),
+    }
+}
+
+fn int_binary_lane(op: InfixOp, dtype: Dtype, a: i128, b: i128) -> Result<i128, LaneFault> {
+    let lane = match op {
+        InfixOp::Add => a.wrapping_add(b),
+        InfixOp::Sub => a.wrapping_sub(b),
+        // Two 64-bit lanes can overflow the i128 product; wrapping to the
+        // dtype width keeps the wrapped product.
+        InfixOp::Mul => a.wrapping_mul(b),
+        InfixOp::Div | InfixOp::FloorDiv | InfixOp::Mod if b == 0 => {
+            return Err(LaneFault::ZeroDivisor);
+        }
+        InfixOp::Div => a.wrapping_div(b),
+        InfixOp::FloorDiv => {
+            let quotient = a.wrapping_div(b);
+            if a.wrapping_rem(b) != 0 && ((a < 0) != (b < 0)) {
+                quotient - 1
+            } else {
+                quotient
+            }
+        }
+        InfixOp::Mod => {
+            let remainder = a.wrapping_rem(b);
+            if remainder != 0 && ((remainder < 0) != (b < 0)) {
+                remainder + b
+            } else {
+                remainder
+            }
+        }
+        InfixOp::BitAnd => a & b,
+        InfixOp::BitOr => a | b,
+        InfixOp::BitXor => a ^ b,
+        InfixOp::Shl | InfixOp::Shr => {
+            let amount = (b as u32) & (dtype.bit_width() - 1);
+            match op {
+                InfixOp::Shl => a << amount,
+                _ if dtype.is_unsigned() => ((a as u128) >> amount) as i128,
+                _ => a >> amount,
+            }
+        }
+        _ => return Err(LaneFault::Undefined),
+    };
+    Ok(crate::ct::wrap_lane(dtype, lane))
+}
+
+fn float_binary_lane(op: InfixOp, dtype: Dtype, a: f64, b: f64) -> Result<f64, LaneFault> {
+    let lane = match op {
+        InfixOp::Add => a + b,
+        InfixOp::Sub => a - b,
+        InfixOp::Mul => a * b,
+        InfixOp::Div => a / b,
+        InfixOp::FloorDiv => dtype.round_lane(a / b).floor(),
+        InfixOp::Mod => b.mul_add(-(a / b).floor(), a),
+        _ => return Err(LaneFault::Undefined),
+    };
+    Ok(dtype.round_lane(lane))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1294,6 +1461,109 @@ mod tests {
             Some(2.0)
         );
         assert_eq!(pop_bool_lane(PopOp::Max, true, false), Some(true));
+    }
+
+    #[test]
+    fn pure_op_lanes_follow_the_pop_semantics() {
+        let int = Lane::Int;
+        assert_eq!(
+            binary_lane(InfixOp::Add, Dtype::UInt8, int(250), int(10)),
+            Ok(int(4))
+        );
+        assert_eq!(
+            binary_lane(InfixOp::FloorDiv, Dtype::Int8, int(-7), int(2)),
+            Ok(int(-4))
+        );
+        assert_eq!(
+            binary_lane(InfixOp::Mod, Dtype::Int8, int(-7), int(2)),
+            Ok(int(1))
+        );
+        assert_eq!(
+            binary_lane(InfixOp::FloorDiv, Dtype::Int8, int(-128), int(-1)),
+            Ok(int(-128))
+        );
+        assert_eq!(
+            binary_lane(InfixOp::FloorDiv, Dtype::UInt8, int(7), int(0)),
+            Err(LaneFault::ZeroDivisor)
+        );
+        assert_eq!(
+            binary_lane(InfixOp::Shl, Dtype::UInt8, int(1), int(9)),
+            Ok(int(2))
+        );
+        assert_eq!(
+            binary_lane(InfixOp::Shr, Dtype::UInt8, int(255), int(4)),
+            Ok(int(15))
+        );
+        assert_eq!(
+            binary_lane(InfixOp::Pow, Dtype::Int8, int(2), int(2)),
+            Err(LaneFault::Undefined)
+        );
+        assert_eq!(
+            binary_lane(
+                InfixOp::Add,
+                Dtype::Float32,
+                Lane::Float(f64::from(0.1f32)),
+                Lane::Float(f64::from(0.2f32))
+            ),
+            Ok(Lane::Float(f64::from(0.1f32 + 0.2f32)))
+        );
+        assert_eq!(
+            binary_lane(
+                InfixOp::FloorDiv,
+                Dtype::Float32,
+                Lane::Float(7.5),
+                Lane::Float(2.0)
+            ),
+            Ok(Lane::Float(3.0))
+        );
+        let nan = Lane::Float(f64::NAN);
+        assert_eq!(
+            binary_lane(InfixOp::Eq, Dtype::Float64, nan, nan),
+            Ok(Lane::Bool(false))
+        );
+        assert_eq!(
+            binary_lane(InfixOp::Ne, Dtype::Float64, nan, nan),
+            Ok(Lane::Bool(true))
+        );
+        let bit = Lane::Bool;
+        assert_eq!(
+            binary_lane(InfixOp::Lt, Dtype::Bool, bit(false), bit(true)),
+            Ok(bit(true))
+        );
+        assert_eq!(
+            binary_lane(InfixOp::Add, Dtype::Bool, bit(true), bit(true)),
+            Ok(bit(false))
+        );
+        assert_eq!(
+            binary_lane(InfixOp::Div, Dtype::Bool, bit(true), bit(true)),
+            Err(LaneFault::Undefined)
+        );
+        assert_eq!(
+            unary_lane(PrefixOp::Neg, Dtype::Int8, int(-128)),
+            Ok(int(-128))
+        );
+        assert_eq!(
+            unary_lane(PrefixOp::Invert, Dtype::UInt8, int(0)),
+            Ok(int(255))
+        );
+        assert_eq!(
+            unary_lane(PrefixOp::Not, Dtype::Bool, bit(true)),
+            Ok(bit(false))
+        );
+        assert_eq!(
+            unary_lane(PrefixOp::Neg, Dtype::Bool, bit(true)),
+            Err(LaneFault::Undefined)
+        );
+        assert_eq!(cast_lane(Dtype::Int, Dtype::UInt8, int(300)), int(44));
+        assert_eq!(
+            cast_lane(Dtype::Float64, Dtype::Int8, Lane::Float(-7.9)),
+            int(-7)
+        );
+        assert_eq!(cast_lane(Dtype::Int, Dtype::Bool, int(6)), bit(false));
+        assert_eq!(
+            cast_lane(Dtype::Bool, Dtype::Float32, bit(true)),
+            Lane::Float(1.0)
+        );
     }
 
     #[test]

@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A pure op's value has one evaluator, as upstream's folder is its
+  interpreter's semantics: `mojito_types::mlir::{binary_lane, unary_lane,
+  cast_lane}` compute `binary`, `unary`, and `simd.cast` lanes, MIR's core
+  table names each, and both the MIR folder and the VM call them, where
+  the folder had its own scalar rules. A SIMD integer `//` or `%` by a zero
+  lane in a `binary` op now traps in the VM, as a scalar's did (the
+  library masks the divisor first), and `ct::{int_lane_binop,
+  float_lane_binop, bool_lane_binop}` and `CtLane::cast` are gone
+  (R2737).
+
 - Concrete MIR holds no `drop.var`, `drop.reg`, or `drop.place`. The
   elaborator writes a drop naming no destructor as the destructor calls of
   its value's parts, as upstream's synthesized `__del__` and
