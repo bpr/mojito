@@ -75,7 +75,6 @@ impl<'a> Specializer<'a> {
             enclosing: Bindings::default(),
             unreached_failures: HashMap::new(),
             nested_generators: HashMap::new(),
-            array_element_failure: None,
         }
     }
 
@@ -190,7 +189,7 @@ impl<'a> Specializer<'a> {
             entry_map.insert(entry.clone(), name);
         }
         self.drain()?;
-        self.array_element_failure.take().map_or(Ok(entry_map), Err)
+        Ok(entry_map)
     }
 
     pub(super) fn base_bindings(&self) -> Bindings {

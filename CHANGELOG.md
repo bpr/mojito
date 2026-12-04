@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The `pop.array` ops take any register-passable element, one whose copy
+  or destruction runs code included, as the pin's do: an op copies an
+  element's bits, and a `!pop.array` never destroys its elements, so its
+  drop and copy run no code and a struct holding one is trivially
+  copyable, movable, and destructible. Such an element was "outside the
+  subset" at check time, and over a `RegisterPassable`-bounded binder at
+  each instance (`Specializer::verify_array_elements`, now gone). How an
+  op takes such an operand still differs (R2837) (R1676).
+
 - A pure op's value has one evaluator, as upstream's folder is its
   interpreter's semantics: `mojito_types::mlir::{binary_lane, unary_lane,
   cast_lane}` compute `binary`, `unary`, and `simd.cast` lanes, MIR's core

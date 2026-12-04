@@ -817,8 +817,10 @@ impl MirDeclarations {
     /// destructible `!kgen.struct`; the declared `Tuple.__deinit__`
     /// destroys the elements), a pack or `Variant` storage of such types,
     /// as `_DefaultVariantStorage`'s `__del__is_trivial` answers,
-    /// `MaybeUninit`'s storage, which never destroys its payload, a struct with no explicit-destroy obligation whose
-    /// `IsTriviallyDeinitable` row holds at its arguments, as upstream's
+    /// `MaybeUninit`'s storage, which never destroys its payload, a
+    /// `!pop.array`, which never destroys its elements, a struct with no
+    /// explicit-destroy obligation whose `IsTriviallyDeinitable` row holds
+    /// at its arguments, as upstream's
     /// `CheckLifetimes` binds a destructor's `__del__is_trivial` witness to
     /// the instance's parameters and calls none where it is `True`
     /// (`VariadicList[T, False]`), or a struct with no declared destructor
@@ -841,8 +843,9 @@ impl MirDeclarations {
     /// ([`Self::copy_is_identity`]), a compiler-known value with no
     /// destructor ([`has_no_destructor`]), a pointer or reference, a
     /// function value that captures nothing, compiler-private tuple, pack,
-    /// array, or `Variant` storage of such types, as
-    /// `_DefaultVariantStorage`'s `__copy_ctor_is_trivial` answers, or a
+    /// or `Variant` storage of such types, as
+    /// `_DefaultVariantStorage`'s `__copy_ctor_is_trivial` answers, a
+    /// `!pop.array`, whose copy copies its elements' bits, or a
     /// struct whose `IsTriviallyCopyable` row holds at its arguments, which
     /// a struct declaring its own copy initializer never has. Upstream
     /// copies such a value bit for bit, so its lifetime check sees no copy
@@ -859,7 +862,7 @@ impl MirDeclarations {
             TyKind::Tuple(items) | TyKind::RuntimePack(items) | TyKind::Variant(items) => {
                 items.iter().all(|item| self.copy_runs_no_code(item))
             }
-            TyKind::PopArray { element, .. } => self.copy_runs_no_code(element),
+            TyKind::PopArray { .. } => true,
             struct_ty if let Some((name, arguments)) = struct_ty.as_non_simd_struct() => {
                 self.structure(name).is_some_and(|declaration| {
                     declaration.conformances.iter().any(|row| {
@@ -896,7 +899,7 @@ impl MirDeclarations {
                 .all(|item| self.drop_runs_no_code_within(item, visiting)),
             // `MaybeUninit`'s storage never destroys its payload.
             _ if mojito_types::types::uninit_storage_element(ty).is_some() => true,
-            TyKind::PopArray { element, .. } => self.drop_runs_no_code_within(element, visiting),
+            TyKind::PopArray { .. } => true,
             struct_ty
                 if let Some((name, arguments)) = struct_ty.as_non_simd_struct()
                     && !visiting.contains(name) =>

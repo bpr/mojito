@@ -25,8 +25,8 @@ impl Checker {
     /// - `replace(v, a)` is `a`, of the `_type` array type, with element
     ///   `index` replaced by `v`.
     ///
-    /// The value is of the array's element type, which Mojito admits only
-    /// trivially register-passable. A closed index is checked against a
+    /// The value is of the array's element type, which must be
+    /// register-passable (`pop_array_element`). A closed index is checked against a
     /// known size here; an index or size a template leaves open is checked
     /// by each instance (`native::mono` closes the op), as the pin's pass
     /// manager checks it.
@@ -262,27 +262,20 @@ impl Checker {
     }
 
     /// The element rule of the `pop.array` ops: a register-passable
-    /// element, as the pin loads it into a register, which Mojito admits
-    /// only trivially register-passable, since the pin's ops copy an
-    /// element's bits and never destroy one. A type parameter bounded
-    /// `RegisterPassable` is judged per instance, by the elaborator.
+    /// element, as the pin loads it into a register. The ops copy an
+    /// element's bits and a `!pop.array` never destroys one, so the
+    /// element's own copy and destruction never run. A type parameter
+    /// bounded `RegisterPassable` is proven for every instance.
     fn pop_array_element(&self, name: &str, element: &Ty) -> Result<(), TypeError> {
-        use super::super::traits::RegisterPassability::{Excluded, Possible, Proven};
+        use super::super::traits::RegisterPassability::Proven;
         if matches!(element.kind(), TyKind::Index | TyKind::I1)
-            || self.is_trivial_register_passable(element)
+            || self.register_passability(element) == Proven
         {
             return Ok(());
         }
-        match (element.kind(), self.register_passability(element)) {
-            (TyKind::Param { .. }, Proven) => Ok(()),
-            (TyKind::Param { .. }, Possible) | (_, Excluded) => Err(TypeError::BadCall {
-                func: name.to_string(),
-                reason: "cannot load non-register passable type into SSA register".to_string(),
-            }),
-            _ => Err(TypeError::Unsupported(format!(
-                "'{name}' over '{element}' is outside the subset: Mojito's '!pop.array' holds \
-                 trivially register-passable elements"
-            ))),
-        }
+        Err(TypeError::BadCall {
+            func: name.to_string(),
+            reason: "cannot load non-register passable type into SSA register".to_string(),
+        })
     }
 }

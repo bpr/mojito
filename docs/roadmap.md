@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2837**.
+Next free ID: **R2838**.
 
 ## Ordered Work
 
@@ -12246,6 +12246,10 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Probe: a local `comptime Q = P` over `struct P[n: Int]`, then
     `print(Q[4]().n)`, takes the same route and fails the same way, where
     the pin prints `4`; the module alias runs.
+  - Probe: `print(IsTriviallyCopyable[Int])` in `main`, imported from
+    `std.traits`, fails "Undefined variable 'IsTriviallyCopyable'", where
+    the pin prints `True`; a module alias `comptime C[U: AnyType] =
+    IsTriviallyCopyable[U]` read as `print(C[Int])` runs.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -12411,8 +12415,9 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     '_array' has type '!pop.array<1, T>', which is not ImplicitlyCopyable"
     (`struct_implicitly_copyable_conformance_ok`, `checker/traits.rs`).
   - A `!pop.array` element must be any `T`, a `String` or a type with a
-    `__deinit__` included. Mojito admits only trivially register-passable
-    elements today (R1676).
+    `__deinit__` included, reached through `pop.array.gep`. The array
+    destroys none of them; the ops themselves take only register-passable
+    elements, as the pin's do.
   - The VM must view `Pointer[!pop.array<1, T>]` as `Pointer[T]` without
     a byte round trip, so a payload with no byte form still works.
   - The three `assets/runtime_error/maybe_uninit_*_uninitialized.mojo`
@@ -12521,29 +12526,31 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Planned.
 
-- [ ] **R1676 The `pop.array` ops reject a register-passable element whose
-  copy or destruction runs code, where the pin copies its bits and never
-  destroys an array's elements**
+- [ ] **R2837 A `pop.array` op takes a non-trivial element operand as an
+  owned call value, where the pin's emitter loads its bits**
 
-  `pop.array.repeat` of a `RegisterPassable` struct with a `copy=`
-  initializer and a `__del__` is "outside the subset", where the pin runs it.
-  - The pin's ops copy an element's bits, running no copy initializer, and
-    a `!pop.array` never destroys its elements.
-  - Probe: `repeat` of `R(7)` into `!pop.array<2, R>`, then `get` at index 1
-    and `print(b.x)`. The pin prints `del 7` (the operand temporary), `7`,
-    and `del 7` (the result).
-  - Mojito admits only trivially register-passable elements
-    (`pop_array_element`, `checker/method_calls/pop_array_ops.rs`).
-    `mir::drop_runs_no_code_within` derives an array's drop from its
-    element, so admitting one would destroy the elements.
-  - Lever: a `!pop.array` drop that runs no code whatever its element, and
-    ops that bit-copy on both backends. `StaticTuple`'s
-    `_StaticTupleTraits` admits such elements.
-  - Probe: over an element binder bounded `RegisterPassable`
-    (`struct A[T: ImplicitlyCopyable & Deinitable & RegisterPassable, n:
-    Int]` repeating `fill`), `A[R, 2](R(3))` fails the elaborator's
-    per-instance rule (`Specializer::verify_array_elements`), where the pin
-    runs it.
+  Mojito copies a named operand and ends an operand temporary with its
+  statement. The pin loads a named concrete operand's bits with no copy and
+  ends a temporary right after its load. Only a register-passable element
+  whose copy or destruction runs code shows it.
+  - Probe: `var r = R(3)`, then `repeat(r)` into `!pop.array<2, R>`, then
+    `print(r.x)`. Mojito prints `copy 3` and `del 103` before the next
+    line, where the pin prints neither. A `read` parameter `r: R` behaves
+    the same. An operand of an element type parameter is copied at the
+    pin too, as Mojito copies it.
+  - Probe: `replace(R(9), repeat(R(8)))` prints `del 8`, `del 9` after
+    both ops, where the pin prints `new 9`, `del 9`, `new 8`, `del 8`.
+  - Probe: `_ = get(arr)` over an `!pop.array<2, R>` prints `del 7`,
+    where the pin destroys nothing.
+  - Probe: `var b = get(repeat(R(7)))`, then `print(b.x)`, prints `del 7`,
+    `7`, `del 7`, where the pin prints `7`, `del 7`.
+  - The pin fails "operation's operand is unlinked" on several named
+    operand shapes (a `read` parameter repeated, then read with `get`), so
+    a fixture must probe each shape at the pin first.
+  - Lever: `lower_pop_array_op` (`mir/lower_expr/mlir_op.rs`) lowers each
+    operand with `Flatten::expr`, whose name read is a copy-mode
+    `var.use`.
+  - Found while landing R1676 (2026-12-03).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
