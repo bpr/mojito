@@ -349,6 +349,62 @@ impl<'a> Specializer<'a> {
         postlude
     }
 
+    /// Pass the `deinit` receiver of a direct call of `target` (a template
+    /// or one of its instances), the owned value an indirect call of the
+    /// method's value passed, as the storage upstream's call consumes, its
+    /// `DeinitMem` operand: a memory-only value moves into a fresh slot
+    /// whose mutable reference replaces `operand`, and the call ends that
+    /// slot. A register-passable value, or a reference already, is the
+    /// operand itself. It gives the instructions that address the value,
+    /// to precede the call.
+    fn address_deinit_receiver(
+        &self,
+        target: &str,
+        function: &mut MirFunction,
+        operand: Option<&mut Reg>,
+    ) -> Option<Vec<MirInstr>> {
+        let operand = operand?;
+        self.template_declaration(target).filter(|declaration| {
+            mojito_mir::mir::passes_receiver(declaration)
+                && declaration.receiver_convention == Some(mojito_ast::ast::ArgConvention::Deinit)
+        })?;
+        let ty = function.reg_types.get(&operand.0)?.clone();
+        if matches!(ty.kind(), TyKind::Ref(_)) || self.source.declarations.register_passable(&ty) {
+            return None;
+        }
+        let slot = VarId::try_from(function.n_vars).ok()?;
+        function.n_vars += 1;
+        function
+            .var_names
+            .push(format!("$deinit_receiver_r{}", operand.0));
+        function.var_tys.insert(slot, ty.clone());
+        let span = function
+            .spans
+            .0
+            .get(&operand.0)
+            .map(|(span, _)| span.clone());
+        let handle = TyKind::Ref(mojito_types::origin::RefTy {
+            referent: ty.clone(),
+            origin: mojito_types::origin::Origin::Untracked { mutable: true },
+            mutability: mojito_types::origin::Mutability::Mutable,
+            address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
+        })
+        .into();
+        let reference = mojito_mir::mir::fresh_register(function, handle, span.as_ref());
+        let store = MirInstr::DefVar {
+            var: slot,
+            src: *operand,
+            binding_ty: Some(ty.clone()),
+            in_place: false,
+        };
+        let address = MirInstr::MakeRef {
+            dest: reference,
+            place: MirPlace::root(slot, Some(ty)),
+        };
+        *operand = reference;
+        Some(vec![store, address])
+    }
+
     /// Rewrite the subscript read `instruction` of `accessor`, whose
     /// contract names its instance, into the `call` of that instance, as
     /// upstream's `a[i]` is the call `a.__getitem__(i)`: the receiver is
@@ -1131,6 +1187,7 @@ impl<'a> Specializer<'a> {
         self.close_lane_masks(&key.template, &mut function)?;
         self.enclosing.clone_from(bindings);
         self.instantiate_nested_bodies(&key.template, &function.reg_types, &mut function.body)?;
+        self.name_function_value_instances(&key.template, &mut function.body)?;
         self.constant_values = function_constant_values(&function);
         self.callable_targets = callable_targets(&function);
         self.closure_captures = function_closure_captures(&function);
@@ -3099,6 +3156,34 @@ impl<'a> Specializer<'a> {
         self.enqueue(target, bindings, instance_arguments)
     }
 
+    /// Name the instance each generic function's value in `block` names
+    /// at the arguments its bracket bound, as the pin's value of a
+    /// specialized function is the constant symbol of its instance: a
+    /// call through it is then a call of a known callee.
+    fn name_function_value_instances(
+        &mut self,
+        owner: &str,
+        block: &mut MirBlock,
+    ) -> Result<(), MonoError> {
+        for instruction in &mut block.instrs {
+            for region in mojito_mir::mir::instruction_regions_mut(instruction) {
+                self.name_function_value_instances(owner, region)?;
+            }
+            if let MirInstr::Const { k, .. } = instruction
+                && let Const::FunctionInstance {
+                    function,
+                    arguments,
+                    receiver,
+                } = k
+            {
+                let instance =
+                    self.function_value_instance(owner, function, arguments, receiver.as_ref())?;
+                *k = Const::Function(SymbolRef::new(instance));
+            }
+        }
+        Ok(())
+    }
+
     /// The instance a generic function's value names: `target`'s
     /// parameters bound to `arguments`, closed under the instance being
     /// specialized, and defaulted past them, and a static's struct
@@ -3872,20 +3957,9 @@ impl<'a> Specializer<'a> {
                                 }
                         )
                     });
-                    // An instance method's value takes its receiver as
-                    // its first argument, which a direct call would bind
-                    // as a receiver: the call stays indirect.
                     if let Some((callable, captures_are_empty)) =
                         self.callable_targets.get(&callee.0).cloned()
                         && (captures_are_empty || dependent_callable)
-                        && !self
-                            .declarations
-                            .get(callable.as_str())
-                            .is_some_and(|declaration| {
-                                declaration.has_receiver
-                                    && declaration.receiver_convention
-                                        != Some(mojito_ast::ast::ArgConvention::Out)
-                            })
                     {
                         let target = callable.to_string();
                         // The lifted body takes its environment as leading
@@ -3931,21 +4005,28 @@ impl<'a> Specializer<'a> {
                                     param_arg_regs,
                                 );
                             }
-                            // An initializer read as a value returns
-                            // the struct its `out self` initializes, so
-                            // the call is that construction. A `def`
-                            // nested in an initializer is spelled under
-                            // it but declares no receiver.
-                            let receiver = (mojito_symbol::symbol::is_initializer_symbol(&target)
-                                && self.declarations.get(target.as_str()).is_some_and(
-                                    |declaration| {
-                                        declaration.has_receiver
-                                            && declaration.receiver_convention
-                                                == Some(mojito_ast::ast::ArgConvention::Out)
-                                    },
-                                )
-                                && function.reg_types.contains_key(&dest.0))
-                            .then_some(*dest);
+                            // An instance method's value takes its
+                            // receiver as its first argument, which the
+                            // direct call passes as its operand 0. An
+                            // initializer read as a value returns the
+                            // struct its `out self` initializes, so the
+                            // call is that construction. A `def` nested in
+                            // an initializer is spelled under it but
+                            // declares no receiver.
+                            let declaration = self.declarations.get(target.as_str());
+                            let receiver =
+                                if declaration.is_some_and(mojito_mir::mir::passes_receiver) {
+                                    args.first().copied()
+                                } else {
+                                    (mojito_symbol::symbol::is_initializer_symbol(&target)
+                                        && declaration.is_some_and(|declaration| {
+                                            declaration.has_receiver
+                                                && declaration.receiver_convention
+                                                    == Some(mojito_ast::ast::ArgConvention::Out)
+                                        })
+                                        && function.reg_types.contains_key(&dest.0))
+                                    .then_some(*dest)
+                                };
                             // A generic `def` nested in this body binds
                             // this instance's binders beside its own.
                             let (target, bindings, arguments) = self.infer_call(
@@ -3962,7 +4043,7 @@ impl<'a> Specializer<'a> {
                             let reduced = bindings.reduced;
                             let concrete = self.enqueue(&target, bindings, arguments)?;
                             if reduced {
-                                self.drop_removed_arguments(
+                                self.drop_removed_call_arguments(
                                     &target,
                                     mojito_mir::mir::CallOperands { args, spread },
                                 );
@@ -3971,6 +4052,11 @@ impl<'a> Specializer<'a> {
                         } else {
                             target
                         };
+                        if let Some(address) =
+                            self.address_deinit_receiver(&concrete, function, args.first_mut())
+                        {
+                            preludes.push((index, address));
+                        }
                         *instruction = MirInstr::Call {
                             dest: *dest,
                             func: mojito_mir::mir::FuncRef(SymbolRef::new(concrete)),
@@ -4006,28 +4092,6 @@ impl<'a> Specializer<'a> {
                     {
                         *target = SymbolRef::new(contract);
                     }
-                }
-                // A generic function's value names its instance at the
-                // arguments its bracket bound.
-                MirInstr::Const {
-                    dest,
-                    k:
-                        Const::FunctionInstance {
-                            function,
-                            arguments,
-                            receiver,
-                        },
-                } => {
-                    let instance = self.function_value_instance(
-                        owner,
-                        function,
-                        arguments,
-                        receiver.as_ref(),
-                    )?;
-                    *instruction = MirInstr::Const {
-                        dest: *dest,
-                        k: Const::Function(SymbolRef::new(instance)),
-                    };
                 }
                 // A retained callable names its lifted body on the
                 // instruction; enqueue it so the reachable graph carries

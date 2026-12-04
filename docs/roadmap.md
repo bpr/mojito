@@ -115,21 +115,6 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2831 The elaborator keeps the call of an instance method's value
-  indirect, where upstream calls the known callee directly**
-
-  A capture-free function value naming an instance method
-  (`var f = S.get; f(s)`) stays a `call.indirect`, because a direct call
-  used to bind its first argument as no receiver. Since R2730 a `call`
-  passes its callee's receiver as operand 0, so that reason is gone.
-  - The lever: devirtualize it as the receiver `call` of the method's
-    instance (`Specializer::rewrite_blocks`' `CallIndirect` arm, the
-    `has_receiver` exclusion beside "An instance method's value takes its
-    receiver"), as every other known function value's call is.
-  - Inlining grows, so expect the `measure` ratchet to move.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2836 A `simd.make`'s lanes are computed by the folder and again
   by the VM**
 

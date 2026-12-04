@@ -3854,6 +3854,10 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   specialized, binds them through `bind_instantiated_arguments`
   (`mono/infer.rs`), and rewrites the constant to the instance's
   `Const::Function`, so concrete MIR holds none (`verify/concrete.rs`).
+  `Specializer::name_function_value_instances` names every one before the
+  body's known callables are resolved (`mir::callable_targets`), so a call
+  through the value is the instance's direct call, as any known function
+  value's is (R2831).
 
 ## The parameter constant (2026-10-04)
 

@@ -2144,6 +2144,71 @@ fn generic_closure_through_binder_calls_its_storage_witness() {
     );
 }
 
+#[test]
+fn a_method_value_call_is_the_receiver_call_of_its_instance() {
+    // A call through a capture-free value naming an instance method, a
+    // generic method's instance, or a parametric struct's method is the
+    // direct call of that instance, its receiver operand 0; a memory-only
+    // `deinit` receiver is the storage the call consumes.
+    let source = "struct P[T: Copyable & Deinitable](Copyable):\n\
+                  \x20   var v: Self.T\n\
+                  \x20   def __init__(out self, v: Self.T):\n\
+                  \x20       self.v = v.copy()\n\
+                  \x20   def get(self) -> Self.T:\n\
+                  \x20       return self.v.copy()\n\
+                  \n\
+                  struct S(Copyable):\n\
+                  \x20   var x: Int\n\
+                  \x20   def __init__(out self, x: Int):\n\
+                  \x20       self.x = x\n\
+                  \x20   def get(self) -> Int:\n\
+                  \x20       return self.x\n\
+                  \x20   def gen[k: Int](self) -> Int:\n\
+                  \x20       return self.x + k\n\
+                  \x20   def take(deinit self) -> Int:\n\
+                  \x20       return self.x\n\
+                  \n\
+                  def main():\n\
+                  \x20   var s = S(41)\n\
+                  \x20   var h = S.get\n\
+                  \x20   print(h(s))\n\
+                  \x20   var q = S.gen[3]\n\
+                  \x20   print(q(s))\n\
+                  \x20   var t = S.take\n\
+                  \x20   print(t(S(7)))\n\
+                  \x20   var p = P[Int](5)\n\
+                  \x20   var pg = P[Int].get\n\
+                  \x20   print(pg(p))\n";
+    let specialized = specialized_main(source);
+    let main = function(&specialized, "main");
+    let instrs = nested_instructions(&main.body);
+    assert!(
+        !instrs
+            .iter()
+            .any(|instruction| matches!(instruction, MirInstr::CallIndirect { .. })),
+        "no indirect call survives: {instrs:?}"
+    );
+    let called = |prefix: &str| {
+        instrs.iter().find_map(|instruction| match instruction {
+            MirInstr::Call { func, args, .. } if func.0.starts_with(prefix) => Some(args.clone()),
+            _ => None,
+        })
+    };
+    for prefix in ["S.get", "S.gen$", "P$mono$TInt.get"] {
+        assert!(
+            called(prefix).is_some_and(|args| args.len() == 1),
+            "`{prefix}` is called directly with its receiver: {instrs:?}"
+        );
+    }
+    let take = called("S.take").expect("`S.take` is called directly");
+    assert!(
+        main.reg_types
+            .get(&take[0].0)
+            .is_some_and(|ty| matches!(ty.kind(), TyKind::Ref(_))),
+        "the `deinit` receiver is passed by its storage: {instrs:?}"
+    );
+}
+
 /// Every struct origin argument `ty` carries, at any depth.
 fn struct_origins(ty: &Ty) -> Vec<mojito_types::origin::Origin> {
     match ty.kind() {

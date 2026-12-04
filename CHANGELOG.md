@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A call through a capture-free function value naming an instance method
+  (`var f = S.get; f(s)`) or a generic function's instance (`S.gen[3]`,
+  `P[Int].get`) is the direct call of that callee, as upstream folds a call
+  through a constant function value: the receiver is the call's operand 0,
+  and a memory-only `deinit` receiver moves into storage the call consumes.
+  Such calls no longer go through the value's thunk, so they inline (R2831).
 - The check keeps a struct type's unsolved `mut=` slot (an annotation's
   unbound origin, a callee's `mut=` before its call decides it) apart from
   the binder's own read, as upstream's `?` is: it is its own node,
