@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2839**.
+Next free ID: **R2840**.
 
 ## Ordered Work
 
@@ -10854,11 +10854,12 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
   Upstream's `Span` declares eighteen members under
   `@__allow_legacy_custom_self_type` (`self: MutSpan[U, _]`,
-  `self: Span[Scalar[dtype], _]`), none of them bundled.
-  - Among them: `__contains__`, `copy_from`, `__eq__`/`__ne__`,
+  `self: Span[Scalar[dtype], _]`), of which only `unsafe_deinit_elements`
+  is bundled.
+  - Among the rest: `__contains__`, `copy_from`, `__eq__`/`__ne__`,
     `unsafe_swap_elements`, `swap_elements`, `reverse`, `apply`, `count`,
-    `_binary_search_index`, `unsafe_deinit_elements`,
-    `unsafe_deinit_elements_with`, and `unsafe_assume_init`.
+    `_binary_search_index`, `unsafe_deinit_elements_with`, and
+    `unsafe_assume_init`.
   - `unsafe_deinit_elements_with` takes `f: Some[def(var U)]`, which the
     bundle spells with an explicit binder (R813).
   - Probe: `List.deinit_with` inlines `unsafe_deinit_elements_with`'s loop,
@@ -11823,6 +11824,11 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Probe: `std.sys.intrinsics`' `prefetch`, unported with its
     `PrefetchOptions`, calls `llvm.prefetch(addr, rw, locality, cache)`,
     three `immarg` `Int32`s after the pointer.
+  - Probe: the bundled `unsafe_uninit_move_n` and `unsafe_uninit_copy_n`
+    (`std/memory/memory.mojo`) move or copy a trivial element one value at
+    a time, where upstream's `comptime if IsTriviallyMovable[T]` (or
+    `IsTriviallyCopyable[T]`) branch calls `unsafe_memmove` or
+    `unsafe_memcpy`. Port the branch with those two functions.
   - Found while landing R1521 (2026-11-08).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -12230,29 +12236,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Found while landing R359 (2026-11-08).
   - Depends on nothing.
   - Model: Fable, Not Planned.
-
-- [ ] **R2787 `Array`'s elements live on the heap, where upstream's are its
-  inline `_array: !pop.array<size, T>`**
-
-  The bundled `Array` holds `data: Pointer[T, MutUntrackedOrigin]` and
-  models the heap cells as the `element` interior of its own origin.
-  Upstream's `unsafe_ptr` is `Pointer(to=self._array).unsafe_bitcast[T]()`
-  under a `ref[origin, address_space] self` clause.
-  - Probe: the bundled `unsafe_ptr(ref self)` returns `Pointer[T,
-    origin_of(self)._get_owned_interior["element"]]`. Upstream's returns
-    `Pointer[T, origin, address_space=address_space]`, which a heap cell
-    in the generic address space cannot be.
-  - Its `__getitem__` and iterator results name the same `element`
-    interior, and change with it.
-  - A `!pop.array` element already holds any `T` (R1676, R2622).
-  - Upstream's `unsafe_ptr` signature now checks and runs: a `ref[o, a]
-    self` receiver keeps its clause's address space, and
-    `remove-unused-params` keeps a binder only a `Pointer`'s address space
-    names (`assets/ok/ref_receiver_address_space_pointer.mojo`).
-  - Found while landing R1300 (2026-12-01).
-  - Depends on R1676, R2838 (a list display after a discarded `next()`
-    fails, so `assets/ok/iterator_bounds.mojo` would stay broken).
-  - Model: Fable, Planned.
 
 - [ ] **R360 `TString` owns a `Tuple` of its parts, where the pin's borrows
   a pack beside its encoded literal text**
@@ -13002,6 +12985,25 @@ recorded limit, listed in impact order: soundness of the executable oracle
 first, then everyday spellings that reject today, then parity details. A
 residue found inside a task moves to the task that owns its fix.
 
+- [ ] **R2839 `listdir` reads a `struct dirent`'s name at a byte offset,
+  where upstream reads `_dirent_linux.name`**
+
+  The bundled `_DirHandle.list` (`stdlib/std/os/os.mojo`) declares
+  `readdir` as returning a `Pointer[UInt8]` and reads the name at
+  `_DIRENT_NAME_OFFSET` (19). Upstream declares `_dirent_linux` and
+  `_dirent_macos` with an inline `name: Array[c_char, 256]` (or 1024) and
+  reads `ep.unsafe_take_pointee().name`.
+  - `Array` is inline now (R2787), so upstream's structs lay out as glibc's.
+  - Cause: the VM's `readdir` (`libc_readdir`, `vm/libc.rs`) writes a byte
+    image of the entry, which a `Pointer[_dirent_linux]` read cannot see as
+    a struct. It must fill the typed record, as `fill_stat` fills
+    `_c_stat` by field name.
+  - Probe: `assets/ok/os_dir_operations.mojo` must keep its output on both
+    backends with upstream's `_list_linux` body.
+  - Found while landing R2787 (2026-12-04).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 - [ ] **R1690 `StringSpan` declares no ordering comparisons**
 
   `StaticString("a") < StaticString("b")` fails to check with "operator
@@ -13537,7 +13539,7 @@ residue found inside a task moves to the task that owns its fix.
     in self` body and indexes through `unsafe_get` instead.
   - Probe: a `comptime for` over a display of non-`Copyable` elements
     (`assets/type_error/comptime_for_display_not_copyable.mojo`, merged
-    from R903) is rejected as "'_ArrayOwnedIter[P]' ... does not conform to
+    from R903) is rejected as "'_ArrayIterOwned[P, 2]' ... does not conform to
     trait 'Copyable'", where the pin reports "Array iteration requires the
     element to be `Copyable`".
   - Its cause: `Array.__iter__(ref self)` is gated `where

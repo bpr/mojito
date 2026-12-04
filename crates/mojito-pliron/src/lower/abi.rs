@@ -3,8 +3,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_ast::lang_items::LangItem;
-use mojito_types::types::{SimdDtype, SimdWidth, struct_template};
+use mojito_types::types::{SimdDtype, SimdWidth};
 
 impl FnLowering<'_> {
     /// The bound operand value of one argument at its expected lowered type.
@@ -25,29 +24,6 @@ impl FnLowering<'_> {
         match expected {
             LowerTy::Scalar(scalar) => self.reg_value(ctx, reg, *scalar),
             LowerTy::Aggregate { ty, .. } => {
-                // A list literal is checked as the fixed-size `Array[T, N]`
-                // produced by its literal expression, then implicitly
-                // converted at a consuming `List[T]` parameter boundary.
-                // Both containers own the same contiguous element buffer,
-                // but Array stores `{data, len}` while List stores
-                // `{data, len, cap}`. Passing the Array address directly
-                // makes the callee read an out-of-bounds, uninitialized cap;
-                // O1 exposed that as allocator corruption. Materialize the
-                // checked conversion explicitly and transfer the buffer.
-                if owned
-                    && ty
-                        .kind()
-                        .as_non_simd_struct()
-                        .is_some_and(|(name, _)| struct_template(name) == LangItem::List.linked())
-                    && self
-                        .func
-                        .reg_types
-                        .get(&reg.0)
-                        .and_then(|ty| ty.kind().as_non_simd_struct())
-                        .is_some_and(|(name, _)| struct_template(name) == LangItem::Array.linked())
-                {
-                    return self.materialize_owned_array_as_list(ctx, reg, dest);
-                }
                 // A literal argument entering a nominal-String parameter
                 // materializes through the constructor bridge — the VM's
                 // runtime coercion for generic parameters the checker could
@@ -124,35 +100,6 @@ impl FnLowering<'_> {
         }
         let pointer = self.reg_value(ctx, reg, ScalarTy::PTR)?;
         self.require_generic_at_boundary(ctx, pointer, reg, "a `ref` or `mut` argument")
-    }
-
-    /// Transfer an owning `{data, len}` Array temporary into the List
-    /// descriptor `{data, len, cap=len}` selected by the checker.
-    pub(super) fn materialize_owned_array_as_list(
-        &mut self,
-        ctx: &mut Context,
-        reg: Reg,
-        dest: Reg,
-    ) -> Result<Value, PlironError> {
-        let array = self.reg_ptr(ctx, reg)?;
-        let ptr_ty = ScalarTy::PTR.handle(ctx);
-        let data = LoadOp::new(ctx, array, ptr_ty);
-        self.append(ctx, data.get_operation(), Some(dest));
-        let len_address = self.offset_address(ctx, array, 8);
-        let int_ty = ScalarTy::Int.handle(ctx);
-        let len = LoadOp::new(ctx, len_address, int_ty);
-        self.append(ctx, len.get_operation(), Some(dest));
-        let storage = self.entry_alloca(ctx, 24, 8);
-        self.store_string_fields(
-            ctx,
-            storage,
-            data.get_result(ctx),
-            len.get_result(ctx),
-            len.get_result(ctx),
-            dest,
-        );
-        self.cache_lazy(reg, storage);
-        Ok(storage)
     }
 
     /// Materialize a literal-shaped register as a nominal String for a

@@ -14,8 +14,8 @@ comptime SEEK_END: UInt8 = 2
 
 # glibc's `struct dirent` places `d_name` at byte 19 (`d_ino`, `d_off`,
 # `d_reclen`, `d_type`). Upstream reads the entry through a `_dirent_linux`
-# struct whose `name: Array[c_char, 256]` is inline; a Mojito `Array` is
-# heap-backed, so the entry is read as bytes instead.
+# struct whose `name: Array[c_char, 256]` is inline; here the entry is read
+# as bytes, since the VM's `readdir` writes a byte image (R2839).
 comptime _DIRENT_NAME_OFFSET = 19
 
 

@@ -1138,6 +1138,19 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- `Array` stores its elements inline in upstream's `_array:
+  !pop.array<length, T>` rather than behind a heap pointer, so
+  `size_of[Array[UInt8, 5]]()` is `5` and `reflect[Array[Int, 3]]` names
+  `_array`, as at the pin. `unsafe_ptr()` takes upstream's `ref[origin,
+  address_space] self` signature, element references name the array's own
+  origin, and copy, move, destruction, and the owned iterator
+  `_ArrayIterOwned` run upstream's bodies over the newly bundled
+  `unsafe_uninit_copy_n`, `unsafe_uninit_move_n`, `unsafe_destroy_n`, and
+  `Span.unsafe_deinit_elements` (R2787). A compile-time `Array` freezes as
+  a struct holding a `#pop.array`, which compile-time iteration, constant
+  materialization, and a `Span` over it read. `_c_stat` holds upstream's
+  `unused: Array[Int64, 3]`.
+
 - The core is closed: `mir/core.rs` no longer keeps a pending list beside
   its table, so concrete verification admits the table's ops and nothing
   else. Each backend's dispatch keeps one arm for every op with no core

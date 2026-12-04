@@ -528,6 +528,51 @@ fn colliding_instances_share_only_modulo_pointer_elements() {
             .into(),
         )],
     ));
+    // An inline `!pop.array` (`Array._array`) compares its elements as a
+    // struct argument does: origins erase, element types and sizes stay
+    // strict.
+    let pop_array = |size: u64, origin: mojito_types::origin::Origin, element: Ty| -> Ty {
+        let element = TyKind::Struct(
+            SymbolRef::new("Storage"),
+            vec![TyArg::Ty(element), TyArg::Origin(origin)],
+        )
+        .into();
+        TyKind::PopArray {
+            size: mojito_types::types::ArraySize::Known(size),
+            element,
+        }
+        .into()
+    };
+    assert!(fields_equivalent(
+        &[(
+            "_array".into(),
+            pop_array(1, mojito_types::origin::Origin::Static, Ty::int())
+        )],
+        &[(
+            "_array".into(),
+            pop_array(1, mojito_types::origin::Origin::Unbound, Ty::int())
+        )],
+    ));
+    assert!(!fields_equivalent(
+        &[(
+            "_array".into(),
+            pop_array(1, mojito_types::origin::Origin::Static, Ty::int())
+        )],
+        &[(
+            "_array".into(),
+            pop_array(1, mojito_types::origin::Origin::Static, Ty::float64())
+        )],
+    ));
+    assert!(!fields_equivalent(
+        &[(
+            "_array".into(),
+            pop_array(1, mojito_types::origin::Origin::Static, Ty::int())
+        )],
+        &[(
+            "_array".into(),
+            pop_array(2, mojito_types::origin::Origin::Static, Ty::int())
+        )],
+    ));
     // Field names and non-pointer types stay strict.
     assert!(!fields_equivalent(
         &[("a".into(), Ty::int())],

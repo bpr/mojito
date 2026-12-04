@@ -1077,6 +1077,43 @@ impl VmBackend {
                 } else {
                     &self.pointer_roots
                 };
+                // A pointer to an element of an inline `!pop.array`
+                // (`Array.unsafe_ptr()`, offset or not) addresses the whole
+                // run, so it freezes as frozen memory over the array's
+                // elements, as a pointer into the heap does.
+                if let Value::PlacePointer {
+                    frame,
+                    slot,
+                    projection,
+                } = &value
+                    && let Some((RefProjection::Index(offset), array)) = projection.split_last()
+                    && let Some(element) = ty
+                        .filter(|ty| ty.kind().is_pointer_layout())
+                        .and_then(Ty::pointer_element)
+                    && let Value::Tuple(elements) = self.read_reference(
+                        &Value::PlacePointer {
+                            frame: *frame,
+                            slot: *slot,
+                            projection: array.to_vec(),
+                        },
+                        FrameId(*frame),
+                        roots,
+                    )?
+                {
+                    let slots = elements
+                        .into_iter()
+                        .map(|slot| match slot {
+                            Value::Moved | Value::Uninit => Ok(None),
+                            slot => self
+                                .freeze_value(prog, slot, Some(element), active)
+                                .map(Some),
+                        })
+                        .collect::<Result<Vec<_>, RuntimeError>>()?;
+                    return Ok(CtValue::Pointer {
+                        memory: Some(slots),
+                        offset: i64::try_from(*offset).unwrap_or(i64::MAX),
+                    });
+                }
                 let referent = self.read_reference(&value, FrameId(frame), roots)?;
                 let referent_ty = match ty.map(Ty::kind) {
                     Some(TyKind::Ref(reference)) => Some(&reference.referent),

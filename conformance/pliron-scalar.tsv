@@ -54,6 +54,7 @@ assets/ok/array_comparable.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/array_display_temporary_subscript.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/array_element_assignment.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/array_fixed_size_core.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/array_inline_storage_size.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/array_struct_elements_and_fill.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/assert_statement.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/assign_interior_view_over_sibling_field.mojo	-	ineligible	no-scalar-entry-shape
@@ -776,6 +777,7 @@ assets/ok/member_call_unread_struct_parameter_instances.mojo	-	ineligible	no-sca
 assets/ok/member_read_through_construction.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/memory_bitcast.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/memory_only_read_temporary_address.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/memory_uninit_n_ops.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/merge_common_type.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/method_bracket_origin_argument.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/method_bracket_unbound_origin_inferred.mojo	-	ineligible	no-scalar-entry-shape

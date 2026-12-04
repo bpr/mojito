@@ -55,6 +55,7 @@ assets/ok/array_comparable.mojo	main	exe-differential	sanitized
 assets/ok/array_display_temporary_subscript.mojo	main	exe-differential	sanitized
 assets/ok/array_element_assignment.mojo	main	exe-differential	sanitized
 assets/ok/array_fixed_size_core.mojo	main	exe-differential	sanitized
+assets/ok/array_inline_storage_size.mojo	main	exe-differential	sanitized
 assets/ok/array_struct_elements_and_fill.mojo	main	exe-differential	sanitized
 assets/ok/assert_statement.mojo	main	exe-differential	sanitized
 assets/ok/assign_interior_view_over_sibling_field.mojo	main	exe-differential	sanitized
@@ -777,6 +778,7 @@ assets/ok/member_call_unread_struct_parameter_instances.mojo	main	exe-differenti
 assets/ok/member_read_through_construction.mojo	main	exe-differential	sanitized
 assets/ok/memory_bitcast.mojo	main	exe-differential	sanitized
 assets/ok/memory_only_read_temporary_address.mojo	main	exe-differential	sanitized
+assets/ok/memory_uninit_n_ops.mojo	main	exe-differential	sanitized
 assets/ok/merge_common_type.mojo	main	exe-differential	sanitized
 assets/ok/method_bracket_origin_argument.mojo	main	exe-differential	sanitized
 assets/ok/method_bracket_unbound_origin_inferred.mojo	main	exe-differential	sanitized

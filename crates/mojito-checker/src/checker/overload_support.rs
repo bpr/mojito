@@ -595,8 +595,9 @@ pub(super) fn is_bundled_private_storage_source(source: Option<&str>) -> bool {
 /// The bundled modules that spell upstream's `lit.ownership.mark_initialized`
 /// and `lit.ownership.mark_destroyed`: those reaching compiler-private storage
 /// ([`is_bundled_private_storage_source`]); `std/simd.mojo`,
-/// `std/utils/static_tuple.mojo`, and `std/memory/maybe_uninit.mojo`, whose
-/// initializers declare `out self` initialized before writing it; and
+/// `std/utils/static_tuple.mojo`, `std/memory/maybe_uninit.mojo`, and
+/// `std/collections/array.mojo`, whose initializers declare `out self`
+/// initialized before writing it; and
 /// `std/memory/memory.mojo`, whose `forget_deinit` ends its owned argument
 /// without a deinitializer.
 pub(super) fn is_bundled_ownership_marker_source(source: Option<&str>) -> bool {
@@ -610,6 +611,7 @@ pub(super) fn is_bundled_ownership_marker_source(source: Option<&str>) -> bool {
                     "stdlib/std/utils/static_tuple.mojo",
                     "stdlib/std/memory/maybe_uninit.mojo",
                     "stdlib/std/memory/memory.mojo",
+                    "stdlib/std/collections/array.mojo",
                 ]
                 .iter()
                 .any(|path| module == root.join(path))

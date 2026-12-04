@@ -939,7 +939,7 @@ impl CtValue {
     }
 
     /// The elements a frozen bundled collection holds, in insertion order:
-    /// an `Array`'s or a `List`'s initialized storage, a `Set`'s items, and
+    /// an `Array`'s inline elements, a `List`'s initialized storage, a `Set`'s items, and
     /// a `Dict`'s entry keys. `None` for any other value, and for a
     /// collection whose storage is not fully initialized.
     fn frozen_collection_elements(&self) -> Option<Vec<Self>> {
@@ -966,7 +966,11 @@ impl CtValue {
             slots.get(start..end)?.iter().cloned().collect()
         };
         if crate::types::is_nominal_instance(name, LangItem::Array.linked()) {
-            storage(field("data"), field("_size"))
+            // `Array._array` is its inline `!pop.array<length, T>`.
+            match field("_array")? {
+                Self::PopArray { elements, .. } => Some(elements.clone()),
+                _ => None,
+            }
         } else if crate::types::is_nominal_instance(name, LangItem::List.linked()) {
             // `List._storage` is an `Allocation`, whose `ThinAllocation`
             // holds the buffer pointer.
@@ -1172,20 +1176,7 @@ impl CtValue {
     /// is a string. A constant of it is materialized into fresh storage at
     /// each read, and a slot holding it owns that storage.
     pub fn is_constructed_parameter_value(&self) -> bool {
-        fn leaf(value: &CtValue) -> bool {
-            matches!(value, CtValue::Str(_))
-                || value.is_closed_leaf()
-                || value.is_constructed_parameter_value()
-        }
-        let leaves: Vec<&Self> = match self {
-            Self::Struct { fields, .. } => fields.iter().map(|(_, field)| field).collect(),
-            Self::Tuple(elements) => elements.iter().collect(),
-            _ => return false,
-        };
-        leaves.iter().all(|value| leaf(value))
-            && leaves.iter().any(|value| {
-                matches!(value, Self::Str(_)) || value.is_constructed_parameter_value()
-            })
+        matches!(self, Self::Struct { .. } | Self::Tuple(_)) && self.owns_string_buffer()
     }
 
     /// The spelling of the runtime type an un-annotated binding of this value
@@ -1765,6 +1756,22 @@ impl CtValue {
         }
     }
 
+    /// Whether this value is a struct, tuple, or `#pop.array` (an inline
+    /// `Array`'s storage) whose every leaf is a closed parameter leaf or a
+    /// string, and at least one is a string.
+    fn owns_string_buffer(&self) -> bool {
+        let leaves: Vec<&Self> = match self {
+            Self::Struct { fields, .. } => fields.iter().map(|(_, field)| field).collect(),
+            Self::Tuple(elements) | Self::PopArray { elements, .. } => elements.iter().collect(),
+            _ => return false,
+        };
+        leaves.iter().all(|value| {
+            matches!(value, Self::Str(_)) || value.is_closed_leaf() || value.owns_string_buffer()
+        }) && leaves
+            .iter()
+            .any(|value| matches!(value, Self::Str(_)) || value.owns_string_buffer())
+    }
+
     /// One initialized slot of frozen memory: a closed leaf, a string, or a
     /// struct or tuple of such slots.
     fn is_frozen_memory_slot(&self) -> bool {
@@ -2204,5 +2211,37 @@ mod tests {
             fold(CtValue::IntLiteral(IntLiteral::from(7)), To::Int),
             None
         );
+    }
+
+    #[test]
+    fn a_frozen_array_reads_and_materializes_its_inline_elements() {
+        use super::CtValue;
+        use crate::symbol_ref::SymbolRef;
+        use crate::types::Ty;
+        use mojito_ast::lang_items::LangItem;
+        let array = |storage: &CtValue| CtValue::Struct {
+            name: SymbolRef::new(format!("{}$mono$T$V2", LangItem::Array.linked())),
+            fields: vec![("_array".to_string(), storage.clone())],
+        };
+        let ints = array(&CtValue::PopArray {
+            element: Ty::int(),
+            elements: vec![CtValue::Int(1), CtValue::Int(2)],
+        });
+        assert_eq!(
+            ints.comptime_iteration_elements(),
+            Some(vec![CtValue::Int(1), CtValue::Int(2)])
+        );
+        assert!(ints.is_closed_parameter_value());
+        assert!(!ints.is_constructed_parameter_value());
+        let string_storage = CtValue::PopArray {
+            element: Ty::int(),
+            elements: vec![CtValue::Str("a".into()), CtValue::Str("b".into())],
+        };
+        let strings = array(&string_storage);
+        assert!(strings.is_constructed_parameter_value());
+        assert!(strings.is_materialized_constant());
+        // Only a struct or tuple is materialized through fresh storage; a
+        // bare `#pop.array` of strings is not.
+        assert!(!string_storage.is_constructed_parameter_value());
     }
 }

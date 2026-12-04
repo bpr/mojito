@@ -71,6 +71,16 @@ pub(super) fn ty_equivalent(a: &Ty, b: &Ty) -> bool {
             a.len() == b.len() && a.iter().zip(b).all(|(a, b)| ty_equivalent(a, b))
         }
         (TyKind::VariadicPack(a), TyKind::VariadicPack(b)) => ty_equivalent(a, b),
+        (
+            TyKind::PopArray {
+                size: a_size,
+                element: a,
+            },
+            TyKind::PopArray {
+                size: b_size,
+                element: b,
+            },
+        ) => a_size == b_size && ty_equivalent(a, b),
         _ => a == b,
     }
 }

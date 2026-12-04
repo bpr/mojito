@@ -1,5 +1,6 @@
 """glibc's x86-64 `struct stat` and the `__xstat`/`__lxstat` calls that fill it."""
 
+from std.collections.array import Array
 from std.ffi import external_call
 from std.string import String
 from std.time.time import _CTimeSpec
@@ -15,9 +16,7 @@ comptime blksize_t = Int64
 
 
 # Declared in glibc's field order so the native layout (declaration order,
-# C padding) matches `struct stat`; the trailing reserved words are spelled
-# as three fields because a Mojito `Array` is heap-backed. The VM fills the
-# fields by name.
+# C padding) matches `struct stat`. The VM fills the fields by name.
 struct _c_stat(Copyable, Defaultable, Writable):
     var st_dev: dev_t
     var st_ino: Int64
@@ -34,9 +33,7 @@ struct _c_stat(Copyable, Defaultable, Writable):
     var st_mtimespec: _CTimeSpec
     var st_ctimespec: _CTimeSpec
     var st_birthtimespec: _CTimeSpec
-    var _unused0: Int64
-    var _unused1: Int64
-    var _unused2: Int64
+    var unused: Array[Int64, 3]
 
     def __init__(out self):
         self.st_dev = 0
@@ -54,9 +51,7 @@ struct _c_stat(Copyable, Defaultable, Writable):
         self.st_mtimespec = _CTimeSpec()
         self.st_ctimespec = _CTimeSpec()
         self.st_birthtimespec = _CTimeSpec()
-        self._unused0 = 0
-        self._unused1 = 0
-        self._unused2 = 0
+        self.unused = Array[Int64, 3](fill=0)
 
     def write_to(self, mut writer: Some[Writer]):
         writer.write(

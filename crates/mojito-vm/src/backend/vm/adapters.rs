@@ -264,6 +264,19 @@ impl VmBackend {
                     _ => self.materialize_checked_result(prog, Value::Tuple(items), target)?,
                 }
             }
+            // An inline `Array`'s storage: each element at its element type.
+            CtValue::PopArray { element, elements } => {
+                let element = match target.map(Ty::kind) {
+                    Some(TyKind::PopArray { element, .. }) => element,
+                    _ => element,
+                };
+                Value::Tuple(
+                    elements
+                        .iter()
+                        .map(|item| self.thaw(prog, item, Some(element)))
+                        .collect::<Result<Vec<_>, _>>()?,
+                )
+            }
             CtValue::Str(text)
                 if target
                     .and_then(|ty| ty.kind().as_non_simd_struct())

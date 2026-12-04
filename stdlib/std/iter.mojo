@@ -11,7 +11,8 @@
 # with `__iter__(ref self) -> Self.IteratorType[origin_of(self)]`. Every
 # bundled borrowed iterator borrows its source through a parametric-mut origin
 # and yields element references declared at `_get_owned_interior["element"]`
-# granularity, resolved to the source's mutability at each loop site; mapping
+# granularity (`Array`'s, at its source's own origin, as upstream's),
+# resolved to the source's mutability at each loop site; mapping
 # mutation during iteration lazily invalidates the iteration generation, and
 # `keys`/`values`/`items` return self-iterable, non-indexable borrowing
 # views that hold a loan on their source while they live.

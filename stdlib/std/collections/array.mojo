@@ -1,19 +1,25 @@
-# A self-hosted fixed-size Array.  Every slot in `[0, length)` is initialized
-# for the whole life of the value; the private `_size` field only diverges from
-# `Self.length` when owned iteration moves the storage out, so `__deinit__`
-# loops to `_size`, not the comptime length.  `Pointer`'s declared
-# `unsafe_write`s and `unsafe_deinit_pointee()` are the public raw-pointer
-# vocabulary over storage this Array owns.
-
-from std.memory.alloc import unsafe_alloc
+# Upstream's `std/collections/array.mojo`: a fixed-size `Array` whose
+# elements live inline in `_array: !pop.array<length, T>`. `unsafe_ptr`
+# views that storage as a `Pointer` to its first element and element reads
+# go through `pop.array.gep`, both under the array's own origin. The owned
+# iterator `_ArrayIterOwned` holds the array and the index of the next
+# element it moves out.
 
 from std.builtin.int import Indexer, index
 from std.hash import Hasher
+from std.memory.memory import (
+    forget_deinit,
+    unsafe_destroy_n,
+    unsafe_uninit_copy_n,
+    unsafe_uninit_move_n,
+)
 from std.range import range
 from std.iter import Iterable, IterableOwned, Iterator, StopIteration
 from std.collections.optional import Optional
 from std.reflection.type_info import _unqualified_type_name
-from std.traits import IsTriviallyDeinitable
+from std.span import Span
+from std.sys import size_of
+from std.traits import IsTriviallyCopyable, IsTriviallyDeinitable, IsTriviallyMovable
 from std.string import check_bounds
 from std.builtin.len import len
 from std.format.repr import repr
@@ -48,7 +54,7 @@ struct _ArrayIter[
         return self.copy()
 
     def __next__(mut self) raises StopIteration -> ref[
-        Self.iterable_origin._get_owned_interior["element"]
+        Self.iterable_origin
     ] Self.T where conforms_to(Self.T, Copyable):
         if self.index >= len(self.src[]):
             raise StopIteration()
@@ -56,48 +62,59 @@ struct _ArrayIter[
         self.index += 1
         return self.src[][r]
 
-struct _ArrayOwnedIter[T: AnyType](
-    Deinitable where conforms_to(T, Deinitable),
-    Iterator where conforms_to(T, Movable),
-    Movable,
+struct _ArrayIterOwned[T: Movable & Deinitable, length: Int](
+    IterableOwned, Iterator, Movable
 ):
     comptime Element = Self.T
+    comptime IteratorOwnedType = Self
 
-    var data: Pointer[Self.T, MutUntrackedOrigin]
-    var size: Int
-    var index: Int
+    var _array: Array[Self.T, Self.length]
+    var _index: Int
 
-    def __init__(out self, data: Pointer[Self.T, MutUntrackedOrigin], size: Int):
-        self.data = data
-        self.size = size
-        self.index = 0
+    def __init__(out self, var array: Array[Self.T, Self.length]):
+        self._array = array^
+        self._index = 0
 
-    def __len__(self) -> Int:
-        return self.size - self.index
+    # After partial iteration some slots are uninitialized, so only the
+    # unconsumed elements move.
+    def __init__(out self, *, deinit move: Self):
+        self._index = move._index
+        self._array = Array[Self.T, Self.length](uninitialized=True)
+        unsafe_uninit_move_n[overlapping=False](
+            dest=self._array.unsafe_ptr().unsafe_offset(move._index),
+            src=move._array.unsafe_ptr().unsafe_offset(move._index),
+            count=Self.length - move._index,
+        )
+
+    @inline(.always)
+    def __deinit__(deinit self):
+        var idx = self._index
+        var array = self._array^
+        unsafe_destroy_n(
+            array.unsafe_ptr().unsafe_offset(idx), Self.length - idx
+        )
+        # The consumed elements are already gone, so `Array.__deinit__`
+        # must not run.
+        forget_deinit(array^)
+
+    @inline(.always)
+    def __iter__(var self) -> Self.IteratorOwnedType:
+        return self^
+
+    def __next__(mut self) raises StopIteration -> Self.Element:
+        if self._index >= Self.length:
+            raise StopIteration()
+        self._index += 1
+        return (
+            self._array.unsafe_ptr()
+            .unsafe_offset(self._index - 1)
+            .unsafe_take_pointee()
+        )
 
     @inline(.always)
     def bounds(self) -> Tuple[Int, Optional[Int]]:
-        var n = self.__len__()
-        return (n, {n})
-
-    def __next__(mut self) raises StopIteration -> Self.T where conforms_to(
-        Self.T, Movable
-    ):
-        if self.index >= self.size:
-            raise StopIteration()
-        var result = self.data.unsafe_offset(self.index).unsafe_take_pointee()
-        self.index += 1
-        return result^
-
-    def __deinit__(deinit self) where conforms_to(Self.T, Deinitable):
-        # As upstream's `unsafe_destroy_n`, a trivial element needs no
-        # destructor call.
-        comptime if not IsTriviallyDeinitable[Self.T]:
-            var i = self.index
-            while i < self.size:
-                self.data.unsafe_offset(i).unsafe_deinit_pointee()
-                i += 1
-        self.data.unsafe_free()
+        var remaining = Self.length - self._index
+        return (remaining, {remaining})
 
 @explicit_destroy(
     "Use `deinit_with()` to explicitly destroy an `Array` of"
@@ -117,13 +134,44 @@ struct Array[T: AnyType, length: Int](
     Writable where conforms_to(T, Writable),
 ):
     comptime Element = Self.T
+
+    comptime __del__is_trivial: Bool = IsTriviallyDeinitable[Self.T]
+    comptime __copy_ctor_is_trivial: Bool = IsTriviallyCopyable[Self.T]
+    comptime __move_ctor_is_trivial: Bool = IsTriviallyMovable[Self.T]
+
+    comptime type = __mlir_type[
+        `!pop.array<`, Self.length.__mlir_index__(), `, `, Self.T, `>`
+    ]
+    var _array: Self.type
+
     comptime IteratorType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
     ] = _ArrayIter[Self.T, Self.length, iterable_origin]
-    comptime IteratorOwnedType = _ArrayOwnedIter[Self.T]
+    comptime IteratorOwnedType: Iterator where conforms_to(
+        Self.T, Movable & Deinitable
+    ) = _ArrayIterOwned[Self.T, Self.length]
 
-    var data: Pointer[Self.T, MutUntrackedOrigin]
-    var _size: Int
+    @inline(.always)
+    def __init__(out self, *, uninitialized: Bool):
+        __mlir_op.`lit.ownership.mark_initialized`(__get_mvalue_as_litref(self))
+
+    @inline(.always)
+    def __init__(out self) where conforms_to(Self.T, Defaultable):
+        self = Self(uninitialized=True)
+        var ptr = self.unsafe_ptr()
+        for i in range(Self.length):
+            ptr.unsafe_offset(i).unsafe_write(
+                init_with=lambda () -> Self.T: Self.T()
+            )
+
+    # Upstream's body is `Self(fill_with=...)`, whose batched stores the
+    # bundle does not carry; this writes one copy per element.
+    @inline(.always)
+    def __init__(out self, *, fill: Self.T) where conforms_to(Self.T, Copyable):
+        self = Self(uninitialized=True)
+        var ptr = self.unsafe_ptr()
+        for i in range(Self.length):
+            ptr.unsafe_offset(i).unsafe_write(copy=fill)
 
     def __init__[
         *, __literal_size__: Int
@@ -132,8 +180,7 @@ struct Array[T: AnyType, length: Int](
         var *elems: Self.T,
         __list_literal__: NoneType,
     ) where conforms_to(Self.T, Movable):
-        self._size = __literal_size__
-        self.data = unsafe_alloc[Self.T](__literal_size__)
+        self = {uninitialized = True}
         var ptr = self.unsafe_ptr()
 
         # Move each element into the array storage.
@@ -146,123 +193,117 @@ struct Array[T: AnyType, length: Int](
         # Do not destroy the elements when their backing storage goes away.
         elems^._annihilate()
 
-    # Upstream marks its inline storage initialized; this one leaves its
-    # allocation unwritten.
-    @inline(.always)
-    def __init__(out self, *, uninitialized: Bool):
-        self._size = Self.length
-        self.data = unsafe_alloc[Self.T](Self.length)
-
-    @inline(.always)
-    def __init__(out self) where conforms_to(Self.T, Defaultable):
-        self._size = Self.length
-        self.data = unsafe_alloc[Self.T](Self.length)
-        var i = 0
-        while i < Self.length:
-            self.data.unsafe_offset(i).unsafe_write(
-                init_with=lambda () -> Self.T: Self.T()
-            )
-            i += 1
-
-    @inline(.always)
-    def __init__(out self, *, fill: Self.T) where conforms_to(Self.T, Copyable):
-        self._size = Self.length
-        self.data = unsafe_alloc[Self.T](Self.length)
-        var i = 0
-        while i < Self.length:
-            self.data.unsafe_offset(i).unsafe_write(copy=fill)
-            i += 1
+    @staticmethod
+    def _byte_size_favors_field_copy() -> Bool:
+        comptime TRIVIAL_FAST_PATH_MAX_BYTES = 1024
+        return size_of[Self.T]() * Self.length <= TRIVIAL_FAST_PATH_MAX_BYTES
 
     def __init__(out self, *, copy: Self) where conforms_to(Self.T, Copyable):
-        self._size = copy._size
-        self.data = unsafe_alloc[Self.T](Self.length)
-        var i = 0
-        while i < copy._size:
-            self.data.unsafe_offset(i).unsafe_write(copy=copy.data[i])
-            i += 1
+        comptime if IsTriviallyCopyable[
+            Self.T
+        ] and Self._byte_size_favors_field_copy():
+            self._array = copy._array
+        else:
+            self = Self(uninitialized=True)
+            unsafe_uninit_copy_n[overlapping=False](
+                dest=self.unsafe_ptr(), src=copy.unsafe_ptr(), count=Self.length
+            )
 
     def copy(self) -> Self where conforms_to(Self.T, Copyable):
         return Array(copy: self)
 
-    def __init__(out self, *, deinit move: Self):
-        self._size = move._size
-        self.data = move.data^
+    def __init__(
+        out self, *, deinit move: Self
+    ) where conforms_to(Self.T, Movable):
+        comptime if IsTriviallyMovable[
+            Self.T
+        ] and Self._byte_size_favors_field_copy():
+            self._array = move._array
+        else:
+            self = Self(uninitialized=True)
+            unsafe_uninit_move_n[overlapping=False](
+                dest=self.unsafe_ptr(),
+                src=move.unsafe_ptr(),
+                count=Self.length,
+            )
 
     def __deinit__(deinit self) where conforms_to(Self.T, Deinitable):
-        # As upstream's `unsafe_destroy_n`, a trivial element needs no
-        # destructor call.
-        comptime if not IsTriviallyDeinitable[Self.T]:
-            var i = 0
-            while i < self._size:
-                self.data.unsafe_offset(i).unsafe_deinit_pointee()
-                i += 1
-        self.data.unsafe_free()
+        Span(self).unsafe_deinit_elements()
 
     # Consuming teardown for any element; see `List.deinit_with`.
-    def deinit_with[F: def(var Self.T)](deinit self, deinit_func: F, /):
-        var i = 0
-        while i < self._size:
+    def deinit_with(deinit self, deinit_func: Some[def(var Self.T)], /):
+        for idx in range(Self.length):
             # TODO(MOCO-4111): `deinit_func` cannot convert to
             # `Pointer.unsafe_deinit_pointee_with` since `Pointer` is
             # bound on `T: AnyType` but `Array` has `T: Movable`.
             deinit_func(
                 __get_address_as_owned_value(
-                    self.data.unsafe_offset(i)._get_kgen_pointer()
+                    self.unsafe_ptr().unsafe_offset(idx)._get_kgen_pointer()
                 )
             )
-            i += 1
-        self.data.unsafe_free()
-        self._size = 0
+
+    @inline(.always)
+    def __getitem__(ref self, idx: Int, /) -> ref[self] Self.T:
+        check_bounds(idx, Self.length)
+        return self._unchecked_get(idx)
+
+    @inline(.always)
+    def __getitem__(ref self, idx: Some[Indexer]) -> ref[self] Self.T:
+        check_bounds(index(idx), Self.length)
+        return self._unchecked_get(idx)
+
+    @inline(.always)
+    def _unchecked_get(ref self, idx: Some[Indexer]) -> ref[self] Self.T:
+        var ptr = __mlir_op.`pop.array.gep`(
+            Pointer(to=self._array)._get_kgen_pointer(),
+            index(idx).__mlir_index__(),
+        )
+        return Pointer[_, origin_of(self)](_mlir_value=ptr)[]
 
     @inline(.always)
     def __len__(self) -> Int:
         return Self.length
 
-    # Upstream's raw element pointer (as `List.unsafe_ptr`): the interior
-    # of the array's own origin.
-    @inline(.always)
-    def unsafe_ptr(ref self) -> Pointer[
-        Self.T, origin_of(self)._get_owned_interior["element"]
-    ]:
-        return Pointer[Self.T, origin_of(self)._get_owned_interior["element"]](
-            _mlir_value=self.data._mlir_value
-        )
-
-    @inline(.always)
-    def __getitem__(
-        ref self, index: Int
-    ) -> ref[origin_of(self)._get_owned_interior["element"]] Self.T:
-        check_bounds(index, Self.length)
-        return self.data[index]
-
-    @inline(.always)
-    def __getitem__(
-        ref self, idx: Some[Indexer]
-    ) -> ref[origin_of(self)._get_owned_interior["element"]] Self.T:
-        var i = index(idx)
-        check_bounds(i, Self.length)
-        return self.data[i]
-
-    @inline(.always)
-    def unsafe_get(
-        ref self, idx: Int
-    ) -> ref[origin_of(self)._get_owned_interior["element"]] Self.T:
-        return self.data[idx]
-
-    def __eq__(self, other: Self) -> Bool where conforms_to(
-        Self.T, Equatable
-    ):
-        var i = 0
-        while i < Self.length:
-            if self.data[i] != other.data[i]:
+    def __eq__(self, other: Self) -> Bool where conforms_to(Self.T, Equatable):
+        for i in range(Self.length):
+            if self.unsafe_get(i) != other.unsafe_get(i):
                 return False
-            i += 1
         return True
 
-    def __ne__(self, other: Self) -> Bool where conforms_to(
-        Self.T, Equatable
-    ):
-        return not self == other
+    def __ne__(self, other: Self) -> Bool where conforms_to(Self.T, Equatable):
+        for i in range(Self.length):
+            if self.unsafe_get(i) != other.unsafe_get(i):
+                return True
+        return False
+
+    # Lexicographic ordering: elements compare pairwise and the first
+    # differing pair decides the result.
+    @inline(.always)
+    def _compare(
+        self, other: Self
+    ) -> Int where conforms_to(Self.T, Comparable):
+        for i in range(Self.length):
+            if self.unsafe_get(i) < other.unsafe_get(i):
+                return -1
+            if other.unsafe_get(i) < self.unsafe_get(i):
+                return 1
+        return 0
+
+    @inline(.always)
+    def __lt__(self, other: Self) -> Bool where conforms_to(Self.T, Comparable):
+        return self._compare(other) < 0
+
+    @inline(.always)
+    def __le__(self, other: Self) -> Bool where conforms_to(Self.T, Comparable):
+        return self._compare(other) <= 0
+
+    @inline(.always)
+    def __gt__(self, other: Self) -> Bool where conforms_to(Self.T, Comparable):
+        return self._compare(other) > 0
+
+    @inline(.always)
+    def __ge__(self, other: Self) -> Bool where conforms_to(Self.T, Comparable):
+        return self._compare(other) >= 0
 
     # Each element feeds the caller's hasher through its own `__hash__`, no
     # length prefix, read where it lies, as upstream's body does.
@@ -270,40 +311,29 @@ struct Array[T: AnyType, length: Int](
         for i in range(Self.length):
             self.unsafe_get(i).__hash__(hasher)
 
-    # Lexicographic ordering (upstream 2026-08): elements compare pairwise
-    # and the first differing pair decides the result.
     @inline(.always)
-    def __lt__(self, other: Self) -> Bool where conforms_to(Self.T, Comparable):
-        var i = 0
-        while i < Self.length:
-            if self.data[i] < other.data[i]:
-                return True
-            if other.data[i] < self.data[i]:
-                return False
-            i += 1
-        return False
+    def unsafe_get(ref self, idx: Some[Indexer]) -> ref[self] Self.T:
+        return self._unchecked_get(idx)
 
     @inline(.always)
-    def __le__(self, other: Self) -> Bool where conforms_to(Self.T, Comparable):
-        return not (other < self)
-
-    @inline(.always)
-    def __gt__(self, other: Self) -> Bool where conforms_to(Self.T, Comparable):
-        return other < self
-
-    @inline(.always)
-    def __ge__(self, other: Self) -> Bool where conforms_to(Self.T, Comparable):
-        return not (self < other)
+    def unsafe_ptr[
+        origin: Origin, address_space: AddressSpace, //
+    ](ref[origin, address_space] self) -> Pointer[
+        Self.T, origin, address_space=address_space
+    ]:
+        return (
+            Pointer(to=self._array)
+            .unsafe_bitcast[Self.T]()
+            .unsafe_origin_cast[origin]()
+        )
 
     @inline(.always)
     def __contains__(self, value: Self.T) -> Bool where conforms_to(
         Self.T, Equatable
     ):
-        var i = 0
-        while i < Self.length:
-            if self.data[i] == value:
+        for i in range(Self.length):
+            if self[i] == value:
                 return True
-            i += 1
         return False
 
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)] where conforms_to(
@@ -311,24 +341,19 @@ struct Array[T: AnyType, length: Int](
     ):
         return _ArrayIter(Pointer(to=self), 0)
 
-    def __iter__(var self) -> _ArrayOwnedIter[Self.T] where conforms_to(
-        Self.T, Movable
-    ) and conforms_to(Self.T, Deinitable):
-        var result = _ArrayOwnedIter[Self.T](self.data, self._size)
-        self.data = unsafe_alloc[Self.T](0)
-        self._size = 0
-        return result^
+    def __iter__(var self) -> Self.IteratorOwnedType where conforms_to(
+        Self.T, Movable & Deinitable
+    ):
+        return Self.IteratorOwnedType(self^)
 
     def write_to(self, mut writer: Some[Writer]) where conforms_to(
         Self.T, Writable
     ):
         writer.write("[")
-        var i = 0
-        while i < Self.length:
+        for i in range(Self.length):
             if i > 0:
                 writer.write(", ")
-            writer.write(self.data[i])
-            i += 1
+            writer.write(self.unsafe_get(i))
         writer.write("]")
 
     # Upstream's text: `Array[SIMD[DType.int, 1], 2]([Int(1), Int(2)])`.
@@ -336,10 +361,8 @@ struct Array[T: AnyType, length: Int](
         Self.T, Writable
     ):
         writer.write("Array[", _unqualified_type_name[Self.T](), ", ", Self.length, "]([")
-        var i = 0
-        while i < Self.length:
+        for i in range(Self.length):
             if i > 0:
                 writer.write(", ")
-            writer.write(repr(self.data[i]))
-            i += 1
+            writer.write(repr(self.unsafe_get(i)))
         writer.write("])")

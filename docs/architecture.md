@@ -1252,7 +1252,9 @@ included (`answer_param_constants`). A display over the binders in a
 loop header is the receiver of the spelled `__iter__()` call MIR lifts,
 which `native::mono` demands, runs on the VM, and freezes
 (`VmBackend::freeze`, which freezes a nominal `Tuple` to its elements, a
-`String` to its text, and other structs to their fields and pointer memory),
+`String` to its text, other structs to their fields and pointer memory, an
+inline `!pop.array` to a `#pop.array`, and a pointer to one of its elements
+to pointer memory over the array),
 as upstream runs the display on its interpreter per instance. A lifted
 function stores each value it borrows — a local `comptime` binding, a
 materialized receiver or argument temporary — in the VM's compile-time
@@ -3455,7 +3457,8 @@ aggregate holding one, is the same one operation: `native::mono` emits the
 initializer, so an `__init__` that transforms its arguments runs once, at
 compile time, as the pin's does. A display constant (`comptime L =
 [M(1), M(2)]`) is the `Array` its lifted application's CTFE builds and
-freezes over pointer memory: `ParamContext::answer_queries` keeps that
+freezes as a struct holding its inline `#pop.array` of elements:
+`ParamContext::answer_queries` keeps that
 frozen value rather than flattening it to its elements, and each read
 materializes it with no element initializer run. The one residual
 construction is a reflected field-name list read at an `Array`, built at

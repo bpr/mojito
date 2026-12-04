@@ -17,6 +17,8 @@ from std.collections.optional import Optional
 from std.string import String, StringSpan
 from std.builtin.len import len
 from std.os import abort
+from std.range import range
+from std.traits import IsTriviallyDeinitable
 
 # The audited head's strict-slice abort messages with the index and valid
 # range interpolated, mirroring `std.string.check_slice_bounds`. This module
@@ -72,6 +74,15 @@ def _check_span_slice_bounds(start: Int, end: Int, length: Int):
         abort(message.text)
 
 
+comptime MutSpan[T: AnyType, origin: MutOrigin] = Span[T, origin]
+"""A span providing mutable access to its elements.
+
+Parameters:
+    T: The type of the elements in the span.
+    origin: The origin of the span.
+"""
+
+
 struct Span[mut: Bool, //, T: AnyType, origin: Origin[mut=mut]](
     Boolable,
     ImplicitlyCopyable,
@@ -114,7 +125,11 @@ struct Span[mut: Bool, //, T: AnyType, origin: Origin[mut=mut]](
     @inline(.always)
     @implicit
     def __init__(out self, ref [Self.origin] array: Array[Self.T, _]):
-        self._data = array.unsafe_ptr()
+        # Upstream's `self._data = array.unsafe_ptr()`: the bundled `_data`
+        # names the origin's `element` interior (R1155).
+        self._data = array.unsafe_ptr().unsafe_origin_cast[
+            origin._get_owned_interior["element"]
+        ]()
         self._size = array.length
 
     # Upstream's implicit immutable view of any span, spelled over its own
@@ -133,6 +148,17 @@ struct Span[mut: Bool, //, T: AnyType, origin: Origin[mut=mut]](
     @always_inline("builtin")
     def __len__(self) -> Int:
         return self._size
+
+    # Destroys every element in index order, leaving the memory
+    # uninitialized.
+    @inline(.always)
+    @__allow_legacy_custom_self_type
+    def unsafe_deinit_elements[U: Deinitable](self: MutSpan[U, _]):
+        comptime if IsTriviallyDeinitable[Self.T]:
+            pass
+        else:
+            for i in range(len(self)):
+                self._data.unsafe_offset(i).unsafe_deinit_pointee()
 
     def __bool__(self) -> Bool:
         return self._size > 0
