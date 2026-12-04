@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1405
+# swept-count	1407
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/address_space_unknown_name.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/assoc_result_concrete_base_param_origin.mojo	runs	subset	the pin runs it; Mojito rejects: a result type that is a concrete base's associated member over a parameter's origin
@@ -163,6 +163,8 @@ assets/ownership_error/comptime_if_untaken_arm_move.mojo	compile-reject	agree	er
 assets/ownership_error/comptime_if_untaken_arm_uses_moved.mojo	compile-reject	agree	error: use of uninitialized value 'a'
 assets/ownership_error/comptime_if_untaken_unused_declaration_moves.mojo	compile-reject	agree	error: use of uninitialized value 'a'
 assets/ownership_error/conditional_move.mojo	compile-reject	agree	error: use of uninitialized value 'a'
+assets/ownership_error/def_interior_view_result_stale_after_append.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["element"]'
+assets/ownership_error/def_interior_view_result_stale_after_reassign.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["element"]'
 assets/ownership_error/deinit_receiver_raising_in_try.mojo	compile-reject	agree	error: use of uninitialized value 'o'
 assets/ownership_error/destructure_starred_source_moved.mojo	compile-reject	agree	error: use of uninitialized value 'values'
 assets/ownership_error/destructure_starred_source_mutated.mojo	compile-reject	agree	error: use of invalidated interior reference 'values["element"]'

@@ -5683,8 +5683,14 @@ pub(super) fn immutable_slot_origin(
 }
 
 /// The argument an `origin_of(...)` application argument roots its places
-/// at (`xs` in `origin_of(xs.items)`), `None` for any other argument.
-pub(super) fn origin_of_root(argument: &mojito_ast::ast::ParamArg) -> Option<&str> {
+/// at (`xs` in `origin_of(xs.items)`), seen through the origin projections
+/// `projection` peels to their base (`origin_of(xs)._get_owned_interior
+/// ["element"]`, which upstream types at its base's mutability), `None` for
+/// any other argument.
+pub(super) fn origin_of_root<'a>(
+    argument: &'a mojito_ast::ast::ParamArg,
+    projection: impl for<'e> Fn(&'e Expr) -> Option<&'e Expr>,
+) -> Option<&'a str> {
     let mut value = argument;
     while let mojito_ast::ast::ParamArg::Named { value: inner, .. } = value {
         value = inner;
@@ -5692,6 +5698,10 @@ pub(super) fn origin_of_root(argument: &mojito_ast::ast::ParamArg) -> Option<&st
     let mojito_ast::ast::ParamArg::Value(expression) = value else {
         return None;
     };
+    let mut expression: &Expr = expression;
+    while let Some(base) = projection(expression) {
+        expression = base;
+    }
     match &expression.kind {
         ExprKind::Call { name, args, .. } if name == "origin_of" => match args.as_slice() {
             [place] => super::overload_support::place_root_name(place),

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2841**.
+Next free ID: **R2842**.
 
 ## Ordered Work
 
@@ -1401,22 +1401,21 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2807 A `def`'s view result over a parameter's interior holds no
-  interior loan**
+- [ ] **R2841 A view variable reassigned after its interior origin is
+  invalidated is accepted, where the pin rejects its next use**
 
-  `var s = first(l)` over `def first(ref l: List[Int]) -> Span[Int,
-  origin_of(l)._get_owned_interior["element"]]: return l[0:len(l)]`, then
-  `l.append(2)` and `print(s[0])`, prints `1`, where the pin rejects it
-  ("use of invalidated interior reference 'l["element"]'").
-  - A struct-typed result's interior tags are recorded only for a
-    method's result over `origin_of(self)` (`view_return_interior_tags`,
-    `origins/sig.rs`, into `MethodSig::view_return_interior`). A `def`'s
-    result over a parameter's projection records none, so the caller's
-    binding holds no interior loan on `l`.
-  - Probe: the program above, with `mut l` in place of `ref l`.
-  - Probe: `l = [5]` in place of `l.append(2)`, which the pin rejects the
-    same way.
-  - Found while landing R2803 (2026-12-02).
+  `var s = l[0:1]`, `l.append(2)`, `s = l[0:2]`, then `print(s[1])` prints
+  `2`, where the pin rejects it ("use of invalidated interior reference
+  'l["element"]'").
+  - A new binding instead (`var t = l[0:2]`, `print(t[1])`) runs at both.
+  - Mojito's interior state (`mojito-analysis/src/analysis/interior.rs`)
+    keys staleness on the `EstablishLoans` generation the variable holds,
+    so the reassignment's fresh generation clears it.
+  - The pin's rule for the variable is not yet derived: work it out from
+    `TrackedAndInteriorLiveness` before changing the state.
+  - Probe: the same with `s = first(l)` over `def first(ref l:
+    List[Int]) -> Span[Int, origin_of(l)._get_owned_interior["element"]]`.
+  - Found while landing R2807 (2026-12-04).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

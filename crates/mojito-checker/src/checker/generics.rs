@@ -2766,7 +2766,11 @@ impl Checker {
                             && super::type_resolution::syntactic_origin_argument(argument)
                             && !self.applies_origin_generator(argument) =>
                     {
-                        let mutability = super::type_resolution::origin_of_root(argument)
+                        let mutability =
+                            super::type_resolution::origin_of_root(argument, |expression| {
+                                self.origin_projection(expression)
+                                    .map(|projection| projection.base)
+                            })
                             .and_then(|root| self.argument_mutability(root));
                         (Origin::Unbound, mutability)
                     }

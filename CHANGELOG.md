@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A `def`'s view result over a parameter's owned interior (`-> Span[Int,
+  origin_of(l)._get_owned_interior["element"]]`) now borrows its
+  argument's interior, so `l.append(2)` or `l = [5]` before the view's use
+  is rejected as a use of an invalidated interior reference, as at the
+  pin, while an element store beside it runs. The projection over a `read`
+  or `mut` parameter also keeps the parameter's mutability, so the result
+  type no longer holds an unsolved `mut` and the function compiles (R2807).
 - A struct instance whose `mut=` reads a binder (a `ref self` receiver's
   `self_is_mut`) no longer passes silently as the struct's immutable
   instance: the raw `_mlir_origin` binder every `Origin[mut=m]` parameter
