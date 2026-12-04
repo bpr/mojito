@@ -7346,8 +7346,9 @@ destructible `!kgen.struct`: its drop runs no code
 A heterogeneous owning collector (and an elaborated `RuntimePack`) has no
 destructor of its own either, but owns its elements: a `drop.var` or
 `drop.place` of one becomes one `drop.place` per element whose drop runs
-code, then, for a whole slot, a `consume.var` of it
-(`mir::refine_pack_drops`, `mir/pack_drops.rs`), as upstream's
+code, then, for a whole slot and in drop elaboration alone, a
+`consume.var` of it, which `lower-lit` erases (`mir::refine_pack_drops`,
+`mir/pack_drops.rs`), as upstream's
 `VariadicPack.__deinit__` unrolls a `comptime for` of `destroy_pointee`,
 the collector's last to first. Drop elaboration refines a concrete pack's before
 `name_destructors`, and the elaborator an instance's before
@@ -7882,9 +7883,9 @@ raising call's error region among them. A raise keeps live only what its
 handler reads, so a field the handler reads dies right after the body's
 last raising call, as on the pin. A field a loan roots dies after the
 loan's last use, the loan carrying that field alone. The splice then ends
-the receiver with a `ConsumeVar` before each exit, which destroys nothing on
-either backend, upstream's exit `mark_destroyed` consuming only the
-whole-object bit, unless every path there has already
+the receiver with a `ConsumeVar` before each exit, which destroys nothing
+and which `lower-lit` erases, upstream's exit `mark_destroyed` consuming
+only the whole-object bit, unless every path there has already
 ended it, as a whole transfer (`self^.finish()`) does — the forward
 `DropFacts` walk records that must-set (`DropFacts::ended`), upstream's
 `unusedMarkDestroyName`. A field read only inside a loop dies after the
@@ -8247,7 +8248,10 @@ markers, so they end right after `elaborate_drops_function`:
 `CompiledProgram::elaborated_mir` runs `lower_lit_program` over every body,
 `__toplevel__` included, and `finish_package_drops` runs `lower_lit` on each
 package body. Below it concrete verification and both backends refuse any
-of the three. No loan op defines a binding: a `ref` binding whose reads
+of the three. It erases `consume.var` too: the exit `mark_destroyed` of a
+`deinit` parameter or pack whose parts drop elaboration destroyed, which
+told the slot-end verifier and the passes before it where the slot ended,
+and which concrete verification and both backends refuse as well. No loan op defines a binding: a `ref` binding whose reads
 lowering substitutes by its place (`ref r = x.a[i]`) still stores that
 place's `MakeRef` handle in its slot, as upstream's `lit.ref` is a value,
 and the native backend addresses a place through the binding from the
@@ -9873,8 +9877,7 @@ effects (`Effects`: pure, `READS`, `WRITES`, `MAY_TRAP`, `CALLS`, by an
 
 `PENDING_OPS` lists what concrete MIR still carries though upstream's does
 not: whole ops (`call.method`, `index.*`, `tuple.make`,
-`lit.ref.pack.create`, `iter.*`,
-`consume.var`, `uninit.*`) and meanings of core ops (an `index.get`
+`lit.ref.pack.create`, `iter.*`, `uninit.*`) and meanings of core ops (an `index.get`
 naming no accessor). Each row names the roadmap entry that removes it.
 No drop is either: the elaborator writes every drop as its parts'
 destructor calls (`mir::expand_by_type_drops`).

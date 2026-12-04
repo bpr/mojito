@@ -1170,8 +1170,9 @@ impl<'a> Specializer<'a> {
             self.output_function_decls.push(declaration);
         }
         self.discover_structs(&key.template, &function)?;
-        // The `comptime for` of a pack's library destructor, unrolled.
-        mojito_mir::mir::refine_pack_drops(&mut function, owned_pack, &|ty| {
+        // The `comptime for` of a pack's library destructor, unrolled
+        // after `lower-lit`, so no `consume.var` ends its slot.
+        mojito_mir::mir::refine_pack_drops(&mut function, owned_pack, false, &|ty| {
             self.source.declarations.drop_runs_no_code(ty)
         });
         self.name_lifecycle_calls(&key.template, &mut function)?;

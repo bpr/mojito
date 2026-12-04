@@ -59,7 +59,8 @@ artifact {
               drop.var { var: $v1 },
               call.indirect { dest: %r18, callee: %r16, resolved: absent, raises: absent, args: [%r17], capture_accesses: [capture_access { root: $v0, path: [], access: read }], param_arg_regs: [], param_decls: [], instantiated_contract: absent, instantiated_args: [], spread: absent },
               drop.var { var: $v3 },
-              lifetime.keep_alive { var: $v0 }
+              lifetime.keep_alive { var: $v0 },
+              consume.var { var: $v0 }
             ],
             terminator: return { value: present(%r18) }
           }

@@ -433,8 +433,8 @@ pub const INSTR_CAPABILITIES: &[(&str, CapabilityStatus, &str)] = &[
     ),
     (
         "consume.var",
-        CapabilityStatus::Supported,
-        "ends the slot; drop elaboration has destroyed every field",
+        CapabilityStatus::Unsupported,
+        "`lower-lit` erases every lifetime marker; one that survives rejects",
     ),
     (
         "drop.place",

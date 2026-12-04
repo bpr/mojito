@@ -566,6 +566,16 @@ impl VmBackend {
             })
     }
 
+    /// The reference to the pointee of the heap pointer
+    /// `allocation`+`offset`: the `!lit.ref` a pointer converts to.
+    pub(super) fn pointee_handle(&mut self, allocation: u64, offset: i64) -> Value {
+        Value::Ref {
+            frame: POINTER_ROOT_FRAME,
+            slot: self.pointer_root(allocation, offset),
+            projection: vec![RefProjection::Index(0)],
+        }
+    }
+
     /// The address of element `element` of the `!pop.array` that `array`
     /// addresses, typed `ty`: `pop.array.gep`. The array's elements are its
     /// storage's indices, so a place handle selects one more, and a heap
@@ -1509,15 +1519,6 @@ impl Prog {
             })
             .flatten()
             .map(Constructed::Value)
-    }
-
-    /// Whether the function `name` is one the compiler synthesized, whose
-    /// lifecycle events the trace leaves out.
-    fn synthesized(&self, name: &str) -> bool {
-        self.mir
-            .declarations
-            .function(name)
-            .is_some_and(mojito_mir::mir::MirFunctionDeclaration::is_synthesized)
     }
 
     /// The struct a lifecycle constructor `symbol` builds and the lifecycle

@@ -230,29 +230,6 @@ slice.
   - Depends on nothing.
   - Model: Fable, Planned.
 
-- [ ] **R2830 `consume.var` reaches concrete MIR, though it is upstream's
-  exit `mark_destroyed`, which `LowerLIT` erases**
-
-  Drop elaboration ends a `deinit` parameter or pack whose parts it has
-  destroyed with `consume.var`. `lower-lit` erases
-  `ownership.mark_destroyed` but keeps `consume.var`, so both backends
-  implement it and `mir/core.rs` lists it as pending.
-  - Probe: `assets/ok/always_inline_nodebug_collectors.mojo` holds one in
-    `_ZeroStartingRange.__deinit__`'s instance; 242 of a 409-fixture
-    sample hold one (R2724's census).
-  - The lever: `lower-lit` erases `consume.var` with the five markers,
-    after the ownership analysis and drop elaboration have read it.
-  - The lifecycle trace's `consume` event goes with it: the VM's
-    `record_lifecycle("consume …")` (`vm/exec.rs`), Pliron's
-    `lower_consume_var` (`lower/drops.rs`), and the `TRACE_CONSUME` kind
-    (`rt_abi.rs`, `mojito-runtime`), which joins the shared
-    `MJRT_ABI_VERSION` checkbox. `tests/drops_test.rs:557` expects the
-    event.
-  - Delete its row from `mir/core.rs`'s pending list. Concrete
-    verification then refuses one.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2832 Concrete MIR builds and reads a `!lit.ref.pack` with ops of
   its own, where upstream's `LowerLIT` leaves `kgen.struct.create` and
   `kgen.struct.extract`**
@@ -1497,6 +1474,10 @@ change that needs a new `MJRT_ABI_VERSION`.
     the parity harness cannot map the VM error, so the trap is pinned by
     `tests/pliron_opt_regression_test.rs` instead of an
     `assets/runtime_error` fixture.
+  - Lifecycle trace kind 2 (`rt_abi::TRACE_CONSUME`) has no emitter
+    since `lower-lit` erases `consume.var` (R2830): retire it from
+    `rt_abi.rs`, `mojito-runtime`'s `trace_kind_name`, the `mjrt_trace`
+    row of `docs/native-abi.md`, and its `tests/native_abi_test.rs` pin.
   - Trap category 2 (`rt_abi::TRAP_POW_EXPONENT`) has no emitter since
     `**` became `SIMD.__pow__`'s body: retire its runtime message row,
     its `docs/native-abi.md` entry, and its `tests/native_abi_test.rs`

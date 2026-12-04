@@ -11,7 +11,8 @@
 //! one of its operands ([`MirInstr::forwarded_operand`], an identity
 //! `value.copy`, or a copy of a closure, a struct of pointers) is replaced by that operand in every reader, as MLIR's greedy
 //! driver applies a `fold` that returns an operand, but for a `!lit.ref`
-//! a call passes by address, whose type its passing is keyed on; and an instruction
+//! a call passes by address, whose type its passing is keyed on, or a
+//! `ref` binding's slot holds, whose type it is; and an instruction
 //! whose results nothing reads goes when it has no effect but reading
 //! ([`MirInstr::would_be_trivially_dead`]), repeated until nothing changes.
 //! A `call.indirect` whose callee is defined once by a function constant
@@ -228,6 +229,27 @@ fn visit_blocks(block: &mut MirBlock, visit: &mut impl FnMut(&mut MirBlock)) {
     }
 }
 
+/// The registers `function` stores whole into a `ref` binding's slot: the
+/// handles the bindings hold.
+fn bound_handles(function: &mut MirFunction) -> HashSet<u32> {
+    let MirFunction {
+        body, ref_bindings, ..
+    } = function;
+    let mut handles = HashSet::new();
+    visit_blocks(body, &mut |block| {
+        handles.extend(
+            block
+                .instrs
+                .iter()
+                .filter_map(|instruction| match instruction {
+                    MirInstr::DefVar { var, src, .. } if ref_bindings.contains(var) => Some(src.0),
+                    _ => None,
+                }),
+        );
+    });
+    handles
+}
+
 /// Replace each register an instruction folds to an operand
 /// ([`MirInstr::forwarded_operand`]) by that operand, chains resolved to
 /// their root, and remove the folding instructions; returns how many went.
@@ -243,6 +265,7 @@ fn visit_blocks(block: &mut MirBlock, visit: &mut impl FnMut(&mut MirBlock)) {
 fn forward_copies(function: &mut MirFunction, declarations: &MirDeclarations) -> usize {
     let constants = folded_constants(function);
     let addressed = mojito_mir::mir::addressed_registers(function, declarations);
+    let handles = bound_handles(function);
     let constant = |reg: Reg| constants.get(&reg.0).cloned();
     let MirFunction {
         body: blocks,
@@ -373,9 +396,11 @@ fn forward_copies(function: &mut MirFunction, declarations: &MirDeclarations) ->
             }
             // A call's by-address operand keeps its `!lit.ref`, whose type
             // the backends key the operand's passing on
-            // (`mir::addressed_registers`), though a `Pointer` it converts
-            // is the same address.
-            if matches!(instruction, MirInstr::PointerConvert { dest, .. } if addressed.contains(&dest.0))
+            // (`mir::addressed_registers`), and so does the handle a `ref`
+            // binding's slot holds, which is of the slot's type, though a
+            // `Pointer` it converts is the same address.
+            if matches!(instruction, MirInstr::PointerConvert { dest, .. }
+                if addressed.contains(&dest.0) || handles.contains(&dest.0))
             {
                 continue;
             }

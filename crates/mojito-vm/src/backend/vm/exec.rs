@@ -101,11 +101,7 @@ impl VmBackend {
         let value = &regs[register.0 as usize];
         match value {
             Value::Pointer { allocation, offset } if prog.addressed(function, register) => {
-                Value::Ref {
-                    frame: POINTER_ROOT_FRAME,
-                    slot: self.pointer_root(*allocation, *offset),
-                    projection: vec![RefProjection::Index(0)],
-                }
+                self.pointee_handle(*allocation, *offset)
             }
             value => value.clone(),
         }
@@ -215,6 +211,9 @@ impl VmBackend {
             }
             MirInstr::MarkDestroyed { .. } => {
                 return Err(parametric_instruction("destruction mark"));
+            }
+            MirInstr::ConsumeVar { .. } => {
+                return Err(parametric_instruction("slot consume"));
             }
             MirInstr::InvalidateInteriors { .. } => {
                 return Err(parametric_instruction("interior invalidation"));
@@ -997,7 +996,16 @@ impl VmBackend {
                 binding_ty,
                 ..
             } => {
-                let v = regs[src.0 as usize].clone();
+                // A `ref` binding holds a converted pointer's pointee as its
+                // handle, as a by-address operand passes it.
+                let v = match &regs[src.0 as usize] {
+                    Value::Pointer { allocation, offset }
+                        if prog.mir.functions[function].1.binds_reference(*var) =>
+                    {
+                        self.pointee_handle(*allocation, *offset)
+                    }
+                    value => value.clone(),
+                };
                 let slot = *var as usize;
                 if let Some(ty) = binding_ty {
                     // A typed DefVar establishes fresh binding storage. In
@@ -1772,25 +1780,6 @@ impl VmBackend {
                 regs[dest.0 as usize] = crate::runtime::read_at(value, place.ty.as_ref())?;
             }
             MirInstr::DeclareVar { .. } => {}
-            // The end of a value whose parts drop elaboration has already
-            // destroyed, upstream's exit `mark_destroyed`: the slot holds
-            // nothing left to destroy.
-            MirInstr::ConsumeVar { var } => {
-                let value = std::mem::replace(&mut vars[*var as usize], Value::Moved);
-                let value = match prog.mir.functions[function].1.var_tys.get(var) {
-                    Some(ty) => {
-                        dispatch::erased_instance_value(prog, prog.boxed(value, Some(ty)), ty)
-                    }
-                    None => value,
-                };
-                // A synthesized destructor's consume of its receiver is no
-                // event of the source program.
-                if let Value::Struct { name, .. } = &value
-                    && !prog.synthesized(&prog.mir.functions[function].0)
-                {
-                    self.record_lifecycle(format!("consume {name}"));
-                }
-            }
             // The elaborator writes every drop as the destructor calls of
             // its value's parts; concrete verification refuses one that
             // survives.

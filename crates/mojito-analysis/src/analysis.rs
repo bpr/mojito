@@ -300,7 +300,7 @@ pub fn elaborate_drops_function(
     let mut elaborated = elaborate_drops(function, receiver, &values, declarations);
     refine_receiver_drops(&mut elaborated, name, declarations);
     elide_dying_copies(&mut elaborated, declarations);
-    mojito_mir::mir::refine_pack_drops(&mut elaborated, pack, &|ty| {
+    mojito_mir::mir::refine_pack_drops(&mut elaborated, pack, true, &|ty| {
         declarations.drop_runs_no_code(ty)
     });
     drop_registers_through_storage(&mut elaborated, declarations);

@@ -16,10 +16,12 @@
 //! `lit.ownership.mark_destroyed`, which this pass erases too: they told the
 //! lifetime check where a value began and where a value or a part ended,
 //! and nothing is left to do at run time, since drop elaboration has
-//! destroyed each live value statically. A call's `deinit` receiver needs
-//! no marker, as the call consumes it in place. Below this pass none of the
-//! five markers is legal: concrete verification refuses one, and so do both
-//! backends.
+//! destroyed each live value statically. `consume.var` is the exit
+//! `mark_destroyed` of a `deinit` parameter or pack whose parts drop
+//! elaboration destroyed, and goes with them. A call's `deinit` receiver
+//! needs no marker, as the call consumes it in place. Below this pass none
+//! of the six markers is legal: concrete verification refuses one, and so
+//! do both backends.
 //!
 //! `var.declare` stays. It is `lit.var.decl`, which upstream lowers to a
 //! stack allocation rather than erasing, and `mem-2-reg` reads it as the
@@ -59,8 +61,8 @@ pub const LOWER_LIT: BodyPass = BodyPass {
 /// pointer loads, its regions included.
 ///
 /// The markers are `lifetime.keep_alive`, `loans.establish`,
-/// `interiors.invalidate`, `ownership.mark_initialized`, and
-/// `ownership.mark_destroyed`; each `pointer.take` and `pointer.destroy`
+/// `interiors.invalidate`, `ownership.mark_initialized`,
+/// `ownership.mark_destroyed`, and `consume.var`; each `pointer.take` and `pointer.destroy`
 /// becomes the load upstream's `LowerLIT` leaves
 /// ([`lower_pointer_consumes`]), and each scalar's truth test the
 /// `__bool__` body it stands for ([`lower_scalar_truth`]). The erased loan and interior markers' registers lose their types and
@@ -102,7 +104,8 @@ fn erase_markers(block: &mut MirBlock, erased_markers: &mut HashSet<u32>) -> usi
     block.instrs.retain(|instruction| match instruction {
         MirInstr::KeepAlive { .. }
         | MirInstr::MarkInitialized { .. }
-        | MirInstr::MarkDestroyed { .. } => false,
+        | MirInstr::MarkDestroyed { .. }
+        | MirInstr::ConsumeVar { .. } => false,
         MirInstr::EstablishLoans { marker, .. } | MirInstr::InvalidateInteriors { marker, .. } => {
             erased_markers.insert(marker.0);
             false

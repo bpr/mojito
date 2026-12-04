@@ -1,8 +1,7 @@
-//! Slot ends and the destroys the native ABI still runs by type.
+//! The destroys the native ABI still runs by type.
 //!
 //! Concrete MIR holds no drop: the elaborator writes each as the destructor
-//! calls of its value's parts. A `var.consume` ends a slot whose parts drop
-//! elaboration has destroyed. A staged `Error` the error ABI releases is
+//! calls of its value's parts. A staged `Error` the error ABI releases is
 //! destroyed here by its type.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
@@ -34,35 +33,6 @@ impl<'a> FnLowering<'a> {
             .flat_map(move |declaration| declaration.members_of(method))
             .map(|entry| (entry.member.as_str(), entry.symbol.as_str()))
             .filter(|(_, symbol)| self.declarations.contains_key(*symbol))
-    }
-
-    /// Whether the body being lowered is one the compiler synthesized (a
-    /// struct's fieldwise `__deinit__`), whose lifecycle events the trace
-    /// leaves out, as the VM's does.
-    pub(super) fn synthesized_body(&self) -> bool {
-        self.declarations
-            .get(self.name)
-            .is_some_and(mojito_mir::mir::MirFunctionDeclaration::is_synthesized)
-    }
-
-    /// `ConsumeVar`: end the slot, upstream's exit `mark_destroyed`, which
-    /// destroys nothing, as drop elaboration has destroyed every part the
-    /// value still held.
-    pub(super) fn lower_consume_var(
-        &mut self,
-        ctx: &mut Context,
-        var: u32,
-    ) -> Result<(), PlironError> {
-        if self.trace_lifecycle
-            && !matches!(self.var_lower_ty(var)?, LowerTy::ZeroSized)
-            && !self.synthesized_body()
-            && let Some(ty) = self.func.var_tys.get(&var).cloned()
-            && let Some((name, _)) = ty.kind().as_non_simd_struct()
-        {
-            let name = name.clone();
-            self.emit_trace_text(ctx, mojito_native::native::rt_abi::TRACE_CONSUME, &name);
-        }
-        Ok(())
     }
 
     /// Destroy the value of type `ty` at `ptr`, which no instruction names

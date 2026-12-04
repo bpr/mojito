@@ -79,7 +79,7 @@ instruction	comptime.assert	unsupported	the elaborator judges it; concrete MIR c
 instruction	match	supported	lowered to LLVM blocks as `LowerControlFlow` lowers `hlcf.match`: each case a block entered with its arguments, its results arguments of the block after it
 instruction	drop.reg	unsupported	the elaborator writes every drop as its parts' destructor calls; concrete MIR carries none
 instruction	drop.var	unsupported	the elaborator writes every drop as its parts' destructor calls; concrete MIR carries none
-instruction	consume.var	supported	ends the slot; drop elaboration has destroyed every field
+instruction	consume.var	unsupported	`lower-lit` erases every lifetime marker; one that survives rejects
 instruction	drop.place	unsupported	the elaborator writes every drop as its parts' destructor calls; concrete MIR carries none
 instruction	ownership.mark_initialized	unsupported	`lower-lit` erases every lifetime marker; one that survives rejects
 instruction	ownership.mark_destroyed	unsupported	`lower-lit` erases every lifetime marker; one that survives rejects

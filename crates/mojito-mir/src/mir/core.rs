@@ -482,13 +482,6 @@ pub static CORE_OPS: &[CoreOp] = &[
 /// The ops, and meanings of core ops, that concrete MIR still carries
 /// though upstream's does not, each with the entry that removes it.
 pub static PENDING_OPS: &[PendingOp] = &[
-    // Upstream's `lit.ownership.mark_destroyed`, which `LowerLIT` erases.
-    pending(
-        "consume.var",
-        Meaning::Every,
-        "R2830",
-        fixed(Effects::WRITES),
-    ),
     pending("index.get", Meaning::Storage, "R2832", fixed(Effects::ANY)),
     pending("tuple.make", Meaning::Every, "R2197", fixed(Effects::ANY)),
     // Upstream's `lit.ref.pack.create`, which `LowerLIT` makes a

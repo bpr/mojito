@@ -10,11 +10,13 @@
 //! its own step in which destructor insertion names that element's
 //! `__del__`, the owning collector's last to first. Here such a drop
 //! becomes one `drop.place` per element that runs code, which naming then
-//! gives its element's destructor, as a field's; a whole slot ends after
-//! them with a `consume.var`, which destroys nothing more, and a part pack
-//! ends with its last element. A drop whose pack type is still symbolic
-//! waits for the elaborator, which refines an instance's once its elements
-//! are concrete.
+//! gives its element's destructor, as a field's. Before `lower-lit`, a
+//! whole slot ends after them with a `consume.var`, upstream's exit
+//! `mark_destroyed`, which destroys nothing more and which `lower-lit`
+//! erases once the lifetime check has read it; a part pack ends with its
+//! last element. A drop whose pack type is still symbolic waits for the
+//! elaborator, which refines an instance's once its elements are concrete,
+//! after `lower-lit`, so its slot ends with no marker.
 
 use crate::mir::{MirBlock, MirFunction, MirInstr, MirPlace, Proj, instruction_regions_mut};
 use mojito_hir::hir::VarId;
@@ -25,17 +27,21 @@ use mojito_types::types::{Ty, TyKind};
 /// Each `drop.var` and `drop.place`, regions included, of the owning
 /// collector `owned_pack` (whose elements die last to first) or of a
 /// `RuntimePack` becomes the drops of its elements that run code
-/// (`runs_no_code` answering no), a whole slot's end after them. A drop of
-/// any other `Tuple` storage destroys no element: only a whole slot ends.
+/// (`runs_no_code` answering no), then, when `marks_ends`, a whole slot's
+/// `consume.var`. A drop of any other `Tuple` storage destroys no element:
+/// only a whole slot ends. Drop elaboration marks ends, which `lower-lit`
+/// erases; the elaborator, refining an instance after `lower-lit`, does not.
 pub fn refine_pack_drops(
     function: &mut MirFunction,
     owned_pack: Option<VarId>,
+    marks_ends: bool,
     runs_no_code: &dyn Fn(&Ty) -> bool,
 ) {
     let mut blocks = std::mem::take(&mut function.body);
     Refine {
         function: &*function,
         owned_pack,
+        marks_ends,
         runs_no_code,
     }
     .block(&mut blocks);
@@ -45,6 +51,7 @@ pub fn refine_pack_drops(
 struct Refine<'a> {
     function: &'a MirFunction,
     owned_pack: Option<VarId>,
+    marks_ends: bool,
     runs_no_code: &'a dyn Fn(&Ty) -> bool,
 }
 
@@ -97,9 +104,7 @@ impl Refine<'_> {
         };
         let owned = Some(place.root) == self.owned_pack;
         if !owned && matches!(ty.kind(), TyKind::Tuple(_)) {
-            if place.is_whole_root() {
-                out.push(MirInstr::ConsumeVar { var: place.root });
-            }
+            self.end_slot(place, out);
             return;
         }
         let mut positions: Vec<usize> = (0..elements.len()).collect();
@@ -122,7 +127,13 @@ impl Refine<'_> {
                 });
             }
         }
-        if place.is_whole_root() {
+        self.end_slot(place, out);
+    }
+
+    /// Push the `consume.var` ending `place`'s slot when it is a whole slot
+    /// and this refinement marks ends.
+    fn end_slot(&self, place: &MirPlace, out: &mut Vec<MirInstr>) {
+        if self.marks_ends && place.is_whole_root() {
             out.push(MirInstr::ConsumeVar { var: place.root });
         }
     }
@@ -200,7 +211,7 @@ mod tests {
                 destructor: None,
             }],
         );
-        refine_pack_drops(&mut f, Some(0), &runs_no_code);
+        refine_pack_drops(&mut f, Some(0), true, &runs_no_code);
         assert_eq!(
             shape(&f),
             ["drop [ConstIndex(2)]", "drop [ConstIndex(0)]", "consume $0"]
@@ -220,7 +231,7 @@ mod tests {
                 destructor: None,
             }],
         );
-        refine_pack_drops(&mut f, None, &runs_no_code);
+        refine_pack_drops(&mut f, None, true, &runs_no_code);
         assert!(shape(&f).is_empty());
         let mut whole = function(
             storage,
@@ -229,7 +240,7 @@ mod tests {
                 destructor: None,
             }],
         );
-        refine_pack_drops(&mut whole, None, &runs_no_code);
+        refine_pack_drops(&mut whole, None, true, &runs_no_code);
         assert_eq!(shape(&whole), ["consume $0"]);
     }
 
@@ -243,11 +254,25 @@ mod tests {
                 destructor: None,
             }],
         );
-        refine_pack_drops(&mut f, None, &runs_no_code);
+        refine_pack_drops(&mut f, None, true, &runs_no_code);
         assert_eq!(
             shape(&f),
             ["drop [ConstIndex(0)]", "drop [ConstIndex(2)]", "consume $0"]
         );
+    }
+
+    #[test]
+    fn instance_refinement_marks_no_slot_end() {
+        let pack: Ty = TyKind::RuntimePack(vec![noisy(), Ty::int(), noisy()]).into();
+        let mut f = function(
+            pack,
+            vec![MirInstr::DropVar {
+                var: 0,
+                destructor: None,
+            }],
+        );
+        refine_pack_drops(&mut f, None, false, &runs_no_code);
+        assert_eq!(shape(&f), ["drop [ConstIndex(0)]", "drop [ConstIndex(2)]"]);
     }
 
     #[test]
@@ -269,7 +294,7 @@ mod tests {
                 destructor: None,
             }],
         );
-        refine_pack_drops(&mut f, Some(0), &runs_no_code);
+        refine_pack_drops(&mut f, Some(0), true, &runs_no_code);
         assert_eq!(shape(&f), ["drop $0"]);
     }
 }

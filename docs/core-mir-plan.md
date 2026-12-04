@@ -3,12 +3,12 @@
 **Status:** plan recorded 2026-11-29 at `403f3f4a9`. G1 (R2724) landed
 2026-12-03: `mir/core.rs` holds the core and pending tables, and concrete
 verification refuses an op in neither. Its census found two more non-core
-ops in concrete MIR, now pending: `lit.ref.pack.create` (G8, R2832) and
-`consume.var` (R2830). G2 through G7 (R2725–R2730) have landed, and G8
+ops in concrete MIR, then pending: `lit.ref.pack.create` (G8, R2832) and
+`consume.var` (R2830, landed 2026-12-03: `lower-lit` erases it). G2 through G7 (R2725–R2730) have landed, and G8
 (R2731) in part, and G9 (R2732), G10 (R2733), and G11 (R2734). The
 remaining tasks are on
 [`docs/roadmap.md`](roadmap.md)'s `pmir` track, one entry per slice below
-(R2725–R2738, and R2830), chained by their Depends bullets.
+(R2725–R2738), chained by their Depends bullets.
 This document is their design record. Update it as slices land.
 
 **Scope rule (as in [`docs/call-application-plan.md`](call-application-plan.md)).**

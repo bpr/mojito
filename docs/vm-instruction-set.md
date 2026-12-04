@@ -175,7 +175,7 @@ and `comptime.for`, and the VM rejects one that survives as unsupported.
 | `ownership.mark_initialized` | `MarkInitialized` | Mark a place initialized without writing it; absent from concrete MIR (erased by `lower-lit`), so the VM refuses one. A struct or tuple slot gets its unwritten storage where an instruction first stores into, reads, addresses, or passes it by address |
 | `ownership.mark_destroyed` | `MarkDestroyed` | End a place's value without destroying it; absent from concrete MIR (erased by `lower-lit`), so the VM refuses one |
 | `drop.var` | `DropVar` | Destroy the value in a variable slot, running the destructor the drop names |
-| `consume.var` | `ConsumeVar` | End a slot whose parts drop elaboration has already destroyed (a `deinit` receiver at each exit, upstream's exit `mark_destroyed`); destroys nothing |
+| `consume.var` | `ConsumeVar` | Drop elaboration's end of a slot whose parts it has already destroyed (a `deinit` receiver at each exit, upstream's exit `mark_destroyed`); `lower-lit` erases it, so the VM refuses one |
 | `drop.reg` | `Drop` | Destroy an owned register's value |
 
 Verification requires every `ref.make` destination to be a reference capability

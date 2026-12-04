@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `lower-lit` erases `consume.var`, the end of a `deinit` parameter or an
+  owning pack whose parts drop elaboration destroyed, as upstream's
+  `LowerLIT` erases the exit `ownership.mark_destroyed` it stands for.
+  Concrete MIR no longer carries it, concrete verification and both
+  backends refuse one, and the lifecycle trace has no `consume` event
+  (trace kind 2 has no emitter until the next runtime ABI bump). The
+  elaborator's per-instance pack drops end no slot. A destructor reached
+  through a pointer may now inline after elaboration: `canonicalize` keeps
+  the `pointer.convert` that types a `ref` binding's handle, and the VM
+  binds such a converted pointer as a handle to its pointee (R2830).
+
 - `MaybeUninit` is upstream's body: an `_array: !pop.array<1, T>` field
   marked initialized without a write, every method reached through
   `unsafe_ptr()`, `zeroed()` over `unsafe_memset_zero`, which

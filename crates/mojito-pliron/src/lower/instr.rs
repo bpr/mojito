@@ -466,7 +466,6 @@ impl FnLowering<'_> {
             }
             // The slot's alloca already exists from function entry.
             MirInstr::DeclareVar { .. } => Ok(()),
-            MirInstr::ConsumeVar { var } => self.lower_consume_var(ctx, *var),
             // The elaborator writes every drop as the destructor calls of
             // its value's parts; concrete verification refuses one that
             // survives.
@@ -487,6 +486,9 @@ impl FnLowering<'_> {
             }
             MirInstr::MarkDestroyed { .. } => {
                 Err(self.unsupported("a destruction mark after lower-lit".to_string(), None))
+            }
+            MirInstr::ConsumeVar { .. } => {
+                Err(self.unsupported("a slot consume after lower-lit".to_string(), None))
             }
             MirInstr::EstablishLoans { marker, .. } => {
                 Err(self.unsupported_reg("a loan marker after lower-lit".to_string(), *marker))
