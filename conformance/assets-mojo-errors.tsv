@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1404
+# swept-count	1405
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/address_space_unknown_name.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/assoc_result_concrete_base_param_origin.mojo	runs	subset	the pin runs it; Mojito rejects: a result type that is a concrete base's associated member over a parameter's origin
@@ -58,6 +58,7 @@ assets/type_error/call_sibling_origin_binder_uninferred.mojo	compile-reject	agre
 assets/type_error/call_view_conversion_origins_conflict.mojo	compile-reject	agree	error: invalid call to 'both': value passed to 'b' cannot be converted from 'List[UInt8]' to 'Span[UInt8, origin_of(xs)]'
 assets/type_error/construction_bracket_fixed_mutability_rejects_immutable.mojo	compile-reject	agree	error: no matching function in initialization
 assets/type_error/construction_field_pointer_not_owner_origin.mojo	compile-reject	agree	error: no matching function in initialization
+assets/type_error/construction_lent_mut_to_immutable_needs_conversion.mojo	compile-reject	agree	error: no matching function in initialization
 assets/type_error/construction_struct_tail_field_not_owner_origin.mojo	compile-reject	agree	error: no matching function in initialization
 assets/type_error/custom_self_type_mismatch.mojo	compile-reject	agree	error: invalid call to 'only_int': value passed to 'self' cannot be converted from 'Box[String]' to 'Box[Int]'
 assets/type_error/custom_self_type_not_the_struct.mojo	compile-reject	agree	error: 'self' argument must have type 'Box[T]', but actually has type 'Int'

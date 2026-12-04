@@ -1297,13 +1297,13 @@ struct String(
     # single-codepoint sub-views, and the grapheme-cluster views ordinary
     # iteration yields.
     def codepoints(self) -> CodepointsIter[ImmOrigin(origin_of(self))]:
-        return CodepointsIter[ImmOrigin(origin_of(self))](StringSpan[ImmOrigin(origin_of(self))](self))
+        return CodepointsIter[ImmOrigin(origin_of(self))](StringSpan(self))
 
     def codepoint_slices(self) -> CodepointSliceIter[ImmOrigin(origin_of(self))]:
-        return CodepointSliceIter[ImmOrigin(origin_of(self))](StringSpan[ImmOrigin(origin_of(self))](self))
+        return CodepointSliceIter[ImmOrigin(origin_of(self))](StringSpan(self))
 
     def graphemes(self) -> GraphemeSliceIter[ImmOrigin(origin_of(self))]:
-        return GraphemeSliceIter[ImmOrigin(origin_of(self))](StringSpan[ImmOrigin(origin_of(self))](self))
+        return GraphemeSliceIter[ImmOrigin(origin_of(self))](StringSpan(self))
 
     # The strip family returns views borrowing this String's owned bytes
     # (`_get_owned_interior["bytes"]`, upstream's origin), so a call assigned
@@ -1361,7 +1361,7 @@ struct String(
         return StringSpan(self)._is_posix_space_byte(b)
 
     def __hash__[H: Hasher](self, mut hasher: H):
-        hasher.update(StringSpan[ImmOrigin(origin_of(self))](self))
+        hasher.update(StringSpan(self))
 
     @__unsafe_nested_origins_read_only
     @inline(.always)
@@ -1395,18 +1395,18 @@ struct String(
     # Ordinary String iteration yields borrowed grapheme-cluster StringSpan
     # views (current Mojo); `__reversed__` walks the clusters back to front.
     def __iter__(ref self) -> GraphemeSliceIter[ImmOrigin(origin_of(self))]:
-        return GraphemeSliceIter[ImmOrigin(origin_of(self))](StringSpan[ImmOrigin(origin_of(self))](self))
+        return GraphemeSliceIter[ImmOrigin(origin_of(self))](StringSpan(self))
 
     def __reversed__(self) -> GraphemeSliceIter[ImmOrigin(origin_of(self)), False]:
-        return GraphemeSliceIter[ImmOrigin(origin_of(self)), False](StringSpan[ImmOrigin(origin_of(self))](self))
+        return GraphemeSliceIter[ImmOrigin(origin_of(self)), False](StringSpan(self))
 
     def codepoint_slices_reversed(
         self,
     ) -> CodepointSliceIter[ImmOrigin(origin_of(self)), False]:
-        return CodepointSliceIter[ImmOrigin(origin_of(self)), False](StringSpan[ImmOrigin(origin_of(self))](self))
+        return CodepointSliceIter[ImmOrigin(origin_of(self)), False](StringSpan(self))
 
     def graphemes_reversed(self) -> GraphemeSliceIter[ImmOrigin(origin_of(self)), False]:
-        return GraphemeSliceIter[ImmOrigin(origin_of(self)), False](StringSpan[ImmOrigin(origin_of(self))](self))
+        return GraphemeSliceIter[ImmOrigin(origin_of(self)), False](StringSpan(self))
 
     def bytes(self) -> _BytesIter[origin_of(self)]:
         return _BytesIter(StringSpan(self), 0)

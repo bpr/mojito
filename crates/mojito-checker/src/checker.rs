@@ -1761,14 +1761,17 @@ impl Checker {
             )
         };
         let (from_deferred, to_deferred) = (deferred(from_args), deferred(to_args));
-        // A raw `!lit.origin<m>` binder (`_mlir_origin:
-        // _lit_origin_type_of_mut[mut]`, `Origin`'s own) casts to its
-        // immutable form as an attribute, so its `mut=` still follows it;
-        // a struct holding an `Origin` value converts by its constructor.
+        // A raw `!lit.origin<m>` binder the struct declares itself
+        // (`_mlir_origin: _lit_origin_type_of_mut[mut]`, `Origin`'s own)
+        // casts to its immutable form as an attribute, so its `mut=` still
+        // follows it; a struct holding an `Origin` value converts by its
+        // constructor, whatever raw binder its origin parameter implies
+        // (`$_mlir_origin_o`).
         let converts_to_immutable = decls.is_none_or(|decls| {
-            !decls
-                .iter()
-                .any(|decl| matches!(decl, ParamDecl::Origin { lit: true, .. }))
+            !decls.iter().any(|decl| {
+                matches!(decl, ParamDecl::Origin { lit: true, .. })
+                    && !decl.is_raw_origin_binder(decls)
+            })
         });
         let mut from_out = Vec::with_capacity(from_args.len());
         let mut to_out = Vec::with_capacity(to_args.len());

@@ -348,6 +348,7 @@ assets/ok/conforms_to_trivial_register_passable_undeclared.mojo	main	exe-differe
 assets/ok/conforms_to_undeclared_compiler_trait.mojo	main	exe-differential	sanitized
 assets/ok/conforms_to_user_and_unasked_traits.mojo	main	exe-differential	sanitized
 assets/ok/constrained_constant_instantiated_at_read.mojo	main	exe-differential	sanitized
+assets/ok/construction_lent_mut_converts_to_immutable.mojo	main	exe-differential	sanitized
 assets/ok/construction_type_only_origin.mojo	main	exe-differential	sanitized
 assets/ok/construction_unbound_slot_from_arguments.mojo	main	exe-differential	sanitized
 assets/ok/construction_union_origin_mut_write.mojo	main	exe-differential	sanitized

@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A struct instance whose `mut=` reads a binder (a `ref self` receiver's
+  `self_is_mut`) no longer passes silently as the struct's immutable
+  instance: the raw `_mlir_origin` binder every `Origin[mut=m]` parameter
+  implies no longer counts as the struct's own raw origin, so the instance
+  converts through the struct's implicit immutable view, as at the pin, or
+  is rejected without one. `StringSpan(self)` inside `String.__iter__(ref
+  self)` and its siblings builds the iterator again, and
+  `nominal_string_codepoint_iter.mojo` runs on both backends (R2821).
 - A union with a payload-less case (`case eof()`) copies natively, as on
   the VM and at the pin: `Token.copy` over `variant([Int, Tuple[]])` no
   longer reaches a native call with the wrong argument count, so
