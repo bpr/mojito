@@ -532,6 +532,13 @@ impl VmBackend {
                             "vm: read of uninitialized MaybeUninit storage".to_string(),
                         )
                     })?,
+                // A part of uninitialized memory (an `!pop.array` element
+                // no store has written) is uninitialized too.
+                (_, Value::UninitStorage(None)) => {
+                    return Err(RuntimeError::TypeError(
+                        crate::runtime::UNINIT_READ.to_string(),
+                    ));
+                }
                 (segment, value) => {
                     return Err(RuntimeError::TypeError(format!(
                         "invalid reference projection {segment:?} on {}",

@@ -10133,6 +10133,17 @@ fn pop_array_ops_take_register_passable_elements() {
 }
 
 #[test]
+fn pop_array_holds_every_lifecycle_trait_whatever_its_element() {
+    // An MLIR array is bit-copied and never destroys its elements, so a
+    // struct holding `!pop.array<1, T>` meets a conformance its own `where`
+    // clause gates, as upstream's `MaybeUninit` does; the pin copies an
+    // `!pop.array<1, String>` field too.
+    ok_std(
+        "from std.traits import IsTriviallyCopyable, IsTriviallyMovable\n\nstruct Cell[T: AnyType](\n    ImplicitlyCopyable where (IsTriviallyCopyable[T] and IsTriviallyMovable[T], \"bits\"),\n):\n    var _array: __mlir_type[`!pop.array<1, `, Self.T, `>`]\n\nstruct Holder(ImplicitlyCopyable):\n    var _array: __mlir_type[`!pop.array<1, `, String, `>`]\n\ndef main():\n    pass\n",
+    );
+}
+
+#[test]
 fn pop_call_llvm_intrinsic_types_as_its_verifier_does() {
     // `intrin` is a `!kgen.string`, `_type` names the result, and
     // `hasSideEffects` is a `Bool`'s `__mlir_i1__()`; plain operands pass.

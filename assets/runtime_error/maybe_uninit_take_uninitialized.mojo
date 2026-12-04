@@ -1,6 +1,6 @@
-# Consuming unsafe_assume_init on uninitialized storage is upstream UB; the
-# VM traps deterministically.
-# expect: take of uninitialized MaybeUninit storage
+# Consuming unsafe_assume_init on uninitialized storage is upstream UB: its
+# consuming load reads an undefined value. The VM traps deterministically.
+# expect: read of uninitialized MaybeUninit storage
 from std.memory import MaybeUninit
 
 def main():

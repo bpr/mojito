@@ -202,9 +202,11 @@ pub fn leaf_conformance(
     }
     Some(match trait_name {
         "Copyable" | "ImplicitlyCopyable" | "Movable" | "Deinitable" => match ty.kind() {
-            TyKind::ComptimeList(item) | TyKind::PopArray { element: item, .. } => {
-                element(item, trait_name)
-            }
+            TyKind::ComptimeList(item) => element(item, trait_name),
+            // An MLIR array is bit-copied and never destroys its elements,
+            // so it holds every lifecycle trait whatever its element, as at
+            // the pin.
+            TyKind::PopArray { .. } => Conformance::Proven,
             TyKind::Tuple(items) | TyKind::RuntimePack(items) | TyKind::Variant(items) => {
                 every(items, trait_name, element)
             }

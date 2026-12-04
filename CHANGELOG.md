@@ -8,6 +8,19 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `MaybeUninit` is upstream's body: an `_array: !pop.array<1, T>` field
+  marked initialized without a write, every method reached through
+  `unsafe_ptr()`, `zeroed()` over `unsafe_memset_zero`, which
+  `std.memory` now exports with `unsafe_memset`, and the in-place
+  `unsafe_write(init_with=)`. The bundled one called the compiler-private
+  `__UninitStorage[T]` instead and lacked the last three and
+  `unsafe_ptr()`. An `!pop.array` holds every lifecycle trait
+  whatever its element, as an MLIR type does at the pin. The VM gives the
+  bitcast from `!pop.array<N, T>` to `T` element 0's address, as
+  `pop.array.gep` does, and an unwritten array element is uninitialized
+  memory, whose read traps. Taking or destroying an uninitialized
+  `MaybeUninit` now traps as the read it performs (R2622).
+
 - The `pop.array` ops take any register-passable element, one whose copy
   or destruction runs code included, as the pin's do: an op copies an
   element's bits, and a `!pop.array` never destroys its elements, so its

@@ -1,7 +1,8 @@
 # The `std.memory` package: upstream's import surface for allocation
 # (`Layout`, `Allocation`, `ThinAllocation`, `alloc`, `dealloc`), inline
 # uninitialized storage (`MaybeUninit`), the owning smart pointer
-# (`OwnedPointer`), `forget_deinit` (`std.memory.memory`), and the bit
+# (`OwnedPointer`), `forget_deinit`, `unsafe_memset`, and
+# `unsafe_memset_zero` (`std.memory.memory`), and the bit
 # reinterpretations `bitcast` and `pack_bits` (`std.memory.unsafe`), a
 # pointer's `AddressSpace` (`std.memory.address_space`), and `Pointer` and
 # its aliases (`std.memory.pointer`).
@@ -23,5 +24,5 @@ from .pointer import (
     OptionalPointer,
     Pointer,
 )
-from .memory import forget_deinit
+from .memory import forget_deinit, unsafe_memset, unsafe_memset_zero
 from .unsafe import bitcast, pack_bits

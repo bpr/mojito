@@ -407,8 +407,9 @@ the checker still types as `TyKind::VariadicPack`, declares no
   instruction.
 - Ownership and drop elaboration still read the two ops, and they run
   before `lower-lit`.
-- The `uninit.*` ops leave with R2622, which ports `MaybeUninit` to
-  upstream's `!pop.array<1, T>` body. G15 waits for it.
+- The `uninit.*` ops leave with R2623. R2622 ported `MaybeUninit` to
+  upstream's `!pop.array<1, T>` body, so nothing the bundled library
+  spells reaches them. G15 waits for their removal.
 
 ### G11. Scalar conversions are pop ops (R2734, landed)
 
@@ -466,7 +467,7 @@ as it folded the cast. The planned arms below are as written.
   verification refuses one, and the VM's and Pliron's `drop.*` arms
   report a verifier bypass. Pliron's recursive by-type drop and its
   `release.rs` walker went; what remains destroys a released `Error` and
-  an `uninit.destroy` payload (R2622).
+  an `uninit.destroy` payload (R2623).
 - The core typing of a constructor-less `var.use copy` or `value.copy`
   requires a bit copy (`MirDeclarations::copy_runs_no_code`, upstream's
   `IsTriviallyCopyable`, extended to the compiler-private kinds). The

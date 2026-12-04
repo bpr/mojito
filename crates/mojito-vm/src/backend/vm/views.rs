@@ -63,7 +63,9 @@ impl VmBackend {
     /// `pop.pointer.bitcast` of the address `source` from a `from` pointer
     /// to a `to` pointer.
     ///
-    /// A [`Retype::Plain`] retype keeps the pointer. Any other is a byte
+    /// A [`Retype::Plain`] retype keeps the pointer, and a
+    /// [`Retype::Element`] one addresses the array's element 0, as
+    /// `pop.array.gep` at 0 does. Any other is a byte
     /// view of the storage `source` addresses, interned as a pointer root
     /// and addressed by an ordinary place pointer, so pointer arithmetic,
     /// `Int(p)`, and reference formation handle it as they handle any
@@ -76,8 +78,10 @@ impl VmBackend {
         from: Option<&Ty>,
         to: Option<&Ty>,
     ) -> Result<Value, RuntimeError> {
-        if crate::runtime::pointer_retype(from, to)? == Retype::Plain {
-            return Ok(address_as(&prog.structs, source, to));
+        match crate::runtime::pointer_retype(from, to)? {
+            Retype::Plain => return Ok(address_as(&prog.structs, source, to)),
+            Retype::Element => return self.array_element_address(prog, source, 0, to),
+            Retype::View => {}
         }
         let pointee = |ty: Option<&Ty>| {
             ty.and_then(crate::runtime::bitcast_pointee).ok_or_else(|| {
@@ -199,7 +203,7 @@ impl VmBackend {
     ) -> Result<Value, RuntimeError> {
         let size = self.access_size(&view.view)?;
         let mut bytes = vec![0; size as usize];
-        for (index, part) in self.covered_parts(view, size)? {
+        for (index, part) in self.covered_parts(view, size, current, current_variables)? {
             match part {
                 Part::Leaf(leaf) => {
                     let value = self.read_leaf(
@@ -253,7 +257,7 @@ impl VmBackend {
         let size = self.access_size(&view.view)?;
         let mut bytes = vec![0; size as usize];
         self.encode_bytes(value, &view.view, &mut bytes)?;
-        for (index, part) in self.covered_parts(view, size)? {
+        for (index, part) in self.covered_parts(view, size, current, current_variables)? {
             match part {
                 Part::Leaf(leaf) => {
                     self.write_leaf_bytes(view, index, &leaf, &bytes, current, current_variables)?;
@@ -382,6 +386,11 @@ impl VmBackend {
         if out.is_empty() {
             return Ok(());
         }
+        if matches!(value, Value::UninitStorage(None)) {
+            return Err(RuntimeError::TypeError(
+                crate::runtime::UNINIT_READ.to_string(),
+            ));
+        }
         if crate::runtime::lane_shape(ty).is_some() {
             return encode_lanes(value, ty, out);
         }
@@ -397,9 +406,6 @@ impl VmBackend {
             (Aggregate::Uninit(payload), Value::UninitStorage(Some(value))) => {
                 self.encode_bytes(value, &payload, out)
             }
-            (Aggregate::Uninit(_), Value::UninitStorage(None)) => Err(RuntimeError::TypeError(
-                "vm: read of uninitialized MaybeUninit storage".to_string(),
-            )),
             (Aggregate::Array(element, count), Value::Tuple(items)) if items.len() == count => {
                 let stride = self.layout_size(&element)? as usize;
                 for (index, item) in items.iter().enumerate() {
@@ -576,7 +582,13 @@ impl VmBackend {
 
     /// Every held value and padding run a `size`-byte access through `view`
     /// covers: the element of the storage holding it, and where it sits.
-    fn covered_parts(&self, view: &ByteView, size: i64) -> Result<Vec<(i64, Part)>, RuntimeError> {
+    fn covered_parts(
+        &self,
+        view: &ByteView,
+        size: i64,
+        current: FrameId,
+        current_variables: &[Value],
+    ) -> Result<Vec<(i64, Part)>, RuntimeError> {
         let stride = self.layout_size(&view.held)?;
         if stride == 0 {
             return Err(unsupported(&format!(
@@ -592,10 +604,15 @@ impl VmBackend {
         let last = (view.byte + size - 1).div_euclid(stride);
         for index in first..=last {
             let mut parts = Vec::new();
+            let uninitialized = |path: &[RefProjection]| {
+                self.read_leaf(&view.storage, index, path, current, current_variables)
+                    .is_ok_and(|held| matches!(held, Value::UninitStorage(None)))
+            };
             self.parts(
                 &view.held,
                 index * stride - view.byte,
                 size,
+                &uninitialized,
                 &mut Vec::new(),
                 &mut parts,
             )?;
@@ -607,12 +624,15 @@ impl VmBackend {
     /// The held values and padding runs of a `ty` value at byte `base` of a
     /// `size`-byte access that overlap it, reached from the value by
     /// `path`. A part the access does not overlap is never asked for its
-    /// bytes.
+    /// bytes. An `!pop.array` element `uninitialized` reports holding no
+    /// value is one held value of its type's bytes, which a write
+    /// initializes whole.
     fn parts(
         &self,
         ty: &Ty,
         base: i64,
         size: i64,
+        uninitialized: &dyn Fn(&[RefProjection]) -> bool,
         path: &mut Vec<RefProjection>,
         parts: &mut Vec<Part>,
     ) -> Result<(), RuntimeError> {
@@ -642,13 +662,25 @@ impl VmBackend {
         }
         match self.aggregate(ty)? {
             Aggregate::Held(field) | Aggregate::Uninit(field) => {
-                self.parts(&field, base, size, path, parts)
+                self.parts(&field, base, size, uninitialized, path, parts)
             }
             Aggregate::Array(element, count) => {
                 let stride = self.layout_size(&element)?;
                 for index in 0..count {
                     path.push(RefProjection::Index(index));
-                    self.parts(&element, base + index as i64 * stride, size, path, parts)?;
+                    let at = base + index as i64 * stride;
+                    if uninitialized(path) {
+                        if at + stride > 0 && at < size {
+                            parts.push(Part::Leaf(Leaf {
+                                path: path.clone(),
+                                ty: element.clone(),
+                                offset: at,
+                                size: stride,
+                            }));
+                        }
+                    } else {
+                        self.parts(&element, at, size, uninitialized, path, parts)?;
+                    }
                     path.pop();
                 }
                 Ok(())
@@ -661,7 +693,7 @@ impl VmBackend {
                     push_gap(parts, path, (base, size), end..offset);
                     end = end.max(offset + field_size);
                     path.push(RefProjection::Field(name));
-                    self.parts(&field, base + offset, size, path, parts)?;
+                    self.parts(&field, base + offset, size, uninitialized, path, parts)?;
                     path.pop();
                 }
                 push_gap(parts, path, (base, size), end..ty_size);
@@ -1439,7 +1471,8 @@ mod tests {
     fn gaps(vm: &VmBackend, ty: &Ty) -> Vec<(Vec<RefProjection>, i64, i64)> {
         let size = vm.layout_size(ty).unwrap();
         let mut parts = Vec::new();
-        vm.parts(ty, 0, size, &mut Vec::new(), &mut parts).unwrap();
+        vm.parts(ty, 0, size, &|_| false, &mut Vec::new(), &mut parts)
+            .unwrap();
         parts
             .into_iter()
             .filter_map(|part| match part {

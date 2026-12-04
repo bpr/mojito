@@ -395,13 +395,20 @@ impl VmBackend {
             }
             MirInstr::ReadRef { dest, reference } => {
                 let handle = regs[reference.0 as usize].clone();
+                // A read of uninitialized memory is the trap itself, which
+                // reports no register.
                 let value = self
                     .read_reference(&handle, frame_id, vars)
-                    .map_err(|error| {
-                        RuntimeError::TypeError(format!(
+                    .map_err(|error| match error {
+                        RuntimeError::TypeError(message)
+                            if message == crate::runtime::UNINIT_READ =>
+                        {
+                            RuntimeError::TypeError(message)
+                        }
+                        error => RuntimeError::TypeError(format!(
                             "vm: ReadRef r{} received {handle:?}: {error}",
                             reference.0
-                        ))
+                        )),
                     })?;
                 regs[dest.0 as usize] = self.read_typed(
                     prog,
@@ -1427,49 +1434,18 @@ impl VmBackend {
                 *slot = regs[value.0 as usize].clone();
                 regs[dest.0 as usize] = replaced;
             }
-            // The array's elements are its storage's indices: a place handle
-            // selects one more, and a heap pointer to the array roots one.
             MirInstr::ArrayGep { dest, array, index } => {
                 let element =
                     usize::try_from(crate::runtime::value_as_index(&regs[index.0 as usize])?)
                         .map_err(|_| {
                             RuntimeError::TypeError("array.gep of a negative element".to_string())
                         })?;
-                let address = match regs[array.0 as usize].clone() {
-                    Value::Ref {
-                        frame,
-                        slot,
-                        mut projection,
-                    }
-                    | Value::PlacePointer {
-                        frame,
-                        slot,
-                        mut projection,
-                    } => {
-                        projection.push(RefProjection::Index(element));
-                        Value::Ref {
-                            frame,
-                            slot,
-                            projection,
-                        }
-                    }
-                    Value::Pointer { allocation, offset } => Value::Ref {
-                        frame: POINTER_ROOT_FRAME,
-                        slot: self.pointer_root(allocation, offset),
-                        projection: vec![RefProjection::Index(0), RefProjection::Index(element)],
-                    },
-                    other => {
-                        return Err(RuntimeError::TypeError(format!(
-                            "array.gep through {}",
-                            crate::runtime::type_name(&other)
-                        )));
-                    }
-                };
-                regs[dest.0 as usize] = address_as(
-                    &prog.structs,
-                    address,
+                regs[dest.0 as usize] = self.array_element_address(
+                    prog,
+                    regs[array.0 as usize].clone(),
+                    element,
                     prog.mir.functions[function].1.reg_types.get(&dest.0),
-                );
+                )?;
             }
             MirInstr::MakeStruct { dest, fields } => {
                 let dest_ty = prog.mir.functions[function].1.reg_types.get(&dest.0);

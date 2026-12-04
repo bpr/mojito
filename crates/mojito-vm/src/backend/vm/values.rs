@@ -569,12 +569,14 @@ fn uninitialized_fields(fields: &[(String, Ty)]) -> Vec<(String, Value)> {
 /// The placeholder an `out self` skeleton holds for a field of type `ty`
 /// until the initializer assigns it. Compiler-private Tuple storage and a
 /// `!pop.array` are built one element at a time, so each starts as one
-/// placeholder per element.
+/// placeholder per element. An array's element is uninitialized memory,
+/// which a typed read of traps, as `MaybeUninit` and `StaticTuple` leave
+/// theirs until a store through `pop.array.gep` writes one.
 fn uninitialized_field(ty: &Ty) -> Value {
     match ty.kind() {
         TyKind::Tuple(elements) => Value::Tuple(vec![Value::None; elements.len()]),
         TyKind::PopArray { size, .. } => Value::Tuple(vec![
-            Value::None;
+            Value::UninitStorage(None);
             size.known()
                 .and_then(|size| usize::try_from(size).ok())
                 .unwrap_or_default()

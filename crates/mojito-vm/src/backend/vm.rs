@@ -585,6 +585,50 @@ impl VmBackend {
             })
     }
 
+    /// The address of element `element` of the `!pop.array` that `array`
+    /// addresses, typed `ty`: `pop.array.gep`. The array's elements are its
+    /// storage's indices, so a place handle selects one more, and a heap
+    /// pointer to the array roots one.
+    fn array_element_address(
+        &mut self,
+        prog: &Prog,
+        array: Value,
+        element: usize,
+        ty: Option<&Ty>,
+    ) -> Result<Value, RuntimeError> {
+        let address = match array {
+            Value::Ref {
+                frame,
+                slot,
+                mut projection,
+            }
+            | Value::PlacePointer {
+                frame,
+                slot,
+                mut projection,
+            } => {
+                projection.push(RefProjection::Index(element));
+                Value::Ref {
+                    frame,
+                    slot,
+                    projection,
+                }
+            }
+            Value::Pointer { allocation, offset } => Value::Ref {
+                frame: POINTER_ROOT_FRAME,
+                slot: self.pointer_root(allocation, offset),
+                projection: vec![RefProjection::Index(0), RefProjection::Index(element)],
+            },
+            other => {
+                return Err(RuntimeError::TypeError(format!(
+                    "array.gep through {}",
+                    crate::runtime::type_name(&other)
+                )));
+            }
+        };
+        Ok(address_as(&prog.structs, address, ty))
+    }
+
     /// The integer address of the place pointer `(frame, slot, projection)`
     /// to a `pointee` element: upstream's `pop.pointer_to_index` of the one
     /// `!kgen.pointer` value it is. A pointer into an interned heap element
@@ -747,13 +791,22 @@ impl VmBackend {
     /// storage the VM holds stays the integer: upstream holds a pointer's
     /// address as plain bits (an inline `String`'s text overwrites its
     /// pointer word), and the VM refuses such a pointer only where a
-    /// reference is formed from it (`pointer.convert`).
+    /// reference is formed from it (`pointer.convert`). Uninitialized
+    /// memory (an `!pop.array` element no store has written) traps, where
+    /// upstream reads an undefined value.
     fn read_typed(
         &mut self,
         prog: &Prog,
         value: Value,
         ty: Option<&Ty>,
     ) -> Result<Value, RuntimeError> {
+        if matches!(value, Value::UninitStorage(None))
+            && ty.is_none_or(|ty| mojito_types::types::uninit_storage_element(ty).is_none())
+        {
+            return Err(RuntimeError::TypeError(
+                crate::runtime::UNINIT_READ.to_string(),
+            ));
+        }
         let address = match value {
             Value::Int(address) => Some(address),
             Value::UInt(address) => Some(address as i64),

@@ -109,6 +109,11 @@ pub enum Value {
     ByteView(Box<ByteView>),
 }
 
+/// The trap a typed read of uninitialized memory raises: an `!pop.array`
+/// element no store has written, or `MaybeUninit`'s compiler-private
+/// storage before a write.
+pub const UNINIT_READ: &str = "vm: read of uninitialized MaybeUninit storage";
+
 /// Typed storage viewed at another type's layout: the address a
 /// `pop.pointer.bitcast` keeps when the pointee it retypes to lays out
 /// differently from the one the storage holds.
@@ -136,6 +141,11 @@ pub enum Retype {
     /// stands or through [`read_at`]'s reinterpretation: the pointer is
     /// unchanged.
     Plain,
+    /// The source pointee is a `!pop.array` whose element the target
+    /// pointee is up to a [`Retype::Plain`] retype: the result addresses
+    /// element 0, which shares the array's address, as `pop.array.gep` at
+    /// 0 does, so the element needs no byte form.
+    Element,
     /// The two pointees lay out differently, so the result is a
     /// [`ByteView`] of the storage.
     View,
@@ -772,7 +782,8 @@ pub fn address_pointee(ty: &mojito_types::types::Ty) -> Option<&mojito_types::ty
 /// - two pointer pointees whose own pointees one of the first two admits,
 ///   so the element offset a held pointer counts keeps its byte distance.
 ///
-/// Any other retype is [`Retype::View`]: the pointees lay out differently,
+/// It is [`Retype::Element`] from a `!pop.array` to its element, and any
+/// other retype is [`Retype::View`]: the pointees lay out differently,
 /// so an access reads the storage's bytes ([`ByteView`]). An `Int` read as
 /// a pointer (upstream's `Pointer(unsafe_from_address=)`) is one, since a
 /// pointer written through it must leave its address in the `Int`.
@@ -797,6 +808,10 @@ pub fn pointee_retype(from: &mojito_types::types::Ty, to: &mojito_types::types::
         .is_some_and(|(from, to)| same_held_or_reinterpreted(&from, &to));
     if same_held_or_reinterpreted(from, to) || pointer_view {
         Retype::Plain
+    } else if let mojito_types::types::TyKind::PopArray { element, .. } = from.kind()
+        && pointee_retype(&bitcast_form(element), to) == Retype::Plain
+    {
+        Retype::Element
     } else {
         Retype::View
     }
@@ -2419,5 +2434,31 @@ mod tests {
             pointer(scalar(Dtype::UInt16))
         ));
         assert!(pointer_retype(Some(&Ty::int()), Some(&pointer(Ty::int()))).is_err());
+    }
+
+    #[test]
+    fn pointer_retype_from_an_array_to_its_element_addresses_element_zero() {
+        use mojito_types::origin::{Mutability, Origin};
+        use mojito_types::types::{AddressSpaceSlot, ArraySize, TyKind};
+        let pointer = |pointee| {
+            Ty::pointer(
+                pointee,
+                Origin::Static,
+                &Mutability::Mutable,
+                AddressSpaceSlot::GENERIC,
+            )
+        };
+        let array = |element| {
+            Ty::new(TyKind::PopArray {
+                size: ArraySize::Known(1),
+                element,
+            })
+        };
+        let retype =
+            |from: Ty, to: Ty| pointer_retype(Some(&pointer(from)), Some(&pointer(to))).unwrap();
+        assert_eq!(retype(array(Ty::int()), Ty::int()), Retype::Element);
+        assert_eq!(retype(array(Ty::int()), Ty::uint()), Retype::Element);
+        assert_eq!(retype(array(Ty::int()), Ty::bool()), Retype::View);
+        assert_eq!(retype(Ty::int(), array(Ty::int())), Retype::View);
     }
 }

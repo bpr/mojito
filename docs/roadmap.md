@@ -368,7 +368,7 @@ slice.
     for F").
   - Depends on R2725, R2726, R2727, R2728, R2729, R2730, R2731, R2732,
     R2733, R2734, R2735, R2736, and R2737, the slices that empty the list,
-    R2622, which removes the `uninit.*` ops, R2830, which removes
+    R2623, which removes the `uninit.*` ops, R2830, which removes
     `consume.var`, R2832, which removes `lit.ref.pack.create` and the
     storage `index.get`, R2197, which removes `tuple.make`, and R2835,
     which removes the `Variant` storage copy the copy typing still admits.
@@ -12398,35 +12398,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
-- [ ] **R2622 `MaybeUninit`'s storage is the compiler-private
-  `__UninitStorage[T]`, where upstream's is `_array: !pop.array<1, T>`
-  reached through `unsafe_ptr()`**
-
-  Upstream's `MaybeUninit` marks `self` initialized over an
-  `!pop.array<1, T>` field and runs every method through `unsafe_ptr()`,
-  `Pointer(to=self._array)` bitcast to `Pointer[T]`. The bundled one calls
-  checker-builtin `__UninitStorage` methods instead.
-  - The layout already matches: `__UninitStorage[T]` lays out as `T`
-    (R2607).
-  - Probe: a user struct spelling upstream's body (`comptime _mlir_type =
-    __mlir_type[`!pop.array<1, `, Self.T, `>`]`, `__copy_ctor_is_trivial =
-    IsTriviallyCopyable[Self.T]`) under `ImplicitlyCopyable where
-    (IsTriviallyCopyable[T] and IsTriviallyMovable[T])` fails "field
-    '_array' has type '!pop.array<1, T>', which is not ImplicitlyCopyable"
-    (`struct_implicitly_copyable_conformance_ok`, `checker/traits.rs`).
-  - A `!pop.array` element must be any `T`, a `String` or a type with a
-    `__deinit__` included, reached through `pop.array.gep`. The array
-    destroys none of them; the ops themselves take only register-passable
-    elements, as the pin's do.
-  - The VM must view `Pointer[!pop.array<1, T>]` as `Pointer[T]` without
-    a byte round trip, so a payload with no byte form still works.
-  - The three `assets/runtime_error/maybe_uninit_*_uninitialized.mojo`
-    traps must keep their VM categories or change with their ledger rows.
-  - Port `zeroed()` and `unsafe_ptr()` with it.
-  - Found while landing R2607 (2026-11-26).
-  - Depends on R1676.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2787 `Array`'s elements live on the heap, where upstream's are its
   inline `_array: !pop.array<size, T>`**
 
@@ -12448,8 +12419,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 - [ ] **R2623 The compiler keeps `__UninitStorage` machinery that only
   the bundled `MaybeUninit` reaches**
 
-  Once `MaybeUninit` spells upstream's body, `__UninitStorage` and its
-  machinery have no use left, and upstream has none of it.
+  `MaybeUninit` spells upstream's body (R2622), so `__UninitStorage` and
+  its machinery have no use left, and upstream has none of it.
   - That machinery is `Value::UninitStorage`, the `UninitStorage`,
     `UninitStorageTake`, and `UninitStorageDestroy` MIR operations,
     `Proj::UninitPayload`, the `AddressOp::UninitStorage*` ops (each a
@@ -12457,6 +12428,13 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     sites.
   - Delete them, and the `__UninitStorage` cases of the bundled-source
     predicates (`checker/overload_support.rs`).
+  - `Value::UninitStorage(None)` also stands for uninitialized memory:
+    `Const::UninitMem` and an `!pop.array` element no store has written.
+    That value stays, as a plain uninitialized-memory value.
+  - The `UninitTake` and `UninitDestroy` trap categories (`rt_abi`'s
+    `TRAP_UNINIT_TAKE` and `TRAP_UNINIT_DESTROY`) are reached only by
+    `uninit.take` and `uninit.destroy`. The VM's read trap still says
+    "uninitialized MaybeUninit storage", a type it no longer knows.
   - Found while landing R2607 (2026-11-26).
   - Depends on R2622.
   - Model: Opus, Not Planned.

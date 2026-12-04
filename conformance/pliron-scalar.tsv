@@ -770,6 +770,7 @@ assets/ok/maybe_uninit_pointer_views.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/maybe_uninit_predicates.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/maybe_uninit_roundtrip.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/maybe_uninit_write.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/maybe_uninit_zeroed.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/member_alias_application.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/member_call_unread_struct_parameter_instances.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/member_read_through_construction.mojo	-	ineligible	no-scalar-entry-shape
