@@ -6165,7 +6165,7 @@ impl EnclosingBinders {
                 .any(|argument| match argument {
                     TyArg::Ty(ty) => self.mentioned_in(ty),
                     TyArg::Val(_) => self.mentioned_in_argument(argument),
-                    TyArg::Origin(_) => false,
+                    TyArg::Origin(..) => false,
                 })
         };
         let mut names: Vec<String> = Vec::new();
@@ -6407,7 +6407,7 @@ fn struct_pack_arguments(
                 .iter()
                 .map(|argument| match argument {
                     TyArg::Ty(ty) => Some(ty.clone()),
-                    TyArg::Val(_) | TyArg::Origin(_) => None,
+                    TyArg::Val(_) | TyArg::Origin(..) => None,
                 })
                 .collect::<Option<Vec<_>>>()
                 .map(|elements| (id.clone(), elements)),
@@ -6506,7 +6506,7 @@ impl Judge<'_> {
 /// (`g["None".value]()`), which the instantiated arguments carry.
 fn attribute_has_no_runtime_form(value: Option<&TyArg>) -> bool {
     match value {
-        Some(TyArg::Origin(_)) => true,
+        Some(TyArg::Origin(..)) => true,
         Some(argument) if argument.is_value() => {
             argument.is_compile_time_only() || argument.value_list_elements().is_some()
         }

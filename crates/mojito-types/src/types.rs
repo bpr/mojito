@@ -1859,7 +1859,7 @@ impl TyKind {
         let Self::Struct(name, args) = self else {
             return None;
         };
-        let [_, TyArg::Ty(element), TyArg::Origin(_), address_space] = args.as_slice() else {
+        let [_, TyArg::Ty(element), TyArg::Origin(..), address_space] = args.as_slice() else {
             return None;
         };
         (name == LangItem::Pointer.linked())
@@ -2757,7 +2757,7 @@ pub fn variadic_list_type(
             decls,
             &[
                 ("elt_is_mutable", TyArg::value(CtValue::Bool(mutable))),
-                ("origin", TyArg::Origin(origin)),
+                ("origin", TyArg::origin(origin)),
                 ("element_type", TyArg::Ty(element)),
                 ("is_owned", TyArg::value(CtValue::Bool(is_owned))),
             ],
@@ -3054,7 +3054,7 @@ pub fn unqualified_type_name(ty: &Ty) -> String {
                             .as_value()
                             .map_or_else(|| argument.to_string(), unqualified_value_argument),
                     ),
-                    TyArg::Origin(_) => None,
+                    TyArg::Origin(..) => None,
                 })
                 .collect::<Vec<_>>();
             if arguments.is_empty() {
@@ -3316,7 +3316,7 @@ pub fn pack_list_arguments(arguments: &[TyArg]) -> Option<(usize, usize)> {
                 || list_spread(ty).is_some()
                 || matches!(ty.kind(), TyKind::RuntimePack(_))
         }
-        TyArg::Origin(_) => false,
+        TyArg::Origin(..) => false,
     };
     let pack = arguments.iter().position(TyArg::is_pack_value)?;
     Some((arguments.iter().position(is_list)?, pack))
@@ -3361,7 +3361,7 @@ pub fn declared_pack_arguments<'a>(
                 .iter()
                 .map(|argument| match argument {
                     TyArg::Ty(ty) => Some(ty.clone()),
-                    TyArg::Val(_) | TyArg::Origin(_) => None,
+                    TyArg::Val(_) | TyArg::Origin(..) => None,
                 })
                 .collect();
             let Some(types) = types else {
@@ -3392,7 +3392,7 @@ pub fn lone_pack_arguments(decls: &[ParamDecl], arguments: &[TyArg]) -> Option<V
     ParamDecl::sole_type_pack(decls)?;
     let arguments: Vec<&TyArg> = arguments
         .iter()
-        .filter(|argument| !matches!(argument, TyArg::Origin(_)))
+        .filter(|argument| !matches!(argument, TyArg::Origin(..)))
         .collect();
     if arguments.iter().any(|argument| argument.is_pack_value()) {
         return None;
@@ -3410,7 +3410,7 @@ pub fn lone_pack_arguments(decls: &[ParamDecl], arguments: &[TyArg]) -> Option<V
                 .iter()
                 .map(|argument| match argument {
                     TyArg::Ty(ty) => Some(ty.clone()),
-                    TyArg::Val(_) | TyArg::Origin(_) => None,
+                    TyArg::Val(_) | TyArg::Origin(..) => None,
                 })
                 .collect::<Option<Vec<_>>>()?,
         ),
@@ -3436,7 +3436,7 @@ pub fn tuple_elements(ty: &TyKind) -> Option<Vec<&Ty>> {
         .iter()
         .map(|argument| match argument {
             TyArg::Ty(ty) => Some(ty),
-            TyArg::Val(_) | TyArg::Origin(_) => None,
+            TyArg::Val(_) | TyArg::Origin(..) => None,
         })
         .collect()
 }
@@ -4115,6 +4115,16 @@ impl ParamDecl {
         )
     }
 
+    /// The attribute type an argument for this binder holds:
+    /// [`OriginKind::Set`] for an `OriginSet` binder, an origin otherwise.
+    pub const fn origin_kind(&self) -> OriginKind {
+        if self.is_origin_set() {
+            OriginKind::Set
+        } else {
+            OriginKind::Origin
+        }
+    }
+
     /// Whether this is the raw `!lit.origin` binder a sibling origin binder
     /// among `decls` names as its `_mlir_origin` (the implicit
     /// `$_mlir_origin_o` ahead of `o: ImmOrigin`): like a `mut=` binder, it
@@ -4328,7 +4338,7 @@ impl ParamDecl {
             .iter()
             .cloned()
             .chain(decls[instance.len()..].iter().map(|decl| match decl {
-                Self::Origin { .. } => TyArg::Origin(crate::origin::Origin::Unbound),
+                Self::Origin { .. } => TyArg::origin_for(decl, crate::origin::Origin::Unbound),
                 _ => TyArg::deferred(decl),
             }))
             .collect()
@@ -4353,14 +4363,17 @@ impl ParamDecl {
         let view: Vec<TyArg> = view.into_iter().collect();
         let mut origins = origins.into_iter();
         if view.len() != Self::argument_binders(decls).count() {
-            return view.into_iter().chain(origins.map(TyArg::Origin)).collect();
+            return view.into_iter().chain(origins.map(TyArg::origin)).collect();
         }
         let mut view = view.into_iter();
         let mut placed: Vec<TyArg> = decls
             .iter()
             .map(|decl| {
                 if decl.is_origin() {
-                    TyArg::Origin(origins.next().unwrap_or(crate::origin::Origin::Unbound))
+                    TyArg::origin_for(
+                        decl,
+                        origins.next().unwrap_or(crate::origin::Origin::Unbound),
+                    )
                 } else if decl.is_origin_mutability_binder(decls) {
                     TyArg::unsolved(decl)
                 } else {
@@ -4375,7 +4388,7 @@ impl ParamDecl {
             }
             let governed = Self::governing_origin_position(decls, decl.id())
                 .and_then(|governing| match &placed[governing] {
-                    TyArg::Origin(origin) => Some(origin.clone()),
+                    TyArg::Origin(origin, ..) => Some(origin.clone()),
                     _ => None,
                 })
                 .unwrap_or(crate::origin::Origin::Unbound);
@@ -4401,8 +4414,9 @@ impl ParamDecl {
             let source = decls.iter().position(|candidate| {
                 matches!(candidate, Self::Origin { mlir_origin: Some(named), .. } if named == raw)
             });
-            if let Some(TyArg::Origin(origin)) = source.and_then(|source| arguments.get(source)) {
-                arguments[index] = TyArg::Origin(origin.clone());
+            if let Some(TyArg::Origin(origin, ..)) = source.and_then(|source| arguments.get(source))
+            {
+                arguments[index] = TyArg::origin(origin.clone());
             }
         }
     }
@@ -4436,7 +4450,9 @@ impl ParamDecl {
                     .find(|(binder, _)| *binder == name)
                     .map_or_else(
                         || match decl {
-                            Self::Origin { .. } => TyArg::Origin(crate::origin::Origin::Unbound),
+                            Self::Origin { .. } => {
+                                TyArg::origin_for(decl, crate::origin::Origin::Unbound)
+                            }
                             _ => TyArg::deferred(decl),
                         },
                         |(_, argument)| argument.clone(),
@@ -4477,12 +4493,12 @@ impl ParamDecl {
             )
         } else if arguments
             .iter()
-            .any(|argument| matches!(argument, TyArg::Origin(_)))
+            .any(|argument| matches!(argument, TyArg::Origin(..)))
         {
             std::borrow::Cow::Owned(
                 arguments
                     .iter()
-                    .filter(|argument| !matches!(argument, TyArg::Origin(_)))
+                    .filter(|argument| !matches!(argument, TyArg::Origin(..)))
                     .cloned()
                     .collect(),
             )
@@ -4507,7 +4523,7 @@ impl ParamDecl {
         let declares_origins = decls.iter().any(Self::is_origin);
         let carries_origins = arguments
             .iter()
-            .any(|argument| matches!(argument, TyArg::Origin(_)));
+            .any(|argument| matches!(argument, TyArg::Origin(..)));
         let skip_origin_binders = declares_origins && !carries_origins;
         let paired = move |decl: &&Self| !(skip_origin_binders && decl.is_origin());
         let skip_mutability = decls.iter().filter(paired).count() != arguments.len();
@@ -4518,7 +4534,7 @@ impl ParamDecl {
             })
             .zip(
                 arguments.iter().filter(move |argument| {
-                    declares_origins || !matches!(argument, TyArg::Origin(_))
+                    declares_origins || !matches!(argument, TyArg::Origin(..))
                 }),
             )
     }
@@ -4529,7 +4545,7 @@ impl ParamDecl {
         arguments: &[TyArg],
     ) -> impl Iterator<Item = &crate::origin::Origin> + '_ {
         arguments.iter().filter_map(|argument| match argument {
-            TyArg::Origin(origin) => Some(origin),
+            TyArg::Origin(origin, ..) => Some(origin),
             _ => None,
         })
     }
@@ -4548,7 +4564,7 @@ impl ParamDecl {
                 _ => None,
             })
             .zip(arguments.iter().filter_map(|argument| match argument {
-                TyArg::Origin(origin) => Some(origin),
+                TyArg::Origin(origin, ..) => Some(origin),
                 _ => None,
             }))
     }
@@ -5087,7 +5103,9 @@ impl ParamDecl {
                 }
                 .into(),
             ),
-            Self::Origin { origin, .. } => TyArg::Origin(crate::origin::Origin::Param(*origin)),
+            Self::Origin { origin, .. } => {
+                TyArg::origin_for(self, crate::origin::Origin::Param(*origin))
+            }
             Self::Value { .. } if let Some(value) = self.pack_value() => TyArg::value(value),
             Self::Value { .. } => TyArg::expr(ParamContext::detached().decl_ref(
                 self.id().clone(),
@@ -5155,7 +5173,24 @@ pub enum TyArg {
     /// A value argument, upstream's typed attribute: a constant node when
     /// closed, the residual expression otherwise.
     Val(ParamExpr),
-    Origin(crate::origin::Origin),
+    /// An origin attribute, of the attribute type its parameter declares:
+    /// upstream's `!lit.origin<m>` or `!lit.origin.set`.
+    Origin(crate::origin::Origin, OriginKind),
+}
+
+/// The attribute type of an origin argument: an `Origin` parameter's
+/// `!lit.origin<m>` or an `OriginSet` parameter's `!lit.origin.set`.
+///
+/// Two sets agree wherever they meet, as the pin converts `C[s]` to
+/// `C[t]` and infers one `OriginSet` binder from two arguments holding
+/// different sets; two origins agree only by [`crate::origin::Origin::coerces_to`].
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize,
+)]
+pub enum OriginKind {
+    #[default]
+    Origin,
+    Set,
 }
 
 impl PartialEq for TyArg {
@@ -5166,7 +5201,9 @@ impl PartialEq for TyArg {
         match (self, other) {
             (Self::Ty(left), Self::Ty(right)) => left == right,
             (Self::Val(left), Self::Val(right)) => crate::param_expr::same_parameter(left, right),
-            (Self::Origin(left), Self::Origin(right)) => left == right,
+            (Self::Origin(left, left_kind), Self::Origin(right, right_kind)) => {
+                left_kind == right_kind && left == right
+            }
             _ => false,
         }
     }
@@ -5181,7 +5218,10 @@ impl std::hash::Hash for TyArg {
                 Some(value) => crate::param_expr::identity_hash(value, state),
                 None => expr.hash(state),
             },
-            Self::Origin(origin) => origin.hash(state),
+            Self::Origin(origin, kind) => {
+                origin.hash(state);
+                kind.hash(state);
+            }
         }
     }
 }
@@ -5208,6 +5248,46 @@ impl std::hash::Hash for TyArg {
 /// [`Self::as_residual`]: a closed list is a value and an open one a
 /// residual ([`Self::type_list`]).
 impl TyArg {
+    /// An `Origin` parameter's argument, `origin`.
+    pub const fn origin(origin: crate::origin::Origin) -> Self {
+        Self::Origin(origin, OriginKind::Origin)
+    }
+
+    /// An `OriginSet` parameter's argument, the set `origin` holds.
+    pub const fn origin_set(origin: crate::origin::Origin) -> Self {
+        Self::Origin(origin, OriginKind::Set)
+    }
+
+    /// The origin argument of `decl`'s attribute type holding `origin`: a
+    /// set for an `OriginSet` binder, an origin for any other.
+    pub const fn origin_for(decl: &ParamDecl, origin: crate::origin::Origin) -> Self {
+        Self::Origin(origin, decl.origin_kind())
+    }
+
+    /// This origin argument's slot holding `origin` instead, of the same
+    /// attribute type; an `Origin` parameter's argument for any other
+    /// argument.
+    #[must_use]
+    pub const fn with_origin(&self, origin: crate::origin::Origin) -> Self {
+        match self {
+            Self::Origin(_, kind) => Self::Origin(origin, *kind),
+            _ => Self::origin(origin),
+        }
+    }
+
+    /// The origin this argument holds, of either attribute type.
+    pub const fn as_origin(&self) -> Option<&crate::origin::Origin> {
+        match self {
+            Self::Origin(origin, _) => Some(origin),
+            _ => None,
+        }
+    }
+
+    /// Whether this is an origin argument, of either attribute type.
+    pub const fn is_origin(&self) -> bool {
+        matches!(self, Self::Origin(..))
+    }
+
     /// A value argument holding the closed value or placeholder
     /// ([`CtValue::RemovedArg`], a function symbol over a binder) `value`.
     pub fn value(value: CtValue) -> Self {
@@ -5252,7 +5332,7 @@ impl TyArg {
             .map(|element| match element {
                 Self::Ty(ty) => Some(ParamContext::detached().type_shape(ty.clone())),
                 Self::Val(_) => element.value_expr(),
-                Self::Origin(_) => None,
+                Self::Origin(..) => None,
             })
             .collect::<Option<Vec<_>>>()?;
         Some(Self::expr(ParamContext::detached().value_list(&elements)))
@@ -5297,7 +5377,7 @@ impl TyArg {
     pub const fn as_expr(&self) -> Option<&ParamExpr> {
         match self {
             Self::Val(expr) => Some(expr),
-            Self::Ty(_) | Self::Origin(_) => None,
+            Self::Ty(_) | Self::Origin(..) => None,
         }
     }
 
@@ -5311,7 +5391,7 @@ impl TyArg {
     pub fn as_value(&self) -> Option<&CtValue> {
         match self {
             Self::Val(expr) => expr.as_constant(),
-            Self::Ty(_) | Self::Origin(_) => None,
+            Self::Ty(_) | Self::Origin(..) => None,
         }
     }
 
@@ -5327,7 +5407,7 @@ impl TyArg {
     pub fn as_type_value(&self) -> Option<&Ty> {
         match self {
             Self::Val(expr) => expr.as_type(),
-            Self::Ty(_) | Self::Origin(_) => None,
+            Self::Ty(_) | Self::Origin(..) => None,
         }
     }
 
@@ -5386,7 +5466,7 @@ impl TyArg {
                 None
             }
             Self::Val(expr) => Some(expr.clone()),
-            Self::Ty(_) | Self::Origin(_) => None,
+            Self::Ty(_) | Self::Origin(..) => None,
         }
     }
 
@@ -5409,7 +5489,7 @@ impl TyArg {
                 Some(value) => matches!(value, CtValue::Tuple(_)),
                 None => is_list_expr(expr),
             },
-            Self::Ty(_) | Self::Origin(_) => false,
+            Self::Ty(_) | Self::Origin(..) => false,
         }
     }
 
@@ -5537,7 +5617,7 @@ impl fmt::Display for TyArg {
                     None => write!(f, "{expr}"),
                 },
             },
-            Self::Origin(o) => write!(f, "{o}"),
+            Self::Origin(o, ..) => write!(f, "{o}"),
         }
     }
 }
@@ -5704,7 +5784,7 @@ impl fmt::Display for TyKind {
                 write!(f, "]")
             }
             Self::Struct(name, args) => {
-                if args.iter().all(|arg| matches!(arg, TyArg::Origin(_)))
+                if args.iter().all(|arg| matches!(arg, TyArg::Origin(..)))
                     && let Some(contract) = crate::closure_trait::closure_trait(name)
                 {
                     return match contract.kind() {
@@ -5727,7 +5807,7 @@ impl fmt::Display for TyKind {
                 // through the checker, which knows the places' names).
                 let mut shown = displayed_pack_arguments(args)
                     .into_iter()
-                    .filter(|argument| !matches!(argument, TyArg::Origin(_)))
+                    .filter(|argument| !matches!(argument, TyArg::Origin(..)))
                     .peekable();
                 if shown.peek().is_some() {
                     write!(f, "[")?;
@@ -5781,7 +5861,7 @@ fn nominal_type_arguments<'a>(ty: &'a TyKind, expected: &str) -> Option<Vec<&'a 
         .iter()
         .map(|argument| match argument {
             TyArg::Ty(ty) => Some(ty),
-            TyArg::Val(_) | TyArg::Origin(_) => None,
+            TyArg::Val(_) | TyArg::Origin(..) => None,
         })
         .collect()
 }
@@ -5809,7 +5889,7 @@ pub fn erase_origin_arguments(ty: &Ty) -> Ty {
                 .map(|argument| match argument {
                     TyArg::Ty(inner) => TyArg::Ty(recur(inner)),
                     TyArg::Val(value) => TyArg::Val(value.clone()),
-                    TyArg::Origin(_) => TyArg::Origin(crate::origin::Origin::Unbound),
+                    TyArg::Origin(_, kind) => TyArg::Origin(crate::origin::Origin::Unbound, *kind),
                 })
                 .collect(),
         )),
@@ -5894,7 +5974,7 @@ pub fn erase_origins(ty: &Ty) -> Ty {
                         (None, Some(ty)) => TyArg::held(CtValue::Type(erase_origins(ty))),
                         (None, None) => argument.clone(),
                     },
-                    TyArg::Origin(_) => TyArg::Origin(crate::origin::Origin::Unbound),
+                    TyArg::Origin(_, kind) => TyArg::Origin(crate::origin::Origin::Unbound, *kind),
                 })
                 .collect(),
         )),
@@ -6002,7 +6082,7 @@ pub fn symbolic_cast_pointer(
         vec![
             TyArg::expr(mutable),
             TyArg::Ty(element),
-            TyArg::Origin(origin),
+            TyArg::origin(origin),
             address_space.argument(),
         ],
     )
@@ -6026,7 +6106,7 @@ pub fn settle_symbolic_cast_pointers(ty: &Ty) -> Ty {
             let [
                 TyArg::Val(_),
                 TyArg::Ty(element),
-                TyArg::Origin(origin),
+                TyArg::Origin(origin, ..),
                 space @ TyArg::Val(_),
             ] = args.as_slice()
             else {
@@ -6180,7 +6260,7 @@ pub fn map_origins(ty: &Ty, map: &impl Fn(&crate::origin::Origin) -> crate::orig
             .map(|argument| match argument {
                 TyArg::Ty(inner) => TyArg::Ty(recur(inner)),
                 TyArg::Val(value) => TyArg::Val(value.clone()),
-                TyArg::Origin(origin) => TyArg::Origin(map(origin)),
+                TyArg::Origin(origin, kind) => TyArg::Origin(map(origin), *kind),
             })
             .collect()
     };
@@ -6410,7 +6490,7 @@ pub fn defer_origin_decided_mutability(decls: &[ParamDecl], arguments: Vec<TyArg
                 && ParamDecl::governing_origin_position(decls, decl.id()).is_some_and(|governing| {
                     !matches!(
                         arguments[governing],
-                        TyArg::Origin(crate::origin::Origin::Unbound)
+                        TyArg::Origin(crate::origin::Origin::Unbound, ..)
                     )
                 })
         })
@@ -6688,7 +6768,7 @@ fn canonical_pointer_application(kind: &TyKind) -> Option<Ty> {
     let [
         mutable @ TyArg::Val(_),
         TyArg::Ty(element),
-        TyArg::Origin(origin),
+        TyArg::Origin(origin, ..),
         space @ TyArg::Val(_),
     ] = args.as_slice()
     else {
@@ -6734,7 +6814,7 @@ fn pointer_application(
         vec![
             TyArg::expr(mutable),
             TyArg::Ty(element),
-            TyArg::Origin(origin),
+            TyArg::origin(origin),
             address_space.into_argument(),
         ],
     ))
@@ -6754,7 +6834,7 @@ fn raw_pointer(
         vec![
             TyArg::expr(mutability.mut_argument()),
             TyArg::Ty(element),
-            TyArg::Origin(origin),
+            TyArg::origin(origin),
             address_space.into_argument(),
         ],
     ))))
@@ -6789,7 +6869,7 @@ fn pointer_arguments(kind: &TyKind) -> Option<PointerArguments<'_>> {
     let [
         mutable @ TyArg::Val(_),
         TyArg::Ty(element),
-        TyArg::Origin(origin),
+        TyArg::Origin(origin, ..),
         address_space @ TyArg::Val(_),
     ] = args.as_slice()
     else {
@@ -6988,7 +7068,7 @@ pub fn default_literal(ty: &Ty) -> Ty {
                 .map(|argument| match argument {
                     TyArg::Ty(ty) => TyArg::Ty(default_literal(ty)),
                     TyArg::Val(value) => TyArg::Val(value.clone()),
-                    TyArg::Origin(origin) => TyArg::Origin(origin.clone()),
+                    TyArg::Origin(origin, kind) => TyArg::Origin(origin.clone(), *kind),
                 })
                 .collect(),
         )),
@@ -7217,9 +7297,19 @@ fn arguments_coerce(
             // An unsolved `mut=` slot agrees with any, the origin beside
             // it deciding, as an unbound origin infers.
             (TyArg::Val(_), TyArg::Val(_)) => a == b || a.is_unsolved() || b.is_unsolved(),
+            // An `OriginSet` argument converts to any other set, as the
+            // pin converts `C[s]` to `C[t]` whichever sets they hold.
+            (TyArg::Origin(_, OriginKind::Set), TyArg::Origin(_, OriginKind::Set)) => true,
             // The origin tail is part of the application's identity: for a
             // struct, an unbound slot infers and a bound one must match.
-            (TyArg::Origin(a), TyArg::Origin(b)) => origins(a, b),
+            (TyArg::Origin(a, OriginKind::Origin), TyArg::Origin(b, OriginKind::Origin)) => {
+                origins(a, b)
+            }
+            (TyArg::Origin(..), TyArg::Origin(..)) => {
+                eprintln!("DEBUG kind mismatch {a:?} vs {b:?}");
+                false
+            }
+
             _ => false,
         })
 }
@@ -8511,8 +8601,9 @@ pub fn rewrite_tyargs(
             Ok(match argument {
                 TyArg::Ty(ty) => TyArg::Ty(rewrite_ty(ty, rewrite)?),
                 TyArg::Val(expr) => rewrite_value_argument(expr, rewrite)?,
-                TyArg::Origin(origin) => TyArg::Origin(
+                TyArg::Origin(origin, kind) => TyArg::Origin(
                     origin.try_map_symbolic_exprs(&mut |mutability| rewrite.expr(mutability))?,
+                    *kind,
                 ),
             })
         })
@@ -8906,7 +8997,7 @@ pub fn nested_placeholder(argument: &TyArg) -> Option<&'static str> {
                     args: arguments, ..
                 } => {
                     for argument in arguments {
-                        if let TyArg::Origin(origin) = argument {
+                        if let TyArg::Origin(origin, ..) = argument {
                             self.origin(origin);
                         }
                     }
@@ -8932,11 +9023,11 @@ pub fn nested_placeholder(argument: &TyArg) -> Option<&'static str> {
         TyArg::Ty(ty) => {
             let _ = rewrite_ty(ty, &mut finder);
         }
-        TyArg::Origin(crate::origin::Origin::Unbound) => {}
+        TyArg::Origin(crate::origin::Origin::Unbound, ..) => {}
         TyArg::Val(_) => {
             let _ = rewrite_tyargs(std::slice::from_ref(argument), &mut finder);
         }
-        TyArg::Origin(origin) => finder.origin(origin),
+        TyArg::Origin(origin, ..) => finder.origin(origin),
     }
     finder.0
 }
@@ -8965,7 +9056,7 @@ pub fn map_tyargs(args: &[TyArg], mut f: impl FnMut(&Ty) -> Ty) -> Vec<TyArg> {
             }
             TyArg::Val(v) => TyArg::Val(v.clone()),
             // Origin substitution is threaded separately; pass origins through.
-            TyArg::Origin(o) => TyArg::Origin(o.clone()),
+            TyArg::Origin(o, kind) => TyArg::Origin(o.clone(), *kind),
         })
         .collect()
 }
@@ -9226,7 +9317,7 @@ fn ty_arg_symbolic_in(argument: &TyArg, keyed: bool) -> bool {
             (None, Some(ty)) => symbolic_in(ty, keyed),
             (None, None) => !(keyed && expr.is_closed_application()),
         },
-        TyArg::Origin(origin) => {
+        TyArg::Origin(origin, ..) => {
             origin.any_symbolic_expr(&mut |mutability| mutability.as_bool().is_none())
         }
     }
@@ -9508,7 +9599,7 @@ fn mentions_below(ty: &Ty, predicate: &dyn Fn(&Ty) -> bool, skip_closed: bool) -
                 .type_list_elements()
                 .is_some_and(|elements| elements.iter().any(|ty| mentions(ty, predicate))),
         },
-        TyArg::Origin(origin) => {
+        TyArg::Origin(origin, ..) => {
             origin.any_symbolic_expr(&mut |mutability| expr_mentions(mutability, predicate))
         }
     };
@@ -9627,7 +9718,7 @@ fn argument_decorated(argument: &TyArg) -> bool {
             Some(expr) => expr.carries_decorations(),
             None => argument.as_value().is_some_and(value_decorated),
         },
-        TyArg::Origin(origin) => {
+        TyArg::Origin(origin, ..) => {
             origin.any_symbolic_expr(&mut |mutability| mutability.carries_decorations())
         }
     }
@@ -9698,7 +9789,7 @@ fn closed_argument(argument: &TyArg) -> bool {
             ) || known_simd_length(value).is_some()
                 || dtype_of_value(value).is_some()
         }),
-        TyArg::Origin(origin) => matches!(origin, crate::origin::Origin::Unbound),
+        TyArg::Origin(origin, ..) => matches!(origin, crate::origin::Origin::Unbound),
     }
 }
 
@@ -10273,7 +10364,7 @@ fn struct_pack_arguments(decls: &[ParamDecl], arguments: &[TyArg]) -> HashMap<Pa
                     TyKind::RuntimePack(elements) => elements.clone(),
                     _ => return None,
                 },
-                TyArg::Origin(_) => return None,
+                TyArg::Origin(..) => return None,
             };
             elements
                 .iter()
@@ -10751,7 +10842,7 @@ fn variadic_pack_over(
             decls,
             &[
                 ("elt_is_mutable", TyArg::value(CtValue::Bool(mutable))),
-                ("origin", TyArg::Origin(origin)),
+                ("origin", TyArg::origin(origin)),
                 ("element_trait", TyArg::value(CtValue::Trait(traits))),
                 ("Ts.values", pack),
                 ("is_owned", TyArg::value(CtValue::Bool(is_owned))),
@@ -10782,7 +10873,7 @@ fn is_identity_application(decls: &[ParamDecl], arguments: &[TyArg]) -> bool {
         && pairs
             .into_iter()
             .all(|(decl, argument)| match (decl, argument) {
-                (ParamDecl::Origin { .. }, TyArg::Origin(_)) => true,
+                (ParamDecl::Origin { .. }, TyArg::Origin(..)) => true,
                 (ParamDecl::Type { id, .. }, TyArg::Ty(ty)) => {
                     matches!(ty.kind(), TyKind::Param { binder, .. } if binder.id == *id)
                 }
@@ -10875,7 +10966,7 @@ fn collect_named_origins(ty: &Ty, out: &mut Vec<crate::origin::Origin>) {
             for argument in arguments {
                 match argument {
                     TyArg::Ty(inner) => collect_named_origins(inner, out),
-                    TyArg::Origin(origin) => out.push(origin.clone()),
+                    TyArg::Origin(origin, ..) => out.push(origin.clone()),
                     TyArg::Val(_) => {
                         if let Some(inner) = argument.as_type_value() {
                             collect_named_origins(inner, out);
@@ -10930,7 +11021,7 @@ fn origin_binder_ty(
 fn origin_struct_ty(mutable: TyArg, origin: crate::origin::Origin) -> Ty {
     TyKind::Struct(
         SymbolRef::from(LangItem::Origin),
-        vec![mutable, TyArg::Origin(origin)],
+        vec![mutable, TyArg::origin(origin)],
     )
     .into()
 }
@@ -11682,6 +11773,40 @@ mod string_literal_application_tests {
     }
 }
 
+#[cfg(test)]
+mod origin_set_argument_tests {
+    use super::*;
+    use crate::origin::{Origin, OriginPlace, OwnerId};
+
+    fn place(owner: u32) -> Origin {
+        Origin::Place(OriginPlace {
+            root: OwnerId(owner),
+            path: Vec::new(),
+        })
+    }
+
+    fn application(argument: TyArg) -> Ty {
+        Ty::new(TyKind::Struct(SymbolRef::new("C"), vec![argument]))
+    }
+
+    #[test]
+    fn any_set_converts_to_any_other() {
+        let x = application(TyArg::origin_set(place(1)));
+        let xy = application(TyArg::origin_set(Origin::Union(vec![place(1), place(2)])));
+        assert_ne!(x, xy);
+        assert!(coerces(&xy, &x));
+        assert!(coerces(&x, &xy));
+    }
+
+    #[test]
+    fn an_origin_argument_stays_part_of_identity() {
+        let x = application(TyArg::origin(place(1)));
+        let y = application(TyArg::origin(place(2)));
+        assert!(!coerces(&y, &x));
+        assert!(!coerces(&application(TyArg::origin_set(place(1))), &x));
+    }
+}
+
 /// A test's value argument written as a value or as a node.
 #[cfg(test)]
 mod test_arguments {
@@ -11724,7 +11849,7 @@ mod pointer_application_tests {
         vec![
             mutable.into_argument(),
             TyArg::Ty(Ty::int()),
-            TyArg::Origin(origin),
+            TyArg::origin(origin),
             space,
         ]
     }
@@ -11856,7 +11981,7 @@ mod pointer_application_tests {
         let short = application(vec![
             TyArg::value(CtValue::Bool(true)),
             TyArg::Ty(Ty::int()),
-            TyArg::Origin(Origin::Static),
+            TyArg::origin(Origin::Static),
         ]);
         assert!(!short.kind().is_pointer());
     }
@@ -12221,7 +12346,7 @@ mod variadic_pack_origin_tests {
         };
         assert_eq!(name, LangItem::VariadicPack.linked());
         assert_eq!(arguments.len(), decls.len());
-        let pack_origin = TyArg::Origin(Origin::Param(OriginParamId::pack_binder()));
+        let pack_origin = TyArg::origin(Origin::Param(OriginParamId::pack_binder()));
         let bound = |name: &str| {
             ParamDecl::aligned_pairs(&decls, arguments)
                 .find(|(decl, _)| decl.name() == name)
@@ -12309,7 +12434,7 @@ mod nested_placeholder_tests {
             vec![
                 mutability.into_argument(),
                 TyArg::Ty(Ty::int()),
-                TyArg::Origin(origin),
+                TyArg::origin(origin),
             ],
         )
         .into()
@@ -12360,7 +12485,7 @@ mod nested_placeholder_tests {
     /// The argument's own top level is the caller's to judge.
     #[test]
     fn top_level_placeholders_are_not_nested() {
-        assert_eq!(nested_placeholder(&TyArg::Origin(Origin::Unbound)), None);
+        assert_eq!(nested_placeholder(&TyArg::origin(Origin::Unbound)), None);
     }
 }
 
@@ -12417,7 +12542,7 @@ mod instance_layout_tests {
             placed,
             vec![
                 TyArg::value(CtValue::Bool(false)),
-                TyArg::Origin(Origin::Static),
+                TyArg::origin(Origin::Static),
                 TyArg::Ty(Ty::int()),
             ]
         );
@@ -12449,7 +12574,7 @@ mod instance_layout_tests {
         };
         let int = || TyArg::Ty(Ty::int());
         let mutable = || TyArg::value(CtValue::Bool(true));
-        let origin = || TyArg::Origin(Origin::Static);
+        let origin = || TyArg::origin(Origin::Static);
         assert_eq!(
             names(&[mutable(), origin(), int()]),
             vec![

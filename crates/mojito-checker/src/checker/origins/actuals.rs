@@ -1247,10 +1247,10 @@ impl Checker {
         };
         if let Some(argument) = arguments
             .iter_mut()
-            .filter(|argument| matches!(argument, TyArg::Origin(_)))
+            .filter(|argument| matches!(argument, TyArg::Origin(..)))
             .nth(position)
         {
-            *argument = TyArg::Origin(origin.clone());
+            *argument = argument.with_origin(origin.clone());
         }
         // A raw `_mlir_origin` binder holds the origin its sibling now does.
         ParamDecl::place_raw_origins(&info.params, &mut arguments);

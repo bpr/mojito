@@ -153,7 +153,7 @@ impl Checker {
                 return arguments;
             }
             for (index, decl) in info.params.iter().enumerate() {
-                let (ParamDecl::Origin { origin: id, .. }, TyArg::Origin(origin)) =
+                let (ParamDecl::Origin { origin: id, .. }, TyArg::Origin(origin, ..)) =
                     (decl, &arguments[index])
                 else {
                     continue;
@@ -173,7 +173,7 @@ impl Checker {
                         TyArg::expr(self.origin_mutability_slot(binder, &bound, None));
                 }
                 if rebase_origins {
-                    arguments[index] = TyArg::Origin(bound);
+                    arguments[index] = arguments[index].with_origin(bound);
                 }
             }
             arguments

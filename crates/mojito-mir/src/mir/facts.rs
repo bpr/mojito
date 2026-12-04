@@ -1924,7 +1924,7 @@ fn carries_references(ty: &Ty) -> bool {
         struct_ty if let Some((_, args)) = struct_ty.as_non_simd_struct() => {
             args.iter().any(|arg| match arg {
                 mojito_types::types::TyArg::Ty(ty) => carries_references(ty),
-                mojito_types::types::TyArg::Origin(_) => true,
+                mojito_types::types::TyArg::Origin(..) => true,
                 mojito_types::types::TyArg::Val(_) => false,
             })
         }

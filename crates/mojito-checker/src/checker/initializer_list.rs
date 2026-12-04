@@ -144,7 +144,7 @@ impl Checker {
                 if let Some((_, arguments)) = struct_ty.as_non_pointer_struct()
                     && arguments
                         .iter()
-                        .any(|argument| matches!(argument, TyArg::Origin(_))) =>
+                        .any(|argument| matches!(argument, TyArg::Origin(..))) =>
             {
                 return self
                     .instance_construction(expression, expected, args, kwargs)
@@ -1103,7 +1103,7 @@ impl Checker {
         let spelled = ParamDecl::aligned_pairs(decls, arguments)
             .map(|(decl, argument)| {
                 let value = match (decl, argument) {
-                    (_, TyArg::Origin(_))
+                    (_, TyArg::Origin(..))
                     | (
                         ParamDecl::Type { variadic: true, .. }
                         | ParamDecl::Value { variadic: true, .. },

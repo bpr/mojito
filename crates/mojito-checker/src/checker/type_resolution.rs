@@ -249,7 +249,7 @@ impl DependentValues {
 pub(super) fn tyarg_is_symbolic(argument: &TyArg) -> bool {
     match argument {
         TyArg::Val(_) => argument.as_residual().is_some(),
-        TyArg::Origin(origin) => matches!(
+        TyArg::Origin(origin, ..) => matches!(
             origin.projection_base(),
             mojito_types::origin::Origin::Param(_) | mojito_types::origin::Origin::SelfParam
         ),
@@ -279,7 +279,7 @@ pub(super) fn bracket_attribute(
         // such an argument is an attribute like a type. So is a compile-time
         // string an application computes, which is the elaborator's frozen
         // result rather than the argument expression's own value.
-        ParamArg::Value(_) => matches!(bound, TyArg::Ty(_) | TyArg::Origin(_))
+        ParamArg::Value(_) => matches!(bound, TyArg::Ty(_) | TyArg::Origin(..))
             .then(|| bound.clone())
             .or_else(|| {
                 (bound.is_value()
@@ -1232,7 +1232,7 @@ impl Checker {
                         mlir_origin: Some(raw),
                         ..
                     } if raw.0 as usize == index => match slots.get(candidate)? {
-                        Some(origin @ TyArg::Origin(_)) => Some(origin.clone()),
+                        Some(origin @ TyArg::Origin(..)) => Some(origin.clone()),
                         _ => None,
                     },
                     _ => None,
@@ -1245,7 +1245,7 @@ impl Checker {
             let governed = self
                 .governing_origin_at(params, &param.name)
                 .and_then(|governing| match slots.get(governing)? {
-                    Some(TyArg::Origin(origin)) => Some(origin.clone()),
+                    Some(TyArg::Origin(origin, ..)) => Some(origin.clone()),
                     _ => None,
                 });
             let Some(origin) = governed else {
@@ -1597,11 +1597,11 @@ impl Checker {
                 .origin_method_cast(expression)
                 .or_else(|| self.origin_conversion(expression))
         {
-            return read.map(|(origin, _)| TyArg::Origin(origin));
+            return read.map(|(origin, _)| TyArg::origin(origin));
         }
         if origin {
             return match self.explicit_origin_argument(argument) {
-                Ok(origin) => Ok(TyArg::Origin(origin)),
+                Ok(origin) => Ok(TyArg::origin(origin)),
                 // A signature may name a parameter's place only the body can
                 // resolve (`C.IteratorType[origin_of(items)]`), as a struct
                 // application's origin tail may: it is left to the call.
@@ -1609,7 +1609,7 @@ impl Checker {
                     if self.signature_origin_leniency.get()
                         && syntactic_origin_argument(argument) =>
                 {
-                    Ok(TyArg::Origin(mojito_types::origin::Origin::Unbound))
+                    Ok(TyArg::origin(mojito_types::origin::Origin::Unbound))
                 }
                 Err(error) => Err(error),
             };
@@ -2787,13 +2787,13 @@ impl Checker {
                             // (`#lit.origin.mutcast<o> : !lit.origin<dest_mut>`
                             // at `dest_mut = False`), as does an interior
                             // projection's tag.
-                            TyArg::Origin(origin) if !values.is_empty() => origin
+                            argument @ TyArg::Origin(origin, ..) if !values.is_empty() => origin
                                 .try_map_symbolic_exprs(&mut |slot| {
                                     self.param_context.replace(slot, &values.bindings)
                                 })
-                                .map(TyArg::Origin)
+                                .map(|origin| argument.with_origin(origin))
                                 .map_err(param_error),
-                            TyArg::Origin(origin) => Ok(TyArg::Origin(origin.clone())),
+                            argument @ TyArg::Origin(..) => Ok(argument.clone()),
                         })
                         .collect::<Result<Vec<_>, TypeError>>()?,
                 )),
@@ -3317,7 +3317,7 @@ impl Checker {
                         values.insert(param.name.clone(), value.clone());
                     }
                 }
-                TyArg::Origin(origin) => {
+                TyArg::Origin(origin, ..) => {
                     origins.insert(
                         mojito_types::origin::OriginParamId((member.param_base + index) as u32),
                         origin.clone(),
@@ -4295,7 +4295,7 @@ impl Checker {
                         bracket_attribute(argument, &TyArg::Ty(element.clone()))
                     }),
                     "origin" => bracket.origin.as_ref().and_then(|(origin, _)| {
-                        bracket_attribute(argument, &TyArg::Origin(origin.clone()))
+                        bracket_attribute(argument, &TyArg::origin(origin.clone()))
                     }),
                     _ => None,
                 })
@@ -4534,7 +4534,7 @@ impl Checker {
                     .map_err(param_error)?;
                 elems.extend(spread.into_iter().filter_map(|argument| match argument {
                     TyArg::Ty(ty) => Some(ty),
-                    TyArg::Val(_) | TyArg::Origin(_) => None,
+                    TyArg::Val(_) | TyArg::Origin(..) => None,
                 }));
                 attributes.push(None);
                 continue;
@@ -4932,7 +4932,7 @@ impl Checker {
                     .map(|(_, argument)| match argument {
                         TyArg::Ty(ty) => self.display_ty_with_origin_names(ty),
                         TyArg::Val(_) => argument.to_string(),
-                        TyArg::Origin(origin) => origin_text(origin),
+                        TyArg::Origin(origin, ..) => origin_text(origin),
                     })
                     .collect::<Vec<_>>()
                     .join(", ");
@@ -4988,8 +4988,8 @@ impl Checker {
                                 TyArg::Ty(Self::bind_unbound_tails(declared, found))
                             }
                             (
-                                TyArg::Origin(mojito_types::origin::Origin::Unbound),
-                                TyArg::Origin(_),
+                                TyArg::Origin(mojito_types::origin::Origin::Unbound, ..),
+                                TyArg::Origin(..),
                             ) => found.clone(),
                             (TyArg::Val(_), TyArg::Val(_)) if declared.is_unsolved() => {
                                 found.clone()
@@ -5035,7 +5035,7 @@ impl Checker {
         };
         let only_tails_differ = found_args.iter().zip(expected_args).enumerate().all(
             |(index, (found, expected))| match (found, expected) {
-                (TyArg::Origin(_), TyArg::Origin(_)) => true,
+                (TyArg::Origin(..), TyArg::Origin(..)) => true,
                 (TyArg::Val(_), TyArg::Val(_)) if mutability_slot(index) => true,
                 _ => found == expected,
             },

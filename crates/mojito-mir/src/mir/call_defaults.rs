@@ -1315,7 +1315,7 @@ fn convert_forwarded_pack(
         mojito_types::types::collector_pack_spread(&found).map(|pack| vec![pack.clone()])
     });
     let origin = arguments.iter().find_map(|argument| match argument {
-        TyArg::Origin(origin) => Some(origin.clone()),
+        TyArg::Origin(origin, ..) => Some(origin.clone()),
         _ => None,
     });
     let (Some(elements), Some(origin)) = (elements, origin) else {
@@ -2613,7 +2613,7 @@ fn param_bindings(bound: &[(ParamDecl, TyArg)]) -> (ParamContext, ParamBindings)
                     bindings.bind(decl.id().clone(), value);
                 }
             }
-            TyArg::Origin(_) => {}
+            TyArg::Origin(..) => {}
         }
     }
     (context, bindings)
@@ -2738,7 +2738,7 @@ fn default_application(thunk: &str, arguments: &[TyArg], ty: &Ty) -> Result<Para
             TyArg::Val(_) => argument
                 .value_expr()
                 .ok_or_else(|| ParamError::NotConstant(argument.to_string()).to_string()),
-            TyArg::Origin(_) => Err("an origin binder, which no application binds".to_string()),
+            TyArg::Origin(..) => Err("an origin binder, which no application binds".to_string()),
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(context.apply(thunk, &applied, MetaTy::value(ty.clone())))

@@ -2062,7 +2062,7 @@ mod tests {
 
     fn list_of_span(origin: Origin) -> Ty {
         let span: Ty =
-            TyKind::Struct(SymbolRef::new("StringSpan"), vec![TyArg::Origin(origin)]).into();
+            TyKind::Struct(SymbolRef::new("StringSpan"), vec![TyArg::origin(origin)]).into();
         TyKind::Struct(SymbolRef::new("List"), vec![TyArg::Ty(span)]).into()
     }
 

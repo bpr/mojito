@@ -484,7 +484,7 @@ fn names_a_place(ty: &Ty) -> bool {
         TyKind::Ref(reference) => place(&reference.origin),
         struct_ty if let Some((_, arguments)) = struct_ty.as_non_simd_struct() => arguments
             .iter()
-            .any(|argument| matches!(argument, TyArg::Origin(origin) if place(origin))),
+            .any(|argument| matches!(argument, TyArg::Origin(origin, ..) if place(origin))),
         _ => false,
     })
 }

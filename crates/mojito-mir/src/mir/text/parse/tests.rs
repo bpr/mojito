@@ -258,7 +258,7 @@ fn type_families_reprint_byte_identically() {
                     }
                     .into(),
                     name: "IteratorType".into(),
-                    args: vec![TyArg::Origin(Origin::SelfParam)],
+                    args: vec![TyArg::origin(Origin::SelfParam)],
                 }
                 .into(),
                 {
@@ -563,21 +563,21 @@ fn fancy_struct_ty() -> TyKind {
                 TyArg::value(CtValue::Int(4)),
             ])
             .expect("a list of values"),
-            TyArg::Origin(Origin::union([
+            TyArg::origin(Origin::union([
                 Origin::Param(OriginParamId(0)),
                 Origin::SelfParam,
             ])),
             // Schema 1.207's projected and unsafe-any origins.
-            TyArg::Origin(Origin::Projected(
+            TyArg::origin(Origin::Projected(
                 Box::new(Origin::Param(OriginParamId(0))),
                 vec![OriginSeg::Interior("e".into()), OriginSeg::Subtree],
             )),
-            TyArg::Origin(Origin::UnsafeAny { mutable: true }),
+            TyArg::origin(Origin::UnsafeAny { mutable: true }),
             // Schema 1.208's `!lit.origin<mut>`.
             TyArg::Ty(TyKind::LitOrigin(mojito_types::types::LitOriginMut::Known(false)).into()),
             // Schema 1.211's mutability casts, beside `ImmOrigin(o)`.
-            TyArg::Origin(Origin::immutable(Origin::Param(OriginParamId(0)))),
-            TyArg::Origin(Origin::mut_cast(
+            TyArg::origin(Origin::immutable(Origin::Param(OriginParamId(0)))),
+            TyArg::origin(Origin::mut_cast(
                 Origin::Static,
                 mojito_types::types::LitOriginMut::Known(true),
             )),
@@ -679,7 +679,7 @@ fn param_origin_round_trips() {
         SymbolRef::new("Origin"),
         vec![
             TyArg::value(CtValue::Bool(false)),
-            TyArg::Origin(Origin::Static),
+            TyArg::origin(Origin::Static),
         ],
     )
     .into();
@@ -2054,7 +2054,7 @@ fn declaration_metadata_reprints_byte_identically() {
                             }
                             .into(),
                         ),
-                        TyArg::Origin(mojito_types::origin::Origin::Param(
+                        TyArg::origin(mojito_types::origin::Origin::Param(
                             mojito_types::origin::OriginParamId(3),
                         )),
                     ],
@@ -3140,6 +3140,25 @@ fn lit_origin_set_round_trips() {
     assert!(write::program(&program).contains("lit_origin_set"));
 }
 
+/// Schema 1.258 spells an `OriginSet` parameter's argument
+/// `origin_set_arg`, which reads back as a set, apart from an origin.
+#[test]
+fn origin_set_argument_round_trips() {
+    let ty = Ty::new(TyKind::Struct(
+        mojito_types::symbol_ref::SymbolRef::new("C"),
+        vec![TyArg::origin_set(Origin::Static)],
+    ));
+    let program = program_with(vec![(
+        "main".into(),
+        function_with(
+            vec![ty.clone()],
+            vec![MirInstr::ConstructType { dest: Reg(0), ty }],
+        ),
+    )]);
+    assert_reprints(&program);
+    assert!(write::program(&program).contains("origin_set_arg(origin_static)"));
+}
+
 /// Schema 1.151 spells upstream's `!pop.int_literal` and
 /// `!pop.float_literal` types `PopIntLiteral` and `PopFloatLiteral`, and
 /// their attributes `ct_pop_int_literal(…)` and `ct_pop_float_literal(…)`.
@@ -3439,8 +3458,8 @@ fn older_struct_instances_gain_their_mutability_arguments() {
         "f".into(),
         function_with(
             vec![
-                instance(vec![TyArg::Origin(Origin::Static)]),
-                instance(vec![TyArg::Origin(Origin::Unbound)]),
+                instance(vec![TyArg::origin(Origin::Static)]),
+                instance(vec![TyArg::origin(Origin::Unbound)]),
             ],
             Vec::new(),
         ),
@@ -3453,14 +3472,14 @@ fn older_struct_instances_gain_their_mutability_arguments() {
         reg_types.get(&0),
         Some(&instance(vec![
             TyArg::value(CtValue::Bool(false)),
-            TyArg::Origin(Origin::Static),
+            TyArg::origin(Origin::Static),
         ]))
     );
     assert_eq!(
         reg_types.get(&1),
         Some(&instance(vec![
             TyArg::deferred(&mutability),
-            TyArg::Origin(Origin::Unbound),
+            TyArg::origin(Origin::Unbound),
         ]))
     );
 }
@@ -3791,7 +3810,7 @@ fn converted_default_application_round_trips_and_reads_from_older_artifacts() {
     };
     let application = vec![
         TyArg::value(CtValue::Bool(false)),
-        TyArg::Origin(mojito_types::origin::Origin::Static),
+        TyArg::origin(mojito_types::origin::Origin::Static),
     ];
     let program = program_of(application.clone());
     assert_reprints(&program);

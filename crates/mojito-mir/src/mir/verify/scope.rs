@@ -670,7 +670,7 @@ impl ScopeCx<'_> {
                         .map(|expected| expected.substitute(&types));
                     self.argument(role, argument, expected.as_ref(), nested);
                 }
-                TyArg::Origin(_) => {}
+                TyArg::Origin(..) => {}
             }
         }
     }
@@ -913,7 +913,7 @@ impl TypeVisitor for ScopeCx<'_> {
         match arg {
             TyArg::Ty(ty) => self.walk(role, ty),
             argument @ TyArg::Val(_) => self.argument(role, argument, None, &mut Vec::new()),
-            TyArg::Origin(_) => {}
+            TyArg::Origin(..) => {}
         }
         Ok(())
     }
@@ -1189,7 +1189,7 @@ pub(super) mod tests {
 
     #[test]
     fn an_instance_holds_its_origin_at_its_binders_position() {
-        let origin = TyArg::Origin(mojito_types::origin::Origin::Static);
+        let origin = TyArg::origin(mojito_types::origin::Origin::Static);
         let n = TyArg::value(mojito_types::ct::CtValue::Int(1));
         assert_eq!(
             misplaced_instance_argument(&origin_first(), &[origin.clone(), n.clone()]),
@@ -1305,7 +1305,7 @@ pub(super) mod tests {
             SymbolRef::new("S"),
             vec![
                 TyArg::expr(own),
-                TyArg::Origin(mojito_types::origin::Origin::Unbound),
+                TyArg::origin(mojito_types::origin::Origin::Unbound),
             ],
         )
         .into();
@@ -1330,7 +1330,7 @@ pub(super) mod tests {
             SymbolRef::new("S"),
             vec![
                 TyArg::expr(unsolved),
-                TyArg::Origin(mojito_types::origin::Origin::Unbound),
+                TyArg::origin(mojito_types::origin::Origin::Unbound),
             ],
         )
         .into();
@@ -1866,7 +1866,7 @@ fn misplaced_instance_argument(binders: &[ParamDecl], args: &[TyArg]) -> Option<
     binders
         .iter()
         .zip(args)
-        .position(|(decl, argument)| decl.is_origin() != matches!(argument, TyArg::Origin(_)))
+        .position(|(decl, argument)| decl.is_origin() != matches!(argument, TyArg::Origin(..)))
         .map(|position| {
             format!(
                 "an argument out of place at position {position}, its binder `{}`",

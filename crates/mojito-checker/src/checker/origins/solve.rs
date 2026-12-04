@@ -873,7 +873,7 @@ fn reconcile_origins(
                     .iter()
                     .map(|argument| match argument {
                         TyArg::Ty(_) => elements.next().map_or_else(|| argument.clone(), TyArg::Ty),
-                        TyArg::Val(_) | TyArg::Origin(_) => argument.clone(),
+                        TyArg::Val(_) | TyArg::Origin(..) => argument.clone(),
                     })
                     .collect(),
             ))
@@ -900,12 +900,16 @@ fn reconcile_origin_arguments(
                 (TyArg::Ty(found), TyArg::Ty(declared), TyArg::Ty(bound)) => {
                     TyArg::Ty(reconcile_origins(found, declared, bound, fits, mismatch))
                 }
-                (TyArg::Origin(Origin::Unbound), TyArg::Origin(_), TyArg::Origin(_)) => {
+                (TyArg::Origin(Origin::Unbound, ..), TyArg::Origin(..), TyArg::Origin(..)) => {
                     found.clone()
                 }
-                (TyArg::Origin(actual), TyArg::Origin(expected), TyArg::Origin(bound)) => {
+                (
+                    TyArg::Origin(actual, ..),
+                    TyArg::Origin(expected, ..),
+                    TyArg::Origin(bound, ..),
+                ) => {
                     if fits(actual, bound) {
-                        TyArg::Origin(expected.clone())
+                        declared.with_origin(expected.clone())
                     } else {
                         *mismatch |= body_place_origin(actual);
                         found.clone()

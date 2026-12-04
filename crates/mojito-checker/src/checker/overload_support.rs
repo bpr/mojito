@@ -801,7 +801,7 @@ pub(super) fn inferred_origin_count(params: &[Ty]) -> usize {
                 .iter()
                 .map(|argument| match argument {
                     TyArg::Ty(ty) => count(ty),
-                    TyArg::Origin(mojito_types::origin::Origin::Unbound) => 1,
+                    TyArg::Origin(mojito_types::origin::Origin::Unbound, ..) => 1,
                     _ => 0,
                 })
                 .sum(),

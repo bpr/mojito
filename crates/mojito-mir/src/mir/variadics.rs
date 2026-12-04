@@ -238,7 +238,7 @@ pub fn build_variadic_list(
             decls.constructor,
             &[
                 ("elt_is_mutable", TyArg::value(CtValue::Bool(owned))),
-                ("origin", TyArg::Origin(origin)),
+                ("origin", TyArg::origin(origin)),
                 ("element_type", TyArg::Ty(element.clone())),
                 ("is_owned", TyArg::value(CtValue::Bool(owned))),
                 (
@@ -249,7 +249,7 @@ pub fn build_variadic_list(
                 ),
                 (
                     "container_origin",
-                    TyArg::Origin(Origin::Untracked { mutable: false }),
+                    TyArg::origin(Origin::Untracked { mutable: false }),
                 ),
             ],
         ),

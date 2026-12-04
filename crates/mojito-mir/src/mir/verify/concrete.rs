@@ -933,7 +933,7 @@ impl TypeVisitor for ConcreteCx<'_> {
                     self.head
                 ));
             }
-            TyArg::Val(_) | TyArg::Origin(_) => {}
+            TyArg::Val(_) | TyArg::Origin(..) => {}
         }
         Ok(())
     }

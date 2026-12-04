@@ -126,6 +126,10 @@ struct ArgumentAccess {
     carried: Vec<(OriginPlace, bool)>,
     /// The callee only reads the places the argument's type carries.
     carried_read_only: bool,
+    /// A parameter type it fills names an `OriginSet` slot, which carries
+    /// the set the argument's own type holds: any set converts to the
+    /// slot's, so the binder's solution says nothing of this argument.
+    holds_sets: bool,
 }
 
 impl ArgumentAccess {
@@ -136,6 +140,7 @@ impl ArgumentAccess {
             own_judged: false,
             carried: Vec::new(),
             carried_read_only,
+            holds_sets: false,
         }
     }
 
@@ -361,8 +366,9 @@ impl Checker {
                 callee.nested_origins.read_only(),
                 false,
             );
-            self.record_carried_places(&mut access, receiver.declared);
-            self.record_carried_places(&mut access, receiver.bound);
+            self.record_carried_places(&mut access, receiver.declared, CarriedSlots::Declared);
+            self.record_carried_places(&mut access, receiver.bound, CarriedSlots::Declared);
+            self.record_held_sets(&mut access, receiver.object);
             accesses.push(access);
         }
         for (index, slot) in slots.iter().enumerate() {
@@ -391,8 +397,9 @@ impl Checker {
                 .into_iter()
                 .flatten()
             {
-                self.record_carried_places(&mut access, parameter);
+                self.record_carried_places(&mut access, parameter, CarriedSlots::Declared);
             }
+            self.record_held_sets(&mut access, argument);
             accesses.push(access);
         }
         if let Some(collected) = callee.collected {
@@ -409,8 +416,9 @@ impl Checker {
                     true,
                 );
                 for ty in types {
-                    self.record_carried_places(&mut access, ty);
+                    self.record_carried_places(&mut access, ty, CarriedSlots::Declared);
                 }
+                self.record_held_sets(&mut access, argument);
                 accesses.push(access);
             }
         }
@@ -470,16 +478,30 @@ impl Checker {
         }
     }
 
-    /// The caller places a declared parameter type names: struct origin
-    /// tails (a `mut=True` slot mutably, a `mut=False` slot immutably, a
-    /// symbolic `mut=m` slot as the place allows), pointer provenance, and
-    /// reference origins, recursing through type arguments and tuples.
-    fn record_carried_places(&self, access: &mut ArgumentAccess, ty: &Ty) {
+    /// The places the sets of `argument`'s own type hold, when a parameter
+    /// type it fills names an `OriginSet` slot ([`ArgumentAccess::holds_sets`]):
+    /// the pin rejects `f(C[x](), C[x]())` over `f[os: OriginSet](c: C[os],
+    /// d: C[os])` and a mutable `x`, and accepts `f(C[x](), C[y]())`.
+    fn record_held_sets(&self, access: &mut ArgumentAccess, argument: &Expr) {
+        if !access.holds_sets {
+            return;
+        }
+        if let Ok(own) = self.infer(argument) {
+            self.record_carried_places(access, &own, CarriedSlots::Sets);
+        }
+    }
+
+    /// The caller places a type names in `slots`: struct origin tails (a
+    /// `mut=True` slot mutably, a `mut=False` slot immutably, a symbolic
+    /// `mut=m` or `OriginSet` slot as the place allows), pointer
+    /// provenance, and reference origins, recursing through type arguments
+    /// and tuples.
+    fn record_carried_places(&self, access: &mut ArgumentAccess, ty: &Ty, slots: CarriedSlots) {
         match ty.kind() {
             struct_ty if let Some((name, arguments)) = struct_ty.as_non_pointer_struct() => {
                 for argument in arguments {
                     if let TyArg::Ty(inner) = argument {
-                        self.record_carried_places(access, inner);
+                        self.record_carried_places(access, inner, slots);
                     }
                 }
                 let Some(info) = self.structs.get(name) else {
@@ -503,6 +525,12 @@ impl Checker {
                     .origin_decls()
                     .zip(ParamDecl::origin_arguments(arguments))
                 {
+                    if decl.is_origin_set() {
+                        access.holds_sets |= slots == CarriedSlots::Declared;
+                    }
+                    if decl.is_origin_set() != (slots == CarriedSlots::Sets) {
+                        continue;
+                    }
                     let mutable = match decl {
                         _ if read_only => Some(false),
                         ParamDecl::Origin {
@@ -519,16 +547,20 @@ impl Checker {
                 }
             }
             pointer if let Some(reference) = pointer.pointer_lit_ref() => {
-                self.record_carried_places(access, &reference.referent);
-                if let Some((origin, mutability)) = reference
-                    .origin
-                    .canonical_pointer_parts(&reference.mutability)
+                self.record_carried_places(access, &reference.referent, slots);
+                if slots == CarriedSlots::Declared
+                    && let Some((origin, mutability)) = reference
+                        .origin
+                        .canonical_pointer_parts(&reference.mutability)
                 {
                     self.record_origin_places(access, &origin, mutability.known());
                 }
             }
             TyKind::Ref(reference) => {
-                self.record_carried_places(access, &reference.referent);
+                self.record_carried_places(access, &reference.referent, slots);
+                if slots == CarriedSlots::Sets {
+                    return;
+                }
                 self.record_origin_places(
                     access,
                     &reference.origin,
@@ -541,7 +573,7 @@ impl Checker {
             }
             TyKind::Tuple(elements) => {
                 for element in elements {
-                    self.record_carried_places(access, element);
+                    self.record_carried_places(access, element, slots);
                 }
             }
             _ => {}
@@ -605,6 +637,16 @@ impl Checker {
                 .collect()
         })
     }
+}
+
+/// Which origin slots [`Checker::record_carried_places`] reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CarriedSlots {
+    /// A parameter type's: every slot but an `OriginSet` one, whose
+    /// binder's solution is no fact about the argument.
+    Declared,
+    /// An argument's own type's `OriginSet` slots alone.
+    Sets,
 }
 
 /// Whether a collector's declared element is a type pack's (`*Ts`), each

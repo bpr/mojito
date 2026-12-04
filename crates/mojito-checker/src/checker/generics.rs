@@ -471,7 +471,7 @@ pub(super) fn solve_value_args(pattern: &Ty, actual: &Ty, out: &mut HashMap<Stri
                     .iter()
                     .map(|argument| match argument {
                         TyArg::Ty(ty) => Some(ty.clone()),
-                        TyArg::Val(_) | TyArg::Origin(_) => None,
+                        TyArg::Val(_) | TyArg::Origin(..) => None,
                     })
                     .collect::<Option<Vec<_>>>()
                     .map(type_list),
@@ -737,7 +737,7 @@ fn substitute_values(ty: &Ty, bindings: &mojito_types::param_expr::ParamBindings
                     mojito_types::types::replace_argument_parameters(&context, argument, bindings)
                         .unwrap_or_else(|_| argument.clone())
                 }
-                TyArg::Origin(origin) => TyArg::Origin(origin.clone()),
+                TyArg::Origin(origin, kind) => TyArg::Origin(origin.clone(), *kind),
             })
             .collect()
     };
@@ -1382,7 +1382,7 @@ impl Checker {
         let [
             TyArg::Val(_),
             TyArg::Ty(element),
-            TyArg::Origin(origin),
+            TyArg::Origin(origin, ..),
             space @ TyArg::Val(_),
         ] = args.as_slice()
         else {
@@ -2784,7 +2784,7 @@ impl Checker {
                 // is no attribute of the annotation's application.
                 let attribute = (strictness == super::StorageStrictness::Off
                     || !matches!(argument, mojito_ast::ast::ParamArg::Value(_)))
-                .then(|| TyArg::Origin(origin.clone()));
+                .then(|| TyArg::origin(origin.clone()));
                 (origin, mutability, attribute)
             }
             BracketUse::Call => {
@@ -2808,7 +2808,7 @@ impl Checker {
                     } if own == Some(Mutability::Mutable) => Origin::immutable(origin),
                     _ => origin,
                 };
-                let attribute = bracket_attribute(argument, &TyArg::Origin(origin.clone()));
+                let attribute = bracket_attribute(argument, &TyArg::origin(origin.clone()));
                 (origin, own, attribute)
             }
         };
@@ -2840,8 +2840,8 @@ impl Checker {
             .origin_set_argument(value)
             .ok_or_else(|| self.origin_set_argument_error(name, decl, value, use_))??;
         let attribute = match use_ {
-            BracketUse::Type(_) => Some(TyArg::Origin(origin.clone())),
-            BracketUse::Call => bracket_attribute(argument, &TyArg::Origin(origin.clone())),
+            BracketUse::Type(_) => Some(TyArg::origin_set(origin.clone())),
+            BracketUse::Call => bracket_attribute(argument, &TyArg::origin_set(origin.clone())),
         };
         Ok(BoundOrigin {
             slot: index,
@@ -2927,7 +2927,7 @@ impl Checker {
                     bound.attribute = bound
                         .attribute
                         .as_ref()
-                        .map(|_| TyArg::Origin(bound.origin.clone()));
+                        .map(|_| TyArg::origin(bound.origin.clone()));
                 }
             }
         }

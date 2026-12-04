@@ -534,7 +534,7 @@ fn colliding_instances_share_only_modulo_pointer_elements() {
     let pop_array = |size: u64, origin: mojito_types::origin::Origin, element: Ty| -> Ty {
         let element = TyKind::Struct(
             SymbolRef::new("Storage"),
-            vec![TyArg::Ty(element), TyArg::Origin(origin)],
+            vec![TyArg::Ty(element), TyArg::origin(origin)],
         )
         .into();
         TyKind::PopArray {
@@ -2216,7 +2216,7 @@ fn struct_origins(ty: &Ty) -> Vec<mojito_types::origin::Origin> {
             .iter()
             .flat_map(|argument| match argument {
                 TyArg::Ty(inner) => struct_origins(inner),
-                TyArg::Origin(origin) => vec![origin.clone()],
+                TyArg::Origin(origin, ..) => vec![origin.clone()],
                 TyArg::Val(_) => Vec::new(),
             })
             .collect(),

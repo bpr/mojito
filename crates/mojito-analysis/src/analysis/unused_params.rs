@@ -608,10 +608,10 @@ fn names_parameter(argument: &TyArg, decl: &ParamDecl) -> bool {
     let id = decl.id();
     match argument {
         TyArg::Ty(ty) => matches!(ty.kind(), TyKind::Param { binder, .. } if binder.id == *id),
-        TyArg::Origin(mojito_types::origin::Origin::Param(origin)) => {
+        TyArg::Origin(mojito_types::origin::Origin::Param(origin), ..) => {
             matches!(decl, ParamDecl::Origin { origin: declared, .. } if declared == origin)
         }
-        TyArg::Origin(_) => false,
+        TyArg::Origin(..) => false,
         value @ TyArg::Val(_) => match value.as_decl_ref() {
             Some(binder) => binder.id == *id,
             None => decl

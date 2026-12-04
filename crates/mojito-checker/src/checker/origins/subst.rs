@@ -825,8 +825,8 @@ pub(in crate::checker) fn substitute_struct_origins(ty: &Ty, bindings: &OriginBi
                         .enumerate()
                         .map(|(index, argument)| match argument {
                             TyArg::Ty(ty) => TyArg::Ty(recur(ty)),
-                            TyArg::Origin(origin) if bind => {
-                                TyArg::Origin(bindings.bind_origin(origin, &held))
+                            TyArg::Origin(origin, ..) if bind => {
+                                argument.with_origin(bindings.bind_origin(origin, &held))
                             }
                             TyArg::Val(_) if bind => {
                                 bindings.bind_mut_argument(argument, root.filter(|_| index == 0))
@@ -876,7 +876,9 @@ pub(in crate::checker) fn substitute_struct_origins(ty: &Ty, bindings: &OriginBi
                 .iter()
                 .map(|argument| match argument {
                     TyArg::Ty(ty) => TyArg::Ty(recur(ty)),
-                    TyArg::Origin(origin) => TyArg::Origin(bindings.bind_member_origin(origin)),
+                    TyArg::Origin(origin, kind) => {
+                        TyArg::Origin(bindings.bind_member_origin(origin), *kind)
+                    }
                     TyArg::Val(_) => bindings.bind_mut_argument(argument, None),
                 })
                 .collect(),
@@ -916,9 +918,10 @@ pub(in crate::checker) fn bind_self_origin_arguments(
         }
     }
     let bind = |argument: &TyArg| match argument {
-        TyArg::Origin(argument) => {
-            TyArg::Origin(rebase(argument, origin).unwrap_or_else(|| argument.clone()))
-        }
+        TyArg::Origin(inner, kind) => TyArg::Origin(
+            rebase(inner, origin).unwrap_or_else(|| inner.clone()),
+            *kind,
+        ),
         TyArg::Ty(ty) => TyArg::Ty(bind_self_origin_arguments(ty, origin)),
         TyArg::Val(_) => argument.clone(),
     };
@@ -1342,7 +1345,7 @@ fn holds_symbolic_cast(ty: &Ty) -> bool {
         .as_non_simd_struct()
         .is_some_and(|(_, arguments)| {
             arguments.iter().any(|argument| {
-            matches!(argument, TyArg::Origin(origin) if origin.symbolic_cast_mutability().is_some())
+            matches!(argument, TyArg::Origin(origin, ..) if origin.symbolic_cast_mutability().is_some())
         })
         })
 }

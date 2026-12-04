@@ -703,7 +703,7 @@ impl ParamContext {
                 .value_expr()
                 .map(|value| self.intern(&value))
                 .ok_or_else(|| ParamError::NotConstant(argument.to_string())),
-            crate::types::TyArg::Origin(origin) => {
+            crate::types::TyArg::Origin(origin, ..) => {
                 let ty =
                     decl.origin_argument_ty(origin)
                         .ok_or_else(|| ParamError::TypeMismatch {
@@ -1449,7 +1449,7 @@ impl ParamContext {
                     .flatten()
                     .map(|arg| match (arg.kind(), arg.meta()) {
                         (ParamKind::Origin(origin), _) => {
-                            crate::types::TyArg::Origin(origin.clone())
+                            crate::types::TyArg::origin(origin.clone())
                         }
                         (_, MetaTy::Type) => crate::types::TyArg::Ty(
                             crate::types::DependentType::resolve(arg.clone()),

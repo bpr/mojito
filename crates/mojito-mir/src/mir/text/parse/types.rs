@@ -453,7 +453,9 @@ impl Decoder {
         match tag {
             "type_arg" => self.ty(inner).map(TyArg::Ty),
             "value_arg" => self.value_argument(inner),
-            "origin_arg" => self.origin(inner).map(TyArg::Origin),
+            "origin_arg" => self.origin(inner).map(TyArg::origin),
+            // Schema 1.258: an `OriginSet` parameter's argument.
+            "origin_set_arg" => self.origin(inner).map(TyArg::origin_set),
             other => {
                 self.error(value.span, format!("unknown type argument `{other}`"));
                 None

@@ -6302,7 +6302,7 @@ impl Checker {
                     TyArg::Ty(ty) if let Some(list) = mojito_types::types::list_spread(ty) => {
                         Some((name, self.param_context.argument_node(list.clone())))
                     }
-                    TyArg::Ty(_) | TyArg::Origin(_) => None,
+                    TyArg::Ty(_) | TyArg::Origin(..) => None,
                 }
             })
             .collect();
@@ -6667,7 +6667,7 @@ pub(super) fn positional_pack_binding(
         .iter()
         .map(|argument| match argument {
             TyArg::Ty(ty) => Some(ty.clone()),
-            TyArg::Val(_) | TyArg::Origin(_) => None,
+            TyArg::Val(_) | TyArg::Origin(..) => None,
         })
         .collect::<Option<Vec<_>>>()
         .map(|types| (list.spelling().to_string(), TyArg::type_list(types)))

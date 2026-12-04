@@ -11,7 +11,7 @@
 use super::*;
 use mojito_ast::lang_items::LangItem;
 use mojito_types::origin::{Mutability, Origin, OriginParamId};
-use mojito_types::types::TyKind;
+use mojito_types::types::{OriginKind, TyKind};
 
 /// The struct origin binders one construction binds: each binder's one
 /// origin, and the `mut` a pointer argument bound it with.
@@ -438,6 +438,21 @@ impl ConstructorOriginBindings {
             Some(_) => Err(conflict()),
         }
     }
+
+    /// [`Self::bind_origin`] for a struct tail's argument `origin` of
+    /// attribute type `kind`: a set binds an unbound `OriginSet` binder and
+    /// agrees with a bound one, since any set converts to any other.
+    fn bind_origin_argument(
+        &mut self,
+        id: OriginParamId,
+        (origin, kind): (&Origin, OriginKind),
+        conflict: impl Fn() -> TypeError,
+    ) -> Result<(), TypeError> {
+        if kind == OriginKind::Set && self.bound.origins.contains_key(&id) {
+            return Ok(());
+        }
+        self.bind_origin(id, origin, conflict)
+    }
 }
 
 impl Checker {
@@ -492,7 +507,7 @@ impl Checker {
             .iter()
             .map(|decl| match decl {
                 ParamDecl::Origin { origin: id, .. } => {
-                    TyArg::Origin(origin(*id).unwrap_or(Origin::Unbound))
+                    TyArg::origin_for(decl, origin(*id).unwrap_or(Origin::Unbound))
                 }
                 _ if decl.is_origin_mutability_binder(decls) => {
                     let governed = ParamDecl::governing_origin(decls, decl.id());
@@ -513,7 +528,7 @@ impl Checker {
                 _ => solved
                     .next()
                     .cloned()
-                    .unwrap_or(TyArg::Origin(Origin::Unbound)),
+                    .unwrap_or(TyArg::origin(Origin::Unbound)),
             })
             .collect()
     }
@@ -631,7 +646,7 @@ impl Checker {
         decl: &ParamDecl,
     ) -> Option<ParamExpr> {
         let governing = decls[ParamDecl::governing_origin_position(decls, decl.id())?].id();
-        let (_, TyArg::Origin(origin)) = ParamDecl::aligned_pairs(decls, arguments)
+        let (_, TyArg::Origin(origin, ..)) = ParamDecl::aligned_pairs(decls, arguments)
             .find(|(candidate, _)| candidate.id() == governing)?
         else {
             return None;
@@ -743,10 +758,10 @@ impl Checker {
                 // A raw origin binder holds the origin its sibling binds.
                 let decls: Vec<ParamDecl> =
                     info.origin_decls().map(|(_, decl)| decl.clone()).collect();
-                let mut placed: Vec<TyArg> = bound.iter().cloned().map(TyArg::Origin).collect();
+                let mut placed: Vec<TyArg> = bound.iter().cloned().map(TyArg::origin).collect();
                 ParamDecl::place_raw_origins(&decls, &mut placed);
                 for (origin, placed) in bound.iter_mut().zip(placed) {
-                    if let TyArg::Origin(placed) = placed {
+                    if let TyArg::Origin(placed, ..) = placed {
                         *origin = placed;
                     }
                 }
@@ -777,7 +792,7 @@ impl Checker {
                 ParamDecl::place_origins_with(
                     &info.params,
                     view.into_iter()
-                        .filter(|argument| !matches!(argument, TyArg::Origin(_))),
+                        .filter(|argument| !matches!(argument, TyArg::Origin(..))),
                     origins,
                     |decl, origin| {
                         if let Some((_, value)) =
@@ -953,7 +968,7 @@ impl Checker {
         let own: Vec<OriginParamId> = declared_origin_binders(&sig.declared).collect();
         for (defined, decl) in refined.iter().zip(&info.params) {
             let (
-                TyArg::Origin(origin),
+                TyArg::Origin(origin, ..),
                 ParamDecl::Origin {
                     origin: id,
                     mutability,
@@ -1486,18 +1501,21 @@ impl Checker {
                             explicit,
                             bindings,
                         )?,
-                        (TyArg::Origin(Origin::Param(id)), TyArg::Origin(actual)) => {
+                        (TyArg::Origin(Origin::Param(id), ..), TyArg::Origin(actual, kind)) => {
                             // A binder past the struct's is the
                             // constructor's own (`other: V[Self.T, src]`),
                             // which the source's tail solves.
                             let Some(slot) = slot_of(id) else {
-                                bindings.bind_origin(*id, actual, || TypeError::BadCall {
-                                    func: struct_name.to_string(),
-                                    reason: format!("{} binds conflicting origins", context()),
+                                bindings.bind_origin_argument(*id, (actual, *kind), || {
+                                    TypeError::BadCall {
+                                        func: struct_name.to_string(),
+                                        reason: format!("{} binds conflicting origins", context()),
+                                    }
                                 })?;
                                 continue;
                             };
                             if let Some(supplied) = explicit.find(*id)
+                                && *kind == OriginKind::Origin
                                 && !matches!(actual, Origin::Unbound)
                                 && !explicit.admits(actual, &supplied.origin)
                             {
@@ -1510,7 +1528,7 @@ impl Checker {
                                     context: context(),
                                 });
                             }
-                            bindings.bind_origin(*id, actual, || {
+                            bindings.bind_origin_argument(*id, (actual, *kind), || {
                                 conflicting_binding(struct_name, slot.name())
                             })?;
                         }
@@ -1559,7 +1577,7 @@ pub(in crate::checker) fn names_origin_binder_in(
         TyKind::Ref(reference) => matches!(reference.origin, Origin::Param(id) if among(id)),
         struct_ty if let Some((_, arguments)) = struct_ty.as_non_pointer_struct() => arguments
             .iter()
-            .any(|argument| matches!(argument, TyArg::Origin(Origin::Param(id)) if among(*id))),
+            .any(|argument| matches!(argument, TyArg::Origin(Origin::Param(id), ..) if among(*id))),
         _ => false,
     })
 }
@@ -1606,8 +1624,8 @@ fn bind_callable_tail_pattern(
                     (TyArg::Ty(pattern), TyArg::Ty(actual)) => {
                         bind_callable_tail_pattern(pattern, actual, bindings, conflict)?;
                     }
-                    (TyArg::Origin(Origin::Param(id)), TyArg::Origin(actual)) => {
-                        bindings.bind_origin(*id, actual, conflict)?;
+                    (TyArg::Origin(Origin::Param(id), ..), TyArg::Origin(actual, kind)) => {
+                        bindings.bind_origin_argument(*id, (actual, *kind), conflict)?;
                     }
                     // The actual's closed `mut` binds the `mut=` binder the
                     // pattern's slot reads, as upstream unifies the two

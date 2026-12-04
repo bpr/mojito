@@ -658,7 +658,7 @@ fn call_collectors_are_over_their_element_references_origin() {
     let main = mir_function(compiled.mir(), "main");
     let type_origin = |reg: &Reg| match main.reg_types[&reg.0].kind() {
         TyKind::Struct(_, arguments) => arguments.iter().find_map(|argument| match argument {
-            TyArg::Origin(origin) => Some(origin.clone()),
+            TyArg::Origin(origin, ..) => Some(origin.clone()),
             _ => None,
         }),
         _ => None,
@@ -673,7 +673,7 @@ fn call_collectors_are_over_their_element_references_origin() {
                 ..
             } if func.0.starts_with("VariadicList.") => {
                 let recorded = match instantiated_args.get(1) {
-                    Some(TyArg::Origin(origin)) => Some(origin.clone()),
+                    Some(TyArg::Origin(origin, ..)) => Some(origin.clone()),
                     _ => None,
                 };
                 Some((recorded, type_origin(dest)))
@@ -3101,7 +3101,7 @@ fn calls_solve_a_value_for_every_declared_parameter() {
         matches!(
             read.as_slice(),
             [
-                mojito::types::TyArg::Origin(_),
+                mojito::types::TyArg::Origin(..),
                 mojito::types::TyArg::Val(_)
             ]
         ),
@@ -3113,7 +3113,7 @@ fn calls_solve_a_value_for_every_declared_parameter() {
             flag.as_slice(),
             [
                 flag,
-                mojito::types::TyArg::Origin(_),
+                mojito::types::TyArg::Origin(..),
                 mojito::types::TyArg::Val(_),
             ] if flag.as_bool() == Some(true)
         ),
@@ -3137,7 +3137,8 @@ fn calls_solve_a_value_for_every_declared_parameter() {
             && func.0.starts_with("flag")
         {
             instantiated_args.retain(|argument| {
-                !matches!(argument, mojito::types::TyArg::Origin(_)) && argument.as_bool().is_none()
+                !matches!(argument, mojito::types::TyArg::Origin(..))
+                    && argument.as_bool().is_none()
             });
         }
     }
@@ -3257,7 +3258,7 @@ fn conversions_and_converted_defaults_record_the_constructed_instance() {
     let literal = |text: &str| {
         vec![
             TyArg::value(CtValue::Bool(false)),
-            TyArg::Origin(Origin::Static),
+            TyArg::origin(Origin::Static),
             TyArg::value(CtValue::KgenString(text.to_string())),
         ]
     };
@@ -3272,7 +3273,7 @@ fn conversions_and_converted_defaults_record_the_constructed_instance() {
                 .map(Vec::as_slice)
                 .collect::<Vec<_>>()
                 .as_slice(),
-            [[mutable, TyArg::Origin(Origin::Place(_))]] if mutable.as_bool() == Some(true)
+            [[mutable, TyArg::Origin(Origin::Place(_), ..)]] if mutable.as_bool() == Some(true)
         ),
         "{views:?}"
     );
@@ -3372,7 +3373,7 @@ fn ref_receiver_own_origin_binders_record_the_receivers_origin() {
     assert!(applications.len() >= 6, "{applications:?}");
     for (callee, arguments) in &applications {
         assert!(
-            matches!(arguments.first(), Some(TyArg::Origin(Origin::Place(_)))),
+            matches!(arguments.first(), Some(TyArg::Origin(Origin::Place(_), ..))),
             "{callee} records {arguments:?}"
         );
     }
@@ -3549,7 +3550,7 @@ fn alias_bracket_hole_records_the_inferred_origin() {
             _ => vec![10, 3],
         };
         assert!(
-            matches!(arguments.first(), Some(TyArg::Origin(Origin::Place(_)))),
+            matches!(arguments.first(), Some(TyArg::Origin(Origin::Place(_), ..))),
             "{callee} records {arguments:?}"
         );
         let values = arguments[1..]
@@ -3574,7 +3575,7 @@ fn alias_bracket_hole_records_the_inferred_origin() {
         assert!(
             matches!(
                 applications[0].1.as_slice(),
-                [TyArg::Origin(Origin::Place(_)), six] if six.as_value() == Some(&CtValue::Int(6))
+                [TyArg::Origin(Origin::Place(_), ..), six] if six.as_value() == Some(&CtValue::Int(6))
             ),
             "{name}: {applications:?}"
         );
@@ -3643,7 +3644,7 @@ fn raw_origin_binder_takes_its_naming_siblings_origin() {
     let mutabilities = applications
         .iter()
         .map(|(callee, arguments)| match arguments.as_slice() {
-            [mutable, TyArg::Origin(raw), TyArg::Origin(origin)]
+            [mutable, TyArg::Origin(raw, ..), TyArg::Origin(origin, ..)]
                 if raw == origin
                     && !matches!(origin, Origin::Unbound)
                     && mutable.as_bool().is_some() =>
@@ -7145,7 +7146,7 @@ fn closure_storage_reference_fields_refer_through_its_origin_parameters() {
     assert!(matches!(
         outer.var_tys.get(&slot).map(Ty::kind),
         Some(TyKind::Struct(_, arguments))
-            if matches!(arguments.as_slice(), [TyArg::Origin(Origin::Place(_))])
+            if matches!(arguments.as_slice(), [TyArg::Origin(Origin::Place(_), ..)])
     ));
 }
 

@@ -4716,7 +4716,7 @@ impl Checker {
         match argument {
             TyArg::Val(_) => argument.value_expr(),
             TyArg::Ty(ty) => Some(self.param_context.type_shape(ty.clone())),
-            TyArg::Origin(_) => None,
+            TyArg::Origin(..) => None,
         }
     }
 
@@ -6545,7 +6545,7 @@ impl Checker {
                 {
                     context.boolean(false)
                 }
-                Some(TyArg::Ty(_) | TyArg::Origin(_)) => context.boolean(false),
+                Some(TyArg::Ty(_) | TyArg::Origin(..)) => context.boolean(false),
                 Some(TyArg::Val(_)) | None => unknown(),
             },
         };
@@ -6580,7 +6580,7 @@ impl Checker {
                     },
                     answer => context.boolean(answer.is_proven()),
                 },
-                Some(TyArg::Val(_) | TyArg::Origin(_)) => context.boolean(false),
+                Some(TyArg::Val(_) | TyArg::Origin(..)) => context.boolean(false),
                 None => unknown(),
             },
             Trivial(kind, operand) => match self.constraint_value(operand, environment) {
@@ -6770,7 +6770,7 @@ impl Checker {
                     }
                 }
                 TyArg::Ty(ty) => bindings.bind_type(id.clone(), ty.clone()),
-                TyArg::Origin(_) => {}
+                TyArg::Origin(..) => {}
             }
         }
         bindings
@@ -7135,7 +7135,7 @@ impl Checker {
         let arguments = arguments
             .iter()
             .map(|argument| match argument {
-                TyArg::Origin(_) => TyArg::Origin(binder.clone()),
+                TyArg::Origin(_, kind) => TyArg::Origin(binder.clone(), *kind),
                 other => other.clone(),
             })
             .collect();
@@ -7184,7 +7184,7 @@ impl Checker {
                 matches!(decl, ParamDecl::Value { .. } | ParamDecl::Origin { .. })
                     && decl.name().trim_start_matches('*') == field
             })?;
-        if let TyArg::Origin(origin) = argument {
+        if let TyArg::Origin(origin, ..) = argument {
             let ty = decl.origin_argument_ty(origin)?;
             let ty = self.substitute_at_instance(&ty, info, arguments);
             return Some(Ok(self.param_context.origin(origin.clone(), ty)));
@@ -7227,7 +7227,7 @@ impl Checker {
         let info = self.structs.get(name)?;
         ParamDecl::aligned_pairs(&info.params, &arguments).find_map(|(decl, argument)| {
             match argument {
-                TyArg::Origin(origin) if decl.name() == field => Some(origin.clone()),
+                TyArg::Origin(origin, ..) if decl.name() == field => Some(origin.clone()),
                 _ => None,
             }
         })
@@ -7255,7 +7255,7 @@ impl Checker {
                         argument_binding(&self.param_context, argument).map_err(param_error)?,
                     );
                 }
-                (ParamDecl::Origin { id, .. }, TyArg::Origin(_)) => {
+                (ParamDecl::Origin { id, .. }, TyArg::Origin(..)) => {
                     bindings.bind(
                         id.clone(),
                         self.param_context
@@ -7569,7 +7569,7 @@ fn declared_origin_bindings(
 ) -> HashMap<u32, mojito_types::origin::Origin> {
     ParamDecl::aligned_pairs(decls, arguments)
         .filter_map(|(decl, argument)| match (decl, argument) {
-            (ParamDecl::Origin { origin, .. }, TyArg::Origin(bound)) => {
+            (ParamDecl::Origin { origin, .. }, TyArg::Origin(bound, ..)) => {
                 Some((origin.0, bound.clone()))
             }
             _ => None,

@@ -922,7 +922,7 @@ pub(super) fn validate_dependent_bindings_in(
                         {
                             check_expr(expr, frames)?;
                         }
-                        TyArg::Val(_) | TyArg::Origin(_) => {}
+                        TyArg::Val(_) | TyArg::Origin(..) => {}
                     }
                 }
             }
@@ -1642,7 +1642,7 @@ fn owner_instance_param_types(
 fn placeholder_kind(argument: &TyArg) -> Option<&'static str> {
     matches!(
         argument,
-        TyArg::Origin(mojito_types::origin::Origin::Unbound)
+        TyArg::Origin(mojito_types::origin::Origin::Unbound, ..)
     )
     .then_some("origin_unbound")
 }
@@ -1735,7 +1735,7 @@ mod tests {
                 &origin_binder(),
                 &[
                     TyArg::value(CtValue::Bool(false)),
-                    TyArg::Origin(mojito_types::origin::Origin::Unbound)
+                    TyArg::origin(mojito_types::origin::Origin::Unbound)
                 ]
             ),
             ["f: call of 'g' leaves its compile-time argument `o` a placeholder (origin_unbound)"]
@@ -1752,7 +1752,7 @@ mod tests {
                 &origin_binder(),
                 &[
                     TyArg::expr(caller_mutability().mut_argument()),
-                    TyArg::Origin(mojito_types::origin::Origin::Param(origin))
+                    TyArg::origin(mojito_types::origin::Origin::Param(origin))
                 ]
             )
             .is_empty()
@@ -1780,7 +1780,7 @@ mod tests {
                 &origin_binder(),
                 &[
                     TyArg::expr(read),
-                    TyArg::Origin(mojito_types::origin::Origin::Static)
+                    TyArg::origin(mojito_types::origin::Origin::Static)
                 ]
             )
             .is_empty()
@@ -1791,7 +1791,7 @@ mod tests {
     fn span(mutability: TyArg, origin: mojito_types::origin::Origin) -> Ty {
         TyKind::Struct(
             SymbolRef::new("Span"),
-            vec![mutability, TyArg::Ty(Ty::int()), TyArg::Origin(origin)],
+            vec![mutability, TyArg::Ty(Ty::int()), TyArg::origin(origin)],
         )
         .into()
     }
@@ -1836,7 +1836,7 @@ mod tests {
             &origin_binder(),
             &[
                 TyArg::value(CtValue::Bool(false)),
-                TyArg::Origin(mojito_types::origin::Origin::Unbound),
+                TyArg::origin(mojito_types::origin::Origin::Unbound),
             ],
             &mut errors,
         );
@@ -1855,7 +1855,7 @@ mod tests {
                 &origin_binder(),
                 &[
                     TyArg::value(CtValue::Bool(false)),
-                    TyArg::Origin(mojito_types::origin::Origin::Static)
+                    TyArg::origin(mojito_types::origin::Origin::Static)
                 ]
             )
             .is_empty()

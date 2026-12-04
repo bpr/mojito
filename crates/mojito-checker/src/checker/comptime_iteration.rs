@@ -250,7 +250,7 @@ fn iterable_spelling(ty: &Ty) -> String {
             args.iter()
                 .filter_map(|argument| match argument {
                     TyArg::Ty(element) => Some(element.clone()),
-                    TyArg::Val(_) | TyArg::Origin(_) => None,
+                    TyArg::Val(_) | TyArg::Origin(..) => None,
                 })
                 .collect()
         }

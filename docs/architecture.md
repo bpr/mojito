@@ -3895,7 +3895,14 @@ carries one argument per declared parameter in declared order, each
 `Origin`/`OriginSet` binder's `TyArg::Origin` **in place**, infer-only ones
 included (bound by keyword, `VariadicList[origin=o, T, owned]`, or left
 unbound), as upstream's `!kgen.struct` attributes sit (`P[origin_of(xs)]` and
-`P[origin_of(ys)]` are different types, as upstream). Each origin's `mut=`
+`P[origin_of(ys)]` are different types, as upstream). The argument records
+its attribute type (`OriginKind`): an `OriginSet` binder's is upstream's
+`!lit.origin.set` (`TyArg::origin_set`, `TyArg::origin_for` from the
+binder), which converts to any other set where two `Origin` arguments must
+agree (`types.rs::arguments_coerce`), binds an already-bound binder without
+conflict (`bind_origin_argument`, `origins/construct.rs`), and carries for
+exclusivity the set the argument's own type holds (`record_held_sets`,
+`origins/exclusivity.rs`). Each origin's `mut=`
 binder holds its slot in place too (`Span[True, Int, o]`), so
 `Span[mut=True, …]` and `Span[mut=False, …]` are two types: the origin's
 mutability where the checker decides it (a place's owner's, a cast's or a

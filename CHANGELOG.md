@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A struct application converts to one differing only in its `OriginSet`
+  argument (`var c: C[origin_of(x)._mlir_origin] =
+  C[origin_of(y)._mlir_origin]()`), and a call infers one `OriginSet`
+  binder from two arguments holding different sets, as at the pin, while
+  an `Origin` argument stays part of the type's identity. A set argument
+  is now marked as upstream's `!lit.origin.set` attribute (MIR schema
+  1.258's `origin_set_arg`, package format 331), and argument exclusivity
+  judges it by the set the argument's own type holds (R2809).
 - An origin argument may apply an `Origin`-valued comptime alias or
   struct member (`-> Span[Int, Elem[origin_of(l)]]` over `comptime
   Elem[origin: Origin] = origin._get_owned_interior["element"]`, or

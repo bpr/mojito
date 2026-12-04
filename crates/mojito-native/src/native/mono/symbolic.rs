@@ -325,7 +325,7 @@ fn member_body(
                 TyArg::Ty(ty)
             }
             // An origin binder's attribute erases from the instance.
-            ParamKind::Origin(origin) => TyArg::Origin(origin.clone()),
+            ParamKind::Origin(origin) => TyArg::origin(origin.clone()),
             _ => TyArg::value(eval_ct(arg, bindings).map_err(unsupported)?),
         };
         arguments.push(argument);
@@ -401,7 +401,7 @@ pub(super) fn is_symbolic(ty: &Ty) -> bool {
 pub(super) fn arg_has_symbolic(arg: &TyArg) -> bool {
     match arg {
         TyArg::Ty(ty) => is_symbolic(ty),
-        TyArg::Origin(_) => false,
+        TyArg::Origin(..) => false,
         value @ TyArg::Val(_) => value
             .as_residual()
             .is_some_and(|expr| !expr.is_closed_application()),

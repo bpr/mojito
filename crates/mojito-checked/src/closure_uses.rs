@@ -1080,7 +1080,7 @@ fn nested_storage(ty: &Ty) -> Option<&str> {
             if mojito_symbol::symbol::is_closure_storage_name(name)
                 && arguments
                     .iter()
-                    .all(|argument| matches!(argument, TyArg::Origin(_))) =>
+                    .all(|argument| matches!(argument, TyArg::Origin(..))) =>
         {
             Some(name)
         }

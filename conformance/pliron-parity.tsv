@@ -960,6 +960,7 @@ assets/ok/origin_placeholder_initialized_local.mojo	main	exe-differential	saniti
 assets/ok/origin_placeholder_parameter.mojo	main	exe-differential	sanitized
 assets/ok/origin_raw_binder_hole_parameter.mojo	main	exe-differential	sanitized
 assets/ok/origin_result_keeps_owner_through_call.mojo	main	exe-differential	sanitized
+assets/ok/origin_set_argument_converts.mojo	main	exe-differential	sanitized
 assets/ok/origin_set_binder_arguments.mojo	main	exe-differential	sanitized
 assets/ok/origin_unbound_mutability_binder.mojo	main	exe-differential	sanitized
 assets/ok/origin_unsafe_mut_cast.mojo	main	exe-differential	sanitized

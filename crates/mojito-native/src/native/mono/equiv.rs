@@ -63,7 +63,7 @@ pub(super) fn ty_equivalent(a: &Ty, b: &Ty) -> bool {
                 && a_args.iter().zip(b_args).all(|(a, b)| match (a, b) {
                     (TyArg::Ty(a), TyArg::Ty(b)) => ty_equivalent(a, b),
                     // The origin tail erases from the runtime ABI.
-                    (TyArg::Origin(_), TyArg::Origin(_)) => true,
+                    (TyArg::Origin(..), TyArg::Origin(..)) => true,
                     _ => a == b,
                 })
         }
@@ -188,7 +188,7 @@ pub(super) fn ty_equal_modulo_origins(a: &Ty, b: &Ty) -> bool {
                 && a_args.len() == b_args.len()
                 && a_args.iter().zip(b_args).all(|(a, b)| match (a, b) {
                     (TyArg::Ty(a), TyArg::Ty(b)) => ty_equal_modulo_origins(a, b),
-                    (TyArg::Origin(_), TyArg::Origin(_)) => true,
+                    (TyArg::Origin(..), TyArg::Origin(..)) => true,
                     _ => a == b,
                 })
         }

@@ -335,7 +335,7 @@ impl Checker {
         }
         let Some(Origin::Projected(projected, path)) =
             arguments.iter().find_map(|argument| match argument {
-                TyArg::Origin(origin) => Some(origin),
+                TyArg::Origin(origin, ..) => Some(origin),
                 _ => None,
             })
         else {
@@ -389,8 +389,8 @@ impl Checker {
         let (decls, body) = self.origin_generator(expr)?;
         let (_, arguments) = body.meta().as_value()?.kind().as_non_pointer_struct()?;
         let (binder, path) = arguments.iter().find_map(|argument| match argument {
-            TyArg::Origin(Origin::Param(binder)) => Some((*binder, Vec::new())),
-            TyArg::Origin(Origin::Projected(base, path)) => match **base {
+            TyArg::Origin(Origin::Param(binder), ..) => Some((*binder, Vec::new())),
+            TyArg::Origin(Origin::Projected(base, path), ..) => match **base {
                 Origin::Param(binder) => Some((binder, path.clone())),
                 _ => None,
             },
@@ -475,7 +475,7 @@ impl Checker {
             .filter(|(head, _)| self.is_library_origin(head))
             .and_then(|(_, arguments)| {
                 arguments.iter().find_map(|argument| match argument {
-                    TyArg::Origin(origin) => Some(origin.clone()),
+                    TyArg::Origin(origin, ..) => Some(origin.clone()),
                     _ => None,
                 })
             })
@@ -538,7 +538,7 @@ impl Checker {
         let refinement = mojito_types::types::nominal_parts(sig.refined_self.as_ref()?)?.1;
         let declared_mut =
             ParamDecl::source_argument(&info.params, &refinement, mut_slot)?.as_bool()?;
-        let Some(TyArg::Origin(template)) =
+        let Some(TyArg::Origin(template, ..)) =
             ParamDecl::source_argument(&info.params, &refinement, origin_slot)
         else {
             return None;
@@ -825,7 +825,7 @@ impl Checker {
         let slot = params
             .iter()
             .position(|decl| decl.is_origin() && decl.name() == MLIR_ORIGIN_BINDER)?;
-        let Some(TyArg::Origin(origin)) = ParamDecl::source_argument(params, arguments, slot)
+        let Some(TyArg::Origin(origin, ..)) = ParamDecl::source_argument(params, arguments, slot)
         else {
             return None;
         };
@@ -1350,7 +1350,7 @@ impl Checker {
         let template = match sig.ret.kind() {
             TyKind::Struct(name, arguments) if name == LangItem::Origin.linked() => {
                 arguments.iter().find_map(|argument| match argument {
-                    TyArg::Origin(origin) => Some(origin),
+                    TyArg::Origin(origin, ..) => Some(origin),
                     _ => None,
                 })?
             }

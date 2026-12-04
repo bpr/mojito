@@ -211,7 +211,7 @@ impl StructCatalog {
         let governed = |decl: &ParamDecl| match &arguments
             [ParamDecl::governing_origin_position(decls, decl.id())?]
         {
-            TyArg::Origin(origin) => Some(origin),
+            TyArg::Origin(origin, ..) => Some(origin),
             _ => None,
         };
         std::borrow::Cow::Owned(

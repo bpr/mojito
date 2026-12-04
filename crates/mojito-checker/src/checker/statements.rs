@@ -4656,7 +4656,7 @@ impl Checker {
             .origin_arguments
             .iter()
             .cloned()
-            .map(TyArg::Origin)
+            .map(TyArg::origin)
             .collect();
         let mut methods = MethodTable::default();
         if let Some(call) = closure_call_method(&contract, storage.collector.as_ref()) {

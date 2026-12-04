@@ -15,7 +15,7 @@ use mojito_types::origin::{
 use mojito_types::param_expr::{MetaTy, PackQuery, ParamExpr, ParamKind};
 use mojito_types::types::{
     CallableDefault, ConstraintOperand, DependentType, FuncTy, GenericConstraint, GenericFuncTy,
-    OriginMutability, PackPredicateRef, ParamDecl, TrivialLifecycle, Ty, TyArg,
+    OriginKind, OriginMutability, PackPredicateRef, ParamDecl, TrivialLifecycle, Ty, TyArg,
 };
 use mojito_types::types::{ScalarKind, TyKind};
 use std::collections::{BTreeMap, BTreeSet};
@@ -2455,7 +2455,8 @@ fn ty_arg(value: &TyArg) -> String {
                 (None, _) => positional("ct_expr", &param_expr(v)),
             },
         ),
-        TyArg::Origin(v) => positional("origin_arg", &origin(v)),
+        TyArg::Origin(v, OriginKind::Origin) => positional("origin_arg", &origin(v)),
+        TyArg::Origin(v, OriginKind::Set) => positional("origin_set_arg", &origin(v)),
     }
 }
 fn param_decl(value: &ParamDecl) -> String {

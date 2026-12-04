@@ -25,10 +25,10 @@ which may be generic; it is always elaborated before it runs.
 Every artifact begins with exactly:
 
 ```text
-mojito-mir 1.257
+mojito-mir 1.258
 ```
 
-The writer emits 1.257. The reader accepts 1.0 through 1.257; *Schema 1.0*
+The writer emits 1.258. The reader accepts 1.0 through 1.258; *Schema 1.0*
 below says how a 1.0 artifact is read, and *Binder identity* under *Types*
 how a binder without an identity is.
 
@@ -1641,6 +1641,13 @@ operands and `CheckedSliceLiteral` and `OmittedSliceOperand` are gone. The
 text is unchanged; the package format moves to `mojito-package 323`
 (R2781).
 
+Schema 1.258 adds the `TyArg` tag `origin_set_arg(origin)`: an
+`OriginSet` parameter's argument, upstream's `!lit.origin.set` attribute,
+where `origin_arg` is an `Origin` parameter's `!lit.origin<m>`. The two
+compare apart, and any set converts to any other where two origins must
+agree. An older artifact's `origin_arg` in a set slot reads as an origin;
+the package format moves to `mojito-package 331` (R2809).
+
 Schema 1.257 adds `variant.copy { dest, variant, index, constructor? }`:
 fresh `Variant` storage of `variant`'s type holding alternative `index`,
 its payload copied in place from `variant`'s by the `__copyinit__`
@@ -3013,7 +3020,8 @@ the compact spellings of the library structs `SIMD[DType.int, 1]`,
 `SIMD` application keeps the compact `simd { dtype, width }` record. Every
 other library struct is a `struct_type`.
 
-`TyArg` tags are `type_arg`, `value_arg`, and `origin_arg`. DTypes and all AST
+`TyArg` tags are `type_arg`, `value_arg`, `origin_arg`, and
+`origin_set_arg` (schema 1.258: an `OriginSet` parameter's argument). DTypes and all AST
 operators/conventions use their lowercase source-independent enum names;
 conventions are `read`, `var`, `mut`, `out`, `ref`, and `deinit`. A `simd`
 slot is a dtype or an integer, or `ct_expr(<param-expr>)` for a lane still

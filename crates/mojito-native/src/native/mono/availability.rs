@@ -100,7 +100,7 @@ impl Specializer<'_> {
                 trait_name,
             } => match operand_value(operand, bindings)? {
                 TyArg::Ty(ty) => self.type_conforms(&ty, trait_name, visiting),
-                TyArg::Val(_) | TyArg::Origin(_) => Some(false),
+                TyArg::Val(_) | TyArg::Origin(..) => Some(false),
             },
             ConformsPack {
                 operand,
@@ -134,11 +134,11 @@ impl Specializer<'_> {
                         .iter()
                         .any(|ty| same_type_modulo_origins(ty, &needle)),
                 ),
-                TyArg::Val(_) | TyArg::Origin(_) => Some(false),
+                TyArg::Val(_) | TyArg::Origin(..) => Some(false),
             },
             Trivial(kind, operand) => match operand_value(operand, bindings)? {
                 TyArg::Ty(ty) => self.trivially(*kind, &ty, visiting),
-                TyArg::Val(_) | TyArg::Origin(_) => Some(false),
+                TyArg::Val(_) | TyArg::Origin(..) => Some(false),
             },
             Eq(left, right) | Ne(left, right) => {
                 // A proposition compared with a `Bool` (a struct's declared
@@ -466,7 +466,7 @@ fn bind_struct_arguments(
 ) -> Option<()> {
     let arguments: Vec<TyArg> = arguments
         .iter()
-        .filter(|argument| !matches!(argument, TyArg::Origin(_)))
+        .filter(|argument| !matches!(argument, TyArg::Origin(..)))
         .cloned()
         .collect();
     if let Some(declared) = mojito_types::types::lone_pack_arguments(decls, &arguments) {

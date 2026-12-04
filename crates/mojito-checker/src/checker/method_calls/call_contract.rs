@@ -438,7 +438,7 @@ impl Checker {
                 }
                 TyKind::Assoc { args, .. } => args
                     .iter()
-                    .any(|argument| matches!(argument, TyArg::Origin(_))),
+                    .any(|argument| matches!(argument, TyArg::Origin(..))),
                 _ => false,
             };
         if !lends_receiver {

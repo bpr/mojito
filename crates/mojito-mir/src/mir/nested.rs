@@ -425,7 +425,7 @@ fn own_storage_binders(
             argument @ TyArg::Val(_) if let Some(reference) = argument.as_residual() => {
                 binders.bindings.bind(decl.id().clone(), reference.clone());
             }
-            TyArg::Val(_) | TyArg::Origin(_) => {}
+            TyArg::Val(_) | TyArg::Origin(..) => {}
         }
     }
     for declaration in structs {
@@ -896,7 +896,7 @@ fn closure_storage(
         instance_ty: TyKind::Struct(
             SymbolRef::new(declared.name.clone()),
             binders()
-                .chain(declared.origin_arguments.iter().cloned().map(TyArg::Origin))
+                .chain(declared.origin_arguments.iter().cloned().map(TyArg::origin))
                 .collect(),
         )
         .into(),
@@ -2177,18 +2177,18 @@ impl mojito_types::types::TyRewrite for OriginTails {
                     } else {
                         arguments
                             .iter()
-                            .skip_while(|argument| !matches!(argument, TyArg::Origin(_)))
-                            .all(|argument| matches!(argument, TyArg::Origin(_)))
+                            .skip_while(|argument| !matches!(argument, TyArg::Origin(..)))
+                            .all(|argument| matches!(argument, TyArg::Origin(..)))
                     } =>
             {
                 let (view, tail): (Vec<TyArg>, Vec<TyArg>) = arguments
                     .into_iter()
-                    .partition(|argument| !matches!(argument, TyArg::Origin(_)));
+                    .partition(|argument| !matches!(argument, TyArg::Origin(..)));
                 ParamDecl::place_origins(
                     decls,
                     view,
                     tail.into_iter().filter_map(|argument| match argument {
-                        TyArg::Origin(origin) => Some(origin),
+                        TyArg::Origin(origin, ..) => Some(origin),
                         _ => None,
                     }),
                 )

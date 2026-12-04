@@ -882,7 +882,7 @@ fn named_place_origins(ty: &Ty) -> Vec<mojito_types::origin::Origin> {
             }
             struct_ty if let Some((_, arguments)) = struct_ty.as_non_pointer_struct() => {
                 for argument in arguments {
-                    if let mojito_types::types::TyArg::Origin(origin) = argument {
+                    if let mojito_types::types::TyArg::Origin(origin, ..) = argument {
                         places(origin, &mut found);
                     }
                 }

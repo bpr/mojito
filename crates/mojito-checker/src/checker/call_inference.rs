@@ -271,8 +271,8 @@ impl Checker {
                             .zip(expected)
                             .map(|(argument, expected)| match (argument, expected) {
                                 (
-                                    TyArg::Origin(mojito_types::origin::Origin::Unbound),
-                                    TyArg::Origin(_),
+                                    TyArg::Origin(mojito_types::origin::Origin::Unbound, ..),
+                                    TyArg::Origin(..),
                                 ) => expected.clone(),
                                 _ => argument.clone(),
                             })
@@ -2287,7 +2287,7 @@ impl Checker {
         let actual = self.call_slot_origins(slots, args, kwargs);
         let mut members = members.clone();
         for (position, sig) in positions {
-            let Some(slot @ TyArg::Origin(Origin::Unbound)) = explicit
+            let Some(slot @ TyArg::Origin(Origin::Unbound, ..)) = explicit
                 .get(position)
                 .and_then(|index| members.get_mut(*index))
             else {
@@ -2299,7 +2299,7 @@ impl Checker {
             {
                 continue;
             }
-            *slot = TyArg::Origin(if sig.mutability == SigMutability::Immutable {
+            *slot = slot.with_origin(if sig.mutability == SigMutability::Immutable {
                 Origin::immutable(origin)
             } else {
                 origin
@@ -3294,7 +3294,7 @@ impl Checker {
                         mutability: OriginMutability::Binder(binder),
                         ..
                     },
-                    TyArg::Origin(Origin::Param(id)),
+                    TyArg::Origin(Origin::Param(id), ..),
                 ) if own(*id) => Some(binder.id.clone()),
                 _ => None,
             })
@@ -3306,8 +3306,8 @@ impl Checker {
                     .iter()
                     .zip(arguments)
                     .map(|(decl, argument)| match argument {
-                        TyArg::Origin(Origin::Param(id)) if own(*id) => {
-                            TyArg::Origin(Origin::Unbound)
+                        TyArg::Origin(Origin::Param(id), ..) if own(*id) => {
+                            argument.with_origin(Origin::Unbound)
                         }
                         TyArg::Val(_)
                             if open.contains(decl.id())
@@ -3348,7 +3348,7 @@ impl Checker {
                 mojito_types::types::nominal_parts(constructed).is_some_and(|(_, arguments)| {
                     !arguments
                         .iter()
-                        .any(|argument| matches!(argument, TyArg::Origin(Origin::Unbound)))
+                        .any(|argument| matches!(argument, TyArg::Origin(Origin::Unbound, ..)))
                 })
             });
         };
@@ -3848,11 +3848,11 @@ fn bind_unbound_origin_attributes(
         if mojito_ast::call::unbound_marker(argument) != Some(mojito_ast::call::Unbound::Hole) {
             continue;
         }
-        let Some(ParamDecl::Origin { origin, .. }) = decls.get(slot) else {
+        let Some(decl @ ParamDecl::Origin { origin, .. }) = decls.get(slot) else {
             continue;
         };
         if let Some(bound) = origins.and_then(|origins| origins.tail(*origin)) {
-            attributes.bind(slot, position, Some(TyArg::Origin(bound)));
+            attributes.bind(slot, position, Some(TyArg::origin_for(decl, bound)));
         }
     }
 }
@@ -3890,7 +3890,9 @@ fn reject_unresolved_conversions(
                     .as_non_pointer_struct()
                     .is_none_or(|(source, _)| source != view);
                 let id = arguments.iter().find_map(|argument| match argument {
-                    TyArg::Origin(mojito_types::origin::Origin::Param(id)) if unresolved(*id) => {
+                    TyArg::Origin(mojito_types::origin::Origin::Param(id), ..)
+                        if unresolved(*id) =>
+                    {
                         Some(*id)
                     }
                     _ => None,

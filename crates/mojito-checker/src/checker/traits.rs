@@ -2332,7 +2332,7 @@ impl Checker {
                                 .origin_binder_at(&parameterized.params, index)
                                 .is_some() =>
                             {
-                                Some(TyArg::Origin(mojito_types::origin::Origin::Untracked {
+                                Some(TyArg::origin(mojito_types::origin::Origin::Untracked {
                                     mutable: false,
                                 }))
                             }
@@ -2754,7 +2754,7 @@ impl Checker {
                         TyArg::Ty(ty) => self.conforms_to_under_assumption_inner(
                             &ty, trait_name, assumption, visiting,
                         ),
-                        TyArg::Val(_) | TyArg::Origin(_) => false,
+                        TyArg::Val(_) | TyArg::Origin(..) => false,
                     })
             }
             ConformsPack {

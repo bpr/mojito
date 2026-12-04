@@ -1451,7 +1451,7 @@ fn ty_raw_in(ty: &Ty, self_ty: Option<&Ty>, mode: KeyMode) -> String {
                     // The origin tail erases from the runtime ABI:
                     // origin-differing types share a specialization and a
                     // lowering, like a `Pointer`'s origin.
-                    TyArg::Origin(_) => {}
+                    TyArg::Origin(..) => {}
                 }
             }
             s
@@ -1537,7 +1537,7 @@ fn ty_raw_in(ty: &Ty, self_ty: Option<&Ty>, mode: KeyMode) -> String {
                     // Origins erase from the runtime ABI: every origin argument
                     // mangles to one marker so origin-differing types share a
                     // specialization and a lowering, like a `Pointer`'s origin.
-                    TyArg::Origin(_) => s.push('O'),
+                    TyArg::Origin(..) => s.push('O'),
                 }
             }
             s
@@ -1947,7 +1947,7 @@ pub fn unqualified_instance_name(ty: &Ty) -> String {
                     value @ TyArg::Val(_) => value
                         .spelled_value()
                         .map_or_else(|| value.to_string(), |closed| spell_value(&closed)),
-                    other @ TyArg::Origin(_) => other.to_string(),
+                    other @ TyArg::Origin(..) => other.to_string(),
                 }
             }));
             if spelled.is_empty() {
@@ -2397,7 +2397,7 @@ pub fn specialization_value_is_closed(value: &CtValue) -> bool {
             value @ TyArg::Val(_) => value
                 .spelled_value()
                 .is_some_and(|value| specialization_value_is_closed(&value)),
-            TyArg::Origin(_) => true,
+            TyArg::Origin(..) => true,
         }),
     }
 }
@@ -2499,7 +2499,7 @@ fn encode_specialization_value(value: &CtValue, out: &mut String) {
                             encode_specialization_value(&value, &mut rendered);
                         }
                     }
-                    TyArg::Origin(_) => rendered.push('O'),
+                    TyArg::Origin(..) => rendered.push('O'),
                 }
             }
             rendered.push(']');
@@ -2615,7 +2615,7 @@ impl TypeNameSpeller<'_> {
                         value @ TyArg::Val(_) => value
                             .spelled_value()
                             .map_or_else(|| value.to_string(), |closed| self.value(&closed)),
-                        TyArg::Origin(_) => "{}".to_string(),
+                        TyArg::Origin(..) => "{}".to_string(),
                     }
                 }));
                 self.applied(

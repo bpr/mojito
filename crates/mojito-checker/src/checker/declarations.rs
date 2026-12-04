@@ -1558,7 +1558,7 @@ impl Checker {
                 let mlir_origin =
                     self.origin_struct_slot("_mlir_origin")
                         .and_then(|slot| match args.get(slot) {
-                            Some(TyArg::Origin(mojito_types::origin::Origin::Param(raw))) => {
+                            Some(TyArg::Origin(mojito_types::origin::Origin::Param(raw), ..)) => {
                                 Some(*raw)
                             }
                             _ => None,
@@ -3995,7 +3995,7 @@ impl Checker {
                 && !argument.leaves_open(decl)
                 && !matches!(
                     argument,
-                    TyArg::Origin(mojito_types::origin::Origin::Unbound)
+                    TyArg::Origin(mojito_types::origin::Origin::Unbound, ..)
                 )
             {
                 slot.clone_from(argument);
@@ -5758,7 +5758,7 @@ impl Checker {
                             .flatten()
                             .and_then(|source| bound_origin(&source))
                     })
-                    .map(TyArg::Origin),
+                    .map(|origin| TyArg::origin_for(decl, origin)),
                 _ if decl.is_origin_mutability_binder(decls) => {
                     let origin = bound_origin(&ParamDecl::governing_origin(decls, decl.id())?)?;
                     Some(TyArg::expr(
@@ -6446,7 +6446,7 @@ impl Checker {
                     arguments.iter().any(|argument| {
                         matches!(
                             argument,
-                            TyArg::Origin(mojito_types::origin::Origin::Param(_))
+                            TyArg::Origin(mojito_types::origin::Origin::Param(_), ..)
                         )
                     })
                 }
@@ -7025,12 +7025,12 @@ pub(super) fn refinement_admits(
                 || defined == argument
                 || matches!(
                     argument,
-                    TyArg::Origin(mojito_types::origin::Origin::Unbound)
+                    TyArg::Origin(mojito_types::origin::Origin::Unbound, ..)
                 )
                 || argument == binder
                 || argument.is_unsolved()
                 || mentioned_binder(defined, own).is_some()
-                || matches!(defined, TyArg::Origin(origin)
+                || matches!(defined, TyArg::Origin(origin, ..)
                     if names_own_origin_binder(origin, own_origins))
         })
 }
@@ -7094,7 +7094,7 @@ fn mentioned_binder<'d>(argument: &TyArg, decls: &'d [ParamDecl]) -> Option<&'d 
             found.get()
         }
         TyArg::Val(_) => in_value(argument),
-        TyArg::Origin(_) => None,
+        TyArg::Origin(..) => None,
     }
 }
 
@@ -7702,7 +7702,7 @@ impl Checker {
                     }
                     let resolved = self.resolve_param_arg(element, argument)?;
                     attributes.bind(slots[index], position, resolved.bracket_attribute(argument));
-                    if matches!(resolved.value, TyArg::Origin(_)) {
+                    if matches!(resolved.value, TyArg::Origin(..)) {
                         return Err(TypeError::Unsupported(
                             "an origin argument cannot bind a type or value parameter".to_string(),
                         ));
@@ -8052,7 +8052,7 @@ fn bind_instance_origins(
         return;
     };
     let origins = arguments.iter().filter_map(|argument| match argument {
-        TyArg::Origin(origin) => Some(origin),
+        TyArg::Origin(origin, ..) => Some(origin),
         _ => None,
     });
     for (tail, ((id, _), origin)) in info.origin_decls().zip(origins).enumerate() {

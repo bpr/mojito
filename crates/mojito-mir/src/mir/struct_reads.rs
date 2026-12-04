@@ -503,7 +503,7 @@ fn names(part: &TyArg, decl: &ParamDecl) -> bool {
             &TyKind::Struct(SymbolRef::new(String::new()), vec![part.clone()]).into(),
             &binder,
         ),
-        TyArg::Origin(_) => false,
+        TyArg::Origin(..) => false,
     }
 }
 

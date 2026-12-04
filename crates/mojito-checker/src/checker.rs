@@ -1714,7 +1714,7 @@ impl Checker {
             && to_args.iter().any(|argument| {
                 matches!(
                     argument,
-                    TyArg::Origin(mojito_types::origin::Origin::Unbound)
+                    TyArg::Origin(mojito_types::origin::Origin::Unbound, ..)
                 )
             })
         {
@@ -2260,8 +2260,8 @@ impl Checker {
             .zip(target.iter())
             .map(|((defined, binder), argument)| match defined {
                 _ if defined == binder => argument.clone(),
-                TyArg::Origin(origin) => {
-                    TyArg::Origin(origins::substitute_origin_params(origin.clone(), &|id| {
+                TyArg::Origin(origin, ..) => {
+                    defined.with_origin(origins::substitute_origin_params(origin.clone(), &|id| {
                         origins.tail(id)
                     }))
                 }
@@ -2318,7 +2318,7 @@ impl Checker {
             .enumerate()
             .all(
                 |(index, ((defined, binder), argument))| match (defined, argument) {
-                    (TyArg::Origin(origin), TyArg::Origin(target)) if defined != binder => {
+                    (TyArg::Origin(origin, ..), TyArg::Origin(target, ..)) if defined != binder => {
                         let solved = origins::substitute_origin_params(origin.clone(), &|id| {
                             origins.tail(id)
                         });
@@ -3920,8 +3920,8 @@ fn instance_with_origin(
         .map(|(decl, argument)| match (decl, argument) {
             (
                 ParamDecl::Origin { origin: slot, .. },
-                TyArg::Origin(mojito_types::origin::Origin::Unbound),
-            ) if *slot == id => TyArg::Origin(origin.clone()),
+                TyArg::Origin(mojito_types::origin::Origin::Unbound, ..),
+            ) if *slot == id => TyArg::origin_for(decl, origin.clone()),
             (_, argument) if argument.is_unsolved() && governing == Some(decl.id()) => {
                 TyArg::expr(mutability(decl))
             }

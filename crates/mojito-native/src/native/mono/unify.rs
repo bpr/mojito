@@ -372,7 +372,7 @@ pub(super) fn bind_ty_args(
             .iter()
             .filter_map(|argument| match argument {
                 TyArg::Ty(ty) => Some(Ok(ty.clone())),
-                TyArg::Origin(_) => None,
+                TyArg::Origin(..) => None,
                 TyArg::Val(_) => Some(Err(format!(
                     "argument for `{}` has the wrong parameter kind",
                     decl.name()
@@ -431,7 +431,7 @@ pub(super) fn bind_ty_args(
             (ParamDecl::Value { .. }, arg) if arg.is_value() => {
                 bind_value(&decl.binder(), arg, bindings)?;
             }
-            (_, TyArg::Origin(_)) => {}
+            (_, TyArg::Origin(..)) => {}
             _ => {
                 return Err(format!(
                     "argument for `{}` has the wrong parameter kind",

@@ -200,7 +200,7 @@ pub(super) fn types_compatible(found: &Ty, expected: &Ty) -> bool {
         let binding = |arguments: &'_ [TyArg]| {
             arguments
                 .iter()
-                .filter(|argument| !matches!(argument, TyArg::Origin(_)))
+                .filter(|argument| !matches!(argument, TyArg::Origin(..)))
                 .cloned()
                 .collect::<Vec<_>>()
         };
@@ -304,7 +304,7 @@ fn erased_struct_agrees(found: &Ty, expected: &Ty) -> bool {
     let erased = TyArg::is_removed;
     let kept = |args: &'_ [TyArg]| -> Vec<TyArg> {
         args.iter()
-            .filter(|arg| !matches!(arg, TyArg::Origin(_)))
+            .filter(|arg| !matches!(arg, TyArg::Origin(..)))
             .cloned()
             .collect()
     };
@@ -393,7 +393,9 @@ pub(super) fn contains_runtime_pack(ty: &Ty) -> bool {
         struct_ty if let Some((_, arguments)) = struct_ty.as_non_simd_struct() => {
             arguments.iter().any(|argument| match argument {
                 mojito_types::types::TyArg::Ty(inner) => contains_runtime_pack(inner),
-                mojito_types::types::TyArg::Val(_) | mojito_types::types::TyArg::Origin(_) => false,
+                mojito_types::types::TyArg::Val(_) | mojito_types::types::TyArg::Origin(..) => {
+                    false
+                }
             })
         }
         TyKind::Assoc { base, .. } => contains_runtime_pack(base),
@@ -759,7 +761,7 @@ pub(super) fn contains_type_param(ty: &Ty) -> bool {
                 argument @ mojito_types::types::TyArg::Val(_) => argument
                     .as_type_value()
                     .map_or_else(|| argument.as_residual().is_some(), contains_type_param),
-                mojito_types::types::TyArg::Origin(_) => false,
+                mojito_types::types::TyArg::Origin(..) => false,
             })
         }
         TyKind::Func(_) | TyKind::GenericFunc(_) => ty
@@ -824,7 +826,7 @@ fn instantiate_checked_argument(
             mojito_types::types::replace_argument_parameters(&context, argument, &bindings)
                 .map_err(|error| error.to_string())
         }
-        TyArg::Origin(origin) => Ok(TyArg::Origin(origin.clone())),
+        TyArg::Origin(origin, ..) => Ok(TyArg::origin(origin.clone())),
     }
 }
 

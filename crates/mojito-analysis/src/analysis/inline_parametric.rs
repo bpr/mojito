@@ -4810,7 +4810,7 @@ fn owner_binder_arguments<'a>(
 fn without_origins(arguments: &[TyArg]) -> impl Iterator<Item = &TyArg> {
     arguments
         .iter()
-        .filter(|argument| !matches!(argument, TyArg::Origin(_)))
+        .filter(|argument| !matches!(argument, TyArg::Origin(..)))
 }
 
 /// What a callable value binder's argument register holds.
@@ -4844,7 +4844,7 @@ impl Arguments<'_> {
             .filter(
                 |(index, argument)| match decls.get(*index).filter(|_| whole) {
                     Some(decl) => decl.is_argument_binder(decls),
-                    None => !matches!(argument, TyArg::Origin(_)),
+                    None => !matches!(argument, TyArg::Origin(..)),
                 },
             )
             .map(|(_, argument)| argument)

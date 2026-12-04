@@ -1844,7 +1844,7 @@ pub fn source_expr(ty: &Ty, span: Span) -> Option<Expr> {
                         // An origin tail entry has no source spelling of its
                         // own; upstream's `_` placeholder leaves the slot to
                         // inference at the materialized spelling's use.
-                        TyArg::Origin(_) => Expr::new(ExprKind::Identifier("_".to_string()), span),
+                        TyArg::Origin(..) => Expr::new(ExprKind::Identifier("_".to_string()), span),
                     }))
                 })
                 .collect::<Option<Vec<_>>>()?;

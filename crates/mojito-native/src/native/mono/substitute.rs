@@ -397,7 +397,7 @@ pub(super) fn substitute_ty(ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoErro
                 .iter()
                 .filter_map(|arg| match arg {
                     TyArg::Ty(ty) => Some(Some(InstanceArg::Ty(ty.clone()))),
-                    TyArg::Origin(_) => None,
+                    TyArg::Origin(..) => None,
                     value @ TyArg::Val(_) => Some(argument_binding(value).map(InstanceArg::Value)),
                 })
                 .collect::<Option<Vec<_>>>();
@@ -795,7 +795,7 @@ pub(super) fn substitute_arg(arg: &TyArg, bindings: &Bindings) -> Result<TyArg, 
         // upstream keeps an instance's origin parameters unspecialized, and
         // the bindings carry none ([`Bindings::erase_origins`]). Only a
         // cast's mutability, a value, closes.
-        TyArg::Origin(origin) => TyArg::Origin(closed_cast_origin(origin, bindings)?),
+        TyArg::Origin(origin, kind) => TyArg::Origin(closed_cast_origin(origin, bindings)?, *kind),
     })
 }
 
@@ -991,7 +991,7 @@ fn erases_whole(arg: &TyArg, bindings: &Bindings) -> bool {
                 .iter()
                 .any(|binder| mojito_types::types::names_binder(&holder, binder))
         }
-        TyArg::Origin(_) => false,
+        TyArg::Origin(..) => false,
     }
 }
 

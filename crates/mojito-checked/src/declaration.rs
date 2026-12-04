@@ -345,7 +345,7 @@ impl StructDeclaration {
                 .filter(|member| member.params.len() == args.len())?;
             for (param, arg) in member.params.iter().zip(args) {
                 match (param, arg) {
-                    (AssociatedParameter::Origin(id), TyArg::Origin(origin)) => {
+                    (AssociatedParameter::Origin(id), TyArg::Origin(origin, ..)) => {
                         origins.insert(id.0, origin.clone());
                     }
                     (AssociatedParameter::Type(binder), TyArg::Ty(ty)) => {
@@ -397,7 +397,7 @@ impl StructDeclaration {
             .count();
         let spelled = arguments
             .iter()
-            .filter(|argument| !matches!(argument, TyArg::Origin(_)))
+            .filter(|argument| !matches!(argument, TyArg::Origin(..)))
             .count();
         if bound != self.argument_binders().count() || pairs.len() != spelled {
             return None;
@@ -1147,7 +1147,7 @@ mod tests {
     use mojito_types::types::TyKind;
 
     fn over(name: &str, origin: Origin) -> Ty {
-        TyKind::Struct(SymbolRef::new(name), vec![TyArg::Origin(origin)]).into()
+        TyKind::Struct(SymbolRef::new(name), vec![TyArg::origin(origin)]).into()
     }
 
     fn declaration(
@@ -1214,7 +1214,7 @@ mod tests {
     /// The whole application `IteratorType[mutable, origin]` of [`bag`]'s
     /// member.
     fn applied(mutable: bool, origin: Origin) -> [TyArg; 2] {
-        [TyArg::value(CtValue::Bool(mutable)), TyArg::Origin(origin)]
+        [TyArg::value(CtValue::Bool(mutable)), TyArg::origin(origin)]
     }
 
     /// `BagIter[iterable_mut, origin]`, its `mut=` slot reading the
@@ -1227,7 +1227,7 @@ mod tests {
         );
         TyKind::Struct(
             SymbolRef::new("BagIter"),
-            vec![TyArg::expr(read), TyArg::Origin(origin)],
+            vec![TyArg::expr(read), TyArg::origin(origin)],
         )
         .into()
     }
@@ -1238,7 +1238,7 @@ mod tests {
             vec![OriginParamId(1)],
             over("BagIter", Origin::Param(OriginParamId(1))),
         );
-        let instance = [TyArg::Origin(Origin::Static)];
+        let instance = [TyArg::origin(Origin::Static)];
         let member = applied(false, Origin::Unbound);
         assert_eq!(
             bag.associated_type(&instance, "IteratorType", &member),
@@ -1252,7 +1252,7 @@ mod tests {
             vec![OriginParamId(1)],
             over("Bag", Origin::Param(OriginParamId(1))),
         );
-        let instance = [TyArg::Origin(Origin::Static)];
+        let instance = [TyArg::origin(Origin::Static)];
         let member = applied(false, Origin::Static);
         assert_eq!(
             walk.associated_type(&instance, "IteratorType", &member),
@@ -1373,13 +1373,13 @@ mod tests {
             vec![OriginParamId(1)],
             bag_iter(Origin::Param(OriginParamId(2))),
         );
-        let instance = [TyArg::Origin(Origin::Static)];
+        let instance = [TyArg::origin(Origin::Static)];
         let closed = |mutable| {
             TyKind::Struct(
                 SymbolRef::new("BagIter"),
                 vec![
                     TyArg::value(CtValue::Bool(mutable)),
-                    TyArg::Origin(Origin::Static),
+                    TyArg::origin(Origin::Static),
                 ],
             )
             .into()
@@ -1399,18 +1399,18 @@ mod tests {
             bag.associated_type(
                 &instance,
                 "IteratorType",
-                &[deferred.clone(), TyArg::Origin(Origin::Unbound)]
+                &[deferred.clone(), TyArg::origin(Origin::Unbound)]
             ),
             Some(
                 TyKind::Struct(
                     SymbolRef::new("BagIter"),
-                    vec![deferred, TyArg::Origin(Origin::Unbound)],
+                    vec![deferred, TyArg::origin(Origin::Unbound)],
                 )
                 .into()
             ),
         );
         assert_eq!(
-            bag.associated_type(&instance, "IteratorType", &[TyArg::Origin(Origin::Static)]),
+            bag.associated_type(&instance, "IteratorType", &[TyArg::origin(Origin::Static)]),
             None,
         );
     }
@@ -1443,7 +1443,7 @@ mod tests {
             vec![OriginParamId(1)],
             over("BagIter", Origin::Param(OriginParamId(1))),
         );
-        let own = [TyArg::Origin(Origin::Param(OriginParamId(1)))];
+        let own = [TyArg::origin(Origin::Param(OriginParamId(1)))];
         let member = applied(false, Origin::Static);
         assert_eq!(
             bag.associated_type(&own, "IteratorType", &member),

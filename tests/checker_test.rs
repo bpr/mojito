@@ -4159,7 +4159,7 @@ fn value_shaped_origin_argument_is_an_attribute() {
             [arguments] if matches!(
                 arguments.as_slice(),
                 [mojito::checked::CheckedParamArg::Attribute {
-                    value: Some(mojito::types::TyArg::Origin(_)),
+                    value: Some(mojito::types::TyArg::Origin(..)),
                     ..
                 }]
             )
@@ -4237,7 +4237,7 @@ fn explicit_origin_argument_binds_its_binders_declared_slot() {
                             matches!(
                                 argument,
                                 mojito::checked::CheckedParamArg::Attribute {
-                                    value: Some(mojito::types::TyArg::Origin(_)),
+                                    value: Some(mojito::types::TyArg::Origin(..)),
                                     ..
                                 }
                             )
@@ -6847,7 +6847,7 @@ fn borrowed_loop_element_reference_names_the_source_place() {
         assert!(
             !arguments.iter().any(|argument| matches!(
                 argument,
-                mojito::TyArg::Origin(origin)
+                mojito::TyArg::Origin(origin, ..)
                     if matches!(origin.uncast().projection_base(), Origin::Param(_) | Origin::SelfParam)
             )),
             "{owner}: iterator {}",
