@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `_ = next(it)` over a `List` iterator in a raising function runs, as at
+  the pin, rather than failing elaboration with "read before the error
+  region decides it is defined": where the inlined `next`'s error region is
+  its break carrying the call's flag, the read and copy of `__next__`'s
+  reference result take a normal arm of their own, an `if` on the flag,
+  so they run only once the call returns (R2838).
 - A method's `ref[o, a] self` receiver is a `ref` binding in its clause's
   address space, so `Pointer(to=self)` returned as `Pointer[W, o,
   address_space=a]` checks, as at the pin. `remove-unused-params` aligns a

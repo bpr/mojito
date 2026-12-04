@@ -1028,6 +1028,15 @@ fn user_iterator_protocol() {
 }
 
 #[test]
+fn discarded_next_over_a_reference_yielding_iterator_reads_on_the_normal_path() {
+    // `next` inlines into `main`, and its discarded result leaves the
+    // error region as the inlined body's break carrying the flag; the copy
+    // of `__next__`'s reference result runs only once the call returns.
+    let src = "def main() raises:\n    var xs: List[Int] = [1, 2, 3]\n    var it = xs.__iter__()\n    _ = next(it)\n    print(\"x\")\n    for _ in range(3):\n        try:\n            _ = next(it)\n            print(\"got\")\n        except:\n            print(\"stop\")\n";
+    assert_eq!(parity(src), "x\ngot\ngot\nstop\n");
+}
+
+#[test]
 fn borrowed_list_iteration_observes_element_replacement_without_copying() {
     let source = include_str!("../conformance/fixtures/borrowed_iteration_mutation.mojo");
     assert_eq!(

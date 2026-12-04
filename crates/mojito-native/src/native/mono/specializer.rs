@@ -4258,8 +4258,13 @@ impl<'a> Specializer<'a> {
         // call's result defined, and precedes any prelude of the
         // instruction after it. A region that hands the result on, an
         // inlined raising body's yielding the value its call returned,
-        // reads it in its normal arm, which the postlude opens instead.
-        for (index, postlude) in postludes.into_iter().rev() {
+        // reads it in its normal arm, which the postlude opens instead. A
+        // region the block's terminator carries, a discarded result's
+        // inlined raising body breaking with the flag, has no normal arm to
+        // open, so the postlude takes one of its own after the call, as the
+        // body of upstream's witness thunk decides its call's result before
+        // reading it.
+        for (index, mut postlude) in postludes.into_iter().rev() {
             let flag = block.instrs[index].raise_edge().map(|raises| raises.flag);
             let region = flag.and_then(|flag| {
                 block.instrs[index + 1..]
@@ -4274,6 +4279,15 @@ impl<'a> Specializer<'a> {
             {
                 orelse.instrs.splice(0..0, postlude);
                 continue;
+            }
+            if region.is_none()
+                && let Some(flag) = flag
+                && mojito_mir::mir::terminator_regs(&block.term).contains(&flag)
+                && postlude_result(&postlude).is_none_or(|result| {
+                    !mojito_mir::mir::terminator_regs(&block.term).contains(&result)
+                })
+            {
+                postlude = vec![normal_arm(flag, postlude)];
             }
             let at = region.map_or(index + 1, |region| region + 1);
             let position = preludes.partition_point(|(prelude, _)| *prelude < at);
@@ -5598,6 +5612,25 @@ fn postlude_result(postlude: &[MirInstr]) -> Option<Reg> {
         MirInstr::CopyValue { dest, .. } => Some(*dest),
         _ => None,
     })
+}
+
+/// An `if` on a raising call's `flag` whose normal arm runs `instrs`,
+/// the call's result decided defined there.
+fn normal_arm(flag: Reg, instrs: Vec<MirInstr>) -> MirInstr {
+    let arm = |instrs| {
+        Box::new(MirBlock {
+            instrs,
+            term: mojito_mir::mir::MirTerm::Yield(Vec::new()),
+        })
+    };
+    MirInstr::If {
+        results: Vec::new(),
+        cond: flag,
+        then: arm(Vec::new()),
+        elifs: Vec::new(),
+        else_args: Vec::new(),
+        orelse: arm(instrs),
+    }
 }
 
 /// Whether `block`, at any depth, reads `register`.
