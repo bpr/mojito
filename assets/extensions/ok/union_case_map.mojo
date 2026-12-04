@@ -13,6 +13,6 @@ def describe(token: Token) -> String:
 
 def main() raises:
     var tokens = List[Token]()
-    for token in map[Token.integer]([1, 2, 3]):
+    for token in map([1, 2, 3], Token.integer):
         tokens.append(token.copy())
     print(len(tokens), describe(tokens[2]))

@@ -1451,14 +1451,18 @@ impl Checker {
             // `Deinitable` (conditionally, as `Optional`/`List` do), which
             // discharges the field's destructibility to that declaration.
             // A `Tuple` spreading a pack is `Deinitable` only where every
-            // element is, so the pack's bound must prove it too.
+            // element is, so the pack's bound must prove it too. A callable
+            // binder's closure storage destroys as upstream's does.
             if !declaration.name.contains('$')
                 && !trait_entry_names(declaration.conforms).any(|tr| tr == "Deinitable")
             {
                 let undestroyable = match ty.kind() {
-                    TyKind::Param { binder, bounds, .. }
-                        if !self.bounds_prove_deinitable(bounds) =>
-                    {
+                    TyKind::Param {
+                        binder,
+                        bounds,
+                        callable_bound: None,
+                        ..
+                    } if !self.bounds_prove_deinitable(bounds) => {
                         Some(binder.name.trim_start_matches('*').to_string())
                     }
                     struct_ty
@@ -2861,9 +2865,9 @@ impl Checker {
             CtValue::Generator(generator) => Some(generator.ty()),
             // A function symbol holds no signature: a bare one has the type
             // of the module function or static it names, so a slot's open
-            // binders solve from it (`map[inc]`, `map[S.triple]` bind
-            // `ResultType`), and any other the callable type of the slot
-            // it binds.
+            // binders solve from it (`[inc]` or `[S.triple]` at `f: def(var
+            // Int) thin -> R` binds `R`), and any other the callable type of
+            // the slot it binds.
             CtValue::FuncSymbol(function) => function
                 .is_bare()
                 .then(|| self.function_symbol_signature(&function.symbol))

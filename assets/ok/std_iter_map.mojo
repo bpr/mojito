@@ -1,4 +1,4 @@
-# `map[function](iterable)`: upstream's lazy `_MapIterator`, borrowing an
+# `map(iterable, function)`: upstream's lazy `_MapIterator`, borrowing an
 # lvalue source and consuming a temporary one, over a function and a static
 # method.
 struct Scale:
@@ -13,10 +13,10 @@ def inc(var x: Int) -> Int:
 
 def main() raises:
     var l = [1, 2, 3]
-    for e in map[inc](l):
+    for e in map(l, inc):
         print(e)
-    var m = map[Scale.triple](l)
+    var m = map(l, Scale.triple)
     print(m.bounds()[0], next(m), next(m))
-    for e in map[inc]([10, 20]):
+    for e in map([10, 20], inc):
         print(e)
     print(len(l))

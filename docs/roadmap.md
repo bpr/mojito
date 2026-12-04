@@ -1388,13 +1388,13 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
 - [ ] **R2094 A loan named only inside a type argument does not follow a
   move or copy of its holder**
 
-  `var m = map[inc](l)` then `for e in m^:` (or `m.copy()`, or a `for`
-  over `map[inc](l)` itself), with no later use of `l`, frees `l` before
+  `var m = map(l, inc)` then `for e in m^:` (or `m.copy()`, or a `for`
+  over `map(l, inc)` itself), with no later use of `l`, frees `l` before
   the loop reads it: the VM stops with "invalid reference projection
   Field("data") on <moved>", natively "use after Pointer deallocation",
   where the pin keeps `l` alive and prints `2 3 4`.
   - `m`'s type is `_MapIterator[Int, _ArrayIter[Int, origin_of(l)],
-    inc]`: the loan on `l` is spelled by an origin nested in a type
+    F]`, `F` the type `inc` inflates to: the loan on `l` is spelled by an origin nested in a type
     argument, not by `_MapIterator`'s own origin tail, a reference, or a
     pointer.
   - The call's transfer keeps `l` alive while `m` itself is read
@@ -1407,9 +1407,9 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     declaration (an origin parameter, a reference or pointer field), so it
     misses an origin carried by a type argument the same way
     (`docs/architecture.md`, borrowed iteration).
-  - Probe: `for e in map[inc](l): print(e)` with no later use of `l`.
-  - Probe: `var m = map[inc](l); var c = m.copy(); print(next(c))`.
-  - Probe: `for e in map[S.inc](l)` over a `@staticmethod`, the same way.
+  - Probe: `for e in map(l, inc): print(e)` with no later use of `l`.
+  - Probe: `var m = map(l, inc); var c = m.copy(); print(next(c))`.
+  - Probe: `for e in map(l, S.inc)` over a `@staticmethod`, the same way.
   - Found while landing R1411 (2026-11-10).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -3239,7 +3239,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     allows.
   - `loop_site_protocol` already takes `__iter__(var self)` for a
     temporary whose borrowed `__iter__` does not apply (`for e in
-    map[f]([1, 2])`); the ranking where both apply is what remains.
+    map([1, 2], f)`); the ranking where both apply is what remains.
   - Ordinary methods overloaded on their receiver convention are rejected
     instead ("'get' is already declared in this scope"), where the pin
     runs `Bag(1).get()` through `get(var self)` and `b.get()` through
@@ -7325,25 +7325,6 @@ for it, and an entry that waits on another names it. Five divergences are
 retained on purpose and re-probed rather than fixed; they are listed in
 [`docs/non-goals.md`](non-goals.md).
 
-- [ ] **R2810 The bundled `map` takes its function as a compile-time
-  parameter, where the pin's takes it as a run-time argument**
-
-  `map[inc](l)` runs in Mojito, where the pin (`1.3.0.dev2026111316`)
-  rejects it with "no matching function in call to 'map'".
-  - Upstream's `map(iterable, function)` takes `var function: Function`
-    over a `Function: def(var ...Element) -> ResultType` binder, and
-    `_MapIterator[Function]` stores it in a `_function` field.
-  - The bundled `map` and `_MapIterator` (`stdlib/std/iter.mojo`) still
-    declare the previous pin's `function: def(...) thin -> ResultType`
-    value parameter.
-  - Respell both as upstream declares them, then respell
-    `assets/ok/std_iter_map.mojo` as `map(l, inc)` and delete its row
-    from `conformance/assets-mojo-rejects.tsv`.
-  - Probe: `assets/ok/std_iter_map.mojo` at the pin.
-  - Found while landing R2798 (2026-12-02).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2834 Assigning a call's result through a `mut` reference runs the
   call before destroying the old value, where the pin destroys it first**
 
@@ -9712,9 +9693,12 @@ retained on purpose and re-probed rather than fixed; they are listed in
   - Workaround: `ParamContext::typed_value_argument` keeps a value
     argument's declared type only when it is closed. On landing, drop its
     `meta.is_symbolic()` arm.
-  - Probe: `assets/ok/std_iter_map.mojo`. Without that arm, `emit-mir`
-    prints `main`'s `_MapIterator[…, inc]` with `inc` typed by `map`'s own
-    `IterableType` and `ResultType` binders.
+  - Probe: the previous pin's `map[function](iterable)` and its
+    `_MapIterator[function]`, declared in a user module over a `function:
+    def(var IterableType.IteratorType[origin].Element) thin -> ResultType`
+    value parameter and called as `map[inc](l)`. Without that arm,
+    `emit-mir` prints `main`'s `_MapIterator[…, inc]` with `inc` typed by
+    `map`'s own `IterableType` and `ResultType` binders.
   - Found while landing R2769 (2026-12-03).
   - Depends on nothing.
   - Model: Fable, Not Planned.

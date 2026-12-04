@@ -1950,6 +1950,9 @@ impl Checker {
             let contract =
                 mojito_types::types::replace_parameters(&context, &contract, &bindings, 0)
                     .unwrap_or(contract);
+            // A member read the substitution closed (`InnerIteratorType.
+            // Element` at `_ListIter[Int, o]`) is the type it reads.
+            let contract = self.resolve_assoc_ty(&contract);
             let Some(actual_contract) = self.declared_callable_contract(actual) else {
                 return Err(TypeError::TraitNotSatisfied {
                     param: name.clone(),

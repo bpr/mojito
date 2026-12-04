@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The bundled `map` is the pin's `map(iterable, function)`: the function
+  is a run-time argument typed by a callable binder `Function: def(var
+  ...Element) -> ResultType`, and `_MapIterator[Function]` stores it in a
+  `_function` field. `map(l, inc)` runs, where it failed "no matching
+  function", and `map[inc](l)` is rejected, as at the pin (R2810). A
+  struct application now solves its infer-only parameters from the
+  contract of a callable binder its bracket binds, and a struct field
+  typed by a callable binder is destructible, as upstream's closure
+  storage is.
 - `p.unsafe_origin_cast[t]()` and every method binder typed
   `Origin[mut=Self.mut]` take an origin of the receiver's own `mut`, as at
   the pin: on a `Pointer[Int, MutUntrackedOrigin]`, a target `o` of `def

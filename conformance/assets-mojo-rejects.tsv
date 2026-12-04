@@ -48,7 +48,6 @@ assets/ok/if_case_and_while_case.mojo	upstream-regression	error: use of uninitia
 assets/ok/if_case_mixed_with_boolean_elif.mojo	upstream-regression	error: use of uninitialized value '(pattern child)'
 assets/ok/layout_allocation.mojo	layout-alignment	error: no matching function in initialization
 assets/ok/match_struct_and_initializer_patterns.mojo	upstream-regression	error: use of uninitialized value '(pattern child)'
-assets/ok/std_iter_map.mojo	ledgered	error: no matching function in call to 'map'
 assets/ok/std_plugin_hooks.mojo	ledgered	error: parameter 'op' has '_UnaryMathOp' type, but value has type 'StringLiteral["sqrt"]'
 assets/ok/template_method_binder_construction.mojo	hasher-protocol	error: invalid call to '__init__': no candidates found
 assets/ok/template_method_simd_leaf.mojo	hasher-protocol	error: 'FoldHasher' does not implement all requirements for 'Hasher'

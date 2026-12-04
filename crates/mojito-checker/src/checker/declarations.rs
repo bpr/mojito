@@ -7586,6 +7586,26 @@ impl Checker {
                 .map(|(_, (decl, _))| decl),
             &mut value_solutions,
         );
+        // A callable binder the bracket binds (`_MapIterator[Function]`)
+        // solves the binders its contract names from the bound type's own
+        // contract, as one an argument binds does.
+        for (index, (decl, arguments)) in decls.iter().zip(&bound).enumerate() {
+            if let (
+                ParamDecl::Type {
+                    id,
+                    callable_bound: Some(_),
+                    variadic: false,
+                    ..
+                },
+                [(position, _)],
+            ) = (decl, arguments.as_slice())
+                && let Some(TyArg::Ty(ty)) = explicit
+                    .resolved(slots[index], *position)
+                    .map(|resolved| resolved.value)
+            {
+                subst.entry(id.clone()).or_insert(ty);
+            }
+        }
         unify_through_callable_bounds(self, decls, &mut subst)?;
         self.solve_binders_from_values(decls, &mut subst, |index, declared| {
             self.bound_value_ty(&bound[index], declared)

@@ -85,17 +85,22 @@ def next[
     return iterator.__next__()
 
 
-# `map[function](iterable)`: a lazy iterator applying `function` to each
-# element of `iterable`, as upstream's `_MapIterator`.
+# `map(iterable, function)`: a lazy iterator applying `function` to each
+# element of `iterable`, as upstream's `_MapIterator`, which stores the
+# function value it was given.
 @fieldwise_init
 struct _MapIterator[
     OutputType: Copyable,
     InnerIteratorType: Iterator,
     //,
-    function: def(var InnerIteratorType.Element) thin -> OutputType,
+    Function: def(var InnerIteratorType.Element) -> OutputType,
 ](
-    Copyable where conforms_to(InnerIteratorType, Copyable),
-    Iterable where conforms_to(InnerIteratorType, Copyable),
+    Copyable where conforms_to(InnerIteratorType, Copyable) and conforms_to(
+        Function, Copyable
+    ),
+    Iterable where conforms_to(InnerIteratorType, Copyable) and conforms_to(
+        Function, Copyable
+    ),
     IterableOwned,
     Iterator,
 ):
@@ -106,12 +111,13 @@ struct _MapIterator[
     comptime IteratorOwnedType: Iterator = Self
 
     var _inner: Self.InnerIteratorType
+    var _function: Self.Function
 
     def __iter__(
         ref self,
     ) -> Self.IteratorType[origin_of(self)] where conforms_to(
         Self.InnerIteratorType, Copyable
-    ):
+    ) and conforms_to(Self.Function, Copyable):
         return self.copy()
 
     @inline(.always)
@@ -119,7 +125,7 @@ struct _MapIterator[
         return self^
 
     def __next__(mut self) raises StopIteration -> Self.Element:
-        return Self.function(next(self._inner))
+        return self._function(next(self._inner))
 
     def bounds(self) -> Tuple[Int, Optional[Int]]:
         return self._inner.bounds()
@@ -131,12 +137,13 @@ def map[
     IterableType: Iterable,
     ResultType: Copyable,
     //,
-    function: def(
-        var IterableType.IteratorType[origin].Element
-    ) thin -> ResultType,
-](ref[origin] iterable: IterableType) -> _MapIterator[function]:
+    Function: def(var IterableType.IteratorType[origin].Element) -> ResultType,
+](ref[origin] iterable: IterableType, var function: Function) -> _MapIterator[
+    Function
+]:
     return {
-        rebind_var[_MapIterator[function].InnerIteratorType](iter(iterable))
+        rebind_var[_MapIterator[Function].InnerIteratorType](iter(iterable)),
+        function^,
     }
 
 
@@ -145,10 +152,6 @@ def map[
     IterableType: IterableOwned,
     ResultType: Copyable,
     //,
-    function: def(
-        var IterableType.IteratorOwnedType.Element
-    ) thin -> ResultType,
-](var iterable: IterableType) -> _MapIterator[function]:
-    return {
-        rebind_var[_MapIterator[function].InnerIteratorType](iter(iterable^))
-    }
+    Function: def(var IterableType.IteratorOwnedType.Element) -> ResultType,
+](var iterable: IterableType, var function: Function) -> _MapIterator[Function]:
+    return {iter(iterable^), function^}

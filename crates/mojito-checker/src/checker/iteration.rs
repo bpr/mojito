@@ -92,7 +92,7 @@ impl Checker {
         let (mut yielded_ty, mut protocol) =
             match self.iteration_protocol(iter_ty, Some(iter), mode, &mut raises) {
                 // A temporary takes `__iter__(var self)` where no borrowed
-                // `__iter__` applies (`for x in map[f]([1, 2])`), as the pin's
+                // `__iter__` applies (`for x in map([1, 2], f)`), as the pin's
                 // ordinary `__iter__` call on an rvalue resolves it.
                 Err(error)
                     if source.is_none()
