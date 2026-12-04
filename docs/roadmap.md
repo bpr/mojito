@@ -115,35 +115,6 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2808 A struct instance over a pointer at a function's origin
-  binder is spelled two ways, so concrete MIR fails to verify**
-
-  `var q = List[Pointer[Int, o]]()` in `def k[m: Bool, //, o:
-  Origin[mut=m]](ref[o] x: Int)` stops at the post-elaboration verifier,
-  where the pin prints `1` after `q.append(Pointer(to=x))`.
-  - The caller's slot is `List$mono$TPointer$Int[Pointer[Int, origin#1]]`:
-    the binder kept, the nested pointer's `mut` slot erased.
-  - The constructor's result is
-    `List$mono$TPointer$Vfalse$Int[Pointer[Int, ImmStaticOrigin]]`: the
-    callee instance's `T` binding with its origin erased
-    (`Bindings::erase_origins`, `mono.rs`) and `mut` closed `false`.
-  - Lever: settle which spelling an instance keys by when a type argument
-    names the caller's origin binder, and spell the caller's register
-    types that way too. R2167 asks the same question for a pointer an
-    `ImmStaticOrigin` decides.
-  - Probe: the line above, and the same with a bare `o: Origin`.
-  - Probe: `var q: Optional[Pointer[Int, o]] = None` in `def k[o:
-    Origin](ref[o] x: Int)`, and over `Pointer[Int, origin_of(x.a)]` in
-    `def g(ref x: S)` or under a declared `ref[xo] x: S`, each with
-    `print(q.__bool__())`. The pin prints `False`.
-  - The pin rejects the same `Optional` over
-    `origin_of(x)._get_owned_interior["e"]` in `def f(ref x: Int)` with
-    "use of a never-initialized interior reference", so that is no pass
-    target.
-  - Found while landing R2499 (2026-12-02).
-  - Depends on nothing.
-  - Model: Fable, Not Planned.
-
 - [ ] **R2822 The check marks an unsolved `mut=` slot with its binder's
   own reference, the same node as that binder's read**
 

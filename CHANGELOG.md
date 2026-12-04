@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A container whose type argument is a pointer at a function's origin
+  binder (`List[Pointer[Int, o]]`, `Optional[Pointer[Int, origin_of(x.a)]]`
+  under `ref[o] x`) elaborates and runs on both backends, as at the pin: its
+  instance keys by the pointer's closed mutability, so the caller's slot and
+  the constructor's result name one instance. A new fixture pins every
+  shape (R2808).
 - With the pre-elaboration pipeline off, two instances whose type argument
   is one `ref M` at two mutabilities no longer collide on one symbol: an
   instance symbol spells a reference argument's closed mutability
