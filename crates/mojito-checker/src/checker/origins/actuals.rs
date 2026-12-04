@@ -152,6 +152,16 @@ impl Checker {
             return self.reference_actual(&spelled);
         }
         if let Some(mut reference) = self.infer_reference_value(expr) {
+            // A reference-returning call's result is at the origin its
+            // signature names, whatever its arguments carry.
+            if matches!(
+                expr.kind,
+                ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Invoke { .. }
+            ) && self.has_fact(&expr.source_span(), |facts| {
+                facts.reference_result.is_some()
+            }) {
+                return Ok(reference);
+            }
             let retained = self.aggregate_origins(expr);
             if !retained.is_empty() {
                 reference.origin = Origin::union(retained);

@@ -2787,27 +2787,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2805 A `ref` binding over a call result names its pointer
-  argument's interior instead of the result's**
-
-  `ref r = g["other", origin_of(l)](l.unsafe_ptr())` over `def g[name:
-  StringLiteral, o: Origin](p: Pointer[Int, _]) ->
-  ref[o._get_owned_interior[name]] Int` is typed at `l["element"]`, the
-  pointer argument's interior, where the call's own result is at
-  `l["other"]`.
-  - Probe: `l.append(2)` before `print(r)` is "use of invalidated interior
-    reference 'r' to 'l["element"]'". The pin says "use of invalidated
-    interior reference 'l["other"]'". A literal `"other"` tag in the
-    signature reports the same.
-  - Cause: `reference_actual` (`origins/actuals.rs`) replaces the call's
-    reference origin with `aggregate_origins` (`origins/ref_params.rs`),
-    which joins the arguments' origins.
-  - The call's MIR result register is at `l["other"]`, so only the
-    binding's checked type and the diagnostic's interior name differ.
-  - Found while landing R2802 (2026-12-02).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 ### Catch Up To Current Mojo: Calls, Overloads, Conversions, And Traits
 
 Track: `calls`.

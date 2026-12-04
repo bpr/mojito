@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A `ref` binding over a reference-returning call is at the origin the
+  callee's signature names rather than the join of its arguments'
+  origins: `ref r = g["other", origin_of(l)](l.unsafe_ptr())` over `->
+  ref[o._get_owned_interior[name]] Int` is at `l["other"]`, so an
+  `append` before its use reports that interior, as at the pin, not the
+  pointer argument's `l["element"]` (R2805).
 - A struct application converts to one differing only in its `OriginSet`
   argument (`var c: C[origin_of(x)._mlir_origin] =
   C[origin_of(y)._mlir_origin]()`), and a call infers one `OriginSet`

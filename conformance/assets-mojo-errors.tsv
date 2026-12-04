@@ -181,6 +181,7 @@ assets/ownership_error/for_target_source_moved.mojo	compile-reject	agree	error: 
 assets/ownership_error/interior_pointer_offset_stale.mojo	compile-reject	agree	error: use of a never-initialized interior reference 'self_is_origin["items"]'
 assets/ownership_error/interior_pointer_stale_after_mutation.mojo	compile-reject	agree	error: use of a never-initialized interior reference 'self_is_origin["items"]'
 assets/ownership_error/interior_tag_binder_stale_after_append.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["element"]'
+assets/ownership_error/interior_tag_ref_call_result_names_result.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["other"]'
 assets/ownership_error/interior_view_consume_after_mutation.mojo	compile-reject	agree	error: no matching function in initialization
 assets/ownership_error/interior_view_destroy_after_mutation.mojo	compile-reject	agree	error: no matching function in initialization
 assets/ownership_error/list_element_view_stale_after_append.mojo	compile-reject	agree	error: use of invalidated interior reference 'ys["element"]["bytes"]'
