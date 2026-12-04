@@ -4,12 +4,11 @@
 //! KGEN, POP, and HLCF ops `LowerLIT` leaves (and `lit.try`, which
 //! `LowerSemanticCF` keeps for the post-elaboration passes). Each row of
 //! [`CORE_OPS`] is one op concrete MIR may hold: its mnemonic, the upstream
-//! op it is, its effects, and its operand typing. [`PENDING_OPS`] holds the
-//! ops, or the meanings of a core op, that concrete MIR still carries but
-//! upstream's does not, each naming the roadmap entry that removes it.
-//! Concrete verification refuses an op that is neither
-//! ([`standing`]), or an operand its row's typing refuses
-//! ([`lane_typing_violation`]), and the passes that ask what an op does to memory read
+//! op it is, its effects, and its operand typing. Concrete verification
+//! refuses an op with no row ([`instruction_row`]), or an operand its row's
+//! typing refuses ([`lane_typing_violation`]), so a backend meeting an op
+//! with no row reports a verifier bypass ([`verifier_bypass`]). The passes
+//! that ask what an op does to memory read
 //! [`effects`]. A pure op's row names the [`Evaluator`] that computes its
 //! lanes, which the folder ([`MirInstr::folded_constant`]) and the VM both
 //! call.
@@ -147,51 +146,6 @@ impl CoreOp {
         Self {
             evaluator: Some(evaluator),
             ..self
-        }
-    }
-}
-
-/// One op, or one meaning of a core op, that concrete MIR still carries
-/// though upstream's does not.
-#[derive(Clone, Copy, Debug)]
-pub struct PendingOp {
-    pub mnemonic: &'static str,
-    /// Which instances of the op are pending.
-    pub meaning: Meaning,
-    /// The roadmap entry that removes it.
-    pub removed_by: &'static str,
-    pub effects: EffectRule,
-}
-
-/// Which instances of an op a [`PendingOp`] row covers.
-#[derive(Clone, Copy, Debug)]
-pub enum Meaning {
-    /// Every instance.
-    Every,
-}
-
-impl Meaning {
-    /// Whether `instruction` is an instance this meaning covers.
-    const fn holds(self, _instruction: &MirInstr) -> bool {
-        match self {
-            Self::Every => true,
-        }
-    }
-}
-
-/// Where an instruction stands against the core.
-#[derive(Clone, Copy, Debug)]
-pub enum Standing {
-    Core(&'static CoreOp),
-    Pending(&'static PendingOp),
-}
-
-impl Standing {
-    /// The effects rule of the row.
-    pub const fn effects(self) -> EffectRule {
-        match self {
-            Self::Core(row) => row.effects,
-            Self::Pending(row) => row.effects,
         }
     }
 }
@@ -486,19 +440,20 @@ pub static CORE_OPS: &[CoreOp] = &[
     ),
 ];
 
-/// The ops, and meanings of core ops, that concrete MIR still carries
-/// though upstream's does not, each with the entry that removes it.
-pub static PENDING_OPS: &[PendingOp] = &[];
+/// The core row of `instruction`'s op, or `None`: an op concrete MIR may
+/// not hold.
+pub fn instruction_row(instruction: &MirInstr) -> Option<&'static CoreOp> {
+    core_op(instruction_mnemonic(instruction))
+}
 
-/// Where `instruction` stands: a pending row covering it, else its core
-/// row, else `None`, an op concrete MIR may not hold.
-pub fn standing(instruction: &MirInstr) -> Option<Standing> {
-    let mnemonic = instruction_mnemonic(instruction);
-    PENDING_OPS
-        .iter()
-        .find(|row| row.mnemonic == mnemonic && row.meaning.holds(instruction))
-        .map(Standing::Pending)
-        .or_else(|| core_op(mnemonic).map(Standing::Core))
+/// What a backend reports when it meets `instruction`, an op with no core
+/// row: concrete verification refuses every such op, so the program
+/// reached the backend without passing it.
+pub fn verifier_bypass(instruction: &MirInstr) -> String {
+    format!(
+        "`{}` is no core op, which concrete verification refuses: the program bypassed it",
+        instruction_mnemonic(instruction)
+    )
 }
 
 /// What of `instruction`'s operands its row's [`Typing::Lanes`] refuses.
@@ -511,10 +466,10 @@ pub fn lane_typing_violation<S: BuildHasher>(
     instruction: &MirInstr,
     reg_types: &HashMap<u32, Ty, S>,
 ) -> Option<String> {
-    let Some(Standing::Core(CoreOp {
+    let Some(CoreOp {
         typing: Typing::Lanes,
         ..
-    })) = standing(instruction)
+    }) = instruction_row(instruction)
     else {
         return None;
     };
@@ -601,10 +556,10 @@ pub fn core_op(mnemonic: &str) -> Option<&'static CoreOp> {
 /// [`EffectRule`] over its operands' types; [`Effects::ANY`] for an op
 /// with no row.
 pub fn effects<S: BuildHasher>(instruction: &MirInstr, reg_types: &HashMap<u32, Ty, S>) -> Effects {
-    let Some(standing) = standing(instruction) else {
+    let Some(row) = instruction_row(instruction) else {
         return Effects::ANY;
     };
-    match standing.effects() {
+    match row.effects {
         EffectRule::Fixed(effects) => effects,
         EffectRule::FieldRead => match instruction {
             MirInstr::GetField { base, .. }
@@ -756,28 +711,6 @@ mod tests {
                 .all(|pair| pair[0].mnemonic < pair[1].mnemonic),
             "CORE_OPS must be sorted by mnemonic, each once"
         );
-    }
-
-    #[test]
-    fn every_pending_mnemonic_is_an_op() {
-        for row in PENDING_OPS {
-            assert!(
-                row.removed_by.starts_with('R'),
-                "{} names no entry",
-                row.mnemonic
-            );
-        }
-        let pending_only: Vec<_> = PENDING_OPS
-            .iter()
-            .filter(|row| matches!(row.meaning, Meaning::Every))
-            .map(|row| row.mnemonic)
-            .collect();
-        for mnemonic in pending_only {
-            assert!(
-                core_op(mnemonic).is_none(),
-                "{mnemonic} is pending in every instance, so it has no core row"
-            );
-        }
     }
 
     fn add(types: [Ty; 2]) -> (MirInstr, HashMap<u32, Ty>) {

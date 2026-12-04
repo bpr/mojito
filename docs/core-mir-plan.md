@@ -524,6 +524,10 @@ as it folded the cast. The planned arms below are as written.
   verifier bypass.
 - `docs/architecture.md`'s "Core MIR" section lists the core ops and what
   F builds on.
+- Landed: `PENDING_OPS`, `PendingOp`, `Meaning`, and `Standing` are gone,
+  `mir::core::instruction_row` is an op's row, and the VM's `exec_instr`
+  and Pliron's `lower_instr_body` name every op with no row in one arm
+  reporting `mir::core::verifier_bypass`.
 
 ## What G leaves in place for F
 

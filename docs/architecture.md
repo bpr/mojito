@@ -9879,22 +9879,44 @@ ops concrete MIR may hold is `mir::core` (`crates/mojito-mir/src/mir/core.rs`).
 Each row of `CORE_OPS` gives an op's mnemonic, the upstream op it is, its
 effects (`Effects`: pure, `READS`, `WRITES`, `MAY_TRAP`, `CALLS`, by an
 `EffectRule` over the operands where they differ), and its operand typing
-(`Typing`).
+(`Typing`). The core ops are:
 
-`PENDING_OPS` lists what concrete MIR still carries though upstream's does
-not, each row naming the roadmap entry that removes it; it is empty. An
+- **Calls:** `call`, `call.indirect`, `external_call`, `llvm.intrinsic`
+  (upstream's `kgen.call`, `kgen.call_indirect`, `pop.external_call`,
+  `pop.call_llvm_intrinsic`).
+- **Structured control flow:** `if`, `loop`, `match` (HLCF), `try`
+  (`lit.try`).
+- **Values:** `const`, `literal.materialize`, `param_list.address`,
+  `kgen.source_loc`, `is_run_in_comptime_interpreter`, `store_to_mem`.
+- **Lanes:** `binary`, `unary`, `pop`, `select`, `builtin.cast`, and the
+  `simd.*` ops (`make`, `cast`, `bitcast`, `shuffle`, `select`,
+  `extract`, `insert`, `reduce`).
+- **Aggregates:** `struct.create`, `struct.extract`, `field.get`, the
+  `array.*` ops (`create`, `repeat`, `get`, `replace`, `gep`), and the
+  `variant.*` ops (`make`, `is`, `tag`, `get`, `take`, `copy`).
+- **Memory:** `var.declare`, `var.store`, `var.use`, `place.load`,
+  `place.move`, `place.store`, `place.store_ref`, `ref.make`,
+  `ref.read`, `ref.write`, `value.copy`, `closure.make`,
+  `pointer.convert`, `pointer.bitcast`, `atomic`.
+- **Boundary:** `unsupported`, an explicit later-phase boundary that
+  traps.
+
+The core is closed: there is no list of pending ops beside the table. An
 owned heterogeneous collector is upstream's owned `VariadicPack`, and every
 literal struct of values (a `Tuple`'s storage, a source location's) is a
 `struct.create`, so no `tuple.make` reaches concrete MIR. A literal struct's element read is
 the core `struct.extract` (upstream's `kgen.struct.extract`) and its
 construction `struct.create`, so `lit.ref.pack.create` and a storage
-`index.get` are in neither list.
-No drop is either: the elaborator writes every drop as its parts'
+`index.get` have no row.
+No drop has one either: the elaborator writes every drop as its parts'
 destructor calls (`mir::expand_by_type_drops`).
 
 Concrete verification (`verify/concrete.rs::require_core`) refuses an op
-`mir::core::standing` places in neither list, so `ConcreteMir::verified`
-never hands a backend an op outside them. It also refuses an operand a
+with no row (`mir::core::instruction_row`), so `ConcreteMir::verified`
+never hands a backend one. Each backend's dispatch (the VM's
+`exec_instr`, Pliron's `lower_instr_body`) names every op with no row in
+one arm, which reports a verifier bypass (`mir::core::verifier_bypass`)
+rather than running it. Concrete verification also refuses an operand a
 core row's `Typing::Lanes` refuses (`mir::core::lane_typing_violation`):
 `binary` and `unary`, upstream's `pop` lane ops, take lanes of one scalar
 or SIMD storage type, or `Bool`, never a pointer, a string, or a struct;
@@ -9928,8 +9950,13 @@ So `struct.create`, as upstream's `kgen.struct.create`, is pure: `cse`
 merges two identical constructions and `hoist-trivial-invariants` moves an
 invariant one out of a loop.
 
-The staged plan that empties the pending list, and what it leaves for the
-VM's memory model, is [`core-mir-plan.md`](core-mir-plan.md).
+The staged plan that closed the core, and what it leaves for the VM's
+memory model, is [`core-mir-plan.md`](core-mir-plan.md): memory is still
+slots, places, and references (`var.*`, `place.*`, `ref.*`, and
+`MirPlace` projections, which upstream lowers to `pop.stack_allocation`,
+`kgen.struct.gep`, and `pop.load`/`pop.store`), the VM's `Value` stays
+dynamically typed with no meaning that depends on its dynamic type, and
+`field.get` stays by name until F's layouts make it index-based.
 
 ## Stage 8: Register VM
 

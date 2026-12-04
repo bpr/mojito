@@ -203,21 +203,6 @@ impl VmBackend {
         self.burn_ctfe()?;
         give_storage(prog, function, i, vars);
         match i {
-            MirInstr::EstablishLoans { .. } => {
-                return Err(parametric_instruction("loan marker"));
-            }
-            MirInstr::MarkInitialized { .. } => {
-                return Err(parametric_instruction("initialization mark"));
-            }
-            MirInstr::MarkDestroyed { .. } => {
-                return Err(parametric_instruction("destruction mark"));
-            }
-            MirInstr::ConsumeVar { .. } => {
-                return Err(parametric_instruction("slot consume"));
-            }
-            MirInstr::InvalidateInteriors { .. } => {
-                return Err(parametric_instruction("interior invalidation"));
-            }
             MirInstr::MakeRef { dest, place } => {
                 if let Some(handle) =
                     self.heap_handle_place(&prog.mir.functions[function].1, place, regs, vars)?
@@ -367,31 +352,6 @@ impl VmBackend {
                 let result = self.heap_reference_result(handle, target, frame_id, vars);
                 regs[dest.0 as usize] = address_as(&prog.structs, result, target);
             }
-            MirInstr::LoadIndirect { dest, pack } => {
-                let Value::Tuple(references) = regs[pack.0 as usize].clone() else {
-                    return Err(RuntimeError::TypeError(
-                        "vm: kgen.struct.load_indirect over no struct of pointers".to_string(),
-                    ));
-                };
-                let elements = match prog.mir.functions[function]
-                    .1
-                    .reg_types
-                    .get(&dest.0)
-                    .map(Ty::kind)
-                {
-                    Some(TyKind::Tuple(elements)) => elements.as_slice(),
-                    _ => &[],
-                };
-                let loaded = references
-                    .iter()
-                    .enumerate()
-                    .map(|(index, handle)| {
-                        let value = self.read_reference(handle, frame_id, vars)?;
-                        crate::runtime::read_at(value, elements.get(index))
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                regs[dest.0 as usize] = Value::Tuple(loaded);
-            }
             MirInstr::ReadRef { dest, reference } => {
                 let handle = regs[reference.0 as usize].clone();
                 // A read of uninitialized memory is the trap itself, which
@@ -415,24 +375,12 @@ impl VmBackend {
                     prog.mir.functions[function].1.reg_types.get(&dest.0),
                 )?;
             }
-            MirInstr::Rebind { .. } => {
-                return Err(parametric_instruction("a value rebind"));
-            }
-            MirInstr::ComptimeAssert { .. } => {
-                return Err(parametric_instruction("a compile-time assertion"));
-            }
             MirInstr::If { .. }
             | MirInstr::Loop { .. }
             | MirInstr::Match { .. }
             | MirInstr::Try { .. } => {
                 return Err(RuntimeError::Unsupported(format!(
                     "vm: `{}` outside a region cursor",
-                    mojito_mir::mir::text::instruction_mnemonic(i)
-                )));
-            }
-            MirInstr::ComptimeIf { .. } | MirInstr::ComptimeFor { .. } => {
-                return Err(parametric_instruction(&format!(
-                    "structured control flow `{}`",
                     mojito_mir::mir::text::instruction_mnemonic(i)
                 )));
             }
@@ -567,9 +515,6 @@ impl VmBackend {
                     captures: environment,
                 };
             }
-            MirInstr::KeepAlive { .. } => {
-                return Err(parametric_instruction("keep-alive marker"));
-            }
             MirInstr::Const { dest, k } => {
                 let value = match k {
                     Const::Value(value) => self.thaw(
@@ -618,17 +563,6 @@ impl VmBackend {
                     reference,
                     prog.mir.functions[function].1.reg_types.get(&dest.0),
                 );
-            }
-            MirInstr::ConstructTypeParam { param, .. } => {
-                return Err(parametric_instruction(&format!(
-                    "a construction of the type parameter `{}`",
-                    param.name
-                )));
-            }
-            MirInstr::ConstructType { ty, .. } => {
-                return Err(parametric_instruction(&format!(
-                    "a construction of the type `{ty}`"
-                )));
             }
             MirInstr::MaterializeLiteral {
                 dest,
@@ -1243,29 +1177,6 @@ impl VmBackend {
                     result
                 };
             }
-            MirInstr::MethodCall { method, .. } => {
-                return Err(RuntimeError::Unsupported(format!(
-                    "vm: concrete MIR holds a method call of '{method}', which elaboration names as a call"
-                )));
-            }
-            // `lower-lit` and the elaborator lower each to a `ref.read`
-            // through an untracked `!lit.ref`; concrete verification
-            // refuses one that survives.
-            MirInstr::PointerStorageTake { .. } | MirInstr::PointerStorageDestroy { .. } => {
-                return Err(RuntimeError::Unsupported(
-                    "vm: concrete MIR holds a consuming pointer load, which lower-lit makes a read"
-                        .to_string(),
-                ));
-            }
-            // `lower-lit` and the elaborator write a truth test as the
-            // `__bool__` body it stands for; concrete verification refuses
-            // one that survives.
-            MirInstr::ScalarCast { .. } => {
-                return Err(RuntimeError::Unsupported(
-                    "vm: concrete MIR holds a scalar truth test, which lower-lit makes a compare"
-                        .to_string(),
-                ));
-            }
             MirInstr::GetField { dest, base, field } => {
                 let base_ty = prog.mir.functions[function].1.reg_types.get(&base.0);
                 let base = regs[base.0 as usize].clone();
@@ -1288,86 +1199,9 @@ impl VmBackend {
                     get_field(&base, field)?
                 };
             }
-            MirInstr::Index {
-                dest,
-                base,
-                index,
-                call: None,
-                intrinsic,
-            } => {
-                let base_value = regs[base.0 as usize].clone();
-                // A ref-typed subscript base register holds a handle; the
-                // storage is its referent.
-                let base_value = if matches!(base_value, Value::Ref { .. }) {
-                    self.read_reference(&base_value, frame_id, vars)?
-                } else {
-                    base_value
-                };
-                let intrinsic = intrinsic.ok_or_else(|| {
-                    RuntimeError::TypeError(
-                        "vm: call-less index lacks an intrinsic dispatch kind".to_string(),
-                    )
-                })?;
-                // An `Indexer` struct normalizes through its
-                // `__mlir_index__`, found by runtime shape.
-                let index_operand = prog.boxed(
-                    regs[index.0 as usize].clone(),
-                    prog.mir.functions[function].1.reg_types.get(&index.0),
-                );
-                regs[dest.0 as usize] = match (intrinsic, base_value) {
-                    (MirIntrinsicSubscript::ComptimeList, Value::ComptimeList(items))
-                        if self.ctfe_fuel.is_some() =>
-                    {
-                        let idx = self.normalize_index(prog, &index_operand)?;
-                        let index = crate::runtime::bounds_check(
-                            idx,
-                            items.len(),
-                            "compile-time list index",
-                        )?;
-                        items[index].clone()
-                    }
-                    (kind, value) => {
-                        return Err(RuntimeError::TypeError(format!(
-                            "vm: intrinsic {kind:?} cannot index {}",
-                            crate::runtime::type_name(&value)
-                        )));
-                    }
-                };
-            }
-            MirInstr::Index { call: Some(_), .. }
-            | MirInstr::MultiIndex { .. }
-            | MirInstr::MultiSet { .. } => {
-                return Err(RuntimeError::Unsupported(
-                    "vm: concrete MIR holds a subscript, which elaboration names as a call"
-                        .to_string(),
-                ));
-            }
-            MirInstr::MakeTuple {
-                dest,
-                elems,
-                element_types,
-            } => {
-                let raw: Vec<Value> = elems.iter().map(|r| regs[r.0 as usize].clone()).collect();
-                let items = match element_types {
-                    Some(types) if types.len() == raw.len() => raw
-                        .into_iter()
-                        .zip(types)
-                        .map(|(value, ty)| crate::runtime::coerce_checked(value, ty))
-                        .collect(),
-                    _ => raw,
-                };
-                regs[dest.0 as usize] = Value::Tuple(items);
-            }
             MirInstr::MakeArray { dest, elems } => {
                 regs[dest.0 as usize] =
                     Value::Tuple(elems.iter().map(|r| regs[r.0 as usize].clone()).collect());
-            }
-            MirInstr::MakeRefPack { .. } => {
-                return Err(RuntimeError::Unsupported(
-                    "vm: concrete MIR holds a lit.ref.pack.create, which lower-lit makes a \
-                     struct.create"
-                        .to_string(),
-                ));
             }
             MirInstr::StructExtract { dest, base, index } => {
                 let element = array_index(index)
@@ -1840,14 +1674,35 @@ impl VmBackend {
                 regs[dest.0 as usize] = crate::runtime::read_at(value, place.ty.as_ref())?;
             }
             MirInstr::DeclareVar { .. } => {}
-            // The elaborator writes every drop as the destructor calls of
-            // its value's parts; concrete verification refuses one that
-            // survives.
-            MirInstr::DropVar { .. } | MirInstr::DropPlace { .. } | MirInstr::Drop { .. } => {
-                return Err(RuntimeError::Unsupported(
-                    "vm: concrete MIR holds a drop, which the elaborator writes as destructor calls"
-                        .to_string(),
-                ));
+            MirInstr::EstablishLoans { .. }
+            | MirInstr::InvalidateInteriors { .. }
+            | MirInstr::MarkInitialized { .. }
+            | MirInstr::MarkDestroyed { .. }
+            | MirInstr::ConsumeVar { .. }
+            | MirInstr::KeepAlive { .. }
+            | MirInstr::Rebind { .. }
+            | MirInstr::ConstructTypeParam { .. }
+            | MirInstr::ConstructType { .. }
+            | MirInstr::ScalarCast { .. }
+            | MirInstr::MethodCall { .. }
+            | MirInstr::PointerStorageTake { .. }
+            | MirInstr::PointerStorageDestroy { .. }
+            | MirInstr::Index { .. }
+            | MirInstr::MultiIndex { .. }
+            | MirInstr::MultiSet { .. }
+            | MirInstr::MakeTuple { .. }
+            | MirInstr::MakeRefPack { .. }
+            | MirInstr::LoadIndirect { .. }
+            | MirInstr::ComptimeIf { .. }
+            | MirInstr::ComptimeFor { .. }
+            | MirInstr::ComptimeAssert { .. }
+            | MirInstr::Drop { .. }
+            | MirInstr::DropVar { .. }
+            | MirInstr::DropPlace { .. } => {
+                return Err(RuntimeError::Unsupported(format!(
+                    "vm: {}",
+                    mojito_mir::mir::core::verifier_bypass(i)
+                )));
             }
             MirInstr::Unsupported(what) => {
                 return Err(RuntimeError::Unsupported(format!(
@@ -1972,10 +1827,6 @@ fn give_storage(prog: &Prog, function: usize, instruction: &MirInstr, vars: &mut
     };
     match instruction {
         MirInstr::UseVar { var, .. } => give(*var),
-        MirInstr::DropPlace { .. }
-        | MirInstr::MarkDestroyed { .. }
-        | MirInstr::MarkInitialized { .. }
-        | MirInstr::EstablishLoans { .. } => {}
         _ => instruction_places(instruction)
             .into_iter()
             .filter(|place| place.through.is_none())

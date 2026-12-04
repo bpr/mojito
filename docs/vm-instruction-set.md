@@ -11,6 +11,13 @@ The normative artifact grammar, versioning, metadata, and canonical spellings
 are defined by [`mir-text-format.md`](mir-text-format.md); where this execution
 manual is illustrative, that schema is authoritative.
 
+The VM runs concrete MIR only, whose ops are the rows of the core table
+(`mir::core::CORE_OPS`, `docs/architecture.md` "Core MIR"). An op this
+manual describes that has no core row (`tuple.make`, the subscript, drop,
+ownership-marker, and compile-time region ops among them) is parametric
+MIR only: concrete verification refuses it, and the VM's one arm for such
+ops reports a verifier bypass rather than running it.
+
 ## Machine Model
 
 A function owns two indexed storage spaces:
@@ -763,7 +770,7 @@ Constructs compiler-private heterogeneous pack storage from the supplied
 register values. Element types may differ. Public tuple construction is an
 ordinary call to a concrete specialization of the nominal `Tuple[*Ts]` struct;
 its private `__RuntimeTuple[*Ts]` backing field is the only source construct
-that lowers to this operation.
+that lowers to this operation. It has no core row, so the VM never runs it.
 
 ### `simd.make` — Construct SIMD Value
 

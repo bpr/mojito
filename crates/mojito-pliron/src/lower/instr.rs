@@ -235,22 +235,6 @@ impl FnLowering<'_> {
     fn lower_instr_body(&mut self, ctx: &mut Context, instr: &MirInstr) -> Result<(), PlironError> {
         match instr {
             MirInstr::Const { dest, k } => self.lower_const(ctx, *dest, k),
-            MirInstr::ConstructTypeParam { dest, param, .. } => Err(self.unsupported_reg(
-                format!(
-                    "constructing type parameter `{}` after monomorphization",
-                    param.name
-                ),
-                *dest,
-            )),
-            MirInstr::ConstructType { dest, ty } => Err(self.unsupported_reg(
-                format!("constructing the type `{ty}` after monomorphization"),
-                *dest,
-            )),
-            // The elaborator judges and erases every rebind; concrete
-            // verification refuses one that survives.
-            MirInstr::Rebind { dest, .. } => {
-                Err(self.unsupported_reg("a rebind after monomorphization".to_string(), *dest))
-            }
             MirInstr::ParamListAddress { dest, values } => {
                 self.lower_param_list_address(ctx, *dest, values)
             }
@@ -414,24 +398,11 @@ impl FnLowering<'_> {
             MirInstr::GetField {
                 dest, base, field, ..
             } => self.lower_get_field(ctx, *dest, *base, field),
-            MirInstr::MakeTuple {
-                dest,
-                elems,
-                element_types,
-            } => self.lower_make_tuple(ctx, *dest, elems, element_types.as_deref()),
             MirInstr::MakeStruct { dest, fields } => self.lower_struct_create(ctx, *dest, fields),
             MirInstr::MakeArray { dest, elems } => self.lower_array_create(ctx, *dest, elems),
-            MirInstr::MakeRefPack { dest, .. } => Err(self.unsupported_reg(
-                "a `lit.ref.pack.create`, which lower-lit makes a `struct.create`".into(),
-                *dest,
-            )),
             MirInstr::StructExtract { dest, base, index } => {
                 self.lower_struct_extract(ctx, *dest, *base, index)
             }
-            MirInstr::LoadIndirect { dest, .. } => Err(self.unsupported_reg(
-                "a `kgen.struct.load_indirect` the elaborator left".into(),
-                *dest,
-            )),
             MirInstr::ArrayRepeat { dest, value } => self.lower_array_repeat(ctx, *dest, *value),
             MirInstr::ArrayGet { dest, array, index } => {
                 self.lower_array_get(ctx, *dest, *array, index)
@@ -445,10 +416,6 @@ impl FnLowering<'_> {
             MirInstr::ArrayGep { dest, array, index } => {
                 self.lower_array_gep(ctx, *dest, *array, *index)
             }
-            MirInstr::MethodCall { dest, method, .. } => Err(self.unsupported_reg(
-                format!("method call `{method}`, which elaboration names as a call"),
-                *dest,
-            )),
             MirInstr::Call {
                 dest,
                 func,
@@ -472,33 +439,6 @@ impl FnLowering<'_> {
             }
             // The slot's alloca already exists from function entry.
             MirInstr::DeclareVar { .. } => Ok(()),
-            // The elaborator writes every drop as the destructor calls of
-            // its value's parts; concrete verification refuses one that
-            // survives.
-            MirInstr::DropVar { .. } | MirInstr::Drop { .. } | MirInstr::DropPlace { .. } => {
-                Err(self.unsupported("a drop after elaboration".to_string(), None))
-            }
-            // `lower-lit` erases every lifetime-only marker; concrete
-            // verification refuses one that survives.
-            MirInstr::InvalidateInteriors { marker, .. } => Err(self.unsupported_reg(
-                "an interior invalidation after lower-lit".to_string(),
-                *marker,
-            )),
-            MirInstr::KeepAlive { .. } => {
-                Err(self.unsupported("a keep-alive marker after lower-lit".to_string(), None))
-            }
-            MirInstr::MarkInitialized { .. } => {
-                Err(self.unsupported("an initialization mark after lower-lit".to_string(), None))
-            }
-            MirInstr::MarkDestroyed { .. } => {
-                Err(self.unsupported("a destruction mark after lower-lit".to_string(), None))
-            }
-            MirInstr::ConsumeVar { .. } => {
-                Err(self.unsupported("a slot consume after lower-lit".to_string(), None))
-            }
-            MirInstr::EstablishLoans { marker, .. } => {
-                Err(self.unsupported_reg("a loan marker after lower-lit".to_string(), *marker))
-            }
             MirInstr::CopyValue {
                 dest,
                 value,
@@ -518,22 +458,6 @@ impl FnLowering<'_> {
                 let store = StoreOp::new(ctx, handle, address);
                 self.append(ctx, store.get_operation(), Some(*reference));
                 Ok(())
-            }
-            // Everything below is outside the supported subset. Every variant
-            // is named so that new instructions force a decision here.
-            // `lower-lit` and the elaborator lower each to a `ref.read`
-            // through an untracked `!lit.ref`; concrete verification
-            // refuses one that survives.
-            MirInstr::PointerStorageTake { dest, .. }
-            | MirInstr::PointerStorageDestroy { dest, .. } => Err(self.unsupported_reg(
-                "a consuming pointer load after lower-lit".to_string(),
-                *dest,
-            )),
-            // `lower-lit` and the elaborator write a truth test as the
-            // `__bool__` body it stands for; concrete verification refuses
-            // one that survives.
-            MirInstr::ScalarCast { dest, .. } => {
-                Err(self.unsupported_reg("a scalar truth test after lower-lit".to_string(), *dest))
             }
             MirInstr::MakeClosure {
                 dest,
@@ -621,15 +545,6 @@ impl FnLowering<'_> {
             } => {
                 let index = self.known_variant_index(index)?;
                 self.lower_variant_copy(ctx, *dest, *variant, index, constructor.as_deref())
-            }
-            // Elaboration names every subscript as the call of its
-            // accessor, and a literal struct's element read is
-            // `struct.extract`.
-            MirInstr::Index { dest, .. } | MirInstr::MultiIndex { dest, .. } => {
-                Err(self.unsupported_reg(format!("instruction `{}`", instr_name(instr)), *dest))
-            }
-            MirInstr::MultiSet { receiver, .. } => {
-                Err(self.unsupported_reg(format!("instruction `{}`", instr_name(instr)), *receiver))
             }
             MirInstr::MakeSimd {
                 dest,
@@ -721,19 +636,35 @@ impl FnLowering<'_> {
                 else_args,
                 orelse,
             } => self.lower_match(ctx, results, cases, (else_args, orelse)),
-            // Concrete MIR carries none: the elaborator decides each one.
-            MirInstr::ComptimeIf { .. } | MirInstr::ComptimeFor { .. } => Err(self.unsupported(
-                format!(
-                    "the compile-time region op `{}` reached native lowering",
-                    mojito_mir::mir::text::instruction_mnemonic(instr)
-                ),
-                None,
-            )),
-            // Concrete MIR carries none: the elaborator judges each one.
-            MirInstr::ComptimeAssert { .. } => Err(self.unsupported(
-                "a compile-time assertion reached native lowering".to_string(),
-                None,
-            )),
+            // Concrete verification refuses every op with no core row, and
+            // every variant is named so a new op forces a decision here.
+            MirInstr::EstablishLoans { .. }
+            | MirInstr::InvalidateInteriors { .. }
+            | MirInstr::MarkInitialized { .. }
+            | MirInstr::MarkDestroyed { .. }
+            | MirInstr::ConsumeVar { .. }
+            | MirInstr::KeepAlive { .. }
+            | MirInstr::Rebind { .. }
+            | MirInstr::ConstructTypeParam { .. }
+            | MirInstr::ConstructType { .. }
+            | MirInstr::ScalarCast { .. }
+            | MirInstr::MethodCall { .. }
+            | MirInstr::PointerStorageTake { .. }
+            | MirInstr::PointerStorageDestroy { .. }
+            | MirInstr::Index { .. }
+            | MirInstr::MultiIndex { .. }
+            | MirInstr::MultiSet { .. }
+            | MirInstr::MakeTuple { .. }
+            | MirInstr::MakeRefPack { .. }
+            | MirInstr::LoadIndirect { .. }
+            | MirInstr::ComptimeIf { .. }
+            | MirInstr::ComptimeFor { .. }
+            | MirInstr::ComptimeAssert { .. }
+            | MirInstr::Drop { .. }
+            | MirInstr::DropVar { .. }
+            | MirInstr::DropPlace { .. } => {
+                Err(self.unsupported(mojito_mir::mir::core::verifier_bypass(instr), None))
+            }
             MirInstr::Try {
                 label,
                 results,

@@ -1126,6 +1126,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- The core is closed: `mir/core.rs` no longer keeps a pending list beside
+  its table, so concrete verification admits the table's ops and nothing
+  else. Each backend's dispatch keeps one arm for every op with no core
+  row, which reports a verifier bypass, and the VM's last runs of
+  `tuple.make`, `kgen.struct.load_indirect`, and a compile-time list's
+  `index.get`, and Pliron's of `tuple.make`, are gone (R2738).
+
 - The compiler no longer keeps the compiler-private `__UninitStorage[T]`
   that `MaybeUninit` used to hold, since `MaybeUninit` is upstream's
   `!pop.array<1, T>` body. The name is undefined, as at the pin. Its

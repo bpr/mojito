@@ -331,8 +331,8 @@ fn concrete_block(
     }
 }
 
-/// Refuse an op that is neither a core op nor a pending one
-/// ([`crate::mir::core::standing`]): no backend implements it. With the
+/// Refuse an op with no core row ([`crate::mir::core::instruction_row`]):
+/// no backend implements it. With the
 /// program's `declarations`, a copy naming no constructor is refused too
 /// where its copy runs code ([`crate::mir::core::copy_typing_violation`]).
 fn require_core(
@@ -350,9 +350,9 @@ fn require_core(
             instruction_mnemonic(instruction)
         ));
     }
-    if crate::mir::core::standing(instruction).is_none() {
+    if crate::mir::core::instruction_row(instruction).is_none() {
         errors.push(format!(
-            "{head} keeps `{}`, which is neither a core op nor a pending one, in elaborated MIR",
+            "{head} keeps `{}`, which is no core op, in elaborated MIR",
             instruction_mnemonic(instruction)
         ));
     }
@@ -1491,8 +1491,9 @@ mod tests {
         };
         let found = concrete_findings_of(storage);
         assert!(
-            found.iter().any(|finding| finding
-                .contains("keeps `index.get`, which is neither a core op nor a pending one")),
+            found
+                .iter()
+                .any(|finding| finding.contains("keeps `index.get`, which is no core op")),
             "{found:?}"
         );
     }

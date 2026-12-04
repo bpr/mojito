@@ -279,25 +279,6 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2738 The core list still has a pending list beside it**
-
-  Once every slice has landed, the pending list in `mir/core.rs` is empty,
-  but concrete verification and both backends still carry the arms it
-  allowed.
-  - The lever: delete the pending list. Concrete verification admits the
-    core table's ops alone, and each backend's dispatch keeps one arm for
-    the non-core ops, which reports a verifier bypass.
-  - `docs/architecture.md`'s "Core MIR" section lists the core ops and
-    what F builds on (`docs/core-mir-plan.md`, "What G leaves in place
-    for F").
-  - Depends on R2725, R2726, R2727, R2728, R2729, R2730, R2731, R2732,
-    R2733, R2734, R2735, R2736, and R2737, the slices that empty the list,
-    R2623, which removes the `uninit.*` ops, R2830, which removes
-    `consume.var`, R2832, which removes `lit.ref.pack.create` and the
-    storage `index.get`, R2197, which removes `tuple.make`, and R2835,
-    which removes the `Variant` storage copy the copy typing admitted.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2074 `stack-reuse` counts a `ref.make` of a slot as an escape**
 
   Upstream's `StackReuse` follows a stack allocation's views
@@ -10729,8 +10710,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - The `__RuntimeTuple(*args^)` spread arm (`lower_expr/expr_call.rs`)
     and `Checker::infer_unbound_pack_construction` go.
   - That arm is the last producer of `tuple.make`, which concrete MIR no
-    longer admits: with it gone, remove `MirInstr::MakeTuple`, its VM and
-    Pliron arms, and its text form (bump the MIR text version), and
+    longer admits: with it gone, remove `MirInstr::MakeTuple`, its name in
+    each backend's verifier-bypass arm, and its text form (bump the MIR text version), and
     rewrite the `tuple.make` lines of the `inline-parametric` and
     `elaborate-drops` pass cases as `struct.create`.
   - Audit the remaining owned-collector cases of `TyKind::VariadicPack`

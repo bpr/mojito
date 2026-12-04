@@ -101,23 +101,6 @@ impl VmBackend {
         }
     }
 
-    /// Normalize an `Indexer` to the VM's signed index representation. Int-like
-    /// values take the intrinsic path; user conformers execute
-    /// `__mlir_index__`, which is the source-level contract even though MIR
-    /// represents its result as an `Int` rather than an MLIR index type.
-    pub(super) fn normalize_index(
-        &mut self,
-        prog: &Prog,
-        value: &Value,
-    ) -> Result<i64, RuntimeError> {
-        if let Value::Struct { name, .. } = value {
-            let normalized = self.call_dunder(prog, name, "__mlir_index__", vec![value.clone()])?;
-            value_as_index(&normalized)
-        } else {
-            value_as_index(value)
-        }
-    }
-
     /// Dispatch a call by name: a struct constructor or a program function,
     /// whose operands the call passes in its layout.
     pub(super) fn call_named(

@@ -17,8 +17,8 @@ use mojito_checked::checked::CheckedConst;
 use mojito_common::timing;
 use mojito_hir::hir::VarId;
 use mojito_mir::mir::{
-    ConcreteMir, Const, MirBlock, MirFunction, MirInstr, MirIntrinsicSubscript, MirPlace,
-    MirProgram, MirTerm, Proj, Raises, Reg,
+    ConcreteMir, Const, MirBlock, MirFunction, MirInstr, MirPlace, MirProgram, MirTerm, Proj,
+    Raises, Reg,
 };
 use mojito_native_core::target::NativeTarget;
 use mojito_types::ct::CtValue;

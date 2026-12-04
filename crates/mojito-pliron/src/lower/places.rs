@@ -421,31 +421,6 @@ impl FnLowering<'_> {
         Ok(())
     }
 
-    /// `MakeTuple`: fresh storage with each element stored at its composed
-    /// offset (compiler-private pack storage, a `VariadicList`'s array of
-    /// element pointers among it).
-    pub(super) fn lower_make_tuple(
-        &mut self,
-        ctx: &mut Context,
-        dest: Reg,
-        elems: &[Reg],
-        element_types: Option<&[Ty]>,
-    ) -> Result<(), PlironError> {
-        let elements: Vec<Ty> = match (
-            self.func.reg_types.get(&dest.0).map(Ty::kind),
-            element_types,
-        ) {
-            (Some(TyKind::Tuple(es) | TyKind::RuntimePack(es)), _) => es.clone(),
-            (_, Some(es)) => es.to_vec(),
-            _ => {
-                return Err(self.unsupported_reg("untyped tuple construction".into(), dest));
-            }
-        };
-        let storage = self.collect_pack_elements(ctx, &elements, elems, dest)?;
-        self.reg_values.insert(dest.0, storage);
-        Ok(())
-    }
-
     /// `array.create`: fresh `!pop.array` storage holding `elems` in order,
     /// laid out as that many fields of the element type are.
     pub(super) fn lower_array_create(
