@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- An augmented store or a write-back through a getter-setter subscript
+  keeps its index operands' own check facts: `c[Key(1)] += 10` over a
+  value `__getitem__(self, k: Key)` and a `__setitem__` prints the updated
+  element, as at the pin, where it failed elaboration ("call names struct
+  `Key`, not the `__init__` its check selected"). The operands are checked
+  before the accessor selections snapshot them, so restoring the snapshot
+  between selections drops only what each selection adapted (R2829).
 - A `ref` binding over a reference-returning call is at the origin the
   callee's signature names rather than the join of its arguments'
   origins: `ref r = g["other", origin_of(l)](l.unsafe_ptr())` over `->

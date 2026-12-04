@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2842**.
+Next free ID: **R2843**.
 
 ## Ordered Work
 
@@ -3049,27 +3049,23 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2829 An augmented subscript store erases its index operands' own
-  check facts**
+- [ ] **R2842 A store through a `__setitem__` whose value precedes a
+  keyword-only index fails MIR verification**
 
-  `c[Key(1)] += 10` over a value `__getitem__(self, k: Key)` and a
-  `__setitem__` passes the check and fails elaboration ("call names struct
-  `Key`, not the `__init__` its check selected"), where the pin prints the
-  updated element.
-  - Cause: the `AugAssign` check (`checker/statements.rs`) snapshots each
-    index operand's facts (`snapshot_value_adjustments`) before the
-    operand is first checked, then restores that empty snapshot after it
-    selects the getter (`restore_value_adjustments`), which erases the
-    `construction` record the operand's own check made.
-  - A slice literal escapes it: its spelled construction's facts sit at an
-    identity derived from the literal's, which no snapshot names.
-  - Upstream evaluates the index once and passes the one value to both
-    accessors, so no per-accessor state rides the operand.
-  - Lever: snapshot only the adjustments an accessor's selection records
-    on an operand, after the operand's own check.
-  - Probe: `c[Key(1)] += 10` with `@fieldwise_init struct Key(Copyable,
-    Movable): var n: Int` prints `12` at the pin over `x = [1, 2, 3, 4]`.
-  - Found while landing R2781 (2026-12-03).
+  `c[1, off=Key(1)] = 9` over the overloads `__setitem__(mut self, k: Key,
+  v: Int)` and `__setitem__(mut self, i: Int, v: Int, *, off: Key)` passes
+  the check and fails with "the stored value binds no last slot", where
+  the pin passes the value as `v=` and stores it.
+  - Cause: the subscript-store placement in `mir/call_defaults.rs`
+    requires a `MultiSet`'s stored value to bind the accessor's last
+    positional slot, but a keyword-only index declared after the value
+    leaves the value in a middle slot.
+  - Upstream binds the new value as one more keyword argument, named by
+    the first setter's last argument, through ordinary call binding, so
+    its slot is wherever that parameter sits.
+  - Probe: the store above, then `print(c[Key(2)])`, prints `9` at the
+    pin; `c[1, off=Key(1)] *= 3` over `x = [1, 2, 3, 4]` prints `9` too.
+  - Found while landing R2829 (2026-12-04).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

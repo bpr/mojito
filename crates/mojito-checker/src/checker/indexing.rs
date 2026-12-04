@@ -38,17 +38,6 @@ pub(super) enum SubscriptGetter {
     Call,
 }
 
-/// The source operands a nominal subscript's getter and setter share: its
-/// positional and keyword index expressions other than slice literals,
-/// whose operands' conversions their binding records.
-pub(super) fn subscript_argument_sources(place: &Expr) -> Vec<SourceSpan> {
-    subscript_indices(place)
-        .into_iter()
-        .filter(|index| !index.is_slice_literal())
-        .map(Expr::source_span)
-        .collect()
-}
-
 /// The index expressions of the subscript `place`, in source order,
 /// positional and keyword alike; empty for any other expression.
 pub(super) fn subscript_indices(place: &Expr) -> Vec<&Expr> {
@@ -466,6 +455,31 @@ impl Checker {
             .then_some(target))
     }
 
+    /// Check the shared index operands of the getter-setter subscript
+    /// `place` — its positional and keyword index expressions other than
+    /// slice literals — and snapshot their facts. Upstream evaluates the
+    /// index once and passes the one value to both accessors, so restoring
+    /// this snapshot after each accessor's selection keeps what the
+    /// operand's own check recorded (a construction, a decided operation)
+    /// and drops only what that selection adapted on it.
+    pub(super) fn check_shared_subscript_operands(
+        &self,
+        place: &Expr,
+    ) -> Result<Vec<ValueAdjustmentSnapshot>, TypeError> {
+        let operands = subscript_indices(place)
+            .into_iter()
+            .filter(|index| !index.is_slice_literal())
+            .collect::<Vec<_>>();
+        for operand in &operands {
+            self.infer(operand)?;
+        }
+        let sources = operands
+            .into_iter()
+            .map(Expr::source_span)
+            .collect::<Vec<_>>();
+        Ok(self.snapshot_value_adjustments(&sources))
+    }
+
     /// The nominal subscript `target` as an assignment target, as upstream's
     /// `emitGetterSetterAccess` forms it. `None` for a receiver that is not a
     /// declared struct and for a type-keyed projection (upstream's
@@ -782,7 +796,7 @@ impl Checker {
         element: &Ty,
         value_name: &str,
     ) -> Result<Ty, TypeError> {
-        let shared = self.snapshot_value_adjustments(&subscript_argument_sources(place));
+        let shared = self.check_shared_subscript_operands(place)?;
         let site = place.source_span();
         self.infer(place)?;
         let getter = self

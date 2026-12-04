@@ -1783,12 +1783,12 @@ impl Checker {
                 // place's type. A nominal subscript is two selected calls, not a
                 // raw writable projection: infer its getter first, then select
                 // the setter against the computed operator result.
-                let shared_argument_sources = if nominal_subscript {
-                    super::indexing::subscript_argument_sources(place)
-                } else {
-                    Vec::new()
-                };
-                let shared_adjustments = self.snapshot_value_adjustments(&shared_argument_sources);
+                let shared_adjustments =
+                    if matches!(lvalue, Some(SubscriptLValue::GetterSetter { .. })) {
+                        self.check_shared_subscript_operands(place)?
+                    } else {
+                        Vec::new()
+                    };
                 let in_place_destination = |error| match error {
                     TypeError::ImmutableBinding(name) => {
                         TypeError::ImmutableInPlaceDestination(name)
