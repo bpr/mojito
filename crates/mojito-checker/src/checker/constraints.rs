@@ -6707,16 +6707,23 @@ impl Checker {
             ConstraintOperand::Param(param) => environment.get(param).cloned(),
             ConstraintOperand::Value(value) => Some(TyArg::value(value.clone())),
             // A type over the clause's binders is the type at their
-            // arguments (`Scalar[dtype]` at `dtype = DType.int` is `Int`).
-            ConstraintOperand::Type(ty) => Some(TyArg::Ty(
-                mojito_types::types::replace_parameters(
-                    &self.param_context,
+            // arguments (`Scalar[dtype]` at `dtype = DType.int` is `Int`),
+            // with its member reads on a now-concrete subject closed
+            // (`T.IteratorType[ao].Element` at `T = C` is `C`'s element).
+            ConstraintOperand::Type(ty) => {
+                let ty = mojito_types::types::substitute_origin_params(
                     ty,
+                    &environment.origin_bindings(),
+                );
+                let replaced = mojito_types::types::replace_parameters(
+                    &self.param_context,
+                    &ty,
                     &self.constraint_bindings(environment),
                     0,
                 )
-                .unwrap_or_else(|_| ty.clone()),
-            )),
+                .unwrap_or(ty);
+                Some(TyArg::Ty(self.resolve_assoc_ty(&replaced)))
+            }
             ConstraintOperand::PackLength(list) => self
                 .constraint_value(list, environment)?
                 .type_list_elements()
@@ -7584,6 +7591,12 @@ fn declared_origin_bindings(
 #[derive(Default)]
 pub(super) struct ConstraintEnvironment<'a> {
     bound: HashMap<ParamId, &'a TyArg>,
+    /// The origin each bound origin binder takes, by the binder's slot, as
+    /// a type operand names it (`T.IteratorType[ao]`). A slot is an index
+    /// in its declaring list, so two lists bound at once (a struct's and
+    /// its member's) may share one: a slot bound to two different origins
+    /// is ambiguous and stays a parameter.
+    origins: HashMap<u32, Option<mojito_types::origin::Origin>>,
 }
 
 impl<'a> ConstraintEnvironment<'a> {
@@ -7598,10 +7611,14 @@ impl<'a> ConstraintEnvironment<'a> {
     pub(super) fn by_id(arguments: impl IntoIterator<Item = (ParamId, &'a TyArg)>) -> Self {
         Self {
             bound: arguments.into_iter().collect(),
+            origins: HashMap::new(),
         }
     }
 
     pub(super) fn bind_declared(&mut self, decls: &[ParamDecl], arguments: &'a [TyArg]) {
+        for (slot, origin) in declared_origin_bindings(decls, arguments) {
+            self.bind_origin(slot, origin);
+        }
         self.bound.extend(
             ParamDecl::aligned_pairs(decls, arguments)
                 .map(|(decl, argument)| (decl.id().clone(), argument)),
@@ -7610,21 +7627,49 @@ impl<'a> ConstraintEnvironment<'a> {
 
     pub(super) fn bind_named(&mut self, scopes: &[&[ParamDecl]], name: &str, argument: &'a TyArg) {
         let spelling = name.trim_start_matches('*');
-        let declared: Vec<&ParamId> = scopes
+        let declared: Vec<&ParamDecl> = scopes
             .iter()
             .flat_map(|decls| decls.iter())
             .filter(|decl| !decl.is_type_pack() && decl.spelling() == spelling)
-            .map(ParamDecl::id)
             .collect();
+        if let TyArg::Origin(origin, _) = argument {
+            for decl in &declared {
+                if let ParamDecl::Origin { origin: slot, .. } = decl {
+                    self.bind_origin(slot.0, origin.clone());
+                }
+            }
+        }
         if declared.is_empty() {
             self.bound.insert(ParamRef::unbound(spelling).id, argument);
         }
-        self.bound
-            .extend(declared.into_iter().map(|id| (id.clone(), argument)));
+        self.bound.extend(
+            declared
+                .into_iter()
+                .map(|decl| (decl.id().clone(), argument)),
+        );
     }
 
     pub(super) fn get(&self, reference: &ParamRef) -> Option<&'a TyArg> {
         self.bound.get(&reference.id).copied()
+    }
+
+    /// The origin each unambiguously bound origin binder takes, by slot.
+    fn origin_bindings(&self) -> HashMap<u32, mojito_types::origin::Origin> {
+        self.origins
+            .iter()
+            .filter_map(|(slot, origin)| Some((*slot, origin.clone()?)))
+            .collect()
+    }
+
+    fn bind_origin(&mut self, slot: u32, origin: mojito_types::origin::Origin) {
+        self.origins
+            .entry(slot)
+            .and_modify(|bound| {
+                if bound.as_ref() != Some(&origin) {
+                    *bound = None;
+                }
+            })
+            .or_insert(Some(origin));
     }
 
     pub(super) fn arguments(&self) -> impl Iterator<Item = &'a TyArg> {

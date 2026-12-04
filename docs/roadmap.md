@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2843**.
+Next free ID: **R2845**.
 
 ## Ordered Work
 
@@ -1322,6 +1322,24 @@ change that needs a new `MJRT_ABI_VERSION`.
 Track: `ownership`.
 
 Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
+
+- [ ] **R2843 `ImmOrigin(o)` over a mutable origin binder fails with
+  conflicting `_mlir_origin` bindings**
+
+  `comptime c = ImmOrigin(o)` inside `def reads[o: MutOrigin](ref[o] x:
+  Int)` is rejected: "invalid call to 'Origin': arguments bind conflicting
+  origins for parameter '_mlir_origin'". The pin converts the binder and
+  `c.mut` prints `False`.
+  - Probe: `assets/ok/origin_binder_value.mojo`, an `assets/ok` fixture
+    that fails at `fbd0da22a`; it ran when 2b3d3c44c landed it.
+  - The message is the constructor-origin binder's conflict check
+    (`checker/origins/construct.rs`), which both of the 2026-12-04 origin
+    commits (fe4b94c6f, 40acffdf2) touched; the binder's `Origin[mut=True,
+    _mlir_origin=o]` argument and the converted `Origin[mut=False]` slot
+    likely bind `_mlir_origin` to two spellings of one origin.
+  - Found while landing R2813 (2026-12-04).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2840 A signature's associated result over `origin_of` of a
   parameter's field leaves the member's `mut=` unsolved**
@@ -2787,6 +2805,23 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
+- [ ] **R2844 A non-`Bool` origin `mut=` binder reports an inferred-
+  parameter dependence instead of the binder's type**
+
+  `def f[n: Int, o: Origin[mut=n]](ref[o] x: Int)` is rejected with
+  "inferred parameter of type 'LITOrigin[n]' cannot depend on
+  non-inferred parameter 'n'", where the pin says "'Origin' parameter
+  'mut' has 'Bool' type, but value has type 'Int'", as the fixture
+  expects.
+  - Probe: `assets/type_error/origin_mutability_rejects_non_bool_binder.mojo`,
+    whose `# expect:` fails at `fbd0da22a`.
+  - The dependence check now runs before the list's classification checks
+    the `mut=` operand's type; the type check must come first, as
+    upstream binds `Origin`'s `mut` where the list is classified.
+  - Found while landing R2813 (2026-12-04).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 ### Catch Up To Current Mojo: Calls, Overloads, Conversions, And Traits
 
 Track: `calls`.
@@ -3511,26 +3546,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `Checker::refined_bound` must refine a projection by a fact stated of
     it, not only by its base's refined bound (`binder_fact` matches a
     binder or a pack today).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R2813 A call cannot prove a `where` equality over an associated
-  projection applied to an origin binder**
-
-  `total(c)` over `def total[T: Iterable](ref a: T) -> Int where
-  T.IteratorType[origin_of(a)].Element == Int`, with `c` a struct whose
-  `IteratorType` yields `Int`, is rejected: "cannot prove constraint
-  'T.IteratorType[$a_is_mut, origin#1].Element == Int'". The pin accepts
-  the call; upstream's `Counter.__init__` and `List.__init__` from an
-  iterable spell this clause.
-  - The declared spelling `[T: Iterable, am: Bool, //, ao:
-    Origin[mut=am]](ref[ao] a: T) where T.IteratorType[ao].Element ==
-    Int` is rejected the same way, so the gap is the clause's projection
-    over a call-bound origin, not the implicit pair.
-  - The constraint compiler is `compile_generic_constraint`
-    (`checker/constraints.rs`); R792 owns the `conforms_to` spelling of
-    the same subject.
-  - Found while landing R2797 (2026-12-02).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

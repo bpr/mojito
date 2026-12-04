@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A call proves a `where` equality over an associated projection of a
+  type binder: `total(c)` over `def total[T: Iterable](ref a: T) -> Int
+  where T.IteratorType[origin_of(a)].Element == Int` is accepted when
+  `c`'s iterator yields `Int` and a violated constraint otherwise, as at
+  the pin, where both were "lacking evidence". The projection closes once
+  the call binds its base, its origin argument taking the origin the call
+  binds; the plain `where T.E == Int` was rejected the same way (R2813).
 - An augmented store or a write-back through a getter-setter subscript
   keeps its index operands' own check facts: `c[Key(1)] += 10` over a
   value `__getitem__(self, k: Key)` and a `__setitem__` prints the updated

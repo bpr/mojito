@@ -1975,6 +1975,7 @@ assets/ok/waypoints.mojo	main	exe-differential	sanitized
 assets/ok/where_applied_alias_clause.mojo	main	exe-differential	sanitized
 assets/ok/where_applied_field_type_clause.mojo	main	exe-differential	sanitized
 assets/ok/where_arithmetic_operand_declarations.mojo	main	exe-differential	sanitized
+assets/ok/where_associated_projection_equality.mojo	main	exe-differential	sanitized
 assets/ok/where_conformance_disjunction_assumed.mojo	main	exe-differential	sanitized
 assets/ok/where_conforms_to_concrete_type.mojo	main	exe-differential	sanitized
 assets/ok/where_dtype_predicate.mojo	main	exe-differential	sanitized
