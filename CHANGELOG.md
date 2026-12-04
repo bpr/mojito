@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A method's `ref[o, a] self` receiver is a `ref` binding in its clause's
+  address space, so `Pointer(to=self)` returned as `Pointer[W, o,
+  address_space=a]` checks, as at the pin. `remove-unused-params` aligns a
+  struct layout's reads with the arguments an instance spells (origins and
+  their `mut=` binders included), so a binder only a `Pointer`'s address
+  space names is kept rather than removed while still named.
 - A copy of `Variant` storage whose alternatives' copies run code is the
   elaborator's tag switch, as upstream's
   `_DefaultVariantStorage.__init__(copy=)` is: a `variant.is` test per

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2838**.
+Next free ID: **R2839**.
 
 ## Ordered Work
 
@@ -61,6 +61,36 @@ callee with the complete parameter application, which it substitutes.
 R2625–R2640 stage that, in
 [`docs/call-application-plan.md`](call-application-plan.md), one entry per
 slice.
+
+- [ ] **R2838 Discarding `next()` over a `List` iterator fails
+  elaboration, because a read of the raising call's result lands before its
+  error region**
+
+  In a `raises` `main`, `var it = xs.__iter__()` then `_ = next(it)`
+  followed by any statement fails ("main: instruction 1: %rN is read before
+  the error region decides it is defined"). The pin runs it.
+  - `assets/ok/iterator_bounds.mojo` fails this way at HEAD.
+  - `var v = next(it)` runs. So does `_ = it.__next__()`.
+  - Concrete `main` holds `inlined_cf_scope`'s loop body as `call
+    _ListIter.__next__ raises(flag %f)`, then `read.ref` and `copy` of its
+    reference result, then `break %f`. The `if` on `%f` that ended `next`'s
+    inlined body is gone, so the reads now sit between the call and the
+    terminator carrying its flag (`verify_error_region`,
+    `mir/verify/calls.rs`).
+  - Lever: a `canonicalize` hlcf rewrite that folds the error region's
+    `if` once the discarded result leaves both arms breaking with a
+    constant flag (`hoist_conditional_return`, `hoist_yield_results` in
+    `canonicalize/hlcf.rs`). `empty_if_to_select` and `if_yield_select`
+    already refuse an error region (`error_region`).
+  - Probes: `target/probes/r2787/ib21.mojo` (a `String` after the
+    discard), `ib18.mojo` (`Array(uninitialized=True)`), `ib19.mojo`
+    (`MaybeUninit`). The same shape with only `print("x")` after the
+    discard fails too.
+  - Once `Array`'s storage is inline (R2787), a list display after the
+    discard fails as well.
+  - Found while planning R2787 (2026-12-03).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2167 With the pre-elaboration pipeline off, an intrinsic's
   immediate operand reaches Pliron as a load of a slot**
@@ -12244,9 +12274,14 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     in the generic address space cannot be.
   - Its `__getitem__` and iterator results name the same `element`
     interior, and change with it.
-  - A `!pop.array` element must be any `T`, as for `MaybeUninit` (R2622).
+  - A `!pop.array` element already holds any `T` (R1676, R2622).
+  - Upstream's `unsafe_ptr` signature now checks and runs: a `ref[o, a]
+    self` receiver keeps its clause's address space, and
+    `remove-unused-params` keeps a binder only a `Pointer`'s address space
+    names (`assets/ok/ref_receiver_address_space_pointer.mojo`).
   - Found while landing R1300 (2026-12-01).
-  - Depends on R1676.
+  - Depends on R1676, R2838 (a list display after a discarded `next()`
+    fails, so `assets/ok/iterator_bounds.mojo` would stay broken).
   - Model: Fable, Planned.
 
 - [ ] **R360 `TString` owns a `Tuple` of its parts, where the pin's borrows

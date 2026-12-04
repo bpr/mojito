@@ -137,6 +137,51 @@ impl<'d, 'a> StructReads<'d, 'a> {
         self.layout_in(name, &mut Vec::new())
     }
 
+    /// [`Self::layout`] of `name` by position among the `count` arguments
+    /// an instance spells. The layout counts the struct's argument binders
+    /// ([`ParamDecl::argument_binders`]); an instance may also spell each
+    /// origin and each origin's `mut=` binder ([`ParamDecl::aligned_pairs`]),
+    /// which no layout reads, as `LowerLIT` erases origins. A count that
+    /// more than one spelling has, and they disagree, reads every argument.
+    pub fn argument_reads(&self, name: &str, count: usize) -> LayoutReads {
+        let reads = self.layout(name);
+        let (LayoutReads::Positions(_), Some(structure)) =
+            (&reads, self.declarations.structure(name))
+        else {
+            return reads;
+        };
+        let decls = &structure.param_decls;
+        if ParamDecl::argument_binders(decls).count() == count {
+            return reads;
+        }
+        let spellings: [&dyn Fn(&ParamDecl) -> bool; 3] =
+            [&|_| true, &|decl| !decl.is_origin(), &|decl| {
+                !decl.is_origin_mutability_binder(decls)
+            }];
+        let mut candidates = spellings.iter().filter_map(|spelled| {
+            let positions: Vec<_> = decls
+                .iter()
+                .enumerate()
+                .filter(|(_, decl)| spelled(decl))
+                .map(|(index, _)| {
+                    ParamDecl::argument_position(decls, index)
+                        .is_some_and(|position| reads.reads(position))
+                })
+                .collect();
+            (positions.len() == count).then(|| {
+                positions
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(position, read)| read.then_some(position))
+                    .collect::<BTreeSet<_>>()
+            })
+        });
+        match candidates.next() {
+            Some(first) if candidates.all(|other| other == first) => LayoutReads::Positions(first),
+            _ => LayoutReads::All,
+        }
+    }
+
     /// The parts of `ty` that running its lifecycle `member` reads in full:
     /// a struct argument a declared member takes (at the parameters it
     /// kept, when its removals are at hand), a type parameter whose
@@ -661,6 +706,64 @@ mod tests {
         assert_eq!(reads("Outer2"), positions(&[0]));
         assert_eq!(reads("Link"), positions(&[]));
         assert_eq!(reads("Undeclared"), LayoutReads::All);
+    }
+
+    /// An instance spells an origin and its `mut=` binder besides the
+    /// argument binders a layout counts, so a layout read lands on the
+    /// argument the instance gives that binder, and an arity two spellings
+    /// share, aligned differently, reads every argument.
+    #[test]
+    fn argument_reads_align_with_spelled_origins() {
+        let id = |slot| ParamId::new("View", slot);
+        let slotted = |mut decl: ParamDecl, slot| {
+            if let ParamDecl::Value { id: decl_id, .. } | ParamDecl::Type { id: decl_id, .. } =
+                &mut decl
+            {
+                *decl_id = id(slot);
+            }
+            decl
+        };
+        let mutability = slotted(value_decl("View", "mut"), 0);
+        let element = slotted(type_decl("View", "T"), 1);
+        let origin = ParamDecl::Origin {
+            id: id(2),
+            name: "o".into(),
+            origin: mojito_types::origin::OriginParamId(0),
+            mutability: mojito_types::types::OriginMutability::Binder(ParamRef {
+                id: id(0),
+                name: "mut".into(),
+            }),
+            infer_only: false,
+            lit: false,
+            mlir_origin: None,
+        };
+        let width = slotted(value_decl("View", "n"), 3);
+        let length = ParamContext::detached().decl_ref(id(3), "n", MetaTy::int());
+        let mut view = structure(
+            "View",
+            mutability,
+            vec![
+                TyKind::Param {
+                    binder: ParamRef {
+                        id: id(1),
+                        name: "T".into(),
+                    },
+                    bounds: Vec::new(),
+                    callable_bound: None,
+                    trait_param: None,
+                }
+                .into(),
+                applied("Arr", TyArg::expr(length)),
+            ],
+        );
+        view.param_decls.extend([element, origin, width]);
+        let mut declarations = declarations();
+        declarations.structs.push(view);
+        let reads = StructReads::new(&declarations);
+        assert_eq!(reads.layout("View"), positions(&[0, 1]));
+        assert_eq!(reads.argument_reads("View", 2), positions(&[0, 1]));
+        assert_eq!(reads.argument_reads("View", 4), positions(&[1, 3]));
+        assert_eq!(reads.argument_reads("View", 3), LayoutReads::All);
     }
 
     /// Dropping a value reads the arguments of a struct that declares its

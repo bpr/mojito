@@ -1295,7 +1295,7 @@ struct Walker<'o, 'a, 'n> {
     layout: bool,
     /// What the struct whose arguments the next sequence holds reads of
     /// them, under `layout`.
-    struct_arguments: Option<LayoutReads>,
+    struct_arguments: Option<ArgumentReads>,
     /// Each sequence the walk is inside: for a struct's arguments under
     /// `layout`, what its layout reads and how many were walked.
     sequences: Vec<Option<(LayoutReads, usize)>>,
@@ -1356,7 +1356,16 @@ type TypeReads<'a> = (
 /// and what its layout reads.
 struct StructFrame {
     field: usize,
-    reads: Option<LayoutReads>,
+    reads: Option<ArgumentReads>,
+}
+
+/// What a walk reads of the arguments the next sequence holds: the
+/// positions an application's lifted body kept, or the layout of the
+/// struct they instantiate, which [`StructReads::argument_reads`] aligns
+/// with the arguments once their count is known.
+enum ArgumentReads {
+    Positions(LayoutReads),
+    Layout(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1863,7 +1872,7 @@ impl<'o, 'a, 'n> Walker<'o, 'a, 'n> {
         if let Some(Some(frame)) = self.variants.last_mut()
             && frame.field == 0
         {
-            frame.reads = layout.map(|structs| structs.layout(value));
+            frame.reads = layout.map(|_| ArgumentReads::Layout(value.to_string()));
         }
         let owned = |name: &str| {
             self.bodies.iter().any(|owner| {
@@ -2180,8 +2189,16 @@ impl ser::Serializer for &mut Walker<'_, '_, '_> {
         Ok(())
     }
 
-    fn serialize_seq(self, _: Option<usize>) -> Result<Self, Unwalkable> {
-        let arguments = self.struct_arguments.take();
+    fn serialize_seq(self, length: Option<usize>) -> Result<Self, Unwalkable> {
+        let arguments = self.struct_arguments.take().map(|reads| match reads {
+            ArgumentReads::Positions(reads) => reads,
+            ArgumentReads::Layout(name) => self
+                .structs
+                .zip(length)
+                .map_or(LayoutReads::All, |(structs, length)| {
+                    structs.argument_reads(&name, length)
+                }),
+        });
         self.sequences
             .push(arguments.map(|arguments| (arguments, 0)));
         Ok(self.compound())
@@ -2370,7 +2387,10 @@ impl ser::SerializeStructVariant for &mut Walker<'_, '_, '_> {
         if self.struct_variants.last() == Some(&"Apply") {
             match key {
                 "function" => self.lifted_arguments = None,
-                "args" => self.struct_arguments = self.lifted_arguments.take(),
+                "args" => {
+                    self.struct_arguments =
+                        self.lifted_arguments.take().map(ArgumentReads::Positions);
+                }
                 _ => {}
             }
         }

@@ -3087,10 +3087,9 @@ impl Checker {
             _ => self.custom_receiver(m)?.unwrap_or_else(|| self_ty.clone()),
         };
         self.bind_receiver(&receiver, writable)?;
-        if m.self_convention == Some(ArgConvention::Ref)
-            && let Some(binder) = self.reference_parameter_clause_binder(m.self_origin.as_deref())
-        {
-            self.register_reference_clause_binder("self", binder);
+        if m.self_convention == Some(ArgConvention::Ref) {
+            let binder = self.reference_parameter_clause_binder(m.self_origin.as_deref());
+            self.register_reference_parameter("self", receiver, writable, binder);
         }
         self.register_reference_binder("self", m.self_convention, m.self_origin.as_deref());
         Ok(())
