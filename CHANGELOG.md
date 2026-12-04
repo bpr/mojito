@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- With the pre-elaboration pipeline off, two instances whose type argument
+  is one `ref M` at two mutabilities no longer collide on one symbol: an
+  instance symbol spells a reference argument's closed mutability
+  (`Ref$Vtrue$M`), as it does a `Pointer`'s and as upstream's `!lit.ref`
+  keeps its erased origin's mutability. A `ParameterList` pack value
+  lowers natively to the erased register, as a struct of no storage does,
+  so `len(vs)` over a value pack runs with the pipeline off (R2823).
 - With the pre-elaboration pipeline off (`MOJITO_PRE_ELABORATION=0`), the
   concrete program runs the symbol passes the pin runs at `-O0`:
   `eliminate-duplicate-functions` and `eliminate-dead-symbols` straight out

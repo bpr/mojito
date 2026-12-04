@@ -115,39 +115,6 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2823 With the pre-elaboration pipeline off, two instances over
-  one `Ref` type argument collide on one symbol**
-
-  With `MOJITO_PRE_ELABORATION=0`,
-  `assets/ok/variadic_collector_forwarded_and_borrowed.mojo` stops in the
-  elaborator: "concrete instance symbol
-  `Pointer.__init__$ov$KgenPointer$…$mono$Vfalse$TRef$M$…` collides with
-  an existing declaration". The pipeline-on run prints the fixture's
-  output.
-  - The two keys differ only in the `T = ref M` argument's origin and
-    mutability: `Static, Immutable` beside `MutCast(Static, true),
-    Mutable`. The instance symbol spells neither, so both name one
-    function.
-  - Lever: decide whether an instance keys a `Ref` type argument by its
-    origin. Upstream erases origins from every instance key, as
-    `Bindings::erase_origins` (`mono.rs`) does for struct arguments.
-  - Probe: the fixture above with `MOJITO_PRE_ELABORATION=0`
-    (`scripts/focused` reports it).
-  - Probe: since R2197 these stop at the same collision with the pipeline
-    off, where they stopped earlier before: `comptime_for_borrowing_iterator`,
-    `collection_display_default`, `comptime_collections`,
-    `comptime_for_display_binding`, `comptime_for_display_over_binder`,
-    `container_hashable`, `ctfe_module_display_constant_requests`,
-    `display_argument_built_at_call_setup`,
-    `display_element_read_at_construction`,
-    `generic_display_argument_infers_parameter`, `iterator_bounds`,
-    `len_library_overloads`, `template_method_bound_display_argument`,
-    and `template_method_variadic_initializer` in `assets/ok/`, and
-    `assets/extensions/ok/container_owning_family_apis.mojo`.
-  - Found while landing R2780 (2026-12-03).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2808 A struct instance over a pointer at a function's origin
   binder is spelled two ways, so concrete MIR fails to verify**
 

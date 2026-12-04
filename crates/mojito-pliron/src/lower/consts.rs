@@ -318,20 +318,30 @@ impl FnLowering<'_> {
                         self.unsupported_reg(format!("untyped parameter value `{value}`"), dest)
                     })?,
                 };
-                let LowerTy::Aggregate { layout, .. } = lower_ty(
+                // A value of no storage (a `ParameterList` pack's `{}`, its
+                // list carried by the type) is the erased register, as
+                // upstream's `kgen.struct.create` of no fields is no storage.
+                match lower_ty(
                     self.name,
                     &ty,
                     &self.layout,
                     self.mir_declarations,
                     self.reg_span(dest),
-                )?
-                else {
-                    return Err(self.unsupported_reg(format!("parameter value `{value}`"), dest));
-                };
-                let storage = self.entry_alloca(ctx, layout.size, layout.align);
-                self.store_parameter_value(ctx, storage, value, &ty, dest)?;
-                self.reg_values.insert(dest.0, storage);
-                Ok(())
+                )? {
+                    LowerTy::Aggregate { layout, .. } => {
+                        let storage = self.entry_alloca(ctx, layout.size, layout.align);
+                        self.store_parameter_value(ctx, storage, value, &ty, dest)?;
+                        self.reg_values.insert(dest.0, storage);
+                        Ok(())
+                    }
+                    LowerTy::ZeroSized => {
+                        self.erased.insert(dest.0);
+                        Ok(())
+                    }
+                    LowerTy::Scalar(_) => {
+                        Err(self.unsupported_reg(format!("parameter value `{value}`"), dest))
+                    }
+                }
             }
             CtValue::Pointer {
                 memory: Some(slots),

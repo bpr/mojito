@@ -1486,26 +1486,13 @@ fn ty_raw_in(ty: &Ty, self_ty: Option<&Ty>, mode: KeyMode) -> String {
         // An instance symbol spells the closed mutability the origin carries,
         // the struct's `mut` parameter, as an instance struct spells its
         // value arguments; an overload key does not.
-        kind if let Some(reference) = kind.pointer_lit_ref() => {
-            let mutability = match (mode, reference.mutability) {
-                (KeyMode::Instance, mojito_types::origin::Mutability::Mutable) => {
-                    format!("{}$", value_key_raw(Some(&CtValue::Bool(true)), None, mode))
-                }
-                (KeyMode::Instance, mojito_types::origin::Mutability::Immutable) => {
-                    format!(
-                        "{}$",
-                        value_key_raw(Some(&CtValue::Bool(false)), None, mode)
-                    )
-                }
-                _ => String::new(),
-            };
-            format!(
-                "{}${mutability}{}{}",
-                LangItem::Pointer.name(),
-                ty_raw_in(&reference.referent, self_ty, mode),
-                address_space_raw(&reference.address_space)
-            )
-        }
+        kind if let Some(reference) = kind.pointer_lit_ref() => format!(
+            "{}${}{}{}",
+            LangItem::Pointer.name(),
+            instance_mutability_raw(&reference.mutability, mode),
+            ty_raw_in(&reference.referent, self_ty, mode),
+            address_space_raw(&reference.address_space)
+        ),
         TyKind::KgenPointer {
             element,
             address_space,
@@ -1514,10 +1501,14 @@ fn ty_raw_in(ty: &Ty, self_ty: Option<&Ty>, mode: KeyMode) -> String {
             ty_raw_in(element, self_ty, mode),
             address_space_raw(address_space)
         ),
-        // A reference's origin and mutability erase from the runtime ABI,
-        // as a `Pointer`'s origin does.
+        // A reference's origin erases from the runtime ABI, as a
+        // `Pointer`'s origin does; an instance symbol spells the closed
+        // mutability it keeps, as upstream's `!lit.ref` keeps the mutability
+        // of its erased origin, so `T = ref M` and `T = mut ref M` name two
+        // instances.
         TyKind::Ref(reference) => format!(
-            "Ref${}{}",
+            "Ref${}{}{}",
+            instance_mutability_raw(&reference.mutability, mode),
             ty_raw_in(&reference.referent, self_ty, mode),
             address_space_raw(&reference.address_space)
         ),
@@ -1582,6 +1573,24 @@ fn value_argument_raw(argument: &TyArg, mode: KeyMode) -> String {
 /// [`value_argument_raw`] and [`instance_symbol`] spell, so a type's key
 /// and an instance's spell one value alike. A constant spells through its
 /// value's display, never the expression's.
+/// The key prefix an instance symbol spells for the closed mutability a
+/// `Pointer` or a reference keeps after its origin erases (`Vtrue$`); an
+/// overload key, and a mutability still symbolic, spell nothing.
+fn instance_mutability_raw(mutability: &mojito_types::origin::Mutability, mode: KeyMode) -> String {
+    match (mode, mutability) {
+        (KeyMode::Instance, mojito_types::origin::Mutability::Mutable) => {
+            format!("{}$", value_key_raw(Some(&CtValue::Bool(true)), None, mode))
+        }
+        (KeyMode::Instance, mojito_types::origin::Mutability::Immutable) => {
+            format!(
+                "{}$",
+                value_key_raw(Some(&CtValue::Bool(false)), None, mode)
+            )
+        }
+        _ => String::new(),
+    }
+}
+
 fn value_key_raw(value: Option<&CtValue>, residual: Option<&ParamExpr>, mode: KeyMode) -> String {
     match (mode, value, residual) {
         (KeyMode::Overload, _, Some(expression))
@@ -2861,6 +2870,27 @@ mod tests {
         assert_eq!(
             instance_symbol("f", &[InstanceArg::Value(constant(CtValue::Int(3)))]),
             "f$mono$V3"
+        );
+    }
+
+    #[test]
+    fn a_reference_argument_names_its_mutability_but_not_its_origin() {
+        let reference = |mutable: bool| {
+            let (origin, mutability) = mojito_types::origin::Origin::static_at(mutable);
+            InstanceArg::Ty(Ty::lit_ref(mojito_types::origin::RefTy {
+                referent: Ty::int(),
+                origin,
+                mutability,
+                address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
+            }))
+        };
+        assert_eq!(
+            instance_symbol("f", &[reference(false)]),
+            "f$mono$TRef$Vfalse$Int"
+        );
+        assert_eq!(
+            instance_symbol("f", &[reference(true)]),
+            "f$mono$TRef$Vtrue$Int"
         );
     }
 
