@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2845**.
+Next free ID: **R2846**.
 
 ## Ordered Work
 
@@ -1322,6 +1322,24 @@ change that needs a new `MJRT_ABI_VERSION`.
 Track: `ownership`.
 
 Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
+
+- [ ] **R2845 `match_enum_cases_optional` fails MIR verification after
+  `inline-parametric`**
+
+  `assets/extensions/ok/match_enum_cases_optional.mojo` is rejected:
+  "MakeRef destination recovers permission unavailable through its source
+  capability" in `main`, after `inline-parametric` and every later
+  pre-elaboration pass, where it ran when it landed.
+  - The fixture fails at `e2e3c97d2` before R2820's change too, so a
+    recent origin or capability commit regressed it.
+  - Each of `main`'s blocks runs alone. The failure needs several
+    together: lines 50–66 and 75–89 of the fixture, kept under `main`,
+    reproduce it, and any smaller cut of them runs.
+  - Probe: `cargo run -- run
+    assets/extensions/ok/match_enum_cases_optional.mojo`.
+  - Found by `scripts/focused` while landing R2820 (2026-12-04).
+  - Depends on nothing.
+  - Model: Fable, Not Planned.
 
 - [ ] **R2843 `ImmOrigin(o)` over a mutable origin binder fails with
   conflicting `_mlir_origin` bindings**
@@ -7281,31 +7299,6 @@ Track: `divergences`.
   upstream regression is a probe
   (`var_case_rvalue_tuple_literal_sibling.mojo`), not an entry here.
 
-- [ ] **R2820 `unsafe_origin_cast` accepts a target origin whose `mut` is
-  undecided, where the pin requires the pointer's own**
-
-  `p.unsafe_origin_cast[o]()` on a `MutUntrackedOrigin` pointer inside
-  `def g[o: Origin](ref[o] x: Int, p: Pointer[Int, MutUntrackedOrigin])`
-  checks, typed at `o`'s `mut`, where the pin rejects it ("cannot be
-  converted from 'Origin[mut=mut]' to 'MutOrigin'").
-  - The checker checks `target_origin: Origin[mut=Self.mut]` only against
-    a closed `mut` (`Checker::convert_bracket_origin`,
-    `checker/generics.rs`); a symbolic one passes.
-  - The result then takes the target's `mut`: a pointer's `mut` that no
-    `mut=` binder of the bound list governs reads the bound binder its
-    origin is rooted in (`OriginBindings::governed`,
-    `checker/origins/subst.rs`), as the context-free fold did before R2818.
-  - Lever: reject a target origin whose `mut` is not the receiver's, then
-    drop the rooted fallback where `govern` knows the list.
-  - Probe: the `g` above, called as `g(x, p)`, at the pin.
-  - Probe: the bundled library no longer leans on it: `Allocation`,
-    `Array`, `List`, `Span`, `OwnedPointer`, `String`, and `StringSpan`
-    build such pointers from the address (`Pointer[T,
-    o](_mlir_value=…)`).
-  - Found while landing R2818 (2026-12-02).
-  - Depends on nothing.
-  - Model: Fable, Not Planned.
-
 - [ ] **R2243 The `e6e596ce2c` re-pin (Mojo `1.3.0.dev2026111316`) is not
   audited**
 
@@ -9065,32 +9058,6 @@ retained on purpose and re-probed rather than fixed; they are listed in
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R1215 A receiver's symbolic origin converts to a `MutOrigin`
-  binder**
-
-  Problem: `self.data.unsafe_origin_cast[origin_of(self)]()` under `ref
-  self`, over a `Pointer[Int, MutUntrackedOrigin]` field, is accepted,
-  where the pin rejects it: "value passed to 'target_origin' cannot be
-  converted from 'Origin[mut=self_is_mut]' to 'MutOrigin'".
-  - The cast is the declared body now (R2206), whose `target_origin:
-    Origin[mut=Self.mut]` reads `True` here; `convert_bracket_origin`
-    (`checker/generics.rs`) rejects only a statically immutable argument at
-    a `mut=True` binder, never a symbolic one (`self_is_mut`, the `ref self`
-    receiver's implicit `mut=` binder).
-  - Adding that rejection breaks the bundled library's own casts of
-    `origin_of(self)` from an untracked mutable pointer, which upstream
-    spells `ref[origin] self` plus `unsafe_mut_cast[origin.mut]()` first:
-    `collections/{list,array,optional,set,dict,string_dict}.mojo`,
-    `string.mojo` (`unsafe_ptr`, the `StringSpan`/`CStringSlice`
-    initializers), `memory/{alloc,owned_pointer}.mojo`, and `span.mojo`.
-  - The same body under `mut self` is accepted by both.
-  - Once R2516 declares `ref self`'s implicit binders, `self_is_mut` is
-    a declared `Bool` binder, so the rejection can read it as upstream's
-    message does.
-  - Found while landing R679 (2026-10-20).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R1324 A struct over a place origin converts implicitly to one over
   an unsafe any-origin**
 
@@ -9725,25 +9692,6 @@ retained on purpose and re-probed rather than fixed; they are listed in
   - Found while landing R2408 (2026-11-21).
   - Depends on nothing.
   - Model: Fable, Not Planned.
-
-- [ ] **R2560 A bracket origin of symbolic mutability converts to a binder
-  of another symbolic mutability**
-
-  `Pointer(to=x).unsafe_origin_cast[o.unsafe_mut_cast[not m]()]()` inside
-  `def k[m: Bool, //, o: Origin[mut=m]](ref[o] x: Int)` checks and runs,
-  where nightly `1.3.0.dev2026111316` rejects it: "value passed to
-  'target_origin' cannot be converted from 'Origin[mut=(xor m, True)]' to
-  'Origin[mut=m]'".
-  - `generics.rs::convert_bracket_origin` compares a binder's symbolic
-    `mut=` against the argument's mutability only when the argument's is a
-    known `Mutable`/`Immutable`, so two symbolic mutabilities never
-    mismatch.
-  - Probe: the call above, printing `p[]` from `k(a)` over `var a = 1`;
-    Mojito prints `1`. The pinned `dev2026110105` was not available to
-    probe.
-  - Found while landing R2556 (2026-11-23).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R2824 A substitution leaves a constant's declared type
   unsubstituted**

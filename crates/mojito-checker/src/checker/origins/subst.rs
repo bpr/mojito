@@ -35,6 +35,9 @@ pub(in crate::checker) struct OriginBindings {
     /// `Span[True, Int, origin_of(xs)]` binds `m` to `True`), by binder,
     /// until [`Self::govern`] learns which origin each governs.
     pub(in crate::checker) read_mutabilities: HashMap<mojito_types::param_expr::ParamId, ParamExpr>,
+    /// Whether [`Self::govern`] learned the bound list, so `governing`
+    /// names every `mut=` binder the list declares.
+    listed: bool,
 }
 
 impl OriginBindings {
@@ -48,6 +51,7 @@ impl OriginBindings {
             mutabilities: HashMap::new(),
             governing: HashMap::new(),
             read_mutabilities: HashMap::new(),
+            listed: false,
         }
     }
 
@@ -56,6 +60,7 @@ impl OriginBindings {
     /// over `o: Origin[mut=m]`) takes the `mut` the origin binds with, as
     /// upstream substitutes `m` with `o`.
     pub(in crate::checker) fn govern(&mut self, decls: &[ParamDecl]) {
+        self.listed = true;
         self.governing.extend(decls.iter().filter_map(|decl| {
             match decl {
                 ParamDecl::Origin {
@@ -121,9 +126,11 @@ impl OriginBindings {
     }
 
     /// The origin binder of the bound list whose `mut` the `mut=` binder
-    /// `binder` reads ([`Self::govern`]), else `root`, the bound binder a
-    /// pointer or reference reading it is rooted in: `Pointer[m, T, o]`
-    /// over `o: Origin[mut=m]` spells `o`'s `mut` as `m`.
+    /// `binder` reads ([`Self::govern`]). Without the list, `root`, the
+    /// bound binder a pointer or reference reading it is rooted in:
+    /// `Pointer[m, T, o]` over `o: Origin[mut=m]` spells `o`'s `mut` as
+    /// `m`. With it, a binder no origin of the list governs (a receiver's
+    /// `Self.mut`) is no bound binder's.
     fn governed(
         &self,
         binder: &mojito_types::param_expr::ParamRef,
@@ -132,7 +139,7 @@ impl OriginBindings {
         self.governing
             .get(&binder.id)
             .copied()
-            .or_else(|| root.filter(|id| self.origins.contains_key(id)))
+            .or_else(|| root.filter(|id| !self.listed && self.origins.contains_key(id)))
     }
 
     /// `origin` with each bound binder but those `held` substituted.

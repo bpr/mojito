@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `p.unsafe_origin_cast[t]()` and every method binder typed
+  `Origin[mut=Self.mut]` take an origin of the receiver's own `mut`, as at
+  the pin: on a `Pointer[Int, MutUntrackedOrigin]`, a target `o` of `def
+  g[o: Origin]` or `origin_of(self)` under `ref self` is rejected
+  ("cannot be converted from 'Origin[mut=mut]' to 'MutOrigin'"), and
+  through a pointer whose `mut` is a binder `m2` only a target of `m2`
+  converts, not one of another binder or a cast to `not m`. All three
+  were accepted. A receiver's symbolic `mut` now reaches the method's
+  binder as the caller's binder, and a pointer's `mut` no longer falls back
+  to its root origin's once the call knows its binder list (R2820, R1215,
+  R2560).
 - An initializer's refined `out self` keeps the value arguments it
   defines when an origin binder of the struct precedes them: `R3(1)` over
   `struct R3[o: ImmOrigin, n: Int]` and `out self: R3[ImmStaticOrigin,

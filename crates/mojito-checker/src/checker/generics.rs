@@ -2422,17 +2422,26 @@ impl Checker {
                 }
                 // An origin binder typed by the struct's own `Bool` binder
                 // (`[t: Origin[mut=Self.mut]]`) takes the receiver's
-                // argument for it.
+                // argument for it: a `Bool`, or the caller's binder that
+                // decides it (`Origin[mut=m]` through a `Pointer[T, o]`
+                // over `o: Origin[mut=m]`).
                 ParamDecl::Origin { mutability, .. } => {
-                    if let OriginMutability::Binder(binder) = mutability
-                        && let Some(CtValue::Bool(fixed)) = info
-                            .params
-                            .iter()
-                            .position(|decl| decl.id() == &binder.id)
-                            .and_then(|slot| targs.get(slot))
-                            .and_then(TyArg::as_value)
-                    {
-                        *mutability = OriginMutability::Fixed(*fixed);
+                    let OriginMutability::Binder(binder) = mutability else {
+                        continue;
+                    };
+                    let argument = info
+                        .params
+                        .iter()
+                        .position(|decl| decl.id() == &binder.id)
+                        .and_then(|slot| targs.get(slot));
+                    let receiver = argument.and_then(|argument| match argument.as_value() {
+                        Some(CtValue::Bool(fixed)) => Some(OriginMutability::Fixed(*fixed)),
+                        _ => argument
+                            .as_decl_ref()
+                            .map(|read| OriginMutability::Binder(read.clone())),
+                    });
+                    if let Some(receiver) = receiver.filter(|receiver| receiver != mutability) {
+                        *mutability = receiver;
                         retyped = true;
                     }
                 }
@@ -2963,10 +2972,11 @@ impl Checker {
 
     /// Convert bracket origin `argument` to the `Origin[mut=…]` type its
     /// binder `decl` declares among `decls`, as upstream passes a bracket
-    /// value: an immutable origin does not convert to a `MutOrigin` binder,
-    /// and a binder whose `mut=` reads a binder outside `decls` the call
-    /// leaves symbolic (`Origin[mut=Self.mut]` through a receiver `S[_]`)
-    /// takes only an origin of that same mutability.
+    /// value: every origin converts to an `ImmOrigin` binder, a `MutOrigin`
+    /// binder takes only a mutable one, and a binder whose `mut=` reads a
+    /// binder outside `decls` the call leaves symbolic
+    /// (`Origin[mut=Self.mut]` through a receiver `Pointer[T, o]` over `o:
+    /// Origin[mut=m]`) takes only an origin whose `mut` is that same binder.
     fn convert_bracket_origin(
         &self,
         decls: &[ParamDecl],
@@ -2980,28 +2990,40 @@ impl Checker {
         else {
             return Ok(());
         };
-        let own = || {
-            self.resolve_origin_param_arg(argument)
-                .ok()
-                .and_then(|(_, own)| own)
+        let Ok((origin, own)) = self.resolve_origin_param_arg(argument) else {
+            return Ok(());
         };
-        let (expected, found) = match mutability {
-            OriginMutability::Fixed(true) if own() == Some(Mutability::Immutable) => (
-                super::origin_value_type(Some(true), *lit),
-                super::origin_value_type(Some(false), *lit),
-            ),
+        // A cast to a `mut` expression over binders (`o.unsafe_mut_cast[not
+        // m]()`) has that expression's `mut`: a binder's when it reads one,
+        // else one no `Bool` or binder decides.
+        let cast = origin.symbolic_cast_mutability();
+        let own = match (own, cast) {
+            (Some(own), _) => Some(own),
+            (None, Some(cast)) => cast.as_decl_ref().cloned().map(Mutability::param),
+            (None, None) => return Ok(()),
+        };
+        let converts = match mutability {
+            OriginMutability::Fixed(true) => own == Some(Mutability::Mutable),
             OriginMutability::Binder(binder)
                 if !binder.is_unbound() && !decls.iter().any(|own| own.id() == &binder.id) =>
             {
-                let Some(fixed @ (Mutability::Mutable | Mutability::Immutable)) = own() else {
-                    return Ok(());
-                };
-                (
-                    mutability.binder_type(*lit),
-                    super::origin_value_type(Some(fixed == Mutability::Mutable), *lit),
-                )
+                matches!(&own, Some(Mutability::Param(read)) if read.id == binder.id)
             }
-            _ => return Ok(()),
+            _ => true,
+        };
+        if converts {
+            return Ok(());
+        }
+        let found = match (&own, cast) {
+            (Some(Mutability::Param(read)), _) => spelled_origin_type(read, *lit),
+            (Some(fixed), _) => super::origin_value_type(fixed.known(), *lit),
+            (None, Some(cast)) => format!("{}[mut={cast}]", LangItem::Origin.name()),
+            (None, None) => super::origin_value_type(None, *lit),
+        };
+        let expected = match mutability {
+            OriginMutability::Fixed(fixed) => super::origin_value_type(Some(*fixed), *lit),
+            OriginMutability::Binder(binder) => spelled_origin_type(binder, *lit),
+            OriginMutability::Set => mutability.to_string(),
         };
         Err(TypeError::ParamListConversion {
             param: decl.name().to_string(),
@@ -3042,6 +3064,23 @@ pub(super) fn violated_constraint_reason(constraint: &impl std::fmt::Display) ->
     format!(
         "violated constraint; constraint declared here evaluated to False, expected '{constraint}'"
     )
+}
+
+/// The `Origin[mut=…]` type whose `mut` the binder `binder` decides, as
+/// upstream spells it: an implicit binder without its `$`, and an origin
+/// binder's implicit `mut` binder (`$mut_o` of `o: Origin`) by the field
+/// it fills, `mut`.
+fn spelled_origin_type(binder: &mojito_types::param_expr::ParamRef, lit: bool) -> String {
+    let name = match binder.name.strip_prefix('$') {
+        Some(implicit) if implicit.starts_with("mut_") => std::sync::Arc::from("mut"),
+        Some(implicit) => std::sync::Arc::from(implicit),
+        None => binder.name.clone(),
+    };
+    OriginMutability::Binder(mojito_types::param_expr::ParamRef {
+        id: binder.id.clone(),
+        name,
+    })
+    .binder_type(lit)
 }
 
 /// The function values a callable read selects among, as
