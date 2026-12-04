@@ -25,6 +25,7 @@
               const { dest: %r6, value: int(1) },
               const { dest: %r22, value: value(ct_uint(3)) },
               const { dest: %r9, value: value(ct_uint(3)) },
+              const { dest: %r19, value: int(7) },
               const { dest: %r1, value: int_literal(2) },
               var.use { dest: %r0, var: $v3, mode: copy },
               drop.var { var: $v3 },
@@ -47,7 +48,6 @@
               const { dest: %r16, value: int(0) },
               binary { op: floor_div, dest: %r17, a: %r15, b: %r16, resolved: absent, raises: absent },
               const { dest: %r18, value: int(64) },
-              binary { op: shl, dest: %r19, a: %r15, b: %r18, resolved: absent, raises: absent },
               binary { op: add, dest: %r14, a: %r12, b: %r13, resolved: absent, raises: absent }
             ],
             terminator: return { value: present(%r14) }
