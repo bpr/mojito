@@ -2601,33 +2601,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2390 A refined initializer's own origin binders are never
-  solved when its struct also has argument binders**
-
-  `solve_refined_construction` (`checker/declarations.rs`) solves an
-  initializer's own type and value binders against the arguments, but not
-  its own origin binders, so a refinement naming one (`-> P[v.o, v.n +
-  1]`, `_mlir_origin=v._mlir_origin`) leaves that slot unbound; the pin's
-  result is the declared result with every own binder solved.
-  - `bind_refined_origins` (`checker/origins/construct.rs`) substitutes
-    the own binders a `StructApplication::own` carries; the empty-view
-    branch fills it from `MethodInstantiation`, the generic loop passes
-    none.
-  - Probe: `struct P[o: ImmOrigin, n: Int]` with `def __init__(v: P) ->
-    P[v.o, v.n + 1]`, constructed as `P(P[ImmStaticOrigin, 2]())`, is
-    "explicit callable origin specialization: expected origin_of(place)
-    or a builtin Origin value, found a runtime value".
-  - Probe: `struct P[mut: Bool, _mlir_origin: _lit_origin_type_of_mut[mut],
-    //, n: Int]` with `def __init__(v: P) -> P[mut=False,
-    _mlir_origin=v._mlir_origin, n=v.n + 1]`, constructed from `P[mut=True,
-    _mlir_origin=MutUntrackedOrigin._mlir_origin, n=2]()`, fails MIR
-    verification ("required compile-time value parameter 'n' is missing").
-  - Probe: the same with `mut=v.mut` in the result prints nothing and fails
-    with "'mut' is not a compile-time constant here" on `print(d.mut)`.
-  - Found while landing R2388 (2026-11-19).
-  - Depends on nothing.
-  - Model: Fable, Not Planned.
-
 - [ ] **R2389 An `Origin` construction from a raw origin read is not an
   origin argument**
 
@@ -3899,32 +3872,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     (`view_conversion_actual`, `checker/call_inference.rs`).
   - Depends on nothing.
   - Model: Opus, Planned.
-
-- [ ] **R2817 An initializer's refined `out self` loses a value argument
-  that follows an origin binder of its struct**
-
-  `R3(1)` over `struct R3[o: ImmOrigin, n: Int]` and `def __init__(v: Int,
-  out self: R3[ImmStaticOrigin, n=5])` fails "cannot infer type parameter
-  'n' of 'R3' from the arguments", where the pin prints `5` for its `n`.
-  - The same initializer over `struct R2[n: Int, o: ImmOrigin]`, origin
-    last, runs.
-  - The refined result is read against the struct's declared list by
-    `Checker::refined_self_binding` (`checker/inference.rs`) and
-    `refinement_admits` (`checker/declarations.rs`); the cause is not
-    traced yet.
-  - Probe: `R(R[origin_of(x), 3]())` over `def __init__[q: ImmOrigin, k:
-    Int](v: R[q, k], out self: R[q, n=k + 1])` fails the same way; the pin
-    prints `4`.
-  - Probe: over `struct P[mut: Bool, _mlir_origin:
-    _lit_origin_type_of_mut[mut], //, n: Int]`, an initializer `out self:
-    P[mut=False, _mlir_origin=r, n=5]` builds a value whose `n` prints
-    `False`, where the pin prints `5`; `out self: P[mut=False,
-    _mlir_origin=v._mlir_origin, n=v.n + 1]` over `v: P[_]` prints `False`
-    for `n` too, where the pin prints `2`.
-  - Found while landing R2816 (2026-12-02); `8e9a629dd` fails each probe
-    the same way.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R1774 An `@implicit` initializer over a type pack does not
   convert**

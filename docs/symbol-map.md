@@ -166,7 +166,11 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   application's explicit origins and `mut=` keywords
   (`StructBracket::application`) and the initializer's own solved
   origins, which `infer_construction_of`'s empty-view branch takes from its
-  `MethodInstantiation` (the generic loop's are R2390).
+  `MethodInstantiation` and its generic loop from the explicit own list
+  `solve_refined_construction` bound. That solve reads the refinement and a
+  spelled instance against the struct's argument binders, the instance's
+  origins included in the pattern that solves the initializer's own
+  binders.
 - `checker/statements.rs` owns `check_program`, block scoping, and the
   `check_stmt` statement dispatcher, including generic comptime alias lowering
   (`check_generic_comptime_alias` fills the `Checker.comptime_aliases`

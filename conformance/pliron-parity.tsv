@@ -1309,6 +1309,7 @@ assets/ok/reference_result_binds_parameter.mojo	main	exe-differential	sanitized
 assets/ok/reference_result_view_conversion.mojo	main	exe-differential	sanitized
 assets/ok/reference_return_forwarded_accessor.mojo	main	exe-differential	sanitized
 assets/ok/refined_out_self_initializer.mojo	main	exe-differential	sanitized
+assets/ok/refined_out_self_origin_binder_first.mojo	main	exe-differential	sanitized
 assets/ok/reflect_self_generic_struct_method.mojo	main	exe-differential	sanitized
 assets/ok/reflected_names_static_string.mojo	main	exe-differential	sanitized
 assets/ok/reflected_operators.mojo	main	exe-differential	sanitized

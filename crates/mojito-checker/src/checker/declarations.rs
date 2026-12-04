@@ -4715,6 +4715,13 @@ impl Checker {
                 }) = resolved_use
                 {
                     self.record_declared_attributes(span.clone(), &attributes);
+                    // A refined initializer's own origin binders its
+                    // explicit `T.__init__[ks]` list bound.
+                    let own_origins: Vec<_> = refined_own
+                        .iter()
+                        .flat_map(|own| &own.bracket)
+                        .map(|(id, origin)| (*id, origin.clone()))
+                        .collect();
                     let pointer_origins = match self.bind_constructor_origins(
                         name,
                         "__init__",
@@ -4722,7 +4729,7 @@ impl Checker {
                         sig,
                         &bound_slots,
                         &arg_tys[..bound_slots.len()],
-                        bracket.application(&[]),
+                        bracket.application(&own_origins),
                     ) {
                         Ok(bindings) => bindings,
                         Err(error) => {
@@ -6774,8 +6781,9 @@ impl Checker {
             ids: mojito_types::param_expr::ParamBindings::new(),
             origins: HashMap::new(),
         };
-        // The instance the brackets or an alias spell, each slot a `_`
-        // leaves to the arguments `None`.
+        // The instance the brackets or an alias spell over the struct's
+        // whole declared list, its origins included, each slot a `_` leaves
+        // to the arguments `None`.
         let known: Option<Vec<Option<TyArg>>> = if param_args.is_empty() {
             constructed.and_then(|ty| {
                 mojito_types::types::nominal_parts(ty)
@@ -6783,14 +6791,7 @@ impl Checker {
             })
         } else {
             match self.resolve_partial_use_params(name, &info.params, param_args) {
-                Ok((arguments, _)) => Some(
-                    arguments
-                        .into_iter()
-                        .zip(&info.params)
-                        .filter(|(_, decl)| decl.is_argument_binder(&info.params))
-                        .map(|(argument, _)| argument)
-                        .collect(),
-                ),
+                Ok((arguments, _)) => Some(arguments),
                 // A run-time value spelled in the brackets is wrong whichever
                 // constructor the arguments select.
                 Err(TypeError::DynamicParameterValue) => {
@@ -6832,24 +6833,32 @@ impl Checker {
                 )
             }))
             .collect();
+        // Which argument binders the spelled instance binds.
+        let spelled_binders: Vec<bool> = known
+            .iter()
+            .flat_map(|known| {
+                known
+                    .iter()
+                    .zip(&info.params)
+                    .filter(|(_, decl)| decl.is_argument_binder(&info.params))
+                    .map(|(argument, _)| argument.is_some())
+            })
+            .collect();
         // A default of the initializer's own never feeds the struct: a
         // refinement naming an own parameter no argument, no explicit own
         // argument, and no spelled instance determines leaves its struct
         // parameter uninferred.
         let spelled_own =
-            bracket_bindings(&format!("{name}.__init__"), &sig.decls(), explicit, None)?;
+            bracket_bindings(&format!("{name}.__init__"), &sig.declared, explicit, None)?;
         for (index, ((decl, argument), defined)) in
             ParamDecl::aligned_pairs(decls, &refinement_view)
                 .zip(&defined)
                 .enumerate()
         {
-            let spelled = known
-                .as_ref()
-                .is_some_and(|known| known.get(index).is_some_and(Option::is_some));
-            if !defined || spelled {
+            if !defined || spelled_binders.get(index).copied().unwrap_or_default() {
                 continue;
             }
-            let undetermined = sig.decls().iter().zip(&spelled_own).any(|(own, spelled)| {
+            let undetermined = sig.declared.iter().zip(&spelled_own).any(|(own, spelled)| {
                 let own = std::slice::from_ref(own);
                 spelled.is_empty()
                     && mentioned_binder(argument, own).is_some()
@@ -6872,7 +6881,7 @@ impl Checker {
         )?;
         let solved = own.apply(self, refined)?;
         let solved_refinement = mojito_types::types::nominal_parts(&solved)
-            .map(|(_, arguments)| arguments.into_owned())
+            .map(|(_, arguments)| info.view_arguments(&arguments).into_owned())
             .unwrap_or_default();
         // The defined positions bind as the solved refinement spells them;
         // a free one is solved as an unrefined construction solves it.
@@ -6913,7 +6922,7 @@ impl Checker {
         let (patterns, actuals) =
             self.constructed_unification(name, constructed, &patterns, &actuals);
         let bound_parameters =
-            self.resolve_use_params(name, decls, param_args, &patterns, &actuals)?;
+            self.resolve_use_params(name, &info.params, param_args, &patterns, &actuals)?;
         let spelled = canonical_arguments(name, &bound_parameters.arguments);
         for ((decl, (argument, expected)), defined) in decls
             .iter()

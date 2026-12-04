@@ -8,6 +8,21 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- An initializer's refined `out self` keeps the value arguments it
+  defines when an origin binder of the struct precedes them: `R3(1)` over
+  `struct R3[o: ImmOrigin, n: Int]` and `out self: R3[ImmStaticOrigin,
+  n=5]` prints `5` for its `n`, and `R3[ImmStaticOrigin, 5](1)` is
+  accepted, as at the pin, where the first failed "cannot infer type
+  parameter 'n'" and the second "expects 1 type argument(s), got 2". Over
+  upstream's raw `_mlir_origin` binder pair, `n` no longer reads the
+  `mut=` argument's `False`. The solve reads the refinement against the
+  struct's argument binders alone (R2817).
+- A refined initializer's own origin binder binds the struct's origin slot
+  from every source that solves it: `-> P[v.o, v.n + 1]` over `v: P` is
+  at `v`'s origin, and `out self: R4[q, n=5]` over `__init__[q:
+  ImmOrigin]` solves `q` from `R4[origin_of(x), 5](4)` or
+  `R4.__init__[origin_of(x)](5)`, as at the pin, where these failed to
+  infer `n` or the origin (R2390).
 - A call proves a `where` equality over an associated projection of a
   type binder: `total(c)` over `def total[T: Iterable](ref a: T) -> Int
   where T.IteratorType[origin_of(a)].Element == Int` is accepted when
