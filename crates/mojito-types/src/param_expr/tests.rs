@@ -2168,12 +2168,17 @@ fn a_value_argument_keeps_a_closed_declared_type() {
     );
 }
 
+/// A value argument keeps a declared type naming a binder, and a
+/// substitution rewrites that type with the value, as upstream's rewrites a
+/// typed attribute's: a struct's argument under `types::substitute`, and a
+/// constant or an unbound reference under a replacement.
 #[test]
-fn a_value_argument_of_a_declared_type_naming_a_binder_is_typed_by_its_value() {
+fn a_substitution_rewrites_a_value_argument_type_naming_a_binder() {
     let context = ParamContext::new();
+    let id = ParamId::new("f", 0);
     let binder: Ty = TyKind::Param {
         binder: ParamRef {
-            id: ParamId::new("f", 0),
+            id: id.clone(),
             name: "T".into(),
         },
         bounds: Vec::new(),
@@ -2181,15 +2186,32 @@ fn a_value_argument_of_a_declared_type_naming_a_binder_is_typed_by_its_value() {
         trait_param: None,
     }
     .into();
-    let value = CtValue::Int(4);
+    let declared = MetaTy::value(binder);
     let typed = context
-        .constant_typed(value.clone(), MetaTy::value(binder))
+        .constant_typed(CtValue::Int(4), declared.clone())
         .expect("a closed value is a constant");
-    let argument = TyArg::expr(typed);
+    let argument = TyArg::expr(typed.clone());
+    assert_eq!(argument.as_expr().map(ParamExpr::meta), Some(&declared));
+
+    let boxed: Ty = TyKind::Struct(crate::symbol_ref::SymbolRef::new("Box"), vec![argument]).into();
+    let subst = crate::types::TySubst::from([(id.clone(), Ty::int())]);
+    let substituted = crate::types::substitute(&boxed, &subst);
     assert_eq!(
-        argument.as_expr().map(ParamExpr::meta),
-        Some(&MetaTy::of_value(&value))
+        struct_arguments(&substituted)
+            .first()
+            .and_then(TyArg::as_expr)
+            .map(ParamExpr::meta),
+        Some(&MetaTy::int())
     );
+
+    let mut bindings = ParamBindings::new();
+    bindings.bind_type(id, Ty::int());
+    let replaced = context.replace(&typed, &bindings).expect("replaces");
+    assert_eq!(replaced.meta(), &MetaTy::int());
+    let reference = context.decl_ref(ParamId::new("f", 1), "v", declared);
+    let replaced = context.replace(&reference, &bindings).expect("replaces");
+    assert_eq!(replaced.meta(), &MetaTy::int());
+    assert!(replaced.as_decl_ref().is_some());
 }
 
 /// An unsolved slot (upstream's `?`) names no binder: two of one meta-type

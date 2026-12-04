@@ -1574,10 +1574,11 @@ impl Ty {
     }
 
     /// The type of variant `rebuilt`, keeping this handle when a rewrite
-    /// left the variant as it was.
+    /// left the variant as it was, a value argument's declared type
+    /// included, which argument equality leaves out (R2825).
     #[must_use]
     pub fn reusing(&self, rebuilt: TyKind) -> Self {
-        if *self.kind() == rebuilt {
+        if *self.kind() == rebuilt && !retypes_an_argument(self.kind(), &rebuilt) {
             self.clone()
         } else {
             Self::new(rebuilt)
@@ -9043,8 +9044,13 @@ fn origin_nests_unbound(origin: &crate::origin::Origin) -> bool {
     }
 }
 
-/// Apply `f` to each type argument of a struct's parameter list, passing value
-/// arguments through unchanged.
+/// Apply `f` to each type position of a struct's parameter list.
+///
+/// A type argument is one, and so is the declared type of a value argument
+/// that is a constant or a binder reference, as an attribute's type is
+/// upstream: substituting `IterableType` rewrites `inc : def(var
+/// IterableType.Element) thin -> R` along with the struct's type
+/// arguments. Any other value argument passes through unchanged.
 pub fn map_tyargs(args: &[TyArg], mut f: impl FnMut(&Ty) -> Ty) -> Vec<TyArg> {
     args.iter()
         .map(|a| match a {
@@ -9054,7 +9060,7 @@ pub fn map_tyargs(args: &[TyArg], mut f: impl FnMut(&Ty) -> Ty) -> Vec<TyArg> {
             TyArg::Val(_) if let Some(elements) = a.type_list_elements() => {
                 TyArg::type_list(elements.iter().map(&mut f).collect())
             }
-            TyArg::Val(v) => TyArg::Val(v.clone()),
+            TyArg::Val(v) => TyArg::Val(ParamContext::detached().map_leaf_type(v, &mut f)),
             // Origin substitution is threaded separately; pass origins through.
             TyArg::Origin(o, kind) => TyArg::Origin(o.clone(), *kind),
         })
@@ -9714,6 +9720,9 @@ fn decorated(ty: &Ty) -> bool {
 fn argument_decorated(argument: &TyArg) -> bool {
     match argument {
         TyArg::Ty(ty) => ty.carries_decorations(),
+        // A declared type naming a binder (`4 : T`), which argument
+        // equality leaves out (R2825).
+        TyArg::Val(expr) if expr.as_constant().is_some() && expr.meta().is_symbolic() => true,
         TyArg::Val(_) => match argument.as_residual() {
             Some(expr) => expr.carries_decorations(),
             None => argument.as_value().is_some_and(value_decorated),
@@ -9770,10 +9779,31 @@ impl TyNode {
     }
 }
 
+/// Whether `rebuilt`, equal to `kind`, rewrote the declared type of one of
+/// its arguments: a value argument's own, or one inside an argument type
+/// rebuilt to another node ([`Ty::carries_decorations`]).
+fn retypes_an_argument(kind: &TyKind, rebuilt: &TyKind) -> bool {
+    let (before, after) = match (kind, rebuilt) {
+        (TyKind::Struct(_, before), TyKind::Struct(_, after)) => (before, after),
+        (TyKind::Assoc { args: before, .. }, TyKind::Assoc { args: after, .. }) => (before, after),
+        _ => return false,
+    };
+    before.iter().zip(after).any(|pair| match pair {
+        (TyArg::Val(before), TyArg::Val(after)) => before.meta() != after.meta(),
+        (TyArg::Ty(before), TyArg::Ty(after)) => {
+            !before.ptr_eq(after) && after.carries_decorations()
+        }
+        _ => false,
+    })
+}
+
 /// Whether one struct argument is closed; see [`Ty::is_closed`].
 fn closed_argument(argument: &TyArg) -> bool {
     match argument {
         TyArg::Ty(ty) => ty.is_closed(),
+        // A constant typed by a binder (`4 : T`) is open: a substitution
+        // rewrites its type.
+        TyArg::Val(expr) if expr.meta().is_symbolic() => false,
         TyArg::Val(_) => argument.as_value().is_some_and(|value| {
             matches!(
                 value,

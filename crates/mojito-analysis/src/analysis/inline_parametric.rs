@@ -218,7 +218,7 @@ use mojito_types::types::{
     LaneMask, ParamDecl, Ty, TyArg, TyKind, TyRewrite, VariantIndex, default_literal,
     erase_origins, is_operand_verification_message, is_scalar_simd, names_binder, nominal_parts,
     pack_spread, replace_argument_parameters, replace_parameters, replace_value_parameters,
-    rewrite_ty, scalar_simd_dtype, simd_storage,
+    rewrite_ty, rewrite_tyargs, scalar_simd_dtype, simd_storage,
 };
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -5084,7 +5084,9 @@ impl<'d> Instantiation<'d> {
             }
             // A callable value binder is bound to the function the call's
             // register names, as upstream substitutes the parameter value,
-            // or to the closure the caller makes there.
+            // or to the closure the caller makes there. The function is
+            // typed at the binder's type under the binders bound before it
+            // (`def(var Int) -> Int` for `def(var T.Element) -> R`).
             (
                 ParamDecl::Value {
                     id,
@@ -5102,7 +5104,7 @@ impl<'d> Instantiation<'d> {
                             CtValue::FuncSymbol(mojito_types::ct::FuncSymbolRef::bare(
                                 function.clone(),
                             )),
-                            ty,
+                            &self.instantiate(ty).ok()?,
                         )
                         .ok()?;
                     self.bindings.bind(id.clone(), value);
@@ -5129,7 +5131,10 @@ impl<'d> Instantiation<'d> {
                 if let Some(CallableArgument::Closure(closure)) = callable {
                     return Some(Bound::Closure(*closure));
                 }
-                let value = self.context.constant_as(symbol.clone(), ty).ok()?;
+                let value = self
+                    .context
+                    .constant_as(symbol.clone(), &self.instantiate(ty).ok()?)
+                    .ok()?;
                 self.bindings.bind(id.clone(), value);
                 Some(Bound::Callable)
             }
@@ -5207,10 +5212,15 @@ impl MutTypeVisitor for Instantiation<'_> {
         Ok(())
     }
 
+    /// A value argument's binders are replaced, and the projections its
+    /// declared type then holds closed, as [`Instantiation::instantiate`]
+    /// closes a type's.
     fn visit_ty_arg(&mut self, arg: &mut TyArg) -> Result<(), ParamError> {
-        *arg = match arg {
-            TyArg::Ty(ty) => TyArg::Ty(self.instantiate(ty)?),
-            _ => replace_argument_parameters(&self.context, arg, &self.bindings)?,
+        *arg = if let TyArg::Ty(ty) = arg {
+            TyArg::Ty(self.instantiate(ty)?)
+        } else {
+            let replaced = replace_argument_parameters(&self.context, arg, &self.bindings)?;
+            rewrite_tyargs(&[replaced], &mut ClosedProjections(self.declarations))?.remove(0)
         };
         Ok(())
     }

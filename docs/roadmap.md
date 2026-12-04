@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2846**.
+Next free ID: **R2847**.
 
 ## Ordered Work
 
@@ -9662,35 +9662,6 @@ retained on purpose and re-probed rather than fixed; they are listed in
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
-- [ ] **R2824 A substitution leaves a constant's declared type
-  unsubstituted**
-
-  Replacing a binder rewrites a constant's value but not its type, so a
-  constant typed by a declared type that names a binder keeps that binder
-  after instantiation. Upstream's substitution rewrites an attribute's type
-  with its value.
-  - Sites: `ParamContext::replace_at`'s constant arm returns the node as
-    is (`param_expr.rs`).
-  - `types::substitute` skips a struct its value arguments call closed and
-    clones each value argument through `map_tyargs` (`types.rs`).
-  - `ParamContext::bound_value` converts at the reference's declared type
-    before the bindings solve the type binders it names, because
-    `substitute_assoc` substitutes values before types (`generics.rs`).
-    `MetaTy::has_free_parameters` sees only a bare `T`, not
-    `def(T.Element) -> R`.
-  - Workaround: `ParamContext::typed_value_argument` keeps a value
-    argument's declared type only when it is closed. On landing, drop its
-    `meta.is_symbolic()` arm.
-  - Probe: the previous pin's `map[function](iterable)` and its
-    `_MapIterator[function]`, declared in a user module over a `function:
-    def(var IterableType.IteratorType[origin].Element) thin -> ResultType`
-    value parameter and called as `map[inc](l)`. Without that arm,
-    `emit-mir` prints `main`'s `_MapIterator[…, inc]` with `inc` typed by
-    `map`'s own `IterableType` and `ResultType` binders.
-  - Found while landing R2769 (2026-12-03).
-  - Depends on nothing.
-  - Model: Fable, Not Planned.
-
 - [ ] **R2825 Value argument equality ignores the argument's declared
   type**
 
@@ -13646,6 +13617,24 @@ residue found inside a task moves to the task that owns its fix.
 ### Packaging, Artifacts, And Developer Tooling
 
 Track: `tooling`.
+
+- [ ] **R2846 Three `mojito-types` unit tests fail on master**
+
+  `cargo nextest run -p mojito-types` fails three tests whose
+  expectations predate later type changes; no default-lane check runs
+  this crate's unit tests, so they went stale unnoticed.
+  - `type_section::tests::a_section_holds_each_type_once_and_decodes_it_shared`:
+    the section holds 5 entries where it expects 3 (`Int` is now the
+    `SIMD` struct over its own value arguments).
+  - `types::numeric_literal_application_tests::an_int_literal_application_is_the_literal_type_carrying_its_value`:
+    `coerces(&four, &Ty::float_literal_of(…))` is false.
+  - `types::pointer_application_tests::a_pointer_application_no_pointer_denotes_stays_the_struct`:
+    the application's `Pointer` struct is not the shape it asserts.
+  - Decide per test whether the code or the expectation is wrong, as the
+    pin decides, and fix that one.
+  - Found while landing R2824 (2026-12-04).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R1954 An older artifact's parameterized associated type keeps
   its one-binder pack arguments**

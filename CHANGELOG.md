@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A substitution now rewrites the declared type of a constant parameter
+  argument, and of a binder reference it leaves in place, with the value,
+  as upstream's substitution rewrites an attribute's type. A value
+  argument keeps a declared type naming a binder: `map[inc](l)` over a
+  `function: def(var IterableType.IteratorType[origin].Element) thin ->
+  ResultType` binder types `inc` as `def(var Int) thin -> Int` in the
+  caller's `_MapIterator[…, inc]`, where it kept `map`'s own
+  `IterableType` and `ResultType` binders. The parametric inliner binds a
+  callable binder at its instantiated type and closes the projections a
+  value argument's type holds (R2824).
 - Reassigning a `mut` or `ref` parameter or a `mut self` receiver whole
   (`d = D(9)`, `self = Self(v)`) now destroys the old value at its last
   use before the write, as the pin does: at the function's entry when

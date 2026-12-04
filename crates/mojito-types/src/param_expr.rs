@@ -165,19 +165,29 @@ impl ParamContext {
     }
 
     /// The constant node a value argument holds for `value` typed by
-    /// `meta`: a constant keeps a closed declared type, as upstream's typed
-    /// attribute does (`#kgen.int<4> : Int` against `: IntLiteral`), and
-    /// is otherwise [`Self::value_argument`]'s node, typed by the value
-    /// alone. A declared type naming a binder is not kept, because a
-    /// substitution does not rewrite a constant's type (R2824).
+    /// `meta`: a constant keeps its declared type, as upstream's typed
+    /// attribute does (`#kgen.int<4> : Int` against `: IntLiteral`), one
+    /// naming a binder included, which a substitution rewrites with the
+    /// value ([`Self::map_leaf_type`]); a type, or a value its type alone
+    /// spells, is [`Self::value_argument`]'s node.
     pub fn typed_value_argument(&self, value: CtValue, meta: MetaTy) -> ParamExpr {
-        if matches!(value, CtValue::Type(_))
-            || meta.is_symbolic()
-            || meta == MetaTy::of_value(&value)
-        {
+        if matches!(value, CtValue::Type(_)) || meta == MetaTy::of_value(&value) {
             return self.value_argument(value);
         }
         self.make(meta, ParamKind::Constant(value))
+    }
+
+    /// `expr` with `map` applied to its declared type when it is a leaf
+    /// attribute (a constant or a binder reference) whose type names a
+    /// binder, as upstream's substitution rewrites an attribute's type with
+    /// its value; any other node as it is.
+    pub fn map_leaf_type(&self, expr: &ParamExpr, map: &mut impl FnMut(&Ty) -> Ty) -> ParamExpr {
+        if !is_leaf_attribute(expr) || !expr.meta().is_symbolic() {
+            return expr.clone();
+        }
+        let mapped: Result<MetaTy, std::convert::Infallible> =
+            expr.meta().try_map_types(&mut |ty| Ok(map(ty)));
+        self.retyped(expr, mapped.unwrap_or_else(|never| match never {}))
     }
 
     /// A closed constant typed by `meta`, which the value alone may not
@@ -3653,13 +3663,11 @@ impl ParamContext {
             return Ok(done.clone());
         }
         let replaced = match expr.kind() {
-            ParamKind::Constant(_)
-            | ParamKind::Hole { .. }
-            | ParamKind::Unsolved
-            | ParamKind::Origin(_) => expr.clone(),
+            ParamKind::Constant(_) => self.replace_leaf_type(expr, bindings, depth)?,
+            ParamKind::Hole { .. } | ParamKind::Unsolved | ParamKind::Origin(_) => expr.clone(),
             ParamKind::DeclRef(reference) => match bindings.lookup(reference) {
                 Some(value) => self.bound_value(expr, value, bindings, depth)?,
-                None => expr.clone(),
+                None => self.replace_leaf_type(expr, bindings, depth)?,
             },
             ParamKind::IndexRef {
                 depth: reference,
@@ -3669,7 +3677,7 @@ impl ParamContext {
                 .and_then(|outer| bindings.lookup_index(outer, *index))
             {
                 Some(value) => self.bound_value(expr, value, bindings, depth)?,
-                None => expr.clone(),
+                None => self.replace_leaf_type(expr, bindings, depth)?,
             },
             ParamKind::Op { op, operands } => {
                 let operands: Vec<ParamExpr> = operands
@@ -3839,6 +3847,33 @@ impl ParamContext {
         })
     }
 
+    /// A leaf attribute the bindings leave in place, its declared type
+    /// replaced under them: a constant or a reference typed by the binders
+    /// it was declared under (`inc : def(var T.Element) -> R`) is typed at
+    /// their values, as upstream's substitution rewrites an attribute's
+    /// type with its value.
+    fn replace_leaf_type(
+        &self,
+        expr: &ParamExpr,
+        bindings: &ParamBindings,
+        depth: u32,
+    ) -> Result<ParamExpr, ParamError> {
+        if !expr.meta().is_symbolic() {
+            return Ok(expr.clone());
+        }
+        let meta = self.replace_meta(&expr.meta().substitute(bindings.types()), bindings, depth)?;
+        Ok(self.retyped(expr, meta))
+    }
+
+    /// `expr`, a leaf attribute, typed by `meta`.
+    fn retyped(&self, expr: &ParamExpr, meta: MetaTy) -> ParamExpr {
+        if meta == *expr.meta() {
+            expr.clone()
+        } else {
+            self.make(meta, expr.kind().clone())
+        }
+    }
+
     /// Install a bound value for a reference: its meta-type must be the
     /// reference's after literal conversion, and its free signature indices
     /// shift past the binders the replacement descended through.
@@ -3856,9 +3891,9 @@ impl ParamContext {
             bindings,
             depth,
         )?;
-        // A reference typed by a type binder no binding here solves
-        // (`v: T`) takes the value as typed: its declaration's application
-        // solved the binder from it.
+        // A reference typed by a type binder no binding here solves (`v:
+        // T`, `f: def(var T.Element) -> R`) takes the value as typed: its
+        // declaration's application solved the binder from it.
         if declared.has_free_parameters() {
             return if depth == 0 {
                 Ok(value.clone())
@@ -5581,10 +5616,14 @@ impl MetaTy {
         }
     }
 
-    /// Whether a value domain in this meta-type names a type parameter.
+    /// Whether a value domain in this meta-type names a type parameter at
+    /// any depth: a bare `T`, or one inside a callable's signature (`def(var
+    /// T.Element) -> R`).
     pub fn has_free_parameters(&self) -> bool {
         match self {
-            Self::Value(ty) => matches!(*ty.kind(), TyKind::Param { .. }),
+            Self::Value(ty) => crate::types::mentions_open(ty, &|inner| {
+                matches!(inner.kind(), TyKind::Param { .. })
+            }),
             Self::ParamList(element) => element.has_free_parameters(),
             Self::Tuple(elements) | Self::List(elements) | Self::Set(elements) => {
                 elements.iter().any(Self::has_free_parameters)
@@ -7322,6 +7361,15 @@ fn truth_tested_order<'a>(
         }
         _ => None,
     }
+}
+
+/// Whether `expr` is a constant or a binder reference, an attribute whose
+/// declared type a substitution rewrites ([`ParamContext::map_leaf_type`]).
+fn is_leaf_attribute(expr: &ParamExpr) -> bool {
+    matches!(
+        expr.kind(),
+        ParamKind::Constant(_) | ParamKind::DeclRef(_) | ParamKind::IndexRef { .. }
+    )
 }
 
 /// Whether `expr` is the all-`False` mask: a closed mask no lane of which
