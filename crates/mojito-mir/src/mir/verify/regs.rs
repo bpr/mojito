@@ -37,9 +37,6 @@ pub fn instruction_result_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
         | MirInstr::MethodCall { dest, .. }
         | MirInstr::PointerStorageTake { dest, .. }
         | MirInstr::PointerStorageDestroy { dest, .. }
-        | MirInstr::UninitStorage { dest, .. }
-        | MirInstr::UninitStorageTake { dest, .. }
-        | MirInstr::UninitStorageDestroy { dest, .. }
         | MirInstr::GetField { dest, .. }
         | MirInstr::Index { dest, .. }
         | MirInstr::MultiIndex { dest, .. }
@@ -223,9 +220,6 @@ pub fn instruction_operand_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
         | MirInstr::PointerStorageDestroy { pointer, index, .. } => {
             out.extend([*pointer, *index]);
         }
-        MirInstr::UninitStorage { init, .. } => out.extend(init.iter().copied()),
-        MirInstr::UninitStorageTake { storage, .. }
-        | MirInstr::UninitStorageDestroy { storage, .. } => out.push(*storage),
         MirInstr::GetField { base, .. } => out.push(*base),
         MirInstr::Index {
             base, index, call, ..

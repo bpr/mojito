@@ -36,13 +36,6 @@ pub(super) fn store_place(
             for proj in prefix {
                 slot = nav_step(slot, proj, regs)?;
             }
-            // A final payload write initializes-or-overwrites inline uninit
-            // storage without running any destructor: `unsafe_write` leaks a
-            // previously initialized payload by design.
-            if let (Proj::UninitPayload, Value::UninitStorage(payload)) = (last, &mut *slot) {
-                *payload = Some(Box::new(value));
-                return Ok(());
-            }
             *nav_step(slot, last, regs)? = value;
             Ok(())
         }
@@ -65,7 +58,6 @@ pub(super) fn place_path(place: &MirPlace, regs: &[Value]) -> Vec<RefProjection>
                 .ok()
                 .and_then(|index| usize::try_from(index).ok())
                 .map(RefProjection::Index),
-            Proj::UninitPayload => Some(RefProjection::UninitPayload),
             _ => None,
         })
         .collect()
@@ -145,16 +137,6 @@ fn nav_step<'a>(
             _ => Err(RuntimeError::TypeError(
                 "Variant projection on a non-Variant value".to_string(),
             )),
-        },
-        Proj::UninitPayload => match slot {
-            Value::UninitStorage(Some(payload)) => Ok(payload.as_mut()),
-            Value::UninitStorage(None) => Err(RuntimeError::TypeError(
-                "vm: read of uninitialized MaybeUninit storage".to_string(),
-            )),
-            other => Err(RuntimeError::TypeError(format!(
-                "payload projection on non-uninit-storage {}",
-                crate::runtime::type_name(other)
-            ))),
         },
     }
 }

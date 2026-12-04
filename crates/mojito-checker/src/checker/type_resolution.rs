@@ -497,9 +497,8 @@ pub(super) struct PointerBracket {
     pub(super) attributes: DeclaredAttributes,
 }
 
-/// A one-type list: `reflect[T: AnyType]`, `Variant.isa[T: AnyType]`, a
-/// one-type-argument trait test (`IsTriviallyMovable[T: AnyType]`), and
-/// the compiler-private `__UninitStorage[T]`.
+/// A one-type list: `reflect[T: AnyType]`, `Variant.isa[T: AnyType]`, and
+/// a one-type-argument trait test (`IsTriviallyMovable[T: AnyType]`).
 pub(super) const T_PARAMS: &[BuiltinParam] = &[BuiltinParam::new("T")];
 /// A one-type list spelled `type`: `_unqualified_type_name[type:
 /// AnyType]`, `TypeList.contains[type: AnyType]`.
@@ -2166,27 +2165,6 @@ impl Checker {
                 )));
             }
             return self.enum_storage_type(args).map(Some);
-        }
-        // Compiler-private inline uninit storage (`MaybeUninit`'s
-        // field), reachable only from the bundled crossing module.
-        if name == mojito_types::types::UNINIT_STORAGE_TYPE_NAME {
-            if !self.bundled_stdlib_declaration {
-                return Err(TypeError::Unsupported(format!(
-                    "'{name}' is compiler-private storage; use MaybeUninit from std.memory"
-                )));
-            }
-            if args.len() != 1 {
-                return Err(TypeError::WrongTypeArgCount {
-                    name: name.to_string(),
-                    expected: 1,
-                    got: args.len(),
-                });
-            }
-            let (element, attributes) = self.uninit_storage_element(args)?;
-            return Ok(Some((
-                TyKind::Struct(SymbolRef::new(name), vec![TyArg::Ty(element)]).into(),
-                attributes,
-            )));
         }
         if name == "_" && args.is_empty() {
             return Ok(Some((Ty::infer(), DeclaredAttributes::default())));
@@ -4848,22 +4826,6 @@ impl Checker {
             self.lookup_tparam(&pack)
                 .map_or_else(|| self.self_pack_type(&pack), Ok),
         )
-    }
-
-    /// The element `__UninitStorage[T]`'s one bracket argument stores,
-    /// beside its attribute.
-    pub(super) fn uninit_storage_element(
-        &self,
-        args: &[mojito_ast::ast::ParamArg],
-    ) -> Result<(Ty, DeclaredAttributes), TypeError> {
-        let (mut elements, attributes) = self.tuple_element_types(args)?;
-        let attributes = DeclaredAttributes::of_builtin(
-            mojito_types::types::UNINIT_STORAGE_TYPE_NAME,
-            T_PARAMS,
-            args,
-            attributes,
-        )?;
-        Ok((elements.remove(0), attributes))
     }
 
     pub(super) fn tuple_type(

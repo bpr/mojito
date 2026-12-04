@@ -395,25 +395,6 @@ impl VmBackend {
         };
     }
 
-    /// Move the payload out of a consumed inline uninit-storage value
-    /// (`MaybeUninit`'s field). Upstream leaves this undefined behavior;
-    /// the VM traps deterministically, mirroring the heap arena's tombstones.
-    pub(super) fn uninit_storage_payload(
-        storage: Value,
-        operation: &str,
-    ) -> Result<Value, RuntimeError> {
-        match storage {
-            Value::UninitStorage(Some(payload)) => Ok(*payload),
-            Value::UninitStorage(None) => Err(RuntimeError::TypeError(format!(
-                "vm: {operation} of uninitialized MaybeUninit storage"
-            ))),
-            other => Err(RuntimeError::TypeError(format!(
-                "vm: {operation} requires inline uninit storage, found {}",
-                crate::runtime::type_name(&other)
-            ))),
-        }
-    }
-
     /// Execute a function for its return value only.
     fn call_function(
         &mut self,
@@ -800,9 +781,7 @@ impl VmBackend {
         value: Value,
         ty: Option<&Ty>,
     ) -> Result<Value, RuntimeError> {
-        if matches!(value, Value::UninitStorage(None))
-            && ty.is_none_or(|ty| mojito_types::types::uninit_storage_element(ty).is_none())
-        {
+        if matches!(value, Value::Uninit) {
             return Err(RuntimeError::TypeError(
                 crate::runtime::UNINIT_READ.to_string(),
             ));
@@ -2006,22 +1985,6 @@ fn navigate_reference_mut<'a>(
                     ));
                 }
             },
-            // References into inline uninit storage come only from
-            // `unsafe_assume_init(ref self)`, which asserts initialization —
-            // an uninitialized payload traps rather than lazily initializing.
-            RefProjection::UninitPayload => match value {
-                Value::UninitStorage(Some(payload)) => payload.as_mut(),
-                Value::UninitStorage(None) => {
-                    return Err(RuntimeError::TypeError(
-                        "vm: read of uninitialized MaybeUninit storage".to_string(),
-                    ));
-                }
-                _ => {
-                    return Err(RuntimeError::TypeError(
-                        "payload projection on a non-uninit-storage value".to_string(),
-                    ));
-                }
-            },
         };
     }
     Ok(value)
@@ -2047,27 +2010,6 @@ fn get_field(base: &Value, field: &str) -> Result<Value, RuntimeError> {
             crate::runtime::type_name(other)
         ))),
     }
-}
-
-/// Store through a flattened reference whose final projection is the payload
-/// of inline uninit storage: the write initializes-or-overwrites the payload
-/// raw — no destructor runs and no initialization is required (`unsafe_write`
-/// leaks a previous payload by design). Interior (non-final) payload steps
-/// keep the ordinary navigator's initialized-payload requirement.
-fn write_uninit_payload(
-    root: &mut Value,
-    projection: &[RefProjection],
-    value: Value,
-) -> Result<bool, RuntimeError> {
-    let Some((RefProjection::UninitPayload, prefix)) = projection.split_last() else {
-        return Ok(false);
-    };
-    let parent = navigate_reference_mut(root, prefix)?;
-    let Value::UninitStorage(payload) = parent else {
-        return Ok(false);
-    };
-    *payload = Some(Box::new(value));
-    Ok(true)
 }
 
 /// Index internal tuple-pack storage. Nominal collections route through
@@ -2113,7 +2055,7 @@ fn const_value(k: &Const) -> Result<Value, RuntimeError> {
         Const::Function(name) => Value::Function(name.to_string()),
         Const::Dtype(dtype) => Value::Dtype(*dtype),
         Const::None => Value::None,
-        Const::UninitMem => Value::UninitStorage(None),
+        Const::UninitMem => Value::Uninit,
         Const::Value(value) => ct_value_as_runtime(value.clone()).ok_or_else(|| {
             RuntimeError::Unsupported(format!(
                 "no runtime value for the parameter value `{value}`"
@@ -2604,69 +2546,6 @@ mod pointer_storage_tests {
                 .to_string()
                 .contains("cyclic pointer memory")
         );
-    }
-
-    #[test]
-    fn uninit_storage_payload_take_and_traps() {
-        assert_eq!(
-            VmBackend::uninit_storage_payload(
-                Value::UninitStorage(Some(Box::new(Value::Int(7)))),
-                "take"
-            )
-            .expect("initialized take"),
-            Value::Int(7)
-        );
-        let uninitialized = VmBackend::uninit_storage_payload(Value::UninitStorage(None), "take");
-        assert!(
-            uninitialized
-                .as_ref()
-                .is_err_and(|error| error.to_string().contains("uninitialized MaybeUninit")),
-            "expected uninitialized trap, got {uninitialized:?}"
-        );
-        assert!(VmBackend::uninit_storage_payload(Value::Int(1), "take").is_err());
-    }
-
-    #[test]
-    fn uninit_payload_store_initializes_and_overwrites_without_drop() {
-        let place = |root_ty: Ty| {
-            let mut place = MirPlace::root(0, Some(root_ty));
-            place.project(Proj::UninitPayload, Ty::int());
-            place
-        };
-        let storage_ty = Ty::new(TyKind::Struct(
-            SymbolRef::new(mojito_types::types::UNINIT_STORAGE_TYPE_NAME),
-            vec![mojito_types::types::TyArg::Ty(Ty::int())],
-        ));
-        let mut vars = vec![Value::UninitStorage(None)];
-
-        // Reading the payload of uninitialized storage traps.
-        assert!(load_place(&mut vars, &[], &place(storage_ty.clone())).is_err());
-
-        // A final payload store initializes the slot...
-        store_place(&mut vars, &[], &place(storage_ty.clone()), Value::Int(1))
-            .expect("initializing store");
-        assert_eq!(
-            load_place(&mut vars, &[], &place(storage_ty.clone())).expect("initialized read"),
-            Value::Int(1)
-        );
-        // ...and a second store overwrites raw, without touching the old payload.
-        store_place(&mut vars, &[], &place(storage_ty), Value::Int(2)).expect("raw overwrite");
-        assert_eq!(vars[0], Value::UninitStorage(Some(Box::new(Value::Int(2)))));
-    }
-
-    #[test]
-    fn uninit_storage_drops_as_a_leaky_no_op() {
-        // Discarding storage that still holds a payload must not run any
-        // destructor: upstream MaybeUninit leaks by design.
-        let mut vm = VmBackend::default();
-        vm.drop_value(
-            &empty_program(),
-            Value::UninitStorage(Some(Box::new(Value::Str("leaked".to_string())))),
-            None,
-        )
-        .expect("no-op drop");
-        vm.drop_value(&empty_program(), Value::UninitStorage(None), None)
-            .expect("no-op drop of uninitialized storage");
     }
 }
 

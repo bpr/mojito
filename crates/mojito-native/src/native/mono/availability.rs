@@ -16,8 +16,8 @@ use mojito_types::conformance::{StructTraitRule, struct_trait_rule};
 use mojito_types::param_expr::fold::comparison_holds;
 use mojito_types::types::TyKind;
 use mojito_types::types::{
-    ConstraintOperand, GenericConstraint, PackPredicateRef, TrivialLifecycle,
-    is_uninit_storage_name, template_spelled, trivial_predicate_spelling, uninit_storage_element,
+    ConstraintOperand, GenericConstraint, PackPredicateRef, TrivialLifecycle, template_spelled,
+    trivial_predicate_spelling,
 };
 
 /// The verdict of a member's availability clauses under an instance's
@@ -191,8 +191,7 @@ impl Specializer<'_> {
 
     /// `IsTrivially*[ty]` for a concrete `ty`, as the checker's
     /// `is_trivially` answers it: a struct by its row, an aggregate by its
-    /// elements, the inline uninit storage by its payload, and any other type
-    /// by its shape.
+    /// elements, and any other type by its shape.
     pub(super) fn trivially(
         &self,
         kind: TrivialLifecycle,
@@ -204,15 +203,6 @@ impl Specializer<'_> {
             TrivialLifecycle::Copyable => "Copyable",
             TrivialLifecycle::Deinitable => "Deinitable",
         };
-        if let Some(payload) = uninit_storage_element(ty) {
-            // The storage never runs its payload's destructor.
-            return match kind {
-                TrivialLifecycle::Deinitable => Some(true),
-                TrivialLifecycle::Movable | TrivialLifecycle::Copyable => {
-                    self.trivially(kind, payload, visiting)
-                }
-            };
-        }
         match ty.kind() {
             struct_ty if let Some(_) = struct_ty.as_non_simd_struct() => {
                 self.type_conforms(ty, trivial_predicate_spelling(kind), visiting)
@@ -320,11 +310,6 @@ impl Specializer<'_> {
             // conforming aggregate is in doubt.
             return (!conforms || !undecided).then_some(conforms);
         };
-        // The inline uninit storage answers by its elements, which its
-        // declaration does not say.
-        if is_uninit_storage_name(name) {
-            return None;
-        }
         let template = self.structs.get(nominal_template(name))?;
         let conditions: Vec<&GenericConstraint> =
             match struct_trait_rule(trait_name, declarations.declares_trait(trait_name)) {

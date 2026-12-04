@@ -2577,13 +2577,6 @@ pub fn scalar_range_parts(ty: &TyKind) -> Option<(&'static str, mojito_ast::ast:
     Some((family, dtype_of_value(dtype.as_value()?)?))
 }
 
-/// Compiler-private inline possibly-uninitialized storage, the field type of
-/// `MaybeUninit`.
-///
-/// An unregistered nominal: resolvable only from bundled standard-library
-/// sources, with every capability special-cased explicitly.
-pub const UNINIT_STORAGE_TYPE_NAME: &str = "__UninitStorage";
-
 /// Compiler-private tagged-union storage, the field type of the self-hosted
 /// `Variant`.
 ///
@@ -2684,32 +2677,6 @@ pub fn is_nominal_instance(name: &str, nominal: &str) -> bool {
     template
         .strip_suffix(nominal)
         .is_some_and(|module| module.is_empty() || module.ends_with('$'))
-}
-
-/// Whether `name` names compiler-private inline uninit storage, as linked,
-/// specialization-mangled, or backend-monomorphized.
-pub fn is_uninit_storage_name(name: &str) -> bool {
-    let name = name.split("$mono").next().unwrap_or(name);
-    name == UNINIT_STORAGE_TYPE_NAME || name.ends_with(&format!("${UNINIT_STORAGE_TYPE_NAME}"))
-}
-
-/// The payload type of compiler-private inline uninit storage
-/// (`__UninitStorage[T]`), including specialization-mangled and
-/// backend-monomorphized (`…$mono$…`) instantiations.
-///
-/// Mono renames the struct while keeping its substituted argument list, so the
-/// payload stays recoverable from the arguments.
-pub fn uninit_storage_element(ty: &Ty) -> Option<&Ty> {
-    let TyKind::Struct(name, arguments) = ty.kind() else {
-        return None;
-    };
-    if !is_uninit_storage_name(name) {
-        return None;
-    }
-    let [TyArg::Ty(element)] = arguments.as_slice() else {
-        return None;
-    };
-    Some(element)
 }
 
 /// The declared compile-time parameter lists of the collectors a `*xs`
@@ -11158,36 +11125,6 @@ mod collection_representation_tests {
         assert_eq!(
             TyKind::ComptimeList(Ty::int()).to_string(),
             "<comptime-list[Int]>"
-        );
-    }
-
-    #[test]
-    fn uninit_storage_element_recognizes_every_mangled_spelling() {
-        let storage = |name: &str| {
-            Ty::new(TyKind::Struct(
-                SymbolRef::new(name),
-                vec![TyArg::Ty(Ty::int())],
-            ))
-        };
-        for name in [
-            "__UninitStorage",
-            "mono_test$__UninitStorage",
-            "__UninitStorage$mono$TInt",
-            "mono_test$__UninitStorage$mono$TRecorder",
-        ] {
-            assert_eq!(
-                uninit_storage_element(&storage(name)),
-                Some(&Ty::int()),
-                "{name}"
-            );
-        }
-        assert_eq!(uninit_storage_element(&storage("Storageish")), None);
-        assert_eq!(
-            uninit_storage_element(&Ty::new(TyKind::Struct(
-                SymbolRef::new("__UninitStorage"),
-                vec![]
-            ))),
-            None
         );
     }
 }

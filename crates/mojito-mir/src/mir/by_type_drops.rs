@@ -21,7 +21,7 @@ use super::{
     instruction_regions_mut,
 };
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{Ty, TyKind, VariantIndex, uninit_storage_element};
+use mojito_types::types::{Ty, TyKind, VariantIndex};
 
 /// What [`expand_by_type_drops`] asks of the elaborator about a struct.
 pub trait DropParts {
@@ -120,7 +120,6 @@ fn expand_block(block: &mut MirBlock, function: &mut MirFunction, parts: &mut dy
 /// when a struct's layout is unknown.
 fn runs_code(ty: &Ty, parts: &mut dyn DropParts) -> Option<bool> {
     match ty.kind() {
-        _ if uninit_storage_element(ty).is_some() => Some(false),
         struct_ty if struct_ty.as_non_simd_struct().is_some() => {
             if parts.trivially_deinitable(ty) {
                 return Some(false);

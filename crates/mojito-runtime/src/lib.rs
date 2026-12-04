@@ -97,8 +97,6 @@ pub const TRAP_POINTER_DANGLING: u32 = 8;
 pub const TRAP_POINTER_USE_AFTER_FREE: u32 = 9;
 pub const TRAP_POINTER_DOUBLE_FREE: u32 = 10;
 pub const TRAP_UNINIT_READ: u32 = 11;
-pub const TRAP_UNINIT_TAKE: u32 = 12;
-pub const TRAP_UNINIT_DESTROY: u32 = 13;
 pub const TRAP_VARIANT_TAG_MISMATCH: u32 = 14;
 
 /// Tag values for tagged success/error outcomes.
@@ -672,9 +670,7 @@ pub const fn trap_message(category: u32) -> &'static str {
         TRAP_POINTER_DANGLING => "vm: dereference of dangling Pointer",
         TRAP_POINTER_USE_AFTER_FREE => "vm: use after Pointer deallocation",
         TRAP_POINTER_DOUBLE_FREE => "vm: double free of Pointer allocation",
-        TRAP_UNINIT_READ => "vm: read of uninitialized MaybeUninit storage",
-        TRAP_UNINIT_TAKE => "vm: take of uninitialized MaybeUninit storage",
-        TRAP_UNINIT_DESTROY => "vm: destroy of uninitialized MaybeUninit storage",
+        TRAP_UNINIT_READ => "vm: read of uninitialized memory",
         TRAP_VARIANT_TAG_MISMATCH => "Variant tag mismatch",
         _ => "unknown trap",
     }
@@ -885,8 +881,6 @@ mod tests {
         assert_eq!(trap_exit_code(TRAP_POINTER_USE_AFTER_FREE), 73);
         assert_eq!(trap_exit_code(TRAP_POINTER_DOUBLE_FREE), 74);
         assert_eq!(trap_exit_code(TRAP_UNINIT_READ), 75);
-        assert_eq!(trap_exit_code(TRAP_UNINIT_TAKE), 76);
-        assert_eq!(trap_exit_code(TRAP_UNINIT_DESTROY), 77);
         assert_eq!(trap_exit_code(TRAP_VARIANT_TAG_MISMATCH), 78);
         assert_eq!(trap_exit_code(u32::MAX), 64 + 63);
         assert_eq!(

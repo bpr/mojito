@@ -527,24 +527,6 @@ impl FnLowering<'_> {
             MirInstr::ScalarCast { dest, .. } => {
                 Err(self.unsupported_reg("a scalar truth test after lower-lit".to_string(), *dest))
             }
-            MirInstr::UninitStorage { dest, init } => self.lower_uninit_storage(ctx, *dest, *init),
-            MirInstr::UninitStorageTake {
-                dest,
-                storage,
-                element,
-            } => self.lower_uninit_storage_take(ctx, *dest, *storage, element),
-            MirInstr::UninitStorageDestroy {
-                dest,
-                storage,
-                element,
-                destructor,
-            } => self.lower_uninit_storage_destroy(
-                ctx,
-                *dest,
-                *storage,
-                element,
-                destructor.as_deref(),
-            ),
             MirInstr::Index {
                 dest,
                 base,

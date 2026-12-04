@@ -813,10 +813,10 @@ pub struct Checker {
     /// type (upstream's `filterOverloadSet` in `emitGetterSetterAccess`):
     /// nothing is emitted, so its `raises` is no effect of the body.
     resolving_accessor_only: std::cell::Cell<bool>,
-    /// The declaration currently being checked comes from the bundled
-    /// standard-library crossing package (`stdlib/std/memory/`). Only such
-    /// declarations may name compiler-private storage types (`__UninitStorage`)
-    /// in sourceless type-annotation positions.
+    /// The declaration currently being checked comes from a bundled
+    /// standard-library crossing module ([`is_bundled_stdlib_source`]). Only
+    /// such declarations may name compiler-private storage types
+    /// (`__VariantStorage`) in sourceless type-annotation positions.
     bundled_stdlib_declaration: bool,
     /// The declaration currently being checked is an `enum`, whose
     /// generated members name the compiler's case-indexed `__EnumStorage`.

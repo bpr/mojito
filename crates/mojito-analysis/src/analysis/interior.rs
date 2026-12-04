@@ -512,9 +512,6 @@ pub(super) fn interior_reference_uses(
         | MirInstr::VariantTake { .. }
         | MirInstr::PointerStorageTake { .. }
         | MirInstr::PointerStorageDestroy { .. }
-        | MirInstr::UninitStorage { .. }
-        | MirInstr::UninitStorageTake { .. }
-        | MirInstr::UninitStorageDestroy { .. }
         | MirInstr::MarkInitialized { .. }
         | MirInstr::MarkDestroyed { .. }
         | MirInstr::MakeSimd { .. }

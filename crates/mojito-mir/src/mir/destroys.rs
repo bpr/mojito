@@ -144,11 +144,6 @@ impl Walk<'_> {
                 element,
                 destructor,
                 ..
-            }
-            | MirInstr::UninitStorageDestroy {
-                element,
-                destructor,
-                ..
             } => match destructor {
                 Some(destructor) => self.named(Some(element), Some(destructor)),
                 None => self.pending.push((element.clone(), true)),

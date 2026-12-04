@@ -95,11 +95,6 @@ impl LayoutCx<'_> {
         if mojito_types::types::is_elaborated_symbolic(ty) {
             return Err(LayoutError::Symbolic(ty.to_string()));
         }
-        // Compiler-private inline uninit storage is upstream's
-        // `!pop.array<1, T>`: its payload's bytes, with no flag of its own.
-        if let Some(element) = mojito_types::types::uninit_storage_element(ty) {
-            return self.layout_of(element);
-        }
         // A vector lays out as its `!kgen.simd` storage, the field
         // upstream's `LowerKGENToLLVM` lowers the `SIMD` struct to.
         if let Some(storage) = mojito_types::types::simd_storage(ty) {
@@ -421,45 +416,6 @@ mod tests {
             )),
             Ok(Layout::ZERO)
         );
-    }
-
-    #[test]
-    fn uninit_storage_lays_out_as_its_payload() {
-        let storage = |name: &str, element: Ty| {
-            Ty::new({
-                TyKind::Struct(
-                    SymbolRef::new(name),
-                    vec![mojito_types::types::TyArg::Ty(element)],
-                )
-            })
-        };
-        // Upstream's `MaybeUninit[T]` is a `!pop.array<1, T>`: `T`'s size
-        // and alignment, with no presence flag.
-        assert_eq!(
-            layout_of(&storage("__UninitStorage", Ty::int())),
-            Ok(Layout::new(8, 8))
-        );
-        assert_eq!(
-            layout_of(&storage("__UninitStorage", Ty::bool())),
-            Ok(Layout::new(1, 1))
-        );
-        // Backend-monomorphized instance names keep their argument list, so
-        // the payload stays recoverable through the mangled spelling.
-        assert_eq!(
-            layout_of(&storage("__UninitStorage$mono$TInt", Ty::int())),
-            Ok(Layout::new(8, 8))
-        );
-        let structs = declared();
-        let (target, structs) = cx(&structs);
-        let cx = LayoutCx {
-            target: &target,
-            structs,
-        };
-        let nested = cx
-            .struct_layout(&[Ty::bool(), storage("__UninitStorage", Ty::int())])
-            .unwrap();
-        assert_eq!(nested.offsets, vec![0, 8]);
-        assert_eq!(nested.layout, Layout::new(16, 8));
     }
 
     #[test]

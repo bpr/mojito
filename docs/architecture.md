@@ -3200,8 +3200,7 @@ upstream's `__mlir_op.X(…)` emits op `X`, or an address builtin,
 `CheckedOp::Address { op: AddressOp, operands, result }`, recorded by
 `Checker::record_address_op` for `__get_mvalue_as_litref`,
 `__get_litref_as_mvalue`, `__get_address_as_owned_value` and its
-discard, `__get_address_as_uninit_lvalue` as an assignment's place, and
-the `__UninitStorage[T]` construction and methods, as upstream's parser
+discard, and `__get_address_as_uninit_lvalue` as an assignment's place, as upstream's parser
 emits the address builtins as builtin nodes, or a variant storage op,
 `CheckedOp::Variant { op: VariantOp, operands, result }`, recorded by
 `Checker::record_variant_op` for a `__VariantStorage` or `__EnumStorage`
@@ -9775,8 +9774,8 @@ concrete verifier rejects a reference slot read as its handle.
   copy it: the Pliron callee of an owned parameter of such a type copies
   the aggregate the caller's pointer addresses into a slot of its own, as
   upstream passes the value by value, rather than writing through to the
-  caller's register, and the VM's `UninitStorage` and `StoreToMem` copy
-  their operand rather than taking it. A value of any other type may own
+  caller's register, and the VM's `StoreToMem` copies
+  its operand rather than taking it. A value of any other type may own
   what a consuming reader takes, so it is never merged. Each merged
   result and
   operand has one definition the walk has passed on the dominating path,

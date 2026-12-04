@@ -816,8 +816,7 @@ impl MirDeclarations {
     /// nothing, a `Tuple`'s private storage (upstream's trivially
     /// destructible `!kgen.struct`; the declared `Tuple.__deinit__`
     /// destroys the elements), a pack or `Variant` storage of such types,
-    /// as `_DefaultVariantStorage`'s `__del__is_trivial` answers,
-    /// `MaybeUninit`'s storage, which never destroys its payload, a
+    /// as `_DefaultVariantStorage`'s `__del__is_trivial` answers, a
     /// `!pop.array`, which never destroys its elements, a struct with no
     /// explicit-destroy obligation whose `IsTriviallyDeinitable` row holds
     /// at its arguments, as upstream's
@@ -897,8 +896,6 @@ impl MirDeclarations {
             TyKind::RuntimePack(items) | TyKind::Variant(items) => items
                 .iter()
                 .all(|item| self.drop_runs_no_code_within(item, visiting)),
-            // `MaybeUninit`'s storage never destroys its payload.
-            _ if mojito_types::types::uninit_storage_element(ty).is_some() => true,
             TyKind::PopArray { .. } => true,
             struct_ty
                 if let Some((name, arguments)) = struct_ty.as_non_simd_struct()

@@ -1,6 +1,6 @@
 # Borrowing unsafe_assume_init on uninitialized storage is upstream UB; the
 # VM traps deterministically.
-# expect: read of uninitialized MaybeUninit storage
+# expect: read of uninitialized memory
 from std.memory import MaybeUninit
 
 def main():

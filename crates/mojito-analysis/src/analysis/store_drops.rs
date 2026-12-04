@@ -174,9 +174,7 @@ fn droppable_static_subplace(place: &MirPlace) -> bool {
     let static_subplace = matches!(
         place.steps().next_back(),
         Some(Proj::Field(_) | Proj::ConstIndex(_))
-    ) && !place
-        .steps()
-        .any(|projection| matches!(projection, Proj::UninitPayload));
+    );
     let droppable = place
         .ty
         .as_ref()

@@ -574,7 +574,7 @@ pub fn same_storage(left: &MirPlace, right: &MirPlace) -> bool {
             (Proj::Index(left), Proj::Index(right)) => left == right,
             (Proj::ConstIndex(left), Proj::ConstIndex(right)) => left == right,
             (Proj::Variant(left), Proj::Variant(right)) => left == right,
-            (Proj::UninitPayload, Proj::UninitPayload) | (Proj::Rebind, Proj::Rebind) => true,
+            (Proj::Rebind, Proj::Rebind) => true,
             _ => false,
         })
 }

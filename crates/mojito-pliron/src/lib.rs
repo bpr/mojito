@@ -599,13 +599,11 @@ pub enum TrapCategory {
     PointerUseAfterFree,
     PointerDoubleFree,
     UninitRead,
-    UninitTake,
-    UninitDestroy,
     VariantTagMismatch,
 }
 
 impl TrapCategory {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 11] = [
         Self::DivModZero,
         Self::AllocFailure,
         Self::StdoutFailure,
@@ -616,8 +614,6 @@ impl TrapCategory {
         Self::PointerUseAfterFree,
         Self::PointerDoubleFree,
         Self::UninitRead,
-        Self::UninitTake,
-        Self::UninitDestroy,
         Self::VariantTagMismatch,
     ];
 
@@ -636,8 +632,6 @@ impl TrapCategory {
             Self::PointerUseAfterFree => rt_abi::TRAP_POINTER_USE_AFTER_FREE,
             Self::PointerDoubleFree => rt_abi::TRAP_POINTER_DOUBLE_FREE,
             Self::UninitRead => rt_abi::TRAP_UNINIT_READ,
-            Self::UninitTake => rt_abi::TRAP_UNINIT_TAKE,
-            Self::UninitDestroy => rt_abi::TRAP_UNINIT_DESTROY,
             Self::VariantTagMismatch => rt_abi::TRAP_VARIANT_TAG_MISMATCH,
         };
         code as u8
@@ -669,9 +663,7 @@ impl TrapCategory {
             Self::PointerDangling => "vm: dereference of dangling Pointer",
             Self::PointerUseAfterFree => "vm: use after Pointer deallocation",
             Self::PointerDoubleFree => "vm: double free of Pointer allocation",
-            Self::UninitRead => "vm: read of uninitialized MaybeUninit storage",
-            Self::UninitTake => "vm: take of uninitialized MaybeUninit storage",
-            Self::UninitDestroy => "vm: destroy of uninitialized MaybeUninit storage",
+            Self::UninitRead => "vm: read of uninitialized memory",
             Self::VariantTagMismatch => "Variant tag mismatch",
         }
     }
@@ -686,8 +678,6 @@ impl TrapCategory {
                 | Self::PointerUseAfterFree
                 | Self::PointerDoubleFree
                 | Self::UninitRead
-                | Self::UninitTake
-                | Self::UninitDestroy
                 | Self::VariantTagMismatch
         )
         .then(|| self.runtime_message())
@@ -701,8 +691,6 @@ impl TrapCategory {
             Self::PointerUseAfterFree,
             Self::PointerDoubleFree,
             Self::UninitRead,
-            Self::UninitTake,
-            Self::UninitDestroy,
             Self::VariantTagMismatch,
         ]
         .into_iter()
@@ -994,11 +982,6 @@ impl<'p> CallEdges<'p, '_> {
             MirInstr::MakeClosure {
                 function: target, ..
             } => self.push_named(target),
-            // A storage destroy runs the destructor it names.
-            MirInstr::UninitStorageDestroy {
-                destructor: Some(destructor),
-                ..
-            } => self.push_named(destructor),
             MirInstr::Const {
                 k: mojito_mir::mir::Const::Function(function),
                 ..

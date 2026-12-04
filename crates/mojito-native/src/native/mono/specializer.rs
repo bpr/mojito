@@ -5440,11 +5440,6 @@ fn for_each_lifecycle_site_mut(
                 element,
                 destructor,
                 ..
-            }
-            | MirInstr::UninitStorageDestroy {
-                element,
-                destructor,
-                ..
             } => Some((&*element, "__deinit__", destructor)),
             MirInstr::MakeVariant {
                 alternatives,

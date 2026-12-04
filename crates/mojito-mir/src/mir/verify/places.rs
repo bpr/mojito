@@ -347,21 +347,6 @@ pub(super) fn verify_place(
                     ));
                 }
             }
-            Proj::UninitPayload => {
-                if let Some(base) = &current {
-                    match mojito_types::types::uninit_storage_element(base) {
-                        Some(element) if !types_compatible(projected, element) => {
-                            errors.push(format!(
-                                "{prefix} place uninit payload typed {projected}, declared {element}"
-                            ));
-                        }
-                        Some(_) => {}
-                        None => errors.push(format!(
-                            "{prefix} payload projection requires compiler-private inline uninit storage, got {base}"
-                        )),
-                    }
-                }
-            }
         }
         current = Some(projected.clone());
     }

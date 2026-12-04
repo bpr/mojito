@@ -38,7 +38,7 @@
 //! ([`MirDeclarations::copy_is_identity`]) or a reference handle is merged,
 //! as upstream's parser holds only such a value in an SSA value. Its
 //! readers may consume it: a register is a value no reader writes, so an
-//! owned parameter's callee and an `UninitStorage` initialization copy it.
+//! owned parameter's callee copies it.
 //! A value of any other type may own what a consuming reader takes. Each
 //! merged result and every operand of
 //! the matched instructions has one definition, which the walk has passed

@@ -691,16 +691,7 @@ impl<'a> Flatten<'a> {
                     return place;
                 }
                 let mut p = self.place(object);
-                // Compiler-private inline uninit storage: `storage[0]` is the
-                // payload place (`Proj::UninitPayload`), not a dynamic index.
                 let object_ty = object.ty();
-                if let Some(element) = object_ty
-                    .as_ref()
-                    .and_then(mojito_types::types::uninit_storage_element)
-                {
-                    p.project(Proj::UninitPayload, element.clone());
-                    return p;
-                }
                 // A literal index into compiler-private heterogeneous Tuple
                 // storage is the element's static place, as in `try_place`.
                 if let (Some(TyKind::Tuple(_)), Some(index)) = (

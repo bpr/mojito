@@ -542,13 +542,13 @@ codes `64 + category`): 1 div/mod by zero (exit 65), 2 `**` exponent range
 R18), 3 allocation failure (exit 67), 4 stdout failure (exit 68),
 5 unhandled error (exit 69), 6 stdin failure (exit 70), 7 abort (exit 71),
 8 dangling-pointer dereference (exit 72), 9 use after pointer deallocation
-(exit 73), 10 double free (exit 74), 11 uninitialized storage read (exit 75),
-12 uninitialized storage take (exit 76), 13 uninitialized storage destroy
-(exit 77), and 14 Variant tag mismatch (exit 78). Native code emits no
-category 11–13 trap: `MaybeUninit[T]` lays out as `T`'s bytes with no
-presence flag, as upstream's `!pop.array<1, T>`, so an uninitialized
-read, take, or destroy is undefined there as at the pin, and only the VM
-diagnoses it. Categories 1–2 and 8–14 reuse the VM's runtime-error category;
+(exit 73), 10 double free (exit 74), 11 uninitialized memory read (exit 75),
+and 14 Variant tag mismatch (exit 78); 12 and 13, once the take and
+destroy of `MaybeUninit`'s retired compiler-private storage, are unused
+(R2623). Native code emits no category 11 trap: `MaybeUninit[T]` lays out
+as `T`'s bytes with no presence flag, as upstream's `!pop.array<1, T>`,
+so an uninitialized read, take, or destroy is undefined there as at the
+pin, and only the VM diagnoses it. Categories 1–2, 8–11, and 14 reuse the VM's runtime-error category;
 dynamic categories 5 and 7 preserve their executable stderr message.
 
 ## Mechanical checks

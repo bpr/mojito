@@ -132,11 +132,7 @@ pub(super) fn verify_instruction(
         MirInstr::Index { .. } | MirInstr::MultiIndex { .. } | MirInstr::MultiSet { .. } => {
             verify_subscript_instruction(&cx, instruction, errors);
         }
-        MirInstr::PointerStorageTake { .. }
-        | MirInstr::PointerStorageDestroy { .. }
-        | MirInstr::UninitStorage { .. }
-        | MirInstr::UninitStorageTake { .. }
-        | MirInstr::UninitStorageDestroy { .. } => {
+        MirInstr::PointerStorageTake { .. } | MirInstr::PointerStorageDestroy { .. } => {
             verify_storage_instruction(&cx, instruction, errors);
         }
         MirInstr::Call { .. } | MirInstr::CallIndirect { .. } => {
@@ -873,71 +869,6 @@ fn verify_storage_instruction(cx: &InstrCx<'_>, instruction: &MirInstr, errors: 
             {
                 errors.push(format!(
                     "{prefix}: compiler-private pointer storage result has type {found}, expected {expected}"
-                ));
-            }
-        }
-        MirInstr::UninitStorage { dest, init } => {
-            if let Some(found) = cx.reg_ty(*dest)
-                && mojito_types::types::uninit_storage_element(found).is_none()
-            {
-                errors.push(format!(
-                    "{prefix}: inline uninit storage construction has type {found}, expected {}",
-                    mojito_types::types::UNINIT_STORAGE_TYPE_NAME
-                ));
-            }
-            if let Some(init) = init
-                && let Some(element) = cx
-                    .reg_ty(*dest)
-                    .and_then(mojito_types::types::uninit_storage_element)
-                && let Some(found) = cx.reg_ty(*init)
-                && !types_compatible(found, element)
-            {
-                errors.push(format!(
-                    "{prefix}: inline uninit storage payload has type {found}, expected {element}"
-                ));
-            }
-        }
-        MirInstr::UninitStorageTake {
-            dest,
-            storage,
-            element,
-        }
-        | MirInstr::UninitStorageDestroy {
-            dest,
-            storage,
-            element,
-            ..
-        } => {
-            if let MirInstr::UninitStorageDestroy { destructor, .. } = instruction {
-                verify_lifecycle_symbol(
-                    cx,
-                    "storage destroy",
-                    Some(element),
-                    Some("__deinit__"),
-                    destructor.as_deref(),
-                    errors,
-                );
-            }
-            if let Some(found) = cx.reg_ty(*storage)
-                && !mojito_types::types::uninit_storage_element(found)
-                    .is_some_and(|actual| types_compatible(actual, element))
-            {
-                errors.push(format!(
-                    "{prefix}: inline uninit storage operation expects {}[{element}], got {found}",
-                    mojito_types::types::UNINIT_STORAGE_TYPE_NAME
-                ));
-            }
-            let none = Ty::none();
-            let expected = if matches!(instruction, MirInstr::UninitStorageTake { .. }) {
-                element
-            } else {
-                &none
-            };
-            if let Some(found) = cx.reg_ty(*dest)
-                && !types_compatible(found, expected)
-            {
-                errors.push(format!(
-                    "{prefix}: inline uninit storage result has type {found}, expected {expected}"
                 ));
             }
         }

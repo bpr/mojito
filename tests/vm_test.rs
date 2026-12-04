@@ -1884,7 +1884,7 @@ fn maybe_uninit_writes_and_assumes_init() {
     // extensions and were removed to match the head.)
     let src = "from std.memory import MaybeUninit\n\ndef main():\n    var u = MaybeUninit[Int]()\n    u.unsafe_write(7)\n    print(\"first\", u^.unsafe_assume_init())\n    var v = MaybeUninit[Int](9)\n    print(\"second\", v^.unsafe_assume_init())\n";
     assert_eq!(
-        run_compiled(src).expect("uninit storage runs"),
+        run_compiled(src).expect("MaybeUninit runs"),
         "first 7\nsecond 9\n"
     );
 }

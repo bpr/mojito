@@ -294,10 +294,6 @@ pub fn replace_symbol_uses(block: &mut MirBlock, replace: &mut dyn FnMut(&mut Sy
             | MirInstr::PointerStorageDestroy {
                 destructor: Some(target),
                 ..
-            }
-            | MirInstr::UninitStorageDestroy {
-                destructor: Some(target),
-                ..
             } => replace(target),
             _ => {}
         }

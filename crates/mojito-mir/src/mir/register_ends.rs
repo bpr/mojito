@@ -99,12 +99,9 @@ impl<'f> RegisterEnds<'f> {
             | MirInstr::StoreToMem { src, .. }
             | MirInstr::WriteRef { value: src, .. }
             | MirInstr::Rebind { value: src, .. }
-            | MirInstr::UninitStorageTake { storage: src, .. }
-            | MirInstr::UninitStorageDestroy { storage: src, .. }
             | MirInstr::VariantTake { variant: src, .. }
             | MirInstr::MakeVariant { value: src, .. }
             | MirInstr::Drop { reg: src, .. } => out.push(*src),
-            MirInstr::UninitStorage { init, .. } => out.extend(init.iter().copied()),
             MirInstr::MakeTuple { dest, elems, .. }
             | MirInstr::MakeArray { dest, elems }
             | MirInstr::MakeRefPack { dest, elems }
@@ -712,7 +709,6 @@ pub fn owned_result_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
         | MirInstr::MakeVariant { dest, .. }
         | MirInstr::MakeClosure { dest, .. }
         | MirInstr::PointerStorageTake { dest, .. }
-        | MirInstr::UninitStorageTake { dest, .. }
         | MirInstr::VariantTake { dest, .. }
         | MirInstr::Const { dest, .. }
         | MirInstr::Rebind { dest, .. }

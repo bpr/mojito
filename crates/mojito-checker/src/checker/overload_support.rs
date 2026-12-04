@@ -533,7 +533,6 @@ pub(super) fn is_bundled_collection_source(source: Option<&str>) -> bool {
         || source == stdlib.join("std/collections/optional.mojo")
         || source == stdlib.join("optional.mojo")
         || source == stdlib.join("std/memory/alloc.mojo")
-        || source == stdlib.join("std/memory/maybe_uninit.mojo")
         || source == stdlib.join("std/memory/owned_pointer.mojo")
 }
 
@@ -557,9 +556,8 @@ pub(super) fn bundled_struct_source<'a>(
 
 /// Static `Pointer[T, MutUntrackedOrigin].alloc[_aligned]` is the compiler's heap primitive,
 /// retired from source-language API by the current layout-based model (the
-/// audited head rejects it). The `std/memory/` package modules (`alloc.mojo`,
-/// the allocation crossing; `maybe_uninit.mojo`, which names the
-/// compiler-private `__UninitStorage`; `owned_pointer.mojo`) are the bundled
+/// audited head rejects it). The `std/memory/` package modules `alloc.mojo`,
+/// the allocation crossing, and `owned_pointer.mojo` are the bundled
 /// crossing; every other module — stdlib included — allocates through
 /// `std.memory.alloc`. `std/utils/variant.mojo` is the second crossing: the
 /// self-hosted `Variant` names the compiler-private `__VariantStorage`.
@@ -571,14 +569,13 @@ pub(super) fn is_bundled_stdlib_source(source: Option<&str>) -> bool {
     let stdlib = root.join("stdlib");
     let source = Path::new(stamped_source_module(source));
     source == stdlib.join("std/memory/alloc.mojo")
-        || source == stdlib.join("std/memory/maybe_uninit.mojo")
         || source == stdlib.join("std/memory/owned_pointer.mojo")
         || source == stdlib.join("std/utils/variant.mojo")
 }
 
 /// The bundled modules whose `ref[self]` accessors read a compiler-private
-/// storage field (`Tuple`'s `__RuntimeTuple`, `MaybeUninit`'s
-/// `__UninitStorage`, `Variant`'s `__VariantStorage`) where upstream reaches
+/// storage field (`Tuple`'s `__RuntimeTuple`, `Variant`'s
+/// `__VariantStorage`) where upstream reaches
 /// the same storage through a raw pointer carrying `self`'s origin, or, as
 /// `VariadicList`'s does, an element through an untracked pointer where
 /// upstream's result names the elements' origin. Their returns keep the
@@ -592,15 +589,14 @@ pub(super) fn is_bundled_private_storage_source(source: Option<&str>) -> bool {
     source == stdlib.join("std/builtin/tuple.mojo")
         || source == stdlib.join("std/builtin/_enum.mojo")
         || source == stdlib.join("std/builtin/variadics.mojo")
-        || source == stdlib.join("std/memory/maybe_uninit.mojo")
         || source == stdlib.join("std/utils/variant.mojo")
 }
 
 /// The bundled modules that spell upstream's `lit.ownership.mark_initialized`
 /// and `lit.ownership.mark_destroyed`: those reaching compiler-private storage
-/// ([`is_bundled_private_storage_source`]); `std/simd.mojo` and
-/// `std/utils/static_tuple.mojo`, whose initializers declare `out self`
-/// initialized before writing it element by element; and
+/// ([`is_bundled_private_storage_source`]); `std/simd.mojo`,
+/// `std/utils/static_tuple.mojo`, and `std/memory/maybe_uninit.mojo`, whose
+/// initializers declare `out self` initialized before writing it; and
 /// `std/memory/memory.mojo`, whose `forget_deinit` ends its owned argument
 /// without a deinitializer.
 pub(super) fn is_bundled_ownership_marker_source(source: Option<&str>) -> bool {
@@ -612,6 +608,7 @@ pub(super) fn is_bundled_ownership_marker_source(source: Option<&str>) -> bool {
                 [
                     "stdlib/std/simd.mojo",
                     "stdlib/std/utils/static_tuple.mojo",
+                    "stdlib/std/memory/maybe_uninit.mojo",
                     "stdlib/std/memory/memory.mojo",
                 ]
                 .iter()

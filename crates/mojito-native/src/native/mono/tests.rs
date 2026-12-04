@@ -510,21 +510,17 @@ fn colliding_instances_share_only_modulo_pointer_elements() {
         &[("ptr".into(), pointer(Ty::int()))],
         &[("ptr".into(), pointer(Ty::float64()))],
     ));
-    // A payload-carrying difference (the `__UninitStorage` shape) is a
-    // genuine layout/lifecycle hazard.
+    // A payload-carrying difference (a struct holding its argument
+    // inline) is a genuine layout/lifecycle hazard.
     assert!(!fields_equivalent(
         &[(
             "_storage".into(),
-            TyKind::Struct(
-                SymbolRef::new("__UninitStorage"),
-                vec![TyArg::Ty(Ty::int())]
-            )
-            .into(),
+            TyKind::Struct(SymbolRef::new("Inline"), vec![TyArg::Ty(Ty::int())]).into(),
         )],
         &[(
             "_storage".into(),
             TyKind::Struct(
-                SymbolRef::new("__UninitStorage"),
+                SymbolRef::new("Inline"),
                 vec![TyArg::Ty(
                     TyKind::Struct(SymbolRef::new("Recorder"), Vec::new()).into()
                 )],

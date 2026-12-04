@@ -1,12 +1,9 @@
-//! The address and storage builtins ([`CheckedOp::Address`]), each lowered
-//! onto the address instructions: `__get_mvalue_as_litref(place)` to a
-//! `ref.make` of the place, `__get_litref_as_mvalue(r)` to a
-//! `pointer.convert` of `r` to its `ref` handle,
-//! `__get_address_as_owned_value(k)` to a `pointer.take` through the
-//! untracked pointer `k` is held as, and its discard to a
-//! `pointer.destroy`, and the inline storage `__UninitStorage[T]`'s
-//! construction, write, take, and destroy to `uninit.storage`, a store to
-//! its payload, `uninit.take`, and `uninit.destroy`. An assignment to
+//! The address builtins ([`CheckedOp::Address`]), each lowered onto the
+//! address instructions: `__get_mvalue_as_litref(place)` to a `ref.make`
+//! of the place, `__get_litref_as_mvalue(r)` to a `pointer.convert` of `r`
+//! to its `ref` handle, `__get_address_as_owned_value(k)` to a
+//! `pointer.take` through the untracked pointer `k` is held as, and its
+//! discard to a `pointer.destroy`. An assignment to
 //! `__get_address_as_uninit_lvalue(k)` stores through the same untracked
 //! pointer ([`Flatten::write_uninit_lvalue`]).
 
@@ -15,7 +12,7 @@ use super::*;
 use mojito_checked::checked::AddressOp;
 
 impl<'a> Flatten<'a> {
-    /// Lower the address or storage builtin `op` that node `node` is over
+    /// Lower the address builtin `op` that node `node` is over
     /// its operands.
     pub(super) fn address_expr(&mut self, node: Node<'a>, op: &'a AddressOp) -> Reg {
         let args = node.args();
@@ -46,46 +43,6 @@ impl<'a> Flatten<'a> {
                     dest,
                     pointer,
                     index,
-                    element: element.clone(),
-                    destructor: None,
-                });
-                dest
-            }
-            (AddressOp::UninitStorageMake { init, .. }, args) => {
-                let init = init.then(|| {
-                    self.expr(*args.first().expect("checked storage construction payload"))
-                });
-                let dest = self.fresh(node.location(), None);
-                self.emit(MirInstr::UninitStorage { dest, init });
-                dest
-            }
-            // `unsafe_write` stores through the payload projection: the
-            // place is opaque to drop elaboration, so a previously written
-            // payload is overwritten raw (it leaks by design).
-            (AddressOp::UninitStorageWrite { element }, [storage, value]) => {
-                let src = self.expr(*value);
-                let mut place = self.place(*storage);
-                place.project(Proj::UninitPayload, element.clone());
-                self.emit(MirInstr::Store { place, src });
-                self.none_value(node)
-            }
-            // `take` and `destroy` consume the transferred storage value.
-            (AddressOp::UninitStorageTake { element }, [storage]) => {
-                let storage = self.expr(*storage);
-                let dest = self.fresh(node.location(), None);
-                self.emit(MirInstr::UninitStorageTake {
-                    dest,
-                    storage,
-                    element: element.clone(),
-                });
-                dest
-            }
-            (AddressOp::UninitStorageDestroy { element }, [storage]) => {
-                let storage = self.expr(*storage);
-                let dest = self.fresh(node.location(), None);
-                self.emit(MirInstr::UninitStorageDestroy {
-                    dest,
-                    storage,
                     element: element.clone(),
                     destructor: None,
                 });
@@ -195,15 +152,5 @@ impl<'a> Flatten<'a> {
             fields: vec![value],
         });
         (dest, pointer)
-    }
-
-    /// The `None` an op returning nothing yields at `node`.
-    fn none_value(&mut self, node: Node<'a>) -> Reg {
-        let dest = self.fresh_typed(node.location(), None, Ty::none());
-        self.emit(MirInstr::Const {
-            dest,
-            k: Const::None,
-        });
-        dest
     }
 }

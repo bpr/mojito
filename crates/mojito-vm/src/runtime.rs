@@ -96,13 +96,11 @@ pub enum Value {
     /// use-after-move surfaces as a loud runtime error (a defensive check — the
     /// ownership analysis already rejects it statically), and a no-op to drop.
     Moved,
-    /// Inline possibly-uninitialized storage (`MaybeUninit`'s field):
-    /// `None` is uninitialized, `Some` holds the raw payload. Dropping one is
-    /// a no-op regardless of contents — the payload leaks by design, matching
-    /// upstream's no-op destructor — and reading/taking the `None` state traps.
-    /// `None` is also the value of [`Const::UninitMem`](mojito_mir::mir::Const::UninitMem),
-    /// uninitialized memory that is copied, stored, and dropped freely.
-    UninitStorage(Option<Box<Self>>),
+    /// Uninitialized memory: the value of
+    /// [`Const::UninitMem`](mojito_mir::mir::Const::UninitMem) and of an
+    /// `!pop.array` element no store has written. It is copied, stored, and
+    /// dropped freely; a typed read of it traps ([`UNINIT_READ`]).
+    Uninit,
     /// The storage a `pop.pointer.bitcast` of differing layout views
     /// ([`ByteView`]). Only the VM's interned pointer roots hold one; a
     /// register holds the ordinary place pointer addressing that root.
@@ -110,9 +108,8 @@ pub enum Value {
 }
 
 /// The trap a typed read of uninitialized memory raises: an `!pop.array`
-/// element no store has written, or `MaybeUninit`'s compiler-private
-/// storage before a write.
-pub const UNINIT_READ: &str = "vm: read of uninitialized MaybeUninit storage";
+/// element no store has written, or [`Const::UninitMem`](mojito_mir::mir::Const::UninitMem).
+pub const UNINIT_READ: &str = "vm: read of uninitialized memory";
 
 /// Typed storage viewed at another type's layout: the address a
 /// `pop.pointer.bitcast` keeps when the pointee it retypes to lays out
@@ -161,9 +158,6 @@ pub enum RefProjection {
     /// which selects element 0 of a collection reached the same way.
     Deref,
     Variant(usize),
-    /// The payload of a [`Value::UninitStorage`] slot; reading it while the
-    /// storage is uninitialized traps.
-    UninitPayload,
 }
 
 /// The lanes of a SIMD value, one representation per element-type kind.
@@ -313,7 +307,7 @@ impl PartialEq for Value {
                     projection: bp,
                 },
             ) => af == bf && as_ == bs && ap == bp,
-            (Self::UninitStorage(a), Self::UninitStorage(b)) => a == b,
+            (Self::Uninit, Self::Uninit) => true,
             (Self::ByteView(a), Self::ByteView(b)) => a == b,
             _ => false,
         }
@@ -384,8 +378,7 @@ impl fmt::Display for Value {
             Self::PlacePointer { frame, slot, .. } => write!(f, "<pointer {frame}:{slot}>"),
             Self::Moved => write!(f, "<moved>"),
             Self::ByteView(view) => write!(f, "<view {}+{}>", view.storage, view.byte),
-            Self::UninitStorage(None) => write!(f, "<uninit>"),
-            Self::UninitStorage(Some(value)) => write!(f, "<uninit-storage {value}>"),
+            Self::Uninit => write!(f, "<uninit>"),
             Self::ComptimeList(items) => {
                 write!(f, "<comptime-list [")?;
                 for (i, item) in items.iter().enumerate() {
@@ -507,7 +500,7 @@ pub fn type_name(value: &Value) -> String {
         }
         Value::Ref { .. } => "ref".to_string(),
         Value::Moved => "<moved>".to_string(),
-        Value::UninitStorage(_) => "__UninitStorage".to_string(),
+        Value::Uninit => "<uninit>".to_string(),
         Value::ComptimeList(_) => "<comptime-list>".to_string(),
         Value::Tuple(items) => {
             let elems: Vec<String> = items.iter().map(type_name).collect();

@@ -82,13 +82,6 @@ impl Checker {
                 }
                 self.infer_variant_construction(span, param_args, args, kwargs)
             }
-            // Compiler-private inline uninit storage: `__UninitStorage[T]()`
-            // (uninitialized) or `__UninitStorage[T](value^)` (initialized),
-            // reachable only from the bundled crossing module.
-            _ if name == mojito_types::types::UNINIT_STORAGE_TYPE_NAME => {
-                reject_kwargs(kwargs)?;
-                self.infer_uninit_storage_construction(span, param_args, args)
-            }
             // A well-formed `rebind` was erased before checking; one
             // that reaches here is malformed.
             "rebind" => Err(Self::rebind_shape_error(param_args, args)),

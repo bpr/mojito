@@ -1,12 +1,12 @@
 //! Teardown naming: upstream's destructor insertion naming the `__del__` a
 //! library body's teardown primitive runs.
 //!
-//! A storage destroy (`unsafe_deinit_pointee`, `MaybeUninit.unsafe_deinit`)
-//! and an owned closure capture released at the closure's death each name
-//! the `__deinit__` the value's struct records as a `destructor`
-//! operand, as a `drop.var` does, so the symbol walk, the elaborator's
-//! respell, and `eliminate-dead-symbols` follow it as they follow a call's
-//! callee, and no backend looks the destructor up from the value's type
+//! A storage destroy (`unsafe_deinit_pointee`) and an owned closure
+//! capture released at the closure's death each name the `__deinit__` the
+//! value's struct records as a `destructor` operand, as a `drop.var` does,
+//! so the symbol walk, the elaborator's respell, and
+//! `eliminate-dead-symbols` follow it as they follow a call's callee, and
+//! no backend looks the destructor up from the value's type
 //! again. A site whose type the member table names no destructor for, a
 //! symbolic one included, keeps `None`: the elaborator names an instance's
 //! once its type is concrete. Naming is a function of the site's type
@@ -30,18 +30,13 @@ fn name_in_blocks(block: &mut MirBlock, declarations: &MirDeclarations) {
             .map(SymbolRef::new)
     };
     for instruction in &mut block.instrs {
-        match instruction {
-            MirInstr::PointerStorageDestroy {
-                element,
-                destructor,
-                ..
-            }
-            | MirInstr::UninitStorageDestroy {
-                element,
-                destructor,
-                ..
-            } => *destructor = named(Some(element)),
-            _ => {}
+        if let MirInstr::PointerStorageDestroy {
+            element,
+            destructor,
+            ..
+        } = instruction
+        {
+            *destructor = named(Some(element));
         }
         for region in instruction_regions_mut(instruction) {
             name_in_blocks(region, declarations);

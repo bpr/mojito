@@ -809,11 +809,7 @@ impl RewriteTypes for AddressOp {
         match self {
             Self::OwnedValue { element }
             | Self::DestroyOwnedValue { element }
-            | Self::UninitLvalue { element }
-            | Self::UninitStorageMake { element, init: _ }
-            | Self::UninitStorageWrite { element }
-            | Self::UninitStorageTake { element }
-            | Self::UninitStorageDestroy { element } => element.rewrite_types(rewrite),
+            | Self::UninitLvalue { element } => element.rewrite_types(rewrite),
             Self::MvalueAsLitRef { mutable: _ } | Self::LitRefAsMvalue => {}
         }
     }

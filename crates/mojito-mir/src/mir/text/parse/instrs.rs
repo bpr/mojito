@@ -796,29 +796,6 @@ impl Decoder {
                     }
                 })
             }
-            "uninit.make" => Some(MirInstr::UninitStorage {
-                dest: self.req(value, fields, "dest", Self::reg)?,
-                init: self.req(value, fields, "init", |d, v| Some(d.option_reg(v)))?,
-            }),
-            "uninit.take" | "uninit.destroy" => {
-                let dest = self.req(value, fields, "dest", Self::reg)?;
-                let storage = self.req(value, fields, "storage", Self::reg)?;
-                let element = self.req(value, fields, "element", Self::ty)?;
-                Some(if tag == "uninit.take" {
-                    MirInstr::UninitStorageTake {
-                        dest,
-                        storage,
-                        element,
-                    }
-                } else {
-                    MirInstr::UninitStorageDestroy {
-                        dest,
-                        storage,
-                        element,
-                        destructor: self.lifecycle_symbol(fields, "destructor"),
-                    }
-                })
-            }
             "field.get" => Some(MirInstr::GetField {
                 dest: self.req(value, fields, "dest", Self::reg)?,
                 base: self.req(value, fields, "base", Self::reg)?,

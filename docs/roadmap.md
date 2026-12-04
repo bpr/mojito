@@ -6823,9 +6823,9 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   Problem: `var storage: __RuntimeTuple[*Self.Ts]` in a user struct, and
   `__RuntimeTuple(*args^)` in its initializer, compile and run.
   - The pin has no such name, so the acceptance is Mojito's own.
-  - A subscript of `__UninitStorage` is already refused outside the bundled
-    library ("is compiler-private storage; use MaybeUninit from
-    std.memory").
+  - A construction of `__VariantStorage` is already refused outside the
+    bundled library ("is compiler-private storage; use Variant from
+    std.utils").
   - The lever is the same test on the declaring module, at the annotation
     and at the construction.
   - No fixture pins the acceptance.
@@ -12415,29 +12415,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Found while landing R1300 (2026-12-01).
   - Depends on R1676.
   - Model: Fable, Planned.
-
-- [ ] **R2623 The compiler keeps `__UninitStorage` machinery that only
-  the bundled `MaybeUninit` reaches**
-
-  `MaybeUninit` spells upstream's body (R2622), so `__UninitStorage` and
-  its machinery have no use left, and upstream has none of it.
-  - That machinery is `Value::UninitStorage`, the `UninitStorage`,
-    `UninitStorageTake`, and `UninitStorageDestroy` MIR operations,
-    `Proj::UninitPayload`, the `AddressOp::UninitStorage*` ops (each a
-    `DecidedOp::Address`), and their checker, analysis, VM, and Pliron
-    sites.
-  - Delete them, and the `__UninitStorage` cases of the bundled-source
-    predicates (`checker/overload_support.rs`).
-  - `Value::UninitStorage(None)` also stands for uninitialized memory:
-    `Const::UninitMem` and an `!pop.array` element no store has written.
-    That value stays, as a plain uninitialized-memory value.
-  - The `UninitTake` and `UninitDestroy` trap categories (`rt_abi`'s
-    `TRAP_UNINIT_TAKE` and `TRAP_UNINIT_DESTROY`) are reached only by
-    `uninit.take` and `uninit.destroy`. The VM's read trap still says
-    "uninitialized MaybeUninit storage", a type it no longer knows.
-  - Found while landing R2607 (2026-11-26).
-  - Depends on R2622.
-  - Model: Opus, Not Planned.
 
 - [ ] **R360 `TString` owns a `Tuple` of its parts, where the pin's borrows
   a pack beside its encoded literal text**

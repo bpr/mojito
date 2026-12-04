@@ -1,5 +1,4 @@
-//! Pointer indexing/dereference guards, pointer and uninit storage
-//! take/destroy, and aggregate copy/fork.
+//! Pointer indexing/dereference guards and aggregate copy/fork.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
@@ -131,69 +130,6 @@ impl FnLowering<'_> {
             TrapCategory::PointerUseAfterFree,
             span,
         )
-    }
-
-    /// `UninitStorage`: the payload's own storage, upstream's
-    /// `!pop.array<1, T>`, left unwritten or moved into raw (the VM's
-    /// `mem::replace`, no `__moveinit__`).
-    pub(super) fn lower_uninit_storage(
-        &mut self,
-        ctx: &mut Context,
-        dest: Reg,
-        init: Option<Reg>,
-    ) -> Result<(), PlironError> {
-        let Some(dest_ty) = self.func.reg_types.get(&dest.0).cloned() else {
-            return Err(self.unsupported_reg("untyped uninit storage result".into(), dest));
-        };
-        let Some(element) = mojito_types::types::uninit_storage_element(&dest_ty).cloned() else {
-            return Err(self.unsupported_reg(
-                format!("uninit storage of non-storage type `{dest_ty}`"),
-                dest,
-            ));
-        };
-        let layout = self
-            .layout
-            .layout_of(&dest_ty)
-            .map_err(|error| self.unsupported_reg(format!("uninit storage ({error})"), dest))?;
-        if layout.size == 0 {
-            self.erased.insert(dest.0);
-            return Ok(());
-        }
-        let storage = self.entry_alloca(ctx, layout.size, layout.align);
-        if let Some(src) = init {
-            self.store_to(ctx, storage, &element, src)?;
-        }
-        self.reg_values.insert(dest.0, storage);
-        Ok(())
-    }
-
-    /// `UninitStorageTake`: move the payload out of inline uninit storage —
-    /// a raw byte move (the VM's `mem::replace` of the payload box).
-    pub(super) fn lower_uninit_storage_take(
-        &mut self,
-        ctx: &mut Context,
-        dest: Reg,
-        storage: Reg,
-        element: &Ty,
-    ) -> Result<(), PlironError> {
-        let payload = self.reg_ptr(ctx, storage)?;
-        self.load_moved_from(ctx, payload, element, dest)
-    }
-
-    /// `UninitStorageDestroy`: run `destructor`, the payload's `__deinit__`
-    /// the destroy names, in place — the VM's take-then-`drop_named`.
-    pub(super) fn lower_uninit_storage_destroy(
-        &mut self,
-        ctx: &mut Context,
-        dest: Reg,
-        storage: Reg,
-        element: &Ty,
-        destructor: Option<&str>,
-    ) -> Result<(), PlironError> {
-        let payload = self.reg_ptr(ctx, storage)?;
-        self.emit_drop(ctx, payload, element, destructor)?;
-        self.erased.insert(dest.0);
-        Ok(())
     }
 
     /// An owned copy of an aggregate — the VM's `clone_value` in fresh

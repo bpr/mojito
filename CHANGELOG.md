@@ -1081,6 +1081,19 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- The compiler no longer keeps the compiler-private `__UninitStorage[T]`
+  that `MaybeUninit` used to hold, since `MaybeUninit` is upstream's
+  `!pop.array<1, T>` body. The name is undefined, as at the pin. Its
+  checker cases are gone, and so are the `uninit.make`, `uninit.take`,
+  and `uninit.destroy` instructions, the `uninit_payload` projection, the
+  checked `AddressOp::UninitStorage*` ops, and the `UninitTake` and
+  `UninitDestroy` trap categories (`rt_abi` codes 12 and 13 stay unused).
+  The VM's uninitialized-memory value is a plain `Value::Uninit`. Its
+  read trap says "read of uninitialized memory". Its by-type destroy
+  (`drop_value`), which only `uninit.destroy` still reached, is gone. The
+  MIR text schema moves to 1.255 and the package format to
+  `mojito-package 328` (R2623).
+
 - MIR lowering now types an implicit operation (a conversion, a literal's
   materialization, a `rebind`) by its own result type, as upstream types
   each op, rather than by the value it applies to, and its op dispatcher

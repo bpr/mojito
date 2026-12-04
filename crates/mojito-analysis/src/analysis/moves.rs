@@ -52,10 +52,6 @@ pub(super) enum Key {
     /// A variant payload, by its known alternative; `None` is a template's
     /// symbolic alternative, which may fold to any position.
     Variant(Option<usize>),
-    /// Payload of compiler-private inline uninit storage. The payload is
-    /// opaque to ownership tracking (all access is explicitly unsafe), so the
-    /// key exists only to keep place paths total; it overlaps itself.
-    UninitPayload,
     /// A template's field at a symbolic index ([`Proj::FieldAt`]), which
     /// may fold to any field.
     FieldAt,
@@ -84,7 +80,6 @@ pub(super) fn place_path(place: &MirPlace) -> Vec<Key> {
             Proj::Index(_) => Some(Key::Index),
             Proj::ConstIndex(index) => Some(Key::ConstIndex(*index)),
             Proj::Variant(index) => Some(Key::Variant(index.known())),
-            Proj::UninitPayload => Some(Key::UninitPayload),
             Proj::FieldAt(_) => Some(Key::FieldAt),
             Proj::Rebind => None,
         })
@@ -118,7 +113,6 @@ pub(super) fn place_display(root: &str, path: &[Key]) -> String {
                 s.push_str(&index.map_or_else(|| "?".to_string(), |index| index.to_string()));
                 s.push(']');
             }
-            Key::UninitPayload => s.push_str("[payload]"),
             Key::FieldAt => s.push_str(".<field#?>"),
         }
     }

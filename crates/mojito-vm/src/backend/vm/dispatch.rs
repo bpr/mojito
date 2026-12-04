@@ -1,5 +1,5 @@
-//! Named-call dispatch, reference-carry queries, drops, slicing
-//! bounds, and value formatting.
+//! Named-call dispatch, reference-carry queries, slicing bounds, and
+//! value formatting.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
@@ -13,41 +13,6 @@ pub(super) struct CallTypes<'a> {
 }
 
 impl VmBackend {
-    /// Destroy `value`, the payload an `uninit.destroy` of the static type
-    /// `ty` ends, by running `destructor`, the `__deinit__` the destroy
-    /// names, on the whole value, else by dropping its fields at their
-    /// declared types. A field still finds its destructor in its struct's
-    /// member table. A held
-    /// struct ([`Prog::boxed`]) is destroyed as its box, its members being
-    /// its type's. A destructor the compiler synthesized runs untraced: the
-    /// source declares none.
-    pub(super) fn drop_named(
-        &mut self,
-        prog: &Prog,
-        value: Value,
-        ty: Option<&Ty>,
-        destructor: Option<&str>,
-    ) -> Result<(), RuntimeError> {
-        match static_struct_value(prog, value, ty) {
-            Value::Struct { name, fields } => {
-                let Some(destructor) = destructor else {
-                    return self.drop_fields(prog, &name, fields);
-                };
-                let index = prog.index_of(destructor).ok_or_else(|| {
-                    RuntimeError::Unsupported(format!(
-                        "vm: the destructor `{destructor}` a drop names is not defined"
-                    ))
-                })?;
-                if !prog.synthesized(destructor) {
-                    self.record_lifecycle(format!("drop {name}"));
-                }
-                self.call_function(prog, index, vec![Value::Struct { name, fields }])?;
-                Ok(())
-            }
-            value => self.drop_value(prog, value, ty),
-        }
-    }
-
     /// Copy `value` of the static type `ty` by running `constructor`, the
     /// `__copyinit__` the copy names, the copy keeping `value`'s own
     /// instance names and, for a held struct, its unboxed shape; a copy
@@ -156,83 +121,6 @@ impl VmBackend {
         }
     }
 
-    /// Recursively destroy `v`, a value of the static type `ty` when known
-    /// (ASAP drop), as upstream destroys a value by its type: run a struct's
-    /// `__deinit__` if it defines one (its body consumes the receiver's
-    /// fields at their last use), else drop the fields in declaration order
-    /// — Mojo's order — each at its declared type. A held struct
-    /// ([`Prog::boxed`]) is destroyed as its box. A tuple's elements drop at
-    /// their element types, a variant's payload at its alternative's, and
-    /// internal compile-time storage element by element. Scalars are a
-    /// no-op.
-    pub(super) fn drop_value(
-        &mut self,
-        prog: &Prog,
-        v: Value,
-        ty: Option<&Ty>,
-    ) -> Result<(), RuntimeError> {
-        if holds_unboxed(prog, &v, ty) {
-            return self.drop_value(prog, prog.boxed(v, ty), ty);
-        }
-        match v {
-            Value::Struct { name, fields, .. } => {
-                if let Some(idx) = prog.lifecycle_member(&name, "__deinit__") {
-                    self.record_lifecycle(format!("drop {name}"));
-                    // `self` is the whole struct, owned by the destructor: its
-                    // elaborated drops destroy the fields, each at its last
-                    // use. The return value is discarded.
-                    let self_val = Value::Struct { name, fields };
-                    self.call_function(prog, idx, vec![self_val])?;
-                    return Ok(());
-                }
-                self.drop_fields(prog, &name, fields)?;
-            }
-            Value::ComptimeList(items) => {
-                for item in items.into_iter().rev() {
-                    self.drop_value(prog, item, None)?;
-                }
-            }
-            // Pack storage a teardown reaches by type, left to right: a
-            // drop of it names each element's destructor instead
-            // (`mir::refine_pack_drops`), and a homogeneous collector's
-            // `VariadicList.__deinit__` ends its storage itself.
-            Value::Tuple(items) => {
-                let types = element_types(ty, items.len());
-                for (at, item) in items.into_iter().enumerate() {
-                    self.drop_value(prog, item, types.and_then(|types| types.get(at)))?;
-                }
-            }
-            Value::Variant {
-                alternatives,
-                index,
-                value,
-            } => self.drop_value(prog, *value, alternatives.get(index))?,
-            _ => {}
-        }
-        Ok(())
-    }
-
-    /// Drop `fields`, the fields of a value of the struct `name`, in
-    /// declaration order, each at its declared type.
-    fn drop_fields(
-        &mut self,
-        prog: &Prog,
-        name: &str,
-        fields: Vec<(String, Value)>,
-    ) -> Result<(), RuntimeError> {
-        let declared = prog.structs.get(name);
-        for (field, value) in fields {
-            let ty = declared.and_then(|declared| {
-                declared
-                    .fields
-                    .iter()
-                    .find_map(|(declared, ty)| (*declared == field).then_some(ty))
-            });
-            self.drop_value(prog, value, ty)?;
-        }
-        Ok(())
-    }
-
     /// Normalize an `Indexer` to the VM's signed index representation. Int-like
     /// values take the intrinsic path; user conformers execute
     /// `__mlir_index__`, which is the source-level contract even though MIR
@@ -321,7 +209,7 @@ pub(super) fn holds_unboxed(prog: &Prog, value: &Value, ty: Option<&Ty>) -> bool
         return false;
     };
     match value {
-        Value::Moved | Value::None | Value::UninitStorage(_) => false,
+        Value::Moved | Value::None | Value::Uninit => false,
         Value::Struct { name: held, .. } => {
             mojito_types::types::struct_template(held) != mojito_types::types::struct_template(name)
         }
@@ -336,7 +224,7 @@ pub(super) fn holds_unboxed(prog: &Prog, value: &Value, ty: Option<&Ty>) -> bool
 /// is returned as it is.
 pub(super) fn static_struct_value(prog: &Prog, value: Value, ty: Option<&Ty>) -> Value {
     match ty {
-        Some(ty) if !matches!(value, Value::Moved | Value::None | Value::UninitStorage(_)) => {
+        Some(ty) if !matches!(value, Value::Moved | Value::None | Value::Uninit) => {
             prog.boxed(erased_instance_value(prog, value, ty), Some(ty))
         }
         _ => value,

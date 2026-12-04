@@ -242,21 +242,6 @@ pub const INSTR_CAPABILITIES: &[(&str, CapabilityStatus, &str)] = &[
         "`lower-lit` makes it a `ref.read` and its destructor's call; one that survives rejects",
     ),
     (
-        "uninit.make",
-        CapabilityStatus::Partial,
-        "payload-only frame storage, no init flag (verified programs never take or destroy uninitialized slots)",
-    ),
-    (
-        "uninit.take",
-        CapabilityStatus::Partial,
-        "raw byte move of the payload",
-    ),
-    (
-        "uninit.destroy",
-        CapabilityStatus::Partial,
-        "in-place payload destructor; raising or droppable-field destructors reject",
-    ),
-    (
         "field.get",
         CapabilityStatus::Partial,
         "layoutable base aggregates",

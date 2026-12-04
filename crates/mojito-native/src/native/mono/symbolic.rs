@@ -434,9 +434,7 @@ fn push_intrinsic_types(block: &MirBlock, out: &mut Vec<Ty>) {
                 out.push(ty.clone());
             }
             MirInstr::PointerStorageTake { element, .. }
-            | MirInstr::PointerStorageDestroy { element, .. }
-            | MirInstr::UninitStorageTake { element, .. }
-            | MirInstr::UninitStorageDestroy { element, .. } => out.push(element.clone()),
+            | MirInstr::PointerStorageDestroy { element, .. } => out.push(element.clone()),
             instruction => {
                 for region in mojito_mir::mir::instruction_regions(instruction) {
                     push_intrinsic_types(region, out);

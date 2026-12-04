@@ -1024,11 +1024,8 @@ impl DecidedOp {
 ///
 /// Upstream's parser emits `__get_mvalue_as_litref`,
 /// `__get_litref_as_mvalue`, and the `__get_address_as_*` builtins as
-/// builtin nodes. The storage ops are those of Mojito's compiler-private
-/// inline storage `__UninitStorage[T]`, the field `MaybeUninit` holds its
-/// payload in. An address builtin's operand is the place, `!lit.ref`, or
-/// `!kgen.pointer` it is spelled over; a storage operation's is its
-/// storage, then its payload.
+/// builtin nodes. An address builtin's operand is the place, `!lit.ref`,
+/// or `!kgen.pointer` it is spelled over.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AddressOp {
     /// `__get_mvalue_as_litref(place)`: the `!lit.ref` of the place, under
@@ -1053,18 +1050,6 @@ pub enum AddressOp {
     /// the assigned value initializes the pointee of the `!kgen.pointer`
     /// `k`, destroying nothing first.
     UninitLvalue { element: Ty },
-    /// `__UninitStorage[T]()` or `__UninitStorage[T](value^)`: inline
-    /// storage, uninitialized or holding its moved initial payload.
-    UninitStorageMake { element: Ty, init: bool },
-    /// `storage.unsafe_write(value)`: initialize-or-overwrite the inline
-    /// payload without destroying a previous value (it leaks by design).
-    UninitStorageWrite { element: Ty },
-    /// `storage^.take()`: move the payload out of consumed inline storage;
-    /// traps at the VM if the storage is uninitialized.
-    UninitStorageTake { element: Ty },
-    /// `storage^.destroy()`: run the payload's destructor and consume the
-    /// inline storage; traps at the VM if the storage is uninitialized.
-    UninitStorageDestroy { element: Ty },
 }
 
 /// A variant storage op, as upstream's `!kgen.variant` storage is worked

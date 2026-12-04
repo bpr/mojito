@@ -201,11 +201,6 @@ fn abi_version_and_shared_constants_agree() {
         rt_abi::TRAP_POINTER_DOUBLE_FREE
     );
     assert_eq!(mojito_runtime::TRAP_UNINIT_READ, rt_abi::TRAP_UNINIT_READ);
-    assert_eq!(mojito_runtime::TRAP_UNINIT_TAKE, rt_abi::TRAP_UNINIT_TAKE);
-    assert_eq!(
-        mojito_runtime::TRAP_UNINIT_DESTROY,
-        rt_abi::TRAP_UNINIT_DESTROY
-    );
     assert_eq!(
         mojito_runtime::TRAP_VARIANT_TAG_MISMATCH,
         rt_abi::TRAP_VARIANT_TAG_MISMATCH

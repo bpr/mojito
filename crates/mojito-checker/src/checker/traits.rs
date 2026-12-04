@@ -3309,10 +3309,6 @@ impl Checker {
             );
             return Some(if holds { always() } else { Vec::new() });
         }
-        let self_ty = Ty::new(TyKind::Struct(SymbolRef::new(name), info.self_arguments()));
-        if mojito_types::types::uninit_storage_element(&self_ty).is_some() {
-            return None;
-        }
         // The conditions of the declared conformances `accepts` admits. One
         // whose condition does not compile proves nothing.
         let declared = |accepts: &dyn Fn(&str) -> bool| -> Vec<GenericConstraint> {
@@ -3920,18 +3916,6 @@ impl Checker {
         };
         if !base_holds {
             return false;
-        }
-        // Compiler-private inline uninit storage: its destructor is always a
-        // no-op (the payload deliberately leaks), while move/copy triviality
-        // is the payload's — matching upstream `MaybeUninit`'s comptime
-        // lifecycle facts.
-        if let Some(element) = mojito_types::types::uninit_storage_element(ty) {
-            return match kind {
-                TrivialLifecycle::Deinitable => true,
-                TrivialLifecycle::Movable | TrivialLifecycle::Copyable => {
-                    self.trivial_lifecycle(kind, element, visiting)
-                }
-            };
         }
         match ty.kind() {
             TyKind::ComptimeList(element) => self.trivial_lifecycle(kind, element, visiting),
@@ -4632,14 +4616,6 @@ impl Checker {
             // A struct not registered here (the focused checker's unlinked
             // nominal spelling) keeps the compatibility answer.
             StructTraitRule::Lifecycle => match (tr, self.structs.get(name)) {
-                // Compiler-private inline uninit storage copies its raw
-                // bits; the `MaybeUninit` header conditions gate the public
-                // copy on the payload's triviality.
-                ("ImplicitlyCopyable", _)
-                    if mojito_types::types::uninit_storage_element(ty).is_some() =>
-                {
-                    Conformance::Proven
-                }
                 ("ImplicitlyCopyable", None) => (mojito_types::types::list_element(ty).is_none()
                     && mojito_types::types::dict_elements(ty).is_none()
                     && mojito_types::types::set_element(ty).is_none()

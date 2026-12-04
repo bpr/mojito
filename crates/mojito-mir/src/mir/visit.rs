@@ -303,8 +303,6 @@ macro_rules! type_visitor {
                 I::MaterializeLiteral { target: ty, .. }
                 | I::PointerStorageTake { element: ty, .. }
                 | I::PointerStorageDestroy { element: ty, .. }
-                | I::UninitStorageTake { element: ty, .. }
-                | I::UninitStorageDestroy { element: ty, .. }
                 | I::DefVar {
                     binding_ty: Some(ty),
                     ..
@@ -492,7 +490,6 @@ macro_rules! type_visitor {
                 | I::SimdReduce { .. }
                 | I::UseVar { .. }
                 | I::DeclareVar { .. }
-                | I::UninitStorage { .. }
                 | I::GetField { .. }
                 | I::Try { .. }
                 | I::If { .. }

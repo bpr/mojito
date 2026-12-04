@@ -278,20 +278,6 @@ impl FnLowering<'_> {
                     address = self.offset_address(ctx, address, layout.payload_offset);
                     ty = selected;
                 }
-                // The payload is the storage's own bytes (upstream's
-                // `!pop.array<1, T>`). Stores through it overwrite raw: the
-                // old payload leaks by design, exactly the VM's
-                // `unsafe_write`.
-                Proj::UninitPayload => {
-                    ty = mojito_types::types::uninit_storage_element(&ty)
-                        .cloned()
-                        .ok_or_else(|| {
-                            self.unsupported_reg(
-                                format!("uninit-payload projection on `{ty}`"),
-                                dest,
-                            )
-                        })?;
-                }
                 // The elaborator erases every rebound place's step and closes
                 // every symbolic field step.
                 Proj::Rebind => {
@@ -772,7 +758,6 @@ fn projections_agree(recorded: &Proj, used: &Proj) -> bool {
         (Proj::Index(_), Proj::Index(_)) => true,
         (Proj::ConstIndex(a), Proj::ConstIndex(b)) => a == b,
         (Proj::Variant(a), Proj::Variant(b)) => a.may_equal(b),
-        (Proj::UninitPayload, Proj::UninitPayload) => true,
         _ => false,
     }
 }

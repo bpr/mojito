@@ -1258,28 +1258,6 @@ impl VmBackend {
                         .to_string(),
                 ));
             }
-            // The initializer register keeps its value, as `StoreToMem`'s does.
-            MirInstr::UninitStorage { dest, init } => {
-                let payload = init
-                    .map(|register| regs[register.0 as usize].clone())
-                    .map(Box::new);
-                regs[dest.0 as usize] = Value::UninitStorage(payload);
-            }
-            MirInstr::UninitStorageTake { dest, storage, .. } => {
-                let storage = std::mem::replace(&mut regs[storage.0 as usize], Value::Moved);
-                regs[dest.0 as usize] = Self::uninit_storage_payload(storage, "take")?;
-            }
-            MirInstr::UninitStorageDestroy {
-                dest,
-                storage,
-                element,
-                destructor,
-            } => {
-                let storage = std::mem::replace(&mut regs[storage.0 as usize], Value::Moved);
-                let payload = Self::uninit_storage_payload(storage, "destroy")?;
-                self.drop_named(prog, payload, Some(element), destructor.as_deref())?;
-                regs[dest.0 as usize] = Value::None;
-            }
             MirInstr::GetField { dest, base, field } => {
                 let base_ty = prog.mir.functions[function].1.reg_types.get(&base.0);
                 let base = regs[base.0 as usize].clone();

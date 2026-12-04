@@ -1,11 +1,11 @@
-# MaybeUninit inline storage lowers payload-only natively (no init
-# flag, no synthesized declaration): writes move payloads in raw, the
-# deinit/ref unsafe_assume_init pair reads and takes through the payload
-# projection, unsafe_deinit runs the destructor in place, and every
-# leak-by-design path (plain discard, unsafe_forget, overwrite of an
-# initialized payload) runs NO destructor — matching the VM's no-op
-# UninitStorage drop. One payload type only: two instantiations of a
-# generic template still collide pre-canonicalization (the mono guard).
+# MaybeUninit's `!pop.array<1, T>` storage holds its payload's bytes with
+# no init flag: writes move payloads in raw, the deinit/ref
+# unsafe_assume_init pair reads and takes through `unsafe_ptr()`,
+# unsafe_deinit runs the destructor in place, and every leak-by-design path
+# (plain discard, unsafe_forget, overwrite of an initialized payload) runs
+# NO destructor, since an `!pop.array` never destroys its element. One
+# payload type only: two instantiations of a generic template still collide
+# pre-canonicalization (the mono guard).
 from std.memory import MaybeUninit
 
 struct Recorder(Movable, Deinitable):

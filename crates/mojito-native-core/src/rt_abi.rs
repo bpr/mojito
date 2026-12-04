@@ -68,8 +68,6 @@ pub const TRAP_POINTER_DANGLING: u32 = 8;
 pub const TRAP_POINTER_USE_AFTER_FREE: u32 = 9;
 pub const TRAP_POINTER_DOUBLE_FREE: u32 = 10;
 pub const TRAP_UNINIT_READ: u32 = 11;
-pub const TRAP_UNINIT_TAKE: u32 = 12;
-pub const TRAP_UNINIT_DESTROY: u32 = 13;
 pub const TRAP_VARIANT_TAG_MISMATCH: u32 = 14;
 
 /// Tag values of tagged success/error outcomes.

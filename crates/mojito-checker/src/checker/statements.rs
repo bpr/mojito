@@ -2679,9 +2679,9 @@ impl Checker {
                     // List bridges its raw pointer slot to `element`, while Dict
                     // bridges its entries List to the replace-on-lookup `value`
                     // generation. Callers inherit the public region, never the
-                    // implementation storage origin. `Tuple`, `MaybeUninit` and
-                    // `Variant` read a compiler-private storage field where
-                    // upstream casts a pointer carrying `self`'s origin. Keep
+                    // implementation storage origin. `Tuple` and `Variant`
+                    // read a compiler-private storage field where upstream
+                    // casts a pointer carrying `self`'s origin. Keep
                     // this privilege at the return boundary, restricted to
                     // compiler-shipped source paths.
                     let bundled_private_storage_bridge =

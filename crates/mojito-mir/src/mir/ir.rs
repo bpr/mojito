@@ -902,12 +902,6 @@ pub fn instruction_regs_mut(instruction: &mut MirInstr) -> Vec<&mut Reg> {
             index,
             ..
         } => out.extend([dest, pointer, index]),
-        MirInstr::UninitStorage { dest, init } => {
-            out.push(dest);
-            out.extend(init.iter_mut());
-        }
-        MirInstr::UninitStorageTake { dest, storage, .. }
-        | MirInstr::UninitStorageDestroy { dest, storage, .. } => out.extend([dest, storage]),
         MirInstr::GetField { dest, base, .. } => out.extend([dest, base]),
         MirInstr::Index {
             dest,
@@ -1689,10 +1683,6 @@ pub enum Proj {
     /// Payload of a checked `Variant` alternative.  The tag is static; runtime
     /// navigation traps if the active alternative differs.
     Variant(mojito_types::types::VariantIndex),
-    /// Payload of compiler-private inline uninit storage (`__UninitStorage`).
-    /// A final-step write initializes-or-overwrites without dropping the old
-    /// payload; reads trap while the storage is uninitialized.
-    UninitPayload,
     /// `rebind[Dest](place)`: the same storage addressed at `Dest`, the
     /// step's `projection_tys` entry, as upstream's reference `rebind`
     /// applies `kgen.rebind` to the pointer it returns. Storage, ownership,
@@ -2451,29 +2441,6 @@ pub enum MirInstr {
         element: Ty,
         destructor: Option<SymbolRef>,
     },
-    /// Construct compiler-private inline possibly-uninitialized storage
-    /// (`MaybeUninit`'s field): uninitialized when `init` is absent,
-    /// holding the moved payload otherwise.
-    UninitStorage {
-        dest: Reg,
-        init: Option<Reg>,
-    },
-    /// Move the payload out of consumed inline uninit storage. Traps if the
-    /// storage is uninitialized (upstream UB, deterministic here).
-    UninitStorageTake {
-        dest: Reg,
-        storage: Reg,
-        element: Ty,
-    },
-    /// Destroy the payload of consumed inline uninit storage by
-    /// `destructor`, the element's `__deinit__` named as on
-    /// [`MirInstr::DropVar`]. Traps if the storage is uninitialized.
-    UninitStorageDestroy {
-        dest: Reg,
-        storage: Reg,
-        element: Ty,
-        destructor: Option<SymbolRef>,
-    },
     /// Struct/field *read* `base.field` inside an rvalue (name-based; the backend
     /// resolves layout). Field/index *writes* go through `Store`/a `MirPlace`.
     GetField {
@@ -3207,9 +3174,6 @@ impl MirInstr {
             | Self::MethodCall { .. }
             | Self::PointerStorageTake { .. }
             | Self::PointerStorageDestroy { .. }
-            | Self::UninitStorage { .. }
-            | Self::UninitStorageTake { .. }
-            | Self::UninitStorageDestroy { .. }
             | Self::Index { .. }
             | Self::SimdExtract { .. }
             | Self::SimdInsert { .. }

@@ -1368,42 +1368,6 @@ fn instruction_value(instruction: &MirInstr) -> String {
                 destructor.as_deref(),
             ),
         ),
-        MirInstr::UninitStorage { dest, init } => record(
-            tag,
-            &[
-                ("dest", reg_value(*dest)),
-                ("init", option(init.map(reg_value))),
-            ],
-        ),
-        MirInstr::UninitStorageTake {
-            dest,
-            storage,
-            element,
-        } => record(
-            tag,
-            &[
-                ("dest", reg_value(*dest)),
-                ("storage", reg_value(*storage)),
-                ("element", ty_value(element)),
-            ],
-        ),
-        MirInstr::UninitStorageDestroy {
-            dest,
-            storage,
-            element,
-            destructor,
-        } => record(
-            tag,
-            &with_symbol(
-                vec![
-                    ("dest", reg_value(*dest)),
-                    ("storage", reg_value(*storage)),
-                    ("element", ty_value(element)),
-                ],
-                "destructor",
-                destructor.as_deref(),
-            ),
-        ),
         MirInstr::GetField { dest, base, field } => record(
             tag,
             &[
@@ -1972,7 +1936,6 @@ fn projection_value(projection: &Proj) -> String {
         Proj::Index(v) => positional("index", &reg_value(*v)),
         Proj::ConstIndex(v) => positional("const_index", &v.to_string()),
         Proj::Variant(v) => positional("variant", &variant_index(v)),
-        Proj::UninitPayload => "uninit_payload".into(),
         Proj::Rebind => "rebind".into(),
         Proj::FieldAt(index) => positional("field_at", &positional("ct_expr", &param_expr(index))),
     }

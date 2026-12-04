@@ -25,10 +25,10 @@ which may be generic; it is always elaborated before it runs.
 Every artifact begins with exactly:
 
 ```text
-mojito-mir 1.254
+mojito-mir 1.255
 ```
 
-The writer emits 1.254. The reader accepts 1.0 through 1.254; *Schema 1.0*
+The writer emits 1.255. The reader accepts 1.0 through 1.255; *Schema 1.0*
 below says how a 1.0 artifact is read, and *Binder identity* under *Types*
 how a binder without an identity is.
 
@@ -1641,6 +1641,14 @@ operands and `CheckedSliceLiteral` and `OmittedSliceOperand` are gone. The
 text is unchanged; the package format moves to `mojito-package 323`
 (R2781).
 
+Schema 1.255 withdraws `uninit.make`, `uninit.take`, `uninit.destroy`,
+and the `uninit_payload` projection, the operations of the
+compiler-private `__UninitStorage[T]`: `MaybeUninit` holds upstream's
+`!pop.array<1, T>` and works it through `unsafe_ptr()`, so nothing
+reaches them. The checked `AddressOp::UninitStorage*` ops go with them.
+An older artifact spelling one no longer loads. The package format moves
+to `mojito-package 328` (R2623).
+
 Schema 1.254 withdraws `variant.set` and `variant.replace`, and
 `variant.take` loses `checked`: it moves the selected payload out
 whatever the tag, as upstream's `_VariantStorage.unwrap` takes the
@@ -3248,7 +3256,7 @@ loan {
 ```
 
 Projection operations are `field(symbol)`, `index(%rN)`, `const_index(uint)`,
-`variant(variant-index)`, `uninit_payload`, `rebind` (schema 1.37), whose
+`variant(variant-index)`, `rebind` (schema 1.37), whose
 type is the rebind's target, and `field_at(ct_expr(param-expr))` (schema
 1.156), a template's field at a symbolic index. A `variant-index` (schema
 1.31) is a known alternative's `uint`, or `ct_expr(param-expr)` in a
@@ -3295,8 +3303,7 @@ schema types above. This table is exhaustive and freezes the variant mapping:
 | `MovePlace` / `LoadPlace` | `place.move` / `place.load` |
 | `UnOp` / `BinOp` | `unary` / `binary` (schema 1.53: both add `raises: option<type>`, the error type of the operator method's call, as a call's `raises`; schema 1.91: `raises` is `option<raises { type, flag, error }>`, as a call's; schema 1.181: `binary` adds an optional `fastmath` constant, a `pop.add`/`sub`/`mul`'s `fastmathFlags`) |
 | `Call` / `CallIndirect` / `MethodCall` | `call` / `call.indirect` / `call.method` (schema 1.196: `call` and `call.method` carry an optional `conventions` after their other fields, before `call.method`'s `refined_bound`, the effective convention each source argument is bound by; schema 1.100: `receiver_convention: option<convention>` after `recv_writes`, the callee's receiver convention: a `deinit` one consumes the storage its receiver's `ref.make` addresses, and a register-passable `var` or `deinit` one consumes `recv`; schema 1.98 spelled `deinit_receiver: bool`; schema 1.95: `spread` is the position of the collector operand the call passes, the `tuple.make` it builds or a caller's spread pack; schema 1.71: a `call.method` with a `result_adapter` carries `adapter_constructor: "<symbol>"` after its operands when the adapter's copy of the referent names the `__copyinit__` it runs, as `value.copy` does; schema 1.114: a `call.method` selected through a refined archetype bound carries `refined_bound: [<symbol>, …]` last; schema 1.91: `raises` is `absent` or `present(raises { type, flag: %rN, error: %rM })`, the error type and the instruction's error flag and error, which its error region tests and raises; schema 1.193: `error: $vM`, the error slot the instruction writes when it raises) |
-| `PointerStorageTake` / `PointerStorageDestroy` | `pointer.take` / `pointer.destroy` — a `pointer.destroy` carries `destructor: "<symbol>"` after `element` when it names the element's `__deinit__`, as `drop.var` does (schema 1.73); `lower-lit`, or the elaborator for a symbolic element, lowers both to a `ref.read` through an untracked `!lit.ref`, so concrete MIR holds none |
-| `UninitStorage` / `UninitStorageTake` / `UninitStorageDestroy` | `uninit.make` / `uninit.take` / `uninit.destroy` — an `uninit.destroy` carries `destructor: "<symbol>"` after `element` when it names the payload's `__deinit__`, as `drop.var` does (schema 1.73) |
+| `PointerStorageTake` / `PointerStorageDestroy` | `pointer.take` / `pointer.destroy` — a `pointer.destroy` carries `destructor: "<symbol>"` after `element` when it names the element's `__deinit__`, as `drop.var` does (schema 1.73); `lower-lit`, or the elaborator for a symbolic element, lowers both to a `ref.read` through an untracked `!lit.ref`, so concrete MIR holds none; through schema 1.254 also `UninitStorage` / `UninitStorageTake` / `UninitStorageDestroy`'s `uninit.make` / `uninit.take` / `uninit.destroy` (schema 1.73: an `uninit.destroy` carried `destructor: "<symbol>"` after `element`) |
 | `MarkInitialized` | `ownership.mark_initialized` (schema 1.28: `{ place }`, upstream's `lit.ownership.mark_initialized`; `lower-lit` erases it, so concrete MIR holds none) |
 | `MarkDestroyed` | `ownership.mark_destroyed` (schema 1.30: `{ place }`, upstream's `lit.ownership.mark_destroyed`: the place holds no value from here and no destructor runs on it; `lower-lit` erases it, so concrete MIR holds none) |
 | `GetField` | `field.get` (schema 1.105 withdraws the `constructors` field a slice descriptor's bound read carried from schema 1.69) |

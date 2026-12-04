@@ -7,7 +7,6 @@ use super::comptime_validation::ComptimeTest;
 use super::traits::RegisterPassability;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::FuncTy;
 use mojito_types::types::TyKind;
 
@@ -2660,65 +2659,6 @@ impl Checker {
 
     /// Type a `List` construction: `List[T](args)` (explicit element type) or
     /// `List(args)` (element type inferred from the arguments — non-empty).
-    /// Type compiler-private inline uninit-storage construction:
-    /// `__UninitStorage[T]()` produces uninitialized storage,
-    /// `__UninitStorage[T](value^)` moves an initial payload in. Reachable
-    /// only from the bundled crossing module (`MaybeUninit`'s bodies).
-    pub(super) fn infer_uninit_storage_construction(
-        &self,
-        span: SourceSpan,
-        param_args: &[mojito_ast::ast::ParamArg],
-        args: &[Expr],
-    ) -> Result<Ty, TypeError> {
-        let name = mojito_types::types::UNINIT_STORAGE_TYPE_NAME;
-        if !self.bundled_stdlib_declaration {
-            return Err(TypeError::Unsupported(format!(
-                "'{name}' is compiler-private storage; use MaybeUninit from std.memory"
-            )));
-        }
-        if param_args.len() != 1 {
-            return Err(TypeError::WrongTypeArgCount {
-                name: name.to_string(),
-                expected: 1,
-                got: param_args.len(),
-            });
-        }
-        let (element, attributes) = self.uninit_storage_element(param_args)?;
-        self.record_declared_attributes(span.clone(), &attributes);
-        match args {
-            [] => {}
-            [initializer] => {
-                let found = self.infer(initializer)?;
-                if !self.coerces_by_origins(&found, &element) {
-                    return Err(TypeError::TypeMismatch {
-                        expected: element.to_string(),
-                        found: found.to_string(),
-                        context: format!("initial payload of '{name}'"),
-                    });
-                }
-            }
-            _ => {
-                return Err(TypeError::ArityMismatch {
-                    name: name.to_string(),
-                    expected: 1,
-                    got: args.len(),
-                });
-            }
-        }
-        self.record_address_op(
-            span,
-            mojito_checked::checked::AddressOp::UninitStorageMake {
-                element: element.clone(),
-                init: !args.is_empty(),
-            },
-        );
-        Ok(TyKind::Struct(
-            SymbolRef::new(name),
-            vec![mojito_types::types::TyArg::Ty(element)],
-        )
-        .into())
-    }
-
     pub(super) fn infer_list_construction(
         &self,
         span: &SourceSpan,

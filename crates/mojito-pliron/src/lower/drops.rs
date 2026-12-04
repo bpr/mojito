@@ -2,8 +2,8 @@
 //!
 //! Concrete MIR holds no drop: the elaborator writes each as the destructor
 //! calls of its value's parts. A `var.consume` ends a slot whose parts drop
-//! elaboration has destroyed. A staged `Error` the error ABI releases, and
-//! the payload an `uninit.destroy` ends, are destroyed here by their type.
+//! elaboration has destroyed. A staged `Error` the error ABI releases is
+//! destroyed here by its type.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;

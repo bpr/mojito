@@ -1,5 +1,5 @@
-//! Built-in receiver methods: Pointer's rule members, uninit storage, struct
-//! dunders, List, and field invocations.
+//! Built-in receiver methods: Pointer's rule members, struct dunders, List,
+//! and field invocations.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
@@ -19,100 +19,6 @@ pub(in crate::checker) fn pointer_rule_member(member: &str) -> bool {
 }
 
 impl Checker {
-    /// Type a compiler-private inline uninit-storage method
-    /// (`__UninitStorage[T]`'s `unsafe_write`/`take`/`destroy`), reachable
-    /// only from the bundled crossing module. `take` and `destroy` consume
-    /// their receiver, so they require an explicit `^` transfer; `unsafe_write`
-    /// deliberately performs no lifecycle check on (and no drop of) a
-    /// previously written payload — it leaks by design, like upstream.
-    pub(super) fn infer_uninit_storage_method(
-        &self,
-        span: &SourceSpan,
-        object: &Expr,
-        method: &str,
-        element: &Ty,
-        args: &[Expr],
-    ) -> Result<Ty, TypeError> {
-        if !self.bundled_stdlib_declaration {
-            return Err(TypeError::Unsupported(format!(
-                "'{}' is compiler-private storage; use MaybeUninit from std.memory",
-                mojito_types::types::UNINIT_STORAGE_TYPE_NAME
-            )));
-        }
-        let storage_display = || {
-            format!(
-                "{}[{element}]",
-                mojito_types::types::UNINIT_STORAGE_TYPE_NAME
-            )
-        };
-        match method {
-            "unsafe_write" => {
-                if args.len() != 1 {
-                    return Err(TypeError::ArityMismatch {
-                        name: method.to_string(),
-                        expected: 1,
-                        got: args.len(),
-                    });
-                }
-                let found = self.infer_with_expected(&args[0], element, true)?;
-                if !self.record_implicit_conversion(&args[0], &found, element)? {
-                    return Err(TypeError::TypeMismatch {
-                        expected: element.to_string(),
-                        found: found.to_string(),
-                        context: format!("argument to '{method}'"),
-                    });
-                }
-                self.record_address_op(
-                    span.clone(),
-                    mojito_checked::checked::AddressOp::UninitStorageWrite {
-                        element: element.clone(),
-                    },
-                );
-                Ok(Ty::none())
-            }
-            "take" | "destroy" => {
-                if !args.is_empty() {
-                    return Err(TypeError::ArityMismatch {
-                        name: method.to_string(),
-                        expected: 0,
-                        got: args.len(),
-                    });
-                }
-                if !matches!(object.kind, ExprKind::Transfer(_)) {
-                    return Err(TypeError::Unsupported(format!(
-                        "{method}() consumes its storage; transfer it explicitly (`storage^.{method}()`)"
-                    )));
-                }
-                if method == "destroy" && !self.is_deinitable(element) {
-                    return Err(TypeError::TraitNotSatisfied {
-                        param: "T".to_string(),
-                        ty: element.to_string(),
-                        trait_name: "Deinitable".to_string(),
-                        reason: self.trait_failure_reason(element, "Deinitable"),
-                    });
-                }
-                let stored = element.clone();
-                self.record_address_op(
-                    span.clone(),
-                    if method == "take" {
-                        mojito_checked::checked::AddressOp::UninitStorageTake { element: stored }
-                    } else {
-                        mojito_checked::checked::AddressOp::UninitStorageDestroy { element: stored }
-                    },
-                );
-                Ok(if method == "take" {
-                    element.clone()
-                } else {
-                    Ty::none()
-                })
-            }
-            _ => Err(TypeError::NoSuchMethod {
-                object_type: storage_display(),
-                method: method.to_string(),
-            }),
-        }
-    }
-
     /// If `recv` is a `struct` defining dunder method `name`, type the implicit
     /// call `recv.name(args…)` — the operator / subscript / builtin dispatch that
     /// turns a user struct into a first-class value type. Checks arity and argument

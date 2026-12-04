@@ -14,8 +14,8 @@ use std::collections::HashSet;
 #[test]
 fn schema_version_and_envelope_are_stable() {
     assert_eq!(MAGIC, "mojito-mir");
-    assert_eq!((VERSION_MAJOR, VERSION_MINOR), (1, 254));
-    assert_eq!(version_header(), "mojito-mir 1.254");
+    assert_eq!((VERSION_MAJOR, VERSION_MINOR), (1, 255));
+    assert_eq!(version_header(), "mojito-mir 1.255");
 }
 
 #[test]
@@ -49,7 +49,6 @@ fn closed_supporting_enums_have_canonical_spellings() {
         projection_spelling(&Proj::Variant(mojito::types::VariantIndex::Known(0))),
         "variant"
     );
-    assert_eq!(projection_spelling(&Proj::UninitPayload), "uninit_payload");
 
     let intrinsics = [
         (MirIntrinsicSubscript::TupleStorage, "tuple_storage"),

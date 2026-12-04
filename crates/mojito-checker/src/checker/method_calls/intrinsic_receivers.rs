@@ -99,15 +99,6 @@ impl Checker {
                 method: method.to_string(),
             });
         }
-        // Compiler-private inline uninit storage (`MaybeUninit`'s field):
-        // the write/take/destroy crossing vocabulary.
-        if let Some(element) = mojito_types::types::uninit_storage_element(obj_ty) {
-            let element = element.clone();
-            reject_kwargs(kwargs)?;
-            return self
-                .infer_uninit_storage_method(span, object, method, &element, args)
-                .map(Some);
-        }
         Ok(None)
     }
 

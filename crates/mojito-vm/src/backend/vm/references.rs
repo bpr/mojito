@@ -396,9 +396,6 @@ impl VmBackend {
         }
         self.forget_written(views::StorageRoot::Frame(*frame, *slot), projection);
         let root = self.frame_variable_mut(*frame, *slot).ok_or_else(stale)?;
-        if write_uninit_payload(root, projection, value.clone())? {
-            return Ok(());
-        }
         let root_type = crate::runtime::type_name(root);
         let leaf = navigate_reference_mut(root, projection).map_err(|error| {
             RuntimeError::TypeError(format!(
@@ -526,15 +523,9 @@ impl VmBackend {
                     }
                     *value
                 }
-                (RefProjection::UninitPayload, Value::UninitStorage(payload)) => *payload
-                    .ok_or_else(|| {
-                        RuntimeError::TypeError(
-                            "vm: read of uninitialized MaybeUninit storage".to_string(),
-                        )
-                    })?,
                 // A part of uninitialized memory (an `!pop.array` element
                 // no store has written) is uninitialized too.
-                (_, Value::UninitStorage(None)) => {
+                (_, Value::Uninit) => {
                     return Err(RuntimeError::TypeError(
                         crate::runtime::UNINIT_READ.to_string(),
                     ));
@@ -628,14 +619,6 @@ impl VmBackend {
                             .map_or_else(|| "<invalid>".to_string(), ToString::to_string)
                     )));
                 }
-                // An initialized payload is ordinary frame-local storage to
-                // scan through; an uninitialized one has no heap boundary
-                // beyond it — the frame-local write/read logic decides whether
-                // the access initializes (a final raw write) or traps.
-                (RefProjection::UninitPayload, Value::UninitStorage(Some(payload))) => {
-                    value = *payload;
-                }
-                (RefProjection::UninitPayload, Value::UninitStorage(None)) => return Ok(None),
                 _ => return Ok(None),
             }
         }
@@ -664,9 +647,6 @@ impl VmBackend {
             return Ok(());
         }
         self.forget_written(storage, projection);
-        if write_uninit_payload(root, projection, value.clone())? {
-            return Ok(());
-        }
         let root_type = crate::runtime::type_name(root);
         let leaf = navigate_reference_mut(root, projection).map_err(|error| {
             RuntimeError::TypeError(format!(
@@ -703,13 +683,6 @@ impl VmBackend {
             return self.write_heap_projection(next_region, next_slot, suffix, value);
         }
         self.forget_written(views::StorageRoot::Heap(region, slot), projection);
-        if write_uninit_payload(
-            &mut self.heap[region].slots[slot],
-            projection,
-            value.clone(),
-        )? {
-            return Ok(());
-        }
         let root_type = crate::runtime::type_name(&self.heap[region].slots[slot]);
         let leaf = navigate_reference_mut(&mut self.heap[region].slots[slot], projection).map_err(
             |error| {
@@ -985,7 +958,6 @@ pub(super) fn place_projection_segments(
             }
             Proj::ConstIndex(index) => RefProjection::Index(*index),
             Proj::Variant(index) => RefProjection::Variant(known_variant_index(index)?),
-            Proj::UninitPayload => RefProjection::UninitPayload,
             Proj::Rebind => continue,
             Proj::FieldAt(_) => return Err(super::symbolic_field_step()),
         });
@@ -1016,7 +988,6 @@ pub(super) fn navigate_reference_step<'a>(
                 ..
             },
         ) if index == expected => Some(payload),
-        (RefProjection::UninitPayload, Value::UninitStorage(payload)) => payload.as_deref(),
         _ => None,
     }
 }

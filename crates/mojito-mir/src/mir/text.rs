@@ -171,7 +171,7 @@ pub fn disassemble_functions(program: &MirProgram) -> Result<String, Disassemble
 
 pub const MAGIC: &str = "mojito-mir";
 pub const VERSION_MAJOR: u16 = 1;
-pub const VERSION_MINOR: u16 = 254;
+pub const VERSION_MINOR: u16 = 255;
 
 pub const INSTRUCTION_MNEMONICS: &[&str] = &[
     "loans.establish",
@@ -208,9 +208,6 @@ pub const INSTRUCTION_MNEMONICS: &[&str] = &[
     "call.method",
     "pointer.take",
     "pointer.destroy",
-    "uninit.make",
-    "uninit.take",
-    "uninit.destroy",
     "field.get",
     "index.get",
     "index.multi",
@@ -374,9 +371,6 @@ pub const fn instruction_mnemonic(instruction: &MirInstr) -> &'static str {
         MirInstr::MethodCall { .. } => "call.method",
         MirInstr::PointerStorageTake { .. } => "pointer.take",
         MirInstr::PointerStorageDestroy { .. } => "pointer.destroy",
-        MirInstr::UninitStorage { .. } => "uninit.make",
-        MirInstr::UninitStorageTake { .. } => "uninit.take",
-        MirInstr::UninitStorageDestroy { .. } => "uninit.destroy",
         MirInstr::GetField { .. } => "field.get",
         MirInstr::Index { .. } => "index.get",
         MirInstr::MultiIndex { .. } => "index.multi",
@@ -460,7 +454,6 @@ pub const fn projection_spelling(projection: &Proj) -> &'static str {
         Proj::Index(_) => "index",
         Proj::ConstIndex(_) => "const_index",
         Proj::Variant(_) => "variant",
-        Proj::UninitPayload => "uninit_payload",
         Proj::Rebind => "rebind",
         Proj::FieldAt(_) => "field_at",
     }
