@@ -241,7 +241,7 @@ pub fn elaborate_drops_program(prog: MirProgram) -> MirProgram {
             // clear the slot).
             let elaborated = if name == "__toplevel__" {
                 let mut f = f;
-                elaborate_store_drops(&mut f, &name, &prog.declarations, &|_| false);
+                elaborate_store_drops(&mut f, &name, &prog.declarations, &|_, _| false);
                 name_destructors(&mut f, &prog.declarations);
                 lower_copies_and_moves(&mut f, &|name| prog.declarations.function(name), true);
                 f
@@ -294,8 +294,8 @@ pub fn elaborate_drops_function(
         },
         |v| flag(v, &function.deinit_params),
     );
-    elaborate_store_drops(&mut function, name, declarations, &|place| {
-        values.defines_part(place)
+    elaborate_store_drops(&mut function, name, declarations, &|instr, place| {
+        values.defines_part(place) || values.rewrite(instr).is_some()
     });
     let mut elaborated = elaborate_drops(function, receiver, &values, declarations);
     refine_receiver_drops(&mut elaborated, name, declarations);

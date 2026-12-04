@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- Reassigning a `mut` or `ref` parameter or a `mut self` receiver whole
+  (`d = D(9)`, `self = Self(v)`) now destroys the old value at its last
+  use before the write, as the pin does: at the function's entry when
+  nothing reads it, after a raising call on its normal path, and at a loop
+  body's or an `if` arm's entry. It ran the new value's initializer first.
+  A whole write through a `ref` binding or a place pointer destroys the old
+  value after the initializer's operands and before the call, move, or
+  copy that fills the place, unless the initializer raises or borrows the
+  destination. `Variant.set` now destroys the old payload before the new
+  one moves in (R2834).
 - The bundled `map` is the pin's `map(iterable, function)`: the function
   is a run-time argument typed by a callable binder `Function: def(var
   ...Element) -> ResultType`, and `_MapIterator[Function]` stores it in a

@@ -41,6 +41,12 @@ pub(super) struct DropValues {
     /// For each register root, one past the highest variable defined or
     /// declared before its definition, upstream's discovery order.
     anchors: Vec<u32>,
+    /// The parameters a whole write through their own reference redefines
+    /// ([`rewritten_parameters`]), each with the place those writes name.
+    rewritten: HashMap<VarId, MirPlace>,
+    /// The handle each of those writes goes through, by register, beside
+    /// its parameter.
+    write_handles: HashMap<u32, VarId>,
 }
 
 impl DropValues {
@@ -128,6 +134,7 @@ impl DropValues {
         }
         starts.push(next);
         let anchors = register_anchors(f, owned);
+        let (rewritten, write_handles) = rewritten_parameters(f);
         Self {
             starts,
             layouts,
@@ -135,6 +142,40 @@ impl DropValues {
             registers: owned.to_vec(),
             register_roots,
             anchors,
+            rewritten,
+            write_handles,
+        }
+    }
+
+    /// Whether `v` is a parameter a whole write through its own reference
+    /// redefines, which dies at its last use before that write.
+    pub(super) fn is_rewritten(&self, v: VarId) -> bool {
+        self.rewritten.contains_key(&v)
+    }
+
+    /// The parameters [`Self::is_rewritten`] admits.
+    pub(super) fn rewritten(&self) -> impl Iterator<Item = VarId> + '_ {
+        self.rewritten.keys().copied()
+    }
+
+    /// Whether `place` is a rewritten parameter's whole referent, which a
+    /// move out of it ends whole.
+    pub(super) fn rewrites_place(&self, place: &MirPlace) -> bool {
+        whole_through_itself(place) && self.rewritten.contains_key(&place.root)
+    }
+
+    /// Whether `instr` makes the handle only a rewritten parameter's whole
+    /// writes go through: it takes an address, and reads no value.
+    pub(super) fn is_write_handle(&self, instr: &MirInstr) -> bool {
+        matches!(instr, MirInstr::MakeRef { dest, .. } if self.write_handles.contains_key(&dest.0))
+    }
+
+    /// The rewritten parameter `instr` writes whole, as upstream's
+    /// `checkDef` defines argument memory.
+    pub(super) fn rewrite(&self, instr: &MirInstr) -> Option<VarId> {
+        match instr {
+            MirInstr::WriteRef { reference, .. } => self.write_handles.get(&reference.0).copied(),
+            _ => None,
         }
     }
 
@@ -355,7 +396,10 @@ impl DropValues {
                 }
                 if !live.contains(level.whole_bit()) {
                     if whole {
-                        out.push(Death::var(root, self.range(root)));
+                        out.push(Death {
+                            place: self.rewritten.get(&root).cloned(),
+                            ..Death::var(root, self.range(root))
+                        });
                     }
                     return;
                 }
@@ -366,12 +410,71 @@ impl DropValues {
                     out.push(Death {
                         register: self.root_register(root),
                         rank: self.rank(root),
+                        place: self.rewritten.get(&root).cloned(),
                         ..Death::var(root, self.range(root))
                     });
                 }
             }
         }
     }
+}
+
+/// Each `mut` or `ref` parameter of `f` of a type needing destruction that
+/// a whole write through its own reference redefines, with the place that
+/// write names, and each handle such a write goes through: upstream's
+/// argument memory, which `DestructorInsertion` tracks as it tracks a
+/// local's, so the old value dies at its last use before the write rather
+/// than at it. A handle qualifies when it feeds `ref.write`s alone; any
+/// other handle to the place is a use, and a write through it destroys the
+/// old value at the write.
+fn rewritten_parameters(f: &MirFunction) -> (HashMap<VarId, MirPlace>, HashMap<u32, VarId>) {
+    let mut places: HashMap<VarId, MirPlace> = HashMap::new();
+    let mut handles: HashMap<u32, VarId> = HashMap::new();
+    for_each_instr_deep(&f.body, &mut |instr| {
+        if let MirInstr::MakeRef { dest, place } = instr
+            && whole_through_itself(place)
+            && f.ref_params.get(place.root as usize).copied() == Some(true)
+            && place
+                .ty
+                .as_ref()
+                .is_some_and(|ty| !matches!(ty.kind(), TyKind::Ref(_)) && field_needs_drop(ty))
+        {
+            places.entry(place.root).or_insert_with(|| place.clone());
+            handles.insert(dest.0, place.root);
+        }
+    });
+    if handles.is_empty() {
+        return (HashMap::new(), HashMap::new());
+    }
+    let mut written = BTreeSet::new();
+    let mut read = BTreeSet::new();
+    let mut operands = Vec::new();
+    for_each_block_deep(&f.body, &mut |block| {
+        for instr in &block.instrs {
+            if let MirInstr::WriteRef { reference, value } = instr {
+                written.insert(reference.0);
+                read.insert(value.0);
+            } else {
+                operands.clear();
+                mojito_mir::mir::verify::instruction_operand_regs(instr, &mut operands);
+                read.extend(operands.iter().map(|reg| reg.0));
+            }
+        }
+        read.extend(
+            mojito_mir::mir::terminator_regs(&block.term)
+                .iter()
+                .map(|reg| reg.0),
+        );
+    });
+    handles.retain(|handle, _| written.contains(handle) && !read.contains(handle));
+    places.retain(|root, _| handles.values().any(|written| written == root));
+    (places, handles)
+}
+
+/// Whether `place` is a whole variable reached through the reference that
+/// variable itself holds: a `mut` or `ref` parameter's referent.
+fn whole_through_itself(place: &MirPlace) -> bool {
+    place.is_whole_root() && place.through == Some(place.root)
 }
 
 /// For each of `owned`, one past the highest variable defined or declared

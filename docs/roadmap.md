@@ -1524,6 +1524,16 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
 
   Problem: `var a = mk()^`, over an `M` whose move initializer adds 1000,
   prints `a 5`, where the pin prints `a 1005`.
+  - Probe: a value written through a reference from a temporary is
+    relocated by `ref.write`/`place.store`, where the pin moves the
+    temporary in with the move initializer. `d = make_raising(4)` over
+    `mut d: D` prints `del 5` with no `move 4` after it.
+  - Probe: `r = r.copy()` and `r = D(copy=x)` through `ref r = x` print
+    `copy 1`, `del 1` with no `move 1`; the initializer borrows the
+    destination, so the pin fills a temporary.
+  - Probe: `r = D(7) if c else D(8)` through `ref r = x` moves the arm's
+    value inside the arm (`move 7`) before `del 6`, where the pin prints
+    `init 7`, `del 6`, `move 7`.
   - Found while landing R723 (2026-10-13).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -7324,28 +7334,6 @@ fixture. Each entry's `Ledger name` is the slug `conformance/cases.tsv` uses
 for it, and an entry that waits on another names it. Five divergences are
 retained on purpose and re-probed rather than fixed; they are listed in
 [`docs/non-goals.md`](non-goals.md).
-
-- [ ] **R2834 Assigning a call's result through a `mut` reference runs the
-  call before destroying the old value, where the pin destroys it first**
-
-  `d = D(9)` over `mut d: D`, and `self = Self(v)` in a `mut self` method,
-  print the initializer's output before the old value's `__deinit__`; the
-  pin prints the `__deinit__` first.
-  - Upstream's indirect `checkDef` destroys the old value, and the call
-    then initializes its `out` result in place through the reference.
-  - Mojito's call defines a register, and `elaborate_store_drops`
-    (`analysis/store_drops.rs`) places the `drop.place` before the store
-    that follows it.
-  - Lever: place that drop before the call defining the stored register,
-    after its arguments are evaluated.
-  - Probe: `conformance/probes/assign_call_through_mut_reference.mojo`.
-  - Probe: `Variant.set` and `Variant.set(init_with=)` are upstream's
-    `self = Self(...)` since R2735, so `x.set[D](D(2))` over a `D(1)`
-    prints "del 1" after the new payload's move, where the pin prints it
-    before.
-  - Found while landing R2735 (2026-12-03).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R2433 A value that is not implicitly trivially copyable is copied or
   moved across a non-default address space**

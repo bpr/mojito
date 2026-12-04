@@ -172,6 +172,16 @@ pub(super) fn for_each_instr_deep(block: &MirBlock, visit: &mut impl FnMut(&MirI
     }
 }
 
+/// Visit `block` and every block of every region under it.
+pub(super) fn for_each_block_deep<'a>(block: &'a MirBlock, visit: &mut impl FnMut(&'a MirBlock)) {
+    visit(block);
+    for instr in &block.instrs {
+        for region in instruction_regions(instr) {
+            for_each_block_deep(region, visit);
+        }
+    }
+}
+
 /// Visit every instruction under `blocks` outside any `try`: a `try` is
 /// visited, its regions are not.
 pub(super) fn for_each_instr_outside_try(block: &MirBlock, visit: &mut impl FnMut(&MirInstr)) {

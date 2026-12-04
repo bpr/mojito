@@ -53,14 +53,16 @@ pub(super) fn elaborate_drops(
             .filter(|v| values.is_split(*v) && flags.get(*v as usize).copied() == Some(true))
             .collect()
     };
-    // A `mut` or `ref` parameter laid out in parts must be whole again
-    // wherever the function leaves, as upstream's `checkTerminatorOp`
-    // demands a value live on exit; a `deinit` parameter is marked
-    // destroyed there.
+    // A `mut` or `ref` parameter laid out in parts, or rewritten whole
+    // through its own reference, must be whole again wherever the function
+    // leaves, as upstream's `checkTerminatorOp` demands a value live on
+    // exit; a `deinit` parameter is marked destroyed there.
+    let mut parameters = split_parameters(&function.ref_params);
+    parameters.extend(values.rewritten().filter(|v| !values.is_split(*v)));
     let demands = ExitDemands {
         receiver,
         error: function.error_slot,
-        parameters: split_parameters(&function.ref_params),
+        parameters,
         deinit: split_parameters(&function.deinit_params),
     };
     let mut facts = DropFacts::new(
@@ -276,8 +278,8 @@ impl BackwardRecorder<DenseSet> for DropPlan {
 /// generations join where paths meet and would keep every historical owner
 /// of a rebound aggregate live; the splice adds them per point, and a `try`
 /// part's live-in as the `try` sees it. A `return` reads an initializer's
-/// receiver, the value it returns, and every exit a split `mut` parameter
-/// and a split `deinit` parameter's whole-object bit.
+/// receiver, the value it returns, and every exit a split or rewritten
+/// `mut` parameter and a split `deinit` parameter's whole-object bit.
 struct DropLiveness<'a> {
     f: &'a MirFunction,
     addresses: &'a OperandAddresses,
@@ -361,8 +363,8 @@ impl BackwardScan for DropLiveness<'_> {
 /// The values a function's exits read: an initializer's receiver, which a
 /// `return` returns, the error slot, which a raise out of the function
 /// hands out (upstream's error argument, initialized on error alone), the
-/// split `mut` and `ref` parameters, which every `return` and every raise
-/// out of the function hands back whole, and the whole-object bit of each
+/// `mut` and `ref` parameters split in parts or rewritten whole, which
+/// every `return` and every raise out of the function hands back whole, and the whole-object bit of each
 /// split `deinit` parameter, which every such exit marks destroyed, as
 /// upstream's `mark_destroyed` of a `DeinitMem` argument before each
 /// `return` and raise does: what a field holds then died at the field's
@@ -445,9 +447,15 @@ fn effects(
     uses: &RegisterUses,
     addresses: &OperandAddresses,
 ) -> Effects {
+    // A rewritten parameter's write handle is an address, not a use; the
+    // write through it defines the parameter, as upstream's `checkDef`.
+    if values.is_write_handle(instr) {
+        return Effects::default();
+    }
+    let rewrite = values.rewrite(instr);
     let marked_whole = marked_whole(instr);
     let mut effects = Effects {
-        def: var_def(instr).or(marked_whole),
+        def: var_def(instr).or(marked_whole).or(rewrite),
         ..Effects::default()
     };
     if let Some(def) = effects.def {
@@ -504,7 +512,9 @@ fn effects(
                     effects.mark(values.mark_ref(live, values.whole(through)));
                 }
                 effects.mark(values.mark_ref(live, values.access(place)));
-                if consumes(place)
+                if consumes(place) && values.rewrites_place(place) {
+                    effects.moved.push(place.root);
+                } else if consumes(place)
                     && let Some(part) = place
                         .owned_path()
                         .and_then(|path| values.part(place.root, &path))
@@ -522,7 +532,12 @@ fn effects(
     }
     effects.moved.extend(vars_moved(instr, addresses));
     effects.moved.extend(&uses.ended);
-    for part in uses.retained.iter().chain(&uses.loaded) {
+    for part in uses
+        .retained
+        .iter()
+        .chain(&uses.loaded)
+        .filter(|part| rewrite != Some(part.root))
+    {
         effects.marked.push(values.mark_ref(live, *part));
     }
     effects
@@ -564,10 +579,15 @@ struct Splice<'a> {
 
 impl Splice<'_> {
     /// Whether the function drops the value in `v` whole: an owned
-    /// register, a droppable variable ([`is_droppable_root`]), or an
-    /// initializer's receiver.
+    /// register, a droppable variable ([`is_droppable_root`]), an
+    /// initializer's receiver, or a parameter a whole write through its
+    /// reference redefines ([`DropValues::is_rewritten`]), whose death
+    /// destroys the referent.
     fn droppable(&self, v: VarId) -> bool {
-        self.values.is_register_root(v) || self.receiver == Some(v) || is_droppable_root(self.f, v)
+        self.values.is_register_root(v)
+            || self.receiver == Some(v)
+            || is_droppable_root(self.f, v)
+            || self.values.is_rewritten(v)
     }
 
     /// The deaths of `root` whose bits in `dying` die with `live` live

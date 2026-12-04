@@ -201,10 +201,158 @@ fn by_value_subscript_result_dies_after_its_call() {
 #[test]
 fn mut_self_reassignment_destroys_the_replaced_value() {
     // `self = Holder(2)` writes through the receiver's own handle into the
-    // caller's storage, so no redefining `DefVar` ends the old value's live
-    // range; the store-overwrite pass destroys it at the assignment.
+    // caller's storage: the write defines the receiver in drop liveness, so
+    // the old value dies at its last use before it.
     let src = "@fieldwise_init\nstruct Inner(Movable):\n    var id: Int\n    def __deinit__(deinit self):\n        print(\"del\", self.id)\n\nstruct Holder(Movable):\n    var item: Inner\n\n    def __init__(out self, id: Int):\n        self.item = Inner(id)\n\n    def reset(mut self, id: Int):\n        self = Holder(id)\n\ndef main():\n    var h = Holder(1)\n    h.reset(2)\n    print(\"after\", h.item.id)\n";
     assert_eq!(vm(src), "del 1\nafter 2\ndel 2\n");
+}
+
+/// A noisy `D` and an `arg` that announces its evaluation, for the
+/// reassignment-through-a-reference tests.
+const NOISY_D: &str = r#"struct D(Movable):
+    var v: Int
+
+    def __init__(out self, v: Int):
+        print("init", v)
+        self.v = v
+
+    def __init__(out self, *, deinit move: Self):
+        self.v = move.v
+
+    def __deinit__(deinit self):
+        print("del", self.v)
+
+
+def arg(v: Int) -> Int:
+    print("arg", v)
+    return v
+
+
+"#;
+
+#[test]
+fn mut_parameter_reassignment_destroys_the_old_value_at_its_last_use() {
+    // A whole write through a `mut` parameter or receiver defines it, as
+    // upstream tracks argument memory: the old value dies after its last
+    // read, at the entry when nothing reads it, at a loop body's or an `if`
+    // arm's entry, and never after a move out, as the pin prints.
+    let src = format!(
+        r#"{NOISY_D}struct W(Movable):
+    var d: D
+
+    def __init__(out self, var d: D):
+        self.d = d^
+
+    def reset(mut self, v: Int):
+        self = Self(D(arg(v)))
+
+
+def unread(mut d: D):
+    print("before")
+    d = D(arg(9))
+
+
+def read(mut d: D):
+    d = D(arg(1) + d.v)
+
+
+def looped(mut d: D):
+    for i in range(2):
+        print("iter", i)
+        d = D(arg(10 + i))
+
+
+def guarded(mut d: D, c: Bool):
+    print("before")
+    if c:
+        print("then")
+        d = D(arg(20))
+
+
+def moved(mut d: D):
+    var t = d^
+    print("moved")
+    d = D(arg(30))
+    print("t", t.v)
+
+
+def main():
+    var w = D(6)
+    unread(w)
+    read(w)
+    looped(w)
+    guarded(w, True)
+    guarded(w, False)
+    moved(w)
+    var x = W(D(40))
+    x.reset(41)
+    print("end", w.v, x.d.v)
+"#
+    );
+    assert_eq!(
+        vm(&src),
+        "init 6\ndel 6\nbefore\narg 9\ninit 9\narg 1\ndel 9\ninit 10\ndel 10\niter 0\narg 10\ninit 10\ndel 10\niter 1\narg 11\ninit 11\nbefore\ndel 11\nthen\narg 20\ninit 20\nbefore\nmoved\narg 30\ninit 30\nt 20\ndel 20\ninit 40\ndel 40\narg 41\ninit 41\nend 30 41\ndel 41\ndel 30\n"
+    );
+}
+
+#[test]
+fn raising_reassignment_through_a_mut_parameter_destroys_after_the_call() {
+    // The raise edge hands the parameter back whole, so the old value dies
+    // after the raising call, on its normal path alone.
+    let src = format!(
+        r#"{NOISY_D}def make(v: Int) raises -> D:
+    if v < 0:
+        raise Error("neg")
+    return D(v)
+
+
+def renew(mut d: D, v: Int) raises:
+    print("start")
+    d = make(v)
+
+
+def main():
+    var w = D(1)
+    try:
+        renew(w, 2)
+        renew(w, -1)
+    except e:
+        print("raised", e, w.v)
+"#
+    );
+    assert_eq!(
+        vm(&src),
+        "init 1\nstart\ninit 2\ndel 1\nstart\nraised neg 2\ndel 2\n"
+    );
+}
+
+#[test]
+fn ref_binding_reassignment_destroys_before_the_in_place_initializer() {
+    // A write through a `ref` binding destroys the old value at the write,
+    // after the initializer's operands and before the call or move that
+    // fills the place, as upstream's indirect `checkDef` does.
+    let src = format!(
+        r#"{NOISY_D}def make(v: Int) -> D:
+    print("make", v)
+    return D(v)
+
+
+def main():
+    var x = D(1)
+    ref r = x
+    r = D(arg(2))
+    r = make(arg(3))
+    var y = D(4)
+    r = y^
+    for i in range(2):
+        r = D(arg(10 + i))
+    print("after", x.v)
+"#
+    );
+    assert_eq!(
+        vm(&src),
+        "init 1\narg 2\ndel 1\ninit 2\narg 3\ndel 2\nmake 3\ninit 3\ninit 4\ndel 3\narg 10\ndel 4\ninit 10\narg 11\ndel 10\ninit 11\nafter 11\ndel 11\n"
+    );
 }
 
 #[test]

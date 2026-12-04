@@ -7946,7 +7946,14 @@ is upstream's `unifyConsumedSets`; and a death under a live level is a
 `DropPlace` of each dying part in declaration order (`destroyValueIfNeeded`).
 A split `mut`/`ref` parameter is demanded whole at every `return` and every
 raise out of the function (`checkTerminatorOp`), so a part the body
-overwrites before reading dies at the function's entry. The receiver of an
+overwrites before reading dies at the function's entry. So is a `mut`/`ref`
+parameter or receiver the body rewrites whole through its own handle
+(`DropValues::is_rewritten`): a `MakeRef` of the parameter's whole referent
+whose register feeds `WriteRef`s alone is an address, not a use, and each
+such `WriteRef` defines the parameter, as upstream's `DestructorInsertion`
+tracks argument memory, so the old value dies at its last use before the
+write (at the entry when nothing reads it, after a raising call on its
+normal path) as a `DropPlace` of the referent. The receiver of an
 initializer and an owning pack stay one bit each: their fields are refined
 by the passes after the walk.
 
@@ -7957,12 +7964,18 @@ each `Store` into a static field or constant-index element of droppable type
 whose subtree is initialized there and which the walk does not define: an
 initializer's `out self` field, and `__toplevel__`'s, which has no walk. A
 whole place written *through a reference* has no redefining `DefVar` and no
-laid-out part — its old value is the caller's or another slot's — so the same
-pass drops it first, as upstream's indirect `checkDef` does: a `WriteRef` through the handle a
-`mut` parameter or `mut self` receiver makes of itself, and a `Store` through
-a place pointer (`q[] = v`) or a whole-variable `ref` binding. A `WriteRef`
-names only its handle register, so the place comes from the `MakeRef` that
-defined it. Such a write qualifies only where the whole subtree is intact:
+laid-out part — its old value is another slot's — so the same pass drops it
+at the write, as upstream's indirect `checkDef` does: a `Store` through a
+place pointer (`q[] = v`) or a whole-variable `ref` binding, and a
+`WriteRef` through a parameter's own handle that the walk does not follow
+(one whose handle is also read). A `WriteRef` names only its handle
+register, so the place comes from the `MakeRef` that defined it. The drop
+goes before the instruction that fills the stored value in place, after
+that initializer's operands (`in_place_initializer`): a non-raising call or
+a variable read in the same block that reads none of the destination's
+storage, whose operands borrow none of it, and with nothing between it and
+the write reading it. Otherwise a temporary holds the value, and the drop
+goes right before the write. Such a write qualifies only where the whole subtree is intact:
 dropping a partially moved value whole would free a hole, and no backend
 guards a drop at run time (reassigning a partially
 moved value is a checker error in any case). It replays the move checker's place-tree flow
