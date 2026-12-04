@@ -291,6 +291,10 @@ pub fn replace_symbol_uses(block: &mut MirBlock, replace: &mut dyn FnMut(&mut Sy
                 constructor: Some(target),
                 ..
             }
+            | MirInstr::VariantCopy {
+                constructor: Some(target),
+                ..
+            }
             | MirInstr::PointerStorageDestroy {
                 destructor: Some(target),
                 ..

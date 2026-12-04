@@ -1029,6 +1029,10 @@ impl<'p> CallEdges<'p, '_> {
             | MirInstr::MakeVariant {
                 constructor: Some(constructor),
                 ..
+            }
+            | MirInstr::VariantCopy {
+                constructor: Some(constructor),
+                ..
             } => self.push_named(constructor),
             _ => {}
         }

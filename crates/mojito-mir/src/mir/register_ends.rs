@@ -701,6 +701,7 @@ pub fn owned_result_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
         MirInstr::Call { dest, .. }
         | MirInstr::CallIndirect { dest, .. }
         | MirInstr::CopyValue { dest, .. }
+        | MirInstr::VariantCopy { dest, .. }
         | MirInstr::MovePlace { dest, .. }
         | MirInstr::MakeTuple { dest, .. }
         | MirInstr::MakeArray { dest, .. }

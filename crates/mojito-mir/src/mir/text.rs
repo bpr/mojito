@@ -171,7 +171,7 @@ pub fn disassemble_functions(program: &MirProgram) -> Result<String, Disassemble
 
 pub const MAGIC: &str = "mojito-mir";
 pub const VERSION_MAJOR: u16 = 1;
-pub const VERSION_MINOR: u16 = 256;
+pub const VERSION_MINOR: u16 = 257;
 
 pub const INSTRUCTION_MNEMONICS: &[&str] = &[
     "loans.establish",
@@ -230,6 +230,7 @@ pub const INSTRUCTION_MNEMONICS: &[&str] = &[
     "variant.tag",
     "variant.get",
     "variant.take",
+    "variant.copy",
     "simd.make",
     "simd.cast",
     "simd.bitcast",
@@ -394,6 +395,7 @@ pub const fn instruction_mnemonic(instruction: &MirInstr) -> &'static str {
         MirInstr::VariantTag { .. } => "variant.tag",
         MirInstr::VariantGet { .. } => "variant.get",
         MirInstr::VariantTake { .. } => "variant.take",
+        MirInstr::VariantCopy { .. } => "variant.copy",
         MirInstr::MakeSimd { .. } => "simd.make",
         MirInstr::SimdCast { .. } => "simd.cast",
         MirInstr::SimdBitcast { .. } => "simd.bitcast",

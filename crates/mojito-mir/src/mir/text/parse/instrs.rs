@@ -955,6 +955,12 @@ impl Decoder {
                     index: self.req(value, fields, "index", Self::variant_index)?,
                 })
             }
+            "variant.copy" => Some(MirInstr::VariantCopy {
+                dest: self.req(value, fields, "dest", Self::reg)?,
+                variant: self.req(value, fields, "variant", Self::reg)?,
+                index: self.req(value, fields, "index", Self::variant_index)?,
+                constructor: self.lifecycle_symbol(fields, "constructor"),
+            }),
             "simd.make" => Some(MirInstr::MakeSimd {
                 dest: self.req(value, fields, "dest", Self::reg)?,
                 dtype: self.req(value, fields, "dtype", Self::simd_dtype_slot)?,

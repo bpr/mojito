@@ -490,9 +490,12 @@ as it folded the cast. The planned arms below are as written.
   copyable memory-only struct, which upstream copies bit for bit. The
   one failing site outside `Variant` storage, a discarded reference
   result, now discards the reference, as upstream does.
-- A copy of `Variant` storage whose alternatives' copies run code is
-  still copied by type (R2835): MIR has no op that copy-constructs a
-  payload in place in fresh storage, upstream's `unsafe_write(copy=)`.
+- A copy of `Variant` storage whose alternatives' copies run code is the
+  elaborator's tag switch (`mir::expand_by_type_copies`, R2835): each
+  arm is a `variant.copy`, which copy-constructs the alternative's
+  payload in place in fresh storage by the `__copyinit__` it names,
+  upstream's `unsafe_write(copy=)` through `pop.variant.bitcast`. Neither
+  backend copies a value by its type.
 
 ### G14. Each pure op's value is one function (R2737)
 

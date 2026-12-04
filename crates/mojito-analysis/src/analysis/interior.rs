@@ -511,6 +511,7 @@ pub(super) fn interior_reference_uses(
         | MirInstr::VariantTag { .. }
         | MirInstr::VariantGet { .. }
         | MirInstr::VariantTake { .. }
+        | MirInstr::VariantCopy { .. }
         | MirInstr::PointerStorageTake { .. }
         | MirInstr::PointerStorageDestroy { .. }
         | MirInstr::MarkInitialized { .. }

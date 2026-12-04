@@ -25,10 +25,10 @@ which may be generic; it is always elaborated before it runs.
 Every artifact begins with exactly:
 
 ```text
-mojito-mir 1.256
+mojito-mir 1.257
 ```
 
-The writer emits 1.256. The reader accepts 1.0 through 1.256; *Schema 1.0*
+The writer emits 1.257. The reader accepts 1.0 through 1.257; *Schema 1.0*
 below says how a 1.0 artifact is read, and *Binder identity* under *Types*
 how a binder without an identity is.
 
@@ -1640,6 +1640,16 @@ __slice_literal__=None)`, so `CheckedOp::SliceLiteral` keeps only its
 operands and `CheckedSliceLiteral` and `OmittedSliceOperand` are gone. The
 text is unchanged; the package format moves to `mojito-package 323`
 (R2781).
+
+Schema 1.257 adds `variant.copy { dest, variant, index, constructor? }`:
+fresh `Variant` storage of `variant`'s type holding alternative `index`,
+its payload copied in place from `variant`'s by the `__copyinit__`
+`constructor` names, or bit for bit where it names none, as an arm of
+upstream's `_DefaultVariantStorage.__init__(copy=)` writes
+`unsafe_write(copy=)` through `pop.variant.bitcast`. The elaborator
+writes a copy of `Variant` storage whose copy runs code as a `variant.is`
+switch over these, so concrete MIR copies no `Variant` storage by type.
+The package format moves to `mojito-package 330` (R2835).
 
 Schema 1.256 adds `struct.extract { dest, base, index }`, upstream's
 `kgen.struct.extract`: element `index` of the literal struct `base` (a
@@ -3330,6 +3340,7 @@ schema types above. This table is exhaustive and freezes the variant mapping:
 | `ArrayGep` | `array.gep { dest, array, index }` (schema 1.141): upstream's `pop.array.gep`, the `kgen_pointer` to element `index` (an `index` register) of the `pop_array` the `kgen_pointer` `array` addresses; it reads nothing and checks no bound, and the verifier checks the operand, index, and result types |
 | `MakeVariant` / `VariantIs` / `VariantGet` | `variant.make` / `variant.is` / `variant.get`; through schema 1.253 also `VariantSet`'s `variant.set` (schema 1.71: `variant.make` and `variant.set` carry `constructor: "<symbol>"` after their operands when the payload names the constructor it runs, the `__copyinit__` through schema 1.100 and the `__moveinit__` from 1.101, which takes `value` by move; schema 1.73: `variant.set` carries `destructors: [present("<symbol>") | absent, ...]`, one entry per alternative, naming the `__deinit__` the replaced payload runs under that tag, omitted while it names none) |
 | `VariantTag` | `variant.tag { dest, variant }` (schema 1.103: the active alternative's index as an `Int`, an `enum` storage's discriminant) |
+| `VariantCopy` | `variant.copy { dest, variant, index, constructor: "<symbol>"? }` (schema 1.257: fresh storage of `variant`'s type holding alternative `index`, the payload copied in place by the named `__copyinit__`, or bit for bit where none is named; the verifier checks the operand is `Variant` storage, the result its type, the index in range, and the constructor the payload's recorded `__copyinit__`) |
 | `VariantTake` | `variant.take { dest, variant, index }` (through schema 1.253 it carried `checked`, and `VariantReplace`'s `variant.replace` existed, carrying `constructor: "<symbol>"` from schema 1.71 as `variant.make` does; schema 1.163 removes `variant.set_init_with` and `variant.deinit_with`; schema 1.254 removes `variant.set` and `variant.replace`) |
 | `MakeSimd` / `SimdCast` / `SimdBitcast` / `SimdShuffle` | `simd.make` / `simd.cast` / `simd.bitcast` / `simd.shuffle` — `dtype` is a dtype name or `ct_expr(...)`, `width` a lane count or `ct_expr(...)` (schema 1.18); a shuffle's `mask` is a list of lane indices, or a template's `pop.simd.shuffle` `lane_attribute { value: <param_expr> }` (schema 1.142), which elaboration closes (schema 1.26; schema 1.149 removes `lane_shuffle` and `lane_join`, schema 1.150 `lane_slice`); schema 1.181: `simd.cast` adds an optional `fastmath` constant, a `pop.cast`'s `fastmathFlags`, which LLVM lowering drops |
 | `Select` | `select { dest, condition, on_true, on_false }` (schema 1.125): upstream's `pop.select`, `on_true` where the one-lane `bool` `condition` is set, else `on_false`; both cases are of `dest`'s trivially register-passable type |

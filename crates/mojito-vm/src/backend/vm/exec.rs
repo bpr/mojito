@@ -1579,6 +1579,48 @@ impl VmBackend {
                 // instruction, so ownership of the payload is transferred out.
                 regs[dest.0 as usize] = value.as_ref().clone();
             }
+            MirInstr::VariantCopy {
+                dest,
+                variant,
+                index,
+                constructor,
+            } => {
+                let Value::Variant {
+                    alternatives,
+                    index: active,
+                    value,
+                } = &regs[variant.0 as usize]
+                else {
+                    return Err(RuntimeError::TypeError(format!(
+                        "a variant payload copy applied to {}",
+                        crate::runtime::type_name(&regs[variant.0 as usize])
+                    )));
+                };
+                let index = known_variant_index(index)?;
+                if *active != index {
+                    return Err(RuntimeError::TypeError(
+                        "a variant payload copy of an alternative the storage does not hold"
+                            .to_string(),
+                    ));
+                }
+                let alternatives = alternatives.clone();
+                let payload = value.as_ref().clone();
+                let copy = if self.has_copyinit {
+                    self.copy_named(
+                        prog,
+                        &payload,
+                        alternatives.get(index),
+                        constructor.as_deref(),
+                    )?
+                } else {
+                    payload
+                };
+                regs[dest.0 as usize] = Value::Variant {
+                    alternatives,
+                    index,
+                    value: Box::new(copy),
+                };
+            }
             MirInstr::MakeSimd {
                 dest,
                 dtype,

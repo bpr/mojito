@@ -352,6 +352,11 @@ pub const INSTR_CAPABILITIES: &[(&str, CapabilityStatus, &str)] = &[
         "consuming payload extraction, whatever the tag",
     ),
     (
+        "variant.copy",
+        CapabilityStatus::Supported,
+        "fresh storage holding the alternative, its payload copied in place by the `__copyinit__` named, or bytewise where none is",
+    ),
+    (
         "simd.make",
         CapabilityStatus::Supported,
         "width-1 scalar aliases; multi-lane values assemble a fixed vector (insertelement/splat) with VM-exact lane conversion into lane-aligned storage",

@@ -130,6 +130,7 @@ pub(super) fn verify_instruction(
         | MirInstr::DefVar { .. }
         | MirInstr::MakeStruct { .. }
         | MirInstr::MakeVariant { .. }
+        | MirInstr::VariantCopy { .. }
         | MirInstr::MakeClosure { .. }
         | MirInstr::BinOp { .. } => verify_value_instruction(&cx, instruction, errors),
         MirInstr::Index { .. } | MirInstr::MultiIndex { .. } | MirInstr::MultiSet { .. } => {
@@ -741,6 +742,45 @@ fn verify_value_instruction(cx: &InstrCx<'_>, instruction: &MirInstr, errors: &m
                     ));
                 }
             }
+        }
+        MirInstr::VariantCopy {
+            dest,
+            variant,
+            index,
+            constructor,
+        } => {
+            let Some(storage) = cx.reg_ty(*variant) else {
+                return;
+            };
+            let TyKind::Variant(alternatives) = storage.kind() else {
+                errors.push(format!(
+                    "{prefix}: variant payload copy of {storage}, which is no variant storage"
+                ));
+                return;
+            };
+            if let Some(found) = cx.reg_ty(*dest)
+                && !types_compatible(found, storage)
+            {
+                errors.push(format!(
+                    "{prefix}: variant payload copy of {storage} into {found}"
+                ));
+            }
+            if let Some(index) = index.known()
+                && index >= alternatives.len()
+            {
+                errors.push(format!(
+                    "{prefix}: variant payload copy index {index} out of {} alternatives",
+                    alternatives.len()
+                ));
+            }
+            verify_lifecycle_symbol(
+                cx,
+                "variant payload copy",
+                crate::mir::variant_payload_ty(alternatives, index),
+                Some("__copyinit__"),
+                constructor.as_deref(),
+                errors,
+            );
         }
         MirInstr::MakeClosure {
             dest,

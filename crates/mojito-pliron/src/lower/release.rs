@@ -3,7 +3,6 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_types::types::TyKind;
 
 /// Emit, through `append`, the `(data, size)` of the nominal String (or the
 /// message of the `MjError`) at `ptr`, as the library's `unsafe_ptr` and
@@ -62,31 +61,6 @@ pub(super) fn emit_nominal_string_parts(
 }
 
 impl FnLowering<'_> {
-    /// Whether a value of `ty` semantically owns heap memory (the nominal
-    /// String's buffer; raw pointers are not owned).
-    pub(super) fn owns_heap(&self, ty: &Ty) -> bool {
-        match ty.kind() {
-            kind if kind.is_error() => true,
-            struct_ty
-                if let Some((name, _)) = struct_ty.as_non_simd_struct()
-                    && mojito_symbol::symbol::is_stdlib_string_struct(name) =>
-            {
-                true
-            }
-            struct_ty if let Some((name, _)) = struct_ty.as_non_simd_struct() => self
-                .struct_decls
-                .get(name.as_str())
-                .is_some_and(|decl| decl.fields.iter().any(|(_, field)| self.owns_heap(field))),
-            TyKind::Tuple(elements) | TyKind::RuntimePack(elements) => {
-                elements.iter().any(|element| self.owns_heap(element))
-            }
-            TyKind::Variant(alternatives) => alternatives
-                .iter()
-                .any(|alternative| self.owns_heap(alternative)),
-            _ => false,
-        }
-    }
-
     /// Whether `name`'s declaration takes a variadic pack. Such callees
     /// always bind through the slot matcher — an argument count equal to the
     /// physical parameter count (arity one against the pack slot) must still

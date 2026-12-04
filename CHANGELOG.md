@@ -8,6 +8,19 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A copy of `Variant` storage whose alternatives' copies run code is the
+  elaborator's tag switch, as upstream's
+  `_DefaultVariantStorage.__init__(copy=)` is: a `variant.is` test per
+  alternative whose arm is the new `variant.copy` (MIR schema 1.257,
+  package 330), which copy-constructs the payload in place in fresh
+  storage by the `__copyinit__` it names, so no move follows the copy.
+  Concrete verification now refuses any copy naming no constructor whose
+  copy runs code, `Variant` storage included, so the VM's by-type
+  `clone_value` and Pliron's `fork_value_into` are gone. A `union`'s copy
+  (`Token.copy()` over a payload-less case) no longer fails natively with
+  "argument count mismatch": Pliron's copy or move constructor call now
+  passes no argument for a by-value zero-sized slot, as the callee's
+  signature declares none (R2835).
 - An owned heterogeneous collector (`var *args: *Ts`) is upstream's owned
   `VariadicPack` rather than a tuple of its values, and `Tuple.__init__(var
   *args)` takes upstream's `consume_elements` body, so a tuple display or

@@ -613,6 +613,15 @@ impl FnLowering<'_> {
                 let index = self.known_variant_index(index)?;
                 self.lower_variant_take(ctx, *dest, *variant, index)
             }
+            MirInstr::VariantCopy {
+                dest,
+                variant,
+                index,
+                constructor,
+            } => {
+                let index = self.known_variant_index(index)?;
+                self.lower_variant_copy(ctx, *dest, *variant, index, constructor.as_deref())
+            }
             // Elaboration names every subscript as the call of its
             // accessor, and a literal struct's element read is
             // `struct.extract`.

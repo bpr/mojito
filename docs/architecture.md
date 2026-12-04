@@ -9899,13 +9899,20 @@ core row's `Typing::Lanes` refuses (`mir::core::lane_typing_violation`):
 `binary` and `unary`, upstream's `pop` lane ops, take lanes of one scalar
 or SIMD storage type, or `Bool`, never a pointer, a string, or a struct;
 `pop.offset` is its own `pop` op (`PopOp::Offset`). With the program's
-declarations, it refuses a `var.use copy` or `value.copy` naming no
-constructor of a value whose copy runs code
-(`mir::core::copy_typing_violation`, `Typing::IdentityCopy`): a copy is
-a bit copy unless it names its `__copyinit__`, as upstream's
-`IsTriviallyCopyable` answers (`MirDeclarations::copy_runs_no_code`). A
-copy of `Variant` storage is still copied by its alternatives' types in
-each backend (R2835). And it refuses a
+declarations, it refuses a `var.use copy`, `value.copy`, or
+`variant.copy` naming no constructor of a value or payload whose copy
+runs code (`mir::core::copy_typing_violation`, `Typing::IdentityCopy`):
+a copy is a bit copy unless it names its `__copyinit__`, as upstream's
+`IsTriviallyCopyable` answers (`MirDeclarations::copy_runs_no_code`), so
+neither backend copies a value by its type. A copy of `Variant` storage
+whose copy runs code is the elaborator's tag switch
+(`mir::expand_by_type_copies`, `mir/by_type_copies.rs`, over the
+`CopyParts` the elaborator answers): as upstream's
+`_DefaultVariantStorage.__init__(copy=)`, a `variant.is` test per
+alternative whose arm is the `variant.copy` naming that alternative's
+`__copyinit__`, which writes the payload's copy in place in fresh
+storage, upstream's `unsafe_write(copy=)` through `pop.variant.bitcast`,
+so no move follows it. And it refuses a
 `call` whose callee is no program function (`verify_concrete_program`),
 as upstream's `kgen.call` names a `kgen.func`: the runtime services a
 library body needs (`std.os.abort`'s report and trap, `_write_float`'s

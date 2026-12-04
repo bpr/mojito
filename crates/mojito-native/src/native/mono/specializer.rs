@@ -1196,6 +1196,9 @@ impl<'a> Specializer<'a> {
         // A drop naming no destructor destroys its parts, each by the
         // destructor it names.
         self.expand_by_type_drops(&key.template, &mut function)?;
+        // A copy of `Variant` storage naming no constructor copies its
+        // payload by the constructor each alternative names.
+        self.expand_by_type_copies(&key.template, &mut function)?;
         mojito_mir::mir::lower_drops(&mut function, &|_| true, &|ty| {
             self.source.declarations.register_passable(ty)
         });
@@ -4715,6 +4718,25 @@ impl<'a> Specializer<'a> {
         parts.error.map_or(Ok(()), Err)
     }
 
+    /// Write every copy of `Variant` storage in `function`, an instance of
+    /// `owner`, that names no constructor and runs code as the switch over
+    /// its alternatives' named payload copies
+    /// ([`mojito_mir::mir::expand_by_type_copies`]), demanding each
+    /// alternative's copy constructor instance.
+    fn expand_by_type_copies(
+        &mut self,
+        owner: &str,
+        function: &mut MirFunction,
+    ) -> Result<(), MonoError> {
+        let mut parts = InstanceCopyParts {
+            specializer: self,
+            owner,
+            error: None,
+        };
+        mojito_mir::mir::expand_by_type_copies(function, &mut parts);
+        parts.error.map_or(Ok(()), Err)
+    }
+
     /// The one `member` instance of the struct instance `ty`, `None` when it
     /// has none, or when it is a copy or move constructor keeping a
     /// parameter `ty` erased, which no generator copying or moving it
@@ -5689,5 +5711,29 @@ impl InstanceDropParts<'_, '_> {
             .output_struct_positions
             .get(name.as_str())?;
         Some(&self.specializer.output_structs[position])
+    }
+}
+
+/// The elaborator's answers to [`mojito_mir::mir::expand_by_type_copies`]
+/// for one instance of `owner`, keeping the first error a demand raised.
+struct InstanceCopyParts<'s, 'a> {
+    specializer: &'s mut Specializer<'a>,
+    owner: &'s str,
+    error: Option<MonoError>,
+}
+
+impl mojito_mir::mir::CopyParts for InstanceCopyParts<'_, '_> {
+    fn copy_runs_no_code(&mut self, ty: &Ty) -> bool {
+        self.specializer.source.declarations.copy_runs_no_code(ty)
+    }
+
+    fn copy_constructor(&mut self, ty: &Ty) -> Option<SymbolRef> {
+        self.specializer
+            .lifecycle_instance(self.owner, ty, "__copyinit__")
+            .unwrap_or_else(|error| {
+                self.error.get_or_insert(error);
+                None
+            })
+            .map(SymbolRef::new)
     }
 }

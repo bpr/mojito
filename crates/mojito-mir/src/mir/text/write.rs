@@ -1553,6 +1553,23 @@ fn instruction_value(instruction: &MirInstr) -> String {
                 ("index", variant_index(index)),
             ],
         ),
+        MirInstr::VariantCopy {
+            dest,
+            variant,
+            index,
+            constructor,
+        } => record(
+            tag,
+            &with_symbol(
+                vec![
+                    ("dest", reg_value(*dest)),
+                    ("variant", reg_value(*variant)),
+                    ("index", variant_index(index)),
+                ],
+                "constructor",
+                constructor.as_deref(),
+            ),
+        ),
         MirInstr::MakeSimd {
             dest,
             dtype,

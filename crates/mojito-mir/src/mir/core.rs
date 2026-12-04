@@ -454,6 +454,12 @@ pub static CORE_OPS: &[CoreOp] = &[
         Typing::IdentityCopy,
     ),
     core(
+        "variant.copy",
+        "the payload's kgen.call of its __copyinit__ through pop.variant.bitcast",
+        EffectRule::Constructor(Effects::READS),
+        Typing::IdentityCopy,
+    ),
+    core(
         "variant.get",
         "kgen.variant.get",
         trapping(),
@@ -535,12 +541,11 @@ pub fn lane_typing_violation<S: BuildHasher>(
 /// What of `instruction`, an op of `function`, its row's
 /// [`Typing::IdentityCopy`] refuses, described with its type.
 ///
-/// That is a `var.use copy` or `value.copy` naming no constructor of a
-/// value whose copy runs code ([`MirDeclarations::copy_runs_no_code`]), as
-/// upstream calls the `__copyinit__` of every value it does not copy bit
-/// for bit. `Variant` storage is still copied by its alternatives' types
-/// in each backend (R2835). `None` when the copy is well typed, or its row
-/// types it otherwise.
+/// That is a `var.use copy`, `value.copy`, or `variant.copy` naming no
+/// constructor of a value or payload whose copy runs code
+/// ([`MirDeclarations::copy_runs_no_code`]), as upstream calls the
+/// `__copyinit__` of every value it does not copy bit for bit. `None` when
+/// the copy is well typed, or its row types it otherwise.
 pub fn copy_typing_violation(
     instruction: &MirInstr,
     function: &MirFunction,
@@ -558,9 +563,18 @@ pub fn copy_typing_violation(
             constructor: None,
             ..
         } => function.reg_types.get(&value.0)?,
+        MirInstr::VariantCopy {
+            variant,
+            index,
+            constructor: None,
+            ..
+        } => match function.reg_types.get(&variant.0)?.kind() {
+            TyKind::Variant(alternatives) => crate::mir::variant_payload_ty(alternatives, index)?,
+            _ => return None,
+        },
         _ => return None,
     };
-    (!declarations.copy_runs_no_code(ty) && !matches!(ty.kind(), TyKind::Variant(_)))
+    (!declarations.copy_runs_no_code(ty))
         .then(|| format!("a value of type {ty}, whose copy runs code it names no constructor for"))
 }
 
@@ -723,6 +737,9 @@ const fn constructor(instruction: &MirInstr) -> bool {
         } | MirInstr::MakeVariant {
             constructor: Some(_),
             ..
+        } | MirInstr::VariantCopy {
+            constructor: Some(_),
+            ..
         }
     )
 }
@@ -850,8 +867,7 @@ mod tests {
         assert!(copy_of(noisy.clone(), None).is_some());
         assert!(copy_of(TyKind::Tuple(vec![noisy.clone()]).into(), None).is_some());
         assert_eq!(copy_of(noisy.clone(), Some("Noisy.__copyinit__")), None);
-        // `Variant` storage is still copied by type (R2835).
-        assert_eq!(copy_of(TyKind::Variant(vec![noisy]).into(), None), None);
+        assert!(copy_of(TyKind::Variant(vec![Ty::int(), noisy]).into(), None).is_some());
     }
 
     #[test]

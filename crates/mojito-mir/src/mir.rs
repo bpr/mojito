@@ -94,6 +94,8 @@ mod teardown_calls;
 pub use teardown_calls::name_teardown_destructors;
 mod destroys;
 pub use destroys::{Destroyed, StructFields, destroyed_structs};
+mod by_type_copies;
+pub use by_type_copies::{CopyParts, expand_by_type_copies};
 mod by_type_drops;
 pub use by_type_drops::{DropParts, expand_by_type_drops};
 mod drop_calls;
@@ -5751,6 +5753,9 @@ fn close_register_types(
                 } => Some((dest, reg_types.get(&value.0).cloned())),
                 MirInstr::VariantIs { dest, .. } => Some((dest, Some(Ty::bool()))),
                 MirInstr::VariantTag { dest, .. } => Some((dest, Some(Ty::int()))),
+                MirInstr::VariantCopy { dest, variant, .. } => {
+                    Some((dest, reg_types.get(&variant.0).cloned()))
+                }
                 MirInstr::VariantGet {
                     dest,
                     variant,

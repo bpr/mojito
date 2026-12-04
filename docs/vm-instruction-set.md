@@ -148,6 +148,7 @@ stepped through only by a dereferencing segment.
 | `variant.is` | `VariantIs` | Test a checker-selected Variant tag |
 | `variant.get` | `VariantGet` | Project a checked Variant alternative |
 | `variant.take` | `VariantTake` | Move a Variant payload out of an owned value, whatever its tag (`Variant.unwrap` tests the tag in its body) |
+| `variant.copy` | `VariantCopy` | Fresh Variant storage holding the alternative, its payload copied from the operand's by the `__copyinit__` named, or bit for bit where none is |
 | `simd.make` | `MakeSimd` | Construct or splat a SIMD value |
 
 ### Exceptions and structured regions

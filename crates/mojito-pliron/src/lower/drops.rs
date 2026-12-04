@@ -6,7 +6,6 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_types::types::TyKind;
 
 impl<'a> FnLowering<'a> {
     /// The symbol of the lifecycle member `member` (`__deinit__`,
@@ -156,36 +155,6 @@ impl<'a> FnLowering<'a> {
                 self.lifecycle_symbol(name, "__deinit__")
             }
             _ => None,
-        }
-    }
-
-    /// Whether `ty` is a struct that owns the lifecycle member `method`.
-    pub(super) fn has_lifecycle_method(&self, ty: &Ty, method: &str) -> bool {
-        ty.kind()
-            .as_non_simd_struct()
-            .is_some_and(|(name, _)| self.lifecycle_symbol(name, method).is_some())
-    }
-
-    /// Whether `ty` or any transitive field declares `method`.
-    pub(super) fn has_nested_lifecycle(&self, ty: &Ty, method: &str) -> bool {
-        if self.has_lifecycle_method(ty, method) {
-            return true;
-        }
-        match ty.kind() {
-            struct_ty if let Some((name, _)) = struct_ty.as_non_simd_struct() => {
-                self.struct_decls.get(name.as_str()).is_some_and(|decl| {
-                    decl.fields
-                        .iter()
-                        .any(|(_, field)| self.has_nested_lifecycle(field, method))
-                })
-            }
-            TyKind::Tuple(elements) | TyKind::RuntimePack(elements) => elements
-                .iter()
-                .any(|element| self.has_nested_lifecycle(element, method)),
-            TyKind::Variant(alternatives) => alternatives
-                .iter()
-                .any(|alternative| self.has_nested_lifecycle(alternative, method)),
-            _ => false,
         }
     }
 }

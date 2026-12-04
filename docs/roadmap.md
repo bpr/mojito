@@ -256,34 +256,6 @@ slice.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2835 A copy of `Variant` storage runs its alternatives' copy
-  constructors by type in each backend**
-
-  A `value.copy` or `var.use copy` of `Variant` storage whose alternatives'
-  copies run code names no constructor, so the VM (`clone_value_as`) and
-  Pliron (`copy_value`, `clone_needs_work`) copy the active payload by its
-  type. Upstream's `_DefaultVariantStorage.__init__(copy=)` copies it under
-  a discriminant test into the new storage.
-  - The cause: MIR has no op that copy-constructs a payload in place in
-    fresh `Variant` storage (upstream's `unsafe_write(copy=)` through
-    `pop.variant.bitcast`). A `variant.make` of the copied payload adds a
-    move the pin's trace does not show.
-  - The lever: such an op (or a payload place an initializer writes), then
-    the elaborator writes the copy as a tag switch over each alternative's
-    named copy, as `mir/by_type_drops.rs` writes a drop. Then
-    `mir::core::copy_typing_violation` drops its `Variant` exemption, and
-    both backends' by-type copy paths go.
-  - Probe: `assets/extensions/ok/union_payload_lifecycle.mojo`,
-    `union_case_map.mojo`, `union_generic_payloads.mojo`,
-    `union_many_cases.mojo` (the `union`'s synthesized `copy`), and
-    `assets/ok/variant_hash_dict_key.mojo` (a `Variant[Int, String]` copy
-    in `main`).
-  - Probe: `union_payload_lifecycle.mojo` and `union_case_map.mojo` fail
-    natively ("argument count mismatch"): Pliron's by-type copy calls the
-    empty `Tuple`'s `__copyinit__` with the operands of a non-empty one.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2836 A `simd.make`'s lanes are computed by the folder and again
   by the VM**
 
@@ -323,7 +295,7 @@ slice.
     R2623, which removes the `uninit.*` ops, R2830, which removes
     `consume.var`, R2832, which removes `lit.ref.pack.create` and the
     storage `index.get`, R2197, which removes `tuple.make`, and R2835,
-    which removes the `Variant` storage copy the copy typing still admits.
+    which removes the `Variant` storage copy the copy typing admitted.
   - Model: Opus, Not Planned.
 
 - [ ] **R2074 `stack-reuse` counts a `ref.make` of a slot as an escape**

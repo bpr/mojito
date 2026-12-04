@@ -1,4 +1,4 @@
-//! Variant (`MakeVariant`/`VariantIs`/`Tag`/`Get`/`Take`) lowering.
+//! Variant (`MakeVariant`/`VariantIs`/`Tag`/`Get`/`Take`/`Copy`) lowering.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
@@ -208,6 +208,41 @@ impl FnLowering<'_> {
         }
         // MIR moved the receiver place before `VariantTake`; ownership of the
         // payload, not a clone, is now in `dest`.
+        Ok(())
+    }
+
+    /// `variant.copy`: fresh storage holding alternative `index`, its
+    /// payload initialized in place from `variant`'s by `constructor`, the
+    /// `__copyinit__` the copy names, or a copy of its bytes where it names
+    /// none, as an arm of upstream's `_DefaultVariantStorage.__init__(copy=)`
+    /// writes `unsafe_write(copy=)` through `pop.variant.bitcast`.
+    pub(super) fn lower_variant_copy(
+        &mut self,
+        ctx: &mut Context,
+        dest: Reg,
+        variant: Reg,
+        index: usize,
+        constructor: Option<&str>,
+    ) -> Result<(), PlironError> {
+        let (source, alternatives, layout) = self.variant_parts(ctx, variant, dest)?;
+        let Some(selected) = alternatives.get(index).cloned() else {
+            return Err(self.unsupported_reg("variant payload copy tag".into(), dest));
+        };
+        let storage = self.entry_alloca(ctx, layout.layout.size, layout.layout.align);
+        let tag = self.tag_constant(ctx, index as u32);
+        let store = StoreOp::new(ctx, tag, storage);
+        self.append(ctx, store.get_operation(), Some(dest));
+        let source = self.offset_address(ctx, source, layout.payload_offset);
+        let payload = self.offset_address(ctx, storage, layout.payload_offset);
+        if let Some(constructor) = constructor {
+            self.emit_constructor_call(ctx, constructor, payload, source, dest)?;
+        } else {
+            let payload_layout = self.layout.layout_of(&selected).map_err(|error| {
+                self.unsupported_reg(format!("variant payload layout ({error})"), dest)
+            })?;
+            self.copy_value(ctx, payload, source, &selected, payload_layout, dest);
+        }
+        self.reg_values.insert(dest.0, storage);
         Ok(())
     }
 

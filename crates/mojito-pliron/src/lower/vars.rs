@@ -5,8 +5,8 @@ use super::*;
 
 impl FnLowering<'_> {
     /// `UseVar`: scalars load from their slot; an aggregate copy or move
-    /// runs the `constructor` it names, and one naming none copies with the
-    /// VM's `clone_value` semantics or transfers the bytes (the VM
+    /// runs the `constructor` it names, and one naming none copies or
+    /// transfers the bytes (the VM
     /// tombstones the source, and ownership analysis rejects later uses
     /// statically, so no runtime tombstone is needed). A forwarded move hands
     /// the bytes to an owned parameter without the move initializer.
@@ -117,8 +117,8 @@ impl FnLowering<'_> {
 
     /// `CopyValue` — materialize an owned copy of a register: scalars and
     /// compile-time literals alias (their SSA values are already owned);
-    /// an aggregate runs the `constructor` the copy names, else the VM's
-    /// `clone_value` copy.
+    /// an aggregate runs the `constructor` the copy names, else copies its
+    /// bytes.
     pub(super) fn lower_copy_value(
         &mut self,
         ctx: &mut Context,
@@ -199,7 +199,8 @@ impl FnLowering<'_> {
                 let no = self.reg_ptr(ctx, no)?;
                 let select = SelectOp::new(ctx, condition, yes, no);
                 self.append(ctx, select.get_operation(), Some(dest));
-                self.copy_aggregate(ctx, dest, &ty, layout, select.get_result(ctx))
+                self.copy_aggregate(ctx, dest, &ty, layout, select.get_result(ctx));
+                Ok(())
             }
             LowerTy::ZeroSized => {
                 self.erased.insert(dest.0);

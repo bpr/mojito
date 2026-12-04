@@ -415,6 +415,7 @@ pub const fn instr_name(instr: &MirInstr) -> &'static str {
         MirInstr::VariantTag { .. } => "VariantTag",
         MirInstr::VariantGet { .. } => "VariantGet",
         MirInstr::VariantTake { .. } => "VariantTake",
+        MirInstr::VariantCopy { .. } => "VariantCopy",
         MirInstr::MakeSimd { .. } => "MakeSimd",
         MirInstr::SimdCast { .. } => "SimdCast",
         MirInstr::SimdBitcast { .. } => "SimdBitcast",
@@ -458,7 +459,8 @@ fn borrowed_operands(
         | MirInstr::GetField { base: value, .. }
         | MirInstr::VariantIs { variant: value, .. }
         | MirInstr::VariantTag { variant: value, .. }
-        | MirInstr::VariantGet { variant: value, .. } => vec![value.0],
+        | MirInstr::VariantGet { variant: value, .. }
+        | MirInstr::VariantCopy { variant: value, .. } => vec![value.0],
         MirInstr::StructExtract { base, .. } => vec![base.0],
         MirInstr::Call { func, args, .. } => {
             // A construction of a struct with one `__init__` names the

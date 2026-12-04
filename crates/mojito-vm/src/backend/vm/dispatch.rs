@@ -3,7 +3,6 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_types::types::TyKind;
 
 /// The checked types a named call carries: the struct its result
 /// declares, which a constructor call builds.
@@ -15,8 +14,9 @@ pub(super) struct CallTypes<'a> {
 impl VmBackend {
     /// Copy `value` of the static type `ty` by running `constructor`, the
     /// `__copyinit__` the copy names, the copy keeping `value`'s own
-    /// instance names and, for a held struct, its unboxed shape; a copy
-    /// naming none copies by type, as [`Self::clone_value_as`].
+    /// instance names and, for a held struct, its unboxed shape. A copy
+    /// naming none is a bit copy: concrete verification admits one only of
+    /// a value whose copy runs no code, as upstream copies such a value.
     pub(super) fn copy_named(
         &mut self,
         prog: &Prog,
@@ -32,7 +32,7 @@ impl VmBackend {
                 let copy = self.run_constructor(prog, constructor, source)?;
                 Ok(with_names_of(value, reshaped_as(prog, value, copy, ty)))
             }
-            _ => self.clone_value_as(prog, value, ty),
+            _ => Ok(value.clone()),
         }
     }
 
@@ -77,26 +77,6 @@ impl VmBackend {
             self.move_named(prog, value, Some(ty), constructor)
         } else {
             Ok(value)
-        }
-    }
-
-    /// Copy `value` held in a slot or register of the static type `ty`: as
-    /// [`Self::clone_value`], through `ty`'s members where it is an erased
-    /// struct instance ([`erased_instance_value`]). The copy keeps `value`'s
-    /// own instance names, as it is the same instance wherever it goes.
-    pub(super) fn clone_value_as(
-        &mut self,
-        prog: &Prog,
-        value: &Value,
-        ty: Option<&Ty>,
-    ) -> Result<Value, RuntimeError> {
-        match ty.filter(|ty| mojito_types::types::erases_an_argument(ty)) {
-            Some(erased) => {
-                let source = erased_instance_value(prog, value.clone(), erased);
-                let copy = self.clone_value(prog, &source, ty)?;
-                Ok(with_names_of(value, copy))
-            }
-            None => self.clone_value(prog, value, ty),
         }
     }
 
@@ -239,17 +219,6 @@ pub(super) fn reshaped_as(prog: &Prog, original: &Value, result: Value, ty: Opti
         prog.unboxed(result, ty)
     } else {
         result
-    }
-}
-
-/// The element types of `ty` where it is a tuple or pack of `len`
-/// elements: what a [`Value::Tuple`] of that static type holds.
-pub(super) fn element_types(ty: Option<&Ty>, len: usize) -> Option<&[Ty]> {
-    match ty?.kind() {
-        TyKind::Tuple(items) | TyKind::RuntimePack(items) if items.len() == len => {
-            Some(items.as_slice())
-        }
-        _ => None,
     }
 }
 

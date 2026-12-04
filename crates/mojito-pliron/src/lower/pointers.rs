@@ -2,7 +2,6 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_types::types::TyKind;
 
 impl FnLowering<'_> {
     /// A pointer retyped (`pop.pointer.bitcast`, a `Pointer`/`!kgen.pointer`/
@@ -132,8 +131,9 @@ impl FnLowering<'_> {
         )
     }
 
-    /// An owned copy of an aggregate — the VM's `clone_value` in fresh
-    /// storage.
+    /// An owned bit copy of an aggregate in fresh storage: a copy naming
+    /// no constructor, which concrete verification admits only of a value
+    /// whose copy runs no code, as upstream copies such a value.
     pub(super) fn copy_aggregate(
         &mut self,
         ctx: &mut Context,
@@ -141,16 +141,10 @@ impl FnLowering<'_> {
         ty: &Ty,
         layout: Layout,
         src_ptr: Value,
-    ) -> Result<(), PlironError> {
+    ) {
         let storage = self.value_storage(ctx, ty, layout);
-        if self.clone_needs_work(ty) {
-            self.fork_value_into(ctx, storage, ty, layout, src_ptr, dest)?;
-            self.reg_values.insert(dest.0, storage);
-            return Ok(());
-        }
         self.copy_value(ctx, storage, src_ptr, ty, layout, dest);
         self.reg_values.insert(dest.0, storage);
-        Ok(())
     }
 
     /// Copy the aggregate at `src_ptr` into fresh owned storage for `dest`
@@ -166,142 +160,13 @@ impl FnLowering<'_> {
         constructor: Option<&str>,
     ) -> Result<(), PlironError> {
         let Some(copyinit) = constructor else {
-            return self.copy_aggregate(ctx, dest, ty, layout, src_ptr);
+            self.copy_aggregate(ctx, dest, ty, layout, src_ptr);
+            return Ok(());
         };
         let storage = self.value_storage(ctx, ty, layout);
         self.emit_constructor_call(ctx, copyinit, storage, src_ptr, dest)?;
         self.reg_values.insert(dest.0, storage);
         Ok(())
-    }
-
-    /// Clone the value at `src_ptr` into `dst` — the VM's `clone_value`: a
-    /// struct with a compiled `__copyinit__` runs it, and any other aggregate
-    /// is a byte copy whose fields with copy work of their own are then
-    /// cloned in place, recursively. The caller owns `dst`; nothing is
-    /// registered here.
-    pub(super) fn fork_value_into(
-        &mut self,
-        ctx: &mut Context,
-        dst: Value,
-        ty: &Ty,
-        layout: Layout,
-        src_ptr: Value,
-        span: Reg,
-    ) -> Result<(), PlironError> {
-        if let Some((name, _)) = ty.kind().as_non_simd_struct()
-            && self.lifecycle_symbol(name, "__copyinit__").is_some()
-        {
-            let name = name.clone();
-            return self.emit_copyinit_call(ctx, &name, dst, src_ptr, span);
-        }
-        if let TyKind::Variant(alternatives) = ty.kind() {
-            self.mem_copy(ctx, dst, src_ptr, layout.size, span);
-            let variant = self.layout.variant_layout(alternatives).map_err(|error| {
-                self.unsupported_reg(format!("Variant fork layout ({error})"), span)
-            })?;
-            let handle: TypeHandle = IntegerType::get(ctx, 32, Signedness::Signless).into();
-            let tag = LoadOp::new(ctx, src_ptr, handle);
-            self.append(ctx, tag.get_operation(), Some(span));
-            let src_payload = self.offset_address(ctx, src_ptr, variant.payload_offset);
-            let dst_payload = self.offset_address(ctx, dst, variant.payload_offset);
-            let region = self.region.expect("Variant fork is inside a function");
-            let continuation = BasicBlock::new(ctx, None, vec![]);
-            continuation.insert_at_back(region, ctx);
-            let mut next = self.current.expect("Variant fork has a current block");
-            for (index, alternative) in alternatives.iter().enumerate() {
-                if !self.clone_needs_work(alternative) {
-                    continue;
-                }
-                self.current = Some(next);
-                let fork_block = BasicBlock::new(ctx, None, vec![]);
-                fork_block.insert_at_back(region, ctx);
-                let rest = BasicBlock::new(ctx, None, vec![]);
-                rest.insert_at_back(region, ctx);
-                let expected = self.tag_constant(ctx, index as u32);
-                let matches =
-                    ICmpOp::new(ctx, ICmpPredicateAttr::EQ, tag.get_result(ctx), expected);
-                self.append(ctx, matches.get_operation(), Some(span));
-                let branch = CondBrOp::new(
-                    ctx,
-                    matches.get_result(ctx),
-                    fork_block,
-                    vec![],
-                    rest,
-                    vec![],
-                );
-                self.append(ctx, branch.get_operation(), Some(span));
-                self.current = Some(fork_block);
-                let alternative_layout = self.layout.layout_of(alternative).map_err(|error| {
-                    self.unsupported_reg(format!("Variant fork payload layout ({error})"), span)
-                })?;
-                self.fork_value_into(
-                    ctx,
-                    dst_payload,
-                    alternative,
-                    alternative_layout,
-                    src_payload,
-                    span,
-                )?;
-                let jump = BrOp::new(ctx, continuation, vec![]);
-                self.append(ctx, jump.get_operation(), Some(span));
-                next = rest;
-            }
-            self.current = Some(next);
-            let jump = BrOp::new(ctx, continuation, vec![]);
-            self.append(ctx, jump.get_operation(), Some(span));
-            self.current = Some(continuation);
-            return Ok(());
-        }
-        let elements: Vec<(Ty, u64)> = match ty.kind() {
-            struct_ty if let Some((name, _)) = struct_ty.as_non_simd_struct() => {
-                let Some(decl) = self.struct_decls.get(name.as_str()) else {
-                    return Err(self.unsupported_reg(format!("fork of undeclared `{ty}`"), span));
-                };
-                let fields: Vec<Ty> = decl.fields.iter().map(|(_, ty)| ty.clone()).collect();
-                let composed = self.struct_layout_of(&fields, span)?;
-                fields.into_iter().zip(composed.offsets).collect()
-            }
-            TyKind::Tuple(elements) | TyKind::RuntimePack(elements) => {
-                let elements = elements.clone();
-                let composed = self.struct_layout_of(&elements, span)?;
-                elements.into_iter().zip(composed.offsets).collect()
-            }
-            other => {
-                return Err(self.unsupported_reg(format!("fork of `{other}`"), span));
-            }
-        };
-        self.mem_copy(ctx, dst, src_ptr, layout.size, span);
-        for (element, offset) in elements {
-            if !self.clone_needs_work(&element) {
-                continue;
-            }
-            let element_layout = self.layout.layout_of(&element).map_err(|error| {
-                self.unsupported_reg(format!("fork element layout ({error})"), span)
-            })?;
-            let src_field = self.gep_byte(ctx, src_ptr, offset, span);
-            let dst_field = self.gep_byte(ctx, dst, offset, span);
-            self.fork_value_into(ctx, dst_field, &element, element_layout, src_field, span)?;
-        }
-        Ok(())
-    }
-
-    /// Run `name`'s compiled `__copyinit__(out self, copy: Self)` from `src`
-    /// into `dst`, found in its struct's member table.
-    pub(super) fn emit_copyinit_call(
-        &mut self,
-        ctx: &mut Context,
-        name: &str,
-        dst: Value,
-        src: Value,
-        span: Reg,
-    ) -> Result<(), PlironError> {
-        let Some(copyinit) = self.lifecycle_symbol(name, "__copyinit__") else {
-            return Err(self.unsupported_reg(
-                format!("copy of `{name}`, which owns no copy constructor"),
-                span,
-            ));
-        };
-        self.emit_constructor_call(ctx, copyinit, dst, src, span)
     }
 
     /// Run the compiled copy or move constructor `constructor` a copy or
@@ -362,22 +227,22 @@ impl FnLowering<'_> {
             }
             _ => src,
         };
-        let call = CallOp::new(
-            ctx,
-            CallOpCallable::Direct(callee),
-            func_ty,
-            vec![call_dst, source],
-        );
+        // A by-value zero-sized slot (an empty struct's `out self` or
+        // source) keeps no physical argument, as the signature lowers it.
+        let operands = [call_dst, source]
+            .into_iter()
+            .enumerate()
+            .filter(|(index, _)| {
+                signature.ref_params.get(*index).copied().unwrap_or(false)
+                    || !matches!(signature.params.get(*index), Some(LowerTy::ZeroSized))
+            })
+            .map(|(_, operand)| operand)
+            .collect();
+        let call = CallOp::new(ctx, CallOpCallable::Direct(callee), func_ty, operands);
         self.append(ctx, call.get_operation(), Some(span));
         if let Some((storage, ty, layout)) = dst_stage {
             self.copy_value(ctx, dst, storage, &ty, layout, span);
         }
         Ok(())
-    }
-
-    /// Whether cloning a `ty` value does more than copy its bytes: it owns a
-    /// buffer, or it or a transitive field has a copy constructor.
-    pub(super) fn clone_needs_work(&self, ty: &Ty) -> bool {
-        self.owns_heap(ty) || self.has_nested_lifecycle(ty, "__copyinit__")
     }
 }

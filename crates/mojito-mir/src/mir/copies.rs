@@ -148,6 +148,23 @@ impl Walk<'_> {
                 crate::mir::variant_payload_ty(alternatives, index),
                 constructor,
             ),
+            MirInstr::VariantCopy {
+                variant,
+                index,
+                constructor: Some(constructor),
+                ..
+            } => self.named(
+                self.function
+                    .reg_types
+                    .get(&variant.0)
+                    .and_then(|storage| match storage.kind() {
+                        TyKind::Variant(alternatives) => {
+                            crate::mir::variant_payload_ty(alternatives, index)
+                        }
+                        _ => None,
+                    }),
+                constructor,
+            ),
             MirInstr::MethodCall {
                 dest,
                 result_adapter: Some(adapter),

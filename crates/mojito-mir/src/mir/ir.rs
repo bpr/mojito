@@ -988,7 +988,8 @@ pub fn instruction_regs_mut(instruction: &mut MirInstr) -> Vec<&mut Reg> {
         MirInstr::VariantIs { dest, variant, .. }
         | MirInstr::VariantTag { dest, variant }
         | MirInstr::VariantGet { dest, variant, .. }
-        | MirInstr::VariantTake { dest, variant, .. } => out.extend([dest, variant]),
+        | MirInstr::VariantTake { dest, variant, .. }
+        | MirInstr::VariantCopy { dest, variant, .. } => out.extend([dest, variant]),
         MirInstr::SimdCast { dest, value, .. } | MirInstr::SimdBitcast { dest, value, .. } => {
             out.extend([dest, value]);
         }
@@ -2634,6 +2635,23 @@ pub enum MirInstr {
         variant: Reg,
         index: mojito_types::types::VariantIndex,
     },
+    /// Fresh `Variant` storage of `variant`'s type holding alternative
+    /// `index`, whose payload is a copy of `variant`'s, which holds that
+    /// alternative: an arm of upstream's
+    /// `_DefaultVariantStorage.__init__(copy=)`, which sets the
+    /// discriminant and writes the payload's copy in place through
+    /// `pop.variant.bitcast` (`unsafe_write(copy=)`), so no move follows.
+    /// `constructor` names the `__copyinit__` that initializes the payload;
+    /// a copy naming none copies the payload's bits, which concrete MIR
+    /// allows only for a payload whose copy runs no code. The elaborator
+    /// writes a copy of storage whose copy runs code as a `variant.is`
+    /// switch over these ([`crate::mir::expand_by_type_copies`]).
+    VariantCopy {
+        dest: Reg,
+        variant: Reg,
+        index: mojito_types::types::VariantIndex,
+        constructor: Option<SymbolRef>,
+    },
     /// SIMD construction `SIMD[DType.<dt>, width](elems)` (or a scalar-alias like
     /// `Int32(x)`). The element `dtype`/`width` are the construction type's
     /// slots: known, or in a generator the parameter expressions the body
@@ -3198,6 +3216,7 @@ impl MirInstr {
             | Self::MakeVariant { .. }
             | Self::VariantGet { .. }
             | Self::VariantTake { .. }
+            | Self::VariantCopy { .. }
             | Self::Try { .. }
             | Self::If { .. }
             | Self::Loop { .. }

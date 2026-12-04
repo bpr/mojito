@@ -267,7 +267,8 @@ macro_rules! type_visitor {
                 }
                 I::VariantIs { index, .. }
                 | I::VariantGet { index, .. }
-                | I::VariantTake { index, .. } => visitor.visit_variant_index(index),
+                | I::VariantTake { index, .. }
+                | I::VariantCopy { index, .. } => visitor.visit_variant_index(index),
                 I::SimdCast {
                     dtype,
                     width,

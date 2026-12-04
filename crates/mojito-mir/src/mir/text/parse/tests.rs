@@ -1541,6 +1541,12 @@ fn instruction_families_reprint_byte_identically() {
             variant: Reg(27),
             index: VariantIndex::Known(1),
         },
+        MirInstr::VariantCopy {
+            dest: Reg(31),
+            variant: Reg(27),
+            index: VariantIndex::Known(1),
+            constructor: Some(SymbolRef::new("Box.__copyinit__")),
+        },
         MirInstr::MakeSimd {
             dest: Reg(35),
             dtype: mojito_types::types::SimdDtype::Known(Dtype::Float32),
