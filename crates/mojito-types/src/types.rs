@@ -2480,6 +2480,37 @@ pub fn storage_ty(ty: &Ty) -> Ty {
     simd_storage(ty).unwrap_or_else(|| ty.clone())
 }
 
+/// The elements of a literal struct, which `struct.create` builds and
+/// `struct.extract` reads.
+///
+/// Those are upstream's `kgen.struct.create` and `kgen.struct.extract`. A
+/// `TyKind::Tuple`'s elements are its own, and a `!lit.ref.pack`'s are its
+/// element references, the `!lit.ref`s `LowerLIT` makes its pointers.
+/// `None` for any other type.
+pub fn literal_struct_elements(ty: &Ty) -> Option<Vec<Ty>> {
+    match ty.kind() {
+        TyKind::Tuple(elements) => Some(elements.clone()),
+        TyKind::LitRefPack {
+            elements,
+            origin,
+            mutability,
+        } => Some(
+            elements
+                .iter()
+                .map(|element| {
+                    Ty::lit_ref(crate::origin::RefTy {
+                        referent: element.clone(),
+                        origin: origin.clone(),
+                        mutability: mutability.clone(),
+                        address_space: AddressSpaceSlot::GENERIC,
+                    })
+                })
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
 /// The `!kgen.struct` of `!kgen.pointer`s a `!lit.ref.pack` lowers to.
 ///
 /// One pointer per element, as upstream's LIT lowering turns the pack's

@@ -230,42 +230,6 @@ slice.
   - Depends on nothing.
   - Model: Fable, Planned.
 
-- [ ] **R2832 Concrete MIR builds and reads a `!lit.ref.pack` with ops of
-  its own, where upstream's `LowerLIT` leaves `kgen.struct.create` and
-  `kgen.struct.extract`**
-
-  `lit.ref.pack.create` and the `index.get` storage read of one
-  (`MirIntrinsicSubscript::TupleStorage`) stay pending in `mir/core.rs`,
-  because MIR's `struct.create` builds only a declared struct and MIR has
-  no positional extract of a literal struct. Upstream lowers the pack to a
-  `!kgen.struct` of `!kgen.pointer`s and `lit.ref.pack.extract` to
-  `kgen.struct.extract`.
-  - Probe: `lit.ref.pack.create`, 1,156 in R2731's 165-fixture census
-    (every 12th `assets/ok` fixture); every call of a `*args: *Ts`
-    callee builds one (`assets/ok/variadic_pack_read_collector_destroy_order.mojo`).
-  - Probe: a `TupleStorage` `index.get` of a `!lit.ref.pack`, 1,046 in the
-    same census, each a `Ref` read at a constant index:
-    `VariadicPack.__getitem_param__`'s `lit.ref.pack.extract`
-    (`mir/lower_expr/mlir_op.rs::lower_kgen_struct_extract`).
-  - Probe: a `TupleStorage` read of a literal `Tuple`, `kgen.struct.extract`
-    of an LLVM intrinsic's struct result
-    (`assets/ok/llvm_intrinsic_deinterleave.mojo`), and `spread.rs`'s
-    element reads; none survived to concrete MIR in the census.
-  - Probe: a `VariadicStorage` read (`mir/facts.rs::intrinsic_index_dispatch`
-    over a `TyKind::VariadicPack`); none in the census, so it may already
-    be dead.
-  - The lever: `struct.create` admits a literal struct (`TyKind::Tuple`,
-    and a `TyKind::LitRefPack` as the struct of its pointers
-    `types::ref_pack_pointers` names) in the verifier, the VM, and Pliron,
-    whose `lower_ref_pack_create` already lays it out so. A positional
-    extract op (upstream's `kgen.struct.extract`) reads element *i* at a
-    closed index. `lower-lit` rewrites the pack's create and reads into
-    them.
-  - The `index.get` and `lit.ref.pack.create` pending rows go, with the
-    VM's `index_value` arm and Pliron's `lower/subscripts.rs`.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2831 The elaborator keeps the call of an instance method's value
   indirect, where upstream calls the known callee directly**
 
@@ -10871,6 +10835,11 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     (checker indexing and iteration, `mir/facts.rs`'s `VariadicStorage`,
     `mono/spread.rs`, `mono/infer.rs`). If `VariadicStorage` loses its last
     producer, remove it and bump the MIR text version.
+  - Since R2832, concrete verification refuses a call-less `index.get` and
+    neither backend runs one, so a `TupleStorage` or `VariadicStorage`
+    read that MIR lowering still emits (`index_expr`, `lower_stmt.rs`'s
+    tuple destructuring) must be gone before elaboration ends. None
+    survives in smoke, focused, or an owned `var *a: *Ts` read.
   - Probe: `rg 'owned_pack_slot|infer_unbound_pack_construction'` finds
     nothing.
   - Depends on R2197.

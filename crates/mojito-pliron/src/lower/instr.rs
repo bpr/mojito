@@ -421,7 +421,13 @@ impl FnLowering<'_> {
             } => self.lower_make_tuple(ctx, *dest, elems, element_types.as_deref()),
             MirInstr::MakeStruct { dest, fields } => self.lower_struct_create(ctx, *dest, fields),
             MirInstr::MakeArray { dest, elems } => self.lower_array_create(ctx, *dest, elems),
-            MirInstr::MakeRefPack { dest, elems } => self.lower_ref_pack_create(ctx, *dest, elems),
+            MirInstr::MakeRefPack { dest, .. } => Err(self.unsupported_reg(
+                "a `lit.ref.pack.create`, which lower-lit makes a `struct.create`".into(),
+                *dest,
+            )),
+            MirInstr::StructExtract { dest, base, index } => {
+                self.lower_struct_extract(ctx, *dest, *base, index)
+            }
             MirInstr::LoadIndirect { dest, .. } => Err(self.unsupported_reg(
                 "a `kgen.struct.load_indirect` the elaborator left".into(),
                 *dest,
@@ -529,13 +535,6 @@ impl FnLowering<'_> {
             MirInstr::ScalarCast { dest, .. } => {
                 Err(self.unsupported_reg("a scalar truth test after lower-lit".to_string(), *dest))
             }
-            MirInstr::Index {
-                dest,
-                base,
-                index,
-                intrinsic: Some(intrinsic),
-                ..
-            } => self.lower_index_intrinsic(ctx, *dest, *base, *index, *intrinsic),
             MirInstr::MakeClosure {
                 dest,
                 function,
@@ -615,7 +614,8 @@ impl FnLowering<'_> {
                 self.lower_variant_take(ctx, *dest, *variant, index)
             }
             // Elaboration names every subscript as the call of its
-            // accessor.
+            // accessor, and a literal struct's element read is
+            // `struct.extract`.
             MirInstr::Index { dest, .. } | MirInstr::MultiIndex { dest, .. } => {
                 Err(self.unsupported_reg(format!("instruction `{}`", instr_name(instr)), *dest))
             }

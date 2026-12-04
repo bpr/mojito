@@ -106,6 +106,9 @@ pub(super) fn verify_instruction(
         } => verify_pop(&cx, *dest, *op, operands, errors),
         MirInstr::MakeRefPack { dest, elems } => verify_ref_pack_create(&cx, *dest, elems, errors),
         MirInstr::LoadIndirect { dest, pack } => verify_load_indirect(&cx, *dest, *pack, errors),
+        MirInstr::StructExtract { dest, base, index } => {
+            verify_struct_extract(&cx, *dest, *base, index, errors);
+        }
         MirInstr::ArrayRepeat { .. }
         | MirInstr::ArrayGet { .. }
         | MirInstr::ArrayReplace { .. } => {
@@ -1097,6 +1100,13 @@ fn verify_simd_lane_instruction(
 /// elaborator has run ([`MirDeclarations::struct_instance`]).
 fn verify_struct_creation(cx: &InstrCx<'_>, dest: Reg, fields: &[Reg], errors: &mut Vec<String>) {
     let prefix = cx.prefix;
+    if let Some(literal) = cx
+        .reg_ty(dest)
+        .filter(|ty| matches!(ty.kind(), TyKind::Tuple(_) | TyKind::LitRefPack { .. }))
+    {
+        verify_literal_struct_creation(cx, literal, fields, errors);
+        return;
+    }
     let declared = cx
         .reg_ty(dest)
         .and_then(|ty| cx.declarations.struct_instance(ty))
@@ -1493,6 +1503,104 @@ fn verify_select(
     }
 }
 
+/// Upstream's `kgen.struct.create` verifier over a literal struct: one
+/// operand per element, each of that element's type. A `!lit.ref.pack`'s
+/// element is a reference to its element type, as at its
+/// `lit.ref.pack.create` ([`verify_ref_pack_create`]); a template's
+/// struct over a pack still open is judged by the instance that closes it.
+fn verify_literal_struct_creation(
+    cx: &InstrCx<'_>,
+    literal: &Ty,
+    fields: &[Reg],
+    errors: &mut Vec<String>,
+) {
+    let prefix = cx.prefix;
+    let Some(elements) = mojito_types::types::literal_struct_elements(literal) else {
+        return;
+    };
+    if let TyKind::LitRefPack {
+        elements: referents,
+        ..
+    } = literal.kind()
+    {
+        if mojito_types::types::pack_spread(referents).is_none() {
+            check_pack_references("struct.create", cx, referents, fields, errors);
+        }
+        return;
+    }
+    if mojito_types::types::pack_spread(&elements).is_some() {
+        return;
+    }
+    if elements.len() != fields.len() {
+        errors.push(format!(
+            "{prefix}: struct.create passes {} operands for {} elements",
+            fields.len(),
+            elements.len()
+        ));
+        return;
+    }
+    for (index, (operand, element)) in fields.iter().zip(&elements).enumerate() {
+        if let Some(found) = cx.reg_ty(*operand)
+            && !types_compatible(found, element)
+        {
+            errors.push(format!(
+                "{prefix}: struct.create operand {index} has type {found}, not {element}"
+            ));
+        }
+    }
+}
+
+/// Upstream's `kgen.struct.extract` verifier: the operand is a literal
+/// struct, a closed index is below its element count, and the result is
+/// that element's type (a reference to it, for a `!lit.ref.pack`). A
+/// template's open index or pack is checked by the instance that closes
+/// it.
+fn verify_struct_extract(
+    cx: &InstrCx<'_>,
+    dest: Reg,
+    base: Reg,
+    index: &crate::mir::Const,
+    errors: &mut Vec<String>,
+) {
+    let prefix = cx.prefix;
+    let Some(operand) = cx.reg_ty(base) else {
+        return;
+    };
+    let Some(elements) = mojito_types::types::literal_struct_elements(operand) else {
+        errors.push(format!(
+            "{prefix}: struct.extract operand {operand} is not a literal struct"
+        ));
+        return;
+    };
+    let open = match operand.kind() {
+        TyKind::LitRefPack { elements, .. } => mojito_types::types::pack_spread(elements).is_some(),
+        _ => mojito_types::types::pack_spread(&elements).is_some(),
+    };
+    let Some(at) = index.index_attribute().filter(|_| !open) else {
+        return;
+    };
+    let Some(element) = usize::try_from(at).ok().and_then(|at| elements.get(at)) else {
+        errors.push(format!(
+            "{prefix}: struct.extract index {at} is out of bounds of {} elements",
+            elements.len()
+        ));
+        return;
+    };
+    let compatible = |found: &Ty| match (found.kind(), element.kind()) {
+        (TyKind::Ref(found), TyKind::Ref(expected)) => {
+            types_compatible(&found.referent, &expected.referent)
+        }
+        _ => types_compatible(found, element),
+    };
+    if let Some(found) = cx.reg_ty(dest)
+        && !compatible(found)
+    {
+        errors.push(format!(
+            "{prefix}: struct.extract result has type {found}, not element {at}'s {element}"
+        ));
+    }
+}
+
 /// Upstream's `lit.ref.pack.create` verifier: the result is a reference
 /// pack with one operand per element, each a reference to that element.
 fn verify_ref_pack_create(cx: &InstrCx<'_>, dest: Reg, elems: &[Reg], errors: &mut Vec<String>) {
@@ -1506,9 +1614,22 @@ fn verify_ref_pack_create(cx: &InstrCx<'_>, dest: Reg, elems: &[Reg], errors: &m
     if mojito_types::types::pack_spread(elements).is_some() {
         return;
     }
+    check_pack_references("lit.ref.pack.create", cx, elements, elems, errors);
+}
+
+/// The operands `op` builds a reference pack of `elements` from: one per
+/// element, each a reference to that element.
+fn check_pack_references(
+    op: &str,
+    cx: &InstrCx<'_>,
+    elements: &[Ty],
+    elems: &[Reg],
+    errors: &mut Vec<String>,
+) {
+    let prefix = cx.prefix;
     if elements.len() != elems.len() {
         errors.push(format!(
-            "{prefix}: lit.ref.pack.create passes {} operands for {} elements",
+            "{prefix}: {op} passes {} operands for {} elements",
             elems.len(),
             elements.len()
         ));
@@ -1518,11 +1639,9 @@ fn verify_ref_pack_create(cx: &InstrCx<'_>, dest: Reg, elems: &[Reg], errors: &m
         match cx.reg_ty(*operand).map(Ty::kind) {
             Some(TyKind::Ref(reference)) if types_compatible(&reference.referent, element) => {}
             Some(found) => errors.push(format!(
-                "{prefix}: lit.ref.pack.create operand {index} has type {found}, not a reference to {element}"
+                "{prefix}: {op} operand {index} has type {found}, not a reference to {element}"
             )),
-            None => errors.push(format!(
-                "{prefix}: lit.ref.pack.create operand {index} has no type"
-            )),
+            None => errors.push(format!("{prefix}: {op} operand {index} has no type")),
         }
     }
 }

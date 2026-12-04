@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A literal struct is built and read with `struct.create` and the new
+  `struct.extract` (MIR schema 1.256, package 329), upstream's
+  `kgen.struct.create` and `kgen.struct.extract`. `kgen.struct.extract`
+  and `lit.ref.pack.extract` lower to `struct.extract` at their constant
+  index, and `lower-lit` makes a call's `lit.ref.pack.create` the
+  `struct.create` of its element references, as `LowerLIT` does. Concrete
+  MIR therefore holds no `lit.ref.pack.create` and no compiler-private
+  storage `index.get`; concrete verification refuses either, and the VM's
+  storage subscript and Pliron's `lower/subscripts.rs` are gone (R2832).
+
 - `lower-lit` erases `consume.var`, the end of a `deinit` parameter or an
   owning pack whose parts drop elaboration destroyed, as upstream's
   `LowerLIT` erases the exit `ownership.mark_destroyed` it stands for.

@@ -17,6 +17,9 @@ impl FnLowering<'_> {
         let Some(struct_ty) = self.func.reg_types.get(&dest.0).cloned() else {
             return Err(self.unsupported_reg("untyped struct creation".into(), dest));
         };
+        if let Some(elements) = mojito_types::types::literal_struct_elements(&struct_ty) {
+            return self.lower_literal_struct_create(ctx, dest, &elements, fields);
+        }
         let TyKind::Struct(name, _) = struct_ty.kind() else {
             return Err(self.unsupported_reg(format!("struct creation of `{struct_ty}`"), dest));
         };

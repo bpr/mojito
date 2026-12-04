@@ -995,7 +995,8 @@ pub fn instruction_regs_mut(instruction: &mut MirInstr) -> Vec<&mut Reg> {
         MirInstr::ArrayRepeat { .. }
         | MirInstr::ArrayGet { .. }
         | MirInstr::ArrayReplace { .. }
-        | MirInstr::ArrayGep { .. } => out.extend(array_op_regs_mut(instruction)),
+        | MirInstr::ArrayGep { .. }
+        | MirInstr::StructExtract { .. } => out.extend(array_op_regs_mut(instruction)),
         MirInstr::SimdShuffle {
             dest, value, other, ..
         } => {
@@ -2544,6 +2545,17 @@ pub enum MirInstr {
         dest: Reg,
         pack: Reg,
     },
+    /// Element `index` of the literal struct `base` (`TyKind::Tuple`, or a
+    /// `TyKind::LitRefPack` as the struct of its element references):
+    /// upstream's `kgen.struct.extract`, which `LowerLIT` makes of a
+    /// `lit.ref.pack.extract`. The index is its `index` attribute, a closed
+    /// `index` constant, or a template's parameter constant the elaborator
+    /// closes, as [`Self::ArrayGet`]'s is.
+    StructExtract {
+        dest: Reg,
+        base: Reg,
+        index: Const,
+    },
     /// Build `dest`'s `!pop.array` holding `value` in every element:
     /// upstream's `pop.array.repeat`. The element count is `dest`'s type's.
     ArrayRepeat {
@@ -3133,6 +3145,7 @@ impl MirInstr {
             | Self::MakeArray { .. }
             | Self::MakeRefPack { .. }
             | Self::LoadIndirect { .. }
+            | Self::StructExtract { .. }
             | Self::ArrayRepeat { .. }
             | Self::ArrayGet { .. }
             | Self::ArrayReplace { .. }
@@ -4314,6 +4327,9 @@ fn array_op_regs_mut(instruction: &mut MirInstr) -> Vec<&mut Reg> {
         MirInstr::ArrayRepeat { dest, value }
         | MirInstr::ArrayGet {
             dest, array: value, ..
+        }
+        | MirInstr::StructExtract {
+            dest, base: value, ..
         } => vec![dest, value],
         MirInstr::ArrayReplace {
             dest, array, value, ..

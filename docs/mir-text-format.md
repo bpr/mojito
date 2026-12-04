@@ -25,10 +25,10 @@ which may be generic; it is always elaborated before it runs.
 Every artifact begins with exactly:
 
 ```text
-mojito-mir 1.255
+mojito-mir 1.256
 ```
 
-The writer emits 1.255. The reader accepts 1.0 through 1.255; *Schema 1.0*
+The writer emits 1.256. The reader accepts 1.0 through 1.256; *Schema 1.0*
 below says how a 1.0 artifact is read, and *Binder identity* under *Types*
 how a binder without an identity is.
 
@@ -1640,6 +1640,17 @@ __slice_literal__=None)`, so `CheckedOp::SliceLiteral` keeps only its
 operands and `CheckedSliceLiteral` and `OmittedSliceOperand` are gone. The
 text is unchanged; the package format moves to `mojito-package 323`
 (R2781).
+
+Schema 1.256 adds `struct.extract { dest, base, index }`, upstream's
+`kgen.struct.extract`: element `index` of the literal struct `base` (a
+`tuple`, or a `lit_ref_pack` as the struct of its element references),
+its `index` a constant as `array.get`'s is. MIR lowering emits it for
+`kgen.struct.extract` and `lit.ref.pack.extract`, which used to be a
+`tuple_storage` `index.get`, and the elaborator for a pack's spread
+elements. `struct.create` now also builds a literal struct, and
+`lower-lit` makes each `lit.ref.pack.create` the `struct.create` of its
+references, so concrete MIR holds neither `lit.ref.pack.create` nor an
+`index.get`. The package format moves to `mojito-package 329` (R2832).
 
 Schema 1.255 withdraws `uninit.make`, `uninit.take`, `uninit.destroy`,
 and the `uninit_payload` projection, the operations of the
@@ -3309,9 +3320,10 @@ schema types above. This table is exhaustive and freezes the variant mapping:
 | `GetField` | `field.get` (schema 1.105 withdraws the `constructors` field a slice descriptor's bound read carried from schema 1.69) |
 | `Index` / `MultiIndex` / `MultiSet` | `index.get` / `index.multi` / `index.multi_set` (schema 1.105 withdraws `slice.get` and the `slice_arg` subscript argument: a slice literal's constructed value is an `index` argument) |
 | `Store` / `StoreRef` | `place.store` / `place.store_ref` |
-| `MakeStruct` | `struct.create { dest, fields: [%rA, …] }` (schema 1.87: upstream's `kgen.struct.create`, a struct value of `dest`'s register type built from one register per declared field, in declaration order, running no constructor; `sroa` emits it for a whole read of a split slot, and the verifier checks the result is a declared struct, the operand count, and, for a non-generic struct, each operand's type) |
+| `MakeStruct` | `struct.create { dest, fields: [%rA, …] }` (schema 1.87: upstream's `kgen.struct.create`, a struct value of `dest`'s register type built from one register per declared field, in declaration order, running no constructor; `sroa` emits it for a whole read of a split slot, and the verifier checks the result is a declared struct, the operand count, and, for a non-generic struct, each operand's type; schema 1.256: the result may be a literal struct, a `tuple` built from its elements or a `lit_ref_pack` from one reference per element, which is how `lower-lit` lowers `lit.ref.pack.create`) |
 | `MakeTuple` | `tuple.make` — the elements of a heterogeneous collector or of a typed `Tuple[T, ...]` construction (schema 1.95: every call builds its callee's collector so, not only an inlined one) |
-| `MakeRefPack` | `lit.ref.pack.create { dest, elems: [%rA, …] }` (schema 1.162: upstream's `lit.ref.pack.create`, the `lit_ref_pack` of `dest`'s register type built from one reference per element, in order; a call builds its callee's `read` `*args: *Ts` `VariadicPack` over it) |
+| `MakeRefPack` | `lit.ref.pack.create { dest, elems: [%rA, …] }` (schema 1.162: upstream's `lit.ref.pack.create`, the `lit_ref_pack` of `dest`'s register type built from one reference per element, in order; a call builds its callee's `read` `*args: *Ts` `VariadicPack` over it; schema 1.256: `lower-lit` makes it a `struct.create`, so concrete MIR holds none) |
+| `StructExtract` | `struct.extract { dest, base: %rA, index: <constant> }` (schema 1.256: upstream's `kgen.struct.extract`, element `index` of the literal struct `base`, a `tuple`'s element or a `lit_ref_pack`'s element reference; the index is a closed `index` constant or a template's parameter constant the elaborator closes) |
 | `LoadIndirect` | `kgen.struct.load_indirect { dest, pack: %rA }` (schema 1.162: upstream's `kgen.struct.load_indirect`; schema 1.194: the `tuple` of the values the `tuple` of `kgen_pointer`s `pack` addresses, `VariadicPack.get_loaded_kgen_pack()` applying it to `get_as_kgen_pack()`, and the elaborator expands it) |
 | `MakeArray` | `array.create { dest, elems: [%rA, …] }` (schema 1.97: upstream's `pop.array.create`, the `!pop.array` of `dest`'s register type built from one register per element, in order; a call builds the element `!lit.ref`s of its callee's `*xs: T` so, stored in its `__passed_varargs__` slot, whose `!lit.ref` it passes `VariadicList`'s `@implicit` constructor; an empty call's array has no elements) |
 | `ArrayRepeat` / `ArrayGet` / `ArrayReplace` | `array.repeat { dest, value }` / `array.get { dest, array, index }` / `array.replace { dest, array, value, index }` (schema 1.137): upstream's `pop.array.repeat`, the `!pop.array` of `dest`'s register type holding `value` in every element, `pop.array.get`, element `index` of `array`, and `pop.array.replace`, `array` with element `index` replaced by `value`; `index` is a closed `index` constant, or a template's `param(...)` constant elaboration closes and checks against the array's size; the element is trivially register-passable, and the verifier checks the value against it and a closed index against a known size |

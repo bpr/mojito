@@ -203,7 +203,6 @@ mod print;
 mod regions;
 mod release;
 mod simd;
-mod subscripts;
 mod support;
 mod term;
 mod try_flow;

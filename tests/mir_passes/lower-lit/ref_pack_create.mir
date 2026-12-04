@@ -1,0 +1,44 @@
+mojito-mir 1.256
+artifact {
+  features: [],
+  files: [
+  ],
+  traits: [],
+  structs: [
+  ],
+  decls: [
+    decl { lowered_name: second, param_names: [a, b], param_types: [Int, Bool], defaults: [absent, absent], required: [true, true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, kw_variadic_index: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [absent, absent], return_type: Bool, returns_reference: false, raises: false, error_type: absent, ref_params: [false, false], param_writes: [false, false], availability: [], enclosing: absent, region_binders: [] }
+  ],
+  functions: [
+      fn {
+        name: second,
+        registers: 5,
+        vars: 2,
+        var_names: [a, b],
+        params: 2,
+        param_types: [Int, Bool],
+        owned_params: [false, false],
+        deinit_params: [false, false],
+        ref_params: [false, false],
+        returns_reference: false,
+        var_types: [var_type { var: $v0, type: Int }, var_type { var: $v1, type: Bool }],
+        return_type: present(Bool),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r0, type: ref { referent: Int, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r1, type: ref { referent: Bool, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r2, type: lit_ref_pack { elements: [Int, Bool], origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r3, type: ref { referent: Bool, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r4, type: Bool }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              ref.make { dest: %r0, place: place { root: $v0, root_type: present(Int), projections: [], type: present(Int), through: absent } },
+              ref.make { dest: %r1, place: place { root: $v1, root_type: present(Bool), projections: [], type: present(Bool), through: absent } },
+              lit.ref.pack.create { dest: %r2, elems: [%r0, %r1] },
+              struct.extract { dest: %r3, base: %r2, index: int(1) },
+              ref.read { dest: %r4, reference: %r3 }
+            ],
+            terminator: return { value: present(%r4) }
+          }
+        ]
+      }
+  ]
+}

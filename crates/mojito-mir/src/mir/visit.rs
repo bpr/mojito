@@ -442,6 +442,7 @@ macro_rules! type_visitor {
                     $helpers::visit_opt_constant(visitor, opt_ref!($($m)? syncscope))
                 }
                 I::ArrayGet { index, .. }
+                | I::StructExtract { index, .. }
                 | I::ArrayReplace { index, .. }
                 | I::SourceLoc {
                     inline_count: index,

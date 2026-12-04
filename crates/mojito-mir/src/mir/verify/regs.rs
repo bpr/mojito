@@ -48,6 +48,7 @@ pub fn instruction_result_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
         | MirInstr::LoadIndirect { dest, .. }
         | MirInstr::ArrayRepeat { dest, .. }
         | MirInstr::ArrayGet { dest, .. }
+        | MirInstr::StructExtract { dest, .. }
         | MirInstr::ArrayReplace { dest, .. }
         | MirInstr::ArrayGep { dest, .. }
         | MirInstr::MakeVariant { dest, .. }
@@ -138,6 +139,7 @@ pub fn instruction_operand_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
         | MirInstr::MakeVariant { value, .. }
         | MirInstr::ArrayRepeat { value, .. }
         | MirInstr::ArrayGet { array: value, .. }
+        | MirInstr::StructExtract { base: value, .. }
         | MirInstr::MaterializeLiteral { value, .. }
         | MirInstr::ScalarCast { value, .. }
         | MirInstr::BuiltinCast { value, .. }

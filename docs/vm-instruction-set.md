@@ -124,7 +124,8 @@ stepped through only by a dereferencing segment.
 | Mnemonic | MIR operation | Purpose |
 |---|---|---|
 | `field.get` | `GetField` | Read a named field from a register value |
-| `index.get` | `Index` | Read an element of compiler-private pack storage; one naming its `__getitem__` reaches the VM as that accessor's `call` |
+| `index.get` | `Index` | None in concrete MIR: one naming its `__getitem__` reaches the VM as that accessor's `call`, and a literal struct's element read is `struct.extract`; only a compile-time list's read runs, under compile-time evaluation |
+| `struct.extract` | `StructExtract` | Read element `index` of a literal struct (a `!kgen.struct`, or a `!lit.ref.pack` as the struct of its element references): upstream's `kgen.struct.extract` |
 | `index.multi` | `MultiIndex` | None in concrete MIR: the elaborator names it as the `call` of its `__getitem__`, the receiver operand 0 |
 | `index.multi_set` | `MultiSet` | None in concrete MIR: the elaborator names it as the `call` of its `__setitem__`, the receiver operand 0 and the value last |
 | `place.load` | `LoadPlace` | Read a place without reevaluating it |
@@ -141,7 +142,8 @@ stepped through only by a dereferencing segment.
 | `tuple.make` | `MakeTuple` | Construct compiler-private heterogeneous pack storage |
 | `array.create` | `MakeArray` | Build a `!pop.array` from one register per element |
 | `array.repeat` | `ArrayRepeat` | Build a `!pop.array` holding one value in every element |
-| `lit.ref.pack.create` | `MakeRefPack` | Build a `!lit.ref.pack` from one reference per element |
+| `struct.create` | `MakeStruct` | Build a struct from one register per field, or a literal struct from one per element: upstream's `kgen.struct.create` |
+| `lit.ref.pack.create` | `MakeRefPack` | None in concrete MIR: `lower-lit` makes it the `struct.create` of its element references |
 | `variant.make` | `MakeVariant` | Construct a checked tagged-union alternative, moving its payload in |
 | `variant.is` | `VariantIs` | Test a checker-selected Variant tag |
 | `variant.get` | `VariantGet` | Project a checked Variant alternative |
@@ -628,13 +630,10 @@ index expression has already been evaluated once and converted by an explicit
 checker-selected `__mlir_index__` call. A direct accessor overload accepting the
 source index type bypasses that normalization.
 
-Supported checked/runtime paths include:
-
-- nominal List/Tuple and user-struct indexing through selected accessors
-- compiler-private Tuple/runtime-pack and variadic-argument storage
-- VM-backed SIMD indexing
-- pointer arena loads
-- compile-time-list indexing during restricted CTFE execution
+Concrete MIR holds none: the elaborator names a nominal subscript as the
+`call` of its selected accessor, and a literal struct's element read is
+`struct.extract`. The VM runs only a compile-time list's read, during
+restricted CTFE execution.
 
 Bare String positional indexing is intentionally absent, matching current
 Mojo's requirement to choose byte, code-point, or grapheme indexing explicitly;

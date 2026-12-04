@@ -405,6 +405,7 @@ pub const fn instr_name(instr: &MirInstr) -> &'static str {
         MirInstr::MakeArray { .. } => "MakeArray",
         MirInstr::MakeRefPack { .. } => "MakeRefPack",
         MirInstr::LoadIndirect { .. } => "LoadIndirect",
+        MirInstr::StructExtract { .. } => "StructExtract",
         MirInstr::ArrayRepeat { .. } => "ArrayRepeat",
         MirInstr::ArrayGet { .. } => "ArrayGet",
         MirInstr::ArrayReplace { .. } => "ArrayReplace",
@@ -458,9 +459,7 @@ fn borrowed_operands(
         | MirInstr::VariantIs { variant: value, .. }
         | MirInstr::VariantTag { variant: value, .. }
         | MirInstr::VariantGet { variant: value, .. } => vec![value.0],
-        MirInstr::Index {
-            base, call: None, ..
-        } => vec![base.0],
+        MirInstr::StructExtract { base, .. } => vec![base.0],
         MirInstr::Call { func, args, .. } => {
             // A construction of a struct with one `__init__` names the
             // struct; its arguments bind by that initializer's conventions.

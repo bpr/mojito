@@ -216,8 +216,8 @@ fn expand_in_block(block: &mut MirBlock, tables: &mut SpreadTables<'_>) -> Resul
 }
 
 /// Pass the elements of the literal struct `pack` to the LLVM intrinsic
-/// call at `index` in its spread `position`, each a tuple-storage element
-/// read of the register; returns how many instructions the call moved by,
+/// call at `index` in its spread `position`, each its `struct.extract`
+/// of the register; returns how many instructions the call moved by,
 /// itself included.
 fn spread_register_elements(
     block: &mut MirBlock,
@@ -240,18 +240,11 @@ fn spread_register_elements(
     let mut reads = Vec::with_capacity(elements.len() * 2);
     let mut values = Vec::with_capacity(elements.len());
     for (element_index, element) in elements.iter().enumerate() {
-        let at = fresh(Ty::int());
-        reads.push(MirInstr::Const {
-            dest: at,
-            k: Const::Int(i64::try_from(element_index).expect("a pack's arity fits an Int")),
-        });
         let value = fresh(element.clone());
-        reads.push(MirInstr::Index {
+        reads.push(MirInstr::StructExtract {
             dest: value,
             base: pack,
-            index: at,
-            call: None,
-            intrinsic: Some(mojito_mir::mir::MirIntrinsicSubscript::TupleStorage),
+            index: element_constant(element_index),
         });
         values.push(value);
     }
@@ -283,7 +276,7 @@ const fn spread_operands(instruction: &mut MirInstr) -> Option<SpreadOperands<'_
 
 /// Expand each `kgen.struct.load_indirect` of `blocks` over a bound
 /// literal struct of `!kgen.pointer`s into a load through each pointer
-/// (its tuple-storage element, converted to a `!lit.ref`, then `ref.read`)
+/// (its `struct.extract`, converted to a `!lit.ref`, then `ref.read`)
 /// and the `tuple.make` of the values, as upstream's LLVM lowering loads
 /// each pointer.
 fn expand_load_indirect(block: &mut MirBlock, tables: &mut SpreadTables<'_>) {
@@ -317,21 +310,14 @@ fn expand_load_indirect(block: &mut MirBlock, tables: &mut SpreadTables<'_>) {
         let mut reads = Vec::with_capacity(elements.len() * 4 + 1);
         let mut values = Vec::with_capacity(elements.len());
         for (element_index, element) in elements.iter().enumerate() {
-            let at = fresh(Ty::int());
-            reads.push(MirInstr::Const {
-                dest: at,
-                k: Const::Int(i64::try_from(element_index).expect("a pack's arity fits an Int")),
-            });
             let pointer = fresh(Ty::kgen_pointer(
                 element.clone(),
                 mojito_types::types::AddressSpaceSlot::GENERIC,
             ));
-            reads.push(MirInstr::Index {
+            reads.push(MirInstr::StructExtract {
                 dest: pointer,
                 base: pack,
-                index: at,
-                call: None,
-                intrinsic: Some(mojito_mir::mir::MirIntrinsicSubscript::TupleStorage),
+                index: element_constant(element_index),
             });
             let reference = fresh(Ty::lit_ref(mojito_types::origin::RefTy {
                 referent: element.clone(),
@@ -386,6 +372,11 @@ fn collector_read(
         }),
         _ => None,
     }
+}
+
+/// The `index` attribute of a pack's element `element_index`.
+fn element_constant(element_index: usize) -> Const {
+    Const::Int(i64::try_from(element_index).expect("a pack's arity fits an Int"))
 }
 
 fn defines(instruction: &MirInstr, register: Reg) -> bool {

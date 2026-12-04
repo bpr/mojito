@@ -202,7 +202,8 @@ pub(super) enum Family {
     ComptimeAssertMessage,
     /// A `const` or a parameter list address.
     Constant,
-    /// An array element read or replacement at a constant index.
+    /// An array element read or replacement, or a literal struct's element
+    /// read, at a constant index.
     ArrayIndex,
     SourceLoc,
     Other,
@@ -221,7 +222,9 @@ impl Family {
             MirInstr::ComptimeFor { .. } => Self::ComptimeFor,
             MirInstr::ComptimeAssert { .. } => Self::ComptimeAssert,
             MirInstr::Const { .. } | MirInstr::ParamListAddress { .. } => Self::Constant,
-            MirInstr::ArrayGet { .. } | MirInstr::ArrayReplace { .. } => Self::ArrayIndex,
+            MirInstr::ArrayGet { .. }
+            | MirInstr::ArrayReplace { .. }
+            | MirInstr::StructExtract { .. } => Self::ArrayIndex,
             MirInstr::SourceLoc { .. } => Self::SourceLoc,
             _ => Self::Other,
         }

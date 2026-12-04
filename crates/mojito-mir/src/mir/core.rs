@@ -168,18 +168,13 @@ pub struct PendingOp {
 pub enum Meaning {
     /// Every instance.
     Every,
-    /// An `index.get` naming no accessor: an element read of
-    /// compiler-private pack storage. A subscript naming its accessor is
-    /// that accessor's `call`.
-    Storage,
 }
 
 impl Meaning {
     /// Whether `instruction` is an instance this meaning covers.
-    const fn holds(self, instruction: &MirInstr) -> bool {
+    const fn holds(self, _instruction: &MirInstr) -> bool {
         match self {
             Self::Every => true,
-            Self::Storage => matches!(instruction, MirInstr::Index { call: None, .. }),
         }
     }
 }
@@ -414,6 +409,12 @@ pub static CORE_OPS: &[CoreOp] = &[
         pure(),
         Typing::Structural,
     ),
+    core(
+        "struct.extract",
+        "kgen.struct.extract",
+        pure(),
+        Typing::Structural,
+    ),
     core("try", "lit.try", fixed(Effects::ANY), Typing::Structural),
     core(
         "unary",
@@ -481,13 +482,12 @@ pub static CORE_OPS: &[CoreOp] = &[
 
 /// The ops, and meanings of core ops, that concrete MIR still carries
 /// though upstream's does not, each with the entry that removes it.
-pub static PENDING_OPS: &[PendingOp] = &[
-    pending("index.get", Meaning::Storage, "R2832", fixed(Effects::ANY)),
-    pending("tuple.make", Meaning::Every, "R2197", fixed(Effects::ANY)),
-    // Upstream's `lit.ref.pack.create`, which `LowerLIT` makes a
-    // `kgen.struct.create` of the elements' `!kgen.pointer`s.
-    pending("lit.ref.pack.create", Meaning::Every, "R2832", pure()),
-];
+pub static PENDING_OPS: &[PendingOp] = &[pending(
+    "tuple.make",
+    Meaning::Every,
+    "R2197",
+    fixed(Effects::ANY),
+)];
 
 /// Where `instruction` stands: a pending row covering it, else its core
 /// row, else `None`, an op concrete MIR may not hold.

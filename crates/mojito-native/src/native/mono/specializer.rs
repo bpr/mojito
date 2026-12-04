@@ -2466,10 +2466,12 @@ impl<'a> Specializer<'a> {
                     Err(_) => {}
                 }
             }
-            // A `pop.array` op's index attribute is the instance's, and so
-            // is a `kgen.source_loc`'s inline count.
+            // A `pop.array` op's or `kgen.struct.extract`'s index attribute
+            // is the instance's, and so is a `kgen.source_loc`'s inline
+            // count.
             if let MirInstr::ArrayGet { index, .. }
             | MirInstr::ArrayReplace { index, .. }
+            | MirInstr::StructExtract { index, .. }
             | MirInstr::SourceLoc {
                 inline_count: index,
                 ..

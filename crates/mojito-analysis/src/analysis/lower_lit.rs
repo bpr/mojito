@@ -42,6 +42,13 @@
 //! a compare against zero, a literal's folded constant, or a `Bool` itself.
 //! A test of a symbolic `Scalar[dtype]` stays for the elaborator, which
 //! lowers it per instance; concrete verification refuses the op.
+//!
+//! `lit.ref.pack.create` becomes the `struct.create` of its element
+//! references, as `LowerLIT` makes it a `kgen.struct.create` of the
+//! elements' `!kgen.pointer`s; the register keeps its `!lit.ref.pack` type,
+//! the literal struct of those references. A pack's element read is
+//! already `struct.extract`, upstream's `kgen.struct.extract`, which MIR
+//! lowering emits for `lit.ref.pack.extract` too.
 
 use super::pre_elaboration::BodyPass;
 use mojito_common::timing;
@@ -65,9 +72,11 @@ pub const LOWER_LIT: BodyPass = BodyPass {
 /// `ownership.mark_destroyed`, and `consume.var`; each `pointer.take` and `pointer.destroy`
 /// becomes the load upstream's `LowerLIT` leaves
 /// ([`lower_pointer_consumes`]), and each scalar's truth test the
-/// `__bool__` body it stands for ([`lower_scalar_truth`]). The erased loan and interior markers' registers lose their types and
-/// spans, and registers are not renumbered. Returns whether any
-/// instruction was erased or lowered.
+/// `__bool__` body it stands for ([`lower_scalar_truth`]), and each
+/// `lit.ref.pack.create` a `struct.create` ([`lower_ref_packs`]). The
+/// erased loan and interior markers' registers lose their types and spans,
+/// and registers are not renumbered. Returns whether any instruction was
+/// erased or lowered.
 pub fn lower_lit(_name: &str, function: &mut MirFunction, declarations: &MirDeclarations) -> bool {
     let mut erased_markers = HashSet::new();
     let erased = erase_markers(&mut function.body, &mut erased_markers);
@@ -93,7 +102,8 @@ pub fn lower_lit(_name: &str, function: &mut MirFunction, declarations: &MirDecl
         },
     );
     let tested = lower_scalar_truth(function);
-    erased > 0 || lowered > 0 || tested > 0
+    let packs = lower_ref_packs(&mut function.body);
+    erased > 0 || lowered > 0 || tested > 0 || packs > 0
 }
 
 /// Erase the lifetime-only markers of `block` and its regions, adding
@@ -119,4 +129,24 @@ fn erase_markers(block: &mut MirBlock, erased_markers: &mut HashSet<u32>) -> usi
         .map(|region| erase_markers(region, erased_markers))
         .sum();
     before - block.instrs.len() + nested
+}
+
+/// Make each `lit.ref.pack.create` of `block` and its regions the
+/// `struct.create` of its element references, and return how many were.
+fn lower_ref_packs(block: &mut MirBlock) -> usize {
+    let mut lowered = 0;
+    for instruction in &mut block.instrs {
+        if let MirInstr::MakeRefPack { dest, elems } = instruction {
+            *instruction = MirInstr::MakeStruct {
+                dest: *dest,
+                fields: std::mem::take(elems),
+            };
+            lowered += 1;
+        }
+        lowered += instruction_regions_mut(instruction)
+            .into_iter()
+            .map(lower_ref_packs)
+            .sum::<usize>();
+    }
+    lowered
 }

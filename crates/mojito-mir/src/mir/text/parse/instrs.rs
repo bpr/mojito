@@ -888,6 +888,11 @@ impl Decoder {
                 dest: self.req(value, fields, "dest", Self::reg)?,
                 value: self.req(value, fields, "value", Self::reg)?,
             }),
+            "struct.extract" => Some(MirInstr::StructExtract {
+                dest: self.req(value, fields, "dest", Self::reg)?,
+                base: self.req(value, fields, "base", Self::reg)?,
+                index: self.req(value, fields, "index", Self::constant)?,
+            }),
             "array.get" => Some(MirInstr::ArrayGet {
                 dest: self.req(value, fields, "dest", Self::reg)?,
                 array: self.req(value, fields, "array", Self::reg)?,

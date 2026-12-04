@@ -1463,6 +1463,14 @@ fn instruction_value(instruction: &MirInstr) -> String {
             tag,
             &[("dest", reg_value(*dest)), ("value", reg_value(*value))],
         ),
+        MirInstr::StructExtract { dest, base, index } => record(
+            tag,
+            &[
+                ("dest", reg_value(*dest)),
+                ("base", reg_value(*base)),
+                ("index", const_value(index)),
+            ],
+        ),
         MirInstr::ArrayGet { dest, array, index } => record(
             tag,
             &[

@@ -1326,14 +1326,6 @@ impl VmBackend {
                         )?;
                         items[index].clone()
                     }
-                    (
-                        MirIntrinsicSubscript::TupleStorage
-                        | MirIntrinsicSubscript::VariadicStorage,
-                        value,
-                    ) => {
-                        let idx = self.normalize_index(prog, &index_operand)?;
-                        index_value(&value, idx)?
-                    }
                     (kind, value) => {
                         return Err(RuntimeError::TypeError(format!(
                             "vm: intrinsic {kind:?} cannot index {}",
@@ -1366,9 +1358,27 @@ impl VmBackend {
                 };
                 regs[dest.0 as usize] = Value::Tuple(items);
             }
-            MirInstr::MakeArray { dest, elems } | MirInstr::MakeRefPack { dest, elems } => {
+            MirInstr::MakeArray { dest, elems } => {
                 regs[dest.0 as usize] =
                     Value::Tuple(elems.iter().map(|r| regs[r.0 as usize].clone()).collect());
+            }
+            MirInstr::MakeRefPack { .. } => {
+                return Err(RuntimeError::Unsupported(
+                    "vm: concrete MIR holds a lit.ref.pack.create, which lower-lit makes a \
+                     struct.create"
+                        .to_string(),
+                ));
+            }
+            MirInstr::StructExtract { dest, base, index } => {
+                let element = array_index(index)
+                    .and_then(|index| match &regs[base.0 as usize] {
+                        Value::Tuple(elements) => elements.get(index).cloned(),
+                        _ => None,
+                    })
+                    .ok_or_else(|| {
+                        RuntimeError::TypeError(format!("struct.extract of element {index:?}"))
+                    })?;
+                regs[dest.0 as usize] = element;
             }
             MirInstr::ArrayRepeat { dest, value } => {
                 let size = match prog.mir.functions[function]
@@ -1435,6 +1445,14 @@ impl VmBackend {
             }
             MirInstr::MakeStruct { dest, fields } => {
                 let dest_ty = prog.mir.functions[function].1.reg_types.get(&dest.0);
+                // A literal struct is its elements, as a `!pop.array` is.
+                if dest_ty.is_some_and(|ty| {
+                    matches!(ty.kind(), TyKind::Tuple(_) | TyKind::LitRefPack { .. })
+                }) {
+                    regs[dest.0 as usize] =
+                        Value::Tuple(fields.iter().map(|r| regs[r.0 as usize].clone()).collect());
+                    return Ok(());
+                }
                 let name = dest_ty
                     .and_then(|ty| super::simd_instance(&prog.structs, ty))
                     .map(|(name, _)| name)

@@ -1366,10 +1366,111 @@ mod tests {
         assert!(refused(&found), "{found:?}");
     }
 
-    /// An instance holds no subscript naming its accessor: elaboration
-    /// names each as the `call` of the accessor, the receiver its operand
-    /// 0, as upstream's subscript is a `kgen.call`. A storage read names
-    /// none and stays pending (R2832).
+    /// The findings of a body building the literal struct `literal` from
+    /// `fields` and reading its element `index` into a register of type
+    /// `element`, each operand typed by `field_types`, that mention
+    /// `struct.create` or `struct.extract`.
+    fn literal_struct_findings(
+        literal: Ty,
+        field_types: &[Ty],
+        index: i64,
+        element: Ty,
+    ) -> Vec<String> {
+        let fields: Vec<Reg> = (2..).map(Reg).take(field_types.len()).collect();
+        let mut function = function_with(
+            MirInstr::MakeStruct {
+                dest: Reg(0),
+                fields: fields.clone(),
+            },
+            literal,
+        );
+        function.body.instrs.push(MirInstr::StructExtract {
+            dest: Reg(1),
+            base: Reg(0),
+            index: crate::mir::Const::Int(index),
+        });
+        function.reg_types.insert(1, element);
+        for (field, ty) in fields.iter().zip(field_types) {
+            function.reg_types.insert(field.0, ty.clone());
+        }
+        function.n_regs = 2 + u32::try_from(field_types.len()).expect("few fields");
+        crate::mir::verify::verify_function_in("f", &function, &MirDeclarations::default())
+            .into_iter()
+            .filter(|finding| {
+                finding.contains("struct.create") || finding.contains("struct.extract")
+            })
+            .collect()
+    }
+
+    /// `struct.create` builds a literal struct and `struct.extract` reads
+    /// its element at a closed index, upstream's `kgen.struct.create` and
+    /// `kgen.struct.extract`: a `!lit.ref.pack` is the struct of its
+    /// element references.
+    #[test]
+    fn literal_struct_ops_type_their_elements() {
+        let pack: Ty = TyKind::LitRefPack {
+            elements: vec![Ty::int(), Ty::bool()],
+            origin: Origin::Untracked { mutable: true },
+            mutability: Mutability::Mutable,
+        }
+        .into();
+        let ref_bool: Ty = TyKind::Ref(RefTy {
+            referent: Ty::bool(),
+            origin: Origin::Untracked { mutable: true },
+            mutability: Mutability::Mutable,
+            address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
+        })
+        .into();
+        let references = [ref_int(), ref_bool.clone()];
+        let found = literal_struct_findings(pack.clone(), &references, 1, ref_bool.clone());
+        assert!(found.is_empty(), "{found:?}");
+        let found = literal_struct_findings(pack.clone(), &references, 2, ref_bool.clone());
+        assert!(
+            found
+                .iter()
+                .any(|finding| finding.contains("struct.extract index 2 is out of bounds")),
+            "{found:?}"
+        );
+        let found = literal_struct_findings(pack.clone(), &references, 0, ref_bool);
+        assert!(
+            found
+                .iter()
+                .any(|finding| finding.contains("struct.extract result has type")),
+            "{found:?}"
+        );
+        let found = literal_struct_findings(pack, &[Ty::int(), Ty::bool()], 0, ref_int());
+        assert!(
+            found
+                .iter()
+                .any(|finding| finding
+                    .contains("struct.create operand 0 has type Int, not a reference")),
+            "{found:?}"
+        );
+        let tuple: Ty = TyKind::Tuple(vec![Ty::int(), Ty::bool()]).into();
+        let found = literal_struct_findings(tuple.clone(), &[Ty::int(), Ty::bool()], 1, Ty::bool());
+        assert!(found.is_empty(), "{found:?}");
+        let found = literal_struct_findings(tuple, &[Ty::int()], 0, Ty::int());
+        assert!(
+            found
+                .iter()
+                .any(|finding| finding.contains("struct.create passes 1 operands for 2 elements")),
+            "{found:?}"
+        );
+        let found = literal_struct_findings(Ty::int(), &[], 0, Ty::int());
+        assert!(
+            found
+                .iter()
+                .any(|finding| finding
+                    .contains("struct.extract operand Int is not a literal struct")),
+            "{found:?}"
+        );
+    }
+
+    /// An instance holds no subscript: elaboration names each as the
+    /// `call` of the accessor, the receiver its operand 0, as upstream's
+    /// subscript is a `kgen.call`, and a literal struct's element read is
+    /// `struct.extract`, so a storage read naming no accessor is no op of
+    /// the core.
     #[test]
     fn concrete_rejects_a_subscript_call() {
         use super::super::scope::tests::subscript;
@@ -1390,9 +1491,8 @@ mod tests {
         };
         let found = concrete_findings_of(storage);
         assert!(
-            !found
-                .iter()
-                .any(|finding| finding.contains("keeps the subscript")),
+            found.iter().any(|finding| finding
+                .contains("keeps `index.get`, which is neither a core op nor a pending one")),
             "{found:?}"
         );
     }

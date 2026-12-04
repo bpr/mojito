@@ -1,0 +1,29 @@
+  functions: [
+      fn {
+        name: second,
+        registers: 5,
+        vars: 2,
+        var_names: [a, b],
+        params: 2,
+        param_types: [Int, Bool],
+        owned_params: [false, false],
+        deinit_params: [false, false],
+        ref_params: [false, false],
+        returns_reference: false,
+        var_types: [var_type { var: $v0, type: Int }, var_type { var: $v1, type: Bool }],
+        return_type: present(Bool),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r1, type: ref { referent: Bool, origin: origin_untracked { mutable: false }, mutability: immutable } }, reg_type { reg: %r4, type: Bool }],
+        locations: [reg_loc { reg: %r0, location: absent }, reg_loc { reg: %r1, location: absent }, reg_loc { reg: %r2, location: absent }, reg_loc { reg: %r3, location: absent }, reg_loc { reg: %r4, location: absent }],
+        blocks: [
+          bb0 {
+            instructions: [
+              ref.make { dest: %r1, place: place { root: $v1, root_type: present(Bool), projections: [], type: present(Bool), through: absent } },
+              ref.read { dest: %r4, reference: %r1 }
+            ],
+            terminator: return { value: present(%r4) }
+          }
+        ]
+      }
+  ]

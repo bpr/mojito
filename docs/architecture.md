@@ -1558,10 +1558,11 @@ declares as upstream does: a `kgen.struct.load_indirect`,
 pack's references to the `!kgen.struct` of `!kgen.pointer`s it lowers to,
 typed through the `variadic_ptr_map` and `variadic_ptrremove_map` parameter
 expressions; the elaborator discharges the `rebind` (`types_agree`) and
-expands the load into one `index{TupleStorage}`, `pointer.convert`, and
-`ref.read` per element and their `tuple.make`, and `canonicalize` folds an
-extract of a `lit.ref.pack.create`, or of a copy of it, to the element's
-reference, so the post-elaboration pipeline promotes a constant operand to
+expands the load into one `struct.extract`, `pointer.convert`, and
+`ref.read` per element and their `tuple.make`, and `canonicalize` folds a
+`struct.extract` of a literal struct's `struct.create` (which `lower-lit`
+makes of a `lit.ref.pack.create`), or of a copy of a pack's, to the
+element's operand, as upstream's `StructExtractOp::fold` does, so the post-elaboration pipeline promotes a constant operand to
 the `immarg` the intrinsic needs; a loaded struct passed straight from a
 call, which no collector slot holds, is read element by element out of its
 register, `spread_register_elements`); a spread `inline-parametric` leaves in an
@@ -3008,7 +3009,9 @@ argument for is read off the operands), or a homogeneous collector's
 operand's position (`mir/call_defaults.rs`'s private `build_collector`).
 The `VariadicPack` is built as upstream's call builds it
 (`mir::variadics::build_variadic_pack`): a reference per element, their
-`!lit.ref.pack` (`lit.ref.pack.create`, `MirInstr::MakeRefPack`), and the
+`!lit.ref.pack` (`lit.ref.pack.create`, `MirInstr::MakeRefPack`, which
+`lower-lit` makes the `struct.create` of the references, as `LowerLIT`
+makes it a `kgen.struct.create` of pointers), and the
 `struct.create` of the pack over it, standing for the inlined
 `VariadicPack.__init__`, whose type is
 `mojito_types::types::bound_variadic_pack_type` (the pack's list of
@@ -7810,7 +7813,8 @@ current Mojo:
   operand (`lower_setup_operand`'s `bound` is false), and a display inside a
   nested call keep their natural types and are built where written.
 - An element read out of pack storage (an intrinsic `TupleStorage` or
-  `VariadicStorage` `Index` with a retained base place) is the same shallow
+  `VariadicStorage` `Index` with a retained base place; a literal struct's
+  `struct.extract` reads a value and retains nothing) is the same shallow
   read: an aggregate element retains the pack through every consumer of the
   register, a scalar one through the single consuming instruction.
 - A consuming parameter (`var`, `deinit`, receiver or not) is a drop root of
@@ -9532,8 +9536,8 @@ type, with `LowerKGENToLLVM`'s "failed to convert func signature" and
 "failed to convert call result type"; a function only an elaborator
 request reaches is gone by then. The index reaches the call as an
 element of the intrinsic's loaded pack, so it folds only because
-`canonicalize` forwards the `lit.ref.pack.create` element reference the
-loaded pack reads, `sroa` splits the `VariadicPack`, `mem-2-reg` promotes
+`canonicalize` forwards the element reference the loaded pack's
+`struct.extract` reads out of the reference pack's `struct.create`, `sroa` splits the `VariadicPack`, `mem-2-reg` promotes
 its reference pack (a slot whose stored value differs from its type only
 in that pack's erased origin) and then the element's slot, and `sccp` folds
 `Int64(n)`, or `is.fpclass`'s class test `a | b` over two typed `comptime`
@@ -9876,9 +9880,11 @@ effects (`Effects`: pure, `READS`, `WRITES`, `MAY_TRAP`, `CALLS`, by an
 (`Typing`).
 
 `PENDING_OPS` lists what concrete MIR still carries though upstream's does
-not: whole ops (`call.method`, `index.*`, `tuple.make`,
-`lit.ref.pack.create`, `iter.*`, `uninit.*`) and meanings of core ops (an `index.get`
-naming no accessor). Each row names the roadmap entry that removes it.
+not: today only `tuple.make`, the owned heterogeneous collector. Each row
+names the roadmap entry that removes it. A literal struct's element read is
+the core `struct.extract` (upstream's `kgen.struct.extract`) and its
+construction `struct.create`, so `lit.ref.pack.create` and a storage
+`index.get` are in neither list.
 No drop is either: the elaborator writes every drop as its parts'
 destructor calls (`mir::expand_by_type_drops`).
 

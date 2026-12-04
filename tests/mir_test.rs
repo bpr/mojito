@@ -6138,11 +6138,19 @@ fn pack_element_read_argument_retains_its_place() {
     );
     // `print`'s read pack `*values: *Ts` is upstream's `VariadicPack` over
     // its arguments' references: the element refers to the slot where it
-    // lies.
+    // lies. `lower-lit` makes the pack's `lit.ref.pack.create` the
+    // `struct.create` of those references.
     let elements = instructions
         .iter()
         .find_map(|instruction| match instruction {
-            MirInstr::MakeRefPack { elems, .. } => Some(elems.clone()),
+            MirInstr::MakeStruct { dest, fields }
+                if matches!(
+                    build.reg_types.get(&dest.0).map(Ty::kind),
+                    Some(TyKind::LitRefPack { .. })
+                ) =>
+            {
+                Some(fields.clone())
+            }
             _ => None,
         })
         .expect("print's reference pack");

@@ -3,7 +3,8 @@
 **Status:** plan recorded 2026-11-29 at `403f3f4a9`. G1 (R2724) landed
 2026-12-03: `mir/core.rs` holds the core and pending tables, and concrete
 verification refuses an op in neither. Its census found two more non-core
-ops in concrete MIR, then pending: `lit.ref.pack.create` (G8, R2832) and
+ops in concrete MIR, then pending: `lit.ref.pack.create` (G8, R2832,
+landed 2026-12-03: `lower-lit` makes it a `struct.create`) and
 `consume.var` (R2830, landed 2026-12-03: `lower-lit` erases it). G2 through G7 (R2725–R2730) have landed, and G8
 (R2731) in part, and G9 (R2732), G10 (R2733), and G11 (R2734). The
 remaining tasks are on
@@ -359,6 +360,20 @@ only as a storage read naming no accessor (`Meaning::Storage`). The VM's
 `Tuple`-typed owned collectors, and no `VariadicStorage` read. The pack
 and its reads are R2832; `tuple.make` goes with the owned collector
 (R2197). The design below is the original slice.
+
+R2832 landed the pack half on 2026-12-03. MIR gained `struct.extract`
+(`MirInstr::StructExtract`), upstream's `kgen.struct.extract`, a literal
+struct's element at a constant `index` attribute that the elaborator
+closes as it closes `array.get`'s. MIR lowering emits it for both
+`kgen.struct.extract` and `lit.ref.pack.extract`, since the checker
+records the two as one op, and `mono/spread.rs` emits it for a spread
+pack's elements. `struct.create` builds a literal struct too: a `Tuple`
+from its elements, a `!lit.ref.pack` from its element references. That
+is how `lower-lit` lowers `lit.ref.pack.create`. `canonicalize` folds an
+extract of a create. The pending `index.get` and `lit.ref.pack.create`
+rows are gone, along with the VM's storage `index_value` arm and Pliron's
+`lower/subscripts.rs`. Concrete verification now refuses any storage
+`index.get` that remains.
 
 - In concrete MIR:
   - `index.get` with a call, `index.multi`, and `index.multi_set` become

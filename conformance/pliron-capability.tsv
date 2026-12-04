@@ -42,17 +42,18 @@ instruction	call.method	partial	positional and keyword contracts on compiled tar
 instruction	pointer.take	unsupported	`lower-lit` makes it a `ref.read` through an untracked `!lit.ref`; one that survives rejects
 instruction	pointer.destroy	unsupported	`lower-lit` makes it a `ref.read` and its destructor's call; one that survives rejects
 instruction	field.get	partial	layoutable base aggregates
-instruction	index.get	partial	nominal `__getitem__` dispatch (value, reference, and raising-reference results) plus the `pointer` and constant-index pack-storage intrinsics; runtime pack indexes reject until the packs slice
+instruction	index.get	unsupported	elaboration names every subscript as the call of its accessor, and a literal struct's element read is `struct.extract`; one that survives rejects
 instruction	index.multi	supported	variadic `__getitem__` dispatch with index actuals, a slice literal's constructed value among them, positional or keyword
 instruction	index.multi_set	supported	`__setitem__` dispatch with the keyword or trailing-positional value slot and `mut self` write-back
 instruction	place.store	supported	whole-variable stores set the initialization flag
 instruction	place.store_ref	supported	stores the reference handle
 instruction	place.load	partial	layoutable, typed places
 instruction	tuple.make	supported	typed element lists; variadic call sites build packs by relocation
-instruction	struct.create	supported	the struct's storage built from its field values
+instruction	struct.create	supported	the struct's storage built from its field values; a literal struct's from its elements, a `!lit.ref.pack`'s one address per element, the `!kgen.struct` of pointers upstream lowers it to
 instruction	array.create	supported	the `!pop.array` storage built from its element values
-instruction	lit.ref.pack.create	supported	fresh storage of one address per element, the `!kgen.struct` of pointers upstream lowers a `!lit.ref.pack` to
+instruction	lit.ref.pack.create	unsupported	lower-lit makes it a `struct.create`; one that survives rejects
 instruction	kgen.struct.load_indirect	unsupported	the elaborator spreads every pack load; one that survives rejects
+instruction	struct.extract	partial	a closed constant index (the elaborator closes a parametric one), the element read at its composed offset; an unclosed index rejects
 instruction	array.repeat	supported	fresh `!pop.array` storage holding the value at every element's stride
 instruction	array.get	partial	a closed constant index (the elaborator closes a parametric one), the element read at its stride; an unclosed index rejects
 instruction	array.replace	partial	a closed constant index, a fresh copy of the storage with the element stored at its stride; an unclosed index rejects

@@ -53,7 +53,7 @@ use mojito_mir::mir::{
 };
 use mojito_types::origin::{CaptureAccess, OriginSeg};
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{Ty, has_host_scalar_value};
+use mojito_types::types::{Ty, TyKind, has_host_scalar_value};
 use std::collections::{HashMap, HashSet};
 
 /// The pass, under MLIR's flag spelling.
@@ -279,7 +279,7 @@ fn forward_copies(function: &mut MirFunction, declarations: &MirDeclarations) ->
     let mut closures = HashSet::new();
     let mut creates = HashMap::new();
     let mut extracts = HashMap::new();
-    let mut reference_packs = HashMap::new();
+    let mut literal_creates = HashMap::new();
     let mut host_comparisons = HashSet::new();
     visit_blocks(blocks, &mut |block| {
         for instruction in &block.instrs {
@@ -306,22 +306,30 @@ fn forward_copies(function: &mut MirFunction, declarations: &MirDeclarations) ->
                 MirInstr::MakeClosure { dest, .. } => {
                     closures.insert(dest.0);
                 }
+                MirInstr::MakeStruct { dest, fields }
+                    if reg_types.get(&dest.0).is_some_and(|ty| {
+                        mojito_types::types::literal_struct_elements(ty).is_some()
+                    }) =>
+                {
+                    literal_creates.insert(dest.0, fields.clone());
+                }
                 MirInstr::MakeStruct { dest, fields } => {
                     creates.insert(dest.0, fields.clone());
                 }
                 MirInstr::GetField { dest, base, field } => {
                     extracts.insert(dest.0, (*base, field.clone()));
                 }
-                MirInstr::MakeRefPack { dest, elems } => {
-                    reference_packs.insert(dest.0, elems.clone());
-                }
                 // A copy of a reference pack, or of the `!kgen.struct` of
                 // pointers it lowers to (`get_as_kgen_pack`), holds its
                 // references.
                 MirInstr::CopyValue { dest, value, .. }
-                    if let Some(elems) = reference_packs.get(&value.0).cloned() =>
+                    if let Some(elems) = literal_creates.get(&value.0).cloned()
+                        && reg_types.get(&value.0).is_some_and(|ty| {
+                            matches!(ty.kind(), TyKind::LitRefPack { .. })
+                                || mojito_types::types::pointer_struct_pointees(ty).is_some()
+                        }) =>
                 {
-                    reference_packs.insert(dest.0, elems);
+                    literal_creates.insert(dest.0, elems);
                 }
                 _ => {}
             }
@@ -333,19 +341,13 @@ fn forward_copies(function: &mut MirFunction, declarations: &MirDeclarations) ->
         creates,
         extracts,
     };
-    // An element read out of a `lit.ref.pack.create`, or a copy of it, at a
-    // constant index is that element's reference: upstream's
-    // `lit.ref.pack.extract` fold.
-    let extracted_reference = |instruction: &MirInstr| match instruction {
-        MirInstr::Index {
-            base,
-            index,
-            call: None,
-            intrinsic: Some(mojito_mir::mir::MirIntrinsicSubscript::TupleStorage),
-            ..
-        } => {
-            let at = usize::try_from(constant(*index)?.index_attribute()?).ok()?;
-            reference_packs.get(&base.0)?.get(at).copied()
+    // An element read out of a literal struct's `struct.create`, or out of
+    // a copy of a reference pack's, at a closed index is that element's
+    // operand: upstream's `StructExtractOp::fold`.
+    let extracted_element = |instruction: &MirInstr| match instruction {
+        MirInstr::StructExtract { base, index, .. } => {
+            let at = usize::try_from(index.index_attribute()?).ok()?;
+            literal_creates.get(&base.0)?.get(at).copied()
         }
         _ => None,
     };
@@ -409,7 +411,7 @@ fn forward_copies(function: &mut MirFunction, declarations: &MirDeclarations) ->
                     .forwarded_operand(&constant, reg_types, declarations)
                     .or_else(|| copied_closure(instruction))
                     .or_else(|| structs.extracted(instruction))
-                    .or_else(|| extracted_reference(instruction)),
+                    .or_else(|| extracted_element(instruction)),
                 results.as_slice(),
             ) {
                 folds.insert(dest.0, operand);

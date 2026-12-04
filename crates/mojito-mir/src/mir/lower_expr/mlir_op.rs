@@ -57,7 +57,7 @@ impl<'a> Flatten<'a> {
             } => self.lower_llvm_intrinsic(node, (intrinsic, has_side_effect, *spread), args),
             MlirOpKind::ExternalCall { symbol } => self.lower_external_call(node, symbol, args),
             MlirOpKind::StructExtract { index } => {
-                self.lower_kgen_struct_extract(node, index.clone(), args)
+                self.lower_kgen_struct_extract(node, index, args)
             }
             MlirOpKind::StructLoadIndirect => self.lower_kgen_load_indirect(node, args),
             MlirOpKind::SourceLoc { inline_count } => {
@@ -469,29 +469,27 @@ impl<'a> Flatten<'a> {
     }
 
     /// Lower the checked `kgen.struct.extract` `call` of element `index` of
-    /// its one operand, a literal struct held as compiler-private tuple
-    /// storage, to that storage's element read at the index's constant (a
-    /// template's parameter constant, which the elaborator closes).
+    /// its one operand, a literal struct (a `!lit.ref.pack`'s, for upstream's
+    /// `lit.ref.pack.extract`, which `LowerLIT` makes this op), to
+    /// `struct.extract`. A closed index is a value constant; a template's
+    /// stays a parameter constant the elaborator closes.
     fn lower_kgen_struct_extract(
         &mut self,
         call: Node<'a>,
-        index: ParamExpr,
+        index: &ParamExpr,
         args: &[Node<'a>],
     ) -> Reg {
         let [operand] = args else {
             unreachable!("a checked `kgen.struct.extract` has one operand")
         };
         let base = self.expr(*operand);
-        let index = self.param_value_register_at(call.location(), Some(Ty::int()), index);
+        let index = index.as_constant().map_or_else(
+            || Const::Param(index.clone()),
+            |closed| Const::Value(closed.clone()),
+        );
         let ty = call.ty().expect("a checked `__mlir_op` has a type");
         let dest = self.fresh_typed(call.location(), None, ty);
-        self.emit(MirInstr::Index {
-            dest,
-            base,
-            index,
-            call: None,
-            intrinsic: Some(MirIntrinsicSubscript::TupleStorage),
-        });
+        self.emit(MirInstr::StructExtract { dest, base, index });
         dest
     }
 

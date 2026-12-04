@@ -464,27 +464,92 @@ impl FnLowering<'_> {
         Ok(())
     }
 
-    /// `lit.ref.pack.create`: fresh storage holding one address per
-    /// element, the `!kgen.struct` of pointers upstream lowers a
-    /// `!lit.ref.pack` to.
-    pub(super) fn lower_ref_pack_create(
+    /// `struct.create` of a literal struct: fresh storage holding each of
+    /// `elements` at its composed offset. A `!lit.ref.pack`'s elements are
+    /// its references, one address each, the `!kgen.struct` of pointers
+    /// upstream lowers it to.
+    pub(super) fn lower_literal_struct_create(
         &mut self,
         ctx: &mut Context,
         dest: Reg,
-        elems: &[Reg],
+        elements: &[Ty],
+        fields: &[Reg],
     ) -> Result<(), PlironError> {
-        let Some(TyKind::LitRefPack {
-            elements,
-            origin,
-            mutability,
-        }) = self.func.reg_types.get(&dest.0).map(Ty::kind)
-        else {
-            return Err(self.unsupported_reg("untyped reference pack".into(), dest));
-        };
-        let pointers = ref_pack_pointers(elements, origin, mutability.clone());
-        let storage = self.collect_pack_elements(ctx, &pointers, elems, dest)?;
+        let storage = self.collect_pack_elements(ctx, elements, fields, dest)?;
         self.reg_values.insert(dest.0, storage);
         Ok(())
+    }
+
+    /// `struct.extract`: element `index` of the literal struct `base`'s
+    /// storage, read at its composed offset.
+    pub(super) fn lower_struct_extract(
+        &mut self,
+        ctx: &mut Context,
+        dest: Reg,
+        base: Reg,
+        index: &Const,
+    ) -> Result<(), PlironError> {
+        let Some(elements) = self
+            .func
+            .reg_types
+            .get(&base.0)
+            .and_then(mojito_types::types::literal_struct_elements)
+        else {
+            return Err(self.unsupported_reg("struct.extract of no literal struct".into(), dest));
+        };
+        let element = usize::try_from(self.array_index(index, dest)?)
+            .ok()
+            .filter(|element| *element < elements.len())
+            .ok_or_else(|| self.unsupported_reg(format!("the struct element `{index:?}`"), dest))?;
+        let composed = self.struct_layout_of(&elements, dest)?;
+        let base_ptr = self.reg_ptr(ctx, base)?;
+        let offset = composed.offsets[element];
+        let address = if offset == 0 {
+            base_ptr
+        } else {
+            self.gep_byte(ctx, base_ptr, offset, dest)
+        };
+        self.load_from(ctx, address, &elements[element], dest)
+    }
+
+    /// The element a constant pack index selects, when it is in `0..len`.
+    pub(super) fn constant_pack_index(&self, index: Reg, len: usize) -> Option<usize> {
+        let value = match self.register_literal(index) {
+            Some(ExactNum::Int(literal)) => literal.to_i64(),
+            _ => self.int_consts.get(&index.0).copied(),
+        }?;
+        usize::try_from(value).ok().filter(|value| *value < len)
+    }
+
+    pub(super) fn emit_index_guard(
+        &mut self,
+        ctx: &mut Context,
+        index: Reg,
+        width: usize,
+        dest: Reg,
+    ) -> Result<(), PlironError> {
+        let value = self.reg_value(ctx, index, ScalarTy::Int)?;
+        let limit = self.int_constant(ctx, width as i64);
+        self.emit_bound_guard(ctx, value, limit, dest)
+    }
+
+    /// Trap unless `0 <= index < limit` (one unsigned compare): the VM's
+    /// `bounds_check`.
+    pub(super) fn emit_bound_guard(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        limit: Value,
+        dest: Reg,
+    ) -> Result<(), PlironError> {
+        let invalid = ICmpOp::new(ctx, ICmpPredicateAttr::UGE, value, limit);
+        self.append(ctx, invalid.get_operation(), Some(dest));
+        self.emit_trap_guard(
+            ctx,
+            invalid.get_result(ctx),
+            TrapCategory::UnhandledError,
+            dest,
+        )
     }
 
     /// `array.repeat`: fresh `!pop.array` storage holding `value` at every
@@ -696,56 +761,6 @@ impl FnLowering<'_> {
         self.append(ctx, address.get_operation(), Some(dest));
         address.get_result(ctx)
     }
-
-    /// Define `dest` as a zeroed value of its register type, for a read on
-    /// a path that never completes (an empty pack's element).
-    pub(super) fn define_zeroed(
-        &mut self,
-        ctx: &mut Context,
-        dest: Reg,
-    ) -> Result<(), PlironError> {
-        let int = Ty::int();
-        match lower_ty(
-            self.name,
-            self.func.reg_types.get(&dest.0).unwrap_or(&int),
-            &self.layout,
-            self.mir_declarations,
-            self.reg_span(dest),
-        )? {
-            LowerTy::Scalar(_) => {
-                let zero = self.int_constant(ctx, 0);
-                self.reg_values.insert(dest.0, zero);
-            }
-            LowerTy::Aggregate { layout, .. } => {
-                let storage = self.entry_alloca(ctx, layout.size, layout.align);
-                self.reg_values.insert(dest.0, storage);
-            }
-            LowerTy::ZeroSized => {
-                self.erased.insert(dest.0);
-            }
-        }
-        Ok(())
-    }
-}
-
-/// The element addresses a reference pack over `elements` holds, each a
-/// `!lit.ref` under the pack's `origin` and `mutability`.
-pub(super) fn ref_pack_pointers(
-    elements: &[Ty],
-    origin: &mojito_types::origin::Origin,
-    mutability: mojito_types::origin::Mutability,
-) -> Vec<Ty> {
-    elements
-        .iter()
-        .map(|element| {
-            Ty::lit_ref(mojito_types::origin::RefTy {
-                referent: element.clone(),
-                origin: origin.clone(),
-                mutability: mutability.clone(),
-                address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
-            })
-        })
-        .collect()
 }
 
 /// Whether a recorded loan-place projection and a later use's projection

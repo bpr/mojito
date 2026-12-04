@@ -2013,21 +2013,6 @@ fn get_field(base: &Value, field: &str) -> Result<Value, RuntimeError> {
     }
 }
 
-/// Index internal tuple-pack storage. Nominal collections route through
-/// their checked `__getitem__` implementation before reaching here.
-fn index_value(base: &Value, idx: i64) -> Result<Value, RuntimeError> {
-    match base {
-        Value::Tuple(items) => {
-            let i = crate::runtime::bounds_check(idx, items.len(), "tuple index")?;
-            Ok(items[i].clone())
-        }
-        other => Err(RuntimeError::TypeError(format!(
-            "cannot index {}",
-            crate::runtime::type_name(other)
-        ))),
-    }
-}
-
 /// Whether a branch condition register holds `True`.
 fn is_true(v: &Value) -> bool {
     matches!(v, Value::Bool(true))

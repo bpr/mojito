@@ -1499,6 +1499,11 @@ fn instruction_families_reprint_byte_identically() {
             array: Reg(26),
             index: Const::Value(mojito_types::ct::CtValue::Index(1)),
         },
+        MirInstr::StructExtract {
+            dest: Reg(1),
+            base: Reg(26),
+            index: Const::Int(1),
+        },
         MirInstr::ArrayReplace {
             dest: Reg(26),
             array: Reg(26),

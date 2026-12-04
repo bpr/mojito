@@ -248,8 +248,8 @@ pub const INSTR_CAPABILITIES: &[(&str, CapabilityStatus, &str)] = &[
     ),
     (
         "index.get",
-        CapabilityStatus::Partial,
-        "nominal `__getitem__` dispatch (value, reference, and raising-reference results) plus the `pointer` and constant-index pack-storage intrinsics; runtime pack indexes reject until the packs slice",
+        CapabilityStatus::Unsupported,
+        "elaboration names every subscript as the call of its accessor, and a literal struct's element read is `struct.extract`; one that survives rejects",
     ),
     (
         "index.multi",
@@ -284,7 +284,7 @@ pub const INSTR_CAPABILITIES: &[(&str, CapabilityStatus, &str)] = &[
     (
         "struct.create",
         CapabilityStatus::Supported,
-        "the struct's storage built from its field values",
+        "the struct's storage built from its field values; a literal struct's from its elements, a `!lit.ref.pack`'s one address per element, the `!kgen.struct` of pointers upstream lowers it to",
     ),
     (
         "array.create",
@@ -293,13 +293,18 @@ pub const INSTR_CAPABILITIES: &[(&str, CapabilityStatus, &str)] = &[
     ),
     (
         "lit.ref.pack.create",
-        CapabilityStatus::Supported,
-        "fresh storage of one address per element, the `!kgen.struct` of pointers upstream lowers a `!lit.ref.pack` to",
+        CapabilityStatus::Unsupported,
+        "lower-lit makes it a `struct.create`; one that survives rejects",
     ),
     (
         "kgen.struct.load_indirect",
         CapabilityStatus::Unsupported,
         "the elaborator spreads every pack load; one that survives rejects",
+    ),
+    (
+        "struct.extract",
+        CapabilityStatus::Partial,
+        "a closed constant index (the elaborator closes a parametric one), the element read at its composed offset; an unclosed index rejects",
     ),
     (
         "array.repeat",

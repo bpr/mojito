@@ -501,6 +501,7 @@ pub(super) fn interior_reference_uses(
         | MirInstr::MakeStruct { .. }
         | MirInstr::MakeArray { .. }
         | MirInstr::LoadIndirect { .. }
+        | MirInstr::StructExtract { .. }
         | MirInstr::ArrayRepeat { .. }
         | MirInstr::ArrayGet { .. }
         | MirInstr::ArrayReplace { .. }
