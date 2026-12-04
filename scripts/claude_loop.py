@@ -405,10 +405,12 @@ def run_claude(args, task: Task, model: str, label: str, prompt: str,
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
     log_path = LOG_DIR / f"{stamp}-{task.id}-{task.slug}.jsonl"
+    # The prompt goes on stdin, not argv: it names `scripts/smoke` and
+    # `scripts/focused`, so a session cleaning up with `pkill -f` or
+    # `ps | grep | xargs kill` on those names would otherwise kill itself.
     cmd = [
         args.claude,
         "-p",
-        prompt,
         "--model",
         model,
         "--permission-mode",
@@ -442,10 +444,12 @@ def run_claude(args, task: Task, model: str, label: str, prompt: str,
 
     began = time.monotonic()
     with log_path.with_suffix(".stderr").open("w") as err, subprocess.Popen(
-        cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=err, stdin=subprocess.DEVNULL, text=True
+        cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=err, stdin=subprocess.PIPE, text=True
     ) as proc:
         reader = threading.Thread(target=drain, args=(proc.stdout,), daemon=True)
         reader.start()
+        proc.stdin.write(prompt)
+        proc.stdin.close()
         while True:
             show_progress(task, label, time.monotonic() - began)
             try:
