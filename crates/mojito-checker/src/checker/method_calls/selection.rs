@@ -167,7 +167,7 @@ impl Checker {
                         .params
                         .iter()
                         .position(|candidate| candidate.id() == binder.id())
-                    && arguments[slot].leaves_open(binder)
+                    && arguments[slot].is_unsolved()
                 {
                     arguments[slot] =
                         TyArg::expr(self.origin_mutability_slot(binder, &bound, None));

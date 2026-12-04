@@ -451,9 +451,9 @@ impl Checker {
     /// mutability. A mutability the caller's own `mut=` binder decides is
     /// a read of that binder, which the caller's instance closes, an
     /// implicit one no read in scope spells included
-    /// ([`Mutability::mut_argument`]), and only an undecided one is the
-    /// callee's binder's own reference
-    /// ([`TyArg::deferred`]). A raw origin binder no bracket or place binds takes the
+    /// ([`Mutability::mut_argument`]), and only an undecided one is
+    /// unsolved ([`TyArg::unsolved`]), upstream's `?`. A raw origin binder
+    /// no bracket or place binds takes the
     /// binding of the sibling whose `_mlir_origin=` names it
     /// ([`ParamDecl::raw_origin_source`]), and so does the `mut=` binder it
     /// governs, as upstream infers both from that sibling's type.
@@ -497,7 +497,7 @@ impl Checker {
                 _ if decl.is_origin_mutability_binder(decls) => {
                     let governed = ParamDecl::governing_origin(decls, decl.id());
                     governed.map_or_else(
-                        || TyArg::deferred(decl),
+                        || TyArg::unsolved(decl),
                         |id| {
                             TyArg::expr(match bracket.get(&source(id)) {
                                 Some(origin) => self.call_mutability_slot(decl, origin, None),
@@ -525,7 +525,7 @@ impl Checker {
     /// construction's arguments bound, when there is one, else the
     /// origin's own (a place's owner's). A mutability nothing decides
     /// yet (an unbound origin's, or one a binder out of scope decides)
-    /// is `decl`'s own reference, the binder left undecided, following its
+    /// is unsolved ([`TyArg::unsolved`]), upstream's `?`, following its
     /// origin as `Origin::Unbound` and `Origin::Param` do; a `mut=` binder
     /// in scope (`o: Origin[mut=m]`) decides it as its read, which the
     /// instance holds, as upstream's does.
@@ -536,7 +536,7 @@ impl Checker {
         bound: Option<&Mutability>,
     ) -> ParamExpr {
         self.slot_mutability(origin, bound)
-            .unwrap_or_else(|| decl.reference())
+            .unwrap_or_else(|| self.param_context.unsolved(decl.binder_meta()))
     }
 
     /// [`Self::origin_mutability_slot`]'s value where the origin, `bound`,
@@ -567,9 +567,8 @@ impl Checker {
     /// binders in the types it substitutes: over the whole list, its `mut=`
     /// binders among them, as upstream's call binds every declared
     /// parameter, else over the argument view `decls` and its solutions
-    /// `arguments`. A `mut=` binder the call leaves open (its own
-    /// reference) is listed for
-    /// [`Self::defer_mutability_reads`].
+    /// `arguments`. A `mut=` binder the call leaves unsolved is bound to
+    /// nothing and listed for [`Self::defer_mutability_reads`].
     pub(in crate::checker) fn call_values(
         &self,
         (binders, declared): (&[ParamDecl], &[TyArg]),
@@ -587,7 +586,7 @@ impl Checker {
             .enumerate()
             .filter(|(index, decl)| {
                 decl.is_origin_mutability_binder(binders)
-                    && (!whole || declared[*index].leaves_open(decl))
+                    && (!whole || declared[*index].is_unsolved())
             })
             .map(|(_, decl)| decl.id().clone())
             .collect();
@@ -596,7 +595,7 @@ impl Checker {
 
     /// `ty`, a callee's type a call substituted, with every struct
     /// instance's `mut=` slot that still reads a callee `mut=` binder the
-    /// call left `open` ([`Self::call_values`]) deferred again, as its
+    /// call left `open` ([`Self::call_values`]) unsolved again, as its
     /// governed origin is: the callee's binder is out of the caller's scope.
     pub(in crate::checker) fn defer_mutability_reads(
         &self,
@@ -610,7 +609,7 @@ impl Checker {
 
     /// `ty` resolved at a call's `values` ([`Self::call_values`]): its
     /// dependent values closed, and every `mut=` read the call left open
-    /// deferred.
+    /// unsolved.
     pub(in crate::checker) fn resolve_call_dependent_ty(
         &self,
         ty: &Ty,
@@ -621,7 +620,7 @@ impl Checker {
     }
 
     /// The value a struct application's `mut=` slot `decl` holds when it
-    /// leaves it open ([`TyArg::leaves_open`]), read as its governed origin's
+    /// is unsolved ([`TyArg::unsolved`]), read as its governed origin's
     /// mutability, as `Origin[mut=mut]` ties the two: the `Bool` or
     /// binder read the origin decides. `None`
     /// where nothing decides it yet (an unbound origin's).
@@ -1352,8 +1351,7 @@ impl Checker {
     /// spells (an implicit `x_is_mut`) is that binder's read
     /// ([`Mutability::mut_argument`]), as upstream's call reads the
     /// caller's inferred `mut`, rather than the callee's own binder, which
-    /// no caller binds. A type keeps the callee's binder, so
-    /// it still compares equal to the declared type it instantiates.
+    /// no caller binds. One nothing decides is unsolved.
     fn call_mutability_slot(
         &self,
         decl: &ParamDecl,
@@ -1366,7 +1364,7 @@ impl Checker {
             {
                 mutability.mut_argument()
             }
-            value => value.unwrap_or_else(|| decl.reference()),
+            value => value.unwrap_or_else(|| self.param_context.unsolved(decl.binder_meta())),
         }
     }
 

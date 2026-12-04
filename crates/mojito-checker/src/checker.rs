@@ -1684,7 +1684,7 @@ impl Checker {
         }
     }
 
-    /// `from` and `to` with each origin's `mut=` argument deferred where
+    /// `from` and `to` with each origin's `mut=` argument unsolved where
     /// both instances, of one struct at one position, bind its origin. Two
     /// known values that differ stay, and so does an immutable target over
     /// a source whose `mut=` value reads a binder (a member's `Self.mut`):
@@ -1694,8 +1694,8 @@ impl Checker {
     fn defer_bound_mutability(&self, from: &Ty, to: &Ty) -> (Ty, Ty) {
         // A member application whose origin is unbound (`C.IteratorType[_]`,
         // a signature's `origin_of(x.f)` each call binds) holds the `mut=`
-        // argument it governs open, at the member's own binder, which takes
-        // any value as the origin does.
+        // argument it governs unsolved, which takes any value as the origin
+        // does.
         if let (
             TyKind::Assoc {
                 base,
@@ -1718,17 +1718,11 @@ impl Checker {
                 )
             })
         {
-            let open = |index: usize, argument: &TyArg| {
-                matches!(argument, TyArg::Val(value) if value.as_decl_ref().is_some_and(|binder| {
-                    binder.id == annotations::member_binder(name, index, &binder.name).id
-                }))
-            };
             let to_args = to_args
                 .iter()
                 .zip(from_args)
-                .enumerate()
-                .map(|(index, (target, source))| {
-                    if open(index, target) && matches!(source, TyArg::Val(_)) {
+                .map(|(target, source)| {
+                    if target.is_unsolved() && matches!(source, TyArg::Val(_)) {
                         source.clone()
                     } else {
                         target.clone()
@@ -1786,7 +1780,7 @@ impl Checker {
                     to_out.push(TyArg::Ty(b));
                 }
                 (TyArg::Val(_), TyArg::Val(_))
-                    if from_deferred[index].as_decl_ref().is_some()
+                    if from_deferred[index].is_unsolved()
                         && from_deferred[index] != *a
                         && to_deferred[index] != *b
                         && !matches!(
@@ -2217,7 +2211,7 @@ impl Checker {
             .chain(&selected.own_decls)
             .zip(&mut instantiated)
         {
-            if argument.leaves_open(decl)
+            if argument.is_unsolved()
                 && let Some((_, value)) = selected
                     .own_mutabilities
                     .iter()
@@ -3925,7 +3919,7 @@ fn instance_with_origin(
                 ParamDecl::Origin { origin: slot, .. },
                 TyArg::Origin(mojito_types::origin::Origin::Unbound),
             ) if *slot == id => TyArg::Origin(origin.clone()),
-            (_, argument) if argument.leaves_open(decl) && governing == Some(decl.id()) => {
+            (_, argument) if argument.is_unsolved() && governing == Some(decl.id()) => {
                 TyArg::expr(mutability(decl))
             }
             _ => argument.clone(),

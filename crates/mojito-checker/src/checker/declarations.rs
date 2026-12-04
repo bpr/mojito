@@ -3991,7 +3991,8 @@ impl Checker {
             return derived;
         }
         for ((slot, argument), decl) in derived.iter_mut().zip(instance.iter()).zip(decls) {
-            if !argument.leaves_open(decl)
+            if !argument.is_unsolved()
+                && !argument.leaves_open(decl)
                 && !matches!(
                     argument,
                     TyArg::Origin(mojito_types::origin::Origin::Unbound)
@@ -6684,7 +6685,7 @@ impl Checker {
             self.declared_call_arguments(&declared, &arguments, &bracket, origins.as_ref());
         if declared_arguments.len() == declared.len() {
             for (argument, decl) in declared_arguments.iter_mut().zip(&declared) {
-                if argument.leaves_open(decl)
+                if argument.is_unsolved()
                     && decl.is_origin_mutability_binder(&declared)
                     && let Some(value) = solved.get(decl.name())
                 {
@@ -7019,6 +7020,7 @@ pub(super) fn refinement_admits(
                     TyArg::Origin(mojito_types::origin::Origin::Unbound)
                 )
                 || argument == binder
+                || argument.is_unsolved()
                 || mentioned_binder(defined, own).is_some()
                 || matches!(defined, TyArg::Origin(origin)
                     if names_own_origin_binder(origin, own_origins))

@@ -764,6 +764,11 @@ impl ScopeCx<'_> {
                 ParamKind::Hole { .. } => {
                     findings.push(format!("{slot} `{expr}` holds an unbound hole"));
                 }
+                ParamKind::Unsolved => {
+                    findings.push(format!(
+                        "{slot} `{expr}` holds an unsolved parameter, which cannot cross into MIR"
+                    ));
+                }
                 // A list of values is the sequence of a local display
                 // binding, which an element or a length query reads.
                 ParamKind::Apply { .. }
@@ -1312,6 +1317,31 @@ pub(super) mod tests {
             found
                 .iter()
                 .any(|finding| finding.contains("names parameter `m` of `S`")),
+            "{found:?}"
+        );
+    }
+
+    /// A struct type's unsolved `mut=` slot beside an unbound origin is the
+    /// check's inference state, which no emitted type holds.
+    #[test]
+    fn scope_rejects_a_struct_s_unsolved_mut_slot() {
+        let unsolved = ParamContext::detached().unsolved(MetaTy::bool());
+        let undecided: Ty = TyKind::Struct(
+            SymbolRef::new("S"),
+            vec![
+                TyArg::expr(unsolved),
+                TyArg::Origin(mojito_types::origin::Origin::Unbound),
+            ],
+        )
+        .into();
+        let found = findings(
+            &function_with(vec![undecided]),
+            &declarations("f", Vec::new()),
+        );
+        assert!(
+            found
+                .iter()
+                .any(|finding| finding.contains("holds an unsolved parameter")),
             "{found:?}"
         );
     }

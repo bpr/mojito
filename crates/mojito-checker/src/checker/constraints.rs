@@ -5871,6 +5871,7 @@ impl Checker {
                         undecided |= matches!(
                             node.kind(),
                             mojito_types::param_expr::ParamKind::Hole { .. }
+                                | mojito_types::param_expr::ParamKind::Unsolved
                         );
                     });
                     if undecided {
@@ -7187,8 +7188,7 @@ impl Checker {
         if !argument.is_value() {
             return None;
         }
-        let value = if argument.leaves_open(decl) && decl.is_origin_mutability_binder(&info.params)
-        {
+        let value = if argument.is_unsolved() {
             self.deferred_mutability_value(&info.params, arguments, decl)
                 .map_or_else(|| argument.clone(), TyArg::expr)
         } else {
@@ -7891,6 +7891,7 @@ fn generator_is_closed(generator: &mojito_types::ct::GeneratorValue) -> bool {
             mojito_types::param_expr::ParamKind::DeclRef(reference) => own.contains(&&reference.id),
             mojito_types::param_expr::ParamKind::IndexRef { .. }
             | mojito_types::param_expr::ParamKind::Hole { .. }
+            | mojito_types::param_expr::ParamKind::Unsolved
             | mojito_types::param_expr::ParamKind::PackQuery { .. } => false,
             _ => node.embedded_types().into_iter().all(|ty| {
                 !mojito_types::types::mentions(ty, &|inner| match inner.kind() {

@@ -1261,7 +1261,8 @@ impl Checker {
     /// `ty`, a member or field type of the struct `info`, with each origin
     /// `mut=` binder the struct declares bound as its instance `targs`
     /// binds it ([`Self::instance_mutability_bindings`]) and each one it
-    /// leaves open deferred: the value-binding companion of a receiver's
+    /// leaves unsolved kept unsolved in every slot that reads it: the
+    /// value-binding companion of a receiver's
     /// type substitution (`struct_subst`), as upstream substitutes every
     /// parameter of the instance at once.
     pub(super) fn bind_instance_mutabilities(
@@ -1276,12 +1277,13 @@ impl Checker {
     }
 
     /// Bind into `bindings` each origin `mut=` binder the struct `info`
-    /// declares as its instance `targs` binds it: to the instance's own argument
-    /// when it holds one, else to the mutability the instance's governed
+    /// declares as its instance `targs` binds it: to the instance's own
+    /// argument when it holds one (neither unsolved nor the binder's own
+    /// read inside its declaration), else to the mutability the instance's governed
     /// origin decides ([`Self::origin_mutability_slot`]), as
     /// `Origin[mut=mut]` ties the two. A binder neither decides is listed
-    /// open, for [`Self::defer_mutability_reads`] to defer as its origin
-    /// is.
+    /// open, for [`Self::defer_mutability_reads`] to leave unsolved as its
+    /// origin is.
     pub(super) fn instance_mutability_bindings(
         &self,
         info: &StructInfo,
@@ -1298,7 +1300,9 @@ impl Checker {
                 .position(|candidate| candidate.id() == decl.id())
                 .filter(|_| whole)
                 .map(|index| &targs[index])
-                .filter(|argument| argument.is_value() && !argument.leaves_open(decl))
+                .filter(|argument| {
+                    argument.is_value() && !argument.is_unsolved() && !argument.leaves_open(decl)
+                })
                 .cloned();
             let value = own.or_else(|| {
                 let governed = ParamDecl::governing_origin(params, decl.id())?;
@@ -2923,7 +2927,7 @@ impl Checker {
             slot: index,
             id: binder.id().clone(),
             position,
-            value: value.map_or_else(|| TyArg::deferred(binder), TyArg::expr),
+            value: value.map_or_else(|| TyArg::unsolved(binder), TyArg::expr),
         })
     }
 

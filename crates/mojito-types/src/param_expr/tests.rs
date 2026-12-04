@@ -2191,3 +2191,26 @@ fn a_value_argument_of_a_declared_type_naming_a_binder_is_typed_by_its_value() {
         Some(&MetaTy::of_value(&value))
     );
 }
+
+/// An unsolved slot (upstream's `?`) names no binder: two of one meta-type
+/// are one node, across contexts and through an encoding, as two unbound
+/// origins are, and it is neither closed nor a free parameter.
+#[test]
+fn unsolved_slots_of_one_meta_type_are_one_node() {
+    let unsolved = ParamContext::detached().unsolved(MetaTy::bool());
+    let other = ParamContext::new().unsolved(MetaTy::bool());
+    assert_eq!(unsolved, other);
+    assert_eq!(hash_of(&unsolved), hash_of(&other));
+    assert_ne!(unsolved, ParamContext::detached().unsolved(MetaTy::int()));
+    assert!(unsolved.is_unsolved());
+    assert_eq!(unsolved.to_string(), "?");
+    assert!(!unsolved.is_closed());
+    assert!(unsolved.as_constant().is_none());
+    assert!(unsolved.free_parameters().is_empty());
+    let decoded: ParamExpr =
+        postcard::from_bytes(&postcard::to_stdvec(&unsolved).expect("encode")).expect("decode");
+    assert_eq!(decoded, unsolved);
+    let own = ParamContext::detached().register(ParamId::new("S", 0), "mut", MetaTy::bool());
+    assert_ne!(unsolved, own);
+    assert!(!unsolved.leaves_open(&ParamId::new("S", 0)));
+}

@@ -2837,6 +2837,11 @@ fn param_expr_mir_round_trip() {
         "ct_expr(param_hole { kind: unknown, token: 0, type: meta_value(Int) })",
         "cannot cross MIR",
     );
+    rejects(
+        "1.1",
+        "ct_expr(param_unsolved { type: meta_value(Bool) })",
+        "cannot cross MIR",
+    );
 }
 
 /// Schema 1.3 carries a binder's identity on `type.construct`; an older

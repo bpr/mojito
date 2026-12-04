@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2840**.
+Next free ID: **R2841**.
 
 ## Ordered Work
 
@@ -114,39 +114,6 @@ slice.
   - Found while landing R2160.
   - Depends on nothing.
   - Model: Opus, Not Planned.
-
-- [ ] **R2822 The check marks an unsolved `mut=` slot with its binder's
-  own reference, the same node as that binder's read**
-
-  While the check infers a struct type whose origin is still unbound (an
-  annotation's `_`, a parameter before its call solves it), the origin's
-  `mut=` slot holds the binder's own declaration reference
-  (`TyArg::deferred`). Inside the declaration that node is also
-  `Self.mut`, so each reader guesses which one it holds. Upstream keeps an
-  unsolved parameter apart from the declaration's own read until
-  inference decides it.
-  - Since R2780 no such slot reaches MIR: the scope rule, MIR's type
-    compatibility, and the elaborator admit none.
-  - The checker still tells the two meanings apart at these sites:
-    - `Checker::slot_mutability` and `origin_mutability_slot`
-      (`origins/construct.rs`), whose `None` is the unsolved slot.
-    - `types::defer_mutability_reads`, which writes the unsolved slot,
-      and `types::bind_instance_mutabilities`, which reads an own
-      reference as the binder's read.
-    - `types::arguments_coerce` and `Checker::bind_unbound_tails`, which
-      let an own reference agree with any argument
-      (`TyArg::leaves_open_in`).
-  - Lever: give the unsolved slot its own node, which no emitted type
-    holds, and make each reader above ask for that node.
-  - Probe: deleting `TyArg::leaves_open_in` leaves the corpus running.
-  - Probe: the two shapes R2780 fixed keep running:
-    `assets/ok/string_span_literal.mojo` (`var v: StringSpan = "abc"`),
-    and a field `e: E[Self.T, Self.ko]` of `struct K[km: Bool, //, T:
-    Movable, ko: Origin[mut=km]]` over `struct E[m: Bool, //, T: Movable,
-    o: Origin[mut=m]]`, dropped in `K`'s synthesized `__deinit__`.
-  - Found while landing R2780 (2026-12-03).
-  - Depends on nothing.
-  - Model: Fable, Planned.
 
 - [ ] **R2831 The elaborator keeps the call of an instance method's value
   indirect, where upstream calls the known callee directly**
@@ -1414,6 +1381,32 @@ change that needs a new `MJRT_ABI_VERSION`.
 Track: `ownership`.
 
 Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
+
+- [ ] **R2840 A signature's associated result over `origin_of` of a
+  parameter's field leaves the member's `mut=` unsolved**
+
+  `def inner[C: Iterable & Copyable & Deinitable](ref w: Wrap[C]) ->
+  C.IteratorType[origin_of(w.items)]` fails MIR verification ("MIR
+  function 'inner' return type value argument `?` holds an unsolved
+  parameter"), where the pin types `inner(w)` as
+  `List[Int].IteratorType[origin_of(w.items)]` and runs it.
+  - The return annotation resolves `origin_of(w.items)` inside the member
+    application as `Origin::Unbound`
+    (`Checker::whole_member_arguments`, `checker/type_resolution.rs`,
+    reached from `resolve_return_annotation`), so the member's
+    `iterable_mut` slot stays unsolved.
+  - `origin_of(items)` over a whole `ref items: C` parameter resolves and
+    runs (`it_of` in the same fixture).
+  - The same happens under `mut w`.
+  - Lever: resolve a parameter field's `origin_of` in a signature's member
+    application to the parameter's origin projection, as a bare
+    parameter's resolves, so the slot's mutability follows it.
+  - Probe: `assets/ok/free_iter_associated_result_annotated.mojo`. It
+    already failed before R2822 landed, with the member binder's own
+    reference where `?` now stands.
+  - Found while landing R2822 (2026-12-04).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2821 A construction records the `mut=` argument its lent
   reference implies, not the instance its expected type fixes**

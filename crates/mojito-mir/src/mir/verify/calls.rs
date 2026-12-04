@@ -313,7 +313,7 @@ pub(super) fn verify_call_instruction(
 /// reference, names no binder of the caller's, which the scope rule
 /// (`verify::scope`) reports. So is a placeholder
 /// nested in an argument's own type
-/// ([`mojito_types::types::nested_placeholder`], `T = Span[mut, Int, _]`),
+/// ([`mojito_types::types::nested_placeholder`], `T = Span[?, Int, _]`),
 /// which the substitution closes no more than a top-level one: one finding
 /// per argument, the top-level one first.
 pub(super) fn verify_application(
@@ -762,6 +762,7 @@ pub(super) fn validate_dependent_bindings_in(
             ParamKind::Hole { .. } => {
                 Some("an unknown or unbound parameter cannot cross into MIR".to_string())
             }
+            ParamKind::Unsolved => Some("an unsolved parameter cannot cross into MIR".to_string()),
             ParamKind::IndexRef { depth, index } => {
                 let slot = frames
                     .len()

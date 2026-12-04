@@ -2417,9 +2417,10 @@ impl Checker {
         for (decl, argument) in ParamDecl::aligned_pairs(decls, arguments) {
             match (decl, argument) {
                 (ParamDecl::Type { variadic: true, .. }, _) => return None,
-                // A deferred callable-value slot is not part of the key; a
-                // residual value names no clone at all (`mangle` refuses it).
-                (_, argument) if argument.leaves_open(decl) => continue,
+                // A deferred callable-value slot or an unsolved `mut=` is
+                // not part of the key; a residual value names no clone at
+                // all (`mangle` refuses it).
+                (_, argument) if argument.leaves_open(decl) || argument.is_unsolved() => continue,
                 (ParamDecl::Type { .. }, TyArg::Ty(ty)) => {
                     values.push(CtValue::Type(ty.clone()));
                 }
@@ -3267,7 +3268,7 @@ impl Checker {
 
     /// The target a conversion to `parameter` builds before the call binds
     /// the callee's origin binders (`own`): each slot over one open, and
-    /// the `mut=` slot it governs deferred, as the solved parameter's are.
+    /// the `mut=` slot it governs unsolved, as the solved parameter's are.
     /// `None` for a parameter naming none.
     fn view_target(
         &self,
@@ -3312,7 +3313,7 @@ impl Checker {
                             if open.contains(decl.id())
                                 && !matches!(argument.as_value(), Some(CtValue::Bool(_))) =>
                         {
-                            TyArg::deferred(decl)
+                            TyArg::unsolved(decl)
                         }
                         argument => argument.clone(),
                     })

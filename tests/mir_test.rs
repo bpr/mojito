@@ -3224,7 +3224,7 @@ fn conversions_and_converted_defaults_record_the_constructed_instance() {
     // explicit construction does: a literal builds a `StaticString`
     // (`out self: StaticString`), a `String` a view of its place, and a
     // default `sep: StringSpan = " "` passes its checked conversion's
-    // application, never the parameter type's unbound `StringSpan[mut, _]`.
+    // application, never the parameter type's unbound `StringSpan[?, _]`.
     let source = "def take(s: StringSpan) -> Int:\n    return s.byte_length()\n\n\ndef join(a: Int, sep: StringSpan = \" \") -> Int:\n    return a + sep.byte_length()\n\n\ndef main():\n    var s = String(\"abc\")\n    print(take(s), take(\"xy\"), join(1))\n";
     let compiler = Compiler::default().with_snippet_module_scope();
     let compiled = compiler

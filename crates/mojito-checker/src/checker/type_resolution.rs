@@ -214,7 +214,9 @@ impl DependentValues {
     ) -> Self {
         let mut values = Self::default();
         for (decl, argument) in ParamDecl::aligned_pairs(decls, arguments) {
-            if !argument.is_value() || decl.is_type_pack() {
+            // An unsolved `mut=` binds nothing: `defer_mutability_reads`
+            // makes each struct slot reading its binder unsolved.
+            if !argument.is_value() || decl.is_type_pack() || argument.is_unsolved() {
                 continue;
             }
             if let Some(bound) = argument.value_expr() {
@@ -1271,8 +1273,7 @@ impl Checker {
             let value = TyArg::expr(self.origin_mutability_slot(&decl, &origin, None));
             let undecided = self.slot_mutability(&origin, None).is_none();
             let slot = &mut slots[index];
-            if slot.is_none() || (!undecided && slot.as_ref().is_some_and(|s| s.leaves_open(&decl)))
-            {
+            if slot.is_none() || (!undecided && slot.as_ref().is_some_and(TyArg::is_unsolved)) {
                 *slot = Some(value);
             }
         }
@@ -4991,7 +4992,7 @@ impl Checker {
                                 TyArg::Origin(mojito_types::origin::Origin::Unbound),
                                 TyArg::Origin(_),
                             ) => found.clone(),
-                            (TyArg::Val(_), TyArg::Val(_)) if declared.leaves_open_in(name) => {
+                            (TyArg::Val(_), TyArg::Val(_)) if declared.is_unsolved() => {
                                 found.clone()
                             }
                             _ => declared.clone(),

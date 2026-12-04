@@ -2904,6 +2904,9 @@ fn param_expr(value: &ParamExpr) -> String {
                 meta,
             ],
         ),
+        // An unsolved slot never crosses into MIR either: the parser rejects
+        // the form.
+        ParamKind::Unsolved => record("param_unsolved", &[meta]),
         // A hole never crosses into MIR: the parser rejects the form, and the
         // token keeps the text honest if one is reached.
         ParamKind::Hole { kind, token } => record(

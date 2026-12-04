@@ -1914,12 +1914,20 @@ CtValue::Type
 CtValue::FuncSymbol // a thin function's symbol, `#kgen.func.symbol`; part of identity
 ```
 
-A binder no argument decides yet is its own declaration reference
-(`ParamKind::DeclRef`, `TyArg::deferred`), as upstream's undecided
-parameter is its `#kgen.param.decl.ref`: the same node the declaration's
-own `Self` holds at the slot, never a constant. `TyArg::defers` asks
-whether an argument is its slot's own reference, as `TyArg::leaves_open`
-(`ParamExpr::leaves_open`) does.
+A binder's own declaration reference (`ParamKind::DeclRef`,
+`TyArg::deferred`) is its read inside its declaration, the node the
+declaration's own `Self` holds at the slot, or a callee binder an
+application leaves open, as upstream binds it to its
+`#kgen.param.decl.ref`; `TyArg::defers` asks whether an argument is its
+slot's own reference, as `TyArg::leaves_open` (`ParamExpr::leaves_open`)
+does. A struct type's slot that inference has not solved yet (an
+annotation's unbound `mut=`, a callee's `mut=` binder before its call
+decides it) is a different node, `ParamKind::Unsolved` (`TyArg::unsolved`,
+`ParamContext::unsolved`), upstream's `?`: it names no binder, so it is
+never a declaration's own read, and two of one meta-type are one node, as
+two `Origin::Unbound` are. Every reader asks `TyArg::is_unsolved` for it;
+no emitted type holds one, and the MIR verifier's scope rule and call
+check reject one as they reject a hole.
 
 A residual parameter expression is never a `CtValue`: a type's value
 argument (`TyArg::Val`) holds a `ParamExpr`, a closed value as its constant
@@ -2494,7 +2502,8 @@ which names no binder of the caller's, so the scope rule
 struct's or associated member's own `mut=` binder anywhere outside its
 declaration: every type the check emits decides each of its parameters,
 as upstream's does, so inside the declaration that reference is the
-binder's own read (`Self.mut`). An argument
+binder's own read (`Self.mut`). An unsolved slot (`ParamKind::Unsolved`)
+is reported anywhere, as a hole is. An argument
 whose view conversion the solve's type binders decide (`List[Int]` at
 `elems: Span[T, _]`) and a compile-time argument a conversion builds (a
 list display at `Span[Scalar[dtype], _]`, over compile-time memory's
@@ -3893,12 +3902,13 @@ mutability where the checker decides it (a place's owner's, a cast's or a
 static origin's `False`, an explicit `mut=` keyword's value), and
 the read of the enclosing `mut=` binder that decides it (`Span[m, Int, o]`
 in `def f[m: Bool, //, o: Origin[mut=m]](s: Span[Int, o])`, whose signature
-scope holds `m`), and the struct's own binder's reference
-(`TyArg::deferred`) where neither does, which is to the `mut=` value what `Origin::Unbound` is
-to the origin: an unbound origin's, a `ref` parameter's, and `Self`'s own
-in a struct body. A call binds its callee's `mut=` binders over the whole
-declared list (`Checker::call_values`, from `declared_call_arguments`) in
-every type it substitutes, and defers a read of one the call leaves open
+scope holds `m`), `Self`'s own binder's read in a struct body, and the
+unsolved node (`TyArg::unsolved`, upstream's `?`) where nothing decides it
+yet, which is to the `mut=` value what `Origin::Unbound` is to the origin:
+an unbound origin's, and one a binder out of scope decides. A call binds
+its callee's `mut=` binders over the whole declared list
+(`Checker::call_values`, from `declared_call_arguments`) in every type it
+substitutes, and leaves a read of one the call leaves unsolved unsolved
 (`Checker::defer_mutability_reads`), so no callee binder reaches a caller.
 An origin rooted at an argument (`origin_of(self)`, `origin_of(xs)`) has
 that argument's mutability in its signature as in its body, as upstream's
@@ -3932,7 +3942,7 @@ those origins (`Checker::coerces_by_origins`,
 `types::defer_origin_decided_mutability`), while a `mut=` value spelled over
 an unbound origin (`Span[mut=False, Int, _]`) still decides, so a mutable span
 converts through the implicit immutable-view constructor, as upstream's
-does; a deferred value agrees with any (`types::coerces`), and no `mut=`
+does; an unsolved value agrees with any (`types::coerces`), and no `mut=`
 value changes a layout (`MirDeclarations::translated_type`, the checker's
 rebind check). Every reader below the checker pairs a list of binders with
 an instance's arguments by kind (`ParamDecl::aligned_pairs`,

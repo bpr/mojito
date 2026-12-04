@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The check keeps a struct type's unsolved `mut=` slot (an annotation's
+  unbound origin, a callee's `mut=` before its call decides it) apart from
+  the binder's own read, as upstream's `?` is: it is its own node,
+  `ParamKind::Unsolved`, that every reader asks for, rather than the
+  binder's own reference each reader had to tell from `Self.mut`. An own
+  `IntLiteral.value` read no longer agrees with any literal's value, and
+  MIR verification rejects an unsolved slot as it does a hole. Program
+  output is unchanged across the corpus (R2822).
 - A container whose type argument is a pointer at a function's origin
   binder (`List[Pointer[Int, o]]`, `Optional[Pointer[Int, origin_of(x.a)]]`
   under `ref[o] x`) elaborates and runs on both backends, as at the pin: its

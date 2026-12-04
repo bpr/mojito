@@ -1809,6 +1809,11 @@ impl ParamContext {
         self.make(meta, ParamKind::Hole { kind, token })
     }
 
+    /// The unsolved slot of meta-type `meta` ([`ParamKind::Unsolved`]).
+    pub fn unsolved(&self, meta: MetaTy) -> ParamExpr {
+        self.make(meta, ParamKind::Unsolved)
+    }
+
     /// The `Bool` constant.
     pub fn boolean(&self, value: bool) -> ParamExpr {
         self.make(MetaTy::bool(), ParamKind::Constant(CtValue::Bool(value)))
@@ -3648,7 +3653,10 @@ impl ParamContext {
             return Ok(done.clone());
         }
         let replaced = match expr.kind() {
-            ParamKind::Constant(_) | ParamKind::Hole { .. } | ParamKind::Origin(_) => expr.clone(),
+            ParamKind::Constant(_)
+            | ParamKind::Hole { .. }
+            | ParamKind::Unsolved
+            | ParamKind::Origin(_) => expr.clone(),
             ParamKind::DeclRef(reference) => match bindings.lookup(reference) {
                 Some(value) => self.bound_value(expr, value, bindings, depth)?,
                 None => expr.clone(),
@@ -4227,6 +4235,11 @@ impl ParamExpr {
         }
     }
 
+    /// Whether this node is an unsolved slot ([`ParamKind::Unsolved`]).
+    pub fn is_unsolved(&self) -> bool {
+        matches!(self.kind(), ParamKind::Unsolved)
+    }
+
     /// The hole state this node is, when it is one.
     pub fn as_hole(&self) -> Option<HoleKind> {
         match self.kind() {
@@ -4366,6 +4379,7 @@ impl ParamExpr {
                 ParamKind::DeclRef(_)
                     | ParamKind::IndexRef { .. }
                     | ParamKind::Hole { .. }
+                    | ParamKind::Unsolved
                     | ParamKind::TypeShape(_)
                     | ParamKind::PackQuery { .. }
             );
@@ -4466,6 +4480,7 @@ impl ParamExpr {
             | ParamKind::IndexRef { .. }
             | ParamKind::TypeShape(_)
             | ParamKind::Origin(_)
+            | ParamKind::Unsolved
             | ParamKind::Hole { .. } => Vec::new(),
         }
     }
@@ -4512,6 +4527,7 @@ impl ParamExpr {
             ParamKind::StructValue { .. } => 19,
             ParamKind::Origin(_) => 20,
             ParamKind::ListLiteral { .. } => 21,
+            ParamKind::Unsolved => 22,
         }
     }
 }
@@ -4750,6 +4766,13 @@ pub enum ParamKind {
         fields: Vec<(String, ParamExpr)>,
         spelling: Spelling,
     },
+    /// A slot inference has not solved yet, upstream's `?`: an annotation's
+    /// unbound `mut=` (`StringSpan` before its origin is known), or a
+    /// callee's `mut=` binder before its call decides it. It names no
+    /// binder, so it is never a declaration's own read, and two of one
+    /// meta-type are one node, as two [`crate::origin::Origin::Unbound`]
+    /// are. No emitted type holds one: it is a boundary error at MIR.
+    Unsolved,
     /// Reserved typed unknown/unbound state; see [`ParamContext::hole`].
     /// Its token is one process's, so no encoding carries one. It stays the
     /// last variant: a decoder numbers the variants an encoding skips out.
@@ -7179,6 +7202,7 @@ fn write_expr(f: &mut fmt::Formatter<'_>, expr: &ParamExpr, parent: u8) -> fmt::
             write!(f, ")")
         }
         ParamKind::StructValue { spelling, .. } => write!(f, "{}", spelling.0),
+        ParamKind::Unsolved => write!(f, "?"),
         ParamKind::Hole { kind, token } => match kind {
             HoleKind::Unknown => write!(f, "?unknown{token}"),
             HoleKind::Unbound => write!(f, "?unbound{token}"),

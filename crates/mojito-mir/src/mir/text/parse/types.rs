@@ -1339,8 +1339,9 @@ impl Decoder {
                     let args = self.upgraded_apply_arguments(&function, args);
                     Some(self.context.apply(&function, &args, meta))
                 }
-                // A hole is a boundary error at MIR, never a parsed form.
-                "param_hole" => {
+                // A hole or an unsolved slot is a boundary error at MIR,
+                // never a parsed form.
+                "param_hole" | "param_unsolved" => {
                     self.error(
                         value.span,
                         "an unknown or unbound parameter cannot cross MIR",
