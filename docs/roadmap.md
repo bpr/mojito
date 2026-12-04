@@ -840,27 +840,6 @@ Track: `native`.
 The ABI-bump collector is last whatever else moves, because it batches every
 change that needs a new `MJRT_ABI_VERSION`.
 
-- [ ] **R2811 A union with a payload-less case cannot be copied
-  natively**
-
-  `t.copy()` over `union Token(Copyable)` with `case integer(Int)` and
-  `case eof()` fails native IR verification with "Function call has
-  incorrect type: argument count mismatch", where the VM and the pin run
-  it.
-  - `eof()`'s payload is the empty `Tuple`, so `Token.copy`'s
-    `value.copy` of `variant([Int, Tuple[]])` reaches the empty pack's
-    copy, whose native call takes the wrong number of arguments.
-  - A union whose every case carries a payload (`case flag(Bool)`) copies
-    natively, so the empty `Tuple` copy is the gap.
-  - Probe: `var t = Token.integer(1); var c = t.copy()` over the union
-    above, run with `--backend pliron`.
-  - Probe: `assets/extensions/ok/union_payload_lifecycle.mojo` and
-    `assets/extensions/ok/union_case_map.mojo`, whose parity rows say
-    `exe-differential`, fail natively the same way.
-  - Found while landing R2798 (2026-12-02).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2325 The native backend's contextual-rejection test has no
   construct left that the backend rejects**
 

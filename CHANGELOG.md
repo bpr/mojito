@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A union with a payload-less case (`case eof()`) copies natively, as on
+  the VM and at the pin: `Token.copy` over `variant([Int, Tuple[]])` no
+  longer reaches a native call with the wrong argument count, so
+  `union_payload_lifecycle.mojo` and `union_case_map.mojo` run on both
+  backends. Earlier `Variant` copy work had closed the gap; this confirms
+  it and retires the entry (R2811).
 - A `simd.make`'s lanes, upstream's `pop.simd.splat`, are computed by one
   evaluator, `mlir::splat_lane`, which the core table names and which the
   folder and the VM both call, as upstream's folder is its interpreter's
