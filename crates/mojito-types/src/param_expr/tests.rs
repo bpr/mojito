@@ -1488,6 +1488,7 @@ fn int_decl(owner: &str, slot: usize, name: &str) -> crate::types::ParamDecl {
         default: None,
         callable_default: None,
         infer_only: false,
+        keyword_only: false,
         variadic: false,
         constraints: Vec::new(),
     }

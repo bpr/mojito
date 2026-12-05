@@ -1267,6 +1267,7 @@ impl Checker {
                 default: None,
                 callable_default: None,
                 infer_only: true,
+                keyword_only: false,
                 variadic: false,
                 constraints: Vec::new(),
             };

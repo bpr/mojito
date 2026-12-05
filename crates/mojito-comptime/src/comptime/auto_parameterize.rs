@@ -10,9 +10,12 @@ use mojito_ast::ast::{
 use mojito_ast::call::Unbound;
 use mojito_ast::lang_items::LangItem;
 use mojito_ast::visit::MutVisitor;
+use parameters::{Parameter, Role};
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+
+mod parameters;
 
 /// Declare an infer-only binder for each parameter that an argument's struct
 /// type leaves unbound, and bind the type to the binders, on a `def` (one
@@ -72,10 +75,10 @@ pub(super) fn parameterize_unbound_arguments(
 /// over a partially bound struct.
 struct Declared<'a> {
     /// Each of the program's own structs, with its parameters as declared.
-    structs: HashMap<String, Vec<TypeParam>>,
+    structs: HashMap<String, Vec<Parameter>>,
     /// Each module alias with compile-time parameters, with its parameters
     /// as declared.
-    parametric_aliases: HashMap<String, Vec<TypeParam>>,
+    parametric_aliases: HashMap<String, Vec<Parameter>>,
     /// Every other name the program declares, which hides a package struct.
     others: HashSet<String>,
     /// Each module alias whose body applies a struct with a hole, as the
@@ -107,7 +110,9 @@ impl<'a> Declared<'a> {
                 StmtKind::Struct {
                     name, type_params, ..
                 } => {
-                    declared.structs.insert(name.clone(), type_params.clone());
+                    declared
+                        .structs
+                        .insert(name.clone(), Parameter::of_source(type_params));
                 }
                 StmtKind::Comptime {
                     name,
@@ -135,7 +140,7 @@ impl<'a> Declared<'a> {
                     if !type_params.is_empty() {
                         declared
                             .parametric_aliases
-                            .insert(name.clone(), type_params.clone());
+                            .insert(name.clone(), Parameter::of_source(type_params));
                     }
                     declared.others.insert(name.clone());
                 }
@@ -150,14 +155,15 @@ impl<'a> Declared<'a> {
 
     /// The parameters struct or parametric module alias `name` declares:
     /// the program's own, or, unless another declaration of the program
-    /// hides it, the `installed` package's (`ImmPointer`).
-    fn parameters(&self, name: &str) -> Option<&[TypeParam]> {
+    /// hides it, the `installed` package's (`ImmPointer`) as its check
+    /// resolved them, each type spelled at `span`.
+    fn parameters(&self, name: &str, span: Span) -> Option<Cow<'_, [Parameter]>> {
         if let Some(parameters) = self
             .structs
             .get(name)
             .or_else(|| self.parametric_aliases.get(name))
         {
-            return Some(parameters);
+            return Some(Cow::Borrowed(parameters));
         }
         if self.others.contains(name) {
             return None;
@@ -166,6 +172,7 @@ impl<'a> Declared<'a> {
         installed
             .struct_parameters(name)
             .or_else(|| installed.parametric_alias_parameters(name))
+            .map(|decls| Cow::Owned(Parameter::of_checked(decls, span)))
     }
 
     /// The struct whose generator the alias `name` names: the program's own
@@ -437,8 +444,18 @@ impl<'a> Declared<'a> {
             .map_or((name, args), |(applied, alias_args)| {
                 (applied.as_str(), alias_args.as_slice())
             });
-        let declared = self.parameters(name)?;
+        let declared = self.parameters(name, span)?;
+        let declared = declared.as_ref();
         let slots = Slots::of(declared, args)?;
+        // A binder copies its parameter's type: a type no annotation
+        // spells (a package struct's callable bound) declares none, so the
+        // annotation stays as written when it may need one (an unbound
+        // parameter, or an infer-only sibling one reads).
+        if declared.iter().zip(&slots.0).any(|(parameter, slot)| {
+            !parameter.spells_type && (parameter.infer_only() || matches!(slot, Slot::Unbound))
+        }) {
+            return None;
+        }
         // Every struct's unbound origin binds per call, as upstream's does,
         // and so does that of a parametric alias (`MutPointer[T, _]`). A
         // partial alias's hole still reaches the checker as `_` (R2441).
@@ -452,19 +469,19 @@ impl<'a> Declared<'a> {
         let absent: HashSet<&str> = declared
             .iter()
             .zip(&slots.0)
-            .filter(|(parameter, slot)| parameter.infer_only && matches!(slot, Slot::Absent))
-            .map(|(parameter, _)| parameter.name.as_str())
+            .filter(|(parameter, slot)| parameter.infer_only() && matches!(slot, Slot::Absent))
+            .map(|(parameter, _)| parameter.name())
             .collect();
         for (parameter, slot) in declared.iter().zip(slots.0) {
             let argument = match slot {
                 Slot::Absent => {
-                    in_order &= parameter.infer_only;
+                    in_order &= parameter.infer_only();
                     continue;
                 }
                 Slot::Bound(argument) => argument,
                 // A raw `_mlir_origin` binder is bound with the origin
                 // naming it, after the `mut` binder its type reads.
-                Slot::Unbound if parameter.is_raw_origin_binder(declared) => continue,
+                Slot::Unbound if matches!(parameter.role, Role::RawOrigin) => continue,
                 // A pack's elements stay positional; a lone spread is the
                 // pack a later binder's type reads.
                 Slot::Pack(elements) => {
@@ -476,19 +493,19 @@ impl<'a> Declared<'a> {
                     ] = elements.as_slice()
                     {
                         arguments.insert(
-                            parameter.name.trim_start_matches('*').to_string(),
+                            parameter.name().trim_start_matches('*').to_string(),
                             spread.clone(),
                         );
                     }
                     positional.extend(elements);
                     continue;
                 }
-                Slot::Unbound if is_origin_metadata(parameter, declared) => {
+                Slot::Unbound if parameter.is_origin_metadata() => {
                     // A mutability binder is bound with the origin whose
                     // `mut=` names it, and a partial alias spells no
                     // infer-only hole.
-                    if is_mutability_binder(parameter, declared)
-                        || (parameter.infer_only && !binds_origin)
+                    if matches!(parameter.role, Role::Mutability)
+                        || (parameter.infer_only() && !binds_origin)
                     {
                         continue;
                     }
@@ -498,23 +515,23 @@ impl<'a> Declared<'a> {
                         // (`Origin[mut=mut]`) takes its own `Bool` binder
                         // first, as upstream's `[mut_p: Bool, origin_p:
                         // Origin[mut=mut_p], //]`.
-                        if let Some(sibling) = mutability_sibling(parameter, declared)
-                            && !arguments.contains_key(&sibling.name)
+                        if let Some(sibling) = parameter.mutability_sibling(declared)
+                            && !arguments.contains_key(sibling.name())
                         {
-                            let binder = auto_binder_name(&sibling.name, owner);
+                            let binder = auto_binder_name(sibling.name(), owner);
                             binders.push(binder_for(sibling, &binder, &arguments, span));
-                            arguments.insert(sibling.name.clone(), identifier(&binder, span));
+                            arguments.insert(sibling.name().to_string(), identifier(&binder, span));
                         }
                         // The raw origin the struct's implicit
                         // `_mlir_origin` binder holds is the argument's too.
-                        if let Some(raw) = raw_origin_sibling(parameter, declared)
-                            && !arguments.contains_key(&raw.name)
+                        if let Some(raw) = parameter.raw_origin_sibling(declared)
+                            && !arguments.contains_key(raw.name())
                         {
-                            let binder = auto_binder_name(&raw.name, owner);
+                            let binder = auto_binder_name(raw.name(), owner);
                             binders.push(binder_for(raw, &binder, &arguments, span));
-                            arguments.insert(raw.name.clone(), identifier(&binder, span));
+                            arguments.insert(raw.name().to_string(), identifier(&binder, span));
                         }
-                        let binder = auto_binder_name(&parameter.name, owner);
+                        let binder = auto_binder_name(parameter.name(), owner);
                         binders.push(binder_for(parameter, &binder, &arguments, span));
                         identifier(&binder, span)
                     } else {
@@ -522,7 +539,7 @@ impl<'a> Declared<'a> {
                     }
                 }
                 // A type pack's binder is a pack its argument spreads.
-                Slot::Unbound if let Some(pack) = parameter.name.strip_prefix('*') => {
+                Slot::Unbound if let Some(pack) = parameter.name().strip_prefix('*') => {
                     let binder = auto_binder_name(pack, owner);
                     binders.push(binder_for(
                         parameter,
@@ -538,39 +555,38 @@ impl<'a> Declared<'a> {
                     // `_mlir_origin: _lit_origin_type_of_mut[mut]`) is left
                     // undetermined with it, so it takes its binder first.
                     for sibling in declared.iter().filter(|sibling| {
-                        absent.contains(sibling.name.as_str())
-                            && names_parameter(parameter, &sibling.name)
+                        absent.contains(sibling.name()) && parameter.reads(sibling.name())
                     }) {
-                        if arguments.contains_key(&sibling.name) {
+                        if arguments.contains_key(sibling.name()) {
                             continue;
                         }
-                        let binder = auto_binder_name(&sibling.name, owner);
+                        let binder = auto_binder_name(sibling.name(), owner);
                         binders.push(binder_for(sibling, &binder, &arguments, span));
                         let argument = identifier(&binder, span);
                         leading.push(ParamArg::Named {
-                            name: sibling.name.clone(),
+                            name: sibling.name().to_string(),
                             value: Box::new(argument.clone()),
                         });
-                        arguments.insert(sibling.name.clone(), argument);
+                        arguments.insert(sibling.name().to_string(), argument);
                     }
-                    let binder = auto_binder_name(&parameter.name, owner);
+                    let binder = auto_binder_name(parameter.name(), owner);
                     binders.push(binder_for(parameter, &binder, &arguments, span));
                     identifier(&binder, span)
                 }
             };
             arguments.insert(
-                parameter.name.trim_start_matches('*').to_string(),
+                parameter.name().trim_start_matches('*').to_string(),
                 argument.clone(),
             );
             let named = || ParamArg::Named {
-                name: parameter.name.clone(),
+                name: parameter.name().to_string(),
                 value: Box::new(argument.clone()),
             };
             // Infer-only keywords lead, as the bracket binds them before
             // any positional argument.
-            if parameter.infer_only {
+            if parameter.infer_only() {
                 leading.push(named());
-            } else if parameter.keyword_only || !in_order {
+            } else if parameter.keyword_only() || !in_order {
                 keyword.push(named());
             } else {
                 positional.push(argument);
@@ -780,11 +796,11 @@ impl Slots {
     /// (`Span`'s `mut` under its origin, `VariadicPack`'s `element_trait`
     /// under `*Ts`), as upstream's `addImplicitTypeParams` parameterizes
     /// every parameter a type leaves undetermined.
-    fn of(declared: &[TypeParam], args: &[ParamArg]) -> Option<Self> {
+    fn of(declared: &[Parameter], args: &[ParamArg]) -> Option<Self> {
         let mut slots: Vec<Slot> = declared
             .iter()
             .map(|parameter| {
-                if args.is_empty() && !parameter.name.starts_with('$') {
+                if args.is_empty() && !parameter.name().starts_with('$') {
                     Slot::Unbound
                 } else {
                     Slot::Absent
@@ -794,17 +810,17 @@ impl Slots {
         let mut positions = declared
             .iter()
             .enumerate()
-            .filter(|(_, parameter)| !parameter.infer_only && !parameter.keyword_only)
+            .filter(|(_, parameter)| !parameter.infer_only() && !parameter.keyword_only())
             .map(|(index, _)| index)
             .peekable();
-        let is_pack = |index: usize| declared[index].name.starts_with('*');
+        let is_pack = |index: usize| declared[index].name().starts_with('*');
         let mut pack = None;
         for argument in args {
             match argument {
                 ParamArg::Named { name, value } => {
                     let index = declared
                         .iter()
-                        .position(|parameter| &parameter.name == name)?;
+                        .position(|parameter| parameter.name() == name)?;
                     slots[index] = match hole(value) {
                         Some(Unbound::Hole) => Slot::Unbound,
                         Some(Unbound::Rest) => return None,
@@ -819,7 +835,7 @@ impl Slots {
                             return None;
                         }
                         let keywords = declared.iter().enumerate().filter(|(_, parameter)| {
-                            parameter.keyword_only && !parameter.infer_only
+                            parameter.keyword_only() && !parameter.infer_only()
                         });
                         for index in positions.by_ref().chain(keywords.map(|(index, _)| index)) {
                             if matches!(slots[index], Slot::Absent) {
@@ -852,12 +868,12 @@ impl Slots {
         }
         if !args.is_empty() {
             for (index, parameter) in declared.iter().enumerate() {
-                if parameter.infer_only
-                    && !parameter.name.starts_with('$')
+                if parameter.infer_only()
+                    && !parameter.name().starts_with('$')
                     && matches!(slots[index], Slot::Absent)
                     && !declared[index + 1..]
                         .iter()
-                        .any(|later| names_parameter(later, &parameter.name))
+                        .any(|later| later.reads(parameter.name()))
                 {
                     slots[index] = Slot::Unbound;
                 }
@@ -868,28 +884,6 @@ impl Slots {
             .any(|slot| matches!(slot, Slot::Unbound))
             .then_some(Self(slots))
     }
-}
-
-/// Whether the declared parameter `later` names its sibling `name` in its
-/// type, its bound, its `mut=`, or its default.
-fn names_parameter(later: &TypeParam, name: &str) -> bool {
-    struct Finds<'n> {
-        name: &'n str,
-        found: bool,
-    }
-    impl mojito_ast::visit::Visitor for Finds<'_> {
-        fn visit_expr(&mut self, expr: &Expr) {
-            if let ExprKind::Identifier(spelled) = &expr.kind {
-                self.found |= spelled.trim_start_matches('*') == self.name;
-            }
-        }
-    }
-    let mut finds = Finds { name, found: false };
-    mojito_ast::visit::walk_type_param(&mut finds, later);
-    for bound in &later.bounds {
-        mojito_ast::visit::walk_expr(&mut finds, bound);
-    }
-    finds.found
 }
 
 /// A partial alias's arguments `alias_args` applied to `args`
@@ -912,41 +906,6 @@ fn fill_holes(alias_args: &[ParamArg], args: &[ParamArg]) -> Option<Vec<ParamArg
         })
         .collect();
     applied.next().is_none().then_some(filled)
-}
-
-/// The infer-only sibling of `declared` that origin parameter `parameter`'s
-/// mutability names (`mut` of `origin: Origin[mut=mut]`, or of `origin:
-/// Origin[mut=mut, _mlir_origin=r]`).
-fn mutability_sibling<'p>(
-    parameter: &TypeParam,
-    declared: &'p [TypeParam],
-) -> Option<&'p TypeParam> {
-    let name = parameter.type_keyword_name("mut")?;
-    declared
-        .iter()
-        .find(|sibling| sibling.infer_only && sibling.name == name)
-}
-
-/// Whether the struct parameter `parameter` is origin metadata a place
-/// decides rather than a type argument: an `Origin` or `OriginSet` binder
-/// by its spelled head, or the `Bool` a sibling's `mut=` names
-/// ([`is_mutability_binder`]).
-fn is_origin_metadata(parameter: &TypeParam, declared: &[TypeParam]) -> bool {
-    parameter.spelled_head().is_some_and(|head| {
-        head == LangItem::Origin.linked() || head == LangItem::OriginSet.linked()
-    }) || is_mutability_binder(parameter, declared)
-}
-
-/// Whether the struct parameter `parameter` is the infer-only `Bool` an
-/// origin sibling's `mut=` names (`mut` of `mut: Bool, //, origin:
-/// Origin[mut=mut]`), which is bound with that origin.
-fn is_mutability_binder(parameter: &TypeParam, declared: &[TypeParam]) -> bool {
-    parameter.infer_only
-        && parameter.value_type.is_none()
-        && parameter.lone_bound() == Some(LangItem::Bool.linked())
-        && declared
-            .iter()
-            .any(|sibling| sibling.type_keyword_name("mut").as_deref() == Some(&parameter.name))
 }
 
 /// Insert each origin binder's `implicit` binders, `(index, binders)` in
@@ -977,19 +936,6 @@ fn place_implicit_origins(
     type_params.splice(boundary..boundary, at_boundary);
 }
 
-/// The implicit `_mlir_origin` binder among `declared` that origin
-/// parameter `parameter`'s type names (`$_mlir_origin_o` of `o:
-/// Origin[mut=$mut_o, _mlir_origin=$_mlir_origin_o]`).
-fn raw_origin_sibling<'p>(
-    parameter: &TypeParam,
-    declared: &'p [TypeParam],
-) -> Option<&'p TypeParam> {
-    let raw = parameter.type_keyword_name("_mlir_origin")?;
-    declared
-        .iter()
-        .find(|sibling| sibling.infer_only && sibling.name == raw)
-}
-
 fn hole(argument: &ParamArg) -> Option<Unbound> {
     mojito_ast::call::unbound_marker(argument)
 }
@@ -1001,11 +947,12 @@ fn identifier(name: &str, span: Span) -> ParamArg {
 /// The infer-only binder `name` for the struct parameter `parameter`, its
 /// type reading each earlier parameter as its argument in `arguments`.
 fn binder_for(
-    parameter: &TypeParam,
+    parameter: &Parameter,
     name: &str,
     arguments: &HashMap<String, ParamArg>,
     span: Span,
 ) -> TypeParam {
+    let parameter = &parameter.spelled;
     let mut substitute = Substitute { arguments, span };
     let mut read = |annotation: &Expr| {
         let mut annotation = annotation.clone();

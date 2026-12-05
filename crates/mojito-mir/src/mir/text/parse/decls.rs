@@ -298,6 +298,7 @@ impl Decoder {
                         origin,
                         mutability: mojito_types::types::OriginMutability::Fixed(false),
                         infer_only: true,
+                        keyword_only: false,
                         lit: false,
                         mlir_origin: None,
                     });

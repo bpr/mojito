@@ -560,6 +560,7 @@ impl ComptimeIteration {
             default: None,
             callable_default: None,
             infer_only: false,
+            keyword_only: false,
             variadic: false,
             constraints: Vec::new(),
         }
@@ -4737,6 +4738,7 @@ impl CheckedClosureStorage {
                         reference.mutability == mojito_types::origin::Mutability::Mutable,
                     ),
                     infer_only: false,
+                    keyword_only: false,
                     lit: false,
                     mlir_origin: None,
                 }

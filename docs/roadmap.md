@@ -5923,9 +5923,9 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Upstream binds the open slots on the type itself, never in the alias
     body's scope: a struct type with open slots that an application fills.
   - The generator clones the struct's `StructInfo::source_params` into
-    its own binders, one of the two readers keeping that syntax field
-    alive (R2819 holds the other); binding the open slots from the
-    checked `ParamDecl`s retires it here.
+    its own binders, the last reader keeping that syntax field alive;
+    binding the open slots from the checked `ParamDecl`s retires it, and
+    the field goes.
   - Found while landing R296 (2026-10-29).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -7762,10 +7762,12 @@ retained on purpose and re-probed rather than fixed; they are listed in
   - Probe: `v.slice[2, 1]()` over a `SIMD[DType.int32, 4]`, whose `offset`
     is keyword-only, runs here and is rejected at the pin.
   - The `*` half is recorded already: the parser sets
-    `TypeParam::keyword_only` after a bare `*` or a pack, and
+    `TypeParam::keyword_only` after a bare `*` or a pack,
     `CompileTimeParam::keyword_only` enforces it for `BuiltinParam`
-    lists (`Pointer`'s `address_space`). What remains is carrying it onto
-    `ParamDecl` for declared lists, plus the `/` boundary.
+    lists (`Pointer`'s `address_space`), and a declared list's
+    `ParamDecl` carries it (`ParamDecl::is_keyword_only`). What remains
+    is answering it from `ParamDecl`'s `CompileTimeParam::keyword_only`,
+    which still says `false`, plus the `/` boundary.
   - Found while landing R1673 (2026-10-30).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -9698,25 +9700,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     (`W(mk(4), "out").q`); the `emit-mir` sweep stays numbering-only.
   - Depends on nothing.
   - Model: Opus, Not Planned.
-
-- [ ] **R2819 Auto-parameterization reads a package struct's parameter
-  list as source syntax**
-
-  `auto_parameterize` (`mojito-comptime`) reads a package struct's
-  declared list through `InstalledInterfaces::struct_parameters`, which
-  hands it the struct's `StructInfo::source_params` as `TypeParam`s.
-  Upstream's `addImplicitTypeParams` reads the resolved struct type.
-  - Lever: read the package struct's checked `ParamDecl` list, whose
-    origin, `mut=`, and raw `_mlir_origin` binders are classified
-    (`ParamDecl::{is_origin, is_origin_mutability_binder,
-    is_raw_origin_binder}`), and spell each implicit binder's type from it.
-  - The program's own structs still read their spelling, since they are
-    parameterized before the check.
-  - Once this and R1649 land, nothing reads `StructInfo::source_params`,
-    and the field goes.
-  - Found while landing R2396 (2026-12-02).
-  - Depends on nothing.
-  - Model: Fable, Not Planned.
 
 - [ ] **R867 A conditional's literal arm reaches its carrier
   unmaterialized**

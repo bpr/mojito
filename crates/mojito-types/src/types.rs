@@ -3546,6 +3546,9 @@ pub enum ParamDecl {
         callable_bound: Option<Ty>,
         default: Option<Ty>,
         infer_only: bool,
+        /// Whether the binder is declared after a bare `*` or a pack, so
+        /// only a keyword argument binds it.
+        keyword_only: bool,
         variadic: bool,
         constraints: Vec<GenericConstraint>,
     },
@@ -3572,6 +3575,9 @@ pub enum ParamDecl {
         /// evaluated in declaration order when the call frame is built.
         callable_default: Option<CallableDefault>,
         infer_only: bool,
+        /// Whether the binder is declared after a bare `*` or a pack, so
+        /// only a keyword argument binds it.
+        keyword_only: bool,
         variadic: bool,
         constraints: Vec<GenericConstraint>,
     },
@@ -3586,6 +3592,9 @@ pub enum ParamDecl {
         origin: crate::origin::OriginParamId,
         mutability: OriginMutability,
         infer_only: bool,
+        /// Whether the binder is declared after a bare `*` or a pack, so
+        /// only a keyword argument binds it.
+        keyword_only: bool,
         /// Whether the binder holds the raw `!lit.origin<m>` attribute
         /// (`_mlir_origin: _lit_origin_type_of_mut[mut]`) rather than the
         /// `Origin` struct value; both fill the slot with one
@@ -4058,6 +4067,19 @@ impl ParamDecl {
     pub const fn id(&self) -> &ParamId {
         match self {
             Self::Type { id, .. } | Self::Value { id, .. } | Self::Origin { id, .. } => id,
+        }
+    }
+
+    /// Whether the binder is declared after a bare `*` or a pack
+    /// (`Pointer`'s `address_space`), so only a keyword argument binds it.
+    /// Bracket binding over a declared list does not enforce it yet
+    /// ([`mojito_ast::call::CompileTimeParam::keyword_only`] answers
+    /// `false`).
+    pub const fn is_keyword_only(&self) -> bool {
+        match self {
+            Self::Type { keyword_only, .. }
+            | Self::Value { keyword_only, .. }
+            | Self::Origin { keyword_only, .. } => *keyword_only,
         }
     }
 
@@ -7757,6 +7779,7 @@ pub fn canonical_generic_signature(
                 callable_bound,
                 default: _,
                 infer_only: _,
+                keyword_only: _,
                 variadic,
                 constraints,
             } => {
@@ -7813,6 +7836,7 @@ pub fn canonical_generic_signature(
                     // either part of generic callable conformance identity.
                     default: None,
                     infer_only: false,
+                    keyword_only: false,
                     variadic: *variadic,
                     constraints: identity_constraints(constraints),
                 }
@@ -7824,6 +7848,7 @@ pub fn canonical_generic_signature(
                 default: _,
                 callable_default: _,
                 infer_only: _,
+                keyword_only: _,
                 variadic,
                 constraints,
             } => {
@@ -7852,6 +7877,7 @@ pub fn canonical_generic_signature(
                     default: None,
                     callable_default: None,
                     infer_only: false,
+                    keyword_only: false,
                     variadic: *variadic,
                     constraints: identity_constraints(constraints),
                 }
@@ -7862,6 +7888,7 @@ pub fn canonical_generic_signature(
                 origin,
                 mutability,
                 infer_only: _,
+                keyword_only: _,
                 lit,
                 mlir_origin,
             } => {
@@ -7889,6 +7916,7 @@ pub fn canonical_generic_signature(
                     origin: *origin,
                     mutability,
                     infer_only: false,
+                    keyword_only: false,
                     lit: *lit,
                     mlir_origin: *mlir_origin,
                 }
@@ -8239,6 +8267,7 @@ pub fn substitute(ty: &Ty, subst: &TySubst) -> Ty {
                         callable_bound,
                         default,
                         infer_only,
+                        keyword_only,
                         variadic,
                         constraints,
                     } => ParamDecl::Type {
@@ -8251,6 +8280,7 @@ pub fn substitute(ty: &Ty, subst: &TySubst) -> Ty {
                             .map(|bound| substitute(bound, &nested)),
                         default: default.as_ref().map(|default| substitute(default, &nested)),
                         infer_only: *infer_only,
+                        keyword_only: *keyword_only,
                         variadic: *variadic,
                         constraints: constraints.clone(),
                     },
@@ -8261,6 +8291,7 @@ pub fn substitute(ty: &Ty, subst: &TySubst) -> Ty {
                         default,
                         callable_default,
                         infer_only,
+                        keyword_only,
                         variadic,
                         constraints,
                     } => ParamDecl::Value {
@@ -8270,6 +8301,7 @@ pub fn substitute(ty: &Ty, subst: &TySubst) -> Ty {
                         default: default.clone(),
                         callable_default: callable_default.clone(),
                         infer_only: *infer_only,
+                        keyword_only: *keyword_only,
                         variadic: *variadic,
                         constraints: constraints.clone(),
                     },
@@ -9909,6 +9941,7 @@ pub fn rewrite_decl(
             callable_bound,
             default,
             infer_only,
+            keyword_only,
             variadic,
             constraints,
         } => {
@@ -9921,6 +9954,7 @@ pub fn rewrite_decl(
                 callable_bound: optional(callable_bound, rewrite)?,
                 default: optional(default, rewrite)?,
                 infer_only: *infer_only,
+                keyword_only: *keyword_only,
                 variadic: *variadic,
                 constraints: constraints.clone(),
             }
@@ -9932,6 +9966,7 @@ pub fn rewrite_decl(
             default,
             callable_default,
             infer_only,
+            keyword_only,
             variadic,
             constraints,
         } => ParamDecl::Value {
@@ -9947,6 +9982,7 @@ pub fn rewrite_decl(
                 .map(|default| rewrite_callable_default(default, rewrite))
                 .transpose()?,
             infer_only: *infer_only,
+            keyword_only: *keyword_only,
             variadic: *variadic,
             constraints: constraints.clone(),
         },
@@ -10706,6 +10742,7 @@ fn insert_pack(
                 callable_bound,
                 default,
                 infer_only: true,
+                keyword_only: false,
                 variadic: true,
                 constraints,
             },
@@ -10716,6 +10753,7 @@ fn insert_pack(
                 default: None,
                 callable_default: None,
                 infer_only: false,
+                keyword_only: false,
                 variadic: true,
                 constraints: Vec::new(),
             },
@@ -10728,6 +10766,7 @@ fn insert_pack(
                 default: None,
                 callable_default: None,
                 infer_only: true,
+                keyword_only: false,
                 variadic: false,
                 constraints: Vec::new(),
             },
@@ -11295,6 +11334,7 @@ mod encoding_tests {
                 callable_bound: None,
                 default: None,
                 infer_only: false,
+                keyword_only: false,
                 variadic: false,
                 constraints: vec![GenericConstraint::Conforms {
                     operand: ConstraintOperand::Param(n.as_decl_ref().expect("a binder").clone()),
@@ -11308,6 +11348,7 @@ mod encoding_tests {
                 default: Some(context.constant(CtValue::Int(4)).expect("4")),
                 callable_default: None,
                 infer_only: false,
+                keyword_only: false,
                 variadic: false,
                 constraints: Vec::new(),
             },
@@ -11532,6 +11573,7 @@ mod canonical_signature_tests {
             callable_bound: None,
             default: None,
             infer_only: false,
+            keyword_only: false,
             variadic: true,
             constraints: Vec::new(),
         };
@@ -11574,6 +11616,7 @@ mod struct_field_types_tests {
             default: None,
             callable_default: None,
             infer_only: false,
+            keyword_only: false,
             variadic: false,
             constraints: Vec::new(),
         }
@@ -11588,6 +11631,7 @@ mod struct_field_types_tests {
             callable_bound: None,
             default: None,
             infer_only: false,
+            keyword_only: false,
             variadic: false,
             constraints: Vec::new(),
         }
@@ -11666,6 +11710,7 @@ mod struct_field_types_tests {
             callable_bound: None,
             default: None,
             infer_only: false,
+            keyword_only: false,
             variadic: true,
             constraints: Vec::new(),
         };
@@ -11706,6 +11751,7 @@ mod value_pack_decl_tests {
             default: None,
             callable_default: None,
             infer_only: false,
+            keyword_only: false,
             variadic: name.starts_with('*'),
             constraints: Vec::new(),
         };
@@ -12211,6 +12257,7 @@ mod type_pack_decl_tests {
             default: None,
             callable_default: None,
             infer_only: false,
+            keyword_only: false,
             variadic: false,
             constraints: Vec::new(),
         }];
@@ -12222,6 +12269,7 @@ mod type_pack_decl_tests {
             callable_bound: None,
             default: None,
             infer_only: false,
+            keyword_only: false,
             variadic: true,
             constraints: Vec::new(),
         };
@@ -12267,6 +12315,7 @@ mod type_pack_decl_tests {
             callable_bound: None,
             default: None,
             infer_only: false,
+            keyword_only: false,
             variadic: true,
             constraints: Vec::new(),
         };
@@ -12321,6 +12370,7 @@ mod variadic_pack_origin_tests {
             default: None,
             callable_default: None,
             infer_only,
+            keyword_only: false,
             variadic: false,
             constraints: Vec::new(),
         };
@@ -12335,6 +12385,7 @@ mod variadic_pack_origin_tests {
                 origin: OriginParamId(0),
                 mutability: OriginMutability::Binder(mutable.clone()),
                 infer_only: true,
+                keyword_only: false,
                 lit: true,
                 mlir_origin: None,
             },
@@ -12345,6 +12396,7 @@ mod variadic_pack_origin_tests {
                 origin: OriginParamId(2),
                 mutability: OriginMutability::Binder(mutable),
                 infer_only: true,
+                keyword_only: false,
                 lit: false,
                 mlir_origin: Some(OriginParamId(0)),
             },
@@ -12359,6 +12411,7 @@ mod variadic_pack_origin_tests {
             callable_bound: None,
             default: None,
             infer_only: false,
+            keyword_only: false,
             variadic: true,
             constraints: Vec::new(),
         };
@@ -12418,6 +12471,7 @@ mod generic_callable_identity_tests {
                 default: None,
                 callable_default: None,
                 infer_only: false,
+                keyword_only: false,
                 variadic: false,
                 constraints: Vec::new(),
             }],
@@ -12545,6 +12599,7 @@ mod instance_layout_tests {
                 default: None,
                 callable_default: None,
                 infer_only: true,
+                keyword_only: false,
                 variadic: false,
                 constraints: Vec::new(),
             },
@@ -12554,6 +12609,7 @@ mod instance_layout_tests {
                 origin: OriginParamId(1),
                 mutability: OriginMutability::Binder(m),
                 infer_only: true,
+                keyword_only: false,
                 lit: false,
                 mlir_origin: None,
             },
@@ -12565,6 +12621,7 @@ mod instance_layout_tests {
                 callable_bound: None,
                 default: None,
                 infer_only: false,
+                keyword_only: false,
                 variadic: false,
                 constraints: Vec::new(),
             },

@@ -129,6 +129,7 @@ impl StructCatalog {
                                 callable_bound: None,
                                 default: None,
                                 infer_only: false,
+                                keyword_only: false,
                                 variadic: false,
                                 constraints: Vec::new(),
                             }],

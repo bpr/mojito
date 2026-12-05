@@ -2469,25 +2469,29 @@ fn param_decl(value: &ParamDecl) -> String {
             callable_bound,
             default,
             infer_only,
+            keyword_only,
             variadic,
             constraints,
         } => record(
             "type_param",
-            &[
-                ("owner", quote(&id.owner)),
-                ("slot", id.slot.to_string()),
-                ("name", symbol(name)),
-                ("bounds", list(bounds.iter().map(|v| symbol(v)))),
-                ("trait_param", option(trait_param.as_ref().map(binder_ref))),
-                (
-                    "callable_bound",
-                    option(callable_bound.as_ref().map(ty_value)),
-                ),
-                ("default", option(default.as_ref().map(ty_value))),
-                ("infer_only", infer_only.to_string()),
-                ("variadic", variadic.to_string()),
-                ("constraints", list(constraints.iter().map(constraint))),
-            ],
+            &keyword_only_field(
+                vec![
+                    ("owner", quote(&id.owner)),
+                    ("slot", id.slot.to_string()),
+                    ("name", symbol(name)),
+                    ("bounds", list(bounds.iter().map(|v| symbol(v)))),
+                    ("trait_param", option(trait_param.as_ref().map(binder_ref))),
+                    (
+                        "callable_bound",
+                        option(callable_bound.as_ref().map(ty_value)),
+                    ),
+                    ("default", option(default.as_ref().map(ty_value))),
+                    ("infer_only", infer_only.to_string()),
+                    ("variadic", variadic.to_string()),
+                    ("constraints", list(constraints.iter().map(constraint))),
+                ],
+                *keyword_only,
+            ),
         ),
         ParamDecl::Value {
             id,
@@ -2496,24 +2500,28 @@ fn param_decl(value: &ParamDecl) -> String {
             default,
             callable_default,
             infer_only,
+            keyword_only,
             variadic,
             constraints,
         } => record(
             "value_param",
-            &[
-                ("owner", quote(&id.owner)),
-                ("slot", id.slot.to_string()),
-                ("name", symbol(name)),
-                ("type", ty_value(ty)),
-                ("default", option(default.as_ref().map(param_expr))),
-                (
-                    "callable_default",
-                    option(callable_default.as_ref().map(callable_default_value)),
-                ),
-                ("infer_only", infer_only.to_string()),
-                ("variadic", variadic.to_string()),
-                ("constraints", list(constraints.iter().map(constraint))),
-            ],
+            &keyword_only_field(
+                vec![
+                    ("owner", quote(&id.owner)),
+                    ("slot", id.slot.to_string()),
+                    ("name", symbol(name)),
+                    ("type", ty_value(ty)),
+                    ("default", option(default.as_ref().map(param_expr))),
+                    (
+                        "callable_default",
+                        option(callable_default.as_ref().map(callable_default_value)),
+                    ),
+                    ("infer_only", infer_only.to_string()),
+                    ("variadic", variadic.to_string()),
+                    ("constraints", list(constraints.iter().map(constraint))),
+                ],
+                *keyword_only,
+            ),
         ),
         ParamDecl::Origin {
             id,
@@ -2521,6 +2529,7 @@ fn param_decl(value: &ParamDecl) -> String {
             origin,
             mutability,
             infer_only,
+            keyword_only,
             lit,
             mlir_origin,
         } => {
@@ -2538,9 +2547,21 @@ fn param_decl(value: &ParamDecl) -> String {
             if let Some(raw) = mlir_origin {
                 fields.push(("mlir_origin", raw.0.to_string()));
             }
-            record("origin_binder", &fields)
+            record("origin_binder", &keyword_only_field(fields, *keyword_only))
         }
     }
+}
+
+/// A binder record's `fields`, with `keyword_only: true` after them for a
+/// binder only a keyword argument binds (schema 1.260).
+fn keyword_only_field(
+    mut fields: Vec<(&'static str, String)>,
+    keyword_only: bool,
+) -> Vec<(&'static str, String)> {
+    if keyword_only {
+        fields.push(("keyword_only", "true".into()));
+    }
+    fields
 }
 
 fn origin_mutability(value: &OriginMutability) -> String {

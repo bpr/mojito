@@ -362,26 +362,26 @@ impl InstalledInterfaces {
     }
 
     /// The compile-time parameters the reached struct `name` declares, as
-    /// its source spells them, decoding its declaration's record on first
+    /// its check resolved them, decoding its declaration's record on first
     /// use.
-    pub fn struct_parameters(&self, name: &str) -> Option<&[mojito_ast::ast::TypeParam]> {
+    pub fn struct_parameters(&self, name: &str) -> Option<&[ParamDecl]> {
         self.declaration(Table::Structs, name)?
             .structs
             .iter()
             .find(|(struct_name, _)| struct_name == name)
-            .map(|(_, info)| info.source_params.as_slice())
+            .map(|(_, info)| info.params.as_slice())
     }
 
     /// The compile-time parameters the reached module alias `name`
-    /// declares, as its source spells them (`comptime ImmPointer[T:
+    /// declares, as its check resolved them (`comptime ImmPointer[T:
     /// AnyType, …] = …`); `None` for an alias without parameters. Decodes
     /// its declaration's record on first use.
-    pub fn parametric_alias_parameters(&self, name: &str) -> Option<&[mojito_ast::ast::TypeParam]> {
+    pub fn parametric_alias_parameters(&self, name: &str) -> Option<&[ParamDecl]> {
         let aliases = &self.declaration(Table::Aliases, name)?.aliases;
         let position = aliases
             .binary_search_by(|(alias, _)| alias.as_str().cmp(name))
             .ok()?;
-        let parameters = aliases[position].1.source_params.as_slice();
+        let parameters = aliases[position].1.decls.as_slice();
         (!parameters.is_empty()).then_some(parameters)
     }
 

@@ -2302,6 +2302,7 @@ fn inflated_function_declarations(checked: &CheckedProgram) -> Vec<MirStructDecl
                 default: None,
                 callable_default: None,
                 infer_only: false,
+                keyword_only: false,
                 variadic: false,
                 constraints: Vec::new(),
             }],

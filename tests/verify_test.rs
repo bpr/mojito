@@ -619,6 +619,7 @@ fn value_parameter(name: &str, ty: Ty) -> ParamDecl {
         default: None,
         callable_default: None,
         infer_only: false,
+        keyword_only: false,
         variadic: false,
         constraints: Vec::new(),
     }

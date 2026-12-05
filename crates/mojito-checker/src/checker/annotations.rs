@@ -368,6 +368,7 @@ pub(super) fn declare_existential(
         callable_bound: callable_bound.clone(),
         default: None,
         infer_only: true,
+        keyword_only: false,
         variadic: false,
         constraints: Vec::new(),
     });

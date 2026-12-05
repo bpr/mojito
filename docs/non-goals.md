@@ -493,3 +493,22 @@ artifact's own uses still find their declaration.
   enclosing binder closes.
 - Revisit only if a 1.0/1.1 artifact must be read with two same-spelled
   binders told apart.
+
+### A package struct parameter whose type has no spelling is not auto-parameterized
+
+Auto-parameterization spells each implicit binder's type from a package
+struct's checked parameter (`auto_parameterize/parameters.rs`'s
+`type_spelling`). A few checked types have no source spelling there,
+among them an open struct application holding an origin argument, a raw
+`OriginSet` attribute, a residual expression other than a binder, an
+associated type applied to arguments, and a callable bound with a
+collector, a reference parameter or result, or a capture set. A bare or `_`-holed annotation
+naming such a struct keeps its spelling, and the check rejects it ("cannot
+infer type parameter ... from the arguments").
+
+- No bundled library struct declares such a parameter (2026-12-04):
+  `_MapIterator`'s `Function: def(var InnerIteratorType.Element) ->
+  OutputType` is plain and spells.
+- Spelling that runs: bind that parameter in the annotation, declaring
+  its binder on the function yourself.
+- Revisit when a library struct declares such a parameter.

@@ -549,6 +549,7 @@ impl Decoder {
                 let default =
                     self.req(value, fields, "default", |d, v| Some(d.option_ty(Some(v))))?;
                 let infer_only = self.req(value, fields, "infer_only", Self::boolean)?;
+                let keyword_only = self.keyword_only(fields)?;
                 let variadic = self.req(value, fields, "variadic", Self::boolean)?;
                 let constraints =
                     self.req(value, fields, "constraints", |d, v| Some(d.constraints(v)))?;
@@ -563,6 +564,7 @@ impl Decoder {
                         "callable_bound",
                         "default",
                         "infer_only",
+                        "keyword_only",
                         "variadic",
                         "constraints",
                     ],
@@ -575,6 +577,7 @@ impl Decoder {
                     callable_bound,
                     default,
                     infer_only,
+                    keyword_only,
                     variadic,
                     constraints,
                 };
@@ -597,6 +600,7 @@ impl Decoder {
                         .and_then(|v| self.callable_default(v))
                 };
                 let infer_only = self.req(value, fields, "infer_only", Self::boolean)?;
+                let keyword_only = self.keyword_only(fields)?;
                 let variadic = self.req(value, fields, "variadic", Self::boolean)?;
                 let constraints =
                     self.req(value, fields, "constraints", |d, v| Some(d.constraints(v)))?;
@@ -610,6 +614,7 @@ impl Decoder {
                         "default",
                         "callable_default",
                         "infer_only",
+                        "keyword_only",
                         "variadic",
                         "constraints",
                     ],
@@ -621,6 +626,7 @@ impl Decoder {
                     default,
                     callable_default,
                     infer_only,
+                    keyword_only,
                     variadic,
                     constraints,
                 };
@@ -635,6 +641,7 @@ impl Decoder {
                 let origin = self.req(value, fields, "origin", Self::uint32)?;
                 let mutability = self.req(value, fields, "mutability", Self::origin_mutability)?;
                 let infer_only = self.req(value, fields, "infer_only", Self::boolean)?;
+                let keyword_only = self.keyword_only(fields)?;
                 let lit = match self.field(fields, "lit") {
                     Ok(lit) => self.boolean(lit)?,
                     Err(()) => false,
@@ -653,6 +660,7 @@ impl Decoder {
                         "origin",
                         "mutability",
                         "infer_only",
+                        "keyword_only",
                         "lit",
                         "mlir_origin",
                     ],
@@ -664,6 +672,7 @@ impl Decoder {
                     origin: OriginParamId(origin),
                     mutability,
                     infer_only,
+                    keyword_only,
                     lit,
                     mlir_origin,
                 })])
@@ -675,6 +684,15 @@ impl Decoder {
                 );
                 None
             }
+        }
+    }
+
+    /// A binder record's optional `keyword_only` (schema 1.260), `false`
+    /// when absent.
+    fn keyword_only(&mut self, fields: &[Field]) -> Option<bool> {
+        match self.field(fields, "keyword_only") {
+            Ok(keyword_only) => self.boolean(keyword_only),
+            Err(()) => Some(false),
         }
     }
 

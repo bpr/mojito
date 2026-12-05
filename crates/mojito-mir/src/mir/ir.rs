@@ -4627,6 +4627,7 @@ mod tests {
             default: None,
             callable_default: None,
             infer_only: false,
+            keyword_only: false,
             variadic: false,
             constraints: Vec::new(),
         };
@@ -4867,6 +4868,7 @@ mod tests {
                     callable_bound: None,
                     default: None,
                     infer_only: false,
+                    keyword_only: false,
                     variadic,
                     constraints: Vec::new(),
                 }],

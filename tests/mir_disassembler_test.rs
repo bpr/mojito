@@ -182,6 +182,7 @@ fn metadata_program() -> MirProgram {
                 callable_bound: None,
                 default: None,
                 infer_only: false,
+                keyword_only: false,
                 variadic: false,
                 constraints: Vec::new(),
             }],

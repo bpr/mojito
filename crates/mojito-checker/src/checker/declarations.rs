@@ -1302,6 +1302,7 @@ impl Checker {
                         .transpose()?
                 },
                 infer_only: tp.infer_only,
+                keyword_only: tp.keyword_only,
                 variadic: tp.name.starts_with('*'),
                 constraints: Vec::new(),
             };
@@ -1368,6 +1369,7 @@ impl Checker {
                         default: None,
                         callable_default,
                         infer_only,
+                        keyword_only: source.keyword_only,
                         variadic,
                         constraints,
                     };
@@ -1511,6 +1513,7 @@ impl Checker {
             origin: mojito_types::origin::OriginParamId(u32::try_from(index).unwrap_or(u32::MAX)),
             mutability,
             infer_only: tp.infer_only,
+            keyword_only: tp.keyword_only,
             lit,
             mlir_origin,
         }))
@@ -1735,6 +1738,7 @@ impl Checker {
             default,
             callable_default: None,
             infer_only: tp.infer_only,
+            keyword_only: tp.keyword_only,
             variadic: tp.name.starts_with('*'),
             constraints: Vec::new(),
         })

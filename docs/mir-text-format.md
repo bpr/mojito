@@ -25,10 +25,10 @@ which may be generic; it is always elaborated before it runs.
 Every artifact begins with exactly:
 
 ```text
-mojito-mir 1.259
+mojito-mir 1.260
 ```
 
-The writer emits 1.259. The reader accepts 1.0 through 1.259; *Schema 1.0*
+The writer emits 1.260. The reader accepts 1.0 through 1.260; *Schema 1.0*
 below says how a 1.0 artifact is read, and *Binder identity* under *Types*
 how a binder without an identity is.
 
@@ -1641,6 +1641,15 @@ operands and `CheckedSliceLiteral` and `OmittedSliceOperand` are gone. The
 text is unchanged; the package format moves to `mojito-package 323`
 (R2781).
 
+Schema 1.260 adds the optional binder field `keyword_only: true` to
+`type_param`, `value_param`, and `origin_binder`: a parameter declared
+after a bare `*` or a pack, which only a keyword argument binds
+(`Pointer`'s `address_space`). A record without it is not keyword-only.
+The package format moves to `mojito-package 333`, whose declaration
+interfaces also drop a module alias's parameter spelling, since a
+program's auto-parameterization reads a package struct's and alias's
+checked parameters (R2819).
+
 Schema 1.259 adds the origin tag `origin_of_param(id)`, upstream's
 `origin_of(o)`: the origin of a place whose reference is at the binder
 `o`, as a signature's `origin_of(x)` over a `ref[o] x` argument names
@@ -3153,17 +3162,19 @@ is `!kgen.param_list<AnyType>`, a list of types) and is compile-time only, as
 `any_trait` is.
 
 `ParamDecl` is
-`type_param { owner, slot, name, bounds, trait_param, callable_bound, default, infer_only, variadic, constraints }`
+`type_param { owner, slot, name, bounds, trait_param, callable_bound, default, infer_only, variadic, constraints[, keyword_only] }`
 or
-`value_param { owner, slot, name, type, default, callable_default, infer_only, variadic, constraints }`
+`value_param { owner, slot, name, type, default, callable_default, infer_only, variadic, constraints[, keyword_only] }`
 or (schema 1.186)
-`origin_binder { owner, slot, name, origin, mutability, infer_only[, lit][, mlir_origin] }`,
+`origin_binder { owner, slot, name, origin, mutability, infer_only[, lit][, mlir_origin][, keyword_only] }`,
 an origin parameter whose `origin` is the source index an
 `origin_param(int)` names it by and whose `mutability` is
 `mut_fixed(bool)`, `mut_binder(binder { owner, slot, name })` (the sibling
 `Bool` binder its `mut=` names), or `origin_set`. `lit: true` marks a
 binder holding the raw `!lit.origin` attribute, and `mlir_origin` (schema
 1.239) is the `origin` index of the raw sibling its `_mlir_origin=` names.
+`keyword_only: true` (schema 1.260), written last in each record, marks
+a binder declared after a bare `*` or a pack.
 A variadic `value_param`'s `type` is the raw list `param_list(T)` the pack
 binds (schema 1.113), and each value it binds has the element type `T`.
 Callable defaults use `default_symbol` (positional, or the record

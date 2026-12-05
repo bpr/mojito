@@ -4715,6 +4715,7 @@ impl Checker {
             default: None,
             callable_default: None,
             infer_only: false,
+            keyword_only: false,
             variadic: false,
             constraints: Vec::new(),
         };
@@ -5019,7 +5020,6 @@ impl Checker {
             name.to_string(),
             ComptimeAlias {
                 decls,
-                source_params: type_params.to_vec(),
                 body,
                 value: value.clone(),
                 predicate_value,

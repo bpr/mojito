@@ -523,6 +523,7 @@ impl TraitDeclaration {
             callable_bound: None,
             default: None,
             infer_only: false,
+            keyword_only: false,
             variadic: false,
             constraints: Vec::new(),
         }
@@ -1168,6 +1169,7 @@ mod tests {
                     origin,
                     mutability: mojito_types::types::OriginMutability::Fixed(false),
                     infer_only: false,
+                    keyword_only: false,
                     lit: false,
                     mlir_origin: None,
                 })
@@ -1322,6 +1324,7 @@ mod tests {
             callable_bound: None,
             default: None,
             infer_only: false,
+            keyword_only: false,
             variadic: false,
             constraints: Vec::new(),
         }];

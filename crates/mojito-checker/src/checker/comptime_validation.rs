@@ -519,6 +519,7 @@ pub(super) fn binder_slots(
                     default: None,
                     callable_default: None,
                     infer_only: false,
+                    keyword_only: false,
                     variadic,
                     constraints: Vec::new(),
                 };

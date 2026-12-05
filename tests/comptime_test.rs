@@ -1955,6 +1955,17 @@ fn a_bare_string_literal_argument_is_automatically_parameterized() {
 }
 
 #[test]
+fn a_package_struct_is_parameterized_from_its_checked_parameters() {
+    // A package struct's parameters are its checked `ParamDecl`s, as
+    // upstream's `addImplicitTypeParams` reads the resolved struct type:
+    // `IndexList[3, ...]` leaves the keyword-only `element_type` to a
+    // binder its application spells by keyword, and a bare `IndexList`
+    // leaves `size` too.
+    let source = "from std.utils import IndexList\n\ndef kind(p: IndexList[3, ...]) -> String:\n    return String(p.element_type)\n\ndef bare(p: IndexList) -> Int:\n    return p.size\n\ndef main():\n    var a = IndexList[3, element_type=DType.int32](1, 2, 3)\n    print(kind(a))\n    print(kind(IndexList[3](4, 5, 6)))\n    print(bare(a), bare(IndexList[2](7, 8)))\n";
+    assert_eq!(run(source).unwrap(), "int32\nint64\n3 2\n");
+}
+
+#[test]
 fn a_type_member_is_read_through_a_module_alias_and_a_construction() {
     // `CompilationTarget.current().stdlib_plugin`'s shapes: a module alias
     // of a type member, and a type member read through a compile-time

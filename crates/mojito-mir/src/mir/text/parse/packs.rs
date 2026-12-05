@@ -105,6 +105,7 @@ impl Decoder {
                     default: None,
                     callable_default: None,
                     infer_only: true,
+                    keyword_only: false,
                     variadic: false,
                     constraints: Vec::new(),
                 };
@@ -122,6 +123,7 @@ impl Decoder {
                     default,
                     callable_default,
                     infer_only,
+                    keyword_only: false,
                     variadic: true,
                     constraints,
                 };
@@ -160,6 +162,7 @@ impl Decoder {
                     callable_bound,
                     default,
                     infer_only: true,
+                    keyword_only: false,
                     variadic: true,
                     constraints,
                 };
@@ -177,6 +180,7 @@ impl Decoder {
                         default: None,
                         callable_default: None,
                         infer_only: false,
+                        keyword_only: false,
                         variadic: true,
                         constraints: Vec::new(),
                     }

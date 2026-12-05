@@ -3438,9 +3438,9 @@ struct StructInfo {
     params: Vec<ParamDecl>,
     /// The declared parameter spelling, read only where new AST is cloned
     /// from it: a partially bound alias's generator
-    /// ([`Checker::partially_bound_generator`]) and a package's pre-check
-    /// auto-parameterization (`InstalledInterfaces::struct_parameters`).
-    /// Every semantic question, origin arguments included, reads `params`.
+    /// ([`Checker::partially_bound_generator`]). Every semantic question,
+    /// origin arguments and a package's auto-parameterization included,
+    /// reads `params`.
     source_params: Vec<mojito_ast::ast::TypeParam>,
     /// The dotted path of the declaring module, which qualifies the
     /// struct's name in `reflect[T].name()`.
@@ -3969,10 +3969,6 @@ enum BodyResult {
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct ComptimeAlias {
     decls: Vec<ParamDecl>,
-    /// The declared parameter spelling, read only by a package's pre-check
-    /// auto-parameterization
-    /// (`InstalledInterfaces::parametric_alias_parameters`).
-    source_params: Vec<mojito_ast::ast::TypeParam>,
     body: AliasBody,
     /// The declaration's parameter expression as written: the value a read
     /// through a zero-parameter type alias is spelled over
@@ -4842,6 +4838,7 @@ mod dependent_callable_signature_tests {
                 default: None,
                 callable_default: None,
                 infer_only: false,
+                keyword_only: false,
                 variadic: false,
                 constraints: Vec::new(),
             }],

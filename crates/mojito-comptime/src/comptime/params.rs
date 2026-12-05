@@ -48,6 +48,7 @@ pub(super) fn classify_ct_param(
             .and_then(|default| ct_expr_from_ast(default, siblings, owner)),
         callable_default: None,
         infer_only: tp.infer_only,
+        keyword_only: tp.keyword_only,
         variadic: tp.name.starts_with('*'),
         constraints: Vec::new(),
     };
@@ -93,6 +94,7 @@ pub(super) fn classify_ct_param(
             _ => None,
         }),
         infer_only: tp.infer_only,
+        keyword_only: tp.keyword_only,
         variadic: tp.name.starts_with('*'),
         constraints: Vec::new(),
     })

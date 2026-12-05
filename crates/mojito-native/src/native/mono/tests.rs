@@ -2005,6 +2005,7 @@ fn a_struct_pack_binds_element_by_element_or_whole() {
         callable_bound: None,
         default: None,
         infer_only: false,
+        keyword_only: false,
         variadic: true,
         constraints: Vec::new(),
     };

@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- Auto-parameterization now reads a package struct's or parametric
+  alias's parameters as the check resolved them (its `ParamDecl`s, their
+  origin, `mut=`, and raw `_mlir_origin` roles, and the siblings each
+  reads), spelling each implicit binder's type from the checked type, as
+  upstream's `addImplicitTypeParams` reads the resolved struct type,
+  where it read the declaration's source spelling. A `ParamDecl` now
+  records whether it is keyword-only, so `IndexList[3, ...]` still binds
+  `element_type` by keyword; MIR text schema 1.260 writes it as an
+  optional `keyword_only: true`. A module alias's interface no longer
+  holds its parameter spelling, and the package format moves to
+  `mojito-package 333`. Program output is unchanged (R2819).
 - An expression the check compiled to a parameter constant (`h(n)`, a
   folded `SIMD[...](...)` construction, `Origin[false]()`) is no longer
   also recorded as a lifted application of the same value, so the seal no

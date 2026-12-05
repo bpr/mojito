@@ -423,6 +423,7 @@ fn generic_func_ty() -> TyKind {
                 callable_bound: None,
                 default: Some(Ty::int()),
                 infer_only: true,
+                keyword_only: false,
                 variadic: false,
                 constraints: vec![
                     GenericConstraint::WithMessage(
@@ -502,6 +503,7 @@ fn generic_func_ty() -> TyKind {
                     else_value: Box::new(CallableDefault::Parameter(test_binder("F"))),
                 }),
                 infer_only: false,
+                keyword_only: false,
                 variadic: true,
                 constraints: Vec::new(),
             },
@@ -839,6 +841,7 @@ fn generator_program(context: &ParamContext) -> (MirProgram, ParamExpr) {
         default: None,
         callable_default: None,
         infer_only: false,
+        keyword_only: false,
         variadic: false,
         constraints: Vec::new(),
     };
@@ -1195,6 +1198,7 @@ fn sample_subscript_call() -> MirSubscriptCall {
             callable_bound: None,
             default: None,
             infer_only: false,
+            keyword_only: false,
             variadic: false,
             constraints: Vec::new(),
         }],
@@ -1355,6 +1359,7 @@ fn instruction_families_reprint_byte_identically() {
                 default: None,
                 callable_default: None,
                 infer_only: false,
+                keyword_only: false,
                 variadic: false,
                 constraints: Vec::new(),
             }],
@@ -1976,6 +1981,7 @@ fn declaration_metadata_reprints_byte_identically() {
             callable_bound: None,
             default: None,
             infer_only: false,
+            keyword_only: false,
             variadic: false,
             constraints: Vec::new(),
         }],
@@ -2142,6 +2148,7 @@ fn declaration_metadata_reprints_byte_identically() {
             default: Some(constant(CtValue::Int(2))),
             callable_default: None,
             infer_only: false,
+            keyword_only: false,
             variadic: false,
             constraints: Vec::new(),
         }],
@@ -2225,6 +2232,7 @@ fn declaration_metadata_reprints_byte_identically() {
             default: None,
             callable_default: None,
             infer_only: false,
+            keyword_only: false,
             variadic: false,
             constraints: Vec::new(),
         }],
@@ -2340,6 +2348,7 @@ fn generator_member() -> mojito_checked::declaration::ParameterizedAssociatedVal
             default: None,
             callable_default: None,
             infer_only: false,
+            keyword_only: false,
             variadic: false,
             constraints: Vec::new(),
         }],
@@ -3349,6 +3358,7 @@ fn trait_types_and_trait_parameter_bounds_round_trip() {
             default: None,
             callable_default: None,
             infer_only: true,
+            keyword_only: false,
             variadic: false,
             constraints: Vec::new(),
         },
@@ -3360,6 +3370,7 @@ fn trait_types_and_trait_parameter_bounds_round_trip() {
             callable_bound: None,
             default: None,
             infer_only: false,
+            keyword_only: false,
             variadic: true,
             constraints: Vec::new(),
         },
@@ -3443,6 +3454,7 @@ fn older_struct_instances_gain_their_mutability_arguments() {
         default: None,
         callable_default: None,
         infer_only: true,
+        keyword_only: false,
         variadic: false,
         constraints: Vec::new(),
     };
@@ -3452,6 +3464,7 @@ fn older_struct_instances_gain_their_mutability_arguments() {
         origin: OriginParamId(1),
         mutability: mojito_types::types::OriginMutability::Binder(mutability.binder()),
         infer_only: false,
+        keyword_only: false,
         lit: false,
         mlir_origin: None,
     };
@@ -3527,6 +3540,7 @@ fn origin_binders_round_trip() {
                 },
             ),
             infer_only: false,
+            keyword_only: false,
             lit: false,
             mlir_origin: None,
         },
@@ -3536,6 +3550,7 @@ fn origin_binders_round_trip() {
             origin: OriginParamId(2),
             mutability: mojito_types::types::OriginMutability::Fixed(true),
             infer_only: false,
+            keyword_only: false,
             lit: false,
             mlir_origin: None,
         },
@@ -3545,6 +3560,7 @@ fn origin_binders_round_trip() {
             origin: OriginParamId(3),
             mutability: mojito_types::types::OriginMutability::Set,
             infer_only: false,
+            keyword_only: false,
             lit: false,
             mlir_origin: None,
         },
@@ -3559,6 +3575,7 @@ fn origin_binders_round_trip() {
                 },
             ),
             infer_only: true,
+            keyword_only: false,
             lit: true,
             mlir_origin: None,
         },
@@ -3573,6 +3590,7 @@ fn origin_binders_round_trip() {
                 },
             ),
             infer_only: false,
+            keyword_only: false,
             lit: false,
             mlir_origin: Some(OriginParamId(4)),
         },
@@ -3605,6 +3623,82 @@ fn origin_binders_round_trip() {
     let text = write::program(&program);
     assert!(text.contains("origin_binder {"), "{text}");
     assert!(text.contains("mlir_origin: 4"), "{text}");
+    let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("parse artifact");
+    match (parsed.program.functions[0].1.reg_types[&0]).kind() {
+        TyKind::GenericFunc(generic) => assert_eq!(generic.decls, decls),
+        other => panic!("expected a generic function type, read {other}"),
+    }
+}
+
+/// Schema 1.260 writes `keyword_only: true` on a binder declared after a
+/// bare `*` or a pack, of each binder kind, and a binder without it reads
+/// as not keyword-only.
+#[test]
+fn keyword_only_binders_round_trip() {
+    let owner = "$test:f";
+    let decls = vec![
+        int_binder(owner, 0, "n", false),
+        ParamDecl::Value {
+            id: ParamId::new(owner, 1),
+            name: "space".into(),
+            ty: Ty::int(),
+            default: None,
+            callable_default: None,
+            infer_only: false,
+            keyword_only: true,
+            variadic: false,
+            constraints: Vec::new(),
+        },
+        ParamDecl::Type {
+            id: ParamId::new(owner, 2),
+            name: "T".into(),
+            bounds: vec!["AnyType".into()],
+            trait_param: None,
+            callable_bound: None,
+            default: None,
+            infer_only: false,
+            keyword_only: true,
+            variadic: false,
+            constraints: Vec::new(),
+        },
+        ParamDecl::Origin {
+            id: ParamId::new(owner, 3),
+            name: "o".into(),
+            origin: OriginParamId(3),
+            mutability: mojito_types::types::OriginMutability::Fixed(false),
+            infer_only: false,
+            keyword_only: true,
+            lit: false,
+            mlir_origin: None,
+        },
+    ];
+    let generic = TyKind::GenericFunc(Box::new(GenericFuncTy {
+        decls: decls.clone(),
+        func: FuncTy {
+            environment: CallableEnvironment::Thin,
+            params: Vec::new(),
+            names: Vec::new(),
+            ret: Ty::none(),
+            required: Vec::new(),
+            variadic: None,
+            kw_variadic: None,
+            positional_only: None,
+            keyword_only: None,
+            raises: false,
+            error: None,
+            conventions: Vec::new(),
+            ref_params: Vec::new(),
+            ref_return: None,
+            transfers: TransferSet(Vec::new()),
+        },
+    }));
+    let program = program_with(vec![(
+        "main".into(),
+        function_with(vec![generic.into()], Vec::new()),
+    )]);
+    assert_reprints(&program);
+    let text = write::program(&program);
+    assert_eq!(text.matches("keyword_only: true").count(), 3, "{text}");
     let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("parse artifact");
     match (parsed.program.functions[0].1.reg_types[&0]).kind() {
         TyKind::GenericFunc(generic) => assert_eq!(generic.decls, decls),
@@ -4087,6 +4181,7 @@ fn int_binder(owner: &str, slot: usize, name: &str, infer_only: bool) -> ParamDe
         default: None,
         callable_default: None,
         infer_only,
+        keyword_only: false,
         variadic: false,
         constraints: Vec::new(),
     }
@@ -4106,6 +4201,7 @@ fn value_pack_declarations_from_older_artifacts_split() {
         default: None,
         callable_default: None,
         infer_only: false,
+        keyword_only: false,
         variadic: true,
         constraints: Vec::new(),
     };
@@ -4136,6 +4232,7 @@ fn value_pack_declarations_from_older_artifacts_split() {
             default: None,
             callable_default: None,
             infer_only: false,
+            keyword_only: false,
             variadic: true,
             constraints: Vec::new(),
         },
@@ -4159,6 +4256,7 @@ fn type_pack_declarations_from_older_artifacts_split() {
         callable_bound: None,
         default: None,
         infer_only: false,
+        keyword_only: false,
         variadic: true,
         constraints: Vec::new(),
     };
@@ -4200,6 +4298,7 @@ fn constraint_binders_round_trip_and_read_from_older_artifacts() {
                 callable_bound: None,
                 default: None,
                 infer_only: false,
+                keyword_only: false,
                 variadic: false,
                 constraints: Vec::new(),
             },
@@ -4210,6 +4309,7 @@ fn constraint_binders_round_trip_and_read_from_older_artifacts() {
                 default: None,
                 callable_default: Some(CallableDefault::Parameter(test_binder("T"))),
                 infer_only: false,
+                keyword_only: false,
                 variadic: false,
                 constraints: vec![
                     GenericConstraint::Conforms {
@@ -5983,6 +6083,7 @@ fn an_artifact_older_than_1_214_declares_its_closure_storage_origins() {
         callable_bound: None,
         default: None,
         infer_only: false,
+        keyword_only: false,
         variadic: false,
         constraints: Vec::new(),
     };
@@ -5992,6 +6093,7 @@ fn an_artifact_older_than_1_214_declares_its_closure_storage_origins() {
         origin: OriginParamId(1),
         mutability: mojito_types::types::OriginMutability::Fixed(true),
         infer_only: false,
+        keyword_only: false,
         lit: false,
         mlir_origin: None,
     };

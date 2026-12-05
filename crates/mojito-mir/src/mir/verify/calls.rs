@@ -1663,6 +1663,7 @@ mod tests {
             callable_bound: None,
             default: None,
             infer_only: false,
+            keyword_only: false,
             variadic: false,
             constraints: Vec::new(),
         }]
@@ -1711,6 +1712,7 @@ mod tests {
                 default: None,
                 callable_default: None,
                 infer_only: true,
+                keyword_only: false,
                 variadic: false,
                 constraints: Vec::new(),
             },
@@ -1720,6 +1722,7 @@ mod tests {
                 origin: mojito_types::origin::OriginParamId(0),
                 mutability: mojito_types::types::OriginMutability::Binder(mutability),
                 infer_only: true,
+                keyword_only: false,
                 lit: false,
                 mlir_origin: None,
             },
