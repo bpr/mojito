@@ -116,8 +116,10 @@ scripts/check-stdlib-names --list [FILE]   # every counted site
 (`ok`, `runtime_error`, `ownership_ok`, `origin_ok`, and their
 `extensions/` counterparts) with `mojito run` on the VM and on the byte
 engine (`--backend=vm-bytes`, `docs/vm-memory-plan.md`), using a release
-binary, and compares standard output, standard error, and exit status. It
-takes about four minutes. Progress is one line of match, mismatch,
+binary, and compares standard output, standard error, and exit status. The
+VM prefixes a trap under a reference read with its own reference handle
+(`vm: ReadRef rN received …: `), which the engine has no counterpart of, so
+the comparison drops that prefix. It takes about four minutes. Progress is one line of match, mismatch,
 unsupported (the byte engine refused an op), and oracle-fails (the VM
 itself fails an `_ok` fixture) counts and each engine's wall time; the mismatch list, a
 histogram of the byte engine's refusals by op, and every fixture's result

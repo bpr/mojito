@@ -10,6 +10,7 @@
 use super::host::Callee;
 use super::lanes::Shape;
 use super::place::{Place, RefPlaces};
+use crate::runtime::ERROR_MESSAGE_FIELD;
 use mojito_ast::ast::{InfixOp, PrefixOp};
 use mojito_hir::hir::VarId;
 use mojito_mir::mir::text::instruction_mnemonic;
@@ -114,6 +115,9 @@ pub(super) struct LoadedFunction {
     pub(super) frame: FrameLayout,
     /// Every op of the body, region by region in preorder.
     pub(super) ops: Vec<Op>,
+    /// A raising function's error slot: what a `lit.error_return` hands
+    /// its caller.
+    pub(super) error: Option<ErrorSlot>,
     /// The index in `ops` of each block's first op, by the block's address
     /// in the program the function was loaded from.
     blocks: HashMap<*const MirBlock, usize>,
@@ -124,6 +128,36 @@ impl LoadedFunction {
     pub(super) fn block_base(&self, block: &MirBlock) -> Option<usize> {
         self.blocks.get(&std::ptr::from_ref(block)).copied()
     }
+}
+
+/// A raising function's error slot, and how an error it raises out of
+/// the program reads.
+#[derive(Debug)]
+pub(super) struct ErrorSlot {
+    pub(super) var: VarId,
+    pub(super) report: Report,
+}
+
+/// How an error escaping the program reads in its `unhandled error:`
+/// report, as the native runtime's `mjrt_unhandled_error` prints it.
+#[derive(Debug)]
+pub(super) enum Report {
+    /// An `Error`: the `String` message at this offset, in any of its
+    /// forms.
+    Message(u64),
+    /// A struct with no fields (`StopIteration`), read as its `Name()`.
+    Named(String),
+    /// An error with no message: what keeps it from one.
+    Unreported(String),
+}
+
+/// A raising call's raise edge: the `Bool` register a raise sets, and the
+/// variable slot it writes its error into, and that slot's size.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Edge {
+    pub(super) flag: Slot,
+    pub(super) error: VarId,
+    pub(super) size: usize,
 }
 
 /// A frame's stack allocation: its size and alignment, and each variable
@@ -197,7 +231,7 @@ pub(super) enum Op {
         callee: Slot,
         operands: Vec<IndirectOperand>,
         dest: Option<Slot>,
-        flag: Option<Slot>,
+        raises: Option<Edge>,
     },
     /// `external_call` of a libc allowlist callee or a runtime entry point
     /// other than the heap's, over its operands' bytes.
@@ -283,7 +317,7 @@ pub(super) enum Op {
         callee: usize,
         operands: Vec<Operand>,
         dest: Option<Slot>,
-        flag: Option<Slot>,
+        raises: Option<Edge>,
         ends: Option<(VarId, usize)>,
         variant: Option<(Slot, u32)>,
     },
@@ -511,9 +545,54 @@ impl Loader<'_> {
             frame,
             ops: Vec::new(),
             blocks: HashMap::new(),
+            error: self.function.error_slot.map(|var| ErrorSlot {
+                var,
+                report: self.var_type(var).map_or_else(
+                    || Report::Unreported(format!("the untyped error slot ${var}")),
+                    |ty| self.report(ty),
+                ),
+            }),
         };
         self.load_block(&self.function.body, &mut loaded);
         loaded
+    }
+
+    /// The raise edge `raises` of a call: its flag register, and the
+    /// variable slot, with storage, its error goes into.
+    fn edge(
+        &self,
+        raises: Option<&Raises>,
+        loaded: &LoadedFunction,
+    ) -> Result<Option<Edge>, String> {
+        raises
+            .map(|raises| {
+                Ok(Edge {
+                    flag: register(raises.flag, loaded)
+                        .ok_or_else(|| format!(" of {}", self.described(raises.flag)))?,
+                    error: raises.error,
+                    size: variable_size(raises.error, loaded)?,
+                })
+            })
+            .transpose()
+    }
+
+    /// How an error of `ty` escaping the program reads: an `Error`'s
+    /// message, or a field-less struct's name, as the VM displays it.
+    fn report(&self, ty: &Ty) -> Report {
+        match ty.kind().as_non_simd_struct() {
+            Some(_) if ty.kind().is_error() => self
+                .field_offset(ty, ERROR_MESSAGE_FIELD)
+                .map_or_else(Report::Unreported, |(offset, _)| Report::Message(offset)),
+            Some((name, _))
+                if self
+                    .layout
+                    .layout_of(ty)
+                    .is_ok_and(|layout| layout.size == 0) =>
+            {
+                Report::Named(format!("{name}()"))
+            }
+            _ => Report::Unreported(format!("an error of type `{ty}` with fields")),
+        }
     }
 
     /// The frame allocation holding each slot of `variables` with a
@@ -650,7 +729,7 @@ impl Loader<'_> {
                     Some(ty) if !matches!(ty.kind(), TyKind::Never) => Some(slot(*dest)?),
                     _ => None,
                 },
-                flag: flag(raises)?,
+                raises: self.edge(raises.as_ref(), loaded)?,
             },
             MirInstr::BinOp {
                 op,
@@ -1219,7 +1298,7 @@ impl Loader<'_> {
                 callee,
                 operands: vec![Operand::Out, Operand::Value(source)],
                 dest: Some(dest),
-                flag: None,
+                raises: None,
                 ends: None,
                 variant,
             }),
@@ -1479,12 +1558,11 @@ impl Loader<'_> {
             Some(ty) if !matches!(ty.kind(), TyKind::Never) => Some(slot(dest)?),
             _ => None,
         };
-        let flag = raises.map(|raises| slot(raises.flag)).transpose()?;
         Ok(Op::Call {
             callee,
             operands,
             dest,
-            flag,
+            raises: self.edge(raises, loaded)?,
             ends: None,
             variant: None,
         })
@@ -1521,7 +1599,7 @@ impl Loader<'_> {
                 callee,
                 operands: vec![Operand::Out, source],
                 dest: Some(dest_slot),
-                flag: None,
+                raises: None,
                 ends: mode.moves().then_some((var, size)),
                 variant: None,
             });

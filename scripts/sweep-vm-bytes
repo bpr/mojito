@@ -15,6 +15,10 @@ output, standard error, and exit status. A fixture is
   compile error, most often), so neither engine ran it, and
 - `mismatch` otherwise.
 
+The VM's context around a trap under a reference read (`vm: ReadRef rN
+received <reference>: `) names its own representation of the reference, so
+the comparison drops it and compares the trap's category.
+
 Progress is one line rewritten in place: the counts and each engine's total
 wall time. The mismatch list, a histogram of the byte engine's refusals, and
 the full per-fixture results go under `target/probes/vm-bytes-sweep/`. Each
@@ -48,6 +52,11 @@ FOLDERS = ("ok", "runtime_error", "ownership_ok", "origin_ok")
 ENGINES = ("vm", "vm-bytes")
 TIMEOUT = 120
 REFUSAL = "unsupported feature: vm-bytes: "
+# The VM prefixes a trap under a reference read with its own representation
+# of the reference (a frame-slot handle), which the byte engine, holding an
+# address, has none of: the comparison drops that context and keeps the
+# trap's category.
+VM_READ_CONTEXT = re.compile(rb"Type error: vm: ReadRef r\d+ received .*?: (?=Type error: )")
 
 
 @dataclass
@@ -150,9 +159,10 @@ def compare(fixture: str, env: dict[str, str]) -> Result:
     if old.code != 0 and Path(fixture).parent.name.endswith("ok"):
         first = old.stderr.decode("utf-8", errors="replace").strip().splitlines()
         return Result(fixture, "oracle-fails", first[-1] if first else "", seconds)
+    old_stderr = VM_READ_CONTEXT.sub(b"", old.stderr)
     differs = [name for name, same in (("status", old.code == new.code),
                                        ("stdout", old.stdout == new.stdout),
-                                       ("stderr", old.stderr == new.stderr)) if not same]
+                                       ("stderr", old_stderr == new.stderr)) if not same]
     if not differs:
         return Result(fixture, "match", "", seconds)
     first = stderr.strip().splitlines()[-1] if stderr.strip() else ""

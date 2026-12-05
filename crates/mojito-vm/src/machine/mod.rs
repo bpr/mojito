@@ -21,16 +21,17 @@ mod registers;
 mod vector;
 
 use crate::regions::{RegionCursor, RegisterFile, Transfer};
-use crate::runtime::RuntimeError;
+use crate::runtime::{RuntimeError, Value};
 use load::{
-    Binding, IndirectOperand, LaneSlot, LoadedFunction, LoadedProgram, Op, Operand, Part, Slot,
-    Source,
+    Binding, Edge, IndirectOperand, LaneSlot, LoadedFunction, LoadedProgram, Op, Operand, Part,
+    Report, Slot, Source,
 };
 use memory::{AddressSpace, AllocationKind, Held};
 use mojito_ast::ast::InfixOp;
 use mojito_mir::mir::{ConcreteMir, MirProgram, Reg};
 use mojito_native_core::layout::LayoutCx;
 use mojito_native_core::materialize::{Image, Target};
+use mojito_native_core::rt_abi;
 use mojito_native_core::target::NativeTarget;
 use mojito_types::mlir::{Lane, LaneFault};
 use registers::Block;
@@ -229,7 +230,7 @@ impl VmBytesBackend {
                 let op = &function.ops[first + frame.cursor.instruction()];
                 if matches!(op, Op::Region) {
                     let mut registers = Registers::of(&mut frame.registers, function);
-                    if frame.cursor.enter(instruction, &mut registers) {
+                    if frame.cursor.enter(instruction, &mut registers)? {
                         self.frames.push(frame);
                         continue 'frames;
                     }
@@ -239,7 +240,7 @@ impl VmBytesBackend {
                     callee,
                     operands,
                     dest,
-                    flag,
+                    raises,
                     ends,
                     variant,
                 } = op
@@ -259,7 +260,7 @@ impl VmBytesBackend {
                         &args,
                         Some(Continuation {
                             dest: *dest,
-                            flag: *flag,
+                            raises: raises.map(|edge| frame.raise_edge(edge)),
                             ends: ends.map(|(var, size)| (frame.variables[var as usize], size)),
                         }),
                     )?;
@@ -271,7 +272,7 @@ impl VmBytesBackend {
                     callee,
                     operands,
                     dest,
-                    flag,
+                    raises,
                 } = op
                 {
                     let (index, args) = self.indirect(loaded, &frame, *callee, operands)?;
@@ -282,7 +283,7 @@ impl VmBytesBackend {
                         &args,
                         Some(Continuation {
                             dest: *dest,
-                            flag: *flag,
+                            raises: raises.map(|edge| frame.raise_edge(edge)),
                             ends: None,
                         }),
                     )?;
@@ -303,16 +304,16 @@ impl VmBytesBackend {
                 }
             }
             let mut registers = Registers::of(&mut frame.registers, function);
-            let returned = match frame.cursor.transfer(body, &block.term, &mut registers)? {
+            let outcome = match frame.cursor.transfer(body, &block.term, &mut registers)? {
                 Transfer::Moved => {
                     self.frames.push(frame);
                     continue;
                 }
                 // An initializer returns the `out self` storage it wrote.
                 Transfer::Return(_) if let Some((address, size)) = frame.out => {
-                    self.memory.read_held(address, size)?
+                    Outcome::Returned(self.memory.read_held(address, size)?)
                 }
-                Transfer::Return(reg) => reg.map_or_else(
+                Transfer::Return(reg) => Outcome::Returned(reg.map_or_else(
                     || Ok(Held::default()),
                     |reg| {
                         function.registers[reg.0 as usize]
@@ -323,46 +324,164 @@ impl VmBytesBackend {
                                 )
                             })
                     },
-                )?,
+                )?),
                 Transfer::TryRaise { label, values } => {
                     let mut registers = Registers::of(&mut frame.registers, function);
                     frame.cursor.catch(body, label, values, &mut registers)?;
                     self.frames.push(frame);
                     continue;
                 }
-                Transfer::ErrorReturn => {
-                    return Err(RuntimeError::Unsupported(
-                        "vm-bytes: lit.error_return".to_string(),
-                    ));
-                }
+                Transfer::ErrorReturn => Outcome::Raised(self.error_of(&frame, function)?),
             };
             self.release(&frame)?;
             if self.frames.len() == base {
-                return Ok(returned);
+                return match outcome {
+                    Outcome::Returned(returned) => Ok(returned),
+                    Outcome::Raised(error) => Err(self.unhandled(function, &error)),
+                };
             }
             let continuation = frame.continuation.ok_or_else(|| {
                 RuntimeError::Unsupported("vm-bytes: a callee frame with no caller".to_string())
             })?;
-            let caller = self.frames.last_mut().ok_or_else(|| {
-                RuntimeError::Unsupported("vm-bytes: a returning frame with no caller".to_string())
-            })?;
-            if let Some(dest) = continuation.dest {
-                if dest.size != returned.bytes.len() {
-                    return Err(RuntimeError::Unsupported(format!(
-                        "vm-bytes: a {}-byte result returned to a {}-byte register",
-                        returned.bytes.len(),
-                        dest.size
-                    )));
-                }
-                caller.registers.put_at(dest.offset, &returned);
+            match outcome {
+                Outcome::Returned(returned) => self.returned(&continuation, &returned)?,
+                Outcome::Raised(error) => match continuation.raises {
+                    Some(edge) => self.raised(continuation.dest, edge, &error)?,
+                    // A call with no raise edge, which the verifier
+                    // admits of no raising callee, lets the raise end
+                    // the program.
+                    None => return Err(self.unhandled(function, &error)),
+                },
             }
-            clear_flag(&mut caller.registers, continuation.flag);
             if let Some((address, size)) = continuation.ends
                 && size > 0
             {
                 self.memory.uninit(address, size)?;
             }
         }
+    }
+
+    /// Hand the callee's `returned` result to its caller, the frame on top
+    /// of the stack: its call's destination, and its raise edge's flag,
+    /// cleared.
+    fn returned(
+        &mut self,
+        continuation: &Continuation,
+        returned: &Held,
+    ) -> Result<(), RuntimeError> {
+        let caller = self.caller()?;
+        if let Some(dest) = continuation.dest {
+            if dest.size != returned.bytes.len() {
+                return Err(RuntimeError::Unsupported(format!(
+                    "vm-bytes: a {}-byte result returned to a {}-byte register",
+                    returned.bytes.len(),
+                    dest.size
+                )));
+            }
+            caller.registers.put_at(dest.offset, returned);
+        }
+        clear_flag(
+            &mut caller.registers,
+            continuation.raises.map(|edge| edge.flag),
+        );
+        Ok(())
+    }
+
+    /// Take the callee's raised `error` along its call's raise edge `edge`
+    /// in its caller, the frame on top of the stack, as upstream's throwing
+    /// call returns its flag: the flag set, the error written into the
+    /// edge's slot, and the call's destination `dest` holding no value.
+    fn raised(
+        &mut self,
+        dest: Option<Slot>,
+        edge: Raise,
+        error: &Held,
+    ) -> Result<(), RuntimeError> {
+        let caller = self.caller()?;
+        if let Some(dest) = dest {
+            caller.registers.uninit(dest);
+        }
+        caller.registers[edge.flag.range()].fill(0);
+        caller.registers.write_at(edge.flag.offset, &[1]);
+        if error.bytes.len() != edge.size {
+            return Err(RuntimeError::Unsupported(format!(
+                "vm-bytes: a {}-byte error raised into a {}-byte error slot",
+                error.bytes.len(),
+                edge.size
+            )));
+        }
+        if !error.bytes.is_empty() {
+            self.memory.write_held(edge.error, error)?;
+        }
+        Ok(())
+    }
+
+    /// The frame on top of the stack, a returning callee's caller.
+    fn caller(&mut self) -> Result<&mut Frame, RuntimeError> {
+        self.frames.last_mut().ok_or_else(|| {
+            RuntimeError::Unsupported("vm-bytes: a returning frame with no caller".to_string())
+        })
+    }
+
+    /// The error a `lit.error_return` out of `frame`, a frame of
+    /// `function`, raises: the bytes its error slot holds.
+    fn error_of(&self, frame: &Frame, function: &LoadedFunction) -> Result<Held, RuntimeError> {
+        let var = function
+            .error
+            .as_ref()
+            .map(|slot| slot.var as usize)
+            .ok_or_else(|| {
+                RuntimeError::Unsupported(
+                    "vm-bytes: a raise out of a function with no error slot".to_string(),
+                )
+            })?;
+        let size = function.variables[var]
+            .as_ref()
+            .map_err(|what| RuntimeError::Unsupported(format!("vm-bytes: {what}")))?
+            .size as usize;
+        self.memory.read_held(frame.variables[var], size)
+    }
+
+    /// The report of `error`, raised out of a function of `function` and
+    /// caught by no call: `unhandled error:` and its message, as the
+    /// native runtime's `mjrt_unhandled_error` prints it.
+    fn unhandled(&self, function: &LoadedFunction, error: &Held) -> RuntimeError {
+        let message = match function.error.as_ref().map(|slot| &slot.report) {
+            Some(Report::Message(offset)) => self.string_text(error, *offset as usize),
+            Some(Report::Named(name)) => Ok(name.clone()),
+            Some(Report::Unreported(what)) => Err(RuntimeError::Unsupported(format!(
+                "vm-bytes: an unhandled error, {what}"
+            ))),
+            None => Err(RuntimeError::Unsupported(
+                "vm-bytes: a raise out of a function with no error slot".to_string(),
+            )),
+        };
+        message.map_or_else(|error| error, |text| RuntimeError::Raised(Value::Str(text)))
+    }
+
+    /// The text of the `String` at `offset` in `value`, in any of the
+    /// `MjString` forms: inline in its three words, or the `size` bytes
+    /// its `data` addresses.
+    fn string_text(&self, value: &Held, offset: usize) -> Result<String, RuntimeError> {
+        let words = value
+            .bytes
+            .get(offset..offset + 24)
+            .filter(|_| value.init[offset..offset + 24].iter().all(|held| *held))
+            .ok_or_else(|| RuntimeError::TypeError(crate::runtime::UNINIT_READ.to_string()))?;
+        let word = |at: usize| {
+            i64::from_le_bytes(words[8 * at..8 * at + 8].try_into().unwrap_or_default())
+        };
+        let cap = word(2);
+        let bytes = if cap & rt_abi::MJ_STRING_FLAG_IS_INLINE == 0 {
+            let len = usize::try_from(word(1)).map_err(|_| {
+                RuntimeError::TypeError("vm: a String of negative size".to_string())
+            })?;
+            self.memory.read_init(word(0) as u64, len)?
+        } else {
+            let len = (cap >> rt_abi::MJ_STRING_INLINE_LENGTH_START) & 0x1f;
+            &words[..len as usize]
+        };
+        Ok(String::from_utf8_lossy(bytes).into_owned())
     }
 
     /// What the call operand `operand` of a call in `frame` binds.
@@ -632,13 +751,42 @@ struct Frame {
     continuation: Option<Continuation>,
 }
 
+impl Frame {
+    /// The raise edge `edge` of a call this frame makes, its error slot
+    /// at the storage it has.
+    fn raise_edge(&self, edge: Edge) -> Raise {
+        Raise {
+            flag: edge.flag,
+            error: self.variables[edge.error as usize],
+            size: edge.size,
+        }
+    }
+}
+
 /// Where a callee's result goes in its caller: its call's destination,
-/// the error flag a raising call clears when it returns, and the storage
-/// whose value the call consumed, which holds none once it returns.
+/// the raise edge a raising call takes, and the storage whose value the
+/// call consumed, which holds none once it returns, whether the call
+/// returns or raises.
 struct Continuation {
     dest: Option<Slot>,
-    flag: Option<Slot>,
+    raises: Option<Raise>,
     ends: Option<(u64, usize)>,
+}
+
+/// A call's raise edge in its caller's frame: the `Bool` register a raise
+/// sets, and the address and size of the error slot it writes.
+#[derive(Clone, Copy)]
+struct Raise {
+    flag: Slot,
+    error: u64,
+    size: usize,
+}
+
+/// How a frame ended: a return of its result's bytes, or a raise of its
+/// error's.
+enum Outcome {
+    Returned(Held),
+    Raised(Held),
 }
 
 /// A frame's register block as the region cursor sees it: the bytes each
@@ -671,8 +819,13 @@ impl RegisterFile for Registers<'_> {
         }
     }
 
-    fn holds_true(&self, reg: Reg) -> bool {
-        self.slots[reg.0 as usize].is_some_and(|slot| self.block[slot.offset] & 1 == 1)
+    fn holds_true(&self, reg: Reg) -> Result<bool, RuntimeError> {
+        match self.slots[reg.0 as usize] {
+            Some(slot) if !self.block.holds(slot) => Err(RuntimeError::TypeError(
+                crate::runtime::UNINIT_READ.to_string(),
+            )),
+            slot => Ok(slot.is_some_and(|slot| self.block[slot.offset] & 1 == 1)),
+        }
     }
 }
 

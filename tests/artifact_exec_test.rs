@@ -279,18 +279,82 @@ fn byte_engine_runs_constants_and_function_values_as_the_vm_does() {
     }
 }
 
-/// An op the byte engine does not run yet is an explicit refusal naming
-/// it, never a guess: an uncaught raise's `lit.error_return` is a later
-/// slice's.
+/// Raising runs alike on both engines: `fail` raises a `Code` out of a
+/// call's raise edge into the `try` around it, whose handler reads the
+/// error's field, so the division traps only when the caught code reads
+/// 5; past it, `stop` raises a field-less `Stop` out of `main`, reported
+/// as `Stop()`. On the byte engine, a branch on a `Bool` holding no value
+/// traps, as a branch on poison is undefined natively.
 #[test]
-fn byte_engine_refuses_an_op_it_does_not_run_yet() {
+fn byte_engine_runs_raises_as_the_vm_does() {
+    const RAISE_OPS: &[u8] = include_bytes!("snapshots/mir/vm_bytes_raise_ops.mir");
+    let text = String::from_utf8_lossy(RAISE_OPS);
+    let mutated = |from: &str, to: &str| {
+        assert!(text.contains(from), "{from}");
+        text.replace(from, to)
+    };
+    let off_by_one = mutated("value: int(50) }", "value: int(51) }");
+    let undefined = mutated(
+        "var.declare { var: $v0 },\n",
+        "var.declare { var: $v0 },\n              if { results: [], condition: %r17, then: \
+         [bb0 { instructions: [], terminator: error_return {} }], elifs: [], \
+         else_arguments: [], else: [bb0 { instructions: [], terminator: yield { values: [] } }] },\n",
+    );
+    for backend in [BackendKind::Vm, BackendKind::VmBytes] {
+        let trap = |source: &str, name: &str| match run_artifact(source.as_bytes(), name, backend) {
+            Err(ArtifactRunError::Runtime(error)) => error.to_string(),
+            other => panic!("{backend:?}: expected a trap, got {other:?}"),
+        };
+        assert_eq!(
+            trap(&text, "vm_bytes_raise_ops.mir"),
+            "Type error: integer division or modulo by zero",
+            "{backend:?}"
+        );
+        assert_eq!(
+            trap(&off_by_one, "off_by_one.mir"),
+            "unhandled error: Stop()",
+            "{backend:?}"
+        );
+        if backend == BackendKind::VmBytes {
+            assert_eq!(
+                trap(&undefined, "undefined.mir"),
+                "Type error: vm: read of uninitialized memory",
+            );
+        }
+    }
+}
+
+/// An `Error` raised out of `main` reports its message on both engines,
+/// read from the `String` it holds; an uncaught error the engine cannot
+/// read a message from (a struct with fields, which no fixture leaves
+/// uncaught) is an explicit refusal, never a guess.
+#[test]
+fn byte_engine_reports_an_uncaught_raise_as_the_vm_does() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("assets/runtime_error/pliron_raise_error_value.mojo");
+    for backend in [BackendKind::Vm, BackendKind::VmBytes] {
+        let compiler = Compiler::new(mojito::LinkOptions::default(), backend);
+        let compiled = compiler.compile_path(&path).expect("compile fixture");
+        match compiler.execute(&compiled) {
+            Err(mojito::CompilerError::Runtime(error)) => {
+                assert_eq!(error.to_string(), "unhandled error: boom from a var");
+            }
+            other => panic!("{backend:?}: expected the unhandled error, got {other:?}"),
+        }
+    }
+    let source = "@fieldwise_init\n\
+                  struct Code(ImplicitlyCopyable, Movable):\n    var value: Int\n\n\
+                  def main() raises Code:\n    raise Code(7)\n";
     let compiler = Compiler::new(mojito::LinkOptions::default(), BackendKind::VmBytes);
-    let compiled = compiler.compile_path(&path).expect("compile fixture");
+    let compiled = compiler
+        .compile_source(source, Path::new("code.mojo"))
+        .expect("compile source");
     match compiler.execute(&compiled) {
         Err(mojito::CompilerError::Runtime(mojito::runtime::RuntimeError::Unsupported(what))) => {
-            assert_eq!(what, "vm-bytes: lit.error_return");
+            assert_eq!(
+                what,
+                "vm-bytes: an unhandled error, an error of type `Code` with fields"
+            );
         }
         other => panic!("expected a vm-bytes refusal, got {other:?}"),
     }

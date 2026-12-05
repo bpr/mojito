@@ -2564,7 +2564,8 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `else` or past the `try`), and `catch` unwinds a `try.raise` naming a
   `mir::TryLabel` to that `try`'s `except`, the error already in its slot,
   where `VmBackend::stage_error` (`backend/vm/exec.rs`) stored it as the
-  raise's. It reads and binds registers through `RegisterFile`, which the
+  raise's. It reads and binds registers through `RegisterFile` (whose
+  `holds_true` fails on a condition holding no value), which the
   VM implements over `[Value]` (`backend/vm.rs`) and the byte engine over
   its register block (`machine/mod.rs` `Registers`).
 - `machine/` owns the byte engine, `backend::VmBytesBackend`
@@ -2634,7 +2635,16 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   an op computing over a register byte that holds no value leaves its
   result holding none instead of running, while an integer division by
   one, an access through an undefined address, and an undefined heap or
-  host operand trap; an extraction carries the mask.
+  host operand trap; an extraction carries the mask. A call's raise edge
+  loads as `load::Edge` and a raising function's error slot as
+  `load::ErrorSlot`. On `lit.error_return`, `VmBytesBackend::error_of`
+  reads the slot. `VmBytesBackend::raised` sets the caller's flag and
+  writes its error slot, and `VmBytesBackend::returned` clears the flag
+  on a return. An error no call catches is `VmBytesBackend::unhandled`'s
+  `unhandled error:` report, an `Error`'s `String` read by
+  `VmBytesBackend::string_text` (`load::Report`). The `Error` message
+  field's name is `runtime::ERROR_MESSAGE_FIELD`, which both engines
+  read.
 - `backend/vm/references.rs` owns runtime reference handle read/write/projection,
   including `place_handle`, which decides whether a place reaches a
   stored handle at or below its root and must therefore be accessed

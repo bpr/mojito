@@ -23,8 +23,9 @@ pub trait RegisterFile {
     /// Bind register `reg` to `value`.
     fn set(&mut self, reg: Reg, value: Self::Value);
 
-    /// Whether the `Bool` register `reg` holds `True`.
-    fn holds_true(&self, reg: Reg) -> bool;
+    /// Whether the `Bool` register `reg` holds `True`: an error when it
+    /// holds no value, as a branch on poison is undefined.
+    fn holds_true(&self, reg: Reg) -> Result<bool, RuntimeError>;
 }
 
 /// Where a frame executes next: upstream's interpreter `pc`, as the path
@@ -66,10 +67,14 @@ impl RegionCursor {
     /// The `interpret` of the region op `op`: enter the region it runs
     /// first, binding that region's arguments. `false` when `op` is no
     /// `if`, `loop`, `match`, or `try`.
-    pub fn enter<R: RegisterFile + ?Sized>(&mut self, op: &MirInstr, regs: &mut R) -> bool {
+    pub fn enter<R: RegisterFile + ?Sized>(
+        &mut self,
+        op: &MirInstr,
+        regs: &mut R,
+    ) -> Result<bool, RuntimeError> {
         let region = match op {
             MirInstr::If { cond, elifs, .. } => {
-                if regs.holds_true(*cond) {
+                if regs.holds_true(*cond)? {
                     RegionRef::Then
                 } else if elifs.is_empty() {
                     RegionRef::Else
@@ -90,10 +95,10 @@ impl RegionCursor {
             MirInstr::Match { cases, .. } if cases.is_empty() => RegionRef::Else,
             MirInstr::Match { .. } => RegionRef::Case(0),
             MirInstr::Try { label, .. } => RegionRef::TryBody(*label),
-            _ => return false,
+            _ => return Ok(false),
         };
         self.levels.push(RegionLevel::entry(region));
-        true
+        Ok(true)
     }
 
     /// The transfer of the terminator `term` the cursor is at in `root`:
@@ -111,7 +116,7 @@ impl RegionCursor {
                 self.complete(root, values, regs)?;
             }
             MirTerm::ElifCond { cond, values } => {
-                let holds = regs.holds_true(*cond);
+                let holds = regs.holds_true(*cond)?;
                 let values = read(regs, values);
                 self.elif(root, holds, values, regs)?;
             }

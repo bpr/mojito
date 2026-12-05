@@ -1,8 +1,8 @@
 # The VM Interprets Concrete MIR Over Byte-Addressed Memory: Staged Plan
 
 **Status:** plan recorded 2026-12-05 at `f5c4873b6`. F1 (R2855), F2
-(R2856), F3 (R2857), F4 (R2858), and F5 (R2859) have landed; F6 is
-next.
+(R2856), F3 (R2857), F4 (R2858), F5 (R2859), and F6 (R2860) have
+landed; F7 is next.
 The tasks are on [`docs/roadmap.md`](roadmap.md)'s `mojo-shape` track,
 one entry per slice below (R2855–R2864), chained by their Depends bullets.
 R2865 (`pmir`) plans the MIR memory-op lowering this plan leaves out. This
@@ -510,6 +510,63 @@ in its landed note.
   the current VM.
 - Acceptance: the sweep shows no unexplained mismatch across `ok`,
   `runtime_error`, and `ownership_ok` (see "What would stop a slice").
+
+**Landed (R2860, 2026-12-05).**
+
+- A call's raise edge loads as `load::Edge`: its flag register, and the
+  caller's error slot with its size. A raising function's error slot
+  loads as `load::ErrorSlot`, with the `Report` its error reads as when
+  it leaves the program.
+- `lit.error_return` reads the error slot's bytes, with their init mask,
+  and frees the frame. The caller's `Continuation` holds the edge's
+  `Raise`: the flag's register, and the address of the error slot it
+  writes. The raise sets the flag, writes the error into that slot, and
+  leaves the call's destination holding no value, as upstream's throwing
+  call returns its flag. A storage the call consumed holds no value
+  whether the call returns or raises. `try.raise` and the `except`
+  region run on the shared cursor, as before.
+- An error that reaches the base frame, or a call with no raise edge,
+  ends the program as `RuntimeError::Raised`, displayed `unhandled
+  error: <message>`, as `mjrt_unhandled_error` prints it:
+  - an `Error`'s message is its `_error` `String`, read in the inline,
+    owned, or static form `rt_abi`'s `MJ_STRING_*` constants describe;
+  - a field-less struct (`StopIteration`) reads as `Name()`, as Pliron's
+    `store_error_into` writes it;
+  - a struct with fields is the refusal `vm-bytes: an unhandled error,
+    an error of type … with fields`. No fixture leaves one uncaught, and
+    Pliron rejects it too (the scope rule).
+- `RegisterFile::holds_true` is fallible. The byte engine's `if` and
+  elif condition on a `Bool` holding no value traps as
+  `vm: read of uninitialized memory`, as a branch on poison is undefined
+  natively. The VM's `[Value]` registers never fail it. No corpus
+  fixture branches on one.
+- Trap categories. Every trap on `assets/runtime_error` and on the parity
+  manifest's `error-differential` and `undefined` rows reports the VM's
+  category, with three exceptions:
+  - The VM prefixes a trap under `ref.read` with its own reference handle
+    (`vm: ReadRef rN received Ref { frame, slot, projection }: `). The
+    engine holds an address, so it has no such context.
+    `scripts/sweep-vm-bytes` drops that prefix and compares the category
+    (`allocation_use_after_dealloc.mojo`, `pointer_dangling.mojo`,
+    `pointer_use_after_free.mojo`).
+  - `simd_element_list_too_few.mojo` reads `elems[2]` of a two-element
+    array. The engine reads the eight bytes after the array, in its
+    frame's next slot, which holds no value yet, and traps as an
+    uninitialized read. Natively the read takes the neighbouring stack
+    slot (the pin hangs). The VM reports a dangling pointer because its
+    element slots end. The engine is right, and the fixture's `# expect:`
+    changes at the cut-over (R2862).
+  - `pointer_to_place_offset_traps.mojo` (R2212, F5's note).
+- `tests/snapshots/mir/vm_bytes_raise_ops.mir` runs a raise across a
+  call into a `try` whose handler reads the error's field, and an
+  uncaught `Stop()`, on both engines. On the byte engine it also runs a
+  branch on `#interp.uninitmem` (`tests/artifact_exec_test.rs`).
+- The sweep at landing, over 2118 runnable fixtures: 2095 match, 0
+  unsupported, 6 mismatch, and 17 the VM itself fails (the 16 compile
+  errors and `union_many_cases.mojo` under load). The mismatches are the
+  three explained above, and `parameter_value_consuming_receiver.mojo`
+  and `pointer_to_place_offset_traps.mojo` from F5. With the prefix
+  dropped, `runtime_error` sweeps to 35 matches and 2 mismatches.
 
 ### F7. Compile-time evaluation on the engine (R2861)
 

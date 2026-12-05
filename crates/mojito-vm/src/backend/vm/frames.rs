@@ -105,7 +105,7 @@ impl VmBackend {
                 self.burn_ctfe()?;
                 if frame
                     .cursor
-                    .enter(instruction, frame.registers.as_mut_slice())
+                    .enter(instruction, frame.registers.as_mut_slice())?
                 {
                     self.frames.push(frame);
                     continue 'frames;

@@ -111,6 +111,10 @@ pub enum Value {
 /// element no store has written, or [`Const::UninitMem`](mojito_mir::mir::Const::UninitMem).
 pub const UNINIT_READ: &str = "vm: read of uninitialized memory";
 
+/// The message field of upstream's `Error`, whose `String` an uncaught
+/// error's report reads.
+pub(crate) const ERROR_MESSAGE_FIELD: &str = "_error";
+
 /// Typed storage viewed at another type's layout: the address a
 /// `pop.pointer.bitcast` keeps when the pointee it retypes to lays out
 /// differently from the one the storage holds.

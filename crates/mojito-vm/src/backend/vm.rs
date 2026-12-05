@@ -2119,8 +2119,8 @@ impl RegisterFile for [Value] {
         self[reg.0 as usize] = value;
     }
 
-    fn holds_true(&self, reg: Reg) -> bool {
-        is_true(&self[reg.0 as usize])
+    fn holds_true(&self, reg: Reg) -> Result<bool, RuntimeError> {
+        Ok(is_true(&self[reg.0 as usize]))
     }
 }
 

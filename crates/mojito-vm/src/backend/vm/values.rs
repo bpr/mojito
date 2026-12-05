@@ -3,6 +3,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use crate::runtime::ERROR_MESSAGE_FIELD;
 use mojito_ast::lang_items::LangItem;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
@@ -517,9 +518,6 @@ fn is_empty_value(value: &Value) -> bool {
         _ => false,
     }
 }
-
-/// The message field of upstream's `Error`.
-const ERROR_MESSAGE_FIELD: &str = "_error";
 
 /// The fields of the library `String`, upstream's names.
 const STRING_POINTER_FIELD: &str = "_ptr_or_data";

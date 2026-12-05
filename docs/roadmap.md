@@ -9575,31 +9575,10 @@ new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
-F's remaining slices, R2860–R2864, grow the byte-addressed VM engine
-(`--backend=vm-bytes`, F1 to F5 landed) beside the current one and cut
+F's remaining slices, R2861–R2864, grow the byte-addressed VM engine
+(`--backend=vm-bytes`, F1 to F6 landed) beside the current one and cut
 over to it, one entry per slice of [`docs/vm-memory-plan.md`](vm-memory-plan.md).
 
-- [ ] **R2860 F6: The byte engine has no raising path or trap diagnostics**
-
-  F6 of [`docs/vm-memory-plan.md`](vm-memory-plan.md).
-  - `try`, the raising outcome, and the uncaught-error report.
-  - Every trap category the current VM reports on `assets/runtime_error`
-    and on the parity manifest's `error-differential` and `undefined` rows.
-  - Acceptance: no unexplained sweep mismatch across `ok`,
-    `runtime_error`, and `ownership_ok`.
-  - Probe: no op loads as a refusal, and a raising function's
-    `lit.error_return` is the one refusal the corpus reaches as it runs
-    (`assets/runtime_error/pliron_raise_error_value.mojo` and every
-    raising fixture).
-  - Probe: the engine reports an uninitialized read where the VM reports a
-    dangling access (`assets/runtime_error/simd_element_list_too_few.mojo`).
-  - Probe: the engine's use-after-free trap lacks the VM's `ReadRef`
-    context (`allocation_use_after_dealloc.mojo`, `pointer_dangling.mojo`,
-    `pointer_use_after_free.mojo` under `assets/runtime_error/`).
-  - Probe: a branch on an undefined `bool` runs the false arm rather than
-    trapping as a use of poison would.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R2861 F7: Compile-time evaluation cannot run on the byte engine**
 
@@ -9630,6 +9609,9 @@ over to it, one entry per slice of [`docs/vm-memory-plan.md`](vm-memory-plan.md)
   - Gate: every sweep mismatch left is one where the engine matches native
     and the pin. A wall-time regression over 25% files a performance entry
     that lands first.
+  - Probe: `assets/runtime_error/simd_element_list_too_few.mojo`'s
+    `# expect:` and its parity row's `vm-category` name the VM's dangling
+    pointer; the engine reports the uninitialized read F6's note explains.
   - Depends on R2861.
   - Model: Opus, Not Planned.
 

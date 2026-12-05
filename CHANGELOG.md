@@ -2990,6 +2990,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Added
 
+- The byte engine (`--backend=vm-bytes`) runs raising code, the sixth
+  slice of `docs/vm-memory-plan.md` (F6, R2860). A raising call's
+  callee hands its error back along the call's raise edge, so `try`,
+  `except`, and `raise` out of a function run as on the VM. An uncaught
+  error reports `unhandled error:` with an `Error`'s message, read from
+  its `String`, or a field-less error struct's `Name()`. A branch on a
+  `Bool` holding no value traps, as a branch on poison is undefined
+  natively. Every runnable fixture now runs on the engine without a
+  refusal.
+
 - The byte engine (`--backend=vm-bytes`) runs constants, strings,
   function values, and external calls, the fifth slice of
   `docs/vm-memory-plan.md` (F5, R2859): one materializer in
