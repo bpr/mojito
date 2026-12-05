@@ -538,8 +538,10 @@ not start it, and leaves it this ground:
 - **Memory is still slots, places, and references.** `var.declare`,
   `var.store`, `var.use`, `place.*`, `ref.make`, `ref.read`, `ref.write`,
   and `MirPlace` projections stay core. These are what upstream lowers to
-  `pop.stack_allocation`, `kgen.struct.gep`, and `pop.load`/`pop.store`,
-  and that lowering is F's first step.
+  `pop.stack_allocation`, `kgen.struct.gep`, and `pop.load`/`pop.store`.
+  F's engine runs them with those byte semantics
+  ([`docs/vm-memory-plan.md`](vm-memory-plan.md)). The MIR lowering
+  itself rewrites the pre-elaboration passes, so R2865 plans it after F.
 - **The VM's `Value` stays dynamically typed.** G only removes the
   meanings that depended on the dynamic type: pointer arithmetic, string
   `+`, membership, and drop and copy by type. F can then give each core

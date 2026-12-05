@@ -1,0 +1,345 @@
+# The VM Interprets Concrete MIR Over Byte-Addressed Memory: Staged Plan
+
+**Status:** plan recorded 2026-12-05 at `f5c4873b6`. No slice has landed.
+The tasks are on [`docs/roadmap.md`](roadmap.md)'s `mojo-shape` track,
+one entry per slice below (R2855–R2864), chained by their Depends bullets.
+R2865 (`pmir`) plans the MIR memory-op lowering this plan leaves out. This
+document is their design record. Update it as slices land.
+
+**Scope rule (as in [`docs/core-mir-plan.md`](core-mir-plan.md)).** A
+slice covers the shapes the corpus and the bundled library spell. If a
+slice meets a shape no fixture or library body needs, the engine refuses
+it with an explicit `RuntimeError::Unsupported`, and the slice does not
+file it as a prerequisite. A slice that finds a type `LayoutCx` refuses
+handles it in that slice. The layout is the native backend's contract, so
+the fix goes in `mojito-native-core`, never in a VM-only representation.
+
+**Goal.** The VM runs concrete MIR the way upstream's elaborator runs a
+concrete function: over an emulated byte address space, at the native
+data layout. A register holds the bytes of its MIR type's layout, and
+memory is bytes. Struct, variant, string, and closure values have the
+forms [`docs/native-abi.md`](native-abi.md) gives them. `CtValue` appears
+in two places only: constants the program holds, and compile-time
+evaluation's crossing (`call_concrete`'s arguments and result). The VM
+and Pliron then compute one layout, so a VM-only misbehavior can no
+longer come from the VM's representation.
+
+## What Mojo does
+
+- **The elaborator interprets concrete IR.** `IREvaluator::evaluateApplyLike`
+  demands the callee, evaluates the concrete function on the
+  `BytecodeInterpreter`, and writes the result back as an attribute
+  ([`docs/notes/ctfe-request-path.md`](notes/ctfe-request-path.md),
+  §Upstream).
+- **The interpreter keeps an emulated address space.** It compiles each
+  function to `FunctionIRBytecode`, evaluates an op through its interpreter
+  hook or its folder, and keeps an emulated address space for loads and
+  stores. It needs no JIT ([`docs/pliron-future.md`](pliron-future.md),
+  "The compile-time interpreter is a bytecode VM"). Meta-code "supports
+  ~arbitrary logic, including malloc".
+- **It runs the ops after `LowerLIT`.** These are `pop.stack_allocation`,
+  `kgen.struct.gep`, `pop.load`, `pop.store`, and `kgen.struct.create` /
+  `extract`, at the layout LLVM lowering also uses. A parameter-domain
+  pointer is a memory handle (`#interp.memory_handle<…>`, R1647), and the
+  value it holds is materialized out as bytes.
+- **Run time is native code.** `mojo run` compiles. No interpreter runs a
+  program, so no second value model exists.
+
+## What Mojito does
+
+Measured at `f5c4873b6`. Paths are under `crates/mojito-vm/src/` unless
+written in full.
+
+- **`Value` is dynamically typed** (`runtime.rs:18`, 21 variants):
+  - host scalars (`Int`, `UInt`, `Float64`, `Bool`);
+  - `Str`;
+  - `Struct { name, fields: Vec<(String, Value)> }`;
+  - `Simd { dtype, lanes }`;
+  - `Tuple`, also used for `!pop.array` and literal structs;
+  - `Variant { alternatives: Vec<Ty>, index, value }`;
+  - `Pointer { allocation, offset }`, with the offset in elements;
+  - `Ref` and `PlacePointer`, a frame slot plus `RefProjection`s;
+  - `Function`, `Closure`, `Dtype`, `Attribute(CtValue)` and
+    `ComptimeList`;
+  - `Moved`, `Uninit`, and `ByteView`.
+
+  `Clone` deep-copies, which is how the VM gets value semantics. About 900
+  `Value::` sites, most in `runtime.rs` (2,498 lines), `backend/vm.rs`
+  (2,910), `exec.rs` (1,869), `views.rs` (1,475), and `references.rs`
+  (1,053).
+- **The heap holds one `Value` per element** (`HeapAllocation.slots`,
+  `backend/vm.rs:1862`), and `mjrt_alloc` divides a byte size by the
+  pointee stride (`libc.rs:658`).
+- **References are frame-slot handles.** Projections name fields
+  (`RefProjection::Field(String)`). Heap elements are reached through an
+  interned `pointer_roots` frame, and compile-time memory through
+  `COMPTIME_MEMORY_FRAME`.
+- **Hard-coded library walks.** A projection that crosses into heap
+  storage walks `List`'s `_storage._alloc._ptr` by lang item
+  (`references.rs:500`, `:574`, `:997`). `String`'s field names and cap
+  flags are redefined locally (`values.rs:522`) instead of being read from
+  `rt_abi`.
+- **Bitcasts go through a side system.** A cast that the layout does not
+  make plain interns a `ByteView`. It encodes the covered values to bytes
+  with `LayoutCx`, splices, and decodes back (`views.rs:188–470`). Bytes it
+  cannot decode are kept in the `retained` side table.
+- **Calls are resolved by name.** A call is looked up with `prog.index_of`,
+  a linear scan (R583). `field.get` finds its field by string
+  (`get_field`, `backend/vm.rs:2037`). A one-field struct is "held" as its
+  field and boxed at boundaries (`register_field`).
+- **libc buffers are one slot per byte.** Each byte is a
+  `Value::Simd{UInt8}` (`views.rs:312–371`, `backend/vm.rs:317`).
+- **Compile-time evaluation thaws and freezes `Value`.**
+  - `call_concrete` (`backend/vm.rs:469`) thaws `CtValue` arguments
+    (`adapters.rs:91`) and freezes the result (`backend/vm.rs:530`, `:864`).
+  - A pointer freezes as `CtValue::Pointer` with one entry per element
+    slot.
+  - A nominal `String` freezes as its text (R2613).
+  - Run-time `Const::Value` is thawed the same way (`exec.rs:518`).
+- **Already shaped for F:**
+  - `mojito-vm` depends on `mojito-native-core` and uses `LayoutCx` for
+    strides and byte views.
+  - `RegionCursor` (`backend/vm/regions.rs`) moves a frame through its
+    `hlcf`/`lit.try` regions without touching values.
+  - The pure core ops' lane evaluators are shared
+    (`mojito_types::mlir::{binary_lane, unary_lane, cast_lane,
+    splat_lane}`, G14).
+  - Concrete verification admits only `mir/core.rs`'s ops (G15).
+  - `pointer_address` already encodes an address as
+    `allocation << 32 | offset` (`runtime.rs:748`).
+- **The cost.** About 14 open roadmap entries are VM-only misbehaviors of
+  this model. F9 re-probes them: R1682, R89, R2140, R2624, R2457, R2378,
+  R2437, R583, R2619, R2620, R241, R2212, R2613, and R2225.
+
+## The target invariant
+
+- **An address is `allocation_id << 32 | byte_offset`.** Id 0 is null.
+  Ids are never reused, so a stale address always names a dead allocation.
+- **An allocation holds:**
+  - its bytes;
+  - a per-byte init mask;
+  - its kind;
+  - a liveness flag.
+
+  The kinds are:
+  - `Stack`: one per `var.declare`, upstream's `pop.stack_allocation`,
+    freed when its frame exits;
+  - `Heap`: `mjrt_alloc` and `mjrt_free`;
+  - `Constant`: read-only interned literal text and materialized constants;
+  - `Comptime`: `store_to_mem`, never freed;
+  - `Code`: one per function, whose address a function value holds and
+    whose bytes cannot be read.
+- **Every diagnostic the VM gives today stays.** A typed scalar read of an
+  uninitialized byte is `UninitRead`. A move-out clears the slot's init
+  bits, as the `Moved` tombstone did. Use after free, double free, a
+  dangling stack address, and out-of-bounds access each trap with today's
+  category.
+- **A register holds the bytes of its MIR type's layout,** with an init
+  mask when the type is an aggregate.
+  - An instruction reads a register through its static type, and nothing
+    dispatches on a runtime tag.
+  - A zero-sized register holds nothing. Its meaning (a `StringLiteral`'s
+    text, a literal's value) comes from its type, as it does natively.
+  - A type `LayoutCx` refuses (a type, a trait, `!kgen.deferred`,
+    `ComptimeList`, a generator) is held in the frame's attribute table,
+    as upstream's interpreter holds attributes. Holding one is legal only
+    under compile-time evaluation.
+- **A loaded function is upstream's `FunctionIRBytecode`.** When the
+  engine loads a function it fixes:
+  - each register's offset in the frame's register block;
+  - each call's callee index;
+  - each `field.get`'s, `struct.extract`'s, and place projection's byte
+    offset.
+
+  The offsets come from `LayoutCx`, mirroring Pliron's `place_address`
+  (`crates/mojito-pliron/src/lower/places.rs:16`).
+- **Values have the native ABI's forms:**
+  - `MjString` (24/8) in its inline, owned, and static forms;
+  - `MjStrDesc` for `!kgen.string`;
+  - a `u32` variant tag, with the payload at `variant_layout`'s
+    `payload_offset`;
+  - closures as `{invoke, env}`, with an env record of one pointer per
+    capture;
+  - a 1-byte `Bool`.
+
+  The constants come from `mojito_native_core::rt_abi` and are not
+  redefined.
+- **`mjrt_*` and the libc allowlist are emulated over the address space.**
+  Their signatures are checked against `rt_abi::RT_SYMBOLS`.
+  - The VM does not link `mojito-runtime`: that crate's traps `exit` the
+    process and its allocator is process-global.
+  - A buffer is a byte slice of an allocation.
+- **One materializer.** One function in `mojito-native-core` turns a
+  `CtValue` at a type into a byte image plus relocations: addresses of
+  other images, interned text, and function symbols.
+  - The VM uses it for constants and for compile-time arguments.
+  - Pliron adopts it in F10.
+  - Freezing stays type-directed. It reads typed bytes and walks the
+    allocation behind each pointer into `CtValue::Pointer`.
+
+## Slices
+
+The engine is built in `crates/mojito-vm/src/machine/`, beside the current
+VM, and is selected by a temporary `--backend=vm-bytes` (`BackendKind`).
+Until the cut-over (F8):
+
+- the current VM is the oracle;
+- there is no bridge code between the two engines;
+- an op the engine does not run yet is
+  `RuntimeError::Unsupported("vm-bytes: <op>")`.
+
+Each slice's acceptance is a count from `scripts/sweep-vm-bytes`, recorded
+in its landed note.
+
+### F1. Engine skeleton and the differential sweep (R2855)
+
+- Covers the address space, the allocation table, loaded functions,
+  register blocks, and frames.
+- `RegionCursor` moves to a module both engines share.
+- Covers `call` by callee index; `const` of scalars; `binary`, `unary`,
+  `pop`, and `select` over scalars through the shared lane evaluators; and
+  return.
+- `BackendKind::VmBytes` and its `--backend=vm-bytes` spelling.
+- `scripts/sweep-vm-bytes`:
+  - runs every runnable fixture on both engines with a release binary;
+  - compares stdout, stderr, and exit status;
+  - prints match, mismatch, and unsupported counts and each engine's wall
+    time, using the one-line progress display;
+  - writes the mismatch list under `target/probes/`.
+
+### F2. Variables, references, places, and pointers (R2856)
+
+- `var.declare` is a stack allocation. `var.store` and `var.use` are a
+  store and a load. A move-out clears the slot's init bits.
+- `ref.make` is an address. `ref.read` and `ref.write` are a load and a
+  store.
+- `place.*` computes a projection's address at the loaded offsets.
+- Also covered: `store_to_mem`, `array.gep`, `pointer.convert`,
+  `pointer.bitcast`, `pop.offset`, `pop.pointer_to_index`, `atomic`, and
+  the heap through `mjrt_alloc`, `mjrt_free`, `mjrt_pointer_status`, and
+  `mjrt_dealloc`.
+- A bitcast is a reinterpretation of bytes, so no view system exists.
+
+### F3. Aggregates (R2857)
+
+- `struct.create` and `struct.extract` are covered. `field.get` reads at a
+  loaded offset, so no field name survives loading.
+- `array.create`, `array.repeat`, `array.get`, and `array.replace` are
+  covered.
+- `value.copy` is a byte copy that carries the init mask, or a call when
+  its row names a constructor.
+- `variant.*` is covered at `variant_layout`.
+- Tuples, `RuntimePack`, and `LitRefPack` are covered at their C-struct
+  layouts.
+
+### F4. SIMD and the remaining scalar ops (R2858)
+
+- `simd.*` (make, cast, bitcast, shuffle, select, extract, insert,
+  reduce) through the shared evaluators.
+- `builtin.cast`, `llvm.intrinsic`, `is_run_in_comptime_interpreter`,
+  `kgen.source_loc`, and `param_list.address` are covered.
+- A bool vector packs one bit per lane, as `docs/native-abi.md` lays it
+  out.
+
+### F5. Strings, constants, and function values (R2859)
+
+- The shared materializer goes in `mojito-native-core`, ported from
+  Pliron's `store_parameter_value`
+  (`crates/mojito-pliron/src/lower/consts.rs:420`).
+- `const` of every `CtValue` goes through it.
+- A `StringLiteral`'s text is interned once into a constant allocation,
+  with a trailing NUL. `pop.string.size` and `pop.string.address` read its
+  `MjStrDesc`.
+- `closure.make` builds `{invoke, env}`, and `call.indirect` calls through
+  it.
+- `external_call` covers the full libc allowlist and `mjrt_*`. The
+  `_dirent_linux` and `stat` images are written at their library layouts.
+- stdout and stderr are captured as `Backend::output()` and `stderr()`
+  return them today.
+
+### F6. Raising, traps, and diagnostics (R2860)
+
+- `try`, the raising outcome, and the uncaught-error report, read from
+  the error's `MjString`.
+- Each trap category on `assets/runtime_error`, and the parity manifest's
+  `error-differential` and `undefined` rows, with the same categories as
+  the current VM.
+- Acceptance: the sweep shows no unexplained mismatch across `ok`,
+  `runtime_error`, and `ownership_ok` (see "What would stop a slice").
+
+### F7. Compile-time evaluation on the engine (R2861)
+
+- `call_concrete` thaws its arguments through the materializer. A `ref`
+  argument's `StoreToMem` becomes a `Comptime` allocation.
+- It freezes its result from typed bytes.
+- The attribute table, fuel, and the evaluation-gated behaviors
+  (atomics, intrinsics, `is_run_in_comptime_interpreter`).
+- The elaborator's VM follows the backend switch, so `--backend=vm-bytes`
+  runs compile-time evaluation on the engine too.
+- Acceptance: the sweep matches with both phases on the engine, and
+  `emit-mir` is unchanged across the corpus.
+- R2613 is re-probed. A `String` frozen from its bytes may now keep the
+  pin's representation.
+
+### F8. The cut-over (R2862)
+
+- The engine becomes `VmBackend`, and `BackendKind::VmBytes` goes.
+- Deleted:
+  - `Value`, `SimdLanes`, and `RefProjection`;
+  - the current engine's `backend/vm/` modules (`references`, `views`,
+    `values`, `places`, `adapters`, and the rest);
+  - `crossing.rs`'s `Value` forms.
+- A test that asserted on a `Value` reads the frozen `CtValue` instead.
+- Docs:
+  - `docs/architecture.md` Stage 8;
+  - `docs/native-abi.md`, which says the VM now implements the layout and
+    corrects the stale ABI version;
+  - `docs/symbol-map.md`, `docs/features.md`, and `redesign.md`.
+- Gate: every sweep mismatch left is one where the engine matches native
+  and the pin, recorded in F1–F7's landed notes. If total wall time
+  regresses by more than 25%, a performance entry is filed and lands
+  before the cut-over.
+
+### F9. Close what F ends (R2863)
+
+- Re-probe each VM-only entry listed under "What Mojito does" on the
+  engine. Delete the ones that no longer reproduce, and refile any
+  remainder by cause.
+- Those entries depend on this slice, so none is fixed on the current
+  engine first.
+
+### F10. Pliron materializes constants with the shared materializer (R2864)
+
+- `consts.rs` stores the materializer's image and relocations, and its own
+  `store_parameter_value` walk goes.
+- Acceptance: `scripts/smoke` passes natively.
+
+## Out of scope
+
+- **Lowering the memory ops in MIR.** Upstream's `LowerLIT` turns
+  `lit.var.decl` into `pop.stack_allocation` and the ref and place ops
+  into `kgen.struct.gep`, `pop.load`, and `pop.store`. Doing that to
+  Mojito's `var.*`, `place.*`, and `ref.*` rewrites SROA, `mem-2-reg`,
+  `stack-reuse`, CSE, and the verifier, all of which `lower-lit` runs
+  before. F's engine already gives those ops the byte semantics their
+  lowering has, so the lowering is mechanical for the VM. R2865 plans it
+  after F8.
+- **Pliron changes beyond F10.** Pliron already lowers at this layout.
+- **A runtime ABI change.** If a slice needs a new `mjrt_*` symbol or
+  signature, the change joins the roadmap's shared `MJRT_ABI_VERSION`
+  checkbox.
+- **Running a program natively instead of on the VM.** The VM stays the
+  executable oracle and the compile-time evaluator.
+
+## What would stop a slice
+
+- **A shape the corpus and the library do not spell.** The engine refuses
+  it, and nothing is filed (the scope rule).
+- **A type with no layout outside compile-time evaluation.** That is a
+  gap in `mojito-native-core`'s contract, which Pliron shares. The slice
+  extends the layout. If the extension is more than the slice can land,
+  the slice files it as one entry that the slice depends on.
+- **A divergence the old VM hid.** When the engine and the current VM
+  disagree and the engine matches native and the pin, the engine is
+  right. The slice records the fixture in its landed note and does not
+  copy the old VM's behavior.

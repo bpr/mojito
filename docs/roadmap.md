@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2855**.
+Next free ID: **R2866**.
 
 ## Ordered Work
 
@@ -61,6 +61,20 @@ callee with the complete parameter application, which it substitutes.
 R2625–R2640 stage that, in
 [`docs/call-application-plan.md`](call-application-plan.md), one entry per
 slice.
+
+- [ ] **R2865 Concrete MIR keeps `var.*`, `place.*`, and `ref.*` where
+  upstream's `LowerLIT` makes stack allocations, GEPs, loads, and stores**
+
+  Upstream lowers `lit.var.decl` to `pop.stack_allocation` and its ref and
+  place ops to `kgen.struct.gep`, `pop.load`, and `pop.store` before
+  elaboration, so its SROA and mem-to-reg work on those ops.
+  - Mojito's `lower-lit` runs before `sroa`, `mem-2-reg`, `stack-reuse`,
+    and `cse`, which all read `var.*`, so the lowering rewrites them.
+  - F's byte engine already runs those ops with the lowered semantics
+    ([`docs/vm-memory-plan.md`](vm-memory-plan.md), §Out of scope).
+  - This entry writes the staged plan and files its slices.
+  - Depends on R2862.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2167 With the pre-elaboration pipeline off, an intrinsic's
   immediate operand reaches Pliron as a load of a slot**
@@ -1457,7 +1471,7 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     _mlir_value=…)[]` with no later use of the struct, stops with "use of
     a value after it was moved", the struct slot's tombstone.
   - Found while landing R1316 (2026-10-30).
-  - Depends on nothing.
+  - Depends on R2863 (F's re-probe: the byte engine may end it).
   - Model: Opus, Not Planned.
 
 - [ ] **R473 A discard `_ = e` binds its value into a slot, so a place is
@@ -2061,7 +2075,7 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     `assets/ok/template_view_over_loan_carrying_argument.mojo`, which binds
     the element first).
   - Not yet checked against the pin, which is expected to print `3`.
-  - Depends on nothing.
+  - Depends on R2863 (F's re-probe: the byte engine may end it).
   - Model: Opus, Not Planned.
 
 - [ ] **R93 A loan-carrying element read out of a list does not keep its
@@ -2609,7 +2623,7 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     called on a local `H(Pointer(to=x))`, stops with "cannot index
     Pointer"; the native backend prints `2`, as the pin does.
   - Found while planning R2113 (2026-11-12).
-  - Depends on nothing.
+  - Depends on R2863 (F's re-probe: the byte engine may end it).
   - Model: Opus, Not Planned.
 
 - [ ] **R2389 An `Origin` construction from a raw origin read is not an
@@ -2789,7 +2803,7 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Probe: `arr[1].f = True` and `var e = arr.unsafe_offset(1); e[].f =
     False` fail the same way.
   - Found while landing R2608 (2026-11-26).
-  - Depends on nothing.
+  - Depends on R2863 (F's re-probe: the byte engine may end it).
   - Model: Opus, Not Planned.
 
 ### Catch Up To Current Mojo: Calls, Overloads, Conversions, And Traits
@@ -2816,7 +2830,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Probe: the shape above, and `def k2(*ps: Pointer[Int, MutAnyOrigin])`
     returning `p[]` from `for p in ps`.
   - Found while landing R2410 (2026-11-21).
-  - Depends on nothing.
+  - Depends on R2863 (F's re-probe: the byte engine may end it).
   - Model: Opus, Not Planned.
 
 - [ ] **R2518 Overload resolution ranks a `ref` candidate as concrete
@@ -2854,7 +2868,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     ("'show_int' is not callable").
   - Found while landing R2370 (2026-11-19); all three already fail at
     `3a322a838`.
-  - Depends on nothing.
+  - Depends on R2863 (F's re-probe: the byte engine may end it).
   - Model: Fable, Not Planned.
 
 - [ ] **R2458 An explicit `_` call parameter for a defaulted parameter
@@ -7248,7 +7262,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - The fix freezes a String as its fields, an owned buffer as frozen
     pointer memory, so both backends materialize the form it had.
   - Found while landing R2603 (2026-11-25).
-  - Depends on nothing.
+  - Depends on R2863 (F's re-probe: the byte engine may end it).
   - Model: Fable, Not Planned.
 
 - [ ] **R2853 An iterator's `mut` parameter is not readable as a member**
@@ -7481,7 +7495,7 @@ retained on purpose and re-probed rather than fixed; they are listed in
     place reached through a heap pointer root takes its own synthetic id
     too, so its address names no byte of the heap element.
   - Found while landing R2403 (2026-11-20).
-  - Depends on nothing.
+  - Depends on R2863 (F's re-probe: the byte engine may end it).
   - Model: Opus, Not Planned.
 
 - [ ] **R1817 With one caller, a function over `Optional[Pointer[Int, _]]`
@@ -9509,7 +9523,7 @@ retained on purpose and re-probed rather than fixed; they are listed in
   - Lever: hold the code (a newtype over `u8`), decoding to `Dtype` only
     where a lane type is formed. About 30 sites build or read the two
     variants.
-  - Depends on nothing.
+  - Depends on R2863 (F's re-probe: the byte engine may end it).
   - Model: Opus, Planned.
 
 - [ ] **R2394 `reflect[MutOrigin]` is accepted**
@@ -9651,6 +9665,140 @@ below is a candidate port toward Mojo's shape, and a port is preferred over any
 new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
+
+F's slices, R2855–R2864, build a byte-addressed VM engine beside the
+current one and cut over to it, one entry per slice of
+[`docs/vm-memory-plan.md`](vm-memory-plan.md).
+
+- [ ] **R2855 F1: The VM has no engine over byte-addressed memory to grow
+  F's slices in**
+
+  The VM runs on a dynamically typed `Value`, where upstream's interpreter
+  runs concrete IR over an emulated address space
+  ([`docs/vm-memory-plan.md`](vm-memory-plan.md)).
+  - Add `crates/mojito-vm/src/machine/`: the allocation table
+    (`allocation_id << 32 | byte_offset`, a per-byte init mask, kinds),
+    loaded functions with register offsets and callee indices, and frames.
+  - Move `RegionCursor` to a module both engines share.
+  - Run `call`, scalar `const`, `binary`, `unary`, `pop`, `select`, and
+    returns, with the shared lane evaluators.
+  - Add `BackendKind::VmBytes` (`--backend=vm-bytes`). An op not run yet
+    is `RuntimeError::Unsupported("vm-bytes: <op>")`.
+  - Add `scripts/sweep-vm-bytes`: both engines over every runnable
+    fixture (release binary), with match, mismatch, unsupported, and
+    wall-time counts on one progress line.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2856 F2: The byte engine runs no variable, reference, place, or
+  pointer op**
+
+  F2 of [`docs/vm-memory-plan.md`](vm-memory-plan.md).
+  - `var.declare` is a stack allocation, `var.store` and `var.use` are a
+    store and a load, and a move-out clears the init bits.
+  - `ref.*` and `place.*` are addresses at the loaded offsets, mirroring
+    Pliron's `place_address`.
+  - Also `store_to_mem`, `array.gep`, `pointer.convert`, `pointer.bitcast`,
+    `pop.offset`, `pop.pointer_to_index`, `atomic`, and the `mjrt_alloc`
+    family over the heap.
+  - Depends on R2855.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2857 F3: The byte engine runs no aggregate op**
+
+  F3 of [`docs/vm-memory-plan.md`](vm-memory-plan.md).
+  - `struct.create`, `struct.extract`, and `field.get` at loaded offsets,
+    with no field name kept.
+  - `array.*`, `value.copy` as a byte copy carrying the init mask, and
+    `variant.*` at `variant_layout`.
+  - Tuples and packs at their C-struct layouts.
+  - Depends on R2856.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2858 F4: The byte engine runs no SIMD op or remaining scalar op**
+
+  F4 of [`docs/vm-memory-plan.md`](vm-memory-plan.md).
+  - `simd.*` through the shared evaluators, with bool vectors packed one
+    bit per lane.
+  - `builtin.cast`, `llvm.intrinsic`, `is_run_in_comptime_interpreter`,
+    `kgen.source_loc`, and `param_list.address`.
+  - Depends on R2857.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2859 F5: The byte engine has no strings, constants, function
+  values, or external calls**
+
+  F5 of [`docs/vm-memory-plan.md`](vm-memory-plan.md).
+  - Port Pliron's `store_parameter_value` into one materializer in
+    `mojito-native-core` (a byte image plus relocations), and run every
+    `const` through it.
+  - Intern each literal's text into a constant allocation, and read
+    `pop.string.*` from its `MjStrDesc`.
+  - `closure.make` and `call.indirect` over `{invoke, env}`.
+  - `external_call` over the libc allowlist and `mjrt_*`, with signatures
+    checked against `rt_abi::RT_SYMBOLS`, and stdout and stderr capture.
+  - Depends on R2858.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2860 F6: The byte engine has no raising path or trap diagnostics**
+
+  F6 of [`docs/vm-memory-plan.md`](vm-memory-plan.md).
+  - `try`, the raising outcome, and the uncaught-error report.
+  - Every trap category the current VM reports on `assets/runtime_error`
+    and on the parity manifest's `error-differential` and `undefined` rows.
+  - Acceptance: no unexplained sweep mismatch across `ok`,
+    `runtime_error`, and `ownership_ok`.
+  - Depends on R2859.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2861 F7: Compile-time evaluation cannot run on the byte engine**
+
+  F7 of [`docs/vm-memory-plan.md`](vm-memory-plan.md).
+  - `call_concrete` thaws its arguments through the materializer and
+    freezes its result from typed bytes.
+  - The attribute table for types with no layout, fuel, and the
+    evaluation-gated behaviors.
+  - The elaborator's VM follows `--backend=vm-bytes`.
+  - Acceptance: the sweep matches with both phases on the engine, and
+    `emit-mir` is unchanged across the corpus. Re-probe R2613.
+  - Depends on R2860.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2862 F8: The VM still runs on the dynamically typed `Value`**
+
+  F8 of [`docs/vm-memory-plan.md`](vm-memory-plan.md), the cut-over.
+  - The byte engine becomes `VmBackend`, and `--backend=vm-bytes` goes.
+  - Delete `Value`, `SimdLanes`, `RefProjection`, the old engine's
+    `backend/vm/` modules, and `crossing.rs`'s `Value` forms.
+  - Tests that asserted on a `Value` read the frozen `CtValue`.
+  - Update `docs/architecture.md` Stage 8, `docs/native-abi.md`,
+    `docs/symbol-map.md`, `docs/features.md`, and `redesign.md`.
+  - Gate: every sweep mismatch left is one where the engine matches native
+    and the pin. A wall-time regression over 25% files a performance entry
+    that lands first.
+  - Depends on R2861.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2863 F9: The VM-only entries F ends are still open**
+
+  Each entry below describes a misbehavior of the old value model, and
+  each depends on this one so none is fixed on the old engine first.
+  - Re-probe R1682, R89, R2140, R2624, R2457, R2378, R2437, R583, R2619,
+    R2620, R241, R2212, R2613, and R2225 on the byte engine.
+  - Delete each that no longer reproduces, and refile any remainder by
+    cause.
+  - Depends on R2862.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2864 F10: Pliron materializes a constant by its own walk, not the
+  shared materializer**
+
+  F10 of [`docs/vm-memory-plan.md`](vm-memory-plan.md).
+  - `crates/mojito-pliron/src/lower/consts.rs` stores the materializer's
+    image and relocations, and `store_parameter_value`'s walk goes.
+  - Acceptance: `scripts/smoke` passes natively.
+  - Depends on R2862.
+  - Model: Opus, Not Planned.
 
 - [ ] **R867 A conditional's literal arm reaches its carrier
   unmaterialized**
@@ -12110,7 +12258,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     names its target.
   - Found while landing R580 (2026-10-10), which moved the elaborator's
     resolution onto by-name lookups.
-  - Depends on nothing.
+  - Depends on R2863 (F's re-probe: the byte engine may end it).
   - Model: Opus, Not Planned.
 
 - [ ] **R751 Explicit-destruction obligations are checked by an AST walk
@@ -12840,7 +12988,7 @@ residue found inside a task moves to the task that owns its fix.
     `LayoutCx::struct_layout` over the element types, and an
     `Index` projection per element in `leaves`.
   - Found while landing R2606 (2026-11-26).
-  - Depends on nothing.
+  - Depends on R2863 (F's re-probe: the byte engine may end it).
   - Model: Opus, Not Planned.
 
 - [ ] **R2620 On the VM a pointer dereferenced straight through a
@@ -12867,7 +13015,7 @@ residue found inside a task moves to the task that owns its fix.
   - Add the chained read to `pointer_in_int_slot` in
     `assets/ok/pointer_unsafe_bitcast_layout.mojo` once fixed.
   - Found while landing R2606 (2026-11-26).
-  - Depends on nothing.
+  - Depends on R2863 (F's re-probe: the byte engine may end it).
   - Model: Opus, Not Planned.
 
 - [ ] **R2202 `pop.string.address` gives a `Byte` pointer, where the pin's
@@ -13116,7 +13264,7 @@ residue found inside a task moves to the task that owns its fix.
   be a place" rejection.
   - As an augmented-assignment operand (`p /= StringSpan(s)`) it is a VM
     use-after-free.
-  - Depends on nothing.
+  - Depends on R2863 (F's re-probe: the byte engine may end it).
   - Model: Fable, Planned.
 
 - [ ] **R243 `range` is invisible in `std.string`**
