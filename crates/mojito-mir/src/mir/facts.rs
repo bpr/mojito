@@ -983,7 +983,7 @@ impl<'a> Flatten<'a> {
         ) {
             match origin {
                 Origin::Place(place) => out.push((Some(place.clone()), cast)),
-                Origin::Param(_) | Origin::SelfParam | Origin::Projected(..) => {
+                Origin::Param(_) | Origin::Of(_) | Origin::SelfParam | Origin::Projected(..) => {
                     out.push((None, cast));
                 }
                 Origin::Union(members) => {

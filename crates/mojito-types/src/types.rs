@@ -10341,6 +10341,9 @@ fn write_callable(
                     crate::origin::Origin::Param(id) => {
                         write!(f, "origin#{}", id.0)?;
                     }
+                    crate::origin::Origin::Of(id) => {
+                        write!(f, "origin_of(origin#{})", id.0)?;
+                    }
                     crate::origin::Origin::Place(place) => {
                         write!(f, "origin@{}", place.root.0)?;
                     }

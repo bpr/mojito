@@ -1192,7 +1192,7 @@ impl Checker {
     ) -> Option<Mutability> {
         match origin {
             Origin::Projected(base, _) => self.decided_origin_mutability(base),
-            Origin::Param(_) => self.bound_origin_mutability(origin),
+            Origin::Param(_) | Origin::Of(_) => self.bound_origin_mutability(origin),
             // The receiver's origin has the receiver's capability.
             Origin::SelfParam => self.argument_mutability("self"),
             _ => origin_mutability(origin, &|owner| self.owner_reference_mutability(owner)),
@@ -1283,7 +1283,7 @@ impl Checker {
         origin: &Origin,
     ) -> Option<Mutability> {
         match origin {
-            Origin::Param(id) => self.enclosing_origin_mutability(*id),
+            Origin::Param(id) | Origin::Of(id) => self.enclosing_origin_mutability(*id),
             Origin::Projected(base, _) | Origin::MutCast(base, _) => {
                 self.rooted_binder_mutability(base)
             }

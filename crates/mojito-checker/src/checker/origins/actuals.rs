@@ -18,7 +18,7 @@ pub(in crate::checker) fn mentions_origin_param_but(
 ) -> bool {
     use mojito_types::origin::Origin;
     match origin {
-        Origin::Param(id) => !lent.contains(id),
+        Origin::Param(id) | Origin::Of(id) => !lent.contains(id),
         Origin::Union(members) => members
             .iter()
             .any(|member| mentions_origin_param_but(member, lent)),
@@ -684,6 +684,7 @@ impl Checker {
                 Origin::Union(members) => !members.is_empty() && members.iter().all(is_abstract),
                 Origin::MutCast(inner, _) => is_abstract(inner),
                 Origin::Param(_)
+                | Origin::Of(_)
                 | Origin::SelfParam
                 | Origin::Static
                 | Origin::Untracked { .. }
@@ -697,7 +698,7 @@ impl Checker {
         // receiver's own origin is read at its place instead.
         fn binder_rooted(origin: &Origin) -> bool {
             match origin {
-                Origin::Param(_) => true,
+                Origin::Param(_) | Origin::Of(_) => true,
                 Origin::Projected(base, _) | Origin::MutCast(base, _) => binder_rooted(base),
                 _ => false,
             }

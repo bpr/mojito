@@ -1384,7 +1384,7 @@ fn named_storage(ty: Option<&Ty>) -> Vec<NamedStorage> {
         use mojito_types::origin::Origin;
         match origin {
             Origin::Place(place) => out.push(NamedStorage::Root(place.root)),
-            Origin::Param(id) => out.push(NamedStorage::Param(*id)),
+            Origin::Param(id) | Origin::Of(id) => out.push(NamedStorage::Param(*id)),
             Origin::SelfParam => out.push(NamedStorage::SelfParam),
             Origin::Union(members) => members.iter().for_each(|member| flatten(member, out)),
             Origin::MutCast(inner, _) | Origin::Projected(inner, _) => flatten(inner, out),

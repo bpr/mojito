@@ -1591,8 +1591,9 @@ fn a_declarations_own_parameters_shadow_module_bindings() {
 
 #[test]
 fn an_abstract_call_through_a_ref_clause_binds_its_binder() {
-    // `origin_of(self)` in an associated-type result binds the declared
-    // `ref[o]` argument's `o`, as the signature reads `origin_of(xs)`.
+    // `origin_of(self)` in an associated-type result binds upstream's
+    // `origin_of(o)` through a declared `ref[o]` argument, as the
+    // signature reads `origin_of(xs)`.
     ok_std(
         "def first[m: Bool, //, o: Origin[mut=m], T: Iterable](ref[o] xs: T) -> T.IteratorType[origin_of(xs)]:\n    return xs.__iter__()\n\ndef main() raises:\n    var xs: List[Int] = [1, 2, 3]\n    var it = first(xs)\n    print(it.__next__())\n",
     );
@@ -1603,6 +1604,22 @@ fn an_abstract_call_through_a_ref_clause_binds_its_binder() {
     assert!(
         matches!(&error, TypeError::TypeMismatch { .. }),
         "got {error:?}"
+    );
+    // `origin_of(o)` is not `o` in an abstract application, in a return
+    // and in a body annotation, which reads `origin_of(xs)` as `o`.
+    for source in [
+        "def first[m: Bool, //, o: Origin[mut=m], T: Iterable](ref[o] xs: T) -> T.IteratorType[o]:\n    return xs.__iter__()\n",
+        "def first[o: Origin, T: Iterable](ref[o] xs: T):\n    var it: T.IteratorType[origin_of(xs)] = xs.__iter__()\n    _ = it^\n",
+    ] {
+        let error = err_std(source);
+        assert!(
+            matches!(&error, TypeError::TypeMismatch { found, .. } if found.contains("origin_of(")),
+            "got {error:?}"
+        );
+    }
+    // A bare `ref` argument's implicit binder is already its `origin_of(x)`.
+    ok_std(
+        "def first[T: Iterable](ref xs: T):\n    var it: T.IteratorType[origin_of(xs)] = xs.__iter__()\n    _ = it^\n",
     );
 }
 

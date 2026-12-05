@@ -270,9 +270,60 @@ pub enum Origin {
     UnsafeAny {
         mutable: bool,
     },
+    /// Upstream's `origin_of(o)`: the origin of a place whose reference is
+    /// at the origin binder `o`, as a signature's `origin_of(x)` over a
+    /// `ref[o] x` argument and a call binding a callee's `origin_of(self)`
+    /// to such a place name it. It is the storage `o` names, and reduces
+    /// to `o` wherever an origin converts ([`Origin::reduced`]), but an
+    /// abstract associated application compares it apart from `o`
+    /// (`T.IteratorType[origin_of(o)]` is not `T.IteratorType[o]`). Built
+    /// only through [`Origin::origin_of`].
+    Of(OriginParamId),
 }
 
 impl Origin {
+    /// Upstream's `origin_of` of a place whose reference is at `origin`:
+    /// [`Origin::Of`] over an origin binder, and any other origin itself,
+    /// as a place, the receiver's origin, and `origin_of(o)` already name
+    /// their storage.
+    #[must_use]
+    pub fn origin_of(origin: Self) -> Self {
+        match origin {
+            Self::Param(id) => Self::Of(id),
+            other => other,
+        }
+    }
+
+    /// This origin with each [`Origin::Of`] read as the binder it is the
+    /// storage of, through unions, casts, and projections: the origin a
+    /// conversion, a concrete associated application, and the loan check
+    /// compare.
+    #[must_use]
+    pub fn reduced(&self) -> Self {
+        if !self.mentions_origin_of() {
+            return self.clone();
+        }
+        match self {
+            Self::Of(id) => Self::Param(*id),
+            Self::Union(members) => Self::union(members.iter().map(Self::reduced)),
+            Self::MutCast(inner, mutability) => Self::mut_cast(inner.reduced(), mutability.clone()),
+            Self::Projected(base, path) => Self::Projected(Box::new(base.reduced()), path.clone()),
+            other => other.clone(),
+        }
+    }
+
+    /// Whether an [`Origin::Of`] occurs in this origin, through unions,
+    /// casts, and projections.
+    #[must_use]
+    pub fn mentions_origin_of(&self) -> bool {
+        match self {
+            Self::Of(_) => true,
+            Self::Union(members) => members.iter().any(Self::mentions_origin_of),
+            Self::MutCast(inner, _) | Self::Projected(inner, _) => inner.mentions_origin_of(),
+            _ => false,
+        }
+    }
+
     /// The origin a raw `!lit.origin` attribute names, and its mutability:
     /// `shape` is the attribute's whitespace-free spelling, its one `{}`
     /// hole the `i1` mutability `operand` holds. Upstream's named origins
@@ -543,6 +594,9 @@ impl Origin {
         if matches!(expected, Self::Unbound) || self == expected {
             return true;
         }
+        if self.mentions_origin_of() || expected.mentions_origin_of() {
+            return self.reduced().coerces_to(&expected.reduced());
+        }
         // A mutability cast is a distinct origin value: it agrees only with
         // a cast to the same mutability over agreeing storage. The checker
         // folds a cast to the mutability its storage already has before
@@ -562,9 +616,12 @@ impl Origin {
                 let actual = self.without_subtree();
                 actual == *self && actual == expected.without_subtree()
             }
-            Self::Unbound | Self::Param(_) | Self::SelfParam | Self::Static | Self::MutCast(..) => {
-                false
-            }
+            Self::Unbound
+            | Self::Param(_)
+            | Self::Of(_)
+            | Self::SelfParam
+            | Self::Static
+            | Self::MutCast(..) => false,
             Self::Untracked { .. } | Self::UnsafeAny { .. } => !matches!(self, Self::Unbound),
             Self::Union(members) => match self {
                 Self::Unbound => false,
@@ -583,6 +640,10 @@ impl Origin {
     ) -> Self {
         match self {
             Self::Param(id) => origins.get(&id.0).cloned().unwrap_or_else(|| self.clone()),
+            Self::Of(id) => origins
+                .get(&id.0)
+                .cloned()
+                .map_or_else(|| self.clone(), Self::origin_of),
             Self::Union(members) => Self::Union(
                 members
                     .iter()
@@ -671,6 +732,7 @@ impl Origin {
             Self::Place(_) | Self::Union(_) | Self::Param(_) | Self::SelfParam => {
                 Some(self.uncast().clone())
             }
+            Self::Of(id) => Some(Self::Param(*id)),
             Self::Projected(base, _) => {
                 matches!(**base, Self::Param(_) | Self::SelfParam).then(|| (**base).clone())
             }
@@ -712,6 +774,7 @@ impl Origin {
             }
             Self::Union(members) => members.iter().all(concrete_union_member).then(held),
             Self::Place(_) | Self::Param(_) | Self::SelfParam => Some(held()),
+            Self::Of(id) => Some((Self::Param(*id), mutability.clone())),
             Self::Projected(base, path) => {
                 let projection = path
                     .strip_suffix(&[OriginSeg::Subtree])
@@ -873,6 +936,7 @@ impl std::fmt::Display for Origin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Param(id) => write!(f, "origin#{}", id.0),
+            Self::Of(id) => write!(f, "origin_of(origin#{})", id.0),
             Self::SelfParam => write!(f, "origin_of(self)"),
             Self::Unbound => write!(f, "_"),
             Self::Place(place) => {
@@ -1378,6 +1442,7 @@ impl Origin {
                 Box::new(self.clone()),
                 vec![segment.clone()],
             )),
+            Self::Of(id) => Self::Param(*id).project(segment),
             Self::Projected(base, path) => Some(Self::Projected(base.clone(), below(path)?)),
             Self::Union(members) => members
                 .iter()
@@ -1437,12 +1502,13 @@ fn cmp_origin(left: &Origin, right: &Origin) -> Ordering {
             Origin::MutCast(..) => 7,
             Origin::Projected(..) => 8,
             Origin::UnsafeAny { .. } => 9,
+            Origin::Of(_) => 10,
         }
     }
     tag(left)
         .cmp(&tag(right))
         .then_with(|| match (left, right) {
-            (Origin::Param(a), Origin::Param(b)) => a.cmp(b),
+            (Origin::Param(a), Origin::Param(b)) | (Origin::Of(a), Origin::Of(b)) => a.cmp(b),
             (Origin::Place(a), Origin::Place(b)) => a.cmp(b),
             (Origin::Untracked { mutable: a }, Origin::Untracked { mutable: b })
             | (Origin::UnsafeAny { mutable: a }, Origin::UnsafeAny { mutable: b }) => a.cmp(b),

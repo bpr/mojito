@@ -1058,7 +1058,19 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   also records the binder each `ref[o]` argument's clause names, which
   `signature_argument_binder` returns to `clause_bound_place`
   (`origins/ref_params.rs`), so the signature's `origin_of(x)` is `o` as
-  the body's is. A trait requirement's
+  the body's is, except as an abstract associated application's argument
+  (`type_resolution.rs` `signature_argument_origin_of`), where it is
+  upstream's `origin_of(o)`, `mojito_types::origin::Origin::Of`
+  (`Checker::origin_of_reference`; a bare `ref`'s implicit binder is
+  already its argument's `origin_of(x)`). That term converts as `o`
+  (`Origin::reduced`, `coerces_to`, `canonical_pointer_parts`) but an
+  abstract application compares it apart from `o`. A call reads a
+  callee's bare-`ref` binder in an associated result as `origin_of` of
+  what it binds (`origins/subst.rs` `mark_implicit_origin_of`, from
+  `MethodInstantiation::bound_result` and `bound_generic_callee`), and
+  the caller reads its own implicit binder's `origin_of(j)` back as `j`
+  (`method_calls/selection.rs` `Checker::settle_implicit_origin_of`, over
+  every call's type in `infer`). A trait requirement's
   result reads its receiver's through `with_signature_arguments`
   (`traits.rs` `requirement_at`). A method call rebases a struct result's
   `origin_of(self)` instances and the `mut=` slots they govern onto the
@@ -1069,7 +1081,8 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   convention fixed and rebinding only a bare `ref self`'s reference
   binder. The struct rebase and a trait-bound call's associated-type result
   (`resolve_bound_method`), bind `origin_of(self)` to the origin
-  `Checker::receiver_self_origin` gives: a `ref[o]` binding's clause
+  `Checker::receiver_self_origin` gives (an associated application's
+  argument its `origin_of_reference`): a `ref[o]` binding's clause
   binder `o`, a lent receiver's own `origin_of(self)`
   (`origins/ref_params.rs` `Checker::lent_receiver`, which
   `Pointer(to=self)`, a `ref[o]` argument's solve, and the receiver check

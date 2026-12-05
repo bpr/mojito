@@ -600,6 +600,7 @@ impl Checker {
                 self.record_origin_places(access, inner, origin.static_mutability().or(mutable));
             }
             Origin::Param(_)
+            | Origin::Of(_)
             | Origin::SelfParam
             | Origin::Projected(..)
             | Origin::Static

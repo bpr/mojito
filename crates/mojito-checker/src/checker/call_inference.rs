@@ -2036,7 +2036,7 @@ impl Checker {
             (&slots, names, &func.params, default_solves),
         )?;
         let (use_params, params, variadic, ret, ref_return) =
-            self.bound_generic_callee(func, origins.as_ref(), &use_params);
+            self.bound_generic_callee(func, origins.as_ref(), &use_params, binders);
         let params = &params;
         let bracket = explicit
             .origins()
@@ -3377,12 +3377,15 @@ impl Checker {
     /// A generic callee's argument patterns `use_params`, parameters,
     /// `*args` element, result, and `ref` result contract with the origin
     /// binders its call's solve bound (`origins`) substituted, its type
-    /// parameters still abstract.
+    /// parameters still abstract. The result reads each bare-`ref` binder
+    /// of `binders`, the callee's declared list, as `origin_of` of what it
+    /// binds ([`super::origins::mark_implicit_origin_of`]).
     fn bound_generic_callee(
         &self,
         func: &FuncTy,
         origins: Option<&super::origins::ConstructorOriginBindings>,
         use_params: &[Ty],
+        binders: &[ParamDecl],
     ) -> GenericCalleeOrigins {
         let binder_mutability =
             |_, origin: &mojito_types::origin::Origin| self.bound_origin_mutability(origin);
@@ -3398,8 +3401,14 @@ impl Checker {
                 |origins| origins.substitute_result(element, &binder_mutability),
             )
         });
-        let (ret, ref_return) =
-            self.bound_callee_result(origins, &func.ret, func.ref_return.as_deref());
+        let (ret, ref_return) = self.bound_callee_result(
+            origins,
+            &super::origins::mark_implicit_origin_of(
+                &func.ret,
+                &super::origins::implicit_ref_origins(binders),
+            ),
+            func.ref_return.as_deref(),
+        );
         (
             bind(use_params),
             bind(&func.params),

@@ -9662,32 +9662,6 @@ retained on purpose and re-probed rather than fixed; they are listed in
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
-- [ ] **R2801 A call through a `ref[o]` argument binds `origin_of(self)`
-  as `o`, where the pin binds the distinct `origin_of(o)`**
-
-  Mojito reads the call's `origin_of(self)` as the clause binder `o`. The
-  pin keeps `origin_of(o)` unsimplified inside an abstract
-  associated-type projection, so `T.IteratorType[origin_of(o)]` and
-  `T.IteratorType[o]` do not convert there. Mojito has no `origin_of(o)`
-  origin term (`Origin`, `mojito-types/src/origin.rs`).
-  - The pin's signature `origin_of(xs)` is also `origin_of(o)`, and a body
-    annotation's `origin_of(xs)` is `o`. A concrete projection
-    (`List[Int].IteratorType[o]`), a `Pointer[T, o]`, and a call through
-    `ref ys = xs` all accept `o` there.
-  - Probe: `-> T.IteratorType[o]: return xs.__iter__()` over `ref[o] xs:
-    T`, `T: Iterable`, runs here. The pin rejects it ("cannot implicitly
-    convert 'T.IteratorType[origin_of(o)]' value to 'T.IteratorType[o]'").
-  - Probe: `var it: T.IteratorType[o] = xs.__iter__()` in the same body.
-  - Probe: `var it: T.IteratorType[origin_of(xs)] = xs.__iter__()` in the
-    same body, rejected at the pin with the same message.
-  - Lever: an origin term for `origin_of` of an origin binder, which a
-    projection's argument comparison keeps apart from the binder, and
-    which a concrete projection's resolution and a pointer's origin
-    conversion reduce to it.
-  - Found while landing R2795 (2026-12-02).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2812 A `ref` argument's implicit `x_is_mut` is typed `Bool`, where
   the pin's is a raw `!kgen.scalar<bool>`**
 

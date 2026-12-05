@@ -128,6 +128,75 @@ impl Checker {
         }
     }
 
+    /// Upstream's `origin_of` of a place whose reference is at `origin`
+    /// ([`Origin::origin_of`]): `origin_of(o)` over a declared origin
+    /// binder `o`, and a bare `ref` argument's implicit binder itself,
+    /// which already is its argument's `origin_of(x)`.
+    ///
+    /// [`Origin::origin_of`]: mojito_types::origin::Origin::origin_of
+    pub(in crate::checker) fn origin_of_reference(
+        &self,
+        origin: mojito_types::origin::Origin,
+    ) -> mojito_types::origin::Origin {
+        match origin {
+            mojito_types::origin::Origin::Param(id) if self.is_implicit_ref_binder(id) => {
+                mojito_types::origin::Origin::Param(id)
+            }
+            other => mojito_types::origin::Origin::origin_of(other),
+        }
+    }
+
+    /// `ty` with each associated application's `origin_of(j)` over a bare
+    /// `ref` argument's implicit binder `j` of the enclosing signature read
+    /// as `j`, which already is its argument's `origin_of(x)`
+    /// ([`Self::origin_of_reference`]), as a call binding a callee's
+    /// `origin_of(x)` to such an argument leaves it.
+    pub(in crate::checker) fn settle_implicit_origin_of(&self, ty: Ty) -> Ty {
+        use mojito_types::origin::Origin;
+        fn settle(
+            origin: &Origin,
+            implicit: &dyn Fn(mojito_types::origin::OriginParamId) -> bool,
+        ) -> Option<Origin> {
+            if !origin.mentions_origin_of() {
+                return None;
+            }
+            Some(match origin {
+                Origin::Of(id) if implicit(*id) => Origin::Param(*id),
+                Origin::Union(members) => Origin::union(
+                    members
+                        .iter()
+                        .map(|member| settle(member, implicit).unwrap_or_else(|| member.clone())),
+                ),
+                Origin::MutCast(inner, mutability) => Origin::mut_cast(
+                    settle(inner, implicit).unwrap_or_else(|| (**inner).clone()),
+                    mutability.clone(),
+                ),
+                other => other.clone(),
+            })
+        }
+        if self.enclosing_param_decls.is_empty() {
+            return ty;
+        }
+        crate::checker::origins::map_member_origins(&ty, &|origin| {
+            settle(origin, &|id| self.is_implicit_ref_binder(id))
+        })
+    }
+
+    /// Whether the enclosing signature's origin binder `id` is a bare
+    /// `ref` argument's implicit `x_is_origin`
+    /// ([`mojito_ast::ast::ref_binder_names`]), or the callable's pack
+    /// origin.
+    pub(in crate::checker) fn is_implicit_ref_binder(
+        &self,
+        id: mojito_types::origin::OriginParamId,
+    ) -> bool {
+        id.is_pack_binder()
+            || self.enclosing_param_decls.iter().any(|decl| {
+                matches!(decl, ParamDecl::Origin { origin, name, .. }
+                    if *origin == id && mojito_ast::ast::ref_binder_owner(name).is_some())
+            })
+    }
+
     /// `ty` with each struct instance's receiver-rooted origin argument
     /// (`origin_of(self)`, projected or cast) read as `receiver` when
     /// `rebase_origins` says so, and the
@@ -180,7 +249,9 @@ impl Checker {
         });
         if rebase_origins {
             self.settle_member_mutabilities(&crate::checker::origins::bind_self_origin_arguments(
-                &rebased, receiver,
+                &rebased,
+                receiver,
+                &self.origin_of_reference(receiver.clone()),
             ))
         } else {
             rebased

@@ -1382,6 +1382,10 @@ impl Checker {
             .filter(|(_, param)| !param.infer_only)
             .map(|(index, _)| self.origin_binder_at(&params, index).is_some())
             .collect();
+        // A signature's `origin_of(x)` over a `ref[o]` argument is
+        // upstream's `origin_of(o)`, which an abstract application keeps
+        // apart from `o`; a concrete one resolves it to `o`.
+        let concrete = base_ty.kind().is_non_pointer_struct() || base_ty.is_pointer();
         let arguments = explicit
             .iter()
             .zip(origins)
@@ -1393,6 +1397,13 @@ impl Checker {
                     }) =>
                 {
                     self.fold_ct_expr(value).map(TyArg::expr)
+                }
+                (mojito_ast::ast::ParamArg::Value(value), _)
+                    if origin
+                        && !concrete
+                        && let Some(argument) = self.signature_argument_origin_of(value) =>
+                {
+                    Ok(TyArg::origin(argument))
                 }
                 _ => self.lower_assoc_application_arg(param, origin, arg),
             })
@@ -1581,6 +1592,38 @@ impl Checker {
     /// parameter takes an `origin_of(...)`/builtin origin, a value parameter a
     /// compile-time value, and a type parameter a type. `origin` tells
     /// whether `param` is an origin binder ([`Self::origin_binder_at`]).
+    /// The origin a signature's `origin_of(x)` names when `x` is a whole
+    /// `ref` argument of the signature being read: upstream's `origin_of(o)`
+    /// over its clause binder `o` ([`Self::origin_of_reference`]). `None`
+    /// for any other expression, and in a body, where `origin_of(x)` reads
+    /// the `!lit.ref<T, o>` `x` is typed as, `o` itself.
+    fn signature_argument_origin_of(
+        &self,
+        expression: &Expr,
+    ) -> Option<mojito_types::origin::Origin> {
+        let ExprKind::Call {
+            name,
+            args,
+            kwargs,
+            param_args,
+        } = &expression.kind
+        else {
+            return None;
+        };
+        let [place] = args.as_slice() else {
+            return None;
+        };
+        if name != "origin_of" || !kwargs.is_empty() || !param_args.is_empty() {
+            return None;
+        }
+        let (root, path) = crate::checker::places::place_path(place)?;
+        if !path.is_empty() {
+            return None;
+        }
+        let (binder, _) = self.signature_argument_binder(root)?;
+        Some(self.origin_of_reference(mojito_types::origin::Origin::Param(binder)))
+    }
+
     fn lower_assoc_application_arg(
         &self,
         param: &mojito_ast::ast::TypeParam,
@@ -4885,6 +4928,10 @@ impl Checker {
             {
                 format!("origin_of({owner})")
             }
+            Origin::Of(id) => format!(
+                "origin_of({})",
+                self.display_origin_with_names(&Origin::Param(*id))
+            ),
             // The enclosing struct's own binder spells as its name
             // (`RefBox[origin]`), as upstream prints it.
             Origin::Param(id) => self

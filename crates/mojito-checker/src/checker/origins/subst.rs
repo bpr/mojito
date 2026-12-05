@@ -167,12 +167,18 @@ impl OriginBindings {
     ) -> mojito_types::origin::Origin {
         use mojito_types::origin::Origin;
         match origin {
-            Origin::Param(id)
+            Origin::Param(id) | Origin::Of(id)
                 if self.mutabilities.get(id).and_then(ParamExpr::as_bool) == Some(false) =>
             {
-                self.origins
-                    .get(id)
-                    .map_or_else(|| origin.clone(), |bound| Origin::immutable(bound.clone()))
+                self.origins.get(id).map_or_else(
+                    || origin.clone(),
+                    |bound| {
+                        Origin::immutable(match origin {
+                            Origin::Of(_) => Origin::origin_of(bound.clone()),
+                            _ => bound.clone(),
+                        })
+                    },
+                )
             }
             _ => self.bind_origin(origin, &[]),
         }
@@ -894,13 +900,99 @@ pub(in crate::checker) fn substitute_struct_origins(ty: &Ty, bindings: &OriginBi
     }
 }
 
+/// `ty` with each associated application's argument naming one of
+/// `implicit`, a callee's bare-`ref` binders (`x_is_origin`), read as
+/// [`Origin::Of`] of it: the callee's signature can name such a binder
+/// only as `origin_of(x)`, which a call binds to upstream's `origin_of`
+/// of the argument's origin ([`Origin::origin_of`]).
+///
+/// [`Origin::Of`]: mojito_types::origin::Origin::Of
+/// [`Origin::origin_of`]: mojito_types::origin::Origin::origin_of
+pub(in crate::checker) fn mark_implicit_origin_of(
+    ty: &Ty,
+    implicit: &[mojito_types::origin::OriginParamId],
+) -> Ty {
+    use mojito_types::origin::Origin;
+    if implicit.is_empty() {
+        return ty.clone();
+    }
+    map_member_origins(ty, &|origin| match origin {
+        Origin::Param(id) if implicit.contains(id) => Some(Origin::Of(*id)),
+        _ => None,
+    })
+}
+
+/// `ty` with each associated application's origin argument that `map`
+/// rewrites replaced, through struct and associated arguments and tuple
+/// elements: the arguments an abstract application compares exactly.
+pub(in crate::checker) fn map_member_origins(
+    ty: &Ty,
+    map: &dyn Fn(&mojito_types::origin::Origin) -> Option<mojito_types::origin::Origin>,
+) -> Ty {
+    if !any_member_origin(ty, &|origin| map(origin).is_some()) {
+        return ty.clone();
+    }
+    let recur = |argument: &TyArg| match argument {
+        TyArg::Ty(inner) => TyArg::Ty(map_member_origins(inner, map)),
+        other => other.clone(),
+    };
+    match ty.kind() {
+        struct_ty if let Some((name, arguments)) = struct_ty.as_non_pointer_struct() => ty.reusing(
+            TyKind::Struct(name.clone(), arguments.iter().map(recur).collect()),
+        ),
+        TyKind::Assoc { base, name, args } => ty.reusing(TyKind::Assoc {
+            base: map_member_origins(base, map),
+            name: name.clone(),
+            args: args
+                .iter()
+                .map(|argument| match argument {
+                    TyArg::Origin(origin, kind) => {
+                        TyArg::Origin(map(origin).unwrap_or_else(|| origin.clone()), *kind)
+                    }
+                    other => recur(other),
+                })
+                .collect(),
+        }),
+        TyKind::Tuple(elements) => ty.reusing(TyKind::Tuple(
+            elements
+                .iter()
+                .map(|element| map_member_origins(element, map))
+                .collect(),
+        )),
+        _ => ty.clone(),
+    }
+}
+
+/// The bare-`ref` binders (`x_is_origin`) among `decls`
+/// ([`mojito_ast::ast::ref_binder_names`]).
+pub(in crate::checker) fn implicit_ref_origins(
+    decls: &[ParamDecl],
+) -> Vec<mojito_types::origin::OriginParamId> {
+    decls
+        .iter()
+        .filter_map(|decl| match decl {
+            ParamDecl::Origin { origin, name, .. }
+                if mojito_ast::ast::ref_binder_owner(name).is_some() =>
+            {
+                Some(*origin)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// Bind a trait method's `origin_of(self)` arguments to the receiver's
 /// `origin`: `C.IteratorType[origin_of(self)]` from `items.__iter__()` names
 /// `C.IteratorType[origin_of(items)]`, recursing through an associated
 /// projection's base (`C.IteratorType[o].Element`) and struct arguments.
+/// An associated application's arguments bind `member` instead, the
+/// receiver's origin as the call's `origin_of(self)` reads it (upstream's
+/// `origin_of(o)` through a `ref[o]` receiver), which only such an
+/// application keeps apart from `origin`.
 pub(in crate::checker) fn bind_self_origin_arguments(
     ty: &Ty,
     origin: &mojito_types::origin::Origin,
+    member: &mojito_types::origin::Origin,
 ) -> Ty {
     use mojito_types::origin::Origin;
     // The receiver's origin in place of `origin_of(self)`, below an
@@ -924,22 +1016,28 @@ pub(in crate::checker) fn bind_self_origin_arguments(
             _ => None,
         }
     }
-    let bind = |argument: &TyArg| match argument {
+    let bind = |receiver: &Origin, argument: &TyArg| match argument {
         TyArg::Origin(inner, kind) => TyArg::Origin(
-            rebase(inner, origin).unwrap_or_else(|| inner.clone()),
+            rebase(inner, receiver).unwrap_or_else(|| inner.clone()),
             *kind,
         ),
-        TyArg::Ty(ty) => TyArg::Ty(bind_self_origin_arguments(ty, origin)),
+        TyArg::Ty(ty) => TyArg::Ty(bind_self_origin_arguments(ty, origin, member)),
         TyArg::Val(_) => argument.clone(),
     };
     match ty.kind() {
-        struct_ty if let Some((name, arguments)) = struct_ty.as_non_pointer_struct() => ty.reusing(
-            TyKind::Struct(name.clone(), arguments.iter().map(bind).collect()),
-        ),
+        struct_ty if let Some((name, arguments)) = struct_ty.as_non_pointer_struct() => {
+            ty.reusing(TyKind::Struct(
+                name.clone(),
+                arguments
+                    .iter()
+                    .map(|argument| bind(origin, argument))
+                    .collect(),
+            ))
+        }
         TyKind::Assoc { base, name, args } => ty.reusing(TyKind::Assoc {
-            base: bind_self_origin_arguments(base, origin),
+            base: bind_self_origin_arguments(base, origin, member),
             name: name.clone(),
-            args: args.iter().map(bind).collect(),
+            args: args.iter().map(|argument| bind(member, argument)).collect(),
         }),
         _ => ty.clone(),
     }
@@ -954,6 +1052,7 @@ pub(in crate::checker) fn substitute_origin_params(
     use mojito_types::origin::Origin;
     match origin {
         Origin::Param(id) => concrete(id).unwrap_or(Origin::Param(id)),
+        Origin::Of(id) => concrete(id).map_or(Origin::Of(id), Origin::origin_of),
         Origin::Union(members) => Origin::union(
             members
                 .into_iter()
@@ -1307,6 +1406,29 @@ pub(in crate::checker) fn callable_value_argument(
             ..
         }) => Some(name.clone()),
         _ => None,
+    }
+}
+
+/// Whether an associated application's origin argument in `ty`
+/// satisfies `predicate`, through the arguments [`map_member_origins`]
+/// visits.
+fn any_member_origin(ty: &Ty, predicate: &dyn Fn(&mojito_types::origin::Origin) -> bool) -> bool {
+    let inner = |argument: &TyArg| matches!(argument, TyArg::Ty(inner) if any_member_origin(inner, predicate));
+    match ty.kind() {
+        struct_ty if let Some((_, arguments)) = struct_ty.as_non_pointer_struct() => {
+            arguments.iter().any(inner)
+        }
+        TyKind::Assoc { base, args, .. } => {
+            any_member_origin(base, predicate)
+                || args.iter().any(|argument| match argument {
+                    TyArg::Origin(origin, _) => predicate(origin),
+                    other => inner(other),
+                })
+        }
+        TyKind::Tuple(elements) => elements
+            .iter()
+            .any(|element| any_member_origin(element, predicate)),
+        _ => false,
     }
 }
 

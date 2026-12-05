@@ -945,8 +945,11 @@ impl Checker {
             return;
         };
         let place = Origin::Place(source.clone());
-        let bound =
-            crate::checker::origins::bind_self_origin_arguments(&protocol.iterator_ty, &place);
+        let bound = crate::checker::origins::bind_self_origin_arguments(
+            &protocol.iterator_ty,
+            &place,
+            &place,
+        );
         let resolve = |argument: &TyArg| match argument {
             TyArg::Origin(Origin::Param(_), kind) => TyArg::Origin(place.clone(), *kind),
             TyArg::Origin(Origin::Projected(base, path), kind)

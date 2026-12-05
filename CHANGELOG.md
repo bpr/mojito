@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A call through a declared `ref[o]` argument now binds the callee's
+  `origin_of(self)`, and a signature reads `origin_of(x)` of such an
+  argument, as upstream's `origin_of(o)`, which an abstract associated
+  application keeps apart from `o` while every conversion reads it as
+  `o`. `def f[o: Origin, T: Iterable](ref[o] xs: T) -> T.IteratorType[o]:
+  return xs.__iter__()` ran and is now rejected with "type mismatch", as
+  at the pin, while `-> T.IteratorType[origin_of(xs)]` still runs. The
+  MIR text adds `origin_of_param(id)` (schema 1.259, `mojito-package
+  332`) (R2801).
 - Two closed parameter arguments now compare by their declared type as
   well as their value, as the pin compares typed attributes. Every builder
   of a trait argument types it at its slot: `VariadicPack`'s

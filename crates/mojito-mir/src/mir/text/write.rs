@@ -3115,6 +3115,7 @@ fn interior_tag(tag: &mojito_types::origin::InteriorTag) -> String {
 fn origin(value: &Origin) -> String {
     match value {
         Origin::Param(v) => positional("origin_param", &v.0.to_string()),
+        Origin::Of(v) => positional("origin_of_param", &v.0.to_string()),
         Origin::SelfParam => "origin_self".into(),
         Origin::Place(v) => record(
             "origin_place",

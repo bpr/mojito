@@ -4602,13 +4602,20 @@ struct MethodInstantiation {
     origin_bindings: Option<origins::ConstructorOriginBindings>,
     /// The method's own origin binders its bracket bound, by binder.
     bracket_origins: HashMap<mojito_types::origin::OriginParamId, mojito_types::origin::Origin>,
+    /// The method's own bare-`ref` binders, its receiver's `self_is_origin`
+    /// among them ([`origins::implicit_ref_origins`]).
+    implicit_origins: Vec<mojito_types::origin::OriginParamId>,
 }
 
 impl MethodInstantiation {
     /// The declared result with the method's bound origin binders
-    /// substituted, those its bracket bound first.
+    /// substituted, those its bracket bound first, and an associated
+    /// application's `origin_of(self)` over a bare `ref self` read as
+    /// `origin_of` of the receiver's origin
+    /// ([`origins::mark_implicit_origin_of`]).
     fn bound_result(&self, checker: &Checker, ty: &Ty) -> Ty {
-        let ty = generics::bind_struct_origins(ty, &self.bracket_origins, &|_, origin| {
+        let ty = origins::mark_implicit_origin_of(ty, &self.implicit_origins);
+        let ty = generics::bind_struct_origins(&ty, &self.bracket_origins, &|_, origin| {
             checker.bound_origin_mutability(origin)
         });
         match &self.origin_bindings {

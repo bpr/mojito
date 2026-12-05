@@ -182,6 +182,7 @@ impl Checker {
                 .abstract_body_origin(base, param_owners, self_owner)
                 .map(|base| SigOrigin::Projected(Box::new(base), path.clone())),
             Origin::Param(_)
+            | Origin::Of(_)
             | Origin::Static
             | Origin::Untracked { .. }
             | Origin::UnsafeAny { .. }
@@ -213,6 +214,7 @@ impl Checker {
                 .any(|origin| self.aggregate_origin_escapes(origin)),
             Origin::MutCast(inner, _) => self.aggregate_origin_escapes(inner),
             Origin::Param(_)
+            | Origin::Of(_)
             | Origin::SelfParam
             | Origin::Projected(..)
             | Origin::Static
@@ -970,7 +972,7 @@ fn map_sig_bound_origins(
 fn mentions_pack_binder(origin: &mojito_types::origin::Origin) -> bool {
     use mojito_types::origin::Origin;
     match origin {
-        Origin::Param(id) => id.is_pack_binder(),
+        Origin::Param(id) | Origin::Of(id) => id.is_pack_binder(),
         Origin::Union(members) => members.iter().any(mentions_pack_binder),
         Origin::MutCast(inner, _) | Origin::Projected(inner, _) => mentions_pack_binder(inner),
         _ => false,

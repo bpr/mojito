@@ -251,7 +251,11 @@ impl Checker {
             Origin::Untracked { mutable } | Origin::UnsafeAny { mutable } => Some(*mutable),
             Origin::Static => Some(false),
             Origin::MutCast(..) => origin.static_mutability(),
-            Origin::Param(_) | Origin::SelfParam | Origin::Projected(..) | Origin::Unbound => None,
+            Origin::Param(_)
+            | Origin::Of(_)
+            | Origin::SelfParam
+            | Origin::Projected(..)
+            | Origin::Unbound => None,
         }
     }
 

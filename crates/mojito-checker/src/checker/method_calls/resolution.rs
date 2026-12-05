@@ -662,6 +662,7 @@ impl Checker {
                             &crate::checker::origins::bind_self_origin_arguments(
                                 &return_type,
                                 origin,
+                                &self.origin_of_reference(origin.clone()),
                             ),
                         )
                     },

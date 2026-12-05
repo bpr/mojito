@@ -7051,7 +7051,7 @@ fn names_own_origin_binder(
 ) -> bool {
     use mojito_types::origin::Origin;
     match origin {
-        Origin::Param(id) => own.contains(id),
+        Origin::Param(id) | Origin::Of(id) => own.contains(id),
         Origin::MutCast(inner, _) | Origin::Projected(inner, _) => {
             names_own_origin_binder(inner, own)
         }

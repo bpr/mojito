@@ -25,10 +25,10 @@ which may be generic; it is always elaborated before it runs.
 Every artifact begins with exactly:
 
 ```text
-mojito-mir 1.258
+mojito-mir 1.259
 ```
 
-The writer emits 1.258. The reader accepts 1.0 through 1.258; *Schema 1.0*
+The writer emits 1.259. The reader accepts 1.0 through 1.259; *Schema 1.0*
 below says how a 1.0 artifact is read, and *Binder identity* under *Types*
 how a binder without an identity is.
 
@@ -1641,6 +1641,14 @@ operands and `CheckedSliceLiteral` and `OmittedSliceOperand` are gone. The
 text is unchanged; the package format moves to `mojito-package 323`
 (R2781).
 
+Schema 1.259 adds the origin tag `origin_of_param(id)`, upstream's
+`origin_of(o)`: the origin of a place whose reference is at the binder
+`o`, as a signature's `origin_of(x)` over a `ref[o] x` argument names
+it. It is the storage `o` names wherever origins convert, but an
+abstract associated application's arguments compare it apart from
+`origin_param(id)`. The package format moves to `mojito-package 332`
+(R2801).
+
 Schema 1.258 adds the `TyArg` tag `origin_set_arg(origin)`: an
 `OriginSet` parameter's argument, upstream's `!lit.origin.set` attribute,
 where `origin_arg` is an `Origin` parameter's `!lit.origin<m>`. The two
@@ -3221,7 +3229,8 @@ in a 1.0 reference chooses between them, and the reader does not guess.
 Origin path segments are `field(symbol)`, `any_index`, `interior(symbol)`,
 `interior_expr(param-expr)` and `interior_binder(N)` (schema 1.249: a tag
 only an instantiation decides, a template's `StringLiteral` parameter
-expression or a contract's binder index), and `subtree`. Origins are `origin_param(id)`, `origin_self`,
+expression or a contract's binder index), and `subtree`. Origins are `origin_param(id)`, `origin_of_param(id)` (schema 1.259:
+upstream's `origin_of(o)` of a binder), `origin_self`,
 `origin_place { root: $vN, path }`, `origin_union`, `origin_static`,
 `origin_untracked { mutable }`, `origin_unbound`, `origin_immutable(origin)`
 (a cast to `False`), `origin_mut_cast { base, mutable }` (schema 1.211: any

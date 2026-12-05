@@ -4443,7 +4443,15 @@ a `Mutability`, with no second vocabulary: a
 struct's `Origin` holds the same interior and subtree projections over a
 binder or the receiver (`Origin::Projected`) and the unsafe-any origin
 (`Origin::UnsafeAny`), and both project through one rule
-(`Origin::owned_interior`/`subtree`). A provenance reader, the checker's included, reads the
+(`Origin::owned_interior`/`subtree`). Upstream's `origin_of(o)` of a
+binder, the origin a signature's `origin_of(x)` over a `ref[o] x`
+argument names and a call binding a callee's `origin_of(self)` to such a
+place gives, is `Origin::Of`: it is the storage `o` names wherever
+origins convert (`Origin::reduced`, which coercion and
+`canonical_pointer_parts` apply), so a pointer or concrete struct never
+spells it, but an abstract associated application compares its
+arguments exactly, keeping `T.IteratorType[origin_of(o)]` apart from
+`T.IteratorType[o]` as the pin does. A provenance reader, the checker's included, reads the
 pointer's `!lit.ref` record (`TyKind::pointer_lit_ref`, or
 `pointer_or_lit_ref` for a pointer or a `!lit.ref`, both a `RefTy`) and
 asks the `Origin` and `Mutability` themselves:

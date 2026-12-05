@@ -48,6 +48,8 @@ impl Decoder {
             ValueKind::Atom(tag) if tag == "origin_unbound" => Some(Origin::Unbound),
             ValueKind::Positional(tag, inner) => match tag.as_str() {
                 "origin_param" => self.uint32(inner).map(|v| Origin::Param(OriginParamId(v))),
+                // Schema 1.259: upstream's `origin_of(o)` of a binder.
+                "origin_of_param" => self.uint32(inner).map(|v| Origin::Of(OriginParamId(v))),
                 "origin_immutable" => self.origin(inner).map(Origin::immutable),
                 "origin_union" => {
                     let members = self

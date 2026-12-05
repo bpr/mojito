@@ -3159,6 +3159,28 @@ fn origin_set_argument_round_trips() {
     assert!(write::program(&program).contains("origin_set_arg(origin_static)"));
 }
 
+/// Schema 1.259 spells upstream's `origin_of(o)` of a binder
+/// `origin_of_param`, which reads back apart from the binder itself.
+#[test]
+fn origin_of_binder_round_trips() {
+    let ty = Ty::new(TyKind::Struct(
+        mojito_types::symbol_ref::SymbolRef::new("C"),
+        vec![
+            TyArg::origin(Origin::Of(mojito_types::origin::OriginParamId(2))),
+            TyArg::origin(Origin::Param(mojito_types::origin::OriginParamId(2))),
+        ],
+    ));
+    let program = program_with(vec![(
+        "main".into(),
+        function_with(
+            vec![ty.clone()],
+            vec![MirInstr::ConstructType { dest: Reg(0), ty }],
+        ),
+    )]);
+    assert_reprints(&program);
+    assert!(write::program(&program).contains("origin_of_param(2)"));
+}
+
 /// Schema 1.151 spells upstream's `!pop.int_literal` and
 /// `!pop.float_literal` types `PopIntLiteral` and `PopFloatLiteral`, and
 /// their attributes `ct_pop_int_literal(…)` and `ct_pop_float_literal(…)`.

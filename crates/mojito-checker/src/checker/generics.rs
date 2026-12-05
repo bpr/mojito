@@ -1333,8 +1333,10 @@ impl Checker {
             Origin::MutCast(..) => origin.static_mutability().map(Mutability::of),
             Origin::Place(place) => Some(self.owner_reference_mutability(place.root)),
             Origin::SelfParam => self.argument_mutability("self"),
-            // An interior or subtree projection keeps its base's `mut`.
+            // An interior or subtree projection keeps its base's `mut`, and
+            // `origin_of(o)` is `o`'s storage.
             Origin::Projected(base, _) => self.bound_origin_mutability(base),
+            Origin::Of(id) => self.bound_origin_mutability(&Origin::Param(*id)),
             Origin::Untracked { mutable } | Origin::UnsafeAny { mutable } => {
                 Some(Mutability::of(*mutable))
             }
@@ -2053,6 +2055,7 @@ impl Checker {
                 attributes,
                 origin_bindings: None,
                 bracket_origins,
+                implicit_origins: Vec::new(),
             });
         }
         let forwarded_element = self.forwarded_kwargs_element(name, kwargs)?;
@@ -2280,6 +2283,7 @@ impl Checker {
             attributes,
             origin_bindings,
             bracket_origins,
+            implicit_origins: super::origins::implicit_ref_origins(&signature.declared),
         })
     }
 

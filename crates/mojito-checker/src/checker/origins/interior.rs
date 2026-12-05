@@ -163,6 +163,7 @@ impl Checker {
                 self.record_aggregate_origin_invalidation_except(site, *inner, except);
             }
             mojito_types::origin::Origin::Param(_)
+            | mojito_types::origin::Origin::Of(_)
             | mojito_types::origin::Origin::SelfParam
             | mojito_types::origin::Origin::Projected(..)
             | mojito_types::origin::Origin::Static
