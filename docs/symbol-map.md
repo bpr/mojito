@@ -2566,14 +2566,23 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   owns `AddressSpace`, the allocation table (an address is
   `allocation_id << 32 | byte_offset`, id 0 null, ids never reused; each
   allocation its bytes, a per-byte init mask, an `AllocationKind`
-  (`Stack`, `Heap`, `Comptime`, `Code`), and a liveness flag).
+  (`Stack`, `Heap`, `Comptime`, `Code`), and a liveness flag) and `Held`,
+  a value's bytes with their init mask, which an aggregate load, a store,
+  a call operand, a result, and a region transfer carry.
+  `machine/registers.rs` owns `Block`, a frame's register block: its bytes
+  and per-byte init mask, which only an op whose result may hold no value
+  in some byte writes.
   `machine/load.rs` owns `LoadedProgram`/`LoadedFunction`, upstream's
   `FunctionIRBytecode`: each register's `Slot` in the frame's register
   block (by `LayoutCx`), each variable slot's layout and offset in the
   frame's one stack allocation (`FrameLayout`), each function's
   parameter `Binding`s (by value, by address per
   `mir::address_parameters`, or an initializer's `out self`), each call's
-  callee index and `Operand`s, and each op decoded to an `Op`, in program
+  callee index and `Operand`s, each field's, element's, and payload's
+  byte offset (an aggregate op loading as `Op::Assemble`, `Replace`,
+  `Extract`, or a `Variant*` op, and a constructor a `value.copy`,
+  `variant.make`, or `variant.copy` names as a `Call` writing the
+  `Variant`'s tag first), and each op decoded to an `Op`, in program
   order, with an op the engine does not run yet loading as
   `Op::Unsupported("vm-bytes: <op>…")`. `machine/place.rs` owns `Place`,
   a place loaded as a `Base` slot and byte `Step`s by Pliron's
@@ -2586,7 +2595,9 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   frames, the driver (`VmBytesBackend::drive`, stepping each frame's
   `RegionCursor`, a call a pushed frame bound by its operands), and
   `execute`, which runs `const`, `binary`, `unary`, `pop`, and `select`
-  through `mojito_types::mlir`'s lane evaluators.
+  through `mojito_types::mlir`'s lane evaluators, and the aggregate ops
+  over the register block, a scalar part's extraction and a tag's read
+  trapping on a byte holding no value.
 - `backend/vm/references.rs` owns runtime reference handle read/write/projection,
   including `place_handle`, which decides whether a place reaches a
   stored handle at or below its root and must therefore be accessed

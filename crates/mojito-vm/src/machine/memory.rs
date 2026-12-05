@@ -27,6 +27,23 @@ pub(super) enum AllocationKind {
     Code,
 }
 
+/// A value's bytes with the init mask that says which of them hold a
+/// value: what a load of an aggregate carries out of memory, a register
+/// holds, and a store or a call carries back.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Held {
+    pub(super) bytes: Vec<u8>,
+    pub(super) init: Vec<bool>,
+}
+
+impl Held {
+    /// `bytes`, every one holding a value.
+    pub(super) fn init(bytes: Vec<u8>) -> Self {
+        let init = vec![true; bytes.len()];
+        Self { bytes, init }
+    }
+}
+
 /// The allocation table: every allocation the run has made, live or dead,
 /// by id less one.
 #[derive(Default)]
@@ -104,11 +121,29 @@ impl AddressSpace {
         Ok(())
     }
 
-    /// The `len` bytes at `address`, whatever they hold: an aggregate's
-    /// copy, which carries no init mask yet.
-    pub(super) fn read(&self, address: u64, len: usize) -> Result<&[u8], RuntimeError> {
+    /// The `len` bytes at `address` with which of them hold a value: an
+    /// aggregate's load, which carries the init mask.
+    pub(super) fn read_held(&self, address: u64, len: usize) -> Result<Held, RuntimeError> {
         let (allocation, start) = self.readable(address, len)?;
-        Ok(&allocation.bytes[start..start + len])
+        Ok(Held {
+            bytes: allocation.bytes[start..start + len].to_vec(),
+            init: (start..start + len)
+                .map(|byte| allocation.is_init(byte))
+                .collect(),
+        })
+    }
+
+    /// Store `held` at `address`, each byte holding a value where `held`'s
+    /// does.
+    pub(super) fn write_held(&mut self, address: u64, held: &Held) -> Result<(), RuntimeError> {
+        let len = held.bytes.len();
+        let start = self.writable(address, len)?;
+        let allocation = self.allocation_mut(address)?;
+        allocation.bytes[start..start + len].copy_from_slice(&held.bytes);
+        for (byte, init) in (start..start + len).zip(&held.init) {
+            allocation.set_init(byte, *init);
+        }
+        Ok(())
     }
 
     /// The `len` bytes at `address`, each of which must hold a value: a
@@ -297,9 +332,14 @@ mod tests {
         space.write(base, &[1, 2]).unwrap();
         assert_eq!(space.read_init(base, 2).unwrap(), &[1, 2]);
         assert!(trap(space.read_init(base, 3)).contains("uninitialized"));
-        assert_eq!(space.read(base, 4).unwrap(), &[1, 2, 0, 0]);
+        let image = space.read_held(base, 4).unwrap();
+        assert_eq!(image.bytes, [1, 2, 0, 0]);
+        assert_eq!(image.init, [true, true, false, false]);
         space.uninit(base + 1, 1).unwrap();
         assert!(trap(space.read_init(base, 2)).contains("uninitialized"));
+        let copy = space.allocate(AllocationKind::Stack, 4, 4).unwrap();
+        space.write_held(copy, &image).unwrap();
+        assert_eq!(held(&space, copy, 4), [Some(1), Some(2), None, None]);
     }
 
     #[test]

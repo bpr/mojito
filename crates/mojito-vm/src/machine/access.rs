@@ -5,12 +5,13 @@
 //!
 //! An address a register holds is its 8 little-endian bytes. A typed
 //! scalar load traps on a byte holding no value; an aggregate one copies
-//! the bytes whatever they hold, as a register carries no init mask yet.
+//! the bytes with their init mask, which a store carries back.
 
 use super::lanes::Shape;
 use super::load::{LaneSlot, Op, Slot};
-use super::memory::{AddressSpace, AllocationKind};
+use super::memory::{AddressSpace, AllocationKind, Held};
 use super::place::{Base, Place, Step};
+use super::registers::Block;
 use crate::runtime::RuntimeError;
 use mojito_types::mlir::{AtomicBinOp, AtomicOp, Lane, PopOp};
 
@@ -19,7 +20,7 @@ use mojito_types::mlir::{AtomicBinOp, AtomicOp, Lane, PopOp};
 /// no memory op.
 pub(super) fn access(
     op: &Op,
-    registers: &mut [u8],
+    registers: &mut Block,
     variables: &[u64],
     memory: &mut AddressSpace,
 ) -> Result<bool, RuntimeError> {
@@ -63,10 +64,11 @@ pub(super) fn access(
         }
         Op::RefRead {
             reference,
+            offset,
             dest,
             checked,
         } => {
-            let address = address_in(registers, *reference)?;
+            let address = advance(address_in(registers, *reference)?, *offset as i64);
             load(memory, address, registers, *dest, *checked, false)?;
         }
         Op::RefWrite { reference, value } => {
@@ -142,7 +144,7 @@ pub(super) fn access(
 }
 
 /// The address the register `slot` holds.
-pub(super) fn address_in(registers: &[u8], slot: Slot) -> Result<u64, RuntimeError> {
+pub(super) fn address_in(registers: &Block, slot: Slot) -> Result<u64, RuntimeError> {
     registers[slot.range()]
         .try_into()
         .map(u64::from_le_bytes)
@@ -158,7 +160,7 @@ pub(super) fn address_in(registers: &[u8], slot: Slot) -> Result<u64, RuntimeErr
 /// `variables`.
 fn place_address(
     place: &Place,
-    registers: &[u8],
+    registers: &Block,
     variables: &[u64],
     memory: &AddressSpace,
 ) -> Result<u64, RuntimeError> {
@@ -201,7 +203,7 @@ fn place_address(
 fn load(
     memory: &mut AddressSpace,
     address: u64,
-    registers: &mut [u8],
+    registers: &mut Block,
     dest: Slot,
     checked: bool,
     ends: bool,
@@ -209,12 +211,12 @@ fn load(
     if dest.size == 0 {
         return Ok(());
     }
-    let bytes = if checked {
-        memory.read_init(address, dest.size)?
+    let held = if checked {
+        Held::init(memory.read_init(address, dest.size)?.to_vec())
     } else {
-        memory.read(address, dest.size)?
+        memory.read_held(address, dest.size)?
     };
-    registers[dest.range()].copy_from_slice(bytes);
+    registers.put_at(dest.offset, &held);
     if ends {
         memory.uninit(address, dest.size)?;
     }
@@ -225,20 +227,20 @@ fn load(
 fn store(
     memory: &mut AddressSpace,
     address: u64,
-    registers: &[u8],
+    registers: &Block,
     src: Slot,
 ) -> Result<(), RuntimeError> {
     if src.size == 0 {
         return Ok(());
     }
-    memory.write(address, &registers[src.range()])
+    memory.write_held(address, &registers.held(src))
 }
 
 /// An atomic access through the address `reference` holds. One thread
 /// runs, so an ordering and a scope order nothing it can observe.
 fn atomic(
     memory: &mut AddressSpace,
-    registers: &mut [u8],
+    registers: &mut Block,
     op: AtomicOp,
     (reference, operands): (Option<Slot>, &[Slot]),
     (value, dest, flag_offset): (Option<LaneSlot>, Option<Slot>, usize),
@@ -356,14 +358,14 @@ fn stored_address(memory: &AddressSpace, address: u64) -> Result<u64, RuntimeErr
 }
 
 /// Write `address` into the register `dest`.
-fn set_address(registers: &mut [u8], dest: Slot, address: u64) {
+fn set_address(registers: &mut Block, dest: Slot, address: u64) {
     if dest.size == 8 {
         registers[dest.range()].copy_from_slice(&address.to_le_bytes());
     }
 }
 
 /// The signed 8-byte integer the register `slot` holds.
-fn signed(registers: &[u8], slot: Slot) -> i64 {
+fn signed(registers: &Block, slot: Slot) -> i64 {
     i64::from_le_bytes(registers[slot.range()].try_into().unwrap_or_default())
 }
 

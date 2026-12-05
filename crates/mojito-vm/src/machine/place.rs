@@ -280,7 +280,7 @@ impl Loader<'_> {
     }
 
     /// The byte offset and type of the field `field` of a value of `ty`.
-    fn field_offset(&self, ty: &Ty, field: &str) -> Result<(u64, Ty), String> {
+    pub(super) fn field_offset(&self, ty: &Ty, field: &str) -> Result<(u64, Ty), String> {
         // A `SIMD` value is its `!kgen.simd` storage, its one field.
         if let Some(storage) = mojito_types::types::simd_storage(ty) {
             return (field == "_mlir_value")

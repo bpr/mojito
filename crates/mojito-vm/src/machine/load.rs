@@ -159,9 +159,10 @@ pub(super) enum Op {
     /// An `if`, `loop`, `match`, or `try`, which the region cursor runs.
     Region,
     /// An op that computes nothing the engine holds: a constant of a
-    /// zero-sized register, whose meaning is its type, or one of
-    /// `#interp.uninitmem`, which leaves its register unwritten.
+    /// zero-sized register, whose meaning is its type.
     Nothing,
+    /// `#interp.uninitmem`: its register holds no value.
+    Uninit { dest: Slot },
     /// A constant's bytes, encoded when loaded.
     Const { dest: Slot, bytes: Box<[u8]> },
     /// `binary` over lanes, by [`mojito_types::mlir::binary_lane`].
@@ -185,9 +186,48 @@ pub(super) enum Op {
         operands: Vec<LaneSlot>,
         dest: LaneSlot,
     },
-    /// An op whose result is its operand's bytes: `pop.dtype.to_ui8` and
-    /// `pop.dtype.from_ui8`, the identity on the one-byte code.
+    /// An op whose result is its operand's bytes and init mask:
+    /// `pop.dtype.to_ui8` and `pop.dtype.from_ui8`, the identity on the
+    /// one-byte code, an address retyped, and a `value.copy` naming no
+    /// constructor, a copy bit for bit.
     Copy { src: Slot, dest: Slot },
+    /// A value built of parts: `struct.create`, `array.create`,
+    /// `array.repeat`, and a `variant.make` or `variant.copy` whose
+    /// payload is copied bit for bit. Each part is written at its offset
+    /// in `dest`, and every other byte (padding, the tail of a narrower
+    /// alternative) holds no value.
+    Assemble { dest: Slot, parts: Vec<Part> },
+    /// `array.replace`: `src`'s bytes with `value`'s at `offset`.
+    Replace {
+        src: Slot,
+        value: Slot,
+        offset: usize,
+        dest: Slot,
+    },
+    /// A part of a value: `field.get` of a value, `struct.extract`,
+    /// `array.get`, and `variant.take`, `src` being the range of the
+    /// operand register the part is at. A scalar result is `checked`:
+    /// each of its bytes must hold a value.
+    Extract {
+        src: Slot,
+        dest: Slot,
+        checked: bool,
+    },
+    /// `variant.get`: the payload, `Extract`ed under a guard that the
+    /// `Variant` holds alternative `tag`. `names` are the alternatives'
+    /// types, which a mismatch names.
+    VariantGet {
+        variant: Slot,
+        tag: u32,
+        payload: Slot,
+        dest: Slot,
+        checked: bool,
+        names: Box<[String]>,
+    },
+    /// `variant.is`: whether the `Variant` holds alternative `tag`.
+    VariantIs { variant: Slot, tag: u32, dest: Slot },
+    /// `variant.tag`: the alternative the `Variant` holds, as an `Int`.
+    VariantTag { variant: Slot, dest: Slot },
     /// `select`: one operand's bytes, by the `Bool` condition.
     Select {
         condition: Slot,
@@ -198,13 +238,17 @@ pub(super) enum Op {
     /// `call` of the function `callee`, each operand bound to its
     /// parameter slot as the callee binds it. `ends` names the variable
     /// whose value the call consumes (a move through its `__moveinit__`),
-    /// which holds none once the call returns.
+    /// which holds none once the call returns. `variant` is the `Variant`
+    /// register whose payload `dest` is, when the call is the constructor
+    /// a `variant.make` or `variant.copy` names, and the alternative it
+    /// holds: its tag is written before the call.
     Call {
         callee: usize,
         operands: Vec<Operand>,
         dest: Option<Slot>,
         flag: Option<Slot>,
         ends: Option<(VarId, usize)>,
+        variant: Option<(Slot, u32)>,
     },
     /// `var.declare`: the slot's storage holds no value from here on.
     VarDeclare { var: VarId, size: usize },
@@ -232,9 +276,11 @@ pub(super) enum Op {
     PlaceStore { place: Place, src: Slot },
     /// `ref.make`: the place's address.
     PlaceAddress { place: Place, dest: Slot },
-    /// `ref.read`: a load through the address the reference holds.
+    /// `ref.read`, and `field.get` through a reference: a load `offset`
+    /// bytes past the address the reference holds.
     RefRead {
         reference: Slot,
+        offset: u64,
         dest: Slot,
         checked: bool,
     },
@@ -272,6 +318,21 @@ pub(super) enum Op {
     Free { pointer: Slot },
     /// An op the engine does not run yet, with what it is.
     Unsupported(String),
+}
+
+/// One part of an [`Op::Assemble`]d value, at its byte offset.
+#[derive(Debug)]
+pub(super) struct Part {
+    pub(super) offset: usize,
+    pub(super) source: Source,
+}
+
+/// What an assembled part holds: a register's bytes, or bytes fixed when
+/// loaded (a `Variant`'s tag).
+#[derive(Debug)]
+pub(super) enum Source {
+    Register(Slot),
+    Bytes(Box<[u8]>),
 }
 
 /// One operand of a call, as its parameter slot binds it.
@@ -397,6 +458,9 @@ impl Loader<'_> {
 
     /// The op `instruction` is, or what keeps the engine from running it.
     fn try_decode(&self, instruction: &MirInstr, loaded: &LoadedFunction) -> Result<Op, String> {
+        if let Some(op) = self.decode_aggregate(instruction, loaded) {
+            return op;
+        }
         let slot = |reg: Reg| {
             loaded
                 .registers
@@ -423,9 +487,9 @@ impl Loader<'_> {
             | MirInstr::Match { .. }
             | MirInstr::Try { .. } => Op::Region,
             MirInstr::Const {
+                dest,
                 k: Const::UninitMem,
-                ..
-            } => Op::Nothing,
+            } => Op::Uninit { dest: slot(*dest)? },
             MirInstr::Const { dest, k } => {
                 let dest_slot = slot(*dest)?;
                 if dest_slot.size == 0 {
@@ -604,6 +668,7 @@ impl Loader<'_> {
             }
             MirInstr::ReadRef { dest, reference } => Op::RefRead {
                 reference: slot(*reference)?,
+                offset: 0,
                 dest: slot(*dest)?,
                 checked: self.reg_type(*dest).is_some_and(scalar),
             },
@@ -670,6 +735,500 @@ impl Loader<'_> {
             }
             _ => return Err(String::new()),
         })
+    }
+
+    /// The aggregate op `instruction` is, `None` when it is no aggregate
+    /// op.
+    fn decode_aggregate(
+        &self,
+        instruction: &MirInstr,
+        loaded: &LoadedFunction,
+    ) -> Option<Result<Op, String>> {
+        let slot =
+            |reg: Reg| register(reg, loaded).ok_or_else(|| format!(" of {}", self.described(reg)));
+        let decoded = || -> Result<Option<Op>, String> {
+            Ok(Some(match instruction {
+                MirInstr::GetField { dest, base, field } => {
+                    self.decode_get_field(*dest, *base, field, loaded)?
+                }
+                MirInstr::MakeStruct { dest, fields } => {
+                    let ty = self
+                        .reg_type(*dest)
+                        .ok_or_else(|| format!(" into {}", self.described(*dest)))?;
+                    let types = self.aggregate_fields(ty)?;
+                    self.assemble(*dest, &types, fields, loaded)?
+                }
+                MirInstr::MakeArray { dest, elems } => {
+                    let (element, size) = self.array_shape(*dest)?;
+                    if elems.len() != size {
+                        return Err(format!(" of {} elements into {size}", elems.len()));
+                    }
+                    self.assemble(*dest, &vec![element; size], elems, loaded)?
+                }
+                MirInstr::ArrayRepeat { dest, value } => {
+                    let (element, size) = self.array_shape(*dest)?;
+                    self.assemble(*dest, &vec![element; size], &vec![*value; size], loaded)?
+                }
+                MirInstr::StructExtract { dest, base, index } => {
+                    let ty = self
+                        .reg_type(*base)
+                        .ok_or_else(|| format!(" of {}", self.described(*base)))?;
+                    let types = mojito_types::types::literal_struct_elements(ty)
+                        .or_else(|| match ty.kind() {
+                            TyKind::RuntimePack(elements) => Some(elements.clone()),
+                            _ => None,
+                        })
+                        .ok_or_else(|| format!(" of {}", self.described(*base)))?;
+                    let element = index
+                        .index_attribute()
+                        .and_then(|index| usize::try_from(index).ok())
+                        .filter(|index| *index < types.len())
+                        .ok_or_else(|| format!(" of the element `{index:?}`"))?;
+                    let offsets = self.offsets(&types)?;
+                    self.extract(*base, offsets[element], &types[element], *dest, loaded)?
+                }
+                MirInstr::ArrayGet { dest, array, index } => {
+                    let (element, offset) = self.array_element(*array, index)?;
+                    self.extract(*array, offset, &element, *dest, loaded)?
+                }
+                MirInstr::ArrayReplace {
+                    dest,
+                    array,
+                    value,
+                    index,
+                } => {
+                    let (element, offset) = self.array_element(*array, index)?;
+                    let (src, dest, value) = (slot(*array)?, slot(*dest)?, slot(*value)?);
+                    if src.size != dest.size {
+                        return Err(format!(" of {} bytes into {} bytes", src.size, dest.size));
+                    }
+                    self.same_size(value, &element)?;
+                    Op::Replace {
+                        src,
+                        value,
+                        offset: usize::try_from(offset).map_err(|_| " past the address space")?,
+                        dest,
+                    }
+                }
+                MirInstr::CopyValue {
+                    dest,
+                    value,
+                    constructor,
+                } => match constructor {
+                    Some(constructor) => {
+                        self.constructor_call(constructor, slot(*value)?, slot(*dest)?, None)?
+                    }
+                    None => self.copy(*value, *dest, loaded)?,
+                },
+                MirInstr::MakeVariant {
+                    dest,
+                    alternatives,
+                    index,
+                    value,
+                    constructor,
+                } => self.decode_make_variant(
+                    *dest,
+                    alternatives,
+                    index,
+                    *value,
+                    constructor.as_deref(),
+                    loaded,
+                )?,
+                MirInstr::VariantIs {
+                    dest,
+                    variant,
+                    index,
+                } => {
+                    let (_, tag, _) = self.variant_payload(*variant, index)?;
+                    Op::VariantIs {
+                        variant: slot(*variant)?,
+                        tag,
+                        dest: slot(*dest)?,
+                    }
+                }
+                MirInstr::VariantTag { dest, variant } => {
+                    self.variant_alternatives(*variant)?;
+                    let dest = slot(*dest)?;
+                    if dest.size != 8 {
+                        return Err(format!(" into a {}-byte register", dest.size));
+                    }
+                    Op::VariantTag {
+                        variant: slot(*variant)?,
+                        dest,
+                    }
+                }
+                MirInstr::VariantGet {
+                    dest,
+                    variant,
+                    index,
+                } => {
+                    let (selected, tag, payload_offset) = self.variant_payload(*variant, index)?;
+                    let Op::Extract {
+                        src: payload,
+                        dest,
+                        checked,
+                    } = self.extract(*variant, payload_offset, &selected, *dest, loaded)?
+                    else {
+                        return Err(String::new());
+                    };
+                    Op::VariantGet {
+                        variant: slot(*variant)?,
+                        tag,
+                        payload,
+                        dest,
+                        checked,
+                        names: self
+                            .variant_alternatives(*variant)?
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect(),
+                    }
+                }
+                MirInstr::VariantTake {
+                    dest,
+                    variant,
+                    index,
+                } => {
+                    let (selected, _, payload_offset) = self.variant_payload(*variant, index)?;
+                    self.extract(*variant, payload_offset, &selected, *dest, loaded)?
+                }
+                MirInstr::VariantCopy {
+                    dest,
+                    variant,
+                    index,
+                    constructor,
+                } => {
+                    let (selected, tag, payload_offset) = self.variant_payload(*variant, index)?;
+                    let source = Slot {
+                        offset: slot(*variant)?.offset + payload_offset as usize,
+                        size: self.size_of(&selected)?,
+                    };
+                    self.variant_with(
+                        *dest,
+                        tag,
+                        payload_offset,
+                        source,
+                        constructor.as_deref(),
+                        loaded,
+                    )?
+                }
+                _ => return Ok(None),
+            }))
+        };
+        decoded().transpose()
+    }
+
+    /// `field.get`: of a value, the field's bytes at its loaded offset in
+    /// the base register; through a reference, a load at that offset past
+    /// the address the reference holds.
+    fn decode_get_field(
+        &self,
+        dest: Reg,
+        base: Reg,
+        field: &str,
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        let base_ty = self
+            .reg_type(base)
+            .ok_or_else(|| format!(" of {}", self.described(base)))?;
+        let (referent, through) = match base_ty.kind() {
+            TyKind::Ref(reference) => (&reference.referent, true),
+            _ => (base_ty, false),
+        };
+        let (offset, field_ty) = self.field_offset(referent, field)?;
+        if !through {
+            return self.extract(base, offset, &field_ty, dest, loaded);
+        }
+        let dest_slot =
+            register(dest, loaded).ok_or_else(|| format!(" into {}", self.described(dest)))?;
+        self.same_size(dest_slot, &field_ty)?;
+        Ok(Op::RefRead {
+            reference: register(base, loaded)
+                .ok_or_else(|| format!(" of {}", self.described(base)))?,
+            offset,
+            dest: dest_slot,
+            checked: scalar(&field_ty),
+        })
+    }
+
+    /// `variant.make`: the tag, and the payload moved in bit for bit, or
+    /// through the `__moveinit__` the op names.
+    fn decode_make_variant(
+        &self,
+        dest: Reg,
+        alternatives: &[Ty],
+        index: &mojito_types::types::VariantIndex,
+        value: Reg,
+        constructor: Option<&str>,
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        let tag = index
+            .known()
+            .ok_or_else(|| format!(" of the symbolic Variant alternative `{index}`"))?;
+        let selected = alternatives
+            .get(tag)
+            .ok_or_else(|| format!(" of the absent Variant alternative {tag}"))?;
+        let layout = self
+            .layout
+            .variant_layout(alternatives)
+            .map_err(|error| format!(" of a Variant ({error:?})"))?;
+        let source =
+            register(value, loaded).ok_or_else(|| format!(" of {}", self.described(value)))?;
+        self.same_size(source, selected)?;
+        // A constructor the program does not define moves bit for bit, as
+        // Pliron's `move_reg_into` stores the payload.
+        let constructor = constructor.filter(|name| self.program.index_of(name).is_some());
+        self.variant_with(
+            dest,
+            u32::try_from(tag).map_err(|_| " of a Variant tag".to_string())?,
+            layout.payload_offset,
+            source,
+            constructor,
+            loaded,
+        )
+    }
+
+    /// A `Variant` into `dest` holding alternative `tag`, its payload at
+    /// `payload_offset` initialized from the register range `source`: bit
+    /// for bit, or by the constructor `constructor` names.
+    fn variant_with(
+        &self,
+        dest: Reg,
+        tag: u32,
+        payload_offset: u64,
+        source: Slot,
+        constructor: Option<&str>,
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        let whole =
+            register(dest, loaded).ok_or_else(|| format!(" into {}", self.described(dest)))?;
+        let offset = usize::try_from(payload_offset).map_err(|_| " past the address space")?;
+        if offset + source.size > whole.size {
+            return Err(format!(
+                " of a {}-byte payload into {}",
+                source.size,
+                self.described(dest)
+            ));
+        }
+        if let Some(constructor) = constructor {
+            let payload = Slot {
+                offset: whole.offset + offset,
+                size: source.size,
+            };
+            return self.constructor_call(constructor, source, payload, Some((whole, tag)));
+        }
+        Ok(Op::Assemble {
+            dest: whole,
+            parts: vec![
+                Part {
+                    offset: 0,
+                    source: Source::Bytes(Box::new(tag.to_le_bytes())),
+                },
+                Part {
+                    offset,
+                    source: Source::Register(source),
+                },
+            ],
+        })
+    }
+
+    /// A call of the `__copyinit__` or `__moveinit__` `constructor`
+    /// initializing `dest` from the register range `source`, its result
+    /// the payload of `variant`'s register when it has one.
+    fn constructor_call(
+        &self,
+        constructor: &str,
+        source: Slot,
+        dest: Slot,
+        variant: Option<(Slot, u32)>,
+    ) -> Result<Op, String> {
+        let callee = self.program.index_of(constructor).ok_or_else(|| {
+            format!(" through `{constructor}`, which the program does not define")
+        })?;
+        match self.program.bindings(callee) {
+            // A by-address `read` or `deinit` source is bound to a copy of
+            // the register, as a value handed to a by-address slot is.
+            [Binding::Out, Binding::Address | Binding::Value] => Ok(Op::Call {
+                callee,
+                operands: vec![Operand::Out, Operand::Value(source)],
+                dest: Some(dest),
+                flag: None,
+                ends: None,
+                variant,
+            }),
+            _ => Err(format!(" through `{constructor}`, which is no constructor")),
+        }
+    }
+
+    /// `Op::Extract` of the `ty` value at `offset` in the register `base`
+    /// into `dest`.
+    fn extract(
+        &self,
+        base: Reg,
+        offset: u64,
+        ty: &Ty,
+        dest: Reg,
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        let base_slot =
+            register(base, loaded).ok_or_else(|| format!(" of {}", self.described(base)))?;
+        let dest_slot =
+            register(dest, loaded).ok_or_else(|| format!(" into {}", self.described(dest)))?;
+        self.same_size(dest_slot, ty)?;
+        let offset = usize::try_from(offset).map_err(|_| " past the address space")?;
+        if offset + dest_slot.size > base_slot.size {
+            return Err(format!(
+                " of a part past the end of {}",
+                self.described(base)
+            ));
+        }
+        Ok(Op::Extract {
+            src: Slot {
+                offset: base_slot.offset + offset,
+                size: dest_slot.size,
+            },
+            dest: dest_slot,
+            checked: scalar(ty),
+        })
+    }
+
+    /// `Op::Assemble` of `dest`, a C struct of `types`, from one register
+    /// per element.
+    fn assemble(
+        &self,
+        dest: Reg,
+        types: &[Ty],
+        parts: &[Reg],
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
+        if types.len() != parts.len() {
+            return Err(format!(
+                " of {} parts into {} fields",
+                parts.len(),
+                types.len()
+            ));
+        }
+        let dest_slot =
+            register(dest, loaded).ok_or_else(|| format!(" into {}", self.described(dest)))?;
+        self.same_size(
+            dest_slot,
+            self.reg_type(dest)
+                .ok_or_else(|| format!(" into {}", self.described(dest)))?,
+        )?;
+        let offsets = self.offsets(types)?;
+        let parts = parts
+            .iter()
+            .zip(types)
+            .zip(offsets)
+            .map(|((part, ty), offset)| {
+                let source = register(*part, loaded)
+                    .ok_or_else(|| format!(" of {}", self.described(*part)))?;
+                self.same_size(source, ty)?;
+                Ok(Part {
+                    offset: usize::try_from(offset).map_err(|_| " past the address space")?,
+                    source: Source::Register(source),
+                })
+            })
+            .collect::<Result<_, String>>()?;
+        Ok(Op::Assemble {
+            dest: dest_slot,
+            parts,
+        })
+    }
+
+    /// The field types of a struct value of `ty`, in declaration order: a
+    /// nominal struct's, a `SIMD`'s one storage field, or a literal
+    /// struct's or pack's elements.
+    fn aggregate_fields(&self, ty: &Ty) -> Result<Vec<Ty>, String> {
+        if let Some(storage) = mojito_types::types::simd_storage(ty) {
+            return Ok(vec![storage]);
+        }
+        if let Some(elements) = mojito_types::types::literal_struct_elements(ty) {
+            return Ok(elements);
+        }
+        if let TyKind::RuntimePack(elements) = ty.kind() {
+            return Ok(elements.clone());
+        }
+        self.mir
+            .declarations
+            .field_types(ty)
+            .map(|fields| fields.iter().map(|(_, ty)| ty.clone()).collect())
+            .ok_or_else(|| format!(" of `{ty}`, which declares no fields"))
+    }
+
+    /// The byte offset of each field of a C struct of `types`.
+    fn offsets(&self, types: &[Ty]) -> Result<Vec<u64>, String> {
+        self.layout
+            .struct_layout(types)
+            .map(|layout| layout.offsets)
+            .map_err(|error| format!(" of a struct ({error:?})"))
+    }
+
+    /// The element type and length of the `!pop.array` register `array`.
+    fn array_shape(&self, array: Reg) -> Result<(Ty, usize), String> {
+        match self.reg_type(array).map(Ty::kind) {
+            Some(TyKind::PopArray { size, element }) => size
+                .known()
+                .and_then(|size| usize::try_from(size).ok())
+                .map(|size| (element.clone(), size))
+                .ok_or_else(|| format!(" of the array size `{size}`")),
+            _ => Err(format!(" of {}", self.described(array))),
+        }
+    }
+
+    /// The type and byte offset of element `index` of the `!pop.array`
+    /// register `array`.
+    fn array_element(&self, array: Reg, index: &Const) -> Result<(Ty, u64), String> {
+        let (element, size) = self.array_shape(array)?;
+        let index = index
+            .index_attribute()
+            .and_then(|index| usize::try_from(index).ok())
+            .filter(|index| *index < size)
+            .ok_or_else(|| format!(" of the element `{index:?}`"))?;
+        let stride = self.size_of(&element)?;
+        Ok((element, (stride * index) as u64))
+    }
+
+    /// The alternatives of the `Variant` register `variant`.
+    fn variant_alternatives(&self, variant: Reg) -> Result<&[Ty], String> {
+        match self.reg_type(variant).map(Ty::kind) {
+            Some(TyKind::Variant(alternatives)) => Ok(alternatives),
+            _ => Err(format!(" of {}", self.described(variant))),
+        }
+    }
+
+    /// Alternative `index` of the `Variant` register `variant`: its type,
+    /// its tag, and its payload's offset.
+    fn variant_payload(
+        &self,
+        variant: Reg,
+        index: &mojito_types::types::VariantIndex,
+    ) -> Result<(Ty, u32, u64), String> {
+        let alternatives = self.variant_alternatives(variant)?;
+        let tag = index
+            .known()
+            .ok_or_else(|| format!(" of the symbolic Variant alternative `{index}`"))?;
+        let selected = alternatives
+            .get(tag)
+            .cloned()
+            .ok_or_else(|| format!(" of the absent Variant alternative {tag}"))?;
+        let layout = self
+            .layout
+            .variant_layout(alternatives)
+            .map_err(|error| format!(" of a Variant ({error:?})"))?;
+        Ok((
+            selected,
+            u32::try_from(tag).map_err(|_| " of a Variant tag".to_string())?,
+            layout.payload_offset,
+        ))
+    }
+
+    /// The size of a value of `ty`.
+    fn size_of(&self, ty: &Ty) -> Result<usize, String> {
+        self.layout
+            .layout_of(ty)
+            .map(|layout| layout.size as usize)
+            .map_err(|error| format!(" of `{ty}` ({error:?})"))
     }
 
     /// A direct call, each operand bound as the callee binds its
@@ -740,6 +1299,7 @@ impl Loader<'_> {
             dest,
             flag,
             ends: None,
+            variant: None,
         })
     }
 
@@ -776,6 +1336,7 @@ impl Loader<'_> {
                 dest: Some(dest_slot),
                 flag: None,
                 ends: mode.moves().then_some((var, size)),
+                variant: None,
             });
         }
         let dest_ty = self.reg_type(dest);
@@ -1043,6 +1604,12 @@ fn parameter_bindings(name: &str, function: &MirFunction, mir: &MirProgram) -> V
             }
         })
         .collect()
+}
+
+/// The register `reg`'s place in `loaded`'s register block, when its type
+/// has a layout.
+fn register(reg: Reg, loaded: &LoadedFunction) -> Option<Slot> {
+    loaded.registers.get(reg.0 as usize).copied().flatten()
 }
 
 /// The size of the variable slot `var`'s storage.

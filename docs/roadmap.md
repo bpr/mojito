@@ -9575,20 +9575,9 @@ new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
-F's remaining slices, R2857–R2864, grow the byte-addressed VM engine
-(`--backend=vm-bytes`, F1 and F2 landed) beside the current one and cut
+F's remaining slices, R2858–R2864, grow the byte-addressed VM engine
+(`--backend=vm-bytes`, F1 to F3 landed) beside the current one and cut
 over to it, one entry per slice of [`docs/vm-memory-plan.md`](vm-memory-plan.md).
-
-- [ ] **R2857 F3: The byte engine runs no aggregate op**
-
-  F3 of [`docs/vm-memory-plan.md`](vm-memory-plan.md).
-  - `struct.create`, `struct.extract`, and `field.get` at loaded offsets,
-    with no field name kept.
-  - `array.*`, `value.copy` as a byte copy carrying the init mask, and
-    `variant.*` at `variant_layout`.
-  - Tuples and packs at their C-struct layouts.
-  - Depends on R2856.
-  - Model: Opus, Not Planned.
 
 - [ ] **R2858 F4: The byte engine runs no SIMD op or remaining scalar op**
 

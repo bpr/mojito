@@ -560,9 +560,18 @@ impl<'a> Flatten<'a> {
             unreachable!("a checked `kgen.struct.extract` has one operand")
         };
         let base = self.expr(*operand);
+        // A spelled attribute (``__mlir_attr.`0:index` ``) is the `index`
+        // its literal names.
         let index = index.as_constant().map_or_else(
             || Const::Param(index.clone()),
-            |closed| Const::Value(closed.clone()),
+            |closed| match closed {
+                CtValue::IntLiteral(literal) => Const::Value(
+                    literal
+                        .to_i64()
+                        .map_or_else(|| closed.clone(), CtValue::Index),
+                ),
+                closed => Const::Value(closed.clone()),
+            },
         );
         let ty = call.ty().expect("a checked `__mlir_op` has a type");
         let dest = self.fresh_typed(call.location(), None, ty);

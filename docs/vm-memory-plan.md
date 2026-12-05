@@ -1,7 +1,7 @@
 # The VM Interprets Concrete MIR Over Byte-Addressed Memory: Staged Plan
 
-**Status:** plan recorded 2026-12-05 at `f5c4873b6`. F1 (R2855) and F2
-(R2856) have landed; F3 is next.
+**Status:** plan recorded 2026-12-05 at `f5c4873b6`. F1 (R2855), F2
+(R2856), and F3 (R2857) have landed; F4 is next.
 The tasks are on [`docs/roadmap.md`](roadmap.md)'s `mojo-shape` track,
 one entry per slice below (R2855–R2864), chained by their Depends bullets.
 R2865 (`pmir`) plans the MIR memory-op lowering this plan leaves out. This
@@ -320,6 +320,52 @@ in its landed note.
 - `variant.*` is covered at `variant_layout`.
 - Tuples, `RuntimePack`, and `LitRefPack` are covered at their C-struct
   layouts.
+
+**Landed (R2857, 2026-12-05).**
+
+- A register carries an init mask (`machine/registers.rs` `Block`). It
+  starts set, and only an op whose result may hold no value in some byte
+  writes it: an aggregate's construction, extraction, copy, or load, a
+  transfer, a call's result, and `#interp.uninitmem`, which now marks its
+  register. A register has one defining op, so a lane or address result's
+  mask stays set. A store, a call operand, and a return carry the mask
+  (`memory::Held`), so an aggregate keeps the bytes it holds no value in
+  through memory, and F2's unchecked aggregate load is now a masked one.
+- `struct.create`, `array.create`, and `array.repeat` load as
+  `Op::Assemble`: each part at its `LayoutCx` offset, every other byte
+  (padding) holding no value. The field types come from the struct's
+  declaration, a `SIMD`'s storage, or a literal struct's or pack's
+  elements (`literal_struct_elements`, `RuntimePack`).
+- `field.get` of a value, `struct.extract`, `array.get`, and
+  `variant.take` load as `Op::Extract` of the part's byte range; a scalar
+  part's every byte must hold a value. `field.get` through a reference is
+  `ref.read` at the field's offset. `array.replace` is a copy and a part
+  written over it.
+- `value.copy` naming no constructor is a byte copy carrying the mask.
+  One naming a constructor, and a `variant.make` or `variant.copy` naming
+  one, is a call of it over `out self` and the source register's bytes;
+  for a `Variant`, the call's result is the payload, after the tag is
+  written. A `variant.make` constructor the program does not define moves
+  bit for bit, as Pliron's `move_reg_into` does.
+- `variant.is`, `variant.tag`, and `variant.get` read the `u32` tag as a
+  typed scalar; `variant.get`'s mismatch names both alternatives' types,
+  in the VM's words.
+- `tests/snapshots/mir/vm_bytes_aggregate_ops.mir` runs every F3 op on
+  both engines (`tests/artifact_exec_test.rs`), with a tag mismatch on
+  both and, on the byte engine, the typed read of an array element built
+  of `#interp.uninitmem`; the VM's `Value::Uninit` reads as a value
+  there. Post-elaboration passes fold a constructor-naming `value.copy`
+  into a call and drop a dead `variant.tag`, so neither reaches the
+  engine in the snapshot.
+- Over every runnable fixture, no `struct.*`, `field.get`, `array.*`,
+  `value.copy`, or `variant.*` op loads as a refusal. The two
+  `struct.extract`s of `Atomic.compare_exchange` did, as their index
+  closed as an `IntLiteral`, which the VM also refused; MIR lowering now
+  closes a spelled `N:index` attribute as the `index` it names.
+- The sweep at landing, over 2118 runnable fixtures: 4 match, 0
+  mismatch, 2098 unsupported, and 16 the VM itself fails, the first
+  refusals all constants (2087, F5), `builtin.cast` (10), and
+  `simd.cast` (1), both F4.
 
 ### F4. SIMD and the remaining scalar ops (R2858)
 

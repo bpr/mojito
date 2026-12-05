@@ -8,6 +8,10 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `Atomic.compare_exchange` now runs on the VM, as at the pin, instead of
+  failing with "struct.extract of element Value(IntLiteral(0))": a
+  `kgen.struct.extract` index spelled as an attribute
+  (``__mlir_attr.`0:index` ``) lowers as the `index` it names.
 - An iterator's infer-only parameters now read as members, as at the pin:
   `xs.__iter__().mut` over a `var xs: List[Int]` prints `True` instead of
   being rejected with "type '…_ListIter[true, Int]' has no field 'mut'".
@@ -2985,6 +2989,15 @@ to evolve under the `0.x` compatibility rules.
   program's behavior changes.
 
 ### Added
+
+- The byte engine (`--backend=vm-bytes`) runs aggregates at their native
+  layouts, the third slice of `docs/vm-memory-plan.md` (F3, R2857):
+  `struct.create`, `struct.extract`, and `field.get` at byte offsets
+  fixed when a function loads, the `array.*` ops, `value.copy`, and the
+  `variant.*` ops over a `u32` tag and its payload, a constructor the op
+  names running as a call. A register now carries an init mask, so an
+  aggregate keeps the bytes it holds no value in through copies, calls,
+  and stores, and a scalar read of one traps.
 
 - The byte engine (`--backend=vm-bytes`) runs variables, places,
   references, and pointers over its address space, the second slice of

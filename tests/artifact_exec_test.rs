@@ -160,6 +160,57 @@ fn byte_engine_runs_memory_ops_as_the_vm_does() {
     }
 }
 
+/// Aggregates run alike on both engines: a struct built of fields and read
+/// by value and through a reference, a tuple element, an array built,
+/// copied, replaced, repeated, and indexed, and `Variant`s made, tested,
+/// read, copied through `__copyinit__`, made through `__moveinit__`, and
+/// taken. The division traps only when the parts sum to 310, and reading
+/// alternative 0 of a `Variant` holding a `Pair` is a tag mismatch, on
+/// both engines. An array element built of `#interp.uninitmem` keeps no
+/// value through the call and the copy, so the byte engine's typed read of
+/// it traps; the VM's `Value::Uninit` reads as a value.
+#[test]
+fn byte_engine_runs_aggregate_ops_as_the_vm_does() {
+    const AGGREGATE_OPS: &[u8] = include_bytes!("snapshots/mir/vm_bytes_aggregate_ops.mir");
+    let text = String::from_utf8_lossy(AGGREGATE_OPS);
+    let mutated = |from: &str, to: &str| {
+        assert!(text.contains(from), "{from}");
+        text.replace(from, to)
+    };
+    let off_by_one = mutated("value: int(310) }", "value: int(311) }");
+    let unset = mutated(
+        "array.get { dest: %r15, array: %r13, index: int(2) }",
+        "array.get { dest: %r15, array: %r13, index: int(0) }",
+    );
+    let mismatch = mutated(
+        "variant.get { dest: %r31, variant: %r29, index: 0 }",
+        "variant.get { dest: %r31, variant: %r18, index: 0 }",
+    );
+    for backend in [BackendKind::Vm, BackendKind::VmBytes] {
+        let trap = |source: &str, name: &str| match run_artifact(source.as_bytes(), name, backend) {
+            Err(ArtifactRunError::Runtime(error)) => error.to_string(),
+            other => panic!("{backend:?}: expected a trap, got {other:?}"),
+        };
+        assert_eq!(
+            trap(&text, "vm_bytes_aggregate_ops.mir"),
+            "Type error: integer division or modulo by zero",
+            "{backend:?}"
+        );
+        run_artifact(off_by_one.as_bytes(), "off_by_one.mir", backend)
+            .unwrap_or_else(|error| panic!("{backend:?}: {error:?}"));
+        if backend == BackendKind::VmBytes {
+            assert_eq!(
+                trap(&unset, "unset.mir"),
+                "Type error: vm: read of uninitialized memory",
+            );
+        }
+        assert!(
+            trap(&mismatch, "mismatch.mir").starts_with("Type error: Variant holds 'Pair', not "),
+            "{backend:?}"
+        );
+    }
+}
+
 /// An op the byte engine does not run yet is an explicit refusal naming
 /// it, never a guess: `print` reaches ops of later slices.
 #[test]

@@ -1,0 +1,215 @@
+mojito-mir 1.261
+artifact {
+  features: [],
+  files: [
+    file { id: file0, path: present("aggregates.mojo"), module: absent }
+  ],
+  traits: [],
+  structs: [
+    struct { name: Bool, fields: [field { name: _mlir_value, type: kgen_simd { dtype: bool, width: 1 } }], fieldwise_init: false, param_decls: [], explicit_destroy_message: absent, explicit_destructors: [], explicit_destroy_declared: false, explicit_destroy_fields: [], conformances: [conformance { trait: Copyable, conditions: [constraint_bool(true)] }, conformance { trait: ImplicitlyCopyable, conditions: [constraint_bool(true)] }, conformance { trait: Movable, conditions: [constraint_bool(true)] }, conformance { trait: Deinitable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyCopyable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyMovable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyDeinitable, conditions: [constraint_bool(true)] }], declared: [conformance { trait: Boolable, conditions: [constraint_bool(true)] }, conformance { trait: Comparable, conditions: [constraint_bool(true)] }, conformance { trait: Defaultable, conditions: [constraint_bool(true)] }, conformance { trait: "__module$std$builtin$enum$like$EnumLike", conditions: [constraint_bool(true)] }, conformance { trait: Floatable, conditions: [constraint_bool(true)] }, conformance { trait: Hashable, conditions: [constraint_bool(true)] }, conformance { trait: ImplicitlyCopyable, conditions: [constraint_bool(true)] }, conformance { trait: Intable, conditions: [constraint_bool(true)] }, conformance { trait: TrivialRegisterPassable, conditions: [constraint_bool(true)] }, conformance { trait: Writable, conditions: [constraint_bool(true)] }], associated_types: [], parameterized_associated_types: [], associated_values: [associated_value { name: MAX, value: param_constant(ct_bool(true)) }, associated_value { name: MIN, value: param_constant(ct_bool(false)) }, associated_value { name: __copy_ctor_is_trivial, value: param_constant(ct_bool(true)) }, associated_value { name: __del__is_trivial, value: param_constant(ct_bool(true)) }, associated_value { name: __move_ctor_is_trivial, value: param_constant(ct_bool(true)) }, associated_value { name: _enum_is_exhaustive, value: param_constant(ct_bool(true)) }, associated_value { name: _sum_case_names, value: param_constant(ct_tuple([ct_kgen_string("False"), ct_kgen_string("True")])) }], provided_defaults: [provided_default { name: __ne__, arity: 1 }, provided_default { name: __gt__, arity: 1 }, provided_default { name: __le__, arity: 1 }, provided_default { name: __ge__, arity: 1 }, provided_default { name: write_to, arity: 1 }, provided_default { name: write_repr_to, arity: 1 }], register_passable: true, module: "std.builtin.bool", witness_tables: [witness_table { trait: Boolable, witnesses: [witness { requirement: "__trait_dispatch.__bool__$ov$", member: "Bool.__bool__" }] }, witness_table { trait: Comparable, witnesses: [witness { requirement: "__trait_dispatch.__eq__$ov$Self", member: "Bool.__eq__" }, witness { requirement: "__trait_dispatch.__ge__$ov$Self", member: "Bool.__ge__$ov$Self" }, witness { requirement: "__trait_dispatch.__gt__$ov$Self", member: "Bool.__gt__$ov$Self" }, witness { requirement: "__trait_dispatch.__le__$ov$Self", member: "Bool.__le__$ov$Self" }, witness { requirement: "__trait_dispatch.__lt__$ov$Self", member: "Bool.__lt__" }, witness { requirement: "__trait_dispatch.__ne__$ov$Self", member: "Bool.__ne__$ov$Self" }] }, witness_table { trait: Copyable, witnesses: [witness { requirement: "__trait_dispatch.copy$ov$", member: "Bool.copy" }] }, witness_table { trait: Defaultable, witnesses: [witness { requirement: "__trait_dispatch.__init__$ov$", member: "Bool.__init__$ov$" }] }, witness_table { trait: Floatable, witnesses: [witness { requirement: "__trait_dispatch.__float__$ov$", member: "Bool.__float__" }] }, witness_table { trait: Hashable, witnesses: [witness { requirement: "__trait_dispatch.__hash__$ov$Some$u5B$$u5F$$u5F$module$u24$std$u24$hash$u24$hasher$u24$Hasher$u5D$$$u5F$$u5F$module$u24$std$u24$hash$u24$hasher$u24$Hasher", member: "Bool.__hash__" }] }, witness_table { trait: Intable, witnesses: [witness { requirement: "__trait_dispatch.__int__$ov$", member: "Bool.__int__" }] }, witness_table { trait: Writable, witnesses: [witness { requirement: "__trait_dispatch.write_repr_to$ov$Some$u5B$Writer$u5D$$Writer", member: "Bool.write_repr_to$ov$Some$u5B$Writer$u5D$$Writer" }, witness { requirement: "__trait_dispatch.write_to$ov$Some$u5B$Writer$u5D$$Writer", member: "Bool.write_to$ov$Some$u5B$Writer$u5D$$Writer" }] }, witness_table { trait: "__module$std$builtin$enum$like$EnumLike", witnesses: [witness { requirement: "__trait_dispatch._get_sum_discriminant$ov$", member: "Bool._get_sum_discriminant" }] }] },
+    struct { name: Pair, fields: [field { name: a, type: kgen_simd { dtype: int, width: 1 } }, field { name: b, type: kgen_simd { dtype: int, width: 1 } }], fieldwise_init: false, param_decls: [], explicit_destroy_message: absent, explicit_destructors: [], explicit_destroy_declared: false, explicit_destroy_fields: [], conformances: [conformance { trait: Copyable, conditions: [constraint_bool(true)] }, conformance { trait: ImplicitlyCopyable, conditions: [constraint_bool(true)] }, conformance { trait: Movable, conditions: [constraint_bool(true)] }, conformance { trait: Deinitable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyCopyable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyMovable, conditions: [constraint_bool(true)] }, conformance { trait: IsTriviallyDeinitable, conditions: [constraint_bool(true)] }], declared: [conformance { trait: RegisterPassable, conditions: [constraint_bool(true)] }], associated_types: [], parameterized_associated_types: [], associated_values: [], provided_defaults: [], register_passable: true, module: "memory", witness_tables: [] }
+  ],
+  decls: [
+    decl { lowered_name: "Pair.__copyinit__", param_names: [other], param_types: [struct_type { name: Pair, arguments: [] }], defaults: [absent], required: [true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, kw_variadic_index: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: true, receiver_convention: present(out), param_conventions: [absent], return_type: None, returns_reference: false, raises: false, error_type: absent, ref_params: [false], param_writes: [false], availability: [], enclosing: absent, region_binders: [], inline: never },
+    decl { lowered_name: "Pair.__moveinit__", param_names: [take], param_types: [struct_type { name: Pair, arguments: [] }], defaults: [absent], required: [true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, kw_variadic_index: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: true, receiver_convention: present(out), param_conventions: [present(deinit)], return_type: None, returns_reference: false, raises: false, error_type: absent, ref_params: [false], param_writes: [false], availability: [], enclosing: absent, region_binders: [], inline: never },
+    decl { lowered_name: main, param_names: [], param_types: [], defaults: [], required: [], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, kw_variadic_index: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [], return_type: None, returns_reference: false, raises: false, error_type: absent, ref_params: [], param_writes: [], availability: [], enclosing: absent, region_binders: [], inline: never },
+    decl { lowered_name: second, param_names: [t], param_types: [tuple([kgen_simd { dtype: int, width: 1 }, kgen_simd { dtype: int, width: 1 }])], defaults: [absent], required: [true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, kw_variadic_index: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [absent], return_type: kgen_simd { dtype: int, width: 1 }, returns_reference: false, raises: false, error_type: absent, ref_params: [false], param_writes: [false], availability: [], enclosing: absent, region_binders: [], inline: never },
+    decl { lowered_name: dup, param_names: [a], param_types: [pop_array { size: 3, element: kgen_simd { dtype: int, width: 1 } }], defaults: [absent], required: [true], variadic: absent, variadic_convention: absent, variadic_index: absent, kw_variadic: absent, kw_variadic_convention: absent, kw_variadic_index: absent, positional_only: absent, keyword_only: absent, param_decls: [], has_receiver: false, receiver_convention: absent, param_conventions: [absent], return_type: pop_array { size: 3, element: kgen_simd { dtype: int, width: 1 } }, returns_reference: false, raises: false, error_type: absent, ref_params: [false], param_writes: [false], availability: [], enclosing: absent, region_binders: [], inline: never }
+  ],
+  functions: [
+      fn {
+        name: "Pair.__copyinit__",
+        registers: 4,
+        vars: 2,
+        var_names: [self, other],
+        params: 2,
+        param_types: [struct_type { name: Pair, arguments: [] }, struct_type { name: Pair, arguments: [] }],
+        owned_params: [false, false],
+        deinit_params: [false, false],
+        ref_params: [false, false],
+        returns_reference: false,
+        var_types: [var_type { var: $v0, type: struct_type { name: Pair, arguments: [] } }, var_type { var: $v1, type: struct_type { name: Pair, arguments: [] } }],
+        return_type: present(None),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r0, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r1, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r2, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r3, type: kgen_simd { dtype: int, width: 1 } }],
+        locations: [],
+        blocks: [
+          bb0 {
+            instructions: [
+              place.load { dest: %r0, place: place { root: $v1, root_type: present(struct_type { name: Pair, arguments: [] }), projections: [projection { op: field(a), type: kgen_simd { dtype: int, width: 1 } }], type: present(kgen_simd { dtype: int, width: 1 }), through: absent } },
+              const { dest: %r1, value: int(1) },
+              binary { op: add, dest: %r2, a: %r0, b: %r1, resolved: absent, raises: absent },
+              place.store { place: place { root: $v0, root_type: present(struct_type { name: Pair, arguments: [] }), projections: [projection { op: field(a), type: kgen_simd { dtype: int, width: 1 } }], type: present(kgen_simd { dtype: int, width: 1 }), through: absent }, src: %r2 },
+              place.load { dest: %r3, place: place { root: $v1, root_type: present(struct_type { name: Pair, arguments: [] }), projections: [projection { op: field(b), type: kgen_simd { dtype: int, width: 1 } }], type: present(kgen_simd { dtype: int, width: 1 }), through: absent } },
+              place.store { place: place { root: $v0, root_type: present(struct_type { name: Pair, arguments: [] }), projections: [projection { op: field(b), type: kgen_simd { dtype: int, width: 1 } }], type: present(kgen_simd { dtype: int, width: 1 }), through: absent }, src: %r3 }
+            ],
+            terminator: return { value: absent }
+          }
+        ]
+      },
+      fn {
+        name: "Pair.__moveinit__",
+        registers: 4,
+        vars: 2,
+        var_names: [self, take],
+        params: 2,
+        param_types: [struct_type { name: Pair, arguments: [] }, struct_type { name: Pair, arguments: [] }],
+        owned_params: [false, false],
+        deinit_params: [false, true],
+        ref_params: [false, false],
+        returns_reference: false,
+        var_types: [var_type { var: $v0, type: struct_type { name: Pair, arguments: [] } }, var_type { var: $v1, type: struct_type { name: Pair, arguments: [] } }],
+        return_type: present(None),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r0, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r1, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r2, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r3, type: kgen_simd { dtype: int, width: 1 } }],
+        locations: [],
+        blocks: [
+          bb0 {
+            instructions: [
+              place.load { dest: %r0, place: place { root: $v1, root_type: present(struct_type { name: Pair, arguments: [] }), projections: [projection { op: field(a), type: kgen_simd { dtype: int, width: 1 } }], type: present(kgen_simd { dtype: int, width: 1 }), through: absent } },
+              const { dest: %r1, value: int(10) },
+              binary { op: add, dest: %r2, a: %r0, b: %r1, resolved: absent, raises: absent },
+              place.store { place: place { root: $v0, root_type: present(struct_type { name: Pair, arguments: [] }), projections: [projection { op: field(a), type: kgen_simd { dtype: int, width: 1 } }], type: present(kgen_simd { dtype: int, width: 1 }), through: absent }, src: %r2 },
+              place.load { dest: %r3, place: place { root: $v1, root_type: present(struct_type { name: Pair, arguments: [] }), projections: [projection { op: field(b), type: kgen_simd { dtype: int, width: 1 } }], type: present(kgen_simd { dtype: int, width: 1 }), through: absent } },
+              place.store { place: place { root: $v0, root_type: present(struct_type { name: Pair, arguments: [] }), projections: [projection { op: field(b), type: kgen_simd { dtype: int, width: 1 } }], type: present(kgen_simd { dtype: int, width: 1 }), through: absent }, src: %r3 }
+            ],
+            terminator: return { value: absent }
+          }
+        ]
+      },
+      fn {
+        name: main,
+        registers: 52,
+        vars: 1,
+        var_names: [pair],
+        params: 0,
+        param_types: [],
+        owned_params: [],
+        deinit_params: [],
+        ref_params: [],
+        returns_reference: false,
+        var_types: [var_type { var: $v0, type: struct_type { name: Pair, arguments: [] } }],
+        return_type: present(None),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r0, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r1, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r2, type: struct_type { name: Pair, arguments: [] } }, reg_type { reg: %r3, type: struct_type { name: Pair, arguments: [] } }, reg_type { reg: %r4, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r5, type: struct_type { name: Pair, arguments: [] } }, reg_type { reg: %r6, type: ref { referent: struct_type { name: Pair, arguments: [] }, origin: origin_untracked { mutable: true }, mutability: mutable } }, reg_type { reg: %r7, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r8, type: tuple([kgen_simd { dtype: int, width: 1 }, kgen_simd { dtype: int, width: 1 }]) }, reg_type { reg: %r9, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r10, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r11, type: pop_array { size: 3, element: kgen_simd { dtype: int, width: 1 } } }, reg_type { reg: %r12, type: pop_array { size: 3, element: kgen_simd { dtype: int, width: 1 } } }, reg_type { reg: %r13, type: pop_array { size: 3, element: kgen_simd { dtype: int, width: 1 } } }, reg_type { reg: %r14, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r15, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r16, type: pop_array { size: 2, element: kgen_simd { dtype: int, width: 1 } } }, reg_type { reg: %r17, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r18, type: variant([kgen_simd { dtype: int, width: 1 }, struct_type { name: Pair, arguments: [] }]) }, reg_type { reg: %r19, type: Bool }, reg_type { reg: %r20, type: Int }, reg_type { reg: %r21, type: struct_type { name: Pair, arguments: [] } }, reg_type { reg: %r22, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r23, type: variant([kgen_simd { dtype: int, width: 1 }, struct_type { name: Pair, arguments: [] }]) }, reg_type { reg: %r24, type: struct_type { name: Pair, arguments: [] } }, reg_type { reg: %r25, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r26, type: variant([kgen_simd { dtype: int, width: 1 }, struct_type { name: Pair, arguments: [] }]) }, reg_type { reg: %r27, type: struct_type { name: Pair, arguments: [] } }, reg_type { reg: %r28, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r29, type: variant([kgen_simd { dtype: int, width: 1 }, struct_type { name: Pair, arguments: [] }]) }, reg_type { reg: %r30, type: Bool }, reg_type { reg: %r31, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r32, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r33, type: kgen_simd { dtype: bool, width: 1 } }, reg_type { reg: %r34, type: kgen_simd { dtype: bool, width: 1 } }, reg_type { reg: %r35, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r36, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r37, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r38, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r39, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r40, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r41, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r42, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r43, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r44, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r45, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r46, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r47, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r48, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r49, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r50, type: kgen_simd { dtype: int, width: 1 } }, reg_type { reg: %r51, type: kgen_simd { dtype: int, width: 1 } }],
+        locations: [],
+        blocks: [
+          bb0 {
+            instructions: [
+              const { dest: %r0, value: int(2) },
+              const { dest: %r1, value: int(40) },
+              struct.create { dest: %r2, fields: [%r0, %r1] },
+              value.copy { dest: %r3, value: %r2, constructor: "Pair.__copyinit__" },
+              field.get { dest: %r4, base: %r3, field: a },
+              value.copy { dest: %r5, value: %r3 },
+              var.store { var: $v0, src: %r5, binding_type: present(struct_type { name: Pair, arguments: [] }), in_place: false },
+              ref.make { dest: %r6, place: place { root: $v0, root_type: present(struct_type { name: Pair, arguments: [] }), projections: [], type: present(struct_type { name: Pair, arguments: [] }), through: absent } },
+              field.get { dest: %r7, base: %r6, field: b },
+              struct.create { dest: %r8, fields: [%r0, %r1] },
+              call { dest: %r9, func: second, raises: absent, args: [%r8], capture_accesses: [], param_arg_regs: [] },
+              const { dest: %r10, value: uninitmem },
+              array.create { dest: %r11, elems: [%r10, %r0, %r0] },
+              call { dest: %r12, func: dup, raises: absent, args: [%r11], capture_accesses: [], param_arg_regs: [] },
+              array.replace { dest: %r13, array: %r12, value: %r1, index: int(1) },
+              array.get { dest: %r14, array: %r13, index: int(1) },
+              array.get { dest: %r15, array: %r13, index: int(2) },
+              array.repeat { dest: %r16, value: %r1 },
+              array.get { dest: %r17, array: %r16, index: int(1) },
+              variant.make { dest: %r18, alternatives: [kgen_simd { dtype: int, width: 1 }, struct_type { name: Pair, arguments: [] }], index: 1, value: %r2 },
+              variant.is { dest: %r19, variant: %r18, index: 1 },
+              variant.tag { dest: %r20, variant: %r18 },
+              variant.get { dest: %r21, variant: %r18, index: 1 },
+              field.get { dest: %r22, base: %r21, field: b },
+              variant.copy { dest: %r23, variant: %r18, index: 1, constructor: "Pair.__copyinit__" },
+              variant.take { dest: %r24, variant: %r23, index: 1 },
+              field.get { dest: %r25, base: %r24, field: a },
+              variant.make { dest: %r26, alternatives: [kgen_simd { dtype: int, width: 1 }, struct_type { name: Pair, arguments: [] }], index: 1, value: %r2, constructor: "Pair.__moveinit__" },
+              variant.get { dest: %r27, variant: %r26, index: 1 },
+              field.get { dest: %r28, base: %r27, field: a },
+              variant.make { dest: %r29, alternatives: [kgen_simd { dtype: int, width: 1 }, struct_type { name: Pair, arguments: [] }], index: 0, value: %r1 },
+              variant.is { dest: %r30, variant: %r29, index: 1 },
+              variant.get { dest: %r31, variant: %r29, index: 0 },
+              const { dest: %r32, value: int(0) },
+              field.get { dest: %r33, base: %r19, field: _mlir_value },
+              field.get { dest: %r34, base: %r30, field: _mlir_value },
+              select { dest: %r35, condition: %r33, on_true: %r1, on_false: %r32 },
+              select { dest: %r36, condition: %r34, on_true: %r1, on_false: %r32 },
+              binary { op: add, dest: %r37, a: %r4, b: %r7, resolved: absent, raises: absent },
+              binary { op: add, dest: %r38, a: %r37, b: %r9, resolved: absent, raises: absent },
+              binary { op: add, dest: %r39, a: %r38, b: %r14, resolved: absent, raises: absent },
+              binary { op: add, dest: %r40, a: %r39, b: %r15, resolved: absent, raises: absent },
+              binary { op: add, dest: %r41, a: %r40, b: %r17, resolved: absent, raises: absent },
+              binary { op: add, dest: %r42, a: %r41, b: %r22, resolved: absent, raises: absent },
+              binary { op: add, dest: %r43, a: %r42, b: %r25, resolved: absent, raises: absent },
+              binary { op: add, dest: %r44, a: %r43, b: %r28, resolved: absent, raises: absent },
+              binary { op: add, dest: %r45, a: %r44, b: %r35, resolved: absent, raises: absent },
+              binary { op: add, dest: %r46, a: %r45, b: %r36, resolved: absent, raises: absent },
+              binary { op: add, dest: %r47, a: %r46, b: %r31, resolved: absent, raises: absent },
+              const { dest: %r48, value: int(310) },
+              binary { op: sub, dest: %r49, a: %r47, b: %r48, resolved: absent, raises: absent },
+              const { dest: %r50, value: int(1) },
+              binary { op: floor_div, dest: %r51, a: %r50, b: %r49, resolved: absent, raises: absent }
+            ],
+            terminator: return { value: absent }
+          }
+        ]
+      },
+      fn {
+        name: second,
+        registers: 2,
+        vars: 1,
+        var_names: [t],
+        params: 1,
+        param_types: [tuple([kgen_simd { dtype: int, width: 1 }, kgen_simd { dtype: int, width: 1 }])],
+        owned_params: [false],
+        deinit_params: [false],
+        ref_params: [false],
+        returns_reference: false,
+        var_types: [var_type { var: $v0, type: tuple([kgen_simd { dtype: int, width: 1 }, kgen_simd { dtype: int, width: 1 }]) }],
+        return_type: present(kgen_simd { dtype: int, width: 1 }),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r0, type: tuple([kgen_simd { dtype: int, width: 1 }, kgen_simd { dtype: int, width: 1 }]) }, reg_type { reg: %r1, type: kgen_simd { dtype: int, width: 1 } }],
+        locations: [],
+        blocks: [
+          bb0 {
+            instructions: [
+              var.use { dest: %r0, var: $v0, mode: copy },
+              struct.extract { dest: %r1, base: %r0, index: int(1) }
+            ],
+            terminator: return { value: present(%r1) }
+          }
+        ]
+      },
+      fn {
+        name: dup,
+        registers: 2,
+        vars: 1,
+        var_names: [a],
+        params: 1,
+        param_types: [pop_array { size: 3, element: kgen_simd { dtype: int, width: 1 } }],
+        owned_params: [false],
+        deinit_params: [false],
+        ref_params: [false],
+        returns_reference: false,
+        var_types: [var_type { var: $v0, type: pop_array { size: 3, element: kgen_simd { dtype: int, width: 1 } } }],
+        return_type: present(pop_array { size: 3, element: kgen_simd { dtype: int, width: 1 } }),
+        raises: false,
+        error_type: absent,
+        register_types: [reg_type { reg: %r0, type: pop_array { size: 3, element: kgen_simd { dtype: int, width: 1 } } }, reg_type { reg: %r1, type: pop_array { size: 3, element: kgen_simd { dtype: int, width: 1 } } }],
+        locations: [],
+        blocks: [
+          bb0 {
+            instructions: [
+              var.use { dest: %r0, var: $v0, mode: copy },
+              value.copy { dest: %r1, value: %r0 }
+            ],
+            terminator: return { value: present(%r1) }
+          }
+        ]
+      }
+  ]
+}

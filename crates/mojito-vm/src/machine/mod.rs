@@ -15,15 +15,17 @@ mod lanes;
 mod load;
 mod memory;
 mod place;
+mod registers;
 
 use crate::regions::{RegionCursor, RegisterFile, Transfer};
 use crate::runtime::RuntimeError;
-use load::{LaneSlot, LoadedFunction, LoadedProgram, Op, Operand, Slot};
-use memory::{AddressSpace, AllocationKind};
+use load::{LaneSlot, LoadedFunction, LoadedProgram, Op, Operand, Part, Slot, Source};
+use memory::{AddressSpace, AllocationKind, Held};
 use mojito_mir::mir::{ConcreteMir, MirProgram, Reg};
 use mojito_native_core::layout::LayoutCx;
 use mojito_native_core::target::NativeTarget;
 use mojito_types::mlir::{Lane, LaneFault};
+use registers::Block;
 
 /// The byte engine, as a backend.
 #[derive(Default)]
@@ -98,7 +100,7 @@ impl VmBytesBackend {
         loaded: &LoadedProgram,
         index: usize,
         args: &[Bound],
-    ) -> Result<Vec<u8>, RuntimeError> {
+    ) -> Result<Held, RuntimeError> {
         let base = self.frames.len();
         let frame = self.enter(mir, loaded, index, args, None)?;
         self.frames.push(frame);
@@ -154,23 +156,23 @@ impl VmBytesBackend {
             match arg {
                 Bound::Address(address) => variables[slot] = *address,
                 Bound::Out => out = Some((variables[slot], size()?)),
-                Bound::Bytes(bytes) => {
-                    if bytes.len() != size()? {
+                Bound::Bytes(held) => {
+                    if held.bytes.len() != size()? {
                         return Err(RuntimeError::Unsupported(format!(
                             "vm-bytes: a {}-byte operand bound to a {}-byte parameter of `{name}`",
-                            bytes.len(),
+                            held.bytes.len(),
                             size()?
                         )));
                     }
-                    if !bytes.is_empty() {
-                        self.memory.write(variables[slot], bytes)?;
+                    if !held.bytes.is_empty() {
+                        self.memory.write_held(variables[slot], held)?;
                     }
                 }
             }
         }
         Ok(Frame {
             function: index,
-            registers: vec![0; loaded_function.block_size],
+            registers: Block::new(loaded_function.block_size),
             variables,
             storage,
             out,
@@ -187,7 +189,7 @@ impl VmBytesBackend {
         mir: &MirProgram,
         loaded: &LoadedProgram,
         base: usize,
-    ) -> Result<Vec<u8>, RuntimeError> {
+    ) -> Result<Held, RuntimeError> {
         'frames: loop {
             let mut frame = self.frames.pop().ok_or_else(|| {
                 RuntimeError::Unsupported("vm-bytes: frame stack underflow".to_string())
@@ -214,12 +216,17 @@ impl VmBytesBackend {
                     dest,
                     flag,
                     ends,
+                    variant,
                 } = op
                 {
                     let args = operands
                         .iter()
                         .map(|operand| self.bound(*operand, &frame))
                         .collect::<Result<Vec<_>, _>>()?;
+                    if let Some((whole, tag)) = variant {
+                        frame.registers.uninit(*whole);
+                        frame.registers.write_at(whole.offset, &tag.to_le_bytes());
+                    }
                     let child = self.enter(
                         mir,
                         loaded,
@@ -247,13 +254,13 @@ impl VmBytesBackend {
                 }
                 // An initializer returns the `out self` storage it wrote.
                 Transfer::Return(_) if let Some((address, size)) = frame.out => {
-                    self.memory.read(address, size)?.to_vec()
+                    self.memory.read_held(address, size)?
                 }
                 Transfer::Return(reg) => reg.map_or_else(
-                    || Ok(Vec::new()),
+                    || Ok(Held::default()),
                     |reg| {
                         function.registers[reg.0 as usize]
-                            .map(|slot| frame.registers[slot.range()].to_vec())
+                            .map(|slot| frame.registers.held(slot))
                             .ok_or_else(|| {
                                 RuntimeError::Unsupported(
                                     "vm-bytes: return of a value with no native layout".to_string(),
@@ -284,14 +291,14 @@ impl VmBytesBackend {
                 RuntimeError::Unsupported("vm-bytes: a returning frame with no caller".to_string())
             })?;
             if let Some(dest) = continuation.dest {
-                if dest.size != returned.len() {
+                if dest.size != returned.bytes.len() {
                     return Err(RuntimeError::Unsupported(format!(
                         "vm-bytes: a {}-byte result returned to a {}-byte register",
-                        returned.len(),
+                        returned.bytes.len(),
                         dest.size
                     )));
                 }
-                caller.registers[dest.range()].copy_from_slice(&returned);
+                caller.registers.put_at(dest.offset, &returned);
             }
             clear_flag(&mut caller.registers, continuation.flag);
             if let Some((address, size)) = continuation.ends
@@ -305,13 +312,11 @@ impl VmBytesBackend {
     /// What the call operand `operand` of a call in `frame` binds.
     fn bound(&self, operand: Operand, frame: &Frame) -> Result<Bound, RuntimeError> {
         Ok(match operand {
-            Operand::Value(slot) => Bound::Bytes(frame.registers[slot.range()].to_vec()),
+            Operand::Value(slot) => Bound::Bytes(frame.registers.held(slot)),
             Operand::Address(slot) => Bound::Address(access::address_in(&frame.registers, slot)?),
-            Operand::VarValue(var, size) => Bound::Bytes(
-                self.memory
-                    .read(frame.variables[var as usize], size)?
-                    .to_vec(),
-            ),
+            Operand::VarValue(var, size) => {
+                Bound::Bytes(self.memory.read_held(frame.variables[var as usize], size)?)
+            }
             Operand::VarAddress(var) => Bound::Address(frame.variables[var as usize]),
             Operand::Out => Bound::Out,
         })
@@ -326,7 +331,7 @@ impl VmBytesBackend {
 /// What a call binds a parameter slot to: an operand's bytes, the storage
 /// an address operand designates, or fresh `out self` storage.
 enum Bound {
-    Bytes(Vec<u8>),
+    Bytes(Held),
     Address(u64),
     Out,
 }
@@ -337,7 +342,7 @@ enum Bound {
 /// result goes in its caller.
 struct Frame {
     function: usize,
-    registers: Vec<u8>,
+    registers: Block,
     variables: Vec<u64>,
     storage: u64,
     out: Option<(u64, usize)>,
@@ -355,15 +360,15 @@ struct Continuation {
 }
 
 /// A frame's register block as the region cursor sees it: the bytes each
-/// register holds.
+/// register holds, with their init mask.
 struct Registers<'f> {
-    block: &'f mut [u8],
+    block: &'f mut Block,
     slots: &'f [Option<Slot>],
 }
 
 impl<'f> Registers<'f> {
     /// The register block `block` of a frame of `function`.
-    fn of(block: &'f mut [u8], function: &'f LoadedFunction) -> Self {
+    fn of(block: &'f mut Block, function: &'f LoadedFunction) -> Self {
         Self {
             block,
             slots: &function.registers,
@@ -372,15 +377,15 @@ impl<'f> Registers<'f> {
 }
 
 impl RegisterFile for Registers<'_> {
-    type Value = Vec<u8>;
+    type Value = Held;
 
-    fn get(&self, reg: Reg) -> Vec<u8> {
-        self.slots[reg.0 as usize].map_or_else(Vec::new, |slot| self.block[slot.range()].to_vec())
+    fn get(&self, reg: Reg) -> Held {
+        self.slots[reg.0 as usize].map_or_else(Held::default, |slot| self.block.held(slot))
     }
 
-    fn set(&mut self, reg: Reg, value: Vec<u8>) {
+    fn set(&mut self, reg: Reg, value: Held) {
         if let Some(slot) = self.slots[reg.0 as usize] {
-            self.block[slot.range()].copy_from_slice(&value);
+            self.block.put_at(slot.offset, &value);
         }
     }
 
@@ -390,7 +395,7 @@ impl RegisterFile for Registers<'_> {
 }
 
 /// Run the straight-line op `op` over the register block `registers`.
-fn execute(op: &Op, registers: &mut [u8]) -> Result<(), RuntimeError> {
+fn execute(op: &Op, registers: &mut Block) -> Result<(), RuntimeError> {
     match op {
         Op::Nothing => {}
         Op::Region | Op::Call { .. } => {
@@ -399,7 +404,55 @@ fn execute(op: &Op, registers: &mut [u8]) -> Result<(), RuntimeError> {
             ));
         }
         Op::Unsupported(what) => return Err(RuntimeError::Unsupported(what.clone())),
+        Op::Uninit { dest } => registers.uninit(*dest),
         Op::Const { dest, bytes } => registers[dest.range()].copy_from_slice(bytes),
+        Op::Assemble { dest, parts } => {
+            registers.uninit(*dest);
+            for Part { offset, source } in parts {
+                match source {
+                    Source::Register(src) => registers.copy_to(*src, dest.offset + offset),
+                    Source::Bytes(bytes) => registers.write_at(dest.offset + offset, bytes),
+                }
+            }
+        }
+        Op::Replace {
+            src,
+            value,
+            offset,
+            dest,
+        } => {
+            registers.copy_to(*src, dest.offset);
+            registers.copy_to(*value, dest.offset + offset);
+        }
+        Op::Extract { src, dest, checked } => extract(registers, *src, *dest, *checked)?,
+        Op::VariantGet {
+            variant,
+            tag,
+            payload,
+            dest,
+            checked,
+            names,
+        } => {
+            let held = tag_of(registers, *variant)?;
+            if held != *tag {
+                let name = |tag: u32| names.get(tag as usize).map_or("<invalid>", String::as_str);
+                return Err(RuntimeError::TypeError(format!(
+                    "Variant holds '{}', not '{}'",
+                    name(held),
+                    name(*tag)
+                )));
+            }
+            extract(registers, *payload, *dest, *checked)?;
+        }
+        Op::VariantIs { variant, tag, dest } => {
+            let holds = tag_of(registers, *variant)? == *tag;
+            registers[dest.range()].fill(0);
+            registers[dest.offset..dest.offset + 1].fill(u8::from(holds));
+        }
+        Op::VariantTag { variant, dest } => {
+            let tag = i64::from(tag_of(registers, *variant)?);
+            registers[dest.range()].copy_from_slice(&tag.to_le_bytes());
+        }
         Op::Copy { src, dest } => copy(registers, *src, *dest)?,
         Op::Select {
             condition,
@@ -480,7 +533,7 @@ fn execute(op: &Op, registers: &mut [u8]) -> Result<(), RuntimeError> {
 fn pop_lanes(
     op: mojito_types::mlir::PopOp,
     operands: &[LaneSlot],
-    registers: &[u8],
+    registers: &Block,
 ) -> Result<Vec<Lane>, RuntimeError> {
     let mismatch = || {
         RuntimeError::TypeError(format!(
@@ -554,31 +607,65 @@ fn pop_lanes(
 
 /// Lane `index` of the lane register `operand`, a one-lane register's one
 /// lane at every index, as a scalar operand splats.
-fn lane_at(registers: &[u8], operand: LaneSlot, index: usize) -> Lane {
+fn lane_at(registers: &Block, operand: LaneSlot, index: usize) -> Lane {
     let index = if operand.shape.width == 1 { 0 } else { index };
     operand.shape.lane(&registers[operand.slot.range()], index)
 }
 
 /// Write `lanes` into the lane register `dest`.
-fn write_lanes(registers: &mut [u8], dest: LaneSlot, lanes: &[Lane]) {
+fn write_lanes(registers: &mut Block, dest: LaneSlot, lanes: &[Lane]) {
     let bytes = dest.shape.bytes(lanes, dest.slot.size);
     registers[dest.slot.range()].copy_from_slice(&bytes);
 }
 
-/// Copy register `src`'s bytes into `dest`, which has its layout.
-fn copy(registers: &mut [u8], src: Slot, dest: Slot) -> Result<(), RuntimeError> {
+/// Copy register `src`'s bytes and init mask into `dest`, which has its
+/// layout.
+fn copy(registers: &mut Block, src: Slot, dest: Slot) -> Result<(), RuntimeError> {
     if src.size != dest.size {
         return Err(RuntimeError::Unsupported(format!(
             "vm-bytes: a copy of {} bytes into a {}-byte register",
             src.size, dest.size
         )));
     }
-    registers.copy_within(src.range(), dest.offset);
+    registers.copy_to(src, dest.offset);
     Ok(())
 }
 
+/// Copy the part `src` of a register into `dest`, each of whose bytes must
+/// hold a value when the part is a scalar, `checked`.
+fn extract(
+    registers: &mut Block,
+    src: Slot,
+    dest: Slot,
+    checked: bool,
+) -> Result<(), RuntimeError> {
+    if checked && !registers.holds(src) {
+        return Err(RuntimeError::TypeError(
+            crate::runtime::UNINIT_READ.to_string(),
+        ));
+    }
+    copy(registers, src, dest)
+}
+
+/// The alternative the `Variant` register `variant` holds: its `u32` tag,
+/// a typed read.
+fn tag_of(registers: &Block, variant: Slot) -> Result<u32, RuntimeError> {
+    let tag = Slot {
+        offset: variant.offset,
+        size: 4,
+    };
+    if variant.size < 4 || !registers.holds(tag) {
+        return Err(RuntimeError::TypeError(
+            crate::runtime::UNINIT_READ.to_string(),
+        ));
+    }
+    Ok(u32::from_le_bytes(
+        registers[tag.range()].try_into().unwrap_or_default(),
+    ))
+}
+
 /// Clear a completed op's error flag, a `Bool` register.
-fn clear_flag(registers: &mut [u8], flag: Option<Slot>) {
+fn clear_flag(registers: &mut Block, flag: Option<Slot>) {
     if let Some(flag) = flag {
         registers[flag.range()].fill(0);
     }
