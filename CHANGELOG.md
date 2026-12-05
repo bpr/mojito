@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A pointer to one local now steps off it on the VM, as at the pin:
+  `Pointer(to=x).unsafe_offset(1)` is the next slot's address instead of
+  trapping with "a place pointer designates a single value", and a field's
+  address is its root's plus its layout offset, so
+  `Int(Pointer(to=s.b)) - Int(Pointer(to=s.a))` prints `8` instead of
+  `-4294967296` (R2212, R2437).
 - `Atomic.compare_exchange` now runs on the VM, as at the pin, instead of
   failing with "struct.extract of element Value(IntLiteral(0))": a
   `kgen.struct.extract` index spelled as an attribute
@@ -1465,6 +1471,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- The register VM runs concrete MIR over byte-addressed memory at the
+  native data layout: the byte engine replaces the dynamically typed
+  `Value` interpreter for programs and compile-time evaluation alike, and
+  `--backend=vm-bytes` is removed (F8 of `docs/vm-memory-plan.md`,
+  R2862). A read of an undefined `SIMD` lane now reports "read of
+  uninitialized memory" where the old VM reported a dangling pointer.
 - A lifted compile-time expression's consumer uses (a borrow, a call's
   argument passing, a temporary slot) now apply to its
   `CheckedOp::ParamConstant`'s result, as upstream's consumer takes the

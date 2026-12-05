@@ -69,7 +69,7 @@ fn artifact_contract(path: &Path) -> Result<(), Failed> {
             direct.output, artifact.output
         )));
     }
-    let display = |bindings: &[(String, mojito::Value)]| {
+    let display = |bindings: &[(String, mojito::CtValue)]| {
         bindings
             .iter()
             .map(|(name, value)| format!("{name} = {value}"))

@@ -126,7 +126,7 @@ pub(super) fn access(
                         )
                     }),
                     _ => Err(RuntimeError::TypeError(
-                        "vm-bytes: mjrt_alloc takes integer operands".to_string(),
+                        "vm: mjrt_alloc takes integer operands".to_string(),
                     )),
                 };
             let address = memory.allocate(AllocationKind::Heap, count(*size)?, count(*align)?)?;
@@ -159,7 +159,7 @@ pub(super) fn address_in(registers: &Block, slot: Slot) -> Result<u64, RuntimeEr
         .map(u64::from_le_bytes)
         .map_err(|_| {
             RuntimeError::Unsupported(format!(
-                "vm-bytes: a {}-byte address, on a target whose addresses are 8 bytes",
+                "vm: a {}-byte address, on a target whose addresses are 8 bytes",
                 slot.size
             ))
         })

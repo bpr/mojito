@@ -18,7 +18,7 @@ impl FnLowering<'_> {
         }
         // A multi-lane SIMD operand on either side selects the elementwise
         // lowering; the other side is a vector of the same shape or a
-        // splatting scalar/literal (`runtime::to_int_lanes`).
+        // splatting scalar/literal (`mojito_types::mlir::splat_lane`).
         for operand in [a, b] {
             if let Some((dtype, width)) = self.func.reg_types.get(&operand.0).and_then(simd_dims)
                 && width > 1
@@ -93,7 +93,8 @@ impl FnLowering<'_> {
 
     /// Sized integer lanes support exactly the checker's SIMD operator set:
     /// wrapping `+`/`-`/`*` at the lane width (native iN arithmetic wraps by
-    /// construction, matching `runtime::wrap` after exact i128 arithmetic).
+    /// construction, matching `mojito_types::ct::wrap_lane` after exact i128
+    /// arithmetic).
     /// Comparisons split off earlier; everything else is rejected here as a
     /// backstop — the checker refuses it before MIR exists.
     pub(super) fn lower_sized_int_binop(
@@ -493,7 +494,7 @@ impl FnLowering<'_> {
                 self.define(ctx, dest, shr.get_operation(), shr.get_result(ctx))
             }
             // UInt true and floor division and modulo are plain unsigned `/`
-            // and `%` (`runtime::uint_op`), behind the same zero trap.
+            // and `%` (`mojito_types::mlir::binary_lane`), behind the same zero trap.
             InfixOp::Div | InfixOp::FloorDiv => {
                 self.emit_div_zero_guard(ctx, rhs, dest)?;
                 let div = UDivOp::new(ctx, lhs, rhs);
@@ -537,7 +538,7 @@ impl FnLowering<'_> {
                 self.define(ctx, dest, div.get_operation(), div.get_result(ctx))
             }
             // Float floor division/modulo have no zero trap: `(x/y).floor()`
-            // and `x - y*(x/y).floor()` (`runtime::float_op`) — division by
+            // and `x - y*(x/y).floor()` (`mojito_types::mlir::binary_lane`) — division by
             // zero flows through as inf/NaN, and `%` is NOT `frem`.
             InfixOp::FloorDiv => {
                 let div = FDivOp::new_with_fast_math_flags(ctx, lhs, rhs, flags());

@@ -580,7 +580,7 @@ pub enum RetKind {
 /// differential comparison; the runtime-service categories have no VM analog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrapCategory {
-    /// `//` or `%` with a zero divisor on Int/UInt (`runtime::nonzero`).
+    /// `//` or `%` with a zero divisor on Int/UInt.
     DivModZero,
     /// `mjrt_alloc` exhaustion or invalid alignment.
     AllocFailure,

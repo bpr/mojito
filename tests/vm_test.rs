@@ -1296,10 +1296,7 @@ fn unsafe_pointer_rejects_reads_from_uninitialized_storage() {
     let error =
         run("from std.memory.alloc import unsafe_alloc\n\ndef main():\n    var pointer = unsafe_alloc[Int](1)\n    print(pointer[0])\n")
             .expect_err("Pointer.alloc reserves raw, uninitialized storage");
-    assert!(
-        error.contains("read of uninitialized Pointer storage"),
-        "{error}"
-    );
+    assert!(error.contains("read of uninitialized memory"), "{error}");
 }
 
 #[test]
@@ -2012,10 +2009,7 @@ fn unsafe_uninit_length_slots_trap_until_stored() {
         "from std.memory.alloc import unsafe_alloc\n\ndef main():\n    var p = unsafe_alloc[Int](1)\n    var x = p.unsafe_take_pointee()\n    print(x)\n",
     ] {
         let error = run(source).unwrap_err();
-        assert!(
-            error.contains("read of uninitialized Pointer storage"),
-            "{error}"
-        );
+        assert!(error.contains("read of uninitialized memory"), "{error}");
     }
 }
 

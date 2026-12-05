@@ -168,7 +168,7 @@ impl FnLowering<'_> {
 
     /// `select` — one `select` over two scalar cases, or over the
     /// addresses of two aggregate cases, the chosen one then copied as a
-    /// trivially register-passable value is (`runtime::select`).
+    /// trivially register-passable value is.
     pub(super) fn lower_select(
         &mut self,
         ctx: &mut Context,

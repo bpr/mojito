@@ -58,7 +58,7 @@ impl<'a> Specializer<'a> {
                 ..Applications::default()
             }),
             fuel: mojito_vm::crossing::CTFE_FUEL,
-            vm: Backend::compile_time(mojito_vm::backend::compile_time_backend(), target.cloned()),
+            vm: Backend::compile_time(target.cloned()),
             discovered_types: HashSet::new(),
             output_functions: Vec::new(),
             output_positions: HashMap::new(),
@@ -3838,8 +3838,7 @@ impl<'a> Specializer<'a> {
                         }
                         continue;
                     }
-                    // A borrowed receiver dispatches on its referent, as
-                    // the VM dereferences `Value::Ref` receivers.
+                    // A borrowed receiver dispatches on its referent.
                     let Some((receiver_name, _)) =
                         mojito_types::types::nominal_parts(peel_refs(receiver))
                     else {

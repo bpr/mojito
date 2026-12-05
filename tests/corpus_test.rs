@@ -483,8 +483,8 @@ const PIPELINE_DECIDES: &[&str] = &[
     // `RemoveUnusedParams` removes `NoneType.write_to`'s unread receiver, so
     // the default it reads, whose constraint fails, is never elaborated.
     "parameter_default_application_removed_receiver",
-    // The read past the element list is undefined: the dangling reference's
-    // register and frame slot are what the pipeline left of the body.
+    // The read past the element list is undefined: it reads the frame slot
+    // the pipeline left beside the array.
     "simd_element_list_too_few",
 ];
 

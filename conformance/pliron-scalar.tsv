@@ -1229,6 +1229,7 @@ assets/ok/pointer_temporary_dereference_place.mojo	-	ineligible	no-scalar-entry-
 assets/ok/pointer_to_lent_receiver.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/pointer_to_owner_twice.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/pointer_to_place.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/pointer_to_place_offset_steps.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/pointer_to_ref_binding.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/pointer_to_ref_union_origin.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/pointer_to_ref_write_then_read.mojo	-	ineligible	no-scalar-entry-shape

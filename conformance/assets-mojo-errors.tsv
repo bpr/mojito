@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1418
+# swept-count	1417
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/address_space_unknown_name.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/assoc_result_concrete_base_param_origin.mojo	runs	subset	the pin runs it; Mojito rejects: a result type that is a concrete base's associated member over a parameter's origin
@@ -304,7 +304,6 @@ assets/runtime_error/pliron_trap_pow_negative.mojo	trap	agree	error: execution c
 assets/runtime_error/pointer_dangling.mojo	trap	agree	error: execution crashed
 assets/runtime_error/pointer_double_free.mojo	runs	subset	the pin runs it; Mojito rejects: double free
 assets/runtime_error/pointer_take_tracked_nontrivial.mojo	runs	subset	the pin runs it; Mojito rejects: use after Pointer deallocation
-assets/runtime_error/pointer_to_place_offset_traps.mojo	runs	subset	the pin runs it; Mojito traps: designates a single value
 assets/runtime_error/pointer_use_after_free.mojo	runs	subset	the pin runs it; Mojito rejects: use after
 assets/runtime_error/simd_element_list_too_few.mojo	timeout	skip	timed out after 60s
 assets/runtime_error/span_index_out_of_range.mojo	trap	agree	error: execution crashed

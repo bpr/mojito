@@ -106,8 +106,8 @@ impl FnLowering<'_> {
         self.convert_lane(ctx, source, target, value, dest)
     }
 
-    /// `SimdCast` (upstream's `pop.cast`) — the VM's
-    /// `runtime::simd_cast`: int→int rewraps at the new width, int→float
+    /// `SimdCast` (upstream's `pop.cast`) — the VM's lane evaluator
+    /// `mojito_types::mlir::cast_lane`: int→int rewraps at the new width, int→float
     /// converts through f64 (narrow lanes round), float→float widens or
     /// rounds, and float→int truncates toward zero saturating at the
     /// 128-bit intermediate before wrapping — saturation must happen at
@@ -161,8 +161,8 @@ impl FnLowering<'_> {
         Ok(())
     }
 
-    /// `SimdBitcast` (upstream's `pop.bitcast`) — the VM's
-    /// `runtime::simd_bitcast`: one LLVM `bitcast` between the compute
+    /// `SimdBitcast` (upstream's `pop.bitcast`) — as the VM copies the
+    /// operand's bits: one LLVM `bitcast` between the compute
     /// types of the same total width, a multi-lane `bool` value an
     /// `<N x i1>`, so lanes pack little-endian with a `bool` lane one bit.
     pub(super) fn lower_simd_bitcast(
@@ -389,9 +389,9 @@ impl FnLowering<'_> {
         call.get_result(ctx)
     }
 
-    /// The two bitwise reductions `simd.reduce` names (and `runtime::
-    /// simd_reduce_lanes` runs): `llvm.vector.reduce.and`/`or` over integer
-    /// or `<N x i1>` lanes.
+    /// The two bitwise reductions `simd.reduce` names (and
+    /// `mojito_types::mlir::SimdReduction` runs): `llvm.vector.reduce.and`/
+    /// `or` over integer or `<N x i1>` lanes.
     pub(super) fn lower_simd_reduce(
         &mut self,
         ctx: &mut Context,
@@ -426,7 +426,7 @@ impl FnLowering<'_> {
     }
 
     /// `simd.select` — one `select` over the `<N x i1>` mask, or the `i1`
-    /// of a width-one mask (`runtime::simd_select`).
+    /// of a width-one mask.
     pub(super) fn lower_simd_select(
         &mut self,
         ctx: &mut Context,
@@ -457,7 +457,7 @@ impl FnLowering<'_> {
     }
 
     /// `simd.extract` — lane `index` of a vector, its index guarded as a
-    /// lane read is (`runtime::read_value_lane`).
+    /// lane read is on the VM.
     pub(super) fn lower_simd_extract(
         &mut self,
         ctx: &mut Context,
@@ -485,8 +485,7 @@ impl FnLowering<'_> {
     }
 
     /// `simd.insert` — a vector with lane `index` replaced, its index
-    /// guarded as [`Self::lower_simd_extract`]'s is
-    /// (`runtime::set_value_lane`).
+    /// guarded as [`Self::lower_simd_extract`]'s is.
     pub(super) fn lower_simd_insert(
         &mut self,
         ctx: &mut Context,
@@ -1113,7 +1112,7 @@ impl FnLowering<'_> {
 
     /// An operand beside a multi-lane vector as a compute vector: a vector
     /// register's loaded value, or a scalar/literal converted once to the
-    /// lane type and splatted (`runtime::to_int_lanes`).
+    /// lane type and splatted (`mojito_types::mlir::splat_lane`).
     pub(super) fn simd_operand_vector(
         &mut self,
         ctx: &mut Context,
@@ -1146,8 +1145,8 @@ impl FnLowering<'_> {
     }
 
     /// A `pop.cast` to or from `bool` lanes over a lane (`shape` `None`)
-    /// or a vector of `shape` lanes, as the VM's `runtime::simd_cast`
-    /// computes it: a `bool` lane widens to 0 or 1 (`zext` to a byte, then
+    /// or a vector of `shape` lanes, as the VM's
+    /// `mojito_types::mlir::cast_lane` computes it: a `bool` lane widens to 0 or 1 (`zext` to a byte, then
     /// the byte's cast), and a lane cast to `bool` is its low bit (`trunc`
     /// to `i1`), a float lane first cast to an `int64` lane as the integer
     /// cast does.
@@ -1753,7 +1752,7 @@ impl FnLowering<'_> {
     }
 
     /// Float lanes: IEEE `+ - * /` at the lane width
-    /// (`runtime::float_arith`; a `Float32` result computed at f32 equals
+    /// (`mojito_types::mlir::binary_lane`; a `Float32` result computed at f32 equals
     /// the VM's f64 computation rounded once, and `Float16` lanes arrive
     /// widened), `+ - *` with the `pop` op's `fastmath` flags and `/` with
     /// none. A zero divisor flows through as inf/NaN lanes.

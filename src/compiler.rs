@@ -4,6 +4,7 @@ use crate::backend::BackendKind;
 use crate::checked::CheckedProgram;
 use crate::checker::{CheckContext, InstalledInterfaces};
 use crate::comptime::{ComptimeError, elaborate_prepared, prepare_importing};
+use crate::ct::CtValue;
 use crate::error::{OwnershipError, ParseError, TypeError};
 use crate::mir::MirProgram;
 use crate::mir::text::disassemble;
@@ -14,7 +15,6 @@ use crate::module::{
 use crate::native::mono::{MonoError, SpecializedProgram};
 use crate::param_expr::fold::{CompileTimeDefines, with_compile_time_defines};
 use crate::runtime::RuntimeError;
-use crate::runtime::Value;
 use crate::timing;
 use crate::{Stmt, ast::StmtKind, parse};
 use std::fmt;
@@ -56,10 +56,6 @@ pub struct CompiledProgram {
     exports: Vec<String>,
     /// The texts its `kgen.source_loc` sites are placed against.
     sources: Arc<SourceTexts>,
-    /// The backend the compilation selected, whose engine runs the
-    /// elaborator's compile-time evaluation
-    /// ([`crate::backend::Backend::compile_time`]).
-    backend: BackendKind,
 }
 impl CompiledProgram {
     /// The semantically checked program carried by this ownership-verified
@@ -169,14 +165,12 @@ impl CompiledProgram {
                 let mir = self.elaborated_mir();
                 let _elaborate = timing::span("elaborate");
                 let concrete = with_compile_time_defines(&self.defines, || {
-                    crate::backend::with_compile_time_backend(self.backend, || {
-                        crate::native::mono::specialize_importing(
-                            mir,
-                            self.package.as_deref().map(|package| &package.bodies),
-                            &crate::mir::entry_roots(mir),
-                            self.target.as_ref(),
-                        )
-                    })
+                    crate::native::mono::specialize_importing(
+                        mir,
+                        self.package.as_deref().map(|package| &package.bodies),
+                        &crate::mir::entry_roots(mir),
+                        self.target.as_ref(),
+                    )
                 });
                 let concrete = concrete.and_then(|concrete| {
                     concrete.pruned(&self.exports, crate::analysis::eliminate_elaborated_symbols)
@@ -349,7 +343,7 @@ pub struct Execution {
     /// Captured standard error.
     pub stderr: String,
     /// Final named module-scope values exposed by the backend for inspection.
-    pub bindings: Vec<(String, Value)>,
+    pub bindings: Vec<(String, CtValue)>,
 }
 /// A failed execution: the error and the standard output and standard error
 /// the program wrote before it stopped.
@@ -744,7 +738,6 @@ impl Compiler {
             pre_elaboration: self.pre_elaboration(),
             exports: self.exports.clone(),
             sources: Arc::default(),
-            backend: self.backend,
         })
     }
 

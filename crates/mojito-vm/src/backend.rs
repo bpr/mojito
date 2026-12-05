@@ -12,37 +12,23 @@
 //! `match` below rather than introducing dynamic dispatch.
 
 use crate::runtime::RuntimeError;
-use crate::runtime::Value;
+use mojito_mir::mir::{ConcreteMir, MirProgram};
 use mojito_types::ct::CtValue;
-use std::cell::Cell;
 
-mod vm;
-pub use crate::machine::VmBytesBackend;
-pub use vm::{ConcreteProgram, VmBackend};
+pub use crate::machine::VmBackend;
 
 /// A statically dispatched execution backend. The frontend hands it concrete
 /// MIR and it executes, capturing output.
 pub enum Backend {
     Vm(Box<VmBackend>),
-    /// The byte engine growing beside the VM (`docs/vm-memory-plan.md`),
-    /// which replaces it when it runs everything the VM runs.
-    VmBytes(Box<VmBytesBackend>),
 }
 
 impl Backend {
-    /// The engine the elaborator runs compile-time evaluation on under the
-    /// backend `kind`: the byte engine under `--backend=vm-bytes`, and the
-    /// VM under every other, a native backend included, laying values out
-    /// for `target`.
+    /// The engine the elaborator runs compile-time evaluation on, laying
+    /// values out for `target`.
     #[must_use]
-    pub fn compile_time(
-        kind: BackendKind,
-        target: Option<mojito_native_core::target::NativeTarget>,
-    ) -> Self {
-        match kind {
-            BackendKind::VmBytes => Self::VmBytes(Box::new(VmBytesBackend::with_target(target))),
-            _ => Self::Vm(Box::new(VmBackend::default().with_target(target))),
-        }
+    pub fn compile_time(target: Option<mojito_native_core::target::NativeTarget>) -> Self {
+        Self::Vm(Box::new(VmBackend::with_target(target)))
     }
 
     /// Evaluate the compile-time application of `name` in `program` to
@@ -57,26 +43,15 @@ impl Backend {
         fuel: usize,
     ) -> Result<(CtValue, usize), RuntimeError> {
         match self {
-            Self::Vm(vm) => {
-                let (value, remaining) = vm.call_concrete(program, name, args, fuel)?;
-                Ok((
-                    vm.freeze(program, value, program.result_ty(name))?,
-                    remaining,
-                ))
-            }
-            Self::VmBytes(engine) => engine.evaluate(program, name, args, fuel),
+            Self::Vm(vm) => vm.evaluate(program, name, args, fuel),
         }
     }
 
     /// Run concrete MIR, the elaborator's verified output: the production
     /// execution entry for source programs and artifacts alike.
-    pub fn run_concrete(
-        &mut self,
-        program: mojito_mir::mir::ConcreteMir,
-    ) -> Result<(), RuntimeError> {
+    pub fn run_concrete(&mut self, program: ConcreteMir) -> Result<(), RuntimeError> {
         match self {
             Self::Vm(vm) => vm.run_concrete(program),
-            Self::VmBytes(engine) => engine.run_concrete(program),
         }
     }
 
@@ -84,7 +59,6 @@ impl Backend {
     pub fn output(&self) -> String {
         match self {
             Self::Vm(vm) => vm.output(),
-            Self::VmBytes(engine) => engine.output(),
         }
     }
 
@@ -92,33 +66,29 @@ impl Backend {
     pub fn stderr(&self) -> String {
         match self {
             Self::Vm(vm) => vm.stderr(),
-            Self::VmBytes(engine) => engine.stderr(),
         }
     }
 
-    /// Final top-level bindings, for the CLI `run` dump. Empty for backends with
-    /// no global environment — a debugging nicety, not core semantics.
-    pub fn bindings(&self) -> Vec<(String, Value)> {
+    /// Final top-level bindings, frozen, for the CLI `run` dump. Empty for
+    /// backends with no global environment — a debugging nicety, not core
+    /// semantics.
+    pub fn bindings(&self) -> Vec<(String, CtValue)> {
         match self {
             Self::Vm(vm) => vm.bindings(),
-            Self::VmBytes(_) => Vec::new(),
         }
     }
 }
 
 /// Which backend to execute with (`--backend=…`).
 ///
-/// The register VM is the sole executor today. `VmBytes` selects the byte
-/// engine growing beside it (`docs/vm-memory-plan.md`), which runs only the
-/// ops its slices have landed. The other names are recognized seams for
-/// future backends behind the verified-MIR waist and refuse construction
-/// until implemented. Pliron is the prioritized native target,
-/// then Cranelift; the `Llvm`, `Mlir`, and `Ebpf` seams are recognized names
-/// rather than planned work.
+/// The register VM is the sole executor today. The other names are
+/// recognized seams for future backends behind the verified-MIR waist and
+/// refuse construction until implemented. Pliron is the prioritized native
+/// target, then Cranelift; the `Llvm`, `Mlir`, and `Ebpf` seams are
+/// recognized names rather than planned work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackendKind {
     Vm,
-    VmBytes,
     Llvm,
     Mlir,
     Pliron,
@@ -131,7 +101,6 @@ impl BackendKind {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Vm => "vm",
-            Self::VmBytes => "vm-bytes",
             Self::Llvm => "llvm",
             Self::Mlir => "mlir",
             Self::Pliron => "pliron",
@@ -143,14 +112,13 @@ impl BackendKind {
     pub fn parse(s: &str) -> Result<Self, String> {
         match s {
             "vm" => Ok(Self::Vm),
-            "vm-bytes" => Ok(Self::VmBytes),
             "llvm" => Ok(Self::Llvm),
             "mlir" => Ok(Self::Mlir),
             "pliron" => Ok(Self::Pliron),
             "cranelift" => Ok(Self::Cranelift),
             "ebpf" => Ok(Self::Ebpf),
             other => Err(format!(
-                "unknown backend '{other}' (expected: vm, vm-bytes, llvm, mlir, pliron, cranelift, ebpf)"
+                "unknown backend '{other}' (expected: vm, llvm, mlir, pliron, cranelift, ebpf)"
             )),
         }
     }
@@ -169,12 +137,7 @@ impl BackendKind {
         target: Option<mojito_native_core::target::NativeTarget>,
     ) -> Result<Backend, String> {
         match self {
-            Self::Vm => Ok(Backend::Vm(Box::new(
-                VmBackend::default().with_target(target),
-            ))),
-            Self::VmBytes => Ok(Backend::VmBytes(Box::new(VmBytesBackend::with_target(
-                target,
-            )))),
+            Self::Vm => Ok(Backend::Vm(Box::new(VmBackend::with_target(target)))),
             Self::Llvm | Self::Mlir | Self::Pliron | Self::Cranelift | Self::Ebpf => {
                 Err(format!("backend '{}' is not implemented yet", self.name()))
             }
@@ -182,23 +145,49 @@ impl BackendKind {
     }
 }
 
-/// The backend whose engine this thread's elaborations run compile-time
-/// evaluation on ([`Backend::compile_time`]), until [`with_compile_time_backend`]
-/// sets another.
-#[must_use]
-pub fn compile_time_backend() -> BackendKind {
-    COMPILE_TIME_BACKEND.with(Cell::get)
+/// A verified concrete fragment prepared for compile-time calls: its
+/// concrete MIR, the struct instances it declares, and its functions as
+/// the VM loaded them, the first time the VM runs one.
+pub struct ConcreteProgram {
+    mir: MirProgram,
+    structs: std::collections::HashSet<String>,
+    loaded: std::cell::OnceCell<crate::machine::LoadedFragment>,
 }
 
-/// Run `run` with this thread's elaborations evaluating on `kind`'s
-/// compile-time engine, as the compilation selecting `kind` does.
-pub fn with_compile_time_backend<R>(kind: BackendKind, run: impl FnOnce() -> R) -> R {
-    let previous = COMPILE_TIME_BACKEND.with(|backend| backend.replace(kind));
-    let result = run();
-    COMPILE_TIME_BACKEND.with(|backend| backend.set(previous));
-    result
-}
+impl ConcreteProgram {
+    /// Prepare `mir`, whose structured control flow the VM runs as it
+    /// stands.
+    pub fn new(mir: &ConcreteMir) -> Self {
+        let mir: MirProgram = (**mir).clone();
+        Self {
+            structs: mir
+                .declarations
+                .structs
+                .iter()
+                .map(|declaration| declaration.name.clone())
+                .collect(),
+            mir,
+            loaded: std::cell::OnceCell::new(),
+        }
+    }
 
-thread_local! {
-    static COMPILE_TIME_BACKEND: Cell<BackendKind> = const { Cell::new(BackendKind::Vm) };
+    /// Whether the fragment declares the struct instance `name`, whose
+    /// values it thaws at that declaration's fields.
+    pub fn declares_struct(&self, name: &str) -> bool {
+        self.structs.contains(name)
+    }
+
+    /// The fragment's concrete MIR, as the elaborator verified it.
+    pub(crate) const fn mir(&self) -> &MirProgram {
+        &self.mir
+    }
+
+    /// The fragment's functions as the VM loaded them, loading them by
+    /// `load` the first time.
+    pub(crate) fn loaded(
+        &self,
+        load: impl FnOnce() -> crate::machine::LoadedFragment,
+    ) -> &crate::machine::LoadedFragment {
+        self.loaded.get_or_init(load)
+    }
 }

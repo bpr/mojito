@@ -369,18 +369,14 @@ pub fn specialize_importing(
     // deeper than the last, and the type walks recurse on that nesting, so
     // the elaborator runs on a stack deep enough to reach the instance
     // budget rather than overflow on the way.
-    // The elaboration reads the caller's compile-time defines, and runs
-    // compile-time evaluation on the caller's engine, on whichever thread
-    // it runs.
+    // The elaboration reads the caller's compile-time defines, on
+    // whichever thread it runs.
     let defines = mojito_types::param_expr::fold::compile_time_defines();
-    let backend = mojito_vm::backend::compile_time_backend();
     let elaborate = || {
         mojito_types::param_expr::fold::with_compile_time_defines(&defines, || {
-            mojito_vm::backend::with_compile_time_backend(backend, || {
-                Specializer::new(program, target)
-                    .importing(package)
-                    .run(entries)
-            })
+            Specializer::new(program, target)
+                .importing(package)
+                .run(entries)
         })
     };
     std::thread::scope(|scope| {

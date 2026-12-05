@@ -1,4 +1,4 @@
-//! The byte engine's emulated address space: upstream's interpreter keeps
+//! The VM's emulated address space: upstream's interpreter keeps
 //! one for its loads and stores. The engine's allocations are a frame's
 //! `pop.stack_allocation`s, the heap (`mjrt_alloc`), read-only constants
 //! (interned literal text and materialized constant arrays), compile-time
@@ -8,8 +8,8 @@
 //! An address is `allocation_id << 32 | byte_offset`. Id 0 is null, and ids
 //! are never reused, so a stale address always names a dead allocation.
 //! Each allocation holds its bytes, a per-byte init mask, its kind, and
-//! whether it is live. Every trap keeps the category the current engine
-//! reports.
+//! whether it is live. Every trap keeps the category the VM's value model
+//! before it reported, which `docs/native-abi.md`'s trap categories name.
 
 use crate::runtime::RuntimeError;
 
@@ -74,14 +74,14 @@ impl AddressSpace {
             .filter(|size| u32::try_from(*size).is_ok())
             .ok_or_else(|| {
                 RuntimeError::TypeError(format!(
-                    "vm-bytes: an allocation of {size} bytes exceeds the address space"
+                    "vm: an allocation of {size} bytes exceeds the address space"
                 ))
             })?;
         let id = u64::try_from(self.allocations.len() + 1)
             .ok()
             .filter(|id| u32::try_from(*id).is_ok())
             .ok_or_else(|| {
-                RuntimeError::Unsupported("vm-bytes: the allocation table is full".to_string())
+                RuntimeError::Unsupported("vm: the allocation table is full".to_string())
             })?;
         self.allocations.push(Allocation {
             bytes: vec![0; size],
@@ -215,7 +215,7 @@ impl AddressSpace {
         let (allocation, start) = self.live(address, len)?;
         match allocation.kind {
             AllocationKind::Code => Err(RuntimeError::TypeError(
-                "vm-bytes: read of a function's code".to_string(),
+                "vm: read of a function's code".to_string(),
             )),
             _ => Ok((allocation, start)),
         }
@@ -247,7 +247,7 @@ impl AddressSpace {
         let (allocation, start) = self.live(address, len)?;
         match allocation.kind {
             AllocationKind::Code | AllocationKind::Constant => Err(RuntimeError::TypeError(
-                "vm-bytes: write to read-only storage".to_string(),
+                "vm: write to read-only storage".to_string(),
             )),
             AllocationKind::Stack | AllocationKind::Heap | AllocationKind::Comptime => Ok(start),
         }

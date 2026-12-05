@@ -1,14 +1,13 @@
-//! The byte engine: concrete MIR interpreted over an emulated byte address
+//! The register VM: concrete MIR interpreted over an emulated byte address
 //! space at the native data layout, as upstream's elaborator runs a
 //! concrete function on its interpreter (`docs/vm-memory-plan.md`).
 //!
-//! It is built beside the current engine and selected by
-//! `--backend=vm-bytes` until it replaces it. A register holds the bytes of
-//! its MIR type's layout in its frame's register block, and an op reads it
-//! through its static type, never a runtime tag. The engine runs the ops
-//! its slices have landed; any other op is
-//! `RuntimeError::Unsupported("vm-bytes: <op>")` when control reaches it.
-//! See `docs/symbol-map.md`.
+//! A register holds the bytes of its MIR type's layout in its frame's
+//! register block, and an op reads it through its static type, never a
+//! runtime tag. An op no corpus program or library body spells is
+//! `RuntimeError::Unsupported("vm: <op>")` when control reaches it. The
+//! one engine runs programs and the elaborator's compile-time
+//! applications alike. See `docs/symbol-map.md`.
 
 mod access;
 mod comptime;
@@ -22,7 +21,7 @@ mod registers;
 mod vector;
 
 use crate::regions::{RegionCursor, RegisterFile, Transfer};
-use crate::runtime::{RuntimeError, Value};
+use crate::runtime::RuntimeError;
 use load::{
     Binding, Edge, IndirectOperand, LaneSlot, LoadedFunction, LoadedProgram, Op, Operand, Part,
     Report, Slot, Source,
@@ -42,9 +41,9 @@ use vector::{lane_at, write_lanes};
 
 pub use comptime::LoadedFragment;
 
-/// The byte engine, as a backend.
+/// The register VM, as a backend.
 #[derive(Default)]
-pub struct VmBytesBackend {
+pub struct VmBackend {
     output: String,
     stderr: String,
     /// The target whose layout every register and allocation takes: the
@@ -73,16 +72,52 @@ pub struct VmBytesBackend {
     /// The attribute the base frame of a compile-time evaluation returned,
     /// when its result is of a type with no native layout.
     attribute: Option<CtValue>,
+    /// The function whose variables a run keeps as its top-level bindings
+    /// (`__toplevel__`), and the bytes each slot held when it returned.
+    toplevel: Option<usize>,
+    captured: Vec<(usize, Held)>,
+    /// The final top-level variables, frozen, by name: the global bindings
+    /// the CLI `run` dump and the evaluator tests read.
+    bindings: Vec<(String, CtValue)>,
+    /// Test-only ordered lifecycle-event log: raises and catches of an
+    /// `Error`, in execution order. `None` (the default) records nothing;
+    /// the native backend's trace lane compares against this sequence.
+    lifecycle: Option<Vec<String>>,
 }
 
-impl VmBytesBackend {
-    /// The engine laying out for `target`.
+impl VmBackend {
+    /// A VM laying out for the host, as a compilation without a target
+    /// does.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::with_target(None)
+    }
+
+    /// The VM laying out for `target`, or for the host when the
+    /// compilation names none.
     #[must_use]
     pub fn with_target(target: Option<NativeTarget>) -> Self {
         Self {
-            target,
+            target: target.or_else(NativeTarget::host),
             ..Self::default()
         }
+    }
+
+    /// Enable the test-only ordered lifecycle-event log.
+    pub fn enable_lifecycle_log(&mut self) {
+        self.lifecycle = Some(Vec::new());
+    }
+
+    /// The recorded lifecycle events, in execution order.
+    pub fn lifecycle_log(&self) -> Option<&[String]> {
+        self.lifecycle.as_deref()
+    }
+
+    /// Serve standard input from `bytes` instead of the process's
+    /// (test-only), so a differential harness feeds the VM and a native
+    /// executable identical bytes.
+    pub fn set_input_override(&mut self, bytes: Vec<u8>) {
+        self.host.set_input(bytes);
     }
 
     /// Run concrete MIR: module initialization, then `main()` when present.
@@ -101,12 +136,26 @@ impl VmBytesBackend {
         // value holds.
         self.functions = loaded.functions.len();
         self.code = self.load_code(self.functions)?;
-        for entry in ["__toplevel__", "main"] {
-            if let Some(index) = loaded.index_of(entry) {
-                self.call(&mir, &loaded, index, &[])?;
-            }
+        if let Some(index) = loaded.index_of("__toplevel__") {
+            self.toplevel = Some(index);
+            self.call(&mir, &loaded, index, &[])?;
+            let cx = LayoutCx {
+                target: &target,
+                structs: &structs,
+            };
+            self.bindings = self.freeze_bindings(cx, &mir, &loaded, index);
+        }
+        if let Some(index) = loaded.index_of("main") {
+            self.call(&mir, &loaded, index, &[])?;
         }
         Ok(())
+    }
+
+    /// The final top-level bindings: each named variable of
+    /// `__toplevel__`, frozen as it held when module initialization
+    /// returned.
+    pub fn bindings(&self) -> Vec<(String, CtValue)> {
+        self.bindings.clone()
     }
 
     /// Captured standard output.
@@ -120,7 +169,7 @@ impl VmBytesBackend {
     }
 }
 
-impl VmBytesBackend {
+impl VmBackend {
     /// Run the function `index` with the operands `args` to its return,
     /// for the bytes of its result.
     fn call(
@@ -181,7 +230,7 @@ impl VmBytesBackend {
                 loaded_function.variables[slot]
                     .as_ref()
                     .map(|layout| layout.size as usize)
-                    .map_err(|what| RuntimeError::Unsupported(format!("vm-bytes: {what}")))
+                    .map_err(|what| RuntimeError::Unsupported(format!("vm: {what}")))
             };
             match arg {
                 Bound::Address(address) => variables[slot] = *address,
@@ -189,7 +238,7 @@ impl VmBytesBackend {
                 Bound::Bytes(held) => {
                     if held.bytes.len() != size()? {
                         return Err(RuntimeError::Unsupported(format!(
-                            "vm-bytes: a {}-byte operand bound to a {}-byte parameter of `{name}`",
+                            "vm: a {}-byte operand bound to a {}-byte parameter of `{name}`",
                             held.bytes.len(),
                             size()?
                         )));
@@ -224,13 +273,13 @@ impl VmBytesBackend {
     ) -> Result<Held, RuntimeError> {
         'frames: loop {
             let mut frame = self.frames.pop().ok_or_else(|| {
-                RuntimeError::Unsupported("vm-bytes: frame stack underflow".to_string())
+                RuntimeError::Unsupported("vm: frame stack underflow".to_string())
             })?;
             let function = &loaded.functions[frame.function];
             let body = &mir.functions[frame.function].1.body;
             let block = frame.cursor.block(body)?;
             let first = function.block_base(block).ok_or_else(|| {
-                RuntimeError::Unsupported("vm-bytes: a block its function did not load".to_string())
+                RuntimeError::Unsupported("vm: a block its function did not load".to_string())
             })?;
             while let Some(instruction) = block.instrs.get(frame.cursor.instruction()) {
                 self.burn()?;
@@ -317,6 +366,16 @@ impl VmBytesBackend {
                     execute(op, &mut frame.registers)?;
                 }
                 self.record_held(op, &frame.registers)?;
+                if self.lifecycle.is_some()
+                    && let Op::VarStore { var, src } = op
+                    && let Some(trace) = function.traces.get(var)
+                {
+                    let error = frame.registers.held(*src);
+                    self.trace("raise", &error, *trace);
+                    if trace.catch {
+                        self.trace("catch", &error, *trace);
+                    }
+                }
             }
             self.burn()?;
             let mut registers =
@@ -342,7 +401,7 @@ impl VmBytesBackend {
                             .map(|slot| frame.registers.held(slot))
                             .ok_or_else(|| {
                                 RuntimeError::Unsupported(
-                                    "vm-bytes: return of a value with no native layout".to_string(),
+                                    "vm: return of a value with no native layout".to_string(),
                                 )
                             })
                     },
@@ -356,6 +415,9 @@ impl VmBytesBackend {
                 }
                 Transfer::ErrorReturn => Outcome::Raised(self.error_of(&frame, function)?),
             };
+            if self.frames.len() == base && self.toplevel == Some(frame.function) {
+                self.captured = self.capture(&frame, function);
+            }
             self.release(&frame)?;
             if self.frames.len() == base {
                 return match outcome {
@@ -368,15 +430,14 @@ impl VmBytesBackend {
                 };
             }
             let continuation = frame.continuation.ok_or_else(|| {
-                RuntimeError::Unsupported("vm-bytes: a callee frame with no caller".to_string())
+                RuntimeError::Unsupported("vm: a callee frame with no caller".to_string())
             })?;
             match outcome {
                 Outcome::Returned(returned) => self.returned(&continuation, &returned)?,
                 Outcome::Attribute(value) => {
                     let dest = continuation.attribute.ok_or_else(|| {
                         RuntimeError::Unsupported(
-                            "vm-bytes: an attribute returned to a register with a layout"
-                                .to_string(),
+                            "vm: an attribute returned to a register with a layout".to_string(),
                         )
                     })?;
                     let caller = self.caller()?;
@@ -387,7 +448,12 @@ impl VmBytesBackend {
                     );
                 }
                 Outcome::Raised(error) => match continuation.raises {
-                    Some(edge) => self.raised(continuation.dest, edge, &error)?,
+                    Some(edge) => {
+                        if let Some(trace) = edge.catch {
+                            self.trace("catch", &error, trace);
+                        }
+                        self.raised(continuation.dest, edge, &error)?;
+                    }
                     // A call with no raise edge, which the verifier
                     // admits of no raising callee, lets the raise end
                     // the program.
@@ -414,7 +480,7 @@ impl VmBytesBackend {
         if let Some(dest) = continuation.dest {
             if dest.size != returned.bytes.len() {
                 return Err(RuntimeError::Unsupported(format!(
-                    "vm-bytes: a {}-byte result returned to a {}-byte register",
+                    "vm: a {}-byte result returned to a {}-byte register",
                     returned.bytes.len(),
                     dest.size
                 )));
@@ -446,7 +512,7 @@ impl VmBytesBackend {
         caller.registers.write_at(edge.flag.offset, &[1]);
         if error.bytes.len() != edge.size {
             return Err(RuntimeError::Unsupported(format!(
-                "vm-bytes: a {}-byte error raised into a {}-byte error slot",
+                "vm: a {}-byte error raised into a {}-byte error slot",
                 error.bytes.len(),
                 edge.size
             )));
@@ -460,7 +526,7 @@ impl VmBytesBackend {
     /// The frame on top of the stack, a returning callee's caller.
     fn caller(&mut self) -> Result<&mut Frame, RuntimeError> {
         self.frames.last_mut().ok_or_else(|| {
-            RuntimeError::Unsupported("vm-bytes: a returning frame with no caller".to_string())
+            RuntimeError::Unsupported("vm: a returning frame with no caller".to_string())
         })
     }
 
@@ -473,12 +539,12 @@ impl VmBytesBackend {
             .map(|slot| slot.var as usize)
             .ok_or_else(|| {
                 RuntimeError::Unsupported(
-                    "vm-bytes: a raise out of a function with no error slot".to_string(),
+                    "vm: a raise out of a function with no error slot".to_string(),
                 )
             })?;
         let size = function.variables[var]
             .as_ref()
-            .map_err(|what| RuntimeError::Unsupported(format!("vm-bytes: {what}")))?
+            .map_err(|what| RuntimeError::Unsupported(format!("vm: {what}")))?
             .size as usize;
         self.memory.read_held(frame.variables[var], size)
     }
@@ -491,13 +557,44 @@ impl VmBytesBackend {
             Some(Report::Message(offset)) => self.string_text(error, *offset as usize),
             Some(Report::Named(name)) => Ok(name.clone()),
             Some(Report::Unreported(what)) => Err(RuntimeError::Unsupported(format!(
-                "vm-bytes: an unhandled error, {what}"
+                "vm: an unhandled error, {what}"
             ))),
             None => Err(RuntimeError::Unsupported(
-                "vm-bytes: a raise out of a function with no error slot".to_string(),
+                "vm: a raise out of a function with no error slot".to_string(),
             )),
         };
-        message.map_or_else(|error| error, |text| RuntimeError::Raised(Value::Str(text)))
+        message.map_or_else(|error| error, RuntimeError::Raised)
+    }
+
+    /// Log the lifecycle event `kind` of `error`, which a slot `trace`
+    /// describes holds: its message, when the log is enabled and the
+    /// error holds one.
+    fn trace(&mut self, kind: &str, error: &Held, trace: load::Trace) {
+        if self.lifecycle.is_none() {
+            return;
+        }
+        if let Ok(message) = self.string_text(error, trace.message as usize)
+            && let Some(log) = self.lifecycle.as_mut()
+        {
+            log.push(format!("{kind} {message}"));
+        }
+    }
+
+    /// The bytes each variable slot of `frame`, a frame of `function`,
+    /// holds: the top-level bindings before they are frozen.
+    fn capture(&self, frame: &Frame, function: &LoadedFunction) -> Vec<(usize, Held)> {
+        function
+            .variables
+            .iter()
+            .enumerate()
+            .filter_map(|(var, layout)| {
+                let size = layout.as_ref().ok()?.size as usize;
+                self.memory
+                    .read_held(frame.variables[var], size)
+                    .ok()
+                    .map(|held| (var, held))
+            })
+            .collect()
     }
 
     /// The text of the `String` at `offset` in `value`, in any of the
@@ -564,7 +661,7 @@ impl VmBytesBackend {
             Op::Attribute { dest, value } => {
                 if self.fuel.is_none() {
                     return Err(RuntimeError::Unsupported(
-                        "vm-bytes: an attribute of a type with no native layout, which only \
+                        "vm: an attribute of a type with no native layout, which only \
                          compile-time evaluation holds"
                             .to_string(),
                     ));
@@ -812,6 +909,7 @@ impl Frame {
             flag: edge.flag,
             error: self.variables[edge.error as usize],
             size: edge.size,
+            catch: edge.catch,
         }
     }
 }
@@ -835,6 +933,7 @@ struct Raise {
     flag: Slot,
     error: u64,
     size: usize,
+    catch: Option<load::Trace>,
 }
 
 /// How a frame ended: a return of its result's bytes or of the attribute
@@ -912,7 +1011,7 @@ fn execute(op: &Op, registers: &mut Block) -> Result<(), RuntimeError> {
         Op::Nothing => {}
         Op::Region | Op::Call { .. } => {
             return Err(RuntimeError::Unsupported(
-                "vm-bytes: a region op or call reached the straight-line path".to_string(),
+                "vm: a region op or call reached the straight-line path".to_string(),
             ));
         }
         Op::Unsupported(what) => return Err(RuntimeError::Unsupported(what.clone())),
@@ -1033,7 +1132,7 @@ fn execute(op: &Op, registers: &mut Block) -> Result<(), RuntimeError> {
         op => {
             return vector::execute(op, registers).unwrap_or_else(|| {
                 Err(RuntimeError::Unsupported(
-                    "vm-bytes: a memory op reached the register path".to_string(),
+                    "vm: a memory op reached the register path".to_string(),
                 ))
             });
         }
@@ -1123,7 +1222,7 @@ fn pop_lanes(
 fn copy(registers: &mut Block, src: Slot, dest: Slot) -> Result<(), RuntimeError> {
     if src.size != dest.size {
         return Err(RuntimeError::Unsupported(format!(
-            "vm-bytes: a copy of {} bytes into a {}-byte register",
+            "vm: a copy of {} bytes into a {}-byte register",
             src.size, dest.size
         )));
     }

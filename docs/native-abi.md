@@ -1,10 +1,12 @@
 # The Shared Native Target, Layout, and Runtime ABI
 
 This is the normative contract every native backend (Pliron today, Cranelift
-or any later backend) compiles against. It has one code owner, the
-`crate::native` module — `target.rs` (checked build configuration),
-`layout.rs` (the layout engine), `mangle.rs` (symbol mangling), and
-`rt_abi.rs` (the runtime contract table) — and one runtime implementation,
+or any later backend) compiles against. Its code owners are
+`crates/mojito-native-core` below the MIR waist — `target.rs` (checked
+build configuration), `layout.rs` (the layout engine), `materialize.rs`
+(constant byte images), and `rt_abi.rs` (the runtime contract table) — and
+`crates/mojito-native`'s `mangle.rs` (symbol mangling) above it, with one
+runtime implementation,
 the independently versioned `crates/mojito-runtime` C-ABI library. Backends
 consume these; they never re-derive layout from Rust's unspecified
 `repr(Rust)`, from LLVM defaults, or from the VM.
@@ -13,13 +15,17 @@ Three artifacts stay in lockstep: this document, the `rt_abi` contract table,
 and the `mojito-runtime` implementation. The agreement is mechanical, not
 aspirational — see [Mechanical checks](#mechanical-checks).
 
-The VM's internal `Value` representation (`src/runtime.rs`) is explicitly not
-part of any native ABI, and `mojito-runtime` must never depend on the
+The register VM implements this layout: it runs concrete MIR over an
+emulated byte address space, each value at the size, alignment, and form
+this document gives it (`crates/mojito-vm/src/machine/`), its constants
+written by the same materializer, and `mjrt_*` and the libc allowlist
+emulated over that address space against `rt_abi`'s signatures. It does
+not link `mojito-runtime`, and `mojito-runtime` must never depend on the
 `mojito` crate.
 
 ## ABI versioning
 
-- `ABI_VERSION` (currently **8**) is a monotonic `u32` declared identically in
+- `ABI_VERSION` (currently **9**) is a monotonic `u32` declared identically in
   `mojito_runtime::ABI_VERSION` and `native::rt_abi::MJRT_ABI_VERSION`. Bump
   it on any change to an exported symbol's signature or semantics, an
   exported `#[repr(C)]` type's layout, a trap category's meaning, or any rule
@@ -176,9 +182,10 @@ Conversions: `Int(f)`/`UInt(f)` are the saturating `llvm.fptosi.sat.i64.f64`/
 semantics; integer→float are `sitofp`/`uitofp`; `Bool(x)` is `x != 0` under
 the type's own `!=`; `Int(b)`/`Float64(b)` zero-extend/convert the i1.
 
-The VM implements the same wrapping definitions (`src/runtime.rs`
-`int_op`/`uint_op`/`floor_div`/`floor_mod`), so integer overflow is no longer
-a recorded VM/native divergence.
+The VM implements the same wrapping definitions through the lane rules
+it shares with the native backend's constant folding
+(`mojito_types::mlir::binary_lane`), so integer overflow is no VM/native
+divergence.
 
 ## Layout
 

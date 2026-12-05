@@ -299,10 +299,17 @@ pub(super) fn execute(op: &Op, registers: &mut Block) -> Option<Result<(), Runti
             index,
             dest,
         } => lane_position(registers, *index, value.shape.width).map(|index| {
+            // The inserted lane holds a value when the element does; every
+            // other lane keeps the vector's, as `insertelement` into poison
+            // defines only the lane it writes. Padding past the lanes holds
+            // no lane, so it never poisons the vector.
             let lane = lane_at(registers, *element, 0);
-            let mut bytes = registers[value.slot.range()].to_vec();
-            dest.shape.set_lane(&mut bytes, index, lane);
-            registers[dest.slot.range()].copy_from_slice(&bytes);
+            let defined = registers.holds(element.slot);
+            let mut held = registers.held(value.slot);
+            dest.shape.set_lane(&mut held.bytes, index, lane);
+            held.init[dest.shape.lane_bytes(index)].fill(defined);
+            held.init[dest.shape.lanes_size()..].fill(true);
+            registers.put_at(dest.slot.offset, &held);
         }),
         Op::Reduce { op, value, dest } => {
             let lanes = (0..value.shape.width).map(|index| lane_at(registers, *value, index));

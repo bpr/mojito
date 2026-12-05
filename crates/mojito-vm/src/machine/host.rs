@@ -1,4 +1,4 @@
-//! `external_call` on the byte engine: the libc allowlist
+//! `external_call` on the VM: the libc allowlist
 //! (`mojito_types::ffi::CALLEES`) and the runtime's entry points other
 //! than the heap's, emulated over the address space.
 //!
@@ -11,7 +11,7 @@
 //! checked when it loads: a runtime entry point's against
 //! `rt_abi::RT_SYMBOLS`, a libc callee's arity against its allowlist row.
 
-use super::VmBytesBackend;
+use super::VmBackend;
 use super::load::{LoadedFunction, Loader, Op, register};
 use super::memory::{AllocationKind, Held};
 use crate::runtime::RuntimeError;
@@ -101,6 +101,16 @@ pub(super) struct Host {
     env: HashMap<Vec<u8>, Option<Vec<u8>>>,
     /// `strerror` texts already written, by code.
     strerror: HashMap<i32, u64>,
+    /// The bytes standard input serves instead of the process's, when a
+    /// test harness set them.
+    input: Option<std::io::Cursor<Vec<u8>>>,
+}
+
+impl Host {
+    /// Serve standard input from `bytes`.
+    pub(super) fn set_input(&mut self, bytes: Vec<u8>) {
+        self.input = Some(std::io::Cursor::new(bytes));
+    }
 }
 
 impl Loader<'_> {
@@ -156,7 +166,7 @@ impl Loader<'_> {
     }
 }
 
-impl VmBytesBackend {
+impl VmBackend {
     /// Run the callee `callee` over the operand bytes `args`, for its
     /// result's bytes.
     pub(super) fn external(
@@ -340,7 +350,10 @@ impl VmBytesBackend {
         }
         let mut bytes = vec![0u8; count as usize];
         let read = match fd {
-            0 => std::io::stdin().lock().read(&mut bytes),
+            0 => match self.host.input.as_mut() {
+                Some(input) => input.read(&mut bytes),
+                None => std::io::stdin().lock().read(&mut bytes),
+            },
             1 | 2 => return self.fail_code(EBADF),
             _ => match self.host.files.get_mut(&fd) {
                 Some(file) => file.read(&mut bytes),

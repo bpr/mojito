@@ -224,13 +224,13 @@ impl FnLowering<'_> {
                 self.define(ctx, dest, cmp.get_operation(), cmp.get_result(ctx))
             }
             // `pop.cmp`'s predicates: every comparison but the unordered
-            // `!=` is false for a NaN operand (`runtime::float_op`).
+            // `!=` is false for a NaN operand (`mojito_types::mlir::binary_lane`).
             ScalarTy::Float64 | ScalarTy::Sized(Dtype::Float16 | Dtype::Float32) => {
                 let cmp = self.fcmp(ctx, float_predicate(op), lhs, rhs);
                 self.define(ctx, dest, cmp.get_operation(), cmp.get_result(ctx))
             }
             // Sized integer lanes compare on their mathematical values
-            // (`runtime::int_cmp` over the sign-carrying i128 lane).
+            // (`mojito_types::mlir::binary_lane` over the sign-carrying i128 lane).
             ScalarTy::Sized(dtype) => {
                 let (_, signed) = mojito_vm::runtime::integer_dtype_bits(dtype)
                     .expect("float dtypes are matched above");

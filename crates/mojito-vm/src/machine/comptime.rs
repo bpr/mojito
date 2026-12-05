@@ -1,4 +1,4 @@
-//! Compile-time evaluation on the byte engine: upstream's
+//! Compile-time evaluation on the VM: upstream's
 //! `IREvaluator::evaluateApplyLike`, which runs a concrete function on its
 //! interpreter and writes the result back as an attribute
 //! (`docs/vm-memory-plan.md`, F7).
@@ -16,7 +16,7 @@
 use super::load::{Binding, LoadedProgram, Op};
 use super::memory::{AllocationKind, Held};
 use super::registers::Block;
-use super::{Bound, VmBytesBackend, lane_at};
+use super::{Bound, VmBackend, lane_at};
 use crate::backend::ConcreteProgram;
 use crate::runtime::RuntimeError;
 use mojito_ast::ast::Dtype;
@@ -40,7 +40,7 @@ pub struct LoadedFragment {
     code: Cell<u64>,
 }
 
-impl VmBytesBackend {
+impl VmBackend {
     /// Evaluate the compile-time application of `name` in `program` to
     /// `args` under `fuel`: the result frozen at the function's result
     /// type, and the fuel left.
@@ -98,9 +98,7 @@ impl VmBytesBackend {
         for (slot, arg) in args.iter().enumerate() {
             let slot = slot + out;
             let ty = function.param_types.get(slot).ok_or_else(|| {
-                RuntimeError::Unsupported(format!(
-                    "vm-bytes: the untyped parameter {slot} of `{name}`"
-                ))
+                RuntimeError::Unsupported(format!("vm: the untyped parameter {slot} of `{name}`"))
             })?;
             // A `ref` parameter takes the reference the application spells
             // (`store_to_mem`), never a value.
@@ -129,9 +127,7 @@ impl VmBytesBackend {
         } else {
             function.ret_ty.as_ref()
         }
-        .ok_or_else(|| {
-            RuntimeError::Unsupported(format!("vm-bytes: the untyped result of `{name}`"))
-        })?;
+        .ok_or_else(|| RuntimeError::Unsupported(format!("vm: the untyped result of `{name}`")))?;
         let mut freezer = Freezer {
             engine: self,
             cx,
@@ -149,7 +145,42 @@ impl VmBytesBackend {
     }
 }
 
-impl VmBytesBackend {
+impl VmBackend {
+    /// Freeze the variables of the function `index` the run captured as
+    /// it returned, by name: every slot holding a value of a type the
+    /// freezer reads, but synthetic `$…` temporaries.
+    pub(super) fn freeze_bindings(
+        &mut self,
+        cx: LayoutCx<'_>,
+        mir: &MirProgram,
+        loaded: &LoadedProgram,
+        index: usize,
+    ) -> Vec<(String, CtValue)> {
+        let captured = std::mem::take(&mut self.captured);
+        let function = &mir.functions[index].1;
+        let mut freezer = Freezer {
+            engine: self,
+            cx,
+            mir,
+            loaded,
+            active: HashSet::new(),
+        };
+        captured
+            .into_iter()
+            .filter_map(|(var, held)| {
+                let name = function.var_names.get(var)?;
+                let ty = function.var_tys.get(&(var as mojito_hir::hir::VarId))?;
+                if name.starts_with('$')
+                    || (!held.init.is_empty() && !held.init.iter().any(|init| *init))
+                {
+                    return None;
+                }
+                let value = freezer.freeze(&held.bytes, &held.init, ty).ok()?;
+                Some((name.clone(), value))
+            })
+            .collect()
+    }
+
     /// Record the type the allocation `op` made holds, when `op` is an
     /// `mjrt_alloc` or a `store_to_mem`, whose result `registers` holds.
     pub(super) fn record_held(&mut self, op: &Op, registers: &Block) -> Result<(), RuntimeError> {
@@ -226,7 +257,7 @@ impl VmBytesBackend {
     ) -> Result<mojito_native_core::target::NativeTarget, RuntimeError> {
         self.target.clone().ok_or_else(|| {
             RuntimeError::Unsupported(
-                "vm-bytes: the engine lays memory out for a native target, which this \
+                "vm: the engine lays memory out for a native target, which this \
                  compilation has none of"
                     .to_string(),
             )
@@ -260,7 +291,7 @@ impl VmBytesBackend {
     ) -> Result<Bound, RuntimeError> {
         let image = |value: &CtValue, ty: &Ty| {
             materialize(cx, value, ty)
-                .map_err(|error| RuntimeError::Unsupported(format!("vm-bytes: {error}")))
+                .map_err(|error| RuntimeError::Unsupported(format!("vm: {error}")))
         };
         let (value, ty) = match (binding, arg) {
             (Binding::Value, arg) => {
@@ -273,7 +304,7 @@ impl VmBytesBackend {
             (Binding::Address, arg) => (arg, ty),
             (Binding::Out, _) => {
                 return Err(RuntimeError::Unsupported(
-                    "vm-bytes: an argument bound to an `out self`".to_string(),
+                    "vm: an argument bound to an `out self`".to_string(),
                 ));
             }
         };
@@ -287,7 +318,7 @@ impl VmBytesBackend {
 /// The freezing of one compile-time result: its typed bytes read back into
 /// the compile-time value they hold, each pointer's allocation walked.
 struct Freezer<'f> {
-    engine: &'f VmBytesBackend,
+    engine: &'f VmBackend,
     cx: LayoutCx<'f>,
     mir: &'f MirProgram,
     loaded: &'f LoadedProgram,
@@ -348,7 +379,7 @@ impl Freezer<'_> {
             TyKind::KgenDtype => {
                 let code = held(bytes, init)?[0];
                 Dtype::from_code(code).map(CtValue::Dtype).ok_or_else(|| {
-                    RuntimeError::TypeError(format!("vm-bytes: no dtype has the code {code}"))
+                    RuntimeError::TypeError(format!("vm: no dtype has the code {code}"))
                 })
             }
             TyKind::KgenString => {
@@ -389,7 +420,7 @@ impl Freezer<'_> {
                         .unwrap_or_default(),
                 ) as usize;
                 let alternative = alternatives.get(tag).ok_or_else(|| {
-                    RuntimeError::TypeError(format!("vm-bytes: a Variant of no alternative {tag}"))
+                    RuntimeError::TypeError(format!("vm: a Variant of no alternative {tag}"))
                 })?;
                 let payload = if alternative.kind().is_none_type() {
                     None
@@ -429,7 +460,7 @@ impl Freezer<'_> {
                 let mir = self.mir;
                 let declaration = mir.declarations.structure(name).ok_or_else(|| {
                     RuntimeError::Unsupported(format!(
-                        "vm-bytes: the struct `{name}` the fragment does not declare"
+                        "vm: the struct `{name}` the fragment does not declare"
                     ))
                 })?;
                 let types: Vec<Ty> = declaration
@@ -456,7 +487,7 @@ impl Freezer<'_> {
                 })
             }
             _ => Err(RuntimeError::Unsupported(format!(
-                "vm-bytes: a compile-time result of type `{ty}`"
+                "vm: a compile-time result of type `{ty}`"
             ))),
         }
     }
@@ -557,7 +588,7 @@ impl Freezer<'_> {
         }
         if offset < start || !(offset - start).is_multiple_of(stride) {
             return Err(RuntimeError::Unsupported(format!(
-                "vm-bytes: cannot freeze a pointer {offset} bytes into an allocation of \
+                "vm: cannot freeze a pointer {offset} bytes into an allocation of \
                  {stride}-byte elements"
             )));
         }
@@ -697,5 +728,5 @@ fn layout_align(cx: LayoutCx<'_>, ty: &Ty) -> Result<u64, RuntimeError> {
 
 /// The refusal of a value whose type has no layout.
 fn unsupported(error: impl std::fmt::Display) -> RuntimeError {
-    RuntimeError::Unsupported(format!("vm-bytes: {error}"))
+    RuntimeError::Unsupported(format!("vm: {error}"))
 }

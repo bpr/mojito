@@ -1,11 +1,11 @@
-//! Loading: the byte engine's `FunctionIRBytecode`. Each function is
+//! Loading: the VM's `FunctionIRBytecode`. Each function is
 //! loaded once, before it runs, fixing what upstream's interpreter fixes
 //! when it compiles a function: each register's offset in the frame's
 //! register block (at the native layout), each variable slot's storage
 //! layout, each call's callee index and how it binds each operand, each
 //! place's byte offsets, and each op decoded into the [`Op`] the engine
-//! runs. An op the engine does not run yet loads as [`Op::Unsupported`],
-//! which traps only when control reaches it.
+//! runs. An op the engine does not run loads as [`Op::Unsupported`], which
+//! traps only when control reaches it.
 
 use super::host::Callee;
 use super::lanes::Shape;
@@ -122,6 +122,10 @@ pub(super) struct LoadedFunction {
     /// A raising function's error slot: what a `lit.error_return` hands
     /// its caller.
     pub(super) error: Option<ErrorSlot>,
+    /// The error slots a raise writes an `Error` (or a `String`, which a
+    /// raise converts to one) into, which the lifecycle log traces: the
+    /// function's own, and each `try`'s.
+    pub(super) traces: HashMap<VarId, Trace>,
     /// The index in `ops` of each block's first op, by the block's address
     /// in the program the function was loaded from.
     blocks: HashMap<*const MirBlock, usize>,
@@ -140,6 +144,15 @@ impl LoadedFunction {
 pub(super) struct ErrorSlot {
     pub(super) var: VarId,
     pub(super) report: Report,
+}
+
+/// How the lifecycle log reads a traced error slot: the offset of the
+/// message `String` in the error it holds, and whether a `try` catches
+/// into it, as Pliron's trace lane logs a raise and a catch.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Trace {
+    pub(super) message: u64,
+    pub(super) catch: bool,
 }
 
 /// How an error escaping the program reads in its `unhandled error:`
@@ -162,6 +175,8 @@ pub(super) struct Edge {
     pub(super) flag: Slot,
     pub(super) error: VarId,
     pub(super) size: usize,
+    /// The trace of the `try` slot the edge catches into, when traced.
+    pub(super) catch: Option<Trace>,
 }
 
 /// A frame's stack allocation: its size and alignment, and each variable
@@ -465,7 +480,7 @@ pub(super) enum Op {
         operands: Vec<LaneSlot>,
         results: Vec<LaneSlot>,
     },
-    /// An op the engine does not run yet, with what it is.
+    /// An op the engine does not run, with what it is.
     Unsupported(String),
 }
 
@@ -573,6 +588,7 @@ impl Loader<'_> {
                     |ty| self.report(ty),
                 ),
             }),
+            traces: self.traces(),
         };
         self.load_block(&self.function.body, &mut loaded);
         loaded
@@ -592,9 +608,42 @@ impl Loader<'_> {
                         .ok_or_else(|| format!(" of {}", self.described(raises.flag)))?,
                     error: raises.error,
                     size: variable_size(raises.error, loaded)?,
+                    catch: loaded
+                        .traces
+                        .get(&raises.error)
+                        .copied()
+                        .filter(|trace| trace.catch),
                 })
             })
             .transpose()
+    }
+
+    /// The traced error slots: the function's own, and each `try`'s,
+    /// when it holds an `Error` or a `String`.
+    fn traces(&self) -> HashMap<VarId, Trace> {
+        let tries = mojito_mir::mir::nested_instructions(&self.function.body)
+            .into_iter()
+            .filter_map(|instruction| match instruction {
+                MirInstr::Try { error, .. } => *error,
+                _ => None,
+            });
+        self.function
+            .error_slot
+            .into_iter()
+            .map(|var| (var, false))
+            .chain(tries.map(|var| (var, true)))
+            .filter_map(|(var, catch)| {
+                let ty = self.var_type(var)?;
+                let message = match ty.kind().as_non_simd_struct() {
+                    Some(_) if ty.kind().is_error() => {
+                        self.field_offset(ty, ERROR_MESSAGE_FIELD).ok()?.0
+                    }
+                    Some((name, _)) if mojito_symbol::symbol::is_stdlib_string_struct(name) => 0,
+                    _ => return None,
+                };
+                Some((var, Trace { message, catch }))
+            })
+            .collect()
     }
 
     /// How an error of `ty` escaping the program reads: an `Error`'s
@@ -657,10 +706,7 @@ impl Loader<'_> {
 
     fn decode(&self, instruction: &MirInstr, loaded: &LoadedFunction) -> Op {
         self.try_decode(instruction, loaded).unwrap_or_else(|what| {
-            Op::Unsupported(format!(
-                "vm-bytes: {}{what}",
-                instruction_mnemonic(instruction)
-            ))
+            Op::Unsupported(format!("vm: {}{what}", instruction_mnemonic(instruction)))
         })
     }
 
@@ -1581,12 +1627,20 @@ impl Loader<'_> {
                 .ok_or_else(|| format!(" of `{name}`, passing {}", self.described(reg)))
         };
         let parameters = &self.mir.functions[callee].1;
-        let parameter_size = |at: usize| {
-            parameters
-                .var_tys
-                .get(&(at as VarId))
-                .and_then(|ty| self.layout.layout_of(ty).ok())
-                .map(|layout| layout.size as usize)
+        // A reference handed to a by-value parameter of no reference type
+        // binds its referent's bytes, as `lower-arg-conventions` loads it
+        // before Pliron lowers the call: the parameter's size, when the
+        // operand is such a reference.
+        let referent_size = |at: usize, arg: Reg, operand: Slot| {
+            let ty = parameters.var_tys.get(&(at as VarId))?;
+            let size = self.layout.layout_of(ty).ok()?.size as usize;
+            let reference = self.reg_type(arg).is_some_and(address);
+            let by_type = self
+                .reg_type(arg)
+                .is_some_and(|reg| matches!(reg.kind(), TyKind::Ref(_)))
+                && !matches!(ty.kind(), TyKind::Ref(_))
+                && !address(ty);
+            (reference && (size != operand.size || by_type)).then_some(size)
         };
         let mut args = args.iter();
         let operands = bindings
@@ -1598,15 +1652,9 @@ impl Loader<'_> {
                     Binding::Value => {
                         let arg = *args.next().unwrap_or(&dest);
                         let operand = slot(arg)?;
-                        match parameter_size(at) {
-                            Some(size)
-                                if size != operand.size
-                                    && self.reg_type(arg).is_some_and(address) =>
-                            {
-                                Operand::Referent(operand, size)
-                            }
-                            _ => Operand::Value(operand),
-                        }
+                        referent_size(at, arg, operand).map_or(Operand::Value(operand), |size| {
+                            Operand::Referent(operand, size)
+                        })
                     }
                     // A value register bound to a by-address slot (an
                     // owned memory-only operand, a `deinit` one) is copied
@@ -1985,9 +2033,11 @@ fn moved(slot: Slot, ty: Option<&Ty>) -> Slot {
 }
 
 /// Whether a value of `ty` is read as a scalar, whose every byte must hold
-/// a value: lanes, or an address.
+/// a value: one lane, or an address. A vector's load carries the lanes
+/// holding no value as poison, as LLVM's `load` of undefined memory does,
+/// so an initializer can insert its lanes one at a time.
 fn scalar(ty: &Ty) -> bool {
-    Shape::of(ty).is_some() || address(ty)
+    Shape::of(ty).is_some_and(|shape| shape.width == 1) || address(ty)
 }
 
 /// Whether a value of `ty` is an address: a reference or a pointer.

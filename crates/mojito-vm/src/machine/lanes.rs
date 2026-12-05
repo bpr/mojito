@@ -61,6 +61,25 @@ impl Shape {
         }
     }
 
+    /// The bytes lane `index` occupies: its own, or the byte holding its
+    /// bit in a `bool` vector.
+    pub(super) fn lane_bytes(self, index: usize) -> std::ops::Range<usize> {
+        if self.dtype == Dtype::Bool {
+            return index / 8..index / 8 + 1;
+        }
+        let size = lane_size(self.dtype);
+        index * size..(index + 1) * size
+    }
+
+    /// The bytes the lanes occupy, before any padding the layout adds: a
+    /// `bool` vector packs one bit per lane.
+    pub(super) fn lanes_size(self) -> usize {
+        if self.dtype == Dtype::Bool {
+            return self.width.div_ceil(8);
+        }
+        self.width * lane_size(self.dtype)
+    }
+
     /// Write `lane` as lane `index` of `bytes`, which hold this shape. An
     /// integer lane keeps its low bytes, as the dtype wraps it.
     pub(super) fn set_lane(self, bytes: &mut [u8], index: usize, lane: Lane) {

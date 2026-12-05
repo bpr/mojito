@@ -35,7 +35,7 @@ lang-item table) →
 `mojito-vm` → {`mojito-native` → `mojito-pliron` (feature-gated),
 `mojito-comptime`} → the root facade. Note that the crate DAG is not the
 pipeline order: `mojito-native` sits **above** the VM because the elaborator
-owns its compile-time executor (`VmBackend::call_concrete`), as upstream's
+owns its compile-time executor (`VmBackend::evaluate`), as upstream's
 elaborator owns its interpreter (what a compile-time `print` writes is the
 elaboration's output, `SpecializedProgram::compile_time_output`, which the
 CLI prints before a run's output or at compile time and an executable never
@@ -450,7 +450,7 @@ VM's one executable entry: the VM interprets concrete MIR and nothing else,
 and a parametric instruction, terminator, or constant reaching it is a
 compiler invariant error, since `verify_concrete` rejects each before a
 program runs. Compile-time evaluation runs concrete fragments the elaborator
-builds (`VmBackend::call_concrete`), whose calls the caller half of
+builds (`VmBackend::evaluate`), whose calls the caller half of
 `lower-arg-conventions` (`mir::load_register_passable_operands`) loads
 first (`Specializer::verified_fragment`), so a fragment's call passes a
 by-value parameter its value as the program's calls do. The corpus binary's `artifact` group
@@ -567,7 +567,7 @@ with a pinned data-layout string, CPU features, optimization level, output
 kind), the layout engine, the injective symbol mangler, and the runtime ABI
 contract table, and the workspace crate `crates/mojito-runtime` implements
 the versioned `mjrt_*` C ABI every produced executable links (never
-depending on the `mojito` crate or the VM's `Value`). The normative contract
+depending on the `mojito` crate; the VM implements the same layouts). The normative contract
 — scalar semantics, layouts, calling convention, reserved symbol namespaces,
 per-symbol runtime rules, and the mechanical Rust/LLVM agreement checks — is
 [`docs/native-abi.md`](native-abi.md); any later backend (Cranelift
@@ -905,10 +905,11 @@ policy or data-model responsibilities to focused children:
   parameters (`Flatten::lower_nested_call`) served only the removed
   `@parameter` closure and awaits deletion (R1889); one without storage a
   sibling captures keeps its closure in a slot (`NestedInfo::slotted`).
-- `backend/vm.rs` drives execution; `backend/vm/calls.rs` owns runtime argument
-  binding and construction, while `backend/vm/places.rs` owns projected storage
-  navigation and access; further `impl VmBackend` clusters live in
-  `backend/vm/{values,adapters,invoke,dispatch}.rs`.
+- `machine/mod.rs` drives execution over byte-addressed memory at the
+  native layout; `machine/load.rs` decodes each function once into ops,
+  `machine/memory.rs` owns allocations and their init masks, and the
+  remaining `machine/` files hold the op clusters (`access`, `lanes`,
+  `vector`, `constants`, `host`, `comptime`).
 - `comptime.rs` runs elaboration and specialization;
   `comptime/rewrite.rs` owns AST substitution and value materialization, and
   the root's extracted clusters live in
@@ -1251,8 +1252,8 @@ field's constant, typed by the read's register, a `String` field
 included (`answer_param_constants`). A display over the binders in a
 loop header is the receiver of the spelled `__iter__()` call MIR lifts,
 which `native::mono` demands, runs on the VM, and freezes
-(`VmBackend::freeze`, which freezes a nominal `Tuple` to its elements, a
-`String` to its text, other structs to their fields and pointer memory, an
+(`Freezer::freeze`, `machine/comptime.rs`, which freezes a nominal `Tuple`
+to its elements, other structs to their fields and pointer memory, an
 inline `!pop.array` to a `#pop.array`, and a pointer to one of its elements
 to pointer memory over the array),
 as upstream runs the display on its interpreter per instance. A lifted
@@ -1803,14 +1804,14 @@ members with the binder symbolic, its template crosses MIR, and
 struct, or tuple binder to a `Const::Value` and a field of a struct-typed one
 (`ParamKind::Field`) to its constant. A `Const::Value` tuple is the nominal
 `Tuple` its register's checked type names, over the private pack storage
-(the VM's `thaw`, Pliron's `store_parameter_value`);
+(the VM's materializer, Pliron's `store_parameter_value`);
 a tuple-typed value parameter (`g[p: Tuple[Int, Int]]`) reads the same way.
 A tuple or struct value whose leaves include a `String`
 (`CtValue::is_constructed_parameter_value`) is the same typed constant
 (`CtValue::is_materialized_constant`): each read materializes a fresh
 value its consumer owns. A computed struct-typed argument
 (`Extent.square(4)`) is the application `Checker::called_application`
-binds, which `native::mono` evaluates (`VmBackend::freeze`), so
+binds, which `native::mono` evaluates (`VmBackend::evaluate`), so
 `Tagged[Extent.square(4)]` is not `Tagged[Extent(4, 4)]`. Every variadic struct is a generator too, `native::mono`
 binding its pack per instance. The public `Tuple`, `TString`, and `Variant`
 are spelled element by element (`types::binds_pack_elementwise`,
@@ -1968,10 +1969,11 @@ pointer to storage its context uniques (`mojito_types::types`):
   name (`Dtype::repr_alias`). `types::canonical_simd_ty` builds every known
   vector, a scalar one included, with no special case. Below the waist a
   width-one `int`, `uint`, or `float64` value keeps its host scalar form
-  (the VM's `Value::Int`, `UInt`, and `Float64`, `CtValue::Int`, `UInt`,
+  (`CtValue::Int`, `UInt`,
   and `Float`, MIR's `Const::Int` and `Float`, Pliron's `ScalarTy`); that is
   a value encoding, not a type: both backends serve a lane method or lane
-  subscript on it as on any one-lane vector (`runtime::simd_parts`).
+  subscript on it as on any one-lane vector (the VM's `Shape`,
+  `machine/lanes.rs`).
   Above the waist the three keep a scalar operator path behind one
   predicate (`types::has_host_scalar_value`) for their `**` and literal
   materialization; below it, their `binary` comparison
@@ -2383,7 +2385,7 @@ function the check names for a general expression, which MIR lifts,
 `ComptimeThunks::request_applications`), and served by
 the elaborator below MIR, which runs the instance's reference closure as
 concrete MIR on the VM (`Specializer::demand_application`,
-`VmBackend::call_concrete`). A closed value is the check's too: a
+`VmBackend::evaluate`). A closed value is the check's too: a
 crossing (`materialize[X]()`, `comptime(e)`) is the parameter value of its
 operand, `conforms_to(T, Tr)` a `Bool` parameter value
 (`Checker::conformance_query`, a `Conforms` node mono decides per
@@ -2408,7 +2410,7 @@ In this codebase, **fuel** means a compile-time step budget. It is not a runtime
 performance mechanism and not user-visible gas. The budget is one fixed
 quota per compilation (`mojito_vm::crossing::CTFE_FUEL`, `Specializer.fuel`),
 burned by the elaborator below MIR for `comptime for` unrolling and for
-every function it runs on the VM (`VmBackend::call_concrete`). If the
+every function it runs on the VM (`VmBackend::evaluate`). If the
 budget reaches zero, elaboration fails with a quota error.
 
 The goal is to prevent compile-time execution from hanging the compiler. A bad
@@ -2574,9 +2576,9 @@ nullary `UInt()`, binds the other declared `__init__` overloads (the
 `SIMD` construction does.
 
 A literal register carries no value below the MIR waist, as upstream's
-field-less `IntLiteral[v]` carries none: the VM holds the empty literal
-struct (`runtime::literal_value`), Pliron lowers the type zero-sized, and
-the native layout is empty. Each reader takes the number from the
+field-less `IntLiteral[v]` carries none: the native layout is empty, and
+the VM and Pliron both hold the register zero-sized. Each reader takes the
+number from the
 register's closed type through one reader, `mojito_vm::runtime::literal_of`,
 which Pliron shares: `literal.materialize`, an operator over literals, a
 default argument, and a compile-time result's freeze
@@ -2814,7 +2816,7 @@ a `ref.make` of the field's slot and a `ref.read` of that borrow
 (`capture_storage_prologue`, `Flatten::load_field_handle`). Neither
 backend reads or writes through a projected place's stored reference:
 only a whole `ref` binding's slot reads and writes its referent (the VM's
-`load_place_value` and `Store` arm, Pliron's `LoadPlace` arm and
+`Loader::holds_reference`, Pliron's `LoadPlace` arm and
 `aliased_receiver_address`). The operand is the only record of the
 storage a call names: no call-shaped instruction carries a place table
 beside its operands, as upstream's `lit.call` carries none. The inliner
@@ -2963,11 +2965,10 @@ referent. The VM binds each operand as the call passes it,
 a by-address one as its reference, as upstream's callee binds its
 `!lit.ref`, and reads one through only for a builtin taking values. A
 place pointer is a pointer value, distinct from a reference to the slot
-holding it, as `!kgen.pointer` is from `!lit.ref`: the VM tags a handle
-by its destination's type, a pointer value's as a `Value::PlacePointer` and
-a reference's of either tag as a `Value::Ref`, so a reference to a pointer
-slot designates the slot; whether a slot's `Value::Ref` is read through is
-its declaration's question (`MirFunction::binds_address`, and
+holding it, as `!kgen.pointer` is from `!lit.ref`: both are an
+address on the VM, so a reference to a pointer slot is the slot's address
+and the pointer is the address the slot holds; whether a slot's reference
+is read through is its declaration's question (`MirFunction::binds_address`, and
 `mir::address_parameters` for a parameter), never the runtime tag's. A memory-only `read` temporary (one
 its call binds to a `read` parameter, `Flatten::operand_reads`, that the
 checker did not prove register-passable, `RegisterPassableRead`, judged at its converted type
@@ -3000,8 +3001,8 @@ compile-time run of the unlowered instance reads through the reference
 An operand over a type parameter a pointer may instantiate is addressed
 too: a `ref.make` of the whole of a slot holding a pointer designates the
 slot, the pointer, as upstream's `!lit.ref` of a pointer local does
-(`make_ref_target`; the VM's `Value::PlacePointer` the slot holds is no
-reference to adopt). A compiler-known
+(`make_ref_target`; the address the slot holds is no reference to
+adopt). A compiler-known
 lifecycle trait no declaration answers is read by its upstream declaration
 (`TraitDeclaration::lifecycle`), so `x.copy()` through `Copyable`, or a
 trait refining it, binds `Copyable`'s `copy(self) -> Self` and passes a
@@ -3091,12 +3092,12 @@ collector from the requirement's call shape (`TraitRequirement::{required,
 positional_only, keyword_only, variadic, kw_variadic, variadic_convention}`,
 MIR text 1.96), and the verifier
 rejects a call of a declared collecting callee that passes none
-(`verify_collector_passed`). The VM binds the collector operand whole
-(`bind_args`) and Pliron passes the pointer to the storage the
-`tuple.make` or the list's `struct.create` lowers to; neither collects. On
-the VM an element pointer is a place handle into the caller's frame and
-the span's pointer one to the array slot's first element, which pointer
-arithmetic moves along that array (`offset_place_handle`). A spread
+(`verify_collector_passed`). The VM binds the collector operand whole, as
+its callee's parameter `Binding` says, and Pliron passes the pointer to the
+storage the `tuple.make` or the list's `struct.create` lowers to; neither
+collects. On the VM an element pointer is the element's address in the
+caller's frame and the span's pointer the address of the array's first
+element, which pointer arithmetic (`pop.offset`) moves along that array. A spread
 (`show(*args)`, `take(*args^)`) passes the caller's pack itself: Pliron
 binds a `read` collector to the caller's storage in place and an owning one
 to the moved pack (`call_operand_value`). A call spreading the caller's
@@ -3685,10 +3686,12 @@ when the checked iteration plan says `__next__` returns by its `ref` result
 convention (`CheckedIterationBinding::yields_reference`); every pass that makes,
 splices, renumbers, or retires a slot keeps the set (`retire`,
 `inline-parametric`'s splice, the `comptime for` unroll). Slot readers ask
-the fact (`binds_reference`, and the VM's `var.use` read-through
-`holds_address`, which adds the parameters their convention binds by
-address, `mir::address_parameters`: a `mut` or `ref` one or a `read` one
-of a memory-only type, a parameter declared of reference type excepted); a place's designated type stays a type question, since a whole
+the fact (`binds_reference`, and `MirFunction::binds_address`, which the
+VM's `Loader::holds_reference` reads through; a parameter its convention
+binds by address, `mir::address_parameters`: a `mut` or `ref` one or a
+`read` one of a memory-only type, a parameter declared of reference type
+excepted, is the caller's storage itself on the VM, `Binding::Address`); a
+place's designated type stays a type question, since a whole
 slot's place may designate the referent. `mir::verify` requires a binding
 to be typed as a reference; a reference-typed slot that is no binding
 holds a `!lit.ref` value.
@@ -3733,7 +3736,7 @@ loads it with a `ref.make` of the field and a `ref.read`, as upstream's
 
 Both backends decide by the same declarations. The VM and Pliron read
 through or write through a stored handle only where
-`place_holds_reference` says a place holds one (`Prog::holds_reference`,
+`place_holds_reference` says a place holds one (`Loader::holds_reference`,
 Pliron's `LoadPlace`, receiver, and `ref.make` arms), and re-borrow one
 only from a whole `ref` binding's slot: a `ref.make` of a `!lit.ref`
 field's place is the slot's address, whose reference a `ref.read` loads;
@@ -3744,8 +3747,8 @@ slot typed as a reference to the value it declares). A call passes an
 operand as its `!lit.ref` pointer only when `addressed_registers` names
 it, upstream's `LowerArgConventions` fact: a `ref<P>` against the `P` its
 parameter takes, so a `!lit.ref` value passed at a `!lit.ref` parameter is
-passed by value. The VM holds a reference of either tag as a `Value::Ref`
-(`address_as`), and reads a root slot's handle through only where the
+passed by value. The VM holds a reference of either tag as its referent's
+address, and reads a root slot's address through only where the
 slot's declaration makes it an address (a `ref` binding, or a parameter
 `mir::address_parameters` passes by address).
 
@@ -3797,8 +3800,8 @@ selected alternative as their `CheckedOp::Variant`'s `VariantOp`; MIR therefore 
 numeric tag and never guesses one from source spelling. The public `Variant`
 API, its conditional conformances, and its `__eq__`/`__hash__`/`write_to`/
 `write_repr_to` bodies are Mojo in `stdlib/std/utils/variant.mojo`, specialized
-per instantiation and per type-keyed call like any variadic struct. `Value::Variant` repeats the checked
-alternative list beside its active tag as a defensive runtime consistency check.
+per instantiation and per type-keyed call like any variadic struct. A variant
+value is its native layout: the payload union followed by the tag.
 
 Trait refinement is flattened during checking: inherited method and associated
 compile-time requirements become part of the refined contract, and a refined
@@ -4110,10 +4113,10 @@ by-address operand contract (`call_addresses.rs`), `RemoveUnusedParams`'
 and `dead-argument-elimination`'s operand removal
 (`removed_call_operands`), `inline-parametric`, `LowerArgConventions`,
 and the ownership readers of a `deinit` receiver
-(`MirInstr::consumed_receiver`, through `OperandAddresses`). The VM enters
-a receiver `call` by its receiver rule (`receiver_call_arguments`), on the
-synchronous and the continuation path alike, and the native backend lowers
-it in `lower_receiver_call` (`lower/methods.rs`).
+(`MirInstr::consumed_receiver`, through `OperandAddresses`). The VM binds
+a receiver `call`'s operands as any call's, by the callee's parameter
+`Binding`s, and the native backend lowers it in `lower_receiver_call`
+(`lower/methods.rs`).
 
 Opaque trait-bounded collection indexing uses the requirement signature for its
 index and result types, then executes through concrete dunder dispatch after
@@ -4134,14 +4137,15 @@ arithmetic, bitwise, or shift operators, so the compiler knows none. Conversions
 (`Int`/`Float64`/`Bool` via `__int__`/`__float__`/`__bool__`) and `abs`/`round`
 (`__abs__`/`__round__`) route the same way for concrete structs, matching the
 paths opaque parameters already used. Builtin scalars keep primitive execution
-(`apply_infix`/`apply_prefix`) behind the protocol, except `+`, `-`, `*`, `&`,
+(`mojito_types::mlir::{binary_lane, unary_lane}`) behind the protocol,
+except `+`, `-`, `*`, `&`,
 `|`, `^`, `<<`, `>>`, prefix `-` and `~`, and the in-place operators `+=`
 through `>>=`, which are `SIMD`'s declared dunders, called as a struct's are
 and spliced by `inline-parametric`, their `pop` ops the `binary` and `unary`
 the backends run. `~` is `__invert__`, upstream's `self ^ -1`, so no `unary
 invert` reaches a backend from a `SIMD`; a struct operand dispatches
-through its dunder (`apply_binop`/`apply_prefix`, and the `abs`/`round`/`Int`
-builtins). The checker checks a struct operator as its dunder's method call,
+through its dunder, as the `abs`/`round`/`Int` builtins do. The checker
+checks a struct operator as its dunder's method call,
 as upstream's `emitBinOpCall` and `UnaryOpNode::emitArith` resolve it: `a op
 b` is `a.__op__(b)`, else, when the right operand is a typed struct and the
 operator has a reflected form, `b.__rop__(a)` (comparisons have none), and
@@ -4442,10 +4446,10 @@ An origin-bearing pointer to a precise place designates exactly one value and
 dereferences only at offset 0. A pointer origin **projected into an
 interior-generation domain** (`origin._get_owned_interior["tag"]`, whether a
 concrete place tail or a projected origin parameter) is the multi-element
-form: offsets are legal (the VM's arena bounds check is the dynamic
+form: offsets are legal (the VM's allocation bounds check is the dynamic
 backstop), the projection is part of the type so the discriminator also fixes
-the runtime representation (allocation arithmetic, never a frame/slot
-handle), and the origin's loan engages the ordinary interior-generation
+the runtime representation (allocation arithmetic), and the origin's loan
+engages the ordinary interior-generation
 staleness machinery. The projection is `std.origin`'s declared `comptime`
 member `Origin._get_owned_interior[name]` (and `Origin._subtree` the subtree
 form below), read through its declared `#lit.interior.origin` value
@@ -4538,7 +4542,7 @@ below the MIR waist for layout, default and copy construction, and the
 runtime too: `TyKind::as_non_simd_struct` answers it, so the MIR, the
 elaborator, the VM, and Pliron treat it as the one-field
 `TrivialRegisterPassable` struct it is, held as its `!kgen.pointer` field
-(`translated_type`, the VM's `held_field`). Its elaborated instance erases
+(`translated_type`; the VM's native layout). Its elaborated instance erases
 a `mut` argument its layout does not read (`_REMOVED_ARG`), as any
 struct's does, so readers below the waist read the pointee and address
 space off its arguments without decoding provenance
@@ -4929,7 +4933,7 @@ Generic-call inference recognizes the matching `*args: *Pack` element type and
 checks each overflow argument independently against the pack bounds instead of
 forcing all arguments to unify to one type. Specialization records the concrete
 sequence as the internal checked `TyKind::RuntimePack([T0, ...])` call ABI; the VM
-materializes that collector in private `Value::Tuple` storage. An ordinary
+lays that collector out as a C struct of its elements, as the native backend does. An ordinary
 homogeneous `*args: Tuple[...]` instead remains a nominal `List` whose repeated
 element type is the public nominal `Tuple`. This supports heterogeneous calls
 and pack length queries without confusing a public tuple with the private
@@ -5360,8 +5364,8 @@ first raise typing the slot as upstream's first raise resolves its type.
 The handler reads the error from the slot, which dies as a variable: drop
 elaboration destroys it where it dies, right after the store when the
 handler never reads it. Both backends stage a store into an error slot as
-the raise's: the VM converts a string to an `Error` and logs the raise and
-its catch there (`VmBackend::stage_error`), and Pliron stores an owned
+the raise's: the VM's test-only lifecycle log records the raise and its
+catch there (`load::Trace`), and Pliron stores an owned
 `MjError` into an `Error`-typed slot (`FnLowering::stage_error`), a typed
 error being the value itself. A store into the function's error slot
 stages its raise the same way, logging no catch: the VM keeps the error
@@ -5451,14 +5455,11 @@ instructions, and drop elaboration needs no side channel: each death has
 an instruction to follow or a region entry to lead. HIR keeps the
 `finally` region, as LIT does until `LowerSemanticCF`.
 
-The continuation-driven VM frame path binds reference parameters directly to
-caller frame/slot handles. Structured `try` sub-regions execute calls
-synchronously, so the VM temporarily pushes a mirror containing the retained
-caller's real `FrameId`, registers, and variables. Direct, indirect, method,
-callable-struct, and constructor calls can then use the ordinary handle ABI:
-mutations update the mirror even when the child raises, and projected or
-aggregate reference returns already name caller storage. The mirror is copied
-back and removed on every outcome; there is no separate result-rebasing rule.
+The VM binds a by-address parameter to its caller's storage's address
+(`Binding::Address`), so a callee's writes land in that storage whether it
+returns or raises, and a reference it returns is an address into that
+storage. A `try` region runs its calls in the enclosing frame, its
+`RegionCursor` unwinding a raise to the `except`.
 
 ### Places
 
@@ -5779,18 +5780,17 @@ reference, since the checker bound the reference to the parameter.
 
 A place's storage type is distinct from its expression value type. For a field
 declared `ref[origin] T`, the place stores `TyKind::Ref`, while an ordinary load
-produces `T`. The VM now chooses reference read/write behavior from this checked
-place type; it does not inspect a runtime `Value::Ref` to rediscover semantics.
+produces `T`. The VM chooses reference read/write behavior from this checked
+place type; an address carries no tag to rediscover semantics from.
 The whole of a slot whose type is a pointer value (a `Pointer`, its
 `!kgen.pointer` or `!lit.ref`, or a struct held as its pointer field) is
 the pointer, not its pointee, unless the place reads through the slot
 (`through` naming its root, an inlined handle parameter) or the slot is a
 `mut`/`ref` parameter, whose handle addresses the caller's pointer: the
 verifier's `make_ref_target` and Pliron's `designated_ty`
-(`lower/places.rs`) share that rule, which the VM's representation keeps
-(a place pointer is a `Value::PlacePointer`, and a `!lit.ref` slot's
-`Value::Ref` is its value, since the slot's declaration does not make it an
-address, `mir::address_parameters`), as upstream
+(`lower/places.rs`) share that rule, which the VM's loader keeps
+(a `!lit.ref` slot's address is its value, since the slot's declaration
+does not make it an address, `mir::address_parameters`), as upstream
 addresses a pointer local only through a `!lit.ref`. The verifier's loan check
 (`through_designations`, `verify/loans.rs`) takes a pointer root's designation
 from the same rule (`pointer_root_is_value`). Neither backend keeps a
@@ -5882,7 +5882,8 @@ assignment, including the single-index spelling
 `value[index] = replacement`, retains whether the right-hand side binds as the
 last positional argument or the keyword-only `value` after a variadic index
 pack. A mutable receiver place may be rooted in a `mut`/`ref` parameter, so the
-VM commits setter write-back through the same caller handle instead of
+VM commits setter write-back through the caller's address the parameter
+binds instead of
 flattening the access into raw backing storage.
 
 A projection below a nominal reference-returning accessor is rooted in a hidden
@@ -5912,8 +5913,8 @@ reference handle. Lowering peels that outer slot handle before an augmented
 write or chained method receiver is formed. The operation therefore reaches the
 ultimate referent and never replaces the reference stored in the List element.
 Relatedly, a chained subscript's loaded base register may legitimately stay
-reference-typed one level above its place — the VM's `LoadPlace` second
-dereference resolves it at runtime — so the verifier peels exactly one
+reference-typed one level above its place — the VM's `place.load` reads
+through the address the slot holds — so the verifier peels exactly one
 `TyKind::Ref` level on both the storage and the loaded register when checking a
 subscript receiver, symmetric by design. No consumer needs the register
 retyped (analysis and drops read place types, not the loaded base register),
@@ -6032,7 +6033,7 @@ MIR calls keep the information their backends need for Mojo-style conventions:
 - the resolved lowered callee name when the checker selected an overload
 - the checker-selected concrete error type when the call may raise
 
-Non-capturing functions also have a runtime `Value::Function` representation.
+A non-capturing function value is its `{invoke, env}` pair with a null environment.
 Calls through a function-typed local or a general callable expression lower to
 `CallIndirect`, whose callee register is resolved to a MIR function symbol by the
 VM before it pushes the ordinary explicit frame. It retains positional and
@@ -6272,8 +6273,9 @@ rejected.
 Nested functions are lifted with explicit closure environments. Capture lists
 appear directly as `{...}` after effects; the removed `unified {...}` spelling
 is rejected with a contextual parse error. `imm`, `mut`,
-and `ref` captures become stable frame/slot handles with their checked
-permissions, `var` clones the value when the declaration executes, and move
+and `ref` captures become references to the captured place with their
+checked permissions, `var` clones the value when the declaration executes,
+and move
 capture transfers the value at that same point: a capture-list `def` stores
 each in its closure's storage struct, which every call passes.
 
@@ -6383,7 +6385,8 @@ that instance at the bound arguments, each slot the bracket left open
 (`first[_, 6]`) holding the origin the call infers
 (`folded_call_arguments`), as upstream folds a call of a
 `#kgen.func.symbol` constant. VM compile-time execution freezes a function value back to its
-symbol (`crossing::vm_to_ct`), a closed constant may hold one as a leaf
+symbol (`Freezer`, `machine/comptime.rs`, reading the code address its
+`invoke` holds), a closed constant may hold one as a leaf
 (`CtValue::is_closed_leaf`), and the elaborator and the native reachable set
 treat each such leaf as a function value the instance reaches
 (`CtValue::func_symbols`). `CtValue` has no closure variant: this residualization is not
@@ -6987,8 +6990,8 @@ the struct `std/builtin/string_literal.mojo` declares, held as that
 struct's `TyKind::Struct` as `SIMD`'s is (`Ty::new` folds a closed slot to
 its text, and `TyKind::string_literal_value` reads it), and the elaborator
 keeps it under its template name. Like upstream's, it holds nothing at
-run time: the VM keeps the empty `StringLiteral` struct
-(`runtime::literal_value`), the native layout is zero-sized, and every
+run time: the native layout is zero-sized, so the VM holds it as no
+bytes, and every
 reader (a builtin's argument, an operator operand, a compile-time
 crossing, Pliron's `string_constant`) takes the text from the register's
 closed type. The MIR verifier holds a literal to its own type, so two
@@ -7017,11 +7020,11 @@ struct's dunders), tuple-display and fieldwise-construction elements, and
 specialized-pack constructor arguments. The builtin string producer
 `input()` returns the nominal String itself, as upstream's function does:
 MIR types the call's register as the struct, so drop elaboration destroys
-the buffer it owns, and each backend builds the struct directly (the VM's
-`nominal_string_value`). `Error(msg)`/`raise` and the Writer
-`write_string` contract accept either spelling; the VM bridges read a
-nominal message back and materialize a nominal payload for a
-nominally-declared `write_string`. Overload symbols spell the two types
+the buffer it owns, and its library body builds the struct from the bytes
+it `read`s. `Error(msg)`/`raise` and the Writer
+`write_string` contract accept either spelling; the VM's report of an
+uncaught error reads its nominal message back (`VmBackend::string_text`).
+Overload symbols spell the two types
 distinctly (`String` and `StringLiteral`), so `def f(x: StringLiteral)`
 beside `def f(x: String)` is a legal overload set and a literal argument
 selects the exact `StringLiteral` member (exact matches rank above
@@ -7103,13 +7106,13 @@ the ordinary `ref` argument, as for any struct: a place lends its own
 origin, a pointer dereference the pointer's capability, and an rvalue the
 hidden slot it materializes into. The checked pointer type retains that
 provenance through HIR and MIR while the VM value stays an origin-free
-frame/slot handle; the body's `__get_mvalue_as_litref(to)` is the
+address; the body's `__get_mvalue_as_litref(to)` is the
 `ref.make` (`AddressOp::MvalueAsLitRef`). The binding's `EstablishLoans` loans the bound
 place exactly (`aggregate_borrows`), and a pointer constructed as a call
 argument keeps that place live through the call by register-loan provenance
 (`origin_operands`, `analysis/register_loans.rs`). A pointer's loans are its
 origin, which only keeps owners alive; every dereference reads and writes
-through the runtime handle, as upstream's `Pointer.__getitem__` dereferences
+through the runtime address, as upstream's `Pointer.__getitem__` dereferences
 its address, never its origin. Aggregates that store place-origin pointers carry the owner
 loan exactly like reference-valued aggregates. Because an origin-bearing
 pointer designates one checked value rather than an allocation, the checker
@@ -7131,11 +7134,10 @@ would escape the origin
 (`returned pointer escapes storage outside its declared origin`). A method may,
 however, return the *dereference* of an origin-bearing pointer field whose origin
 is a struct/callable parameter (`def get(self) -> ref[o] Int: return self.p[0]`):
-the returned `ref[o]` stays within that parameter, so the return-boundary
-re-rooter (`canonical_reference_parts`) follows the field handle to the single
-pointee and retains the residual offset-0 index, which the runtime projection
-walkers forward as the identity deref of that pointee — an immutable origin reads,
-a mutable origin writes through the caller's storage. A returned dereference of
+the returned `ref[o]` stays within that parameter, so the returned reference
+is the address of the field's single pointee at offset 0, on the VM as
+natively — an immutable origin reads, a mutable origin writes through the
+caller's storage. A returned dereference of
 a pointer with a tracked place origin names that origin, as upstream's
 `Pointer.__getitem__(self) -> ref[Self.origin]` does
 (`returned_pointer_dereference_origin`, `origin_of(self)` read at the
@@ -7406,8 +7408,9 @@ elaborator, which lowers it after `name_lifecycle_calls`. The
 pre-elaboration inliner binds a `deinit` receiver passed by such a
 reference as the parameter's handle, and `canonicalize` keeps a call's
 by-address operand the `!lit.ref` it was converted to, since the backends
-key the operand's passing on its type. The VM's `drop_named` and Pliron's
-`emit_drop` call the variant store's and capture's destructors. A `Tuple`'s private storage is upstream's trivially
+key the operand's passing on its type. Pliron's `emit_drop` calls the
+variant store's and capture's destructors, which the VM runs as the
+`call`s concrete MIR names. A `Tuple`'s private storage is upstream's trivially
 destructible `!kgen.struct`: its drop runs no code
 (`MirDeclarations::drop_runs_no_code`), since the declared
 `Tuple.__deinit__` destroys each element through `unsafe_deinit_pointee`.
@@ -8042,9 +8045,8 @@ without writing it: a constructor that then fills the storage through pointers
 handles that name no whole variable, so nothing is destroyed, as upstream
 assumes the storage uninitialized. `lower-lit` erases it, as upstream's
 `LowerLIT` erases its counterpart, and both backends refuse one that
-survives: native storage exists from the slot's alloca, and the VM builds a
-struct or tuple slot's unwritten skeleton where an instruction first stores
-into, reads, addresses, or passes the slot by address. `MarkDestroyed`, the image
+survives: native storage exists from the slot's alloca, as the VM's does
+from its frame's one stack allocation. `MarkDestroyed`, the image
 of `lit.ownership.mark_destroyed`, is its counterpart: it moves its place in
 that flow without reading it, after a consuming member took each element out
 through a pointer (`Tuple.consume_elements`), so no destructor runs on the
@@ -8133,9 +8135,8 @@ no ordinary `DropVar` is spliced after the call (which would re-run the
 whole-value `__deinit__` the named destructor replaced). The callee owns
 its `deinit` receiver from the call on: its body's elaborated drops
 destroy its fields, each at its own last use, and its `ConsumeVar` ends
-the receiver. The VM writes its ended-place tombstone (`Value::Moved`)
-through the receiver reference at the call, as a move leaves one, and
-Pliron passes the reference as the aggregate receiver's address.
+the receiver. Both backends pass the reference as the aggregate receiver's address,
+and the receiver's bytes are uninitialized after the call.
 Consumption is unconditional: a raising named
 destructor leaves the source uninitialized on both edges (upstream's rule),
 and the checker rejects an `except` arm that re-consumes it.
@@ -8662,8 +8663,8 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   argument to the caller's value; a pointer's pointee reaches the inliner
   as a `ref.make` of the place projected through the pointer, which a
   pointer-typed root read `through` itself designates, in
-  `verify::place_base_ty`, the VM's `hold_register_fields`, and Pliron's
-  place walker. A `mut` or `ref` parameter
+  `verify::place_base_ty`, the VM's `Loader::place` (`machine/place.rs`),
+  and Pliron's place walker. A `mut` or `ref` parameter
   is the caller's place the call passes. A `read` argument with no
   such place, an owned temporary such as a call's result, binds as a value
   when its parameter type's drop runs no code
@@ -8827,8 +8828,8 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   nothing by copy or move, return a value rather than a reference, and
   hold no `try`, closure, or compile-time assertion at any depth; any
   other call stays a call. The call's operands bind the callee's regular
-  parameters and collectors by position in its `CallLayout`, as the VM's
-  `bind_args` binds them, the bindings laid out by
+  parameters and collectors by position in its `CallLayout`, as the VM
+  binds each to its parameter slot's `Binding`, the bindings laid out by
   `FunctionDeclaration::slot_parameter` as the VM lays out the frame; a
   subscript accessor's keyword operands still bind through
   `mojito_ast::call::match_call_slots`, and a call that does not bind
@@ -9066,13 +9067,13 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   only a template body or a pass test still holds one), and an identity
   copy, over values whose constant kind is the one their register's type
   names. A conversion folds by `CtValue::folded_conversion` over
-  `ct::convert_lane`, the rule the VM's `runtime::builtin_convert` and the
-  comptime evaluator call too, and folds nothing for a float converted to
+  `ct::convert_lane`, and folds nothing for a float converted to
   `Int` or `UInt` that is out of range or not finite, which the pin's
   interpreter refuses and only run time saturates. A materialization folds to the value
   `CtValue::materialize_as` gives. The literal lane rule
   (`CtLane::of_int_literal`, `CtLane::of_float_literal`) is the VM's own,
-  which `runtime::materialize_literal` calls;
+  which `mojito_native_core::materialize` reaches through
+  `CtLane::from_value`;
   a `UInt` or SIMD result is a `Const::Value`, upstream's
   `kgen.param.constant` over a typed attribute. The operator fold is
   `param_expr::fold`, the one compile-time folder, for an operator over
@@ -9080,8 +9081,8 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   `binary`, `unary`, `simd.cast`, or `simd.make` over constant lanes
   folds by the evaluator the core table names for it
   (`mir::core::Evaluator`): `mlir::{binary_lane, unary_lane, cast_lane,
-  splat_lane}`, which the VM's `apply_infix`, `simd_binop`,
-  `apply_prefix`, `simd_cast`, and `simd_make` call too, as upstream's
+  splat_lane}`, which the VM's `Op::Binary`, `Op::Unary`, `Op::Cast`, and
+  `Op::Splat` run too, as upstream's
   folder is its interpreter's semantics. It folds nothing where the
   evaluator computes no lane (a zero integer divisor, `**`, an operator
   the lanes do not take, a `simd.make` element of another dtype), so the
@@ -9234,8 +9235,8 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   protocol method, a trait requirement, another dunder) runs the
   instance the table records under the selected method spelling, else
   the one callable resolution picks among the member's entries, and
-  never composes `{struct}.{method}` (`VmBackend::call_resolved_dunder`,
-  R1027). A construction names the constructor the check selected from
+  never composes `{struct}.{method}` (R1027). A construction names the
+  constructor the check selected from
   lowering on, as upstream's call names the selected `__init__` generator
   (`overload_support::selected_method_symbol`, R1020): `Box[n](5)` calls
   `Box.__init__` with the struct's arguments as that constructor's, since
@@ -9256,8 +9257,8 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   `emitComprehension` does, so every construction names its `__init__`,
   and the elaborator rejects a call naming a struct as an unresolved
   construction. A constructor that removed one of its
-  struct's parameters is owner-less like any other method, and the VM builds the call's destination
-  type through it (`Prog::lifecycle_constructor`, `CallTypes::constructed`),
+  struct's parameters is owner-less like any other method, and the VM
+  sizes the call's `out self` storage by the instance's own slot layout,
   so `Box[1](1)` and `Box[2](2)` share one `Box.__init__$mono`. No
   member table records a constructor: a keyword collector's empty one is
   the instance the call building the collector names (R1070), and a slice
@@ -9502,10 +9503,9 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   takes it as the type of any instance of the same template whose other
   arguments agree (`verify/types.rs`'s `erased_struct_agrees`), and the VM
   destroys, copies, and moves a value in a slot or register of an erased
-  type through that type's members (`dispatch::erased_instance_value`,
-  `VmBackend::{drop_value_as, clone_value_as, move_value_as}`), as
-  upstream's lifecycle calls are static, rather than by the value's own
-  instance name, which a copy or move keeps.
+  type by the static `call` of that type's member the program names, as
+  upstream's lifecycle calls are static; a value carries no instance name
+  of its own.
 - **Two seams, once per body.** `CompiledProgram::elaborated_mir` runs
   `pre_elaborate_program` over the program's own bodies after
   `elaborate_drops_program` (the `pre_elaboration` `--timings` span), and an
@@ -9713,10 +9713,8 @@ upstream's nested pipeline.
   parameter carries that parameter's inferred binder, so a `ref self`
   accessor inlines at a mutable caller (R1339).
 - **Backends.** An inlined reference reached through a handle a slot
-  stores (a `to=` pointer field) outlives that slot: the VM roots
-  a `ref.make` at the handle's referent as it makes it
-  (`canonical_reference_parts`), as the native address does, where it had
-  re-rooted a reference only when a frame returned it. An inlined
+  stores (a `to=` pointer field) outlives that slot: the VM's reference is
+  the referent's address, as the native one is. An inlined
   zero-sized parameter is a zero-sized local, which Pliron gives a null
   placeholder slot as it gives a zero-sized parameter.
 
@@ -10001,10 +9999,12 @@ destructor calls (`mir::expand_by_type_drops`).
 
 Concrete verification (`verify/concrete.rs::require_core`) refuses an op
 with no row (`mir::core::instruction_row`), so `ConcreteMir::verified`
-never hands a backend one. Each backend's dispatch (the VM's
-`exec_instr`, Pliron's `lower_instr_body`) names every op with no row in
-one arm, which reports a verifier bypass (`mir::core::verifier_bypass`)
-rather than running it. Concrete verification also refuses an operand a
+never hands a backend one. Pliron's dispatch (`lower_instr_body`) names
+every op with no row in one arm, which reports a verifier bypass
+(`mir::core::verifier_bypass`) rather than lowering it, and the VM loads
+every op it does not run, a rowless one included, as `Op::Unsupported`,
+which traps only when control reaches it. Concrete verification also
+refuses an operand a
 core row's `Typing::Lanes` refuses (`mir::core::lane_typing_violation`):
 `binary` and `unary`, upstream's `pop` lane ops, take lanes of one scalar
 or SIMD storage type, or `Bool`, never a pointer, a string, or a struct;
@@ -10042,123 +10042,91 @@ The staged plan that closed the core, and what it leaves for the VM's
 memory model, is [`core-mir-plan.md`](core-mir-plan.md): memory is still
 slots, places, and references (`var.*`, `place.*`, `ref.*`, and
 `MirPlace` projections, which upstream lowers to `pop.stack_allocation`,
-`kgen.struct.gep`, and `pop.load`/`pop.store`), the VM's `Value` stays
-dynamically typed with no meaning that depends on its dynamic type, and
-`field.get` stays by name until F's layouts make it index-based.
+`kgen.struct.gep`, and `pop.load`/`pop.store`), and the VM gives those ops
+the byte semantics their lowering has
+([`vm-memory-plan.md`](vm-memory-plan.md)).
 
 ## Stage 8: Register VM
 
 Module:
 
 ```rust
-crates/mojito-vm/src/backend/vm.rs
+crates/mojito-vm/src/machine/mod.rs
 ```
 
 The register VM executes concrete MIR and nothing else: production hands
 it `Backend::run_concrete`, in which every call names an instance, and
-compile-time evaluation hands it a concrete fragment
-(`VmBackend::call_concrete`). A parametric instruction, terminator, or
-constant it meets is a compiler invariant error, never a runtime branch. It
-is structured rather than byte-addressable:
+the elaborator hands it each compile-time application
+(`Backend::evaluate`). A parametric instruction, terminator, or constant
+it meets is a compiler invariant error, never a runtime branch. It runs
+concrete MIR as upstream's elaborator runs a concrete function on its
+interpreter, over an emulated byte address space at the native data
+layout [`native-abi.md`](native-abi.md) fixes
+([`vm-memory-plan.md`](vm-memory-plan.md) is the design record):
 
-- registers hold rich `runtime::Value`s
-- variables are frame slots
-- public collections are ordinary nominal struct values; their storage uses the
-  same pointer arena and struct fields available to user code
-- private heterogeneous packs, CTFE-only lists, strings, errors, variants,
-  slices, and SIMD values retain dedicated runtime carriers
-- a value of a struct `MirDeclarations::register_field` answers, one that
-  declares `TrivialRegisterPassable` unconditionally and has one field, is
-  held as that field in registers, variables, fields, heap slots, and
-  payloads, as upstream's `LowerKGENToLLVM` lowers a one-element
-  register-passable `!kgen.struct` to its element
-- field and index operations work through high-level value navigation
-- calls allocate a new VM frame
+- an address is `allocation_id << 32 | byte_offset`; id 0 is null and ids
+  are never reused, so a stale address names a dead allocation
+  (`machine/memory.rs`)
+- an allocation holds its bytes, a per-byte init mask, its kind (a
+  frame's `Stack`, `Heap`, read-only `Constant`, `Comptime`, or
+  unreadable `Code`), and a liveness flag
+- a register holds the bytes of its MIR type's layout in its frame's
+  register block, with an init mask (`machine/registers.rs`); an op reads
+  it through its static type, and nothing dispatches on a runtime tag
+- a variable is a slot of its frame's stack allocation, at an offset fixed
+  when the function loads, as a native frame holds its
+  `pop.stack_allocation`s
+- a value has its native form: a struct its C layout, `String` an
+  `MjString`, a `Variant` its payload union and `u32` tag, a closure its
+  `{invoke, env}` pair, a `Bool` one byte, a `bool` vector one bit per lane
+- a type with no native layout (`!kgen.target`, `!kgen.deferred`, a type
+  or trait value) is held in the frame's attribute table, as upstream's
+  interpreter holds an attribute; holding one is legal only under
+  compile-time evaluation
+- calls push an explicit frame, so neither nesting nor recursion grows the
+  host stack
 
-A held struct's `struct.create` is its operand and its `field.get` its
-base. `Prog::new` lowers every field projection over one to `Proj::Rebind`
-(`hold_register_fields`), so places and reference handles address the
-field as the struct's whole storage. Concrete MIR keeps the struct's
-operations, as upstream's KGEN keeps `kgen.struct.create` and
-`kgen.struct.extract` until LLVM lowering, and each backend applies
-`translated_type`'s policy in its own translation. Pliron's `lower_ty`
-classifies a held struct as its field, so its `struct.create` and a
-value's `field.get` are the identity, and a `Proj::Field` over it
-addresses offset 0, the field's storage. Three VM rules narrow the VM's
-representation, each decided in `build_structs`, and are the VM's alone:
+A function loads once (`machine/load.rs`, upstream's
+`FunctionIRBytecode`): each register's offset in the block, each call's
+callee index, and each field read's and place projection's byte offset are
+fixed then, from the `LayoutCx` Pliron lays the same types out with. A
+place resolves to a base slot and byte steps by Pliron's `place_address`
+rule (`machine/place.rs`), so the VM and the native backend address one
+place alike. Constants, interned literal text, function values, and
+compile-time arguments are written by the one materializer
+(`mojito_native_core::materialize`), whose byte images and relocations
+Pliron shares; a result leaves the VM frozen from its typed bytes
+(`Freezer`, `machine/comptime.rs`), a `CtValue` at its static type.
 
-- A closure storage of one by-reference capture is held as its `!lit.ref`
-  field, as at the pin: its slot holds the reference value, and a
-  `ref.make` of its whole place is the slot's own address, never the
-  handle it holds, as upstream's `struct_gep` of a one-element struct is
-  the struct's. A struct held as its pointer field is a pointer
-  value, as a `Pointer` slot is: its whole place is the pointer, a
-  `Value::PlacePointer`.
-- Every instance of a template is held or none is: an erased instance
-  lays out as every instance agreeing on its kept arguments, though a
-  conditional `TrivialRegisterPassable` row it cannot decide drops from its
-  declaration.
-- A struct with a lifecycle member is never held (the trait forbids one),
-  so drops, copies, and moves, which find their members by the runtime
-  struct name, never meet a held value.
+Every diagnostic is a check on bytes. A checked load of a scalar or an
+address over a byte holding no value traps (`runtime::UNINIT_READ`); a
+move-out clears its slot's init bits. An op over undefined bytes leaves
+its result undefined, as LLVM's poison does, so a vector load carries
+poison until a lane of it is read. Use after free, double free, a dangling
+stack address, and an out-of-bounds access trap by the allocation the
+address names. An op no corpus program or library body spells is
+`RuntimeError::Unsupported("vm: <op>")` when control reaches it.
 
-Where the VM still dispatches by runtime shape, a held operand is reboxed
-from its static type (`Prog::boxed`): a builtin call's operands (`String`,
-`repr`), a method receiver and its arguments, a subscript base
-and index, a `simd.make` element other than a `Bool` (whose held
-`!kgen.scalar<bool>` is the lane), and a variant handler. A frame's entry
-and a call's result unbox it again at the declared type (`Prog::unboxed`).
-`VmBackend::freeze` takes the result's static type, so a held result
-freezes as the nominal struct `CtValue` it is, and typed `thaw` makes it
-its field again. `Bool` is such a held struct, `Ty::is_bool()` of the
-declared `Struct("Bool", [])`: its field, a `!kgen.scalar<bool>`, an `i1`,
-and a one-lane `bool` vector are one `Value::Bool`, as LLVM's one `i1`, so
-`builtin.cast` between them is the identity, and a `Bool` freezes as the
-compile-time `CtValue::Bool`.
-
-Frames are owned by an explicit VM stack and have monotonic identities. Direct
-user-function calls push a frame plus a return continuation; returns
-pop and resume the caller in the iterative dispatcher. This makes ordinary deep
-source recursion independent of the Rust call stack. The frame shape is:
+The frame is:
 
 ```text
-id: FrameId
-function/block/instruction cursor
-registers: Vec<Value>
-variables: Vec<Value>
-return continuation
+function index and region cursor
+register block (bytes + init mask)
+variable slot addresses into the frame's stack allocation
+an initializer's `out self` storage
+its closures' environment records
+attribute table
+return continuation (destination, raise edge, consumed storage)
 ```
-
-`regs` are temporaries. `vars` are source variables, parameters, and compiler
-synthetic locals.
-
-### Program Metadata
-
-The VM builds a `Prog` containing:
-
-- lowered MIR
-- struct definitions and field layouts
-- function signatures
-- default arguments
-- value-parameter declarations
-- signature-mangled overload definitions and fallback lookup for unique arity
-  protocol calls
-
-The checked entry point is the production path. It normalizes declaration facts
-into `MirDeclarations`: struct field layouts and callable parameters use checked
-`Ty`, defaults use `CheckedConst`, and overload names come from `CheckedProgram`.
-The VM builds compact registries from this metadata rather than rescanning AST
-annotations, reevaluating default expressions, or recomputing overload choices.
 
 ### Function Calls
 
-Calling a function:
-
-1. resolves the function index
-2. matches arguments to parameters
-3. coerces arguments to parameter types
-4. creates a new frame
-5. writes arguments into parameter variable slots
+A call names its callee's index, fixed at load, and passes its operands
+positionally: concrete MIR has already matched, converted, and defaulted
+them. The VM pushes a frame, allocates its stack storage, copies each
+by-value operand's bytes into its parameter slot or binds a by-address
+operand's address, runs the callee, and writes its result to the call's
+destination.
 
 For a homogeneous `var **kwargs: T` collector, the checker leaves explicit parameter
 binding unchanged and type-checks unmatched keyword values as `T`. The same
@@ -10176,82 +10144,60 @@ beside it is rejected, as at the pin
 (`mojito_ast::call::bind_keyword_forward`). The VM and Pliron bind that
 operand to the collector's slot whole, an owned argument, and the verifier rejects a call of a
 keyword-collecting callee that passes none at its slot.
-6. binds value parameters into frame locals
-7. runs the callee's block loop
-8. returns the result
-
-`mut`, `ref`, and memory-only `read` parameters bind the reference their
+`mut`, `ref`, and memory-only `read` parameters bind the address their
 operand is, as upstream's callee binds the `!lit.ref` its `lit.call` passes;
-the VM reads no caller place to bind them, and a `mut`/`ref` slot whose
-bound value is no reference is an error (`check_reference_arguments`).
-Inside a structured region, a temporary caller-frame mirror keeps the
-caller's frame/slot handles valid through the child call and is committed
-on both normal and raising outcomes. Bare `ref` remains parametrically mutable
+a reference operand at a by-value parameter passes its referent's bytes,
+as `lower-arg-conventions` loads it natively. Bare `ref` remains parametrically mutable
 and may not write in an unspecialized body.
 
-Overloaded function calls arrive at the VM already resolved to a lowered
-signature name. For constructor overloads, a direct resolved callee such as
-`Box.__init__$ov$String` still enters the constructor path: the VM creates the
-uninitialized `self` skeleton, binds the remaining arguments through the same
-positional/default/keyword matcher used by ordinary calls, invokes the selected
-`__init__`, and returns the initialized struct. Internal dunder/protocol paths that do not have a source call
-span can still ask for a unique overload by source name and arity; this is a
-fallback for compiler-generated calls, not the general overload-ranking engine.
+Overloaded calls arrive at the VM resolved to an instance; the VM answers
+no call by name. A constructor is an ordinary call whose `out self` is the
+caller's destination storage, which the callee initializes in place.
 
 ### Method Calls
 
 Method calls are normal function calls with a receiver convention:
 
-- `self` is parameter slot 0
-- ordinary arguments use the same positional/keyword/default/variadic slot
-  matcher as free functions before `self` is prepended
+- `self` is parameter slot 0, the call's first operand
 - a by-address receiver (`mut`, `ref`, or memory-only `read self`) binds the
-  reference its operand is, as does a borrow of a slot holding a reference,
+  address its operand is, as does a borrow of a slot holding a reference,
   so a `mut self` mutation writes the caller's storage directly; an owned or
   `deinit` receiver binds its value, and the call consumes a `deinit`
   receiver's place; a `def(...)` bound's callee is such a `read self`
   receiver, so a closure storage whose body writes a `var` capture writes
   the caller's storage
-- ordinary `mut` and `ref` method parameters bind their operands' references
+- ordinary `mut` and `ref` method parameters bind their operands' addresses
 
-Method-dispatched nominal `Index`, `MultiIndex`, and `MultiSet` enter
-this same selected-method dispatcher and argument binder. They never choose a dunder by
-runtime name or arity: the retained `MirSubscriptCall` supplies the lowered
-target, value-parameter arguments, typed raising contract, and
-reference-result metadata. The VM only invokes that contract, binding the
-base's and operands' references, and returns or propagates its result.
+Nominal `Index`, `MultiIndex`, and `MultiSet` subscripts are such calls of
+the instance the elaborator selected; the VM never chooses a dunder by
+name or arity.
 
 ### Moves At Runtime
 
-Static ownership analysis should reject invalid moves before execution. The VM
-still models move effects:
-
-- moving a variable transfers the value out of the source slot
-- the source slot becomes moved/empty
-- moving a field leaves a moved marker in that field
-- using a moved slot at runtime is a loud error, not silent behavior
-
-This makes the VM a useful backstop and executable model for ownership semantics.
+Static ownership analysis rejects invalid moves before execution. The VM
+still models move effects in the init mask: a move copies the source's
+bytes and clears their init bits, a field move clears the field's, and a
+checked read of a moved scalar or address traps as a read of uninitialized
+memory. This makes the VM a backstop and executable model for ownership
+semantics.
 
 ### DropVar At Runtime
 
-`DropVar` removes the value from a variable slot and recursively destroys it.
-
-Dropping is observably a no-op for scalars and destructor-less leaf values. For
-a struct, it calls the destructor the drop names (which consumes the
-receiver's fields); a drop naming none drops the fields. A
-destructor-less struct still recursively destroys aggregate fields; elements
-inside compiler-private tuple storage are visited left-to-right, and those
-of an owning positional collector last to first. Moved-out fields are skipped so partial moves do not double-drop.
+Drop elaboration has already spelled every destructor call, so a
+`DropVar` reaching the VM ends its slot's value: it clears the slot's init
+bits. A struct's destructor is an ordinary call of the instance the drop
+names.
 
 ### Exceptions And Non-Normal Flow
 
-`raise` propagates the original runtime value as a `Raised` error until a `Try`
-catches it. This preserves fields on user-defined typed error structs; string
-raise shorthand is normalized to the builtin `Error` value.
+A raise writes its error, at its static type's layout, to the error slot
+of the raising call's caller and sets the call's raise flag, as
+`lit.error_return` hands the error back along the call's raise edge, so a
+typed error's fields survive. An error no function catches ends the run
+as `RuntimeError::Raised`, its message read from the error's bytes, as
+`mjrt_unhandled_error` prints it.
 
-Each frame steps its body with a region cursor (`regions.rs`, shared with the
-byte engine), the VM's `transferControlFlowTo`: the frame's position is a path from its block
+Each frame steps its body with a region cursor (`regions.rs`), the VM's `transferControlFlowTo`: the frame's position is a path from its block
 list through each `if`, `loop`, `match`, and `try` it is inside. Entering an op
 pushes a level for the region it runs first and binds that region's
 arguments, and each region terminator (`yield`, `if.elifcond.yield`,
@@ -10272,7 +10218,7 @@ binds the error to the handler's variable; the label names a `try` of the same
 function, so the frame stack is untouched. A `return`, `break`, or
 `continue` crosses `try` levels as it crosses any other, and each
 `finally` it crosses already ran before it, copied there by MIR lowering.
-A raise out of the function propagates as `RuntimeError::Raised`,
+A raise out of the function takes its call's raise edge in the caller,
 untouched by every `try`.
 
 The rule is:
@@ -10289,35 +10235,17 @@ Module:
 crates/mojito-vm/src/runtime.rs
 ```
 
-The VM operates on `runtime::Value`, the shared representation for supported
-runtime values:
-
-- integers, unsigned integers, floats, booleans
-- strings
-- `None`
-- structs, including public `List`, `Set`, `Dict`, `Range`, and `Tuple`
-- CTFE-only `ComptimeList` values
-- compiler-private heterogeneous pack tuples
-- variants (checked alternative list, active tag, and payload)
-- SIMD-like lane vectors
-- errors
-- moved/tombstone markers
-
-Runtime helpers implement:
-
-- arithmetic and comparison
-- prefix operators
-- coercion and numeric conversion
-- string display
-- list methods
-- SIMD construction and lane access
-- builtin functions such as `len`, `range`, numeric conversions,
-  and the `abs`/`min`/`max`/`round` that a module loaded while the
-  prelude bootstraps still calls (elsewhere they are `std.math`'s library
-  functions)
+`runtime.rs` holds the VM's vocabulary, not its values: `RuntimeError`
+and the trap messages, the exact numbers a literal type carries
+(`ExactNum`), and the host text its libc emulation writes. A value is
+bytes at its native layout (Stage 8). The lane arithmetic, casts,
+reductions, and intrinsic folds both engines compute live in
+`mojito_types::mlir` and `mojito_types::llvm_intrinsic`, shared with
+Pliron's constant folding and the elaborator's, so no backend keeps its
+own copy of a scalar rule.
 
 `size_of[T]()` and `align_of[T]()` are upstream's library bodies in
-`std.sys.info`, not VM-value helpers. Their KGEN attributes
+`std.sys.info`, not VM helpers. Their KGEN attributes
 `#kgen.param.expr<get_sizeof|get_alignof, #kgen.type<T>, target>` are
 parameter expressions, applications of `kgen.get_sizeof` and
 `kgen.get_alignof` (`ParamContext::layout_query`), which only the
@@ -10355,11 +10283,11 @@ across the op) and emits `MirInstr::ExternalCall { dest, symbol, args }`,
 a core op whose result type is the declared return type. Every backend
 reads the callee from the op's `symbol`; concrete verification checks the
 operand and result types against the table's prototype. The VM
-(`backend/vm/libc.rs`) executes each callee on Rust's standard library with
+(`machine/host.rs`) executes each callee on Rust's standard library with
 libc's observable contract — return value, an `errno` slot behind
-`__errno_location`, bytes written through pointer arguments (`readdir`
-produces glibc `dirent` images, `__xstat` fills the caller's `_c_stat` by
-field name) — over a descriptor table where fd 1 appends to the captured
+`__errno_location`, bytes written through pointer arguments at their
+native layout (`readdir` produces glibc `dirent` images, `__xstat` fills
+the caller's `_c_stat`) — over a descriptor table where fd 1 appends to the captured
 stdout and `setenv`/`unsetenv` write a per-VM overlay; the native backend
 declares the C function on demand and calls it. No compiler-private
 `_mojito_*` crossing exists for I/O. `print(sep=, end=, flush=, file=)` is the
@@ -10460,9 +10388,8 @@ it at `AnnotationSite::{FunctionParamDefault, MethodParamDefault}`
 (`CheckedSignature::default_param`), the type `lower_default` evaluates
 the default at.
 
-Keeping value-level behavior in `runtime` prevents the VM from baking every
-operation directly into the backend. The VM should be a consumer of checked MIR
-plus runtime primitives, not a second checker.
+The VM is a consumer of concrete MIR at the native layout, not a second
+checker.
 
 ## Unsupported Constructs
 

@@ -70,10 +70,10 @@ slice.
   elaboration, so its SROA and mem-to-reg work on those ops.
   - Mojito's `lower-lit` runs before `sroa`, `mem-2-reg`, `stack-reuse`,
     and `cse`, which all read `var.*`, so the lowering rewrites them.
-  - F's byte engine already runs those ops with the lowered semantics
+  - The VM already runs those ops with the lowered semantics
     ([`docs/vm-memory-plan.md`](vm-memory-plan.md), §Out of scope).
   - This entry writes the staged plan and files its slices.
-  - Depends on R2862.
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R2167 With the pre-elaboration pipeline off, an intrinsic's
@@ -2505,13 +2505,9 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     a free function returning `q[0]` from a local copy of a heap pointer.
   - The same loss happens under `-> ref[MutUntrackedOrigin] Int` with `var
     p = self.data`.
-  - Likely cause: the returned handle points into the callee's local
-    pointer slot;
-    `canonical_reference_parts`
-    (`crates/mojito-vm/src/backend/vm/references.rs`) stops at a pointer
-    value rather than re-rooting at its pointee, and the
-    call-as-assignment-target path writes through it after the frame is
-    gone.
+  - Likely cause, on the retired `Value` VM: the returned handle pointed
+    into the callee's local pointer slot, and the call-as-assignment-target
+    path wrote through it after the frame was gone.
   - Found while landing R679 (2026-10-20).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -7347,70 +7343,6 @@ retained on purpose and re-probed rather than fixed; they are listed in
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2212 A pointer to one checked value cannot step off its
-  value, where the pin computes the address**
-
-  The checker and the VM both treat a pointer whose origin is one known
-  place as a handle to one value (`Origin::single_place`), where
-  upstream's `Pointer` is one `!kgen.pointer` address whatever its origin.
-  - A non-zero `p[i]` runs the declared offset getter, whose
-    `self.unsafe_offset(i)[]` traps in the VM below
-    (`assets/runtime_error/pointer_to_place_offset_traps.mojo`, whose
-    ledger row and `docs/non-goals.md` entry change with it).
-  - That fixture has no `conformance/pliron-parity.tsv` row, so
-    `scripts/check-parity-manifest` fails on it; natively it prints an
-    address where the VM traps, so its row lands with this fix.
-  - The VM traps on a non-zero offset of a place pointer outside an
-    indexed projection (`offset_place_projection`,
-    `mojito-vm/src/backend/vm/references.rs`), since a place handle has no
-    element offset.
-  - Probe: `var p = Pointer(to=x)` then `var q = p.unsafe_offset(1); print(
-    q.unsafe_offset(-1)[], p < q, q - p)` traps on the VM ("a place pointer
-    designates a single value"), where the pin and `--backend pliron`
-    print `4 True 1`.
-  - Probe: `print(Int(p.unsafe_offset(1)) - Int(p))` traps likewise, where
-    the pin prints `8`.
-  - The address members and comparisons themselves run the declared
-    bodies, and no checker rule rejects them any more.
-  - The trap fixture has no `conformance/pliron-parity.tsv` row, so
-    `scripts/check-parity-manifest` fails, and the heavy sweep would panic
-    on it: `TrapCategory::from_vm_message` maps no "designates a single
-    value" message and `UNDEFINED_RUNS` (`tests/heavy/main.rs`) omits it.
-  - Found while planning R1681 (2026-11-14).
-  - Ledger name: `pointer-origin-bearing-arithmetic`.
-  - Depends on R2473 (the subscript rule), R2437 (a place pointer's VM
-    address).
-  - Model: Fable, Not Planned.
-
-- [ ] **R2437 A place pointer's VM address keys each projected place to
-  its own allocation, where upstream's adds the projection's byte offset**
-
-  `Int(Pointer(to=s.b)) - Int(Pointer(to=s.a))` over `struct S` with
-  fields `a: Int8, b: Int` prints `8` at the pin and natively, and
-  `-4294967296` on the VM.
-  - Cause: `VmBackend::place_address` takes a synthetic allocation per
-    frame, slot, and projection up to a trailing element index, so two
-    fields of one place, or a field and its whole place, never share a
-    base, where upstream's `pop.pointer_to_index` of a field place is its
-    root's address plus the field's layout offset.
-  - Fix: key the synthetic allocation on the frame and slot alone and
-    add the byte offset the projection walks through
-    `mojito-native-core`'s layout (struct field offsets, tuple element
-    offsets, an array index times its element stride, a variant's payload
-    offset) from the slot's type.
-  - Probe: the struct fields above, and `Int(Pointer(to=s.a)) -
-    Int(Pointer(to=s))`, which prints `0` at the pin and `-1` on the VM.
-  - Probe: `Int(Pointer(to=t[1])) - Int(Pointer(to=t[0]))` over `var t =
-    (Int(1), Int8(2), Int(3))` prints `8` at the pin and `1` on the VM,
-    since the trailing tuple index scales by its own element's size.
-  - Probe: `Int(Pointer(to=h[].b)) - Int(h)` over `h = unsafe_alloc[Pair](2)`
-    prints `8` at the pin and `4611685958297845760` on the VM: a field
-    place reached through a heap pointer root takes its own synthetic id
-    too, so its address names no byte of the heap element.
-  - Found while landing R2403 (2026-11-20).
-  - Depends on R2863 (F's re-probe: the byte engine may end it).
-  - Model: Opus, Not Planned.
-
 - [ ] **R1817 With one caller, a function over `Optional[Pointer[Int, _]]`
   prints `None` for `p.value()[]`**
 
@@ -8379,16 +8311,14 @@ retained on purpose and re-probed rather than fixed; they are listed in
     keeps its owner alive, so returning `origin_of(self)` is the fix.
   - The bundled `String.unsafe_ptr()` and `unsafe_ptr_mut()` return the
     `_get_owned_interior["bytes"]` pointer too, where upstream's return
-    `Pointer[Byte, origin_of(self)]`: a pointer whose origin is one place
-    is a single-value handle to the checker and the VM (R2212's rule), so
-    `p[1]` over `origin_of(s)` is rejected.
+    `Pointer[Byte, origin_of(self)]`.
   - Probe: `var s = String("hello"); var bytes = s.as_bytes(); f(bytes.
     unsafe_ptr(), 5)`, with `f` reading the pointer, traps with "use after
     Pointer deallocation", where the pin reads `h`. The bundled
     `_debug_assert_fail_format` passes the `String`'s own pointer instead
     (`stdlib/std/builtin/debug_assert.mojo`'s header note).
   - Found while landing R190 (2026-10-19).
-  - Depends on R177, R2212.
+  - Depends on R177.
   - Model: Fable, Not Planned.
 
 - [ ] **R178 Mojito's `for` yields the iterable's `Element` where the pin
@@ -9322,9 +9252,9 @@ retained on purpose and re-probed rather than fixed; they are listed in
     `neg_inf`, `max_finite`, and the classifiers), which spell
     `!kgen.scalar<bf16>` attributes.
   - Then move the fixture to `assets/ok` with the pin's output.
-  - The lane needs its arm in the VM's byte-view codec
-    (`encode_bytes`/`decode_bytes`, `crates/mojito-vm/src/backend/vm/views.rs`),
-    or a byte view of it stays refused.
+  - The lane needs its arm in the VM's lane reader
+    (`Dtype::has_lane`, `crates/mojito-vm/src/machine/lanes.rs`), or a
+    load of it stays refused.
   - Depends on nothing.
   - Model: Opus, Planned.
 
@@ -9342,9 +9272,9 @@ retained on purpose and re-probed rather than fixed; they are listed in
   - `ct::wrap_lane` already masks the three widths, and
     `integer_dtype_bits` answers them.
   - Probe: bool width 2 fails the same way (`_uint2`).
-  - The lane needs its arm in the VM's byte-view codec
-    (`encode_bytes`/`decode_bytes`, `crates/mojito-vm/src/backend/vm/views.rs`),
-    or a byte view of it stays refused.
+  - The lane needs its arm in the VM's lane reader
+    (`Dtype::has_lane`, `crates/mojito-vm/src/machine/lanes.rs`), or a
+    load of it stays refused.
   - Depends on nothing.
   - Model: Opus, Planned.
 
@@ -9353,8 +9283,8 @@ retained on purpose and re-probed rather than fixed; they are listed in
 
   `print(SIMD[DType.uint128, 1](7))` prints `7` at the pin, while Mojito
   reports "unsupported SIMD lanes of DType.uint128".
-  - Cause: an integer lane is an `i128` (`CtLane::Int`, the VM's
-    `SimdLanes::Int`), which holds every `int128` but not a `uint128` above
+  - Cause: an integer lane is an `i128` (`CtLane::Int`, and
+    `mojito_types::mlir::Lane`), which holds every `int128` but not a `uint128` above
     `i128::MAX`, and `mlir::binary_lane`'s wrapping relies on the lane being
     wider than 64 bits.
   - `Dtype::has_lane` admits neither. `lane_layout` (16/16) and
@@ -9362,9 +9292,9 @@ retained on purpose and re-probed rather than fixed; they are listed in
   - Probe: `SIMD[DType.bool, 128](fill=True).reduce_bit_count()` prints
     `128` at the pin.
   - Probe: `var x: UInt128 = 7` is refused the same way.
-  - The lane needs its arm in the VM's byte-view codec
-    (`encode_bytes`/`decode_bytes`, `crates/mojito-vm/src/backend/vm/views.rs`),
-    or a byte view of it stays refused.
+  - The lane needs its arm in the VM's lane reader
+    (`Dtype::has_lane`, `crates/mojito-vm/src/machine/lanes.rs`), or a
+    load of it stays refused.
   - Depends on nothing.
   - Model: Fable, Planned.
 
@@ -9378,9 +9308,9 @@ retained on purpose and re-probed rather than fixed; they are listed in
     in Pliron's constants.
   - Probe: `SIMD[DType.bool, 256](fill=True).reduce_bit_count()` prints
     `256` at the pin.
-  - The lane needs its arm in the VM's byte-view codec
-    (`encode_bytes`/`decode_bytes`, `crates/mojito-vm/src/backend/vm/views.rs`),
-    or a byte view of it stays refused.
+  - The lane needs its arm in the VM's lane reader
+    (`Dtype::has_lane`, `crates/mojito-vm/src/machine/lanes.rs`), or a
+    load of it stays refused.
   - Depends on R2221.
   - Model: Opus, Planned.
 
@@ -9398,9 +9328,9 @@ retained on purpose and re-probed rather than fixed; they are listed in
     message, which Mojito's guard reports before.
   - Restore `std/utils/numerics.mojo`'s `float8_*` and `float4_e2m1fn`
     arms with their `!kgen.scalar<f8…>` attributes.
-  - The lane needs its arm in the VM's byte-view codec
-    (`encode_bytes`/`decode_bytes`, `crates/mojito-vm/src/backend/vm/views.rs`),
-    or a byte view of it stays refused.
+  - The lane needs its arm in the VM's lane reader
+    (`Dtype::has_lane`, `crates/mojito-vm/src/machine/lanes.rs`), or a
+    load of it stays refused.
   - Depends on R2219, R2224.
   - Model: Fable, Planned.
 
@@ -9579,40 +9509,22 @@ new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
-F's remaining slices, R2862–R2864, grow the byte-addressed VM engine
-(`--backend=vm-bytes`, F1 to F7 landed) beside the current one and cut
-over to it, one entry per slice of [`docs/vm-memory-plan.md`](vm-memory-plan.md).
+F's remaining slices, R2863–R2864, close what the cut-over to the
+byte-addressed VM (F1 to F8 landed) ends, one entry per slice of
+[`docs/vm-memory-plan.md`](vm-memory-plan.md).
 
-
-- [ ] **R2862 F8: The VM still runs on the dynamically typed `Value`**
-
-  F8 of [`docs/vm-memory-plan.md`](vm-memory-plan.md), the cut-over.
-  - The byte engine becomes `VmBackend`, and `--backend=vm-bytes` goes,
-    with the elaborator's per-thread engine choice
-    (`backend::compile_time_backend`).
-  - Delete `Value`, `SimdLanes`, `RefProjection`, the old engine's
-    `backend/vm/` modules, and `crossing.rs`'s `Value` forms.
-  - Tests that asserted on a `Value` read the frozen `CtValue`.
-  - Update `docs/architecture.md` Stage 8, `docs/native-abi.md`,
-    `docs/symbol-map.md`, `docs/features.md`, and `redesign.md`.
-  - Gate: every sweep mismatch left is one where the engine matches native
-    and the pin. A wall-time regression over 25% files a performance entry
-    that lands first.
-  - Probe: `assets/runtime_error/simd_element_list_too_few.mojo`'s
-    `# expect:` and its parity row's `vm-category` name the VM's dangling
-    pointer; the engine reports the uninitialized read F6's note explains.
-  - Depends on R2861.
-  - Model: Opus, Not Planned.
 
 - [ ] **R2863 F9: The VM-only entries F ends are still open**
 
   Each entry below describes a misbehavior of the old value model, and
   each depends on this one so none is fixed on the old engine first.
-  - Re-probe R1682, R89, R2140, R2624, R2457, R2378, R2437, R583, R2619,
-    R2620, R241, R2212, R2613, and R2225 on the byte engine.
+  - Re-probe R1682, R89, R2140, R2624, R2457, R2378, R583, R2619, R2620,
+    R241, R2613, R2225, R1214, and R2182 on the VM.
+  - R1214's probe, respelled with `unsafe_alloc`, prints `7` as at the
+    pin, on the old VM and the new alike.
   - Delete each that no longer reproduces, and refile any remainder by
     cause.
-  - Depends on R2862.
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R2864 F10: Pliron materializes a constant by its own walk, not the
@@ -9622,7 +9534,7 @@ over to it, one entry per slice of [`docs/vm-memory-plan.md`](vm-memory-plan.md)
   - `crates/mojito-pliron/src/lower/consts.rs` stores the materializer's
     image and relocations, and `store_parameter_value`'s walk goes.
   - Acceptance: `scripts/smoke` passes natively.
-  - Depends on R2862.
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R867 A conditional's literal arm reaches its carrier
@@ -9667,13 +9579,11 @@ over to it, one entry per slice of [`docs/vm-memory-plan.md`](vm-memory-plan.md)
   upstream's `SROA` splits it**
 
   `splittable_type` refuses any struct with a `Pointer` field. A whole
-  pointer slot now reads as the pointer in the VM and the verifier
-  (`Value::PlacePointer`, `make_ref_target`), but places past a split
-  pointer slot still misbehave.
-  - Probe: `assets/ok/condition_truthiness_reads_in_place.mojo` fails "vm:
-    cannot project Field("v") through a heap pointer": the `MakeRef` heap
-    path (`vm/exec.rs`) admits only `Deref`/`Index` steps past a
-    `Value::Pointer` root.
+  pointer slot reads as the pointer in the VM and the verifier
+  (`make_ref_target`), but places past a split pointer slot misbehaved on
+  the retired `Value` VM.
+  - Probe: `assets/ok/condition_truthiness_reads_in_place.mojo` failed "vm:
+    cannot project Field("v") through a heap pointer" on that VM.
   - Probe: `assets/ok/pointer_field_deref_index.mojo` fails "MakeRef
     destination recovers permission unavailable through its source
     capability": the split root is an immutable-origin `Pointer`, so the
@@ -11043,8 +10953,8 @@ over to it, one entry per slice of [`docs/vm-memory-plan.md`](vm-memory-plan.md)
   because Mojito formats floats in Rust rather than in Mojo**
 
   Problem: upstream formats `Float64` in Mojo (Dragonbox in `format_float`),
-  while Mojito formats it in Rust: the float arm of the VM's `Display for
-  Value` and the native `mjrt_fmt_f64`.
+  while Mojito formats it in Rust: `mjrt_fmt_f64`, natively and in the
+  VM's emulation of it (`runtime::float_display`).
   - Five corpus fixtures print different text on the two compilers because
     of it (`conformance/assets-mojo-output-diffs.tsv`, family
     `float-format`).
@@ -11893,7 +11803,8 @@ over to it, one entry per slice of [`docs/vm-memory-plan.md`](vm-memory-plan.md)
     `Ts[i]()` the dependent selection, closed by the elaborator's one
     `ConstructType` arm (`mono::substitute::default_construct_parameters`).
   - Nothing waits on the VM: it runs concrete MIR only, and rejects both
-    instructions as parametric (`backend/vm/exec.rs`).
+    instructions as parametric when it loads a function
+    (`machine/load.rs`).
   - Lowering sites: `expr_call.rs`, `expr_method.rs`, and
     `type_construction.rs` in `mojito-mir`; `inline_parametric`'s
     `constructs_binder` veto goes with the form.
@@ -13586,9 +13497,8 @@ lines. The rest needs semantic extraction, not line moves.
   - `checker/traits.rs` (2,629), `mir/lower_stmt.rs` (2,595),
     `checker/inference.rs` (2,520), `checker/statements.rs` (2,471),
     `ast.rs` (2,464), `mir.rs` (2,426), `checker/type_resolution.rs`
-    (2,395), `runtime.rs` (2,235), `checker.rs` (2,232),
-    `checker/declarations.rs` (2,118),
-    `mir/text/write.rs` (2,116), `backend/vm/exec.rs` (2,085).
+    (2,395), `checker.rs` (2,232), `vm/machine/load.rs` (2,146),
+    `checker/declarations.rs` (2,118), `mir/text/write.rs` (2,116).
   - Depends on nothing. Split one of these only while touching it for
     another task.
 

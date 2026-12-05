@@ -1,4 +1,4 @@
-//! The region cursor both engines step a frame with: where a frame executes
+//! The region cursor the VM steps a frame with: where a frame executes
 //! next inside the `hlcf` and `lit.try` region ops it is in, and each region
 //! op's `interpret` and each region terminator's transfer, as upstream's
 //! interpreter moves a frame's `pc` with

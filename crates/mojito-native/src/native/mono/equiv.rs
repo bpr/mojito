@@ -388,8 +388,8 @@ pub(super) fn erase_callable_environments(ty: &mut Ty) {
     });
 }
 
-/// The referent behind any number of reference layers — the VM dereferences
-/// `Value::Ref` operands before nominal dispatch.
+/// The referent behind any number of reference layers: a reference operand
+/// dispatches on its referent's nominal type.
 pub(super) fn peel_refs(ty: &Ty) -> &Ty {
     let mut ty = ty;
     while let TyKind::Ref(reference) = ty.kind() {

@@ -1,4 +1,4 @@
-//! Constants and function values on the byte engine, decoded when a
+//! Constants and function values on the VM, decoded when a
 //! function loads: a `const` the lane encoder does not cover, through the
 //! shared materializer (`mojito_native_core::materialize`); the
 //! `!kgen.string` reads; `param_list.address`; and `closure.make`.

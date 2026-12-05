@@ -370,7 +370,7 @@ built-in rule folds `range` or any other iterator around them.
   10 ms, and each stub instance's fragment about 1 ms once, of a 1.65 s run
   whose bulk is the package-body lowering a hello-world program pays as
   well (R897).
-- `VmBackend::call_concrete`'s own setup is under 4 µs of a call's 88 µs;
+- The VM call's own setup (`VmBackend::call_concrete` at the time) is under 4 µs of a call's 88 µs;
   the rest is the VM interpreting the stub bodies.
 - Reopen if a release profile shows the stub applications above a tenth of
   a range-loop program's elaboration.

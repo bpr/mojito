@@ -193,8 +193,9 @@ impl FnLowering<'_> {
     }
 
     /// Fold an exact number into one constant of the target scalar type
-    /// with the VM's exact semantics (`runtime::materialize_literal`):
-    /// integers wrap modulo 2^64, floats convert exactly.
+    /// with the materializer's exact semantics
+    /// (`mojito_native_core::materialize`): integers wrap modulo 2^64,
+    /// floats convert exactly.
     pub(super) fn materialize_exact(
         &mut self,
         ctx: &mut Context,

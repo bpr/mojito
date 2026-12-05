@@ -75,7 +75,6 @@ pub use origin::{
 };
 pub use parser::{ParseReport, Parser};
 pub use runtime::RuntimeError;
-pub use runtime::Value;
 pub use token::{SourceSpan, SyntaxId, Token};
 pub use types::{ParamDecl, Ty, TyArg, TyKind};
 

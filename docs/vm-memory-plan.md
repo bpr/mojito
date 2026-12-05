@@ -1,8 +1,8 @@
 # The VM Interprets Concrete MIR Over Byte-Addressed Memory: Staged Plan
 
 **Status:** plan recorded 2026-12-05 at `f5c4873b6`. F1 (R2855), F2
-(R2856), F3 (R2857), F4 (R2858), F5 (R2859), F6 (R2860), and F7
-(R2861) have landed; F8 is next.
+(R2856), F3 (R2857), F4 (R2858), F5 (R2859), F6 (R2860), F7 (R2861),
+and the cut-over, F8 (R2862), have landed; F9 and F10 remain.
 The tasks are on [`docs/roadmap.md`](roadmap.md)'s `mojo-shape` track,
 one entry per slice below (R2855–R2864), chained by their Depends bullets.
 R2865 (`pmir`) plans the MIR memory-op lowering this plan leaves out. This
@@ -182,17 +182,17 @@ written in full.
 
 ## Slices
 
-The engine is built in `crates/mojito-vm/src/machine/`, beside the current
-VM, and is selected by a temporary `--backend=vm-bytes` (`BackendKind`).
-Until the cut-over (F8):
+The engine was built in `crates/mojito-vm/src/machine/`, beside the
+`Value` VM, and selected by a temporary `--backend=vm-bytes`
+(`BackendKind`). Until the cut-over (F8):
 
 - the current VM is the oracle;
 - there is no bridge code between the two engines;
 - an op the engine does not run yet is
   `RuntimeError::Unsupported("vm-bytes: <op>")`.
 
-Each slice's acceptance is a count from `scripts/sweep-vm-bytes`, recorded
-in its landed note.
+Each slice's acceptance was a count from `scripts/sweep-vm-bytes`
+(deleted with the old VM at F8), recorded in its landed note.
 
 ### F1. Engine skeleton and the differential sweep (R2855)
 
@@ -672,6 +672,47 @@ in its landed note.
   and the pin, recorded in F1–F7's landed notes. If total wall time
   regresses by more than 25%, a performance entry is filed and lands
   before the cut-over.
+
+**Landed (R2862, 2026-12-05).**
+
+- The engine is `VmBackend` (`crates/mojito-vm/src/machine/`), the one
+  VM for programs and compile-time applications alike.
+  `BackendKind::VmBytes`, `backend::compile_time_backend`, the `Value`
+  interpreter's `backend/vm/` modules, `Value`, `SimdLanes`,
+  `RefProjection`, and `crossing.rs`'s `Value` forms are deleted, with
+  `scripts/sweep-vm-bytes`.
+- What the old VM gave beyond running a program moved onto the engine:
+  - `Backend::bindings` freezes the snippet `__toplevel__` frame's named
+    slots (`freeze_bindings`), so evaluator tests read `CtValue`s;
+  - the lifecycle log traces an error slot's store and an `except`'s
+    catch (`load::Trace`);
+  - a test's standard input override feeds fd 0 (`Host::set_input`).
+- Three rules changed, each found by snippet-mode tests the corpus never
+  reached:
+  - a reference operand at a by-value parameter of another size, or a
+    `!lit.ref` register at a non-reference, non-address parameter, passes
+    its referent's bytes, as `lower-arg-conventions` loads it natively
+    (`Operand::Referent`);
+  - only a one-lane or address load is checked: a vector's load carries
+    its undefined lanes as poison, as LLVM's `load` does, so an `out self`
+    initializer can insert its lanes one at a time;
+  - `simd.insert` defines only the lane it writes, and padding past a
+    vector's lanes (a packed `bool` vector's) never poisons it.
+- Gate: a release differential of the old VM against the new over all
+  2118 runnable fixtures. Old 1946 s, new 1870 s, so no performance entry.
+  The differences are:
+  - `parameter_value_consuming_receiver.mojo` and
+    `simd_element_list_too_few.mojo`, F6's, where the engine matches
+    native and the pin. The latter's `# expect:` and `vm-category` now
+    name the uninitialized read;
+  - three pointer-lifetime traps that lose the old VM's
+    `ReadRef rN received …:` prefix;
+  - `pointer_to_place_offset_traps.mojo`, which no longer traps. It is
+    replaced by `assets/ok/pointer_to_place_offset_steps.mojo`, which
+    prints the pin's output: a pointer to one local steps by its
+    pointee's size, and a field's address is its root's plus its layout
+    offset. That closes R2212 and R2437. R2437's tuple-element probe is
+    wrong at the pin, which prints `-1`, not `8`.
 
 ### F9. Close what F ends (R2863)
 

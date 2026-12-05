@@ -110,28 +110,6 @@ scripts/check-stdlib-names --update        # rewrite it after a drop
 scripts/check-stdlib-names --list [FILE]   # every counted site
 ```
 
-### Byte-engine sweep
-
-`scripts/sweep-vm-bytes` runs every fixture of the runnable outcome folders
-(`ok`, `runtime_error`, `ownership_ok`, `origin_ok`, and their
-`extensions/` counterparts) with `mojito run` on the VM and on the byte
-engine (`--backend=vm-bytes`, `docs/vm-memory-plan.md`), using a release
-binary, and compares standard output, standard error, and exit status. The
-VM prefixes a trap under a reference read with its own reference handle
-(`vm: ReadRef rN received …: `), which the engine has no counterpart of, so
-the comparison drops that prefix. It takes about four minutes. Progress is one line of match, mismatch,
-unsupported (the byte engine refused an op), and oracle-fails (the VM
-itself fails an `_ok` fixture) counts and each engine's wall time; the mismatch list, a
-histogram of the byte engine's refusals by op, and every fixture's result
-go under `target/probes/vm-bytes-sweep/`. Each slice of the plan records
-its counts.
-
-```sh
-scripts/sweep-vm-bytes                  # build the release binary, then sweep
-scripts/sweep-vm-bytes --no-build       # use target/release/mojito as built
-scripts/sweep-vm-bytes --filter list    # only fixtures whose path contains `list`
-```
-
 ## CLI Usage
 
 Run a compiler stage over a file:
