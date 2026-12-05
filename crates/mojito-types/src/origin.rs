@@ -1158,19 +1158,19 @@ impl Mutability {
         match self {
             Self::Mutable => context.value_argument(crate::ct::CtValue::Bool(true)),
             Self::Immutable => context.value_argument(crate::ct::CtValue::Bool(false)),
-            Self::Param(binder) => context.decl_ref(
-                binder.id.clone(),
-                &binder.name,
-                crate::param_expr::MetaTy::value(crate::types::Ty::bool()),
-            ),
+            Self::Param(binder) => binder.mutability_read(),
         }
     }
 
     /// The mutability a `mut` argument says ([`Mutability::mut_argument`]):
-    /// a closed `Bool`, or the read of the binder that decides it. `None`
-    /// for any other expression.
+    /// a closed `Bool`, or the read of the binder that decides it, a raw
+    /// `x_is_mut`'s storage read as the `Bool` it creates. `None` for any
+    /// other expression.
     #[must_use]
     pub fn of_mut_argument(argument: &crate::param_expr::ParamExpr) -> Option<Self> {
+        let argument = &crate::param_expr::ParamContext::detached()
+            .bool_at(argument, &crate::param_expr::MetaTy::bool())
+            .ok()?;
         match argument.as_constant() {
             Some(crate::ct::CtValue::Bool(mutable)) => Some(Self::of(*mutable)),
             Some(_) => None,

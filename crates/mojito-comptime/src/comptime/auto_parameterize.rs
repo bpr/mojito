@@ -56,9 +56,10 @@ use super::*;
 ///
 /// A `ref` argument whose clause names no origin (`ref x`, `ref[_] x`,
 /// `ref[AddressSpace.GENERIC] x`, `ref self`) declares the infer-only pair
-/// `$x_is_mut: Bool` and `$x_is_origin: Origin[mut=$x_is_mut]` beside its
-/// type's binders, and its clause names `$x_is_origin`, as upstream's
-/// `addImplicitTypeParams` declares `x_is_mut` and `x_is_origin`.
+/// `` $x_is_mut: __mlir_type.`!kgen.scalar<bool>` `` and `` $x_is_origin:
+/// __mlir_type[`!lit.origin<`, $x_is_mut, `>`] `` beside its type's
+/// binders, and its clause names `$x_is_origin`, as upstream's
+/// `addImplicitTypeParams` declares the raw `x_is_mut` and `x_is_origin`.
 pub(super) fn parameterize_unbound_arguments(
     program: &mut [Stmt],
     installed: Option<&InstalledInterfaces>,
@@ -742,17 +743,18 @@ fn implicit_ref_pair(
         default: None,
     };
     let origin_type = mojito_ast::ast::named_subscript(
-        LangItem::Origin.linked(),
-        &[ParamArg::Named {
-            name: "mut".to_string(),
-            value: Box::new(ParamArg::Value(named(&mutability))),
-        }],
+        "__mlir_type",
+        &[
+            ParamArg::Value(named("!lit.origin<")),
+            ParamArg::Value(named(&mutability)),
+            ParamArg::Value(named(">")),
+        ],
         span,
     );
     binders.push(binder(
         &mutability,
-        vec![named(LangItem::Bool.linked())],
-        None,
+        Vec::new(),
+        Some(mlir_source_type("!kgen.scalar<bool>", span)),
     ));
     binders.push(binder(&origin, Vec::new(), origin_type));
 }

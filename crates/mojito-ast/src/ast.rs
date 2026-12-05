@@ -45,6 +45,12 @@ pub fn ref_binder_names(owner: &str) -> (String, String) {
     (format!("${owner}_is_mut"), format!("${owner}_is_origin"))
 }
 
+/// Whether `name` is the raw `!kgen.scalar<bool>` binder of a `ref`
+/// argument's [`ref_binder_names`] pair (`$x_is_mut`).
+pub fn is_ref_mutability_binder(name: &str) -> bool {
+    ref_binder_owner(name).is_some() && name.ends_with("_is_mut")
+}
+
 /// The name the pin spells the [`ref_binder_names`] binder `name` by
 /// (`x_is_mut` for `$x_is_mut`); `None` for any other name.
 pub fn ref_binder_display(name: &str) -> Option<&str> {

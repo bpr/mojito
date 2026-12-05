@@ -9662,23 +9662,6 @@ retained on purpose and re-probed rather than fixed; they are listed in
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
-- [ ] **R2812 A `ref` argument's implicit `x_is_mut` is typed `Bool`, where
-  the pin's is a raw `!kgen.scalar<bool>`**
-
-  `var f = r` over `def r(ref x: Int)` is rejected naming "parameter
-  'x_is_mut' of type 'Bool'", where the pin names "of type
-  '__mlir_type.`!kgen.scalar<bool>`'".
-  - `auto_parameterize` (`mojito-comptime`) declares the pair as
-    `$x_is_mut: Bool` and `$x_is_origin: Origin[mut=$x_is_mut]`, since a
-    parameter list cannot spell upstream's `!kgen.scalar<bool>` and
-    `!lit.origin` binders.
-  - Probe: `assets/type_error/ref_parameter_function_value.mojo` and
-    `assets/type_error/ref_receiver_method_value.mojo`, whose `# expect:`
-    lines pin the `Bool` spelling.
-  - Found while landing R2516 (2026-12-02).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 ### Mojito-Specific Shortcuts To Move Toward Mojo's Shape
 
 Track: `mojo-shape`.

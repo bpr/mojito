@@ -402,6 +402,23 @@ impl ParamContext {
         self.op(ParamOp::CastFromBuiltin, std::slice::from_ref(operand))
     }
 
+    /// `value`, a `Bool` or a `!kgen.scalar<bool>` storage, at the meta-type
+    /// `to` of either: a `Bool` at a storage is its `_mlir_value`, and a
+    /// storage at a `Bool` the `Bool` it creates (`Bool(mlir_value=s)`), as
+    /// upstream's builtin round trip between them is the identity, and a
+    /// closed one-lane `bool` vector at either is that truth. Any other
+    /// value, or one already at `to`, is itself.
+    pub fn bool_at(&self, value: &ParamExpr, to: &MetaTy) -> Result<ParamExpr, ParamError> {
+        match (BoolDomain::of(value.meta()), BoolDomain::of(to)) {
+            (Some(from), Some(to)) if from == to => Ok(value.clone()),
+            (Some(from), Some(_)) => self.build_bool_image(from, value, None),
+            (None, Some(to)) if let Some(truth) = BoolDomain::truth(value) => {
+                self.bool_constant(to, truth)
+            }
+            _ => Ok(value.clone()),
+        }
+    }
+
     /// `Int(mlir_value=operand)` over an `index`: upstream's builtin
     /// `SIMD.__init__(out self: Int, *, mlir_value: index)` folded, the
     /// `Int` created from the storage [`Self::cast_from_builtin`] gives.
@@ -3926,6 +3943,11 @@ impl ParamContext {
                 self.shift(value, 0, depth)
             };
         }
+        // A `Bool` bound to a raw `!kgen.scalar<bool>` binder (a `ref`
+        // argument's `x_is_mut`, which a call reads off an origin's `Bool`
+        // mutability) is its storage.
+        let converted = self.bool_at(value, &declared)?;
+        let value = &converted;
         let value = match (&declared, value.as_constant()) {
             // A compile-time string bound to a `StringLiteral[v]` parameter
             // is its literal, whose type carries the text the binding of
@@ -4287,10 +4309,29 @@ impl ParamExpr {
             .is_some_and(crate::types::ct_value_is_symbolic)
     }
 
-    /// The declared parameter this node references, when it is exactly one.
+    /// The declared parameter this node references, when it is exactly one:
+    /// its read, or the `Bool` a raw `!kgen.scalar<bool>` binder's storage
+    /// creates (`Bool(mlir_value=m)`, a `ref` argument's `x_is_mut` read
+    /// as an origin's `mut`), the identity image upstream prints as `m`.
     pub fn as_decl_ref(&self) -> Option<&ParamRef> {
         match self.kind() {
             ParamKind::DeclRef(reference) => Some(reference),
+            ParamKind::StructValue { fields, .. }
+                if BoolDomain::of(self.meta()) == Some(BoolDomain::Bool) =>
+            {
+                match fields.as_slice() {
+                    [(name, storage)]
+                        if name == crate::ct::MLIR_VALUE_FIELD
+                            && BoolDomain::of(storage.meta()) == Some(BoolDomain::Storage) =>
+                    {
+                        match storage.kind() {
+                            ParamKind::DeclRef(reference) => Some(reference),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                }
+            }
             _ => None,
         }
     }
@@ -5355,6 +5396,28 @@ impl ParamRef {
 
     pub fn is_unbound(&self) -> bool {
         self.id.owner.starts_with(UNBOUND_BINDER_PREFIX)
+    }
+
+    /// The type of this binder where it decides an origin's mutability:
+    /// a `ref` argument's implicit `x_is_mut` is a raw
+    /// `!kgen.scalar<bool>` ([`mojito_ast::ast::is_ref_mutability_binder`]),
+    /// any other `mut=` binder a `Bool`.
+    pub fn mutability_meta(&self) -> MetaTy {
+        if mojito_ast::ast::is_ref_mutability_binder(&self.name) {
+            MetaTy::value(crate::types::kgen_simd_ty(Dtype::Bool, 1))
+        } else {
+            MetaTy::bool()
+        }
+    }
+
+    /// The `Bool` this binder decides an origin's mutability as: its read,
+    /// or the `Bool` a raw `x_is_mut`'s storage creates
+    /// (`Bool(mlir_value=x_is_mut)`), as upstream's `Origin[mut=x_is_mut]`
+    /// converts it.
+    pub fn mutability_read(&self) -> ParamExpr {
+        let context = ParamContext::detached();
+        let read = context.decl_ref(self.id.clone(), &self.name, self.mutability_meta());
+        context.bool_at(&read, &MetaTy::bool()).unwrap_or(read)
     }
 }
 

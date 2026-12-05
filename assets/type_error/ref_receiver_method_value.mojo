@@ -1,6 +1,6 @@
 # A `ref self` method declares an infer-only `self_is_mut` binder, so the
 # method read through its type leaves it unbound, as the pin names it.
-# expect: cannot use parametric function as a runtime closure: parameter 'self_is_mut' of type 'Bool' is not bound
+# expect: cannot use parametric function as a runtime closure: parameter 'self_is_mut' of type '__mlir_type.`!kgen.scalar<bool>`' is not bound
 struct S:
     var x: Int
 

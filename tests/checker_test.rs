@@ -3230,6 +3230,29 @@ fn reads_an_instance_method_through_its_type_as_a_function_taking_the_receiver()
 }
 
 #[test]
+fn types_a_ref_arguments_implicit_mutability_as_raw_storage() {
+    // Upstream's implicit `x_is_mut` is a raw `!kgen.scalar<bool>`, which
+    // the unbound-binder rejection names.
+    let unbound = err_std("def r(ref x: Int):\n    print(x)\n\ndef main():\n    var f = r\n");
+    assert!(
+        unbound
+            .to_string()
+            .contains("parameter 'x_is_mut' of type '__mlir_type.`!kgen.scalar<bool>`'"),
+        "got {unbound}"
+    );
+    // The same pair spelled in source is refused: only the implicit binder
+    // is read as a raw mutability.
+    let spelled = err_std(
+        "def r[m: __mlir_type.`!kgen.scalar<bool>`, o: __mlir_type[`!lit.origin<`, m, `>`], \
+         //](ref[o] x: Int):\n    print(x)\n\ndef main():\n    var y = 1\n    r(y)\n",
+    );
+    assert!(
+        matches!(&spelled, TypeError::Unsupported(message) if message.contains("raw `!kgen.scalar<bool>`")),
+        "got {spelled:?}"
+    );
+}
+
+#[test]
 fn enforces_raises_effect_at_instance_and_static_method_calls() {
     let declarations = "@fieldwise_init\nstruct Bomb:\n    var code: Int\n    def explode(self) raises -> Int:\n        raise \"boom\"\n    @staticmethod\n    def static_explode() raises -> Int:\n        raise \"boom\"\n";
     assert!(matches!(

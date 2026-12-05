@@ -11034,13 +11034,7 @@ fn origin_binder_ty(
     mutability: &OriginMutability,
     lit: bool,
 ) -> Ty {
-    let binder_mut = |binder: &ParamRef| {
-        ParamContext::detached().decl_ref(
-            binder.id.clone(),
-            &binder.name,
-            MetaTy::value(Ty::bool()),
-        )
-    };
+    let binder_mut = ParamRef::mutability_read;
     match (mutability, lit) {
         (OriginMutability::Set, _) => TyKind::LitOriginSet.into(),
         (OriginMutability::Fixed(fixed), true) => {

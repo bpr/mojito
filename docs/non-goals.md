@@ -324,6 +324,14 @@ spelling that runs, given beside it.
   library or the corpus declares one. Spell the base as a concrete struct,
   whose member application binds every parameter from its bracket
   (`member_application`).
+- A raw `!kgen.scalar<bool>` binder declared in source as an origin's
+  mutability, the spelling of a bare `ref` argument's implicit pair
+  (``def r[m: __mlir_type.`!kgen.scalar<bool>`, o: __mlir_type[`!lit.origin<`,
+  m, `>`], //](ref[o] x: Int)``), is "unsupported feature". A
+  `Mutability::Param` names its binder without the binder's type, and only
+  the implicit `x_is_mut` is known to be raw
+  (`ast::is_ref_mutability_binder`, R2812). Spell `ref x`, or `[m: Bool,
+  //, o: Origin[mut=m]](ref[o] x: Int)`.
 - Reopen a shape when a library or user program the corpus needs
   spells it, and only then. Its fix must not reach any other shape.
 

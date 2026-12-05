@@ -2088,16 +2088,44 @@ impl Checker {
         SimdWidth::of_length(&self.param_context, length).map_err(param_error)
     }
 
-    /// The `i1` mutability operand of a `!lit.origin`, a `Bool`'s
-    /// `_mlir_value` (`mut._mlir_value`, `True._mlir_value`), as upstream's
-    /// `_lit_origin_type_of_mut` spells it.
+    /// The `!kgen.scalar<bool>` mutability operand of a `!lit.origin`, a
+    /// `Bool`'s `_mlir_value` (`mut._mlir_value`, `True._mlir_value`), as
+    /// upstream's `_lit_origin_type_of_mut` spells it, a closed storage, or
+    /// a `ref` argument's implicit raw `x_is_mut`, as its `x_is_origin`
+    /// names it. The slot holds the `Bool` the storage creates.
     pub(in crate::checker) fn mlir_bool_operand(
         &self,
         arg: &mojito_ast::ast::ParamArg,
     ) -> Result<mojito_types::types::LitOriginMut, TypeError> {
         let not_bool = || mlir_operand_mismatch("i1", ScalarKind::Bool.name());
-        let operand = mojito_types::types::mlir_value_operand(arg).ok_or_else(not_bool)?;
-        let mutability = self.slot_value(&operand)?;
+        let mutability = if let Some(operand) = mojito_types::types::mlir_value_operand(arg) {
+            self.slot_value(&operand)?
+        } else {
+            let storage = self.slot_value(arg)?;
+            if storage.meta().as_value()
+                != Some(&mojito_types::types::kgen_simd_ty(
+                    mojito_ast::ast::Dtype::Bool,
+                    1,
+                ))
+            {
+                return Err(not_bool());
+            }
+            // Only a `ref` argument's implicit `x_is_mut` is read as a raw
+            // mutability (`ParamRef::mutability_meta`).
+            if storage.as_constant().is_none()
+                && !storage
+                    .as_decl_ref()
+                    .is_some_and(|binder| mojito_ast::ast::is_ref_mutability_binder(&binder.name))
+            {
+                return Err(TypeError::Unsupported(format!(
+                    "a raw `!kgen.scalar<bool>` parameter as an origin's mutability \
+                     ('{storage}'); declare it 'Bool'"
+                )));
+            }
+            self.param_context
+                .scalar_from_storage(&storage)
+                .map_err(param_error)?
+        };
         mojito_types::types::LitOriginMut::of(mutability).map_err(|_| not_bool())
     }
 

@@ -591,9 +591,10 @@ impl Specializer<'_> {
                         },
                         None => argument.clone(),
                     };
-                    bind_value(&decl.binder(), &closed, bindings).map_err(|e| {
-                        self.error(Some(owner), format!("monomorphizing `{target}`: {e}"))
-                    })?;
+                    bind_value(&decl.binder(), &declared_argument(decl, &closed), bindings)
+                        .map_err(|e| {
+                            self.error(Some(owner), format!("monomorphizing `{target}`: {e}"))
+                        })?;
                 }
                 // A type pack's solution is the element list the checker
                 // recorded, bound whole.

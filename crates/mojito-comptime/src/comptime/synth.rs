@@ -683,7 +683,7 @@ impl mojito_ast::visit::MutVisitor for KgenTypeFold<'_> {
                     .value_type
                     .as_ref()
                     .map_or(self.span, |annotation| annotation.span);
-                parameter.value_type = Some(kgen_string_source_type(span));
+                parameter.value_type = Some(mlir_source_type("!kgen.string", span));
                 parameter.bounds = Vec::new();
             }
             _ => {}

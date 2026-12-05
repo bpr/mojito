@@ -6745,16 +6745,30 @@ capability into a reference result, but the body cannot assume write access.
 Writing requires an explicit `ref[origin]` whose `Origin` is mutable (or the
 ordinary `mut` convention). Call solving rejects any attempt to pass an
 immutable reference to that mutable contract, so capability cannot be escalated.
-That parametric mutability is upstream's implicit `x_is_mut` and `x_is_origin:
-Origin[mut=x_is_mut]` pair, and Mojito declares it as upstream's
+That parametric mutability is upstream's implicit raw pair ``x_is_mut:
+__mlir_type.`!kgen.scalar<bool>` `` and ``x_is_origin: __mlir_type[`!lit.origin<`,
+x_is_mut, `>`]``, and Mojito declares it as upstream's
 `addImplicitTypeParams` does: `auto_parameterize` (`mojito-comptime`) gives
 every `ref` argument whose clause names no origin (`ref x`, `ref[_] x`,
 `ref[AddressSpace.GENERIC] x`, `ref self`) the infer-only binders
-`$x_is_mut` and `$x_is_origin` (`ast::ref_binder_names`), after the
+`$x_is_mut` and `$x_is_origin` (`ast::ref_binder_names`) at those types, after the
 declaration's own infer-only binders in argument order, and rewrites its
 clause to name `$x_is_origin`, so the check sees a declared `ref[o]` and a
 diagnostic names the binder as the pin does (`x_is_mut`,
-`ast::ref_binder_display`). A function type's `def(ref x: T)` keeps an
+`ast::ref_binder_display`). The raw `x_is_mut` decides an origin's
+mutability as the `Bool` its storage creates, `Bool(mlir_value=x_is_mut)`
+(`ParamRef::mutability_read`, `Mutability::mut_argument`), which
+`ParamExpr::as_decl_ref` reads back as the binder and the pin prints as
+`x_is_mut` (`Origin[mut=x_is_mut]`). A call records the binder's argument
+at its declared type, the storage of the mutability it solved
+(`Checker::origin_mutability_slot`, `call_mutability_slot`), a
+substitution converts a `Bool` bound to it and a storage read in a `Bool`
+slot (`ParamContext::bool_at` in `bound_value`), and the elaborator keys
+an instance by the storage (`mono::unify::declared_argument`,
+`bound_argument`). Only the implicit binder is read as storage
+(`ast::is_ref_mutability_binder`): `Mutability::Param` names a binder
+without its type, so a raw binder declared in source as an origin's
+mutability is rejected (`docs/non-goals.md`). A function type's `def(ref x: T)` keeps an
 inferred clause. The overload rank leaves the pair out (R2518). A
 heterogeneous `read` collector's
 `VariadicPack[origin=args, ...]` type carries the callable's implicit pack

@@ -543,15 +543,19 @@ impl Checker {
     /// is unsolved ([`TyArg::unsolved`]), upstream's `?`, following its
     /// origin as `Origin::Unbound` and `Origin::Param` do; a `mut=` binder
     /// in scope (`o: Origin[mut=m]`) decides it as its read, which the
-    /// instance holds, as upstream's does.
+    /// instance holds, as upstream's does. The value is at `decl`'s type,
+    /// a raw `!kgen.scalar<bool>` binder's (a `ref` argument's `x_is_mut`)
+    /// the storage of the `Bool` mutability.
     pub(in crate::checker) fn origin_mutability_slot(
         &self,
         decl: &ParamDecl,
         origin: &Origin,
         bound: Option<&Mutability>,
     ) -> ParamExpr {
+        let meta = decl.binder_meta();
         self.slot_mutability(origin, bound)
-            .unwrap_or_else(|| self.param_context.unsolved(decl.binder_meta()))
+            .and_then(|slot| self.param_context.bool_at(&slot, &meta).ok())
+            .unwrap_or_else(|| self.param_context.unsolved(meta))
     }
 
     /// [`Self::origin_mutability_slot`]'s value where the origin, `bound`,
@@ -565,10 +569,17 @@ impl Checker {
         Some(match self.decided_slot_mutability(origin, bound) {
             Some(Mutability::Mutable) => context.value_argument(CtValue::Bool(true)),
             Some(Mutability::Immutable) => context.value_argument(CtValue::Bool(false)),
+            // A raw `!kgen.scalar<bool>` binder (a `ref` argument's
+            // `x_is_mut`) decides it as the `Bool` its storage creates.
             Some(Mutability::Param(binder))
                 if let Some(read) = self.mutability_binder_read(&binder) =>
             {
-                context.argument_node(read)
+                let read = context.argument_node(read);
+                if read.meta().as_value().is_some_and(|ty| ty.kind().is_bool()) {
+                    read
+                } else {
+                    context.scalar_from_storage(&read).ok()?
+                }
             }
             Some(Mutability::Param(_)) | None => {
                 context.argument_node(origin.symbolic_cast_mutability()?.clone())
@@ -1373,14 +1384,17 @@ impl Checker {
         origin: &Origin,
         bound: Option<&Mutability>,
     ) -> ParamExpr {
-        match self.slot_mutability(origin, bound) {
+        let meta = decl.binder_meta();
+        let value = match self.slot_mutability(origin, bound) {
             None if let Some(mutability @ Mutability::Param(_)) =
                 self.decided_slot_mutability(origin, bound) =>
             {
                 mutability.mut_argument()
             }
-            value => value.unwrap_or_else(|| self.param_context.unsolved(decl.binder_meta())),
-        }
+            Some(value) => value,
+            None => return self.param_context.unsolved(meta),
+        };
+        self.param_context.bool_at(&value, &meta).unwrap_or(value)
     }
 
     /// Bind the struct binders one declared parameter or field type names

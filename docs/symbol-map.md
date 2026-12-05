@@ -2854,8 +2854,12 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   A `ref` argument whose clause names no origin (`ref x`, `ref[_] x`, an
   address-space-only clause, `ref self`, read off `Method::self_origin` and
   `TraitMethod::self_origin` through `Receiver`) gains upstream's implicit
-  `$x_is_mut: Bool` and `$x_is_origin: Origin[mut=$x_is_mut]` beside its
-  type's binders (`implicit_ref_pair`, `mojito_ast::ast::ref_binder_names`;
+  ``$x_is_mut: __mlir_type.`!kgen.scalar<bool>` `` and ``$x_is_origin:
+  __mlir_type[`!lit.origin<`, $x_is_mut, `>`]`` beside its type's binders
+  (`implicit_ref_pair`, `mojito_ast::ast::ref_binder_names`;
+  `is_ref_mutability_binder` tells the raw `$x_is_mut` apart, whose
+  `Bool` read `ParamRef::mutability_read` builds and
+  `ParamContext::bool_at` converts to and from;
   `ref_binder_display` gives the pin's `x_is_mut` spelling, which
   `ParamDecl::first_unbound` and the method overload rank read, and
   `ref_binder_owner` the argument a mismatch prints the origin of), and its

@@ -3870,6 +3870,11 @@ impl Checker {
             closed @ CtValue::FuncSymbol(_) => {
                 self.param_context.constant_as(closed.clone(), ty).ok()
             }
+            // A lane attribute is a value of the `!kgen.simd` storage it
+            // types (a `ref` argument's `x_is_mut`).
+            closed @ CtValue::Simd { .. } if matches!(ty.kind(), TyKind::KgenSimd { .. }) => {
+                self.param_context.constant_as(closed.clone(), ty).ok()
+            }
             closed => closed
                 .clone()
                 .materialize_as(ty)

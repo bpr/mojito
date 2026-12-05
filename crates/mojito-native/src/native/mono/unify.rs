@@ -55,7 +55,11 @@ pub(super) fn bound_argument(
         ParamDecl::Value { .. } => bindings
             .values
             .get(&decl.binder())
-            .cloned()
+            .map(|value| {
+                ParamContext::detached()
+                    .bool_at(value, &decl.binder_meta())
+                    .unwrap_or_else(|_| value.clone())
+            })
             .or_else(|| decl.pack_value().and_then(value_binding))
             .map(InstanceArg::Value),
         ParamDecl::Origin { .. } => None,
@@ -429,7 +433,7 @@ pub(super) fn bind_ty_args(
             }
             (ParamDecl::Type { .. }, TyArg::Ty(ty)) => bind_type(&decl.binder(), ty, bindings)?,
             (ParamDecl::Value { .. }, arg) if arg.is_value() => {
-                bind_value(&decl.binder(), arg, bindings)?;
+                bind_value(&decl.binder(), &declared_argument(decl, arg), bindings)?;
             }
             (_, TyArg::Origin(..)) => {}
             _ => {
@@ -486,6 +490,21 @@ pub(super) fn bind_type(binder: &ParamRef, ty: &Ty, bindings: &mut Bindings) -> 
         .entry(binder.clone())
         .or_insert_with(|| materialize_nested_literals(&canonicalize_callable(ty)));
     Ok(())
+}
+
+/// The value argument `argument` at the type the value binder `decl`
+/// declares: a `Bool` bound to a raw `!kgen.scalar<bool>` binder (a `ref`
+/// argument's `x_is_mut`) is its storage ([`ParamContext::bool_at`]), so
+/// every call keys the instance alike.
+pub(super) fn declared_argument(decl: &ParamDecl, argument: &TyArg) -> TyArg {
+    argument
+        .as_expr()
+        .and_then(|value| {
+            ParamContext::detached()
+                .bool_at(value, &decl.binder_meta())
+                .ok()
+        })
+        .map_or_else(|| argument.clone(), TyArg::expr)
 }
 
 /// Bind the value binder `binder` to the value argument `value`, unless

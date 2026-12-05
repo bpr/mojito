@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A bare `ref` argument's implicit binders now have the pin's raw types,
+  ``x_is_mut: __mlir_type.`!kgen.scalar<bool>` `` and ``x_is_origin:
+  __mlir_type[`!lit.origin<`, x_is_mut, `>`]``, where `x_is_mut` was a
+  `Bool`. `var f = r` over `def r(ref x: Int)` is rejected naming
+  "parameter 'x_is_mut' of type '__mlir_type.`!kgen.scalar<bool>`'", as at
+  the pin. An origin's `mut=` slot reads the binder as the `Bool` its
+  storage creates, still printed `Origin[mut=x_is_mut]`. A `!lit.origin`
+  type now takes a closed `!kgen.scalar<bool>` operand as well as a
+  `Bool`'s `_mlir_value`, and a raw binder declared in source as an
+  origin's mutability is rejected as unsupported (R2812).
 - A call through a declared `ref[o]` argument now binds the callee's
   `origin_of(self)`, and a signature reads `origin_of(x)` of such an
   argument, as upstream's `origin_of(o)`, which an abstract associated

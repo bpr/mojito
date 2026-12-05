@@ -371,16 +371,16 @@ fn value_param_scalar_type(name: &str) -> Option<Ty> {
         .or_else(|| (name == LangItem::DType.linked()).then(Ty::dtype))
 }
 
-/// The source spelling of upstream's `!kgen.string` type,
-/// `` __mlir_type.`!kgen.string` ``, at `span`.
-fn kgen_string_source_type(span: mojito_common::token::Span) -> Expr {
+/// The source spelling of the MLIR type `mnemonic`,
+/// `` __mlir_type.`!kgen.string` `` for `!kgen.string`, at `span`.
+fn mlir_source_type(mnemonic: &str, span: mojito_common::token::Span) -> Expr {
     Expr::new(
         ExprKind::Member {
             object: Box::new(Expr::new(
                 ExprKind::Identifier("__mlir_type".to_string()),
                 span,
             )),
-            field: "!kgen.string".to_string(),
+            field: mnemonic.to_string(),
         },
         span,
     )

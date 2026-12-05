@@ -936,7 +936,15 @@ fn closed_mutability_arguments(name: &str, original: &[TyArg], bindings: &Bindin
                 return Some(TyArg::value(CtValue::Bool(mutable)));
             }
             match (argument.as_decl_ref(), argument.as_residual()) {
-                (Some(binder), _) => bindings.values.get(binder).cloned().map(TyArg::expr),
+                // A raw `x_is_mut`'s binding fills the `Bool` slot as the
+                // `Bool` it creates.
+                (Some(binder), Some(read)) => bindings.values.get(binder).map(|binding| {
+                    TyArg::expr(
+                        ParamContext::detached()
+                            .bool_at(binding, read.meta())
+                            .unwrap_or_else(|_| binding.clone()),
+                    )
+                }),
                 (_, Some(expr)) => closed_argument(expr, bindings).ok().map(TyArg::expr),
                 _ => None,
             }
