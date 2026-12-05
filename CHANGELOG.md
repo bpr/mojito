@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- An expression the check compiled to a parameter constant (`h(n)`, a
+  folded `SIMD[...](...)` construction, `Origin[false]()`) is no longer
+  also recorded as a lifted application of the same value, so the seal no
+  longer stacks a lifted constant over a constant and MIR no longer lifts
+  a function that returns the inner constant, as upstream emits the one
+  constant. Program output is unchanged; the `emit-mir` sweep loses only
+  those functions (R2827).
 - MIR now reads a lifted compile-time expression's parameter constant as
   its value wherever an ordinary operand takes it (a run-time argument,
   an operator operand, a display element, a receiver, an `IfExpr` arm), as

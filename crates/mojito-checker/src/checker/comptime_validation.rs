@@ -4131,7 +4131,13 @@ impl Checker {
     /// seal makes the outermost parameter constant over the expression's
     /// own op and implicit operations, as upstream's `kgen.param.constant`
     /// of a `#pop.apply` ([`mojito_checked::checked::CheckedOp::ParamConstant`]'s
-    /// `lifted`).
+    /// `lifted`). An expression the check compiled to a parameter constant
+    /// of the application's type is that one constant, as upstream emits
+    /// it: a lift over it would return the constant it wraps. A module
+    /// constant's lifted function still lifts, as every read of the
+    /// constant names it, and so does an application of another type, the
+    /// value of an implicit operation over the constant (a truthiness
+    /// test's `Bool`).
     pub(super) fn record_lifted_applications(&self) {
         // A lifted application no node holds was built inside an
         // enclosing application, whose attribute already folds it.
@@ -4141,7 +4147,15 @@ impl Checker {
             .iter()
             .filter(|(span, _)| self.emitter.borrow().holds(span))
         {
-            self.record_at(span.clone()).lifted_application = Some(Box::new(application.clone()));
+            let constant = self
+                .fact(span, |facts| facts.param_constant().map(|(value, _)| value))
+                .is_some_and(|value| {
+                    value.meta() == application.meta() && !names_module_constant(application)
+                });
+            if !constant {
+                self.record_at(span.clone()).lifted_application =
+                    Some(Box::new(application.clone()));
+            }
         }
     }
 
@@ -7621,4 +7635,15 @@ fn conversion_own_arguments(
         })
         .collect::<Option<Vec<_>>>()
         .map(|pairs| pairs.into_iter().unzip())
+}
+
+/// Whether `application` applies a module constant's lifted function
+/// (`$comptime$NAME$module`), which names the constant at every read.
+fn names_module_constant(application: &ParamExpr) -> bool {
+    matches!(application.kind(),
+    mojito_types::param_expr::ParamKind::Apply { function, .. }
+        if matches!(
+            mojito_symbol::symbol::lifted_owner(function),
+            Some(mojito_symbol::symbol::LiftedOwner::Constant(_))
+        ))
 }

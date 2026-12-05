@@ -9699,22 +9699,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2827 The check lifts an expression it also compiled to a
-  parameter constant**
-
-  About 150 nodes carry both a decided `DecidedOp::ParamConstant` (a
-  parameter read) and a lifted application, so the seal stacks a lifted
-  constant over a constant and MIR lifts a thunk that returns the inner
-  constant. Upstream emits the one constant.
-  - The lever: `record_lifted_applications` skips a record whose decided
-    op is a `ParamConstant`, and the reads of that lift (a bracket
-    argument's `value_binder_node`, a binding's `denotes`) take the inner
-    value, which `binder_value` already prefers.
-  - The thunks those lifts request leave the MIR, so the `emit-mir` sweep
-    differs by those functions only.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2819 Auto-parameterization reads a package struct's parameter
   list as source syntax**
 
@@ -11478,6 +11462,13 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     while the bundled stdlib packages, and
     `assets/ok/always_inline_builtin_arithmetic_fold.mojo` and
     `simd_operator_dunder_application.mojo` keep their output.
+  - Probe: `comptime all_equal = a == SIMD[DType.int32, 4](1, 2, 3, 4)`
+    in `assets/ok/simd_comparison_dunders.mojo` is bound to its lifted
+    function, since `closed_module_constant` does not fold the call, while
+    its initializer's typing folds it to `True`. The seal stacks the lifted
+    constant over that constant, the one same-value pair R2827 left, as a
+    module constant's lifted function names it at every read. Folded on
+    demand, the constant is closed and denotes `True`.
   - Found while landing R1994 (2026-11-08).
   - Depends on R2695 (the callee is the resolved overload), R2747, and
     R2759 (a builtin fold's reads register at first demand, which folding

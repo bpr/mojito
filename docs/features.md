@@ -144,7 +144,12 @@ argument, an operator operand, a display element, a receiver, an
 `IfExpr` arm — and only the lifted function computes the expression; a
 run-time fold query, an exact-literal probe, or a rejection's explanation
 lifts nothing, so a run-time call such as `String("ab").ascii_ljust(3,
-"é")` or `Int64(four())` is never evaluated at compile time (R2826). MIR lowering
+"é")` or `Int64(four())` is never evaluated at compile time (R2826). An
+expression the check compiled to a parameter constant is that one constant,
+as upstream emits it, never also a lift of the same value, so MIR lifts no
+function returning it; a lift over a conversion of the constant (a
+truthiness test's `Bool`) and a module constant's own function remain
+(R2827). MIR lowering
 types each of those operations by its own result, as upstream types each
 op, rather than by the value it applies to (R2784), and reads its callee,
 contract, raised error, and result convention off its own op, an
