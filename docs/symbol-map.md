@@ -2070,7 +2070,9 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   intrinsic_index_dispatch, uninit_lvalue, rebound_place,
   is_fresh_temporary, …}`; a fresh temporary is a call's, a dispatched
   operator's, a by-value subscript's, or a display's or comprehension's
-  result) and
+  result; each answers the node it is asked of, an implicit operation's
+  handle its own op, and a caller that means the operand names it with
+  `Node::{core, unconverted}`) and
   the `Flatten` readers that also need the function being lowered
   (`name_spelled`, `expression_var`, `nested_info`, `aggregate_borrows`,
   `subscript_call_contract`, `call_capture_accesses`, `local_callee`).

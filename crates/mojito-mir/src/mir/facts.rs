@@ -165,8 +165,8 @@ impl<'a> Node<'a> {
 
     /// How this `^` takes its source, as the check decided it: `None` when
     /// this is no transfer, or one the check bound to a read parameter.
-    pub(super) fn transfer_verdict(self) -> Option<mojito_checked::checked::TransferVerdict> {
-        match self.core().op() {
+    pub(super) const fn transfer_verdict(self) -> Option<mojito_checked::checked::TransferVerdict> {
+        match self.op() {
             CheckedOp::Transfer { verdict, .. } => *verdict,
             _ => None,
         }
@@ -210,9 +210,17 @@ impl<'a> Node<'a> {
         self.hir.place.as_ref().map(|place| place.ty.clone())
     }
 
+    /// The error this node's own op raises: its call's, an `@implicit`
+    /// conversion's constructor's ([`ImplicitConstruct::raises`]), as
+    /// upstream's conversion is a call of its own, else its recorded
+    /// effect's.
     pub(super) fn raises(self) -> Option<Ty> {
         self.call_contract()
             .and_then(|contract| contract.raises)
+            .or_else(|| match self.implicit()? {
+                (ImplicitOp::Construct(conversion), _) => conversion.raises.clone(),
+                _ => None,
+            })
             .or_else(|| self.checked.effects.raises.clone())
     }
 
@@ -276,11 +284,11 @@ impl<'a> Node<'a> {
         }
     }
 
-    /// The callee this node's op applies, as the check selected it
-    /// ([`mojito_checked::checked::CheckedCallee`]). An implicit
-    /// operation's is its core's ([`Node::core`]).
+    /// The callee this node's own op applies, as the check selected it
+    /// ([`mojito_checked::checked::CheckedCallee`]): `None` for an implicit
+    /// operation, whose operand's callee is its core's ([`Node::core`]).
     pub(super) fn selected_callee(self) -> Option<&'a mojito_checked::checked::CheckedCallee> {
-        self.core().checked.op.callee()
+        self.checked.op.callee()
     }
 
     /// The monomorphic contract a generic callable value takes under its
@@ -290,8 +298,10 @@ impl<'a> Node<'a> {
         self.selected_callee()?.callable_contract.clone()
     }
 
+    /// The contract of the call this node's own op makes: `None` for an
+    /// implicit operation ([`Self::selected_callee`]).
     pub(super) fn call_contract(self) -> Option<mojito_checked::checked::CheckedCallContract> {
-        selected_call(&self.core().checked.op)
+        selected_call(&self.checked.op)
     }
 
     /// The accessor pair through which this subscript, a value getter's
@@ -300,7 +310,7 @@ impl<'a> Node<'a> {
     pub(super) fn subscript_write_back(
         self,
     ) -> Option<mojito_checked::checked::CheckedSubscriptWriteBack> {
-        match self.core().checked.op.subscript_lvalue()? {
+        match self.checked.op.subscript_lvalue()? {
             mojito_checked::checked::CheckedSubscriptLValue::WriteBack(plan) => Some(plan.clone()),
             mojito_checked::checked::CheckedSubscriptLValue::Store(_)
             | mojito_checked::checked::CheckedSubscriptLValue::Set { .. } => None,
@@ -310,7 +320,7 @@ impl<'a> Node<'a> {
     /// The accessor pair this subscript, a store's place, is stored through
     /// ([`mojito_checked::checked::CheckedSubscriptLValue::Store`]).
     pub(super) fn subscript_store(self) -> Option<mojito_checked::checked::CheckedSubscriptStore> {
-        match self.core().checked.op.subscript_lvalue()? {
+        match self.checked.op.subscript_lvalue()? {
             mojito_checked::checked::CheckedSubscriptLValue::Store(plan) => Some(plan.clone()),
             mojito_checked::checked::CheckedSubscriptLValue::WriteBack(_)
             | mojito_checked::checked::CheckedSubscriptLValue::Set { .. } => None,
@@ -348,7 +358,7 @@ impl<'a> Node<'a> {
     /// The places this node's reference value may point into: its interior
     /// references and its reference result's origin.
     pub(super) fn reference_places(self) -> Vec<mojito_types::origin::OriginPlace> {
-        let mut places: Vec<_> = match self.core().op() {
+        let mut places: Vec<_> = match self.op() {
             CheckedOp::Variant {
                 op: VariantOp::Project { interior, .. },
                 ..
@@ -408,12 +418,12 @@ impl<'a> Node<'a> {
         (!interiors.is_empty()).then_some((container, interiors))
     }
 
-    /// The interior generations evaluating this node makes stale
+    /// The interior generations this node's own op makes stale
     /// ([`mojito_checked::checked::EffectFacts::invalidations`]).
     pub(super) fn interior_invalidations(
         self,
     ) -> Vec<mojito_checked::checked::InteriorInvalidation> {
-        self.core().checked.effects.invalidations.clone()
+        self.checked.effects.invalidations.clone()
     }
 
     /// The owned-interior tags of this call's borrowed-view result
@@ -539,10 +549,10 @@ impl<'a> Node<'a> {
             .or_else(|| self.read_reference().cloned())
     }
 
-    /// The compile-time value this node's core reads as a run-time value
+    /// The compile-time value this node reads as a run-time value
     /// ([`CheckedOp::ParamConstant`]).
     pub(super) fn recorded_value(self) -> Option<mojito_types::param_expr::ParamExpr> {
-        match self.core().op() {
+        match self.op() {
             CheckedOp::ParamConstant { value, .. } => Some(value.clone()),
             _ => None,
         }
@@ -551,7 +561,7 @@ impl<'a> Node<'a> {
     /// The type the literal parameter value this node reads converts to at
     /// its use (`SIMD[dt, w](1) * K` of `comptime K = 3`).
     pub(super) fn param_literal_target(self) -> Option<Ty> {
-        match self.core().op() {
+        match self.op() {
             CheckedOp::ParamConstant { literal_target, .. } => literal_target.clone(),
             _ => None,
         }
@@ -570,9 +580,8 @@ impl<'a> Node<'a> {
     pub(super) fn field_ref(
         self,
     ) -> Option<(&'a mojito_checked::checked::ReflectedFieldStep, Self)> {
-        let core = self.core();
-        match core.op() {
-            CheckedOp::FieldRef { base, step } => Some((step, core.operand_of(*base)?)),
+        match self.op() {
+            CheckedOp::FieldRef { base, step } => Some((step, self.operand_of(*base)?)),
             _ => None,
         }
     }
@@ -617,7 +626,7 @@ impl<'a> Node<'a> {
     }
 
     pub(super) fn resolved_callable(self) -> Option<SymbolRef> {
-        callable_target(&self.core().checked.op)
+        callable_target(&self.checked.op)
     }
 
     /// The truthiness test this node is: the `__bool__` call it makes of
@@ -703,10 +712,19 @@ impl<'a> Node<'a> {
         (accessor && returns_element).then_some(contract)
     }
 
-    /// How this node's op returns the fresh value it produces: its core's
-    /// ([`CheckedOp::result`]).
+    /// How this node's own op returns the fresh value it produces
+    /// ([`CheckedOp::result`]): an `@implicit` conversion's constructor's
+    /// ([`ImplicitConstruct::indirect_result`]), as upstream's conversion is
+    /// a call of its own, and `None` for any other implicit operation.
     pub(super) fn result_convention(self) -> Option<ResultConvention> {
-        self.core().op().result()
+        match self.implicit() {
+            Some((ImplicitOp::Construct(conversion), _)) => Some(if conversion.indirect_result {
+                ResultConvention::Slot
+            } else {
+                ResultConvention::Direct
+            }),
+            _ => self.op().result(),
+        }
     }
 
     /// Whether this conditional expression's or `and`/`or`'s result is
@@ -745,7 +763,12 @@ impl<'a> Node<'a> {
 
     /// Whether this node's value before any implicit conversion is a fresh
     /// temporary its op returns through a slot ([`ResultConvention::Slot`]).
+    /// A `rebind` of a temporary is that temporary at its target type
+    /// ([`Self::is_fresh_temporary`]), so its operand's op answers.
     pub(super) fn unconverted_indirect_result(self) -> bool {
+        if let Some((_, operand)) = self.rebind() {
+            return operand.unconverted_indirect_result();
+        }
         self.is_fresh_temporary()
             && self.reference_result().is_none()
             && self.result_convention() == Some(ResultConvention::Slot)
@@ -1951,7 +1974,7 @@ fn borrowed_ref_arguments(
 /// arguments it lends ([`borrowed_ref_arguments`]).
 fn is_construction(node: Node<'_>) -> bool {
     borrowed_ref_arguments(node).is_some()
-        || super::callable_target(&node.core().checked.op).is_some_and(|target| {
+        || super::callable_target(&node.checked.op).is_some_and(|target| {
             mojito_symbol::symbol::split_method_symbol(&target)
                 .is_some_and(|(_, member)| member.starts_with("__init__"))
         })

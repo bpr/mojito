@@ -1028,8 +1028,10 @@ S5 landed 2026-12-03 (R2784). As built:
   upstream's `emitAndOr` tests before converting it, lowered with its own
   operations; the shared source is the expression's core
   (`expr_without_call_value_adjustments`).
-- The other facts a wrapper's handle still reads off its core are
-  `docs/roadmap.md`'s R2828.
+- The other facts a wrapper's handle read off its core answer its own
+  op since R2828 (2026-12-04): its census found two callers whose answer
+  changed, neither one's lowering, and one, the invalidation emitter,
+  that means the core and names it.
 - The `emit-mir` sweep of all 3505 corpus fixtures is byte-identical.
 
 ## Order

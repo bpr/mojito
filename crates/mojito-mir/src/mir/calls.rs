@@ -3021,15 +3021,18 @@ impl<'a> Flatten<'a> {
         canonical
     }
 
-    /// Emit checker-selected invalidations at the precise operation boundary.
-    /// `fallback` is used only for a whole-binding redefinition whose target
-    /// owner has no expression occurrence before this instruction.
+    /// Emit checker-selected invalidations at the precise operation boundary:
+    /// those of `expression`'s core ([`Node::core`]), the op whose
+    /// evaluation makes them, since an implicit operation over it makes
+    /// none of its own. `fallback` is used only for a whole-binding
+    /// redefinition whose target owner has no expression occurrence before
+    /// this instruction.
     pub(super) fn emit_interior_invalidations(
         &mut self,
         expression: Node<'a>,
         fallback: Option<VarId>,
     ) {
-        let invalidations = expression.interior_invalidations();
+        let invalidations = expression.core().interior_invalidations();
         self.emit_interior_invalidation_facts(&invalidations, &expression.location(), fallback);
     }
 

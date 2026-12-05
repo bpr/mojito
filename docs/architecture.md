@@ -3276,8 +3276,13 @@ value (`CheckedOp::callee`), `implicit_ops`,
 implicit operation by its op, and a wrapper's MIR handle answers its own
 checked type, as upstream types each op by its result (`Node::ty`); a
 consumer that means the operand's type asks for the operand
-(`Node::unconverted`, `Node::core`). The call facts a wrapper's handle
-still reads off its core are R2828's. A temporary's slot is no op MIR lowers on its own: its
+(`Node::unconverted`, `Node::core`). Its call facts are its own op's too
+(`Node::{selected_callee, call_contract, resolved_callable,
+result_convention, raises, interior_invalidations, …}`): none for an
+implicit operation but an `@implicit` conversion's raised error and
+result convention, which its `ImplicitConstruct` records, as upstream's
+conversion is a call of its own; the invalidations a value's evaluation
+makes are its core's (`Flatten::emit_interior_invalidations`). A temporary's slot is no op MIR lowers on its own: its
 consumer stores the value there, so MIR's handle of the slot's node is its
 operand's carrying the slot (`Node::new`, `Node::materialized`). An occurrence the check emitted no node or op for is an
 `InvariantViolation` naming the first one, never a placeholder in the

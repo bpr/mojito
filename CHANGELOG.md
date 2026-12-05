@@ -1319,6 +1319,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- MIR lowering now reads an implicit operation's call facts (its callee,
+  contract, result convention, raised error, subscript accessors,
+  reference places, invalidations, transfer verdict, and parameter
+  value) off the operation itself, as upstream treats a conversion as a
+  call of its own, rather than off the value it applies to. An
+  `@implicit` conversion's raised error and result convention are its
+  constructor's, and the interior invalidations a value's evaluation makes
+  are still its innermost op's. Emitted MIR and program output are
+  unchanged (R2828).
+
 - `Array` stores its elements inline in upstream's `_array:
   !pop.array<length, T>` rather than behind a heap pointer, so
   `size_of[Array[UInt8, 5]]()` is `5` and `reflect[Array[Int, 3]]` names

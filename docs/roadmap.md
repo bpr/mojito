@@ -9673,28 +9673,6 @@ new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
-- [ ] **R2828 MIR reads a wrapper's call facts off its core**
-
-  Thirteen `Node` facts in `crates/mojito-mir/src/mir/facts.rs` answer
-  for `Node::core`, not the node they are asked of, so a conversion's
-  handle reports its source's callee, contract, and result convention.
-  Upstream, a conversion is its own call, with its own contract and
-  result convention.
-  - The facts: `transfer_verdict`, `selected_callee`, `call_contract`,
-    `subscript_write_back`, `subscript_store`, `reference_places`,
-    `interior_invalidations`, `recorded_value`, `param_literal_target`,
-    `field_ref`, `resolved_callable`, `result_convention`, and
-    `is_construction`.
-  - The lever: each answers its own node, and a caller that meant the
-    operand asks for `core()` or `unconverted()` by name, as R2784 did
-    for `Node::ty`.
-  - First step: a census like R2784's (`target/probes/R2784/census.sh`,
-    an env-gated `#[track_caller]` log of each fact asked of a wrapper),
-    to find the callers that get one; the `emit-mir` sweep alone is
-    masked by register types.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2826 MIR computes a lifted expression in place where an
   ordinary operand takes it, where upstream reads its parameter constant**
 
