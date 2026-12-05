@@ -7,11 +7,13 @@
 //! reached instance's, and the concrete verifier a signature
 //! [`LlvmIntrinsic::signature_error`] refuses. A shuffle's index operand
 //! ([`LlvmIntrinsic::index_operand`]) must hold a value
-//! [`LlvmIntrinsic::index_error`] admits. The VM computes a lane by
-//! [`int_lane`], [`float_lane`], [`reduce_ints`], [`reduce_floats`],
-//! [`LlvmIntrinsic::shuffle_sources`], [`step_lanes`], [`scalef_lane`],
-//! and [`LlvmIntrinsic::table_lookup`], and the native backend calls the intrinsic, mangled by [`LlvmIntrinsic::overloads`].
+//! [`LlvmIntrinsic::index_error`] admits. Both VM engines compute a call
+//! by [`evaluate`], over [`int_lane`], [`float_lane`], [`reduce_ints`],
+//! [`reduce_floats`], [`LlvmIntrinsic::shuffle_sources`], [`step_lanes`],
+//! [`scalef_lane`], and [`LlvmIntrinsic::table_lookup`], and the native
+//! backend calls the intrinsic, mangled by [`LlvmIntrinsic::overloads`].
 
+use crate::mlir::Lane;
 use crate::types::{
     SimdDtype, SimdWidth, Ty, TyKind, canonical_simd_ty, kgen_simd_slots, storage_ty,
 };
@@ -1107,6 +1109,254 @@ pub fn reduce_floats(reduction: VectorReduction, lanes: &[f64]) -> Option<f64> {
     lanes.iter().copied().reduce(pick)
 }
 
+/// Why [`evaluate`] computes no result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IntrinsicFault {
+    /// The operands are not of the kinds the intrinsic takes.
+    Mismatch,
+    /// `llvm.trap`, which traps uncatchably.
+    Trap,
+    /// Why LLVM translation rejects the call's index operand, or a
+    /// rounding `scalef` takes no other than to nearest.
+    Rejected(String),
+}
+
+/// One vector operand or result of an intrinsic: its dtype and its lanes.
+pub type LaneVector = (Dtype, Vec<Lane>);
+
+/// The results of calling `intrinsic` over `operands`, as upstream's
+/// interpreter computes them.
+///
+/// There are none for `llvm.donothing` and `llvm.assume`, the two vectors
+/// of `vector.deinterleave2`'s literal struct, and one vector for every
+/// other intrinsic.
+/// `operands` are every operand in order, the `i1` flag
+/// ([`LlvmIntrinsic::is_flag`]) and the index operand
+/// ([`LlvmIntrinsic::index_operand`]) among them. `result` is the dtype
+/// and width of the result (of each element of a literal struct result),
+/// as LLVM translation types it, when it is a vector. An elementwise
+/// intrinsic gives its first operand's dtype, `is.fpclass` a `bool` lane
+/// per operand lane, `scalef` its masked lanes, `pshuf.b.128` and `tbl1`
+/// the table lanes their indices name, a reduction one lane, a shuffle the
+/// lanes its sources name, `llvm.stepvector` the result's lane positions,
+/// and `llvm.expect` its first operand.
+pub fn evaluate(
+    intrinsic: LlvmIntrinsic,
+    result: Option<(Dtype, usize)>,
+    operands: &[LaneVector],
+) -> Result<Vec<LaneVector>, IntrinsicFault> {
+    use IntrinsicFault::Mismatch;
+    match intrinsic {
+        LlvmIntrinsic::Donothing | LlvmIntrinsic::Assume => return Ok(Vec::new()),
+        LlvmIntrinsic::Trap => return Err(IntrinsicFault::Trap),
+        LlvmIntrinsic::Expect => return operands.first().cloned().map(|a| vec![a]).ok_or(Mismatch),
+        LlvmIntrinsic::Stepvector => {
+            let (dtype, width) = result.ok_or(Mismatch)?;
+            let lanes = step_lanes(dtype, width).into_iter().map(Lane::Int);
+            return Ok(vec![(dtype, lanes.collect())]);
+        }
+        _ => {}
+    }
+    let index_position = intrinsic.index_operand().map(|(position, _)| position);
+    let parts: Vec<&[Lane]> = operands
+        .iter()
+        .enumerate()
+        .filter(|(position, _)| !intrinsic.is_flag(*position) && index_position != Some(*position))
+        .map(|(_, (_, lanes))| lanes.as_slice())
+        .collect();
+    let (dtype, width) =
+        match operands.iter().enumerate().find(|(position, _)| {
+            !intrinsic.is_flag(*position) && index_position != Some(*position)
+        }) {
+            Some((_, (dtype, lanes))) => (*dtype, lanes.len()),
+            None => return Err(Mismatch),
+        };
+    let index = match index_position {
+        Some(position) => match operands.get(position).map(|(_, lanes)| lanes.as_slice()) {
+            Some([Lane::Int(index)]) => *index,
+            _ => return Err(Mismatch),
+        },
+        None => 0,
+    };
+    let result_width = result.map_or(width, |(_, width)| width);
+    let widths: Vec<usize> = parts.iter().map(|lanes| lanes.len()).collect();
+    if let Some(reason) = intrinsic.index_error(result_width, &widths, index) {
+        return Err(IntrinsicFault::Rejected(reason));
+    }
+    if let Some(sources) = intrinsic.shuffle_sources(result_width, &widths, index) {
+        let lanes = gather(&parts, &sources).ok_or(Mismatch)?;
+        let element = lanes.len() / intrinsic.result_elements();
+        return Ok(lanes
+            .chunks(element.max(1))
+            .map(|lanes| (dtype, lanes.to_vec()))
+            .collect());
+    }
+    if let [table, indices] = parts.as_slice()
+        && let (Some(table), Some(indices)) = (int_lanes(table), int_lanes(indices))
+        && let Some(lanes) = intrinsic.table_lookup(&table, &indices)
+    {
+        let (dtype, _) = result.ok_or(Mismatch)?;
+        return Ok(vec![(dtype, lanes.into_iter().map(Lane::Int).collect())]);
+    }
+    if intrinsic == LlvmIntrinsic::IsFpclass {
+        let test = u32::try_from(index).map_err(|_| Mismatch)?;
+        let lanes = float_lanes(parts[0]).ok_or(Mismatch)?;
+        let lanes = lanes
+            .iter()
+            .map(|lane| Lane::Bool(fpclass_lane(dtype, *lane, test)));
+        return Ok(vec![(Dtype::Bool, lanes.collect())]);
+    }
+    if intrinsic == LlvmIntrinsic::X86Avx512MaskScalefPs512 {
+        if !matches!(index, 4 | 8) {
+            return Err(IntrinsicFault::Rejected(format!(
+                "'{}' rounding {index}: only rounding to nearest is supported",
+                intrinsic.name()
+            )));
+        }
+        let [src1, src2, passthrough, mask] = parts.as_slice() else {
+            return Err(Mismatch);
+        };
+        let (Some(src1), Some(src2), Some(passthrough), Some(&[mask, ..])) = (
+            float_lanes(src1),
+            float_lanes(src2),
+            float_lanes(passthrough),
+            int_lanes(mask).as_deref(),
+        ) else {
+            return Err(Mismatch);
+        };
+        let lane = |lane: usize| {
+            let scaled = mask >> lane & 1 == 1;
+            let value = if scaled {
+                src1.get(lane)
+                    .zip(src2.get(lane))
+                    .map(|(a, b)| scalef_lane(*a, *b))
+            } else {
+                passthrough.get(lane).copied()
+            };
+            value.map(Lane::Float).ok_or(Mismatch)
+        };
+        return Ok(vec![(
+            dtype,
+            (0..width).map(lane).collect::<Result<_, _>>()?,
+        )]);
+    }
+    let first = parts[0];
+    let lanes = match (intrinsic, first.first()) {
+        (LlvmIntrinsic::VectorReduce(reduction), Some(Lane::Int(_))) => {
+            let lanes = int_lanes(first).ok_or(Mismatch)?;
+            vec![Lane::Int(
+                reduce_ints(reduction, dtype, &lanes).ok_or(Mismatch)?,
+            )]
+        }
+        (LlvmIntrinsic::VectorReduce(reduction), Some(Lane::Bool(_))) => {
+            let lanes = first
+                .iter()
+                .map(|lane| match lane {
+                    Lane::Bool(lane) => Some(i128::from(*lane)),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()
+                .ok_or(Mismatch)?;
+            vec![Lane::Bool(
+                reduce_ints(reduction, dtype, &lanes).ok_or(Mismatch)? != 0,
+            )]
+        }
+        (LlvmIntrinsic::VectorReduce(reduction), Some(Lane::Float(_))) => {
+            let lanes = float_lanes(first).ok_or(Mismatch)?;
+            vec![Lane::Float(
+                reduce_floats(reduction, &lanes).ok_or(Mismatch)?,
+            )]
+        }
+        (_, Some(Lane::Int(_))) => {
+            let parts = parts
+                .iter()
+                .map(|lanes| int_lanes(lanes))
+                .collect::<Option<Vec<_>>>()
+                .ok_or(Mismatch)?;
+            zip_lanes(&parts, width, |lanes| {
+                int_lane(intrinsic, dtype, lanes).map(Lane::Int)
+            })?
+        }
+        (_, Some(Lane::Float(_))) => {
+            let parts = parts
+                .iter()
+                .map(|lanes| float_lanes(lanes))
+                .collect::<Option<Vec<_>>>()
+                .ok_or(Mismatch)?;
+            zip_lanes(&parts, width, |lanes| {
+                float_lane(intrinsic, dtype, lanes).map(Lane::Float)
+            })?
+        }
+        _ => return Err(Mismatch),
+    };
+    Ok(vec![(dtype, lanes)])
+}
+
+/// The lanes `sources` name among `parts`' lanes laid end to end, a `None`
+/// source a zero lane; `None` when the parts' lanes differ in kind or a
+/// source is past them.
+fn gather(parts: &[&[Lane]], sources: &[Option<usize>]) -> Option<Vec<Lane>> {
+    let concatenated = parts.concat();
+    let zero = match concatenated.first()? {
+        Lane::Int(_) => Lane::Int(0),
+        Lane::Float(_) => Lane::Float(0.0),
+        Lane::Bool(_) => Lane::Bool(false),
+    };
+    let kind = std::mem::discriminant(&zero);
+    if concatenated
+        .iter()
+        .any(|lane| std::mem::discriminant(lane) != kind)
+    {
+        return None;
+    }
+    sources
+        .iter()
+        .map(|source| source.map_or(Some(zero), |source| concatenated.get(source).copied()))
+        .collect()
+}
+
+/// Lane `index` of each of `parts`, computed by `lane` in operand order,
+/// for each of `width` lanes; a short operand, or a lane `lane` computes
+/// none of, is a [`IntrinsicFault::Mismatch`].
+fn zip_lanes<T: Copy>(
+    parts: &[Vec<T>],
+    width: usize,
+    lane: impl Fn(&[T]) -> Option<Lane>,
+) -> Result<Vec<Lane>, IntrinsicFault> {
+    (0..width)
+        .map(|index| {
+            let operands = parts
+                .iter()
+                .map(|lanes| lanes.get(index).copied())
+                .collect::<Option<Vec<T>>>()
+                .ok_or(IntrinsicFault::Mismatch)?;
+            lane(&operands).ok_or(IntrinsicFault::Mismatch)
+        })
+        .collect()
+}
+
+/// `lanes` as integers, when every one is an integer lane.
+fn int_lanes(lanes: &[Lane]) -> Option<Vec<i128>> {
+    lanes
+        .iter()
+        .map(|lane| match lane {
+            Lane::Int(value) => Some(*value),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `lanes` as floats, when every one is a float lane.
+fn float_lanes(lanes: &[Lane]) -> Option<Vec<f64>> {
+    lanes
+        .iter()
+        .map(|lane| match lane {
+            Lane::Float(value) => Some(*value),
+            _ => None,
+        })
+        .collect()
+}
+
 /// A lane's bits at `width`, read signed or unsigned.
 const fn read_lane(lane: i128, width: u32, signed: bool) -> i128 {
     let unsigned = (lane as u128 & lane_mask(width)) as i128;
@@ -1540,5 +1790,64 @@ mod tests {
         ] {
             assert!(intrinsic.compile_time_error().is_some());
         }
+    }
+
+    #[test]
+    fn a_call_evaluates_over_its_operands_lanes() {
+        let ints = |lanes: &[i128]| lanes.iter().copied().map(Lane::Int).collect::<Vec<_>>();
+        let parse = |name: &str| LlvmIntrinsic::parse(name).unwrap();
+        let vector = (Dtype::Int32, ints(&[10, 3, 7, 1]));
+        assert_eq!(
+            evaluate(parse("llvm.ctpop"), None, std::slice::from_ref(&vector)),
+            Ok(vec![(Dtype::Int32, ints(&[2, 2, 3, 1]))])
+        );
+        assert_eq!(
+            evaluate(
+                parse("llvm.vector.deinterleave2"),
+                Some((Dtype::Int32, 2)),
+                std::slice::from_ref(&vector)
+            ),
+            Ok(vec![
+                (Dtype::Int32, ints(&[10, 7])),
+                (Dtype::Int32, ints(&[3, 1]))
+            ])
+        );
+        let flag = (Dtype::Bool, vec![Lane::Bool(false)]);
+        assert_eq!(
+            evaluate(parse("llvm.ctlz"), None, &[(Dtype::Int, ints(&[1])), flag]),
+            Ok(vec![(Dtype::Int, ints(&[63]))])
+        );
+        assert_eq!(
+            evaluate(
+                parse("llvm.vector.reduce.or"),
+                None,
+                &[(Dtype::Bool, vec![Lane::Bool(false), Lane::Bool(true)])]
+            ),
+            Ok(vec![(Dtype::Bool, vec![Lane::Bool(true)])])
+        );
+        assert_eq!(evaluate(parse("llvm.assume"), None, &[]), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn a_call_the_lanes_do_not_fit_faults() {
+        let parse = |name: &str| LlvmIntrinsic::parse(name).unwrap();
+        assert_eq!(
+            evaluate(parse("llvm.trap"), None, &[]),
+            Err(IntrinsicFault::Trap)
+        );
+        let mask = (Dtype::Bool, vec![Lane::Bool(true), Lane::Bool(false)]);
+        assert_eq!(
+            evaluate(parse("llvm.ctpop"), None, &[mask]),
+            Err(IntrinsicFault::Mismatch)
+        );
+        let vector = (Dtype::Int32, vec![Lane::Int(0); 4]);
+        assert!(matches!(
+            evaluate(
+                parse("llvm.vector.extract"),
+                Some((Dtype::Int32, 2)),
+                &[vector, (Dtype::Int, vec![Lane::Int(1)])]
+            ),
+            Err(IntrinsicFault::Rejected(_))
+        ));
     }
 }

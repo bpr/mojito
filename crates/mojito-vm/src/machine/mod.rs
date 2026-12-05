@@ -16,6 +16,7 @@ mod load;
 mod memory;
 mod place;
 mod registers;
+mod vector;
 
 use crate::regions::{RegionCursor, RegisterFile, Transfer};
 use crate::runtime::RuntimeError;
@@ -26,6 +27,7 @@ use mojito_native_core::layout::LayoutCx;
 use mojito_native_core::target::NativeTarget;
 use mojito_types::mlir::{Lane, LaneFault};
 use registers::Block;
+use vector::{lane_at, write_lanes};
 
 /// The byte engine, as a backend.
 #[derive(Default)]
@@ -519,10 +521,12 @@ fn execute(op: &Op, registers: &mut Block) -> Result<(), RuntimeError> {
             let lanes = pop_lanes(*op, operands, registers)?;
             write_lanes(registers, *dest, &lanes);
         }
-        _ => {
-            return Err(RuntimeError::Unsupported(
-                "vm-bytes: a memory op reached the register path".to_string(),
-            ));
+        op => {
+            return vector::execute(op, registers).unwrap_or_else(|| {
+                Err(RuntimeError::Unsupported(
+                    "vm-bytes: a memory op reached the register path".to_string(),
+                ))
+            });
         }
     }
     Ok(())
@@ -603,19 +607,6 @@ fn pop_lanes(
             }
         })
         .collect()
-}
-
-/// Lane `index` of the lane register `operand`, a one-lane register's one
-/// lane at every index, as a scalar operand splats.
-fn lane_at(registers: &Block, operand: LaneSlot, index: usize) -> Lane {
-    let index = if operand.shape.width == 1 { 0 } else { index };
-    operand.shape.lane(&registers[operand.slot.range()], index)
-}
-
-/// Write `lanes` into the lane register `dest`.
-fn write_lanes(registers: &mut Block, dest: LaneSlot, lanes: &[Lane]) {
-    let bytes = dest.shape.bytes(lanes, dest.slot.size);
-    registers[dest.slot.range()].copy_from_slice(&bytes);
 }
 
 /// Copy register `src`'s bytes and init mask into `dest`, which has its

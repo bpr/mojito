@@ -211,6 +211,44 @@ fn byte_engine_runs_aggregate_ops_as_the_vm_does() {
     }
 }
 
+/// SIMD and the remaining scalar ops run alike on both engines: vectors
+/// made, cast both ways, compared into a `bool` mask, selected, shuffled
+/// across two sources, and read and written by lane; a `bool` vector
+/// bitcast to a `UInt8` and back, and reduced; the `llvm.vector.reduce.smax`,
+/// `ctpop`, `ctlz`, and `vector.deinterleave2` intrinsics; `builtin.cast`
+/// through `index`; and `is_run_in_comptime_interpreter`. The division
+/// traps only when the lanes sum to 237, and a lane index past the vector
+/// traps alike on both.
+#[test]
+fn byte_engine_runs_simd_ops_as_the_vm_does() {
+    const SIMD_OPS: &[u8] = include_bytes!("snapshots/mir/vm_bytes_simd_ops.mir");
+    let text = String::from_utf8_lossy(SIMD_OPS);
+    let mutated = |from: &str, to: &str| {
+        assert!(text.contains(from), "{from}");
+        text.replace(from, to)
+    };
+    let off_by_one = mutated("value: int(237) }", "value: int(238) }");
+    let past = mutated("%r3, value: int(1) }", "%r3, value: int(9) }");
+    for backend in [BackendKind::Vm, BackendKind::VmBytes] {
+        let trap = |source: &str, name: &str| match run_artifact(source.as_bytes(), name, backend) {
+            Err(ArtifactRunError::Runtime(error)) => error.to_string(),
+            other => panic!("{backend:?}: expected a trap, got {other:?}"),
+        };
+        assert_eq!(
+            trap(&text, "vm_bytes_simd_ops.mir"),
+            "Type error: integer division or modulo by zero",
+            "{backend:?}"
+        );
+        run_artifact(off_by_one.as_bytes(), "off_by_one.mir", backend)
+            .unwrap_or_else(|error| panic!("{backend:?}: {error:?}"));
+        assert_eq!(
+            trap(&past, "past.mir"),
+            "Type error: SIMD lane index 9 out of range 0..4",
+            "{backend:?}"
+        );
+    }
+}
+
 /// An op the byte engine does not run yet is an explicit refusal naming
 /// it, never a guess: `print` reaches ops of later slices.
 #[test]

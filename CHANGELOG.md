@@ -2990,6 +2990,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Added
 
+- The byte engine (`--backend=vm-bytes`) runs SIMD and the remaining
+  scalar ops, the fourth slice of `docs/vm-memory-plan.md` (F4, R2858):
+  the `simd.*` ops lane by lane through the evaluators the VM shares, a
+  `bool` vector packed one bit per lane so a bitcast copies its bits,
+  `llvm.intrinsic` through one lane-level evaluator both engines now
+  call (`mojito_types::llvm_intrinsic::evaluate`), `builtin.cast`, and
+  `is_run_in_comptime_interpreter`.
+
 - The byte engine (`--backend=vm-bytes`) runs aggregates at their native
   layouts, the third slice of `docs/vm-memory-plan.md` (F3, R2857):
   `struct.create`, `struct.extract`, and `field.get` at byte offsets

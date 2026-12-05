@@ -17,7 +17,8 @@ use mojito_mir::mir::{
 };
 use mojito_native_core::layout::{Layout, LayoutCx};
 use mojito_types::ct::{CtLane, CtValue};
-use mojito_types::mlir::{AtomicOp, Lane, PopOp};
+use mojito_types::llvm_intrinsic::LlvmIntrinsic;
+use mojito_types::mlir::{AtomicOp, Lane, PopOp, SimdReduction};
 use mojito_types::types::{Ty, TyKind};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -316,6 +317,64 @@ pub(super) enum Op {
     },
     /// `mjrt_free(ptr)`: the heap allocation ends.
     Free { pointer: Slot },
+    /// `is_run_in_comptime_interpreter`: whether a compile-time evaluation
+    /// runs the frame.
+    InComptimeInterpreter { dest: Slot },
+    /// `simd.make`: each element's one lane by
+    /// [`mojito_types::mlir::splat_lane`], one element in every lane.
+    Splat {
+        elements: Vec<LaneSlot>,
+        dest: LaneSlot,
+    },
+    /// `simd.cast`: each lane by [`mojito_types::mlir::cast_lane`].
+    Cast { a: LaneSlot, dest: LaneSlot },
+    /// `simd.bitcast`: the operand's first `bits` bits, which are all it
+    /// holds its lanes in, every other bit of `dest` clear.
+    Bitcast { src: Slot, bits: usize, dest: Slot },
+    /// `simd.shuffle`: lane `i` is lane `mask[i]` of the sources' lanes
+    /// laid end to end.
+    Shuffle {
+        sources: Vec<LaneSlot>,
+        mask: Box<[usize]>,
+        dest: LaneSlot,
+    },
+    /// `simd.select`: each lane `on_true`'s where the `bool` `mask`'s lane
+    /// is set, else `on_false`'s.
+    LaneSelect {
+        mask: LaneSlot,
+        on_true: LaneSlot,
+        on_false: LaneSlot,
+        dest: LaneSlot,
+    },
+    /// `simd.extract`: lane `index` of `value`, which must be one of its
+    /// lanes.
+    LaneExtract {
+        value: LaneSlot,
+        index: Slot,
+        dest: LaneSlot,
+    },
+    /// `simd.insert`: `value` with lane `index` the `element`'s one lane.
+    LaneInsert {
+        value: LaneSlot,
+        element: LaneSlot,
+        index: Slot,
+        dest: LaneSlot,
+    },
+    /// `simd.reduce`: the and or or of an integer or `bool` vector's
+    /// lanes.
+    Reduce {
+        op: SimdReduction,
+        value: LaneSlot,
+        dest: LaneSlot,
+    },
+    /// `llvm.intrinsic`, by [`mojito_types::llvm_intrinsic::evaluate`]:
+    /// each result vector at its part of the result register, none for
+    /// `NoneType`.
+    Intrinsic {
+        intrinsic: LlvmIntrinsic,
+        operands: Vec<LaneSlot>,
+        results: Vec<LaneSlot>,
+    },
     /// An op the engine does not run yet, with what it is.
     Unsupported(String),
 }
@@ -458,7 +517,10 @@ impl Loader<'_> {
 
     /// The op `instruction` is, or what keeps the engine from running it.
     fn try_decode(&self, instruction: &MirInstr, loaded: &LoadedFunction) -> Result<Op, String> {
-        if let Some(op) = self.decode_aggregate(instruction, loaded) {
+        if let Some(op) = self
+            .decode_aggregate(instruction, loaded)
+            .or_else(|| self.decode_vector(instruction, loaded))
+        {
             return op;
         }
         let slot = |reg: Reg| {
@@ -1465,7 +1527,12 @@ impl Loader<'_> {
     }
 
     /// `value`'s bytes as `dest`'s, which has its layout.
-    fn copy(&self, value: Reg, dest: Reg, loaded: &LoadedFunction) -> Result<Op, String> {
+    pub(super) fn copy(
+        &self,
+        value: Reg,
+        dest: Reg,
+        loaded: &LoadedFunction,
+    ) -> Result<Op, String> {
         let slot = |reg: Reg| {
             loaded
                 .registers
@@ -1570,12 +1637,12 @@ impl Loader<'_> {
         Some(shape.bytes(&vec![lane; shape.width], slot.size).into())
     }
 
-    fn reg_type(&self, reg: Reg) -> Option<&Ty> {
+    pub(super) fn reg_type(&self, reg: Reg) -> Option<&Ty> {
         self.function.reg_types.get(&reg.0)
     }
 
     /// `reg` described by its type, for an unsupported op's report.
-    fn described(&self, reg: Reg) -> String {
+    pub(super) fn described(&self, reg: Reg) -> String {
         self.reg_type(reg).map_or_else(
             || format!("the untyped register %r{}", reg.0),
             |ty| format!("`{ty}`"),
@@ -1608,7 +1675,7 @@ fn parameter_bindings(name: &str, function: &MirFunction, mir: &MirProgram) -> V
 
 /// The register `reg`'s place in `loaded`'s register block, when its type
 /// has a layout.
-fn register(reg: Reg, loaded: &LoadedFunction) -> Option<Slot> {
+pub(super) fn register(reg: Reg, loaded: &LoadedFunction) -> Option<Slot> {
     loaded.registers.get(reg.0 as usize).copied().flatten()
 }
 

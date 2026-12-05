@@ -9575,19 +9575,9 @@ new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
-F's remaining slices, R2858–R2864, grow the byte-addressed VM engine
-(`--backend=vm-bytes`, F1 to F3 landed) beside the current one and cut
+F's remaining slices, R2859–R2864, grow the byte-addressed VM engine
+(`--backend=vm-bytes`, F1 to F4 landed) beside the current one and cut
 over to it, one entry per slice of [`docs/vm-memory-plan.md`](vm-memory-plan.md).
-
-- [ ] **R2858 F4: The byte engine runs no SIMD op or remaining scalar op**
-
-  F4 of [`docs/vm-memory-plan.md`](vm-memory-plan.md).
-  - `simd.*` through the shared evaluators, with bool vectors packed one
-    bit per lane.
-  - `builtin.cast`, `llvm.intrinsic`, `is_run_in_comptime_interpreter`,
-    `kgen.source_loc`, and `param_list.address`.
-  - Depends on R2857.
-  - Model: Opus, Not Planned.
 
 - [ ] **R2859 F5: The byte engine has no strings, constants, function
   values, or external calls**
@@ -9601,6 +9591,10 @@ over to it, one entry per slice of [`docs/vm-memory-plan.md`](vm-memory-plan.md)
   - `closure.make` and `call.indirect` over `{invoke, env}`.
   - `external_call` over the libc allowlist and `mjrt_*`, with signatures
     checked against `rt_abi::RT_SYMBOLS`, and stdout and stderr capture.
+  - Probe: `param_list.address` loads as a refusal; its elements are
+    `!kgen.string` images the materializer writes into one constant
+    allocation (`assets/extensions/ok/enum_like_callable_binder_cases.mojo`
+    and 21 more).
   - Depends on R2858.
   - Model: Opus, Not Planned.
 
@@ -9621,7 +9615,11 @@ over to it, one entry per slice of [`docs/vm-memory-plan.md`](vm-memory-plan.md)
   - `call_concrete` thaws its arguments through the materializer and
     freezes its result from typed bytes.
   - The attribute table for types with no layout, fuel, and the
-    evaluation-gated behaviors.
+    evaluation-gated behaviors: `is_run_in_comptime_interpreter` answers
+    `False` on the engine today.
+  - Probe: `kgen.source_loc` loads as a refusal; only a compile-time
+    application holds one, its `(line, column, file)` the pin's
+    parameter-context placeholder with an interned `!kgen.string` file.
   - The elaborator's VM follows `--backend=vm-bytes`.
   - Acceptance: the sweep matches with both phases on the engine, and
     `emit-mir` is unchanged across the corpus. Re-probe R2613.

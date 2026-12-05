@@ -1173,16 +1173,11 @@ pub fn pop_op(op: mojito_types::mlir::PopOp, operands: &[Value]) -> Result<Value
     Ok(simd_value(dtype, lanes))
 }
 
-/// Call the LLVM intrinsic `intrinsic` over `operands`, giving a `result`.
+/// Call the LLVM intrinsic `intrinsic` over `operands`, giving a `result`,
+/// by the shared evaluator ([`mojito_types::llvm_intrinsic::evaluate`]).
 ///
-/// Lanes are computed as `mojito_types::llvm_intrinsic` computes them: an
-/// elementwise intrinsic gives its first operand's type, `is.fpclass` a
-/// `bool` lane per operand lane, `scalef` its masked lanes, `pshuf.b.128`
-/// and `tbl1` the table lanes their indices name, a reduction one
-/// lane of it, a shuffle the lanes its sources name, `llvm.stepvector` the
-/// result's lane positions, `llvm.expect` its first operand, and
-/// `llvm.donothing` and `llvm.assume` `None`, and `llvm.trap` traps,
-/// uncatchably. `result` is the
+/// `llvm.donothing` and `llvm.assume` give `None`, `llvm.expect` its first
+/// operand as held, and `llvm.trap` traps, uncatchably. `result` is the
 /// type LLVM translation sees
 /// (`MirDeclarations::translated_intrinsic_type`), a vector its
 /// `!kgen.simd` storage: a literal struct result (`vector.deinterleave2`'s)
@@ -1192,18 +1187,21 @@ pub fn llvm_intrinsic(
     result: Option<&Ty>,
     operands: &[Value],
 ) -> Result<Value, RuntimeError> {
-    use mojito_types::llvm_intrinsic::{self as llvm, LlvmIntrinsic};
+    use mojito_types::llvm_intrinsic::{IntrinsicFault, LlvmIntrinsic};
     let mismatch = || {
         RuntimeError::TypeError(format!(
             "'{}' does not take these operands",
             intrinsic.name()
         ))
     };
+    if intrinsic == LlvmIntrinsic::Expect {
+        return operands.first().cloned().ok_or_else(mismatch);
+    }
     let elements = match result.map(Ty::kind) {
         Some(mojito_types::types::TyKind::Tuple(elements)) => Some(elements.as_slice()),
         _ => None,
     };
-    let result_lanes = || match elements
+    let result_lanes = match elements
         .and_then(<[Ty]>::first)
         .or(result)
         .map(Ty::kind)
@@ -1215,137 +1213,34 @@ pub fn llvm_intrinsic(
         )) => usize::try_from(width).ok().map(|width| (dtype, width)),
         _ => None,
     };
-    match intrinsic {
-        LlvmIntrinsic::Donothing | LlvmIntrinsic::Assume => return Ok(Value::None),
-        LlvmIntrinsic::Trap => return Err(RuntimeError::Abort("trap".to_string())),
-        LlvmIntrinsic::Expect => return operands.first().cloned().ok_or_else(mismatch),
-        LlvmIntrinsic::Stepvector => {
-            let (dtype, width) = result_lanes().ok_or_else(mismatch)?;
-            return Ok(simd_value(
-                dtype,
-                SimdLanes::Int(llvm::step_lanes(dtype, width)),
-            ));
-        }
-        _ => {}
-    }
-    let index = intrinsic.index_operand().map(|(position, _)| position);
-    let parts = operands
+    let operands = operands
         .iter()
-        .enumerate()
-        .filter(|(position, _)| !intrinsic.is_flag(*position) && index != Some(*position))
-        .map(|(_, operand)| simd_parts(operand).ok_or_else(mismatch))
+        .map(|operand| {
+            simd_parts(operand)
+                .map(|(dtype, lanes)| (dtype, lanes.lanes()))
+                .ok_or_else(mismatch)
+        })
         .collect::<Result<Vec<_>, _>>()?;
-    let (dtype, width) = match parts.first() {
-        Some((dtype, lanes)) => (*dtype, lanes.width()),
-        None => return Err(mismatch()),
-    };
-    let index = match index {
-        Some(position) => match operands.get(position).and_then(simd_parts) {
-            Some((_, SimdLanes::Int(lanes))) if lanes.len() == 1 => lanes[0],
-            _ => return Err(mismatch()),
-        },
-        None => 0,
-    };
-    let result_width = result_lanes().map_or(width, |(_, width)| width);
-    let widths: Vec<usize> = parts.iter().map(|(_, lanes)| lanes.width()).collect();
-    if let Some(reason) = intrinsic.index_error(result_width, &widths, index) {
-        return Err(RuntimeError::Unsupported(reason));
-    }
-    if let Some(sources) = intrinsic.shuffle_sources(result_width, &widths, index) {
-        if elements.is_some() {
-            return sources
-                .chunks(result_width.max(1))
-                .map(|element| {
-                    shuffle_lanes(&parts, element)
-                        .map(|lanes| simd_value(dtype, lanes))
-                        .ok_or_else(mismatch)
-                })
-                .collect::<Result<Vec<_>, _>>()
-                .map(Value::Tuple);
-        }
-        return shuffle_lanes(&parts, &sources)
-            .map(|lanes| simd_value(dtype, lanes))
-            .ok_or_else(mismatch);
-    }
-    if let [(_, SimdLanes::Int(table)), (_, SimdLanes::Int(indices))] = parts.as_slice()
-        && let Some(lanes) = intrinsic.table_lookup(table, indices)
-    {
-        let (dtype, _) = result_lanes().ok_or_else(mismatch)?;
-        return Ok(simd_value(dtype, SimdLanes::Int(lanes)));
-    }
-    if intrinsic == LlvmIntrinsic::IsFpclass {
-        let test = u32::try_from(index).map_err(|_| mismatch())?;
-        let lanes = float_lanes(&parts[0].1).ok_or_else(mismatch)?;
-        return Ok(simd_value(
-            Dtype::Bool,
-            SimdLanes::Bool(
-                lanes
-                    .iter()
-                    .map(|lane| llvm::fpclass_lane(dtype, *lane, test))
-                    .collect(),
-            ),
-        ));
-    }
-    if intrinsic == LlvmIntrinsic::X86Avx512MaskScalefPs512 {
-        if !matches!(index, 4 | 8) {
-            return Err(RuntimeError::Unsupported(format!(
-                "'{}' rounding {index}: only rounding to nearest is supported",
-                intrinsic.name()
-            )));
-        }
-        let (src1, src2, passthrough, mask) = match parts.as_slice() {
-            [src1, src2, passthrough, (_, SimdLanes::Int(mask))] => (
-                float_lanes(&src1.1),
-                float_lanes(&src2.1),
-                float_lanes(&passthrough.1),
-                mask.first().copied(),
-            ),
-            _ => return Err(mismatch()),
-        };
-        let (Some(src1), Some(src2), Some(passthrough), Some(mask)) =
-            (src1, src2, passthrough, mask)
-        else {
-            return Err(mismatch());
-        };
-        let lanes = (0..width)
-            .map(|lane| {
-                if mask >> lane & 1 == 1 {
-                    llvm::scalef_lane(src1[lane], src2[lane])
-                } else {
-                    passthrough[lane]
-                }
-            })
-            .collect();
-        return Ok(simd_value(dtype, SimdLanes::Float(lanes)));
-    }
-    let lanes = match (intrinsic, &parts[0].1) {
-        (LlvmIntrinsic::VectorReduce(reduction), SimdLanes::Int(lanes)) => SimdLanes::Int(vec![
-            llvm::reduce_ints(reduction, dtype, lanes).ok_or_else(mismatch)?,
-        ]),
-        (LlvmIntrinsic::VectorReduce(reduction), SimdLanes::Bool(lanes)) => {
-            let lanes: Vec<i128> = lanes.iter().map(|lane| i128::from(*lane)).collect();
-            SimdLanes::Bool(vec![
-                llvm::reduce_ints(reduction, dtype, &lanes).ok_or_else(mismatch)? != 0,
-            ])
-        }
-        (LlvmIntrinsic::VectorReduce(reduction), SimdLanes::Float(lanes)) => {
-            SimdLanes::Float(vec![
-                llvm::reduce_floats(reduction, lanes).ok_or_else(mismatch)?,
-            ])
-        }
-        (_, SimdLanes::Int(_)) => {
-            SimdLanes::Int(zip_lanes(&parts, width, int_lanes, mismatch, |lane| {
-                llvm::int_lane(intrinsic, dtype, lane).ok_or_else(mismatch)
-            })?)
-        }
-        (_, SimdLanes::Float(_)) => {
-            SimdLanes::Float(zip_lanes(&parts, width, float_lanes, mismatch, |lane| {
-                llvm::float_lane(intrinsic, dtype, lane).ok_or_else(mismatch)
-            })?)
-        }
-        (_, SimdLanes::Bool(_)) => return Err(mismatch()),
-    };
-    Ok(simd_value(dtype, lanes))
+    let results = mojito_types::llvm_intrinsic::evaluate(intrinsic, result_lanes, &operands)
+        .map_err(|fault| match fault {
+            IntrinsicFault::Mismatch => mismatch(),
+            IntrinsicFault::Trap => RuntimeError::Abort("trap".to_string()),
+            IntrinsicFault::Rejected(reason) => RuntimeError::Unsupported(reason),
+        })?;
+    let mut values = results
+        .into_iter()
+        .map(|(dtype, lanes)| {
+            SimdLanes::of_lanes(dtype, lanes)
+                .map(|lanes| simd_value(dtype, lanes))
+                .ok_or_else(mismatch)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(match (elements, values.len()) {
+        (_, 0) => Value::None,
+        (Some(_), _) => Value::Tuple(values),
+        (None, 1) => values.remove(0),
+        _ => return Err(mismatch()),
+    })
 }
 
 /// Upstream's `#pop.int_literal_convert`/`float_literal_convert`: the
@@ -1625,33 +1520,6 @@ fn host_scalar_parts(value: &Value) -> Option<(Dtype, SimdLanes)> {
 /// Lane `index` of each operand's lanes, which `pick` reads, computed by
 /// `lane` over them in operand order, for each of `width` lanes; an operand
 /// `pick` refuses or a short one is `mismatch`.
-/// The lanes `sources` name among `parts`' lanes laid end to end, a `None`
-/// source a zero lane; `None` when the parts' lanes differ in kind or a
-/// source is past them.
-fn shuffle_lanes(parts: &[(Dtype, SimdLanes)], sources: &[Option<usize>]) -> Option<SimdLanes> {
-    fn pick<T: Copy>(
-        parts: &[(Dtype, SimdLanes)],
-        sources: &[Option<usize>],
-        lanes: fn(&SimdLanes) -> Option<&[T]>,
-        zero: T,
-    ) -> Option<Vec<T>> {
-        let concatenated = parts
-            .iter()
-            .map(|(_, part)| lanes(part))
-            .collect::<Option<Vec<_>>>()?
-            .concat();
-        sources
-            .iter()
-            .map(|source| source.map_or(Some(zero), |source| concatenated.get(source).copied()))
-            .collect()
-    }
-    Some(match parts.first().map(|(_, lanes)| lanes)? {
-        SimdLanes::Int(_) => SimdLanes::Int(pick(parts, sources, int_lanes, 0)?),
-        SimdLanes::Float(_) => SimdLanes::Float(pick(parts, sources, float_lanes, 0.0)?),
-        SimdLanes::Bool(_) => SimdLanes::Bool(pick(parts, sources, bool_lanes, false)?),
-    })
-}
-
 fn zip_lanes<T: Copy>(
     parts: &[(Dtype, SimdLanes)],
     width: usize,

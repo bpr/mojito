@@ -1,7 +1,7 @@
 # The VM Interprets Concrete MIR Over Byte-Addressed Memory: Staged Plan
 
 **Status:** plan recorded 2026-12-05 at `f5c4873b6`. F1 (R2855), F2
-(R2856), and F3 (R2857) have landed; F4 is next.
+(R2856), F3 (R2857), and F4 (R2858) have landed; F5 is next.
 The tasks are on [`docs/roadmap.md`](roadmap.md)'s `mojo-shape` track,
 one entry per slice below (R2855–R2864), chained by their Depends bullets.
 R2865 (`pmir`) plans the MIR memory-op lowering this plan leaves out. This
@@ -376,6 +376,41 @@ in its landed note.
 - A bool vector packs one bit per lane, as `docs/native-abi.md` lays it
   out.
 
+**Landed (R2858, 2026-12-05).**
+
+- `machine/vector.rs` loads and runs the lane ops over the register
+  block, each lane through an evaluator the VM shares: `simd.make` by
+  `splat_lane`, one element splatted to every lane; `simd.cast` by
+  `cast_lane`; `simd.select`, `simd.extract`, `simd.insert`, and
+  `simd.shuffle` (a known mask over the sources laid end to end) by lane;
+  and `simd.reduce` by `SimdReduction`. A lane index past the vector traps
+  with the VM's message.
+- A `bool` vector packs one bit per lane (`machine/lanes.rs`, F1), so
+  `simd.bitcast` copies the operand's bits, its lanes' total width, and
+  clears the rest of the result.
+- `llvm.intrinsic` runs through `mojito_types::llvm_intrinsic::evaluate`,
+  the lane-level evaluator the VM's `runtime::llvm_intrinsic` now calls
+  too; a literal struct result (`vector.deinterleave2`'s) is written
+  element by element at its C offsets, and a `NoneType` one not at all.
+- `builtin.cast` is a byte copy, as `index` and `Int`, `i1` and
+  `!kgen.scalar<bool>`, and `ui8` and `!kgen.scalar<ui8>` share a layout.
+  `is_run_in_comptime_interpreter` answers `False` (`Op::InComptimeInterpreter`),
+  as no compile-time evaluation runs on the engine until F7.
+- Not run: `param_list.address`, whose 22 fixtures address
+  `!kgen.string` elements, an image of interned text, which F5's
+  materializer writes; and `kgen.source_loc`, which the driver resolves
+  to constants at run time, so only a compile-time application (F7)
+  holds one, its file an interned `!kgen.string` too. Each loads as a
+  refusal, filed on R2859 and R2861.
+- `tests/snapshots/mir/vm_bytes_simd_ops.mir` runs every F4 op on both
+  engines (`tests/artifact_exec_test.rs`), with a lane index past the
+  vector trapping alike on both.
+- Over every runnable fixture, no `simd.*`, `llvm.intrinsic`,
+  `builtin.cast`, or `is_run_in_comptime_interpreter` op loads as a
+  refusal. The sweep at landing, over 2118 runnable fixtures: 5 match, 0
+  mismatch, 2097 unsupported, and 16 the VM itself fails, the first
+  refusals all constants (F5).
+
 ### F5. Strings, constants, and function values (R2859)
 
 - The shared materializer goes in `mojito-native-core`, ported from
@@ -385,6 +420,9 @@ in its landed note.
 - A `StringLiteral`'s text is interned once into a constant allocation,
   with a trailing NUL. `pop.string.size` and `pop.string.address` read its
   `MjStrDesc`.
+- `param_list.address` is a constant allocation of its elements' images,
+  written once by the materializer (the corpus's are `!kgen.string`
+  enum case names).
 - `closure.make` builds `{invoke, env}`, and `call.indirect` calls through
   it.
 - `external_call` covers the full libc allowlist and `mjrt_*`. The
@@ -408,7 +446,9 @@ in its landed note.
   argument's `StoreToMem` becomes a `Comptime` allocation.
 - It freezes its result from typed bytes.
 - The attribute table, fuel, and the evaluation-gated behaviors
-  (atomics, intrinsics, `is_run_in_comptime_interpreter`).
+  (atomics, intrinsics, `is_run_in_comptime_interpreter`, which F4 answers
+  `False`), and `kgen.source_loc`, which only a compile-time application
+  holds, answered with the pin's parameter-context placeholder.
 - The elaborator's VM follows the backend switch, so `--backend=vm-bytes`
   runs compile-time evaluation on the engine too.
 - Acceptance: the sweep matches with both phases on the engine, and
