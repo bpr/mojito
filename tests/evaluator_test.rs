@@ -745,6 +745,15 @@ fn generic_constructor_materializes_literal_arguments() {
 }
 
 #[test]
+fn display_arguments_convert_at_an_explicitly_bound_parameter() {
+    // An explicitly applied struct's displays convert to the bound type,
+    // whatever their lengths, and a nested display against a field the
+    // bracket closes (`List[Self.C]` at `C = List[Int]`) takes its type.
+    let src = "@fieldwise_init\nstruct Two[C: Copyable & Deinitable]:\n    var a: Self.C\n    var b: Self.C\n\n@fieldwise_init\nstruct Wrap[C: Copyable & Deinitable]:\n    var a: List[Self.C]\n    var b: Self.C\n\ndef main():\n    var t = Two[List[Int]]([3, 4], [5])\n    print(len(t.a), len(t.b))\n    var w = Wrap[List[Int]]([[1], [2, 3]], [4])\n    print(len(w.a), len(w.a[1]), len(w.b))\n";
+    assert_eq!(output(src), "2 1\n2 2 1\n");
+}
+
+#[test]
 fn inferred_generic_methods_run_type_erased() {
     let src = "@fieldwise_init\nstruct Factory:\n    var marker: Int\n    @staticmethod\n    def make[T: Copyable](value: T) -> T:\n        return value.copy()\n    def echo[T: Copyable](self, value: T) -> T:\n        return value.copy()\n\ndef main():\n    var factory = Factory(0)\n    print(Factory.make(7), factory.echo(\"ok\"))\n";
     assert_eq!(output(src), "7 ok\n");

@@ -4687,22 +4687,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on R2454.
   - Model: Opus, Not Planned.
 
-- [ ] **R2852 A literal argument of an explicitly applied struct's
-  initializer is inferred apart from the applied parameter**
-
-  `var t = Two[List[Int]]([3, 4], [5])` over `@fieldwise_init struct
-  Two[C: Copyable & Deinitable]` with `var a: Self.C; var b: Self.C` is
-  rejected ("type mismatch for type parameter 'C': expected Array[Int, 2],
-  found Array[Int, 1]"), where the pin types both literals as `List[Int]`
-  and runs it.
-  - Two literals of one length check (`[3, 4], [5, 6]`), so each literal
-    is inferred on its own and unified against the other rather than
-    checked against the bracket's `C = List[Int]`.
-  - Probe: the shape above, with `print(len(t.b))`.
-  - Found while landing R2840 (2026-12-05).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 ### Catch Up To Current Mojo: Compile-Time Parameters, Packs, And Reflection
 
 Track: `comptime`.
@@ -12859,18 +12843,6 @@ residue found inside a task moves to the task that owns its fix.
     std.atomic import Atomic` reports "unknown type 'Atomic'", where the pin
     prints the count. `String._alloc` writes `Atomic[Int](1)` directly
     instead of upstream's `init_with=` lambda; restore it when this lands.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R211 A list display passed to an explicitly applied constructor
-  takes no context from the parameter type**
-
-  Problem: at runtime `Dict[String, Int](["a"], [1], None)` takes no context
-  from the parameterized `List[Self.K]` parameter, materializes the displays
-  as `Array`, and matches no overload.
-  - Workaround: spell the lists (`List[String]("a",
-    __list_literal__=None)`), as a compile-time value's materialization
-    does.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

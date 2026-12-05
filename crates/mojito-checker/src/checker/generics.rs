@@ -1931,8 +1931,10 @@ impl Checker {
     /// collection whose element (key, value) is one of `decls`' open binders
     /// takes its element type from its own elements, as an annotation hole
     /// (`List[_]`) does, so `f(["a"])` solves `K` in `List[K]`; `explicit`
-    /// substitutes the binders the brackets already bound first. The solve
-    /// is shallow, and anything else is inferred bare.
+    /// substitutes the binders the brackets already bound first, and a
+    /// display against a collection naming none of `decls` is checked
+    /// against it. The solve is shallow, and anything else is inferred
+    /// bare.
     pub(super) fn solving_argument_ty(
         &self,
         expression: &Expr,
@@ -1980,8 +1982,19 @@ impl Checker {
                 })
                 .collect(),
         ));
+        // A display against a collection the brackets bound whole is
+        // checked against it, as against any concrete parameter type
+        // (`Wrap[List[Int]]([[1], [2, 3]], [4])` for a `List[Self.C]`).
         if holed == pattern {
-            return self.infer(expression);
+            if decls
+                .iter()
+                .any(|decl| mojito_types::types::names_binder(&pattern, &decl.binder()))
+            {
+                return self.infer(expression);
+            }
+            return self
+                .infer_with_expected(expression, &pattern, false)
+                .or_else(|_| self.infer(expression));
         }
         // A display the hole rule cannot type is left to the solved
         // parameter's check, which reports it.

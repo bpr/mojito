@@ -1165,6 +1165,23 @@ fn rejects_conflicting_type_parameter_solutions() {
 }
 
 #[test]
+fn display_arguments_convert_at_an_explicitly_bound_parameter() {
+    // The bracket binds `C` before any argument is typed, as upstream binds
+    // a call's explicit parameters first: displays of different lengths
+    // both convert to the bound `List[Int]`, rather than solving `C` from
+    // each display and comparing the two. An argument that cannot convert
+    // to the binding is still a mismatch.
+    let two = "@fieldwise_init\nstruct Two[C: Copyable & Deinitable]:\n    var a: Self.C\n    var b: Self.C\n\n";
+    ok_std(&format!(
+        "{two}def f[T: Copyable](a: T, b: T):\n    pass\n\ndef main():\n    var t = Two[List[Int]]([3, 4], [5])\n    f[List[Int]]([1], [2, 3])\n"
+    ));
+    let e = err_std(&format!(
+        "{two}def main():\n    var t = Two[List[Int]]([3, 4], \"x\")\n"
+    ));
+    assert!(matches!(e, TypeError::TypeMismatch { .. }), "got {e:?}");
+}
+
+#[test]
 fn rejects_unknown_trait_bound() {
     let e = err("def bad[T: Frobnicate](x: T) -> T:\n    return x\n");
     assert_eq!(e, TypeError::UnknownTrait("Frobnicate".into()));

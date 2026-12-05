@@ -7625,7 +7625,11 @@ impl Checker {
         patterns: &[Ty],
         actuals: &[Ty],
     ) -> Result<BoundParameters, TypeError> {
-        let mut subst: TySubst = TySubst::new();
+        // The binders the bracket names are bound before any argument is
+        // consulted, as upstream binds a call's explicit parameters first:
+        // an argument then only solves the binders they leave open, and
+        // converts to the bound type (`Two[List[Int]]([3, 4], [5])`).
+        let mut subst: TySubst = explicit.subst.clone();
         let (unbound, solve_open) =
             unbound.map_or((None, false), |(slots, solve)| (Some(slots), solve));
         let mut bound = bracket_bindings(name, declared, param_args, unbound)?;
@@ -7663,7 +7667,12 @@ impl Checker {
             {
                 continue;
             }
-            unify(pattern, actual, &mut subst, &|ty: &Ty| self.deduced_ty(ty))?;
+            unify(
+                &substitute(pattern, &explicit.subst),
+                actual,
+                &mut subst,
+                &|ty: &Ty| self.deduced_ty(ty),
+            )?;
         }
         // A value binder no bracket argument spells is solved from the
         // argument types as in an inferred call (`bitcast[DType.uint8,

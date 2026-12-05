@@ -8,6 +8,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- An explicitly applied struct's or function's display arguments of
+  different lengths (`Two[List[Int]]([3, 4], [5])` over
+  `struct Two[C: Copyable & Deinitable]` with two `Self.C` fields,
+  `f[List[Int]]([1], [2, 3])`) now run, as at the pin, instead of
+  rejecting the call with "type mismatch for type parameter 'C':
+  expected Array[Int, 2], found Array[Int, 1]": the bracket binds its
+  parameters before any argument is consulted, and each display converts
+  to the bound type; a nested display against a field the bracket
+  closes (`Wrap[List[Int]]([[1], [2, 3]], [4])`) takes that field's
+  type (R2852).
 - A copy of a loan-carrying element (`var w = l[0].copy()` over
   `l: List[Span[Int, origin_of(xs)]]`, or `v[0].copy()` through
   `var v = Span(l)`) now runs beside a later `l.append(...)`, as at the
