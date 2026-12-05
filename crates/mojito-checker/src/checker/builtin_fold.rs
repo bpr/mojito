@@ -220,18 +220,24 @@ impl Checker {
         let span = expr.source_span();
         let cached = self.folded_builtin_calls.borrow().get(&span).cloned();
         let folded = cached.unwrap_or_else(|| {
-            let _position = self.comptime_position();
-            let folded = self
-                .applies_folded_builtin(expr)
-                .then(|| self.called_application(expr))
-                .flatten()
-                .filter(|value| {
-                    !matches!(value.kind(), ParamKind::Apply { .. })
-                        && !value
-                            .meta()
-                            .as_value()
-                            .is_some_and(|ty| ty.kind().is_numeric_literal())
-                });
+            // Whether the call folds is a query: a build it discards leaves
+            // no fact behind, a lifted operand among them, as upstream
+            // evaluates nothing at compile time it was not asked to. A
+            // fold it keeps is built again for its facts.
+            let fold = || {
+                let _position = self.comptime_position();
+                self.applies_folded_builtin(expr)
+                    .then(|| self.called_application(expr))
+                    .flatten()
+                    .filter(|value| {
+                        !matches!(value.kind(), ParamKind::Apply { .. })
+                            && !value
+                                .meta()
+                                .as_value()
+                                .is_some_and(|ty| ty.kind().is_numeric_literal())
+                    })
+            };
+            let folded = self.probe(fold).and_then(|_| fold());
             self.folded_builtin_calls
                 .borrow_mut()
                 .insert(span.clone(), folded.clone());

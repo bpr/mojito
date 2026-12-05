@@ -8,6 +8,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- MIR now reads a lifted compile-time expression's parameter constant as
+  its value wherever an ordinary operand takes it (a run-time argument,
+  an operator operand, a display element, a receiver, an `IfExpr` arm), as
+  upstream reads its `kgen.param.constant`, instead of computing the
+  expression in place; only the function the check lifted it to computes
+  it. The check's speculative compile-time builds at run time (builtin and
+  SIMD fold queries, the exact-literal probe, a rejection's explanation)
+  now run in a probe, so a build they discard lifts nothing: a run-time
+  call such as `String("ab").ascii_ljust(3, "é")` or `Int64(four())` is
+  never evaluated at compile time. `subscript_div_fwd[n]` over
+  `Grid(5)[10 // n]` now elaborates one instance (R2826).
 - A bare `ref` argument's implicit binders now have the pin's raw types,
   ``x_is_mut: __mlir_type.`!kgen.scalar<bool>` `` and ``x_is_origin:
   __mlir_type[`!lit.origin<`, x_is_mut, `>`]``, where `x_is_mut` was a

@@ -138,7 +138,13 @@ applies (R2782). A compile-time expression the check lifts to a function
 outermost `CheckedOp::ParamConstant` whose value applies that function, as
 upstream's `kgen.param.constant` of a `#pop.apply`, and a local display
 binding's sequence is its alias op's attribute (`CheckedStmtOp::Comptime`'s
-`display`), so no checked node carries an adjustment any more (R2783). MIR lowering
+`display`), so no checked node carries an adjustment any more (R2783).
+MIR reads such a constant as its value wherever one is taken — a run-time
+argument, an operator operand, a display element, a receiver, an
+`IfExpr` arm — and only the lifted function computes the expression; a
+run-time fold query, an exact-literal probe, or a rejection's explanation
+lifts nothing, so a run-time call such as `String("ab").ascii_ljust(3,
+"é")` or `Int64(four())` is never evaluated at compile time (R2826). MIR lowering
 types each of those operations by its own result, as upstream types each
 op, rather than by the value it applies to (R2784), and reads its callee,
 contract, raised error, and result convention off its own op, an

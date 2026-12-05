@@ -3594,11 +3594,17 @@ impl Checker {
     }
 
     /// Why the compile-time expression `expr`, which no parameter
-    /// expression arm claims, is rejected.
+    /// expression arm claims, is rejected. Explaining the rejection records
+    /// nothing: the selections and typings it makes lift no operand.
     fn ct_expression_rejection(&self, expr: &Expr) -> TypeError {
         if self.probing_literal.get() {
             return TypeError::NotComptime("not an exact literal".to_string());
         }
+        self.probe(|| self.explained_rejection(expr))
+    }
+
+    /// [`Self::ct_expression_rejection`]'s explanation.
+    fn explained_rejection(&self, expr: &Expr) -> TypeError {
         match (self.calls_raising_application(expr), &expr.kind) {
             (Some(function), _) => TypeError::BadCall {
                 func: function.to_string(),

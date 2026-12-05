@@ -1324,11 +1324,19 @@ such function once the body that spells its expression is lowered
 nodes with `CheckedTables::walk` and skips a nested declaration's body),
 over the narrowest scope that
 declares its binders, and reads the expression as that application wherever
-it denotes one (`Flatten::comptime_application`). MIR's node handle folds
-the constant onto its operand and carries the application
-(`Node::lifted_application`), so an ordinary operand position still
-computes a lifted expression in place where the pin reads its constant
-(R2826). The checked arena holds a
+it denotes one (`Flatten::comptime_application`). Every other position
+reads the constant as its value too, lowered as any parameter constant
+is, as the pin reads its `kgen.param.constant`: only the lifted function
+computes the expression, and the constant's node handle carries the uses
+the seal stacks under it (`Node::new`, `Node::lifted_application`). A
+lift is therefore recorded only where a compile-time position takes the
+expression: a speculative build at run time — whether a builtin call or a
+SIMD operation folds (`record_folded_builtin_call`,
+`record_folded_simd_operation`), whether an operand is an exact literal
+(`exact_literal_value`), and the explanation of a rejected compile-time
+expression (`ct_expression_rejection`) — runs in a probe, so a build it
+discards lifts nothing, and a fold it keeps is built again for its facts.
+The checked arena holds a
 node for such an expression inside an annotation, which has none otherwise
 (`type_applications`, `checked.rs`), and the op that spells the annotation
 names it (`CheckedOp::TypeValue`, `CheckedParamArg::Attribute`,

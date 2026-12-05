@@ -2841,9 +2841,12 @@ impl Checker {
         Ok(())
     }
 
+    /// The literal `expression` folds to: a query of a run-time operand,
+    /// which leaves no fact behind (a lifted application among them), as
+    /// upstream evaluates nothing at compile time it was not asked to.
     fn exact_literal_value(&self, expression: &Expr) -> Option<CtValue> {
         let probing = self.probing_literal.replace(true);
-        let value = self.fold_ct_expr(expression);
+        let value = self.probe(|| self.fold_ct_expr(expression));
         self.probing_literal.set(probing);
         value
             .ok()?

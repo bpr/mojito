@@ -667,12 +667,6 @@ impl Lower {
             {
                 self.checked_place(self.checked.expression(*operand)?)
             }
-            // MIR computes a lifted expression where it is used, so its
-            // constant denotes the place the expression denotes.
-            CheckedOp::ParamConstant {
-                lifted: Some(operand),
-                ..
-            } => self.checked_place(self.checked.expression(*operand)?),
             _ => None,
         }
     }

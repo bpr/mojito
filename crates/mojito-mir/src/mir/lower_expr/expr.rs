@@ -660,7 +660,8 @@ impl<'a> Flatten<'a> {
             // as `Move`.
             CheckedOp::Identifier(name, _) => self.identifier_read(node, name),
             // A compile-time value read as a run-time value: its operands
-            // are compile-time, never lowered.
+            // are compile-time, never lowered. A lifted expression is
+            // computed only by the function the check lifted it to.
             CheckedOp::ParamConstant { value, .. } => {
                 self.param_value_register(node, value.clone())
             }

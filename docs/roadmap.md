@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2847**.
+Next free ID: **R2848**.
 
 ## Ordered Work
 
@@ -9673,27 +9673,30 @@ new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
-- [ ] **R2826 MIR computes a lifted expression in place where an
-  ordinary operand takes it, where upstream reads its parameter constant**
+- [ ] **R2847 The seal stacks a lifted expression's uses under its
+  parameter constant, where upstream applies them to the constant's
+  result**
 
-  A compile-time expression the check lifts is the operand of an outermost
-  `CheckedOp::ParamConstant`, as upstream's `kgen.param.constant` of a
-  `#pop.apply`. MIR's `Node::new` folds the constant onto its operand, so
-  only a compile-time position (`display_read`, `value_binder_node`,
-  `request_applications`) reads the application. Every other position
-  lowers the expression itself through `expr`.
-  - About 1,000 lifted nodes are ordinary operands, nearly all in the
-    bundled library's `@always_inline("builtin")` bodies: run-time call
-    arguments, `Infix` and `Prefix` operands, tuple and list display
-    elements, `Index` objects, method receivers (`pick(True)._get_sum_discriminant()`),
-    `Member` objects (`W(mk(4), "out").q`), and `IfExpr` arms.
-  - Probe: `assets/ok/ctfe_display_tuple_subscript_in_body.mojo` (`(f(3), 4)`).
-  - The lever: lower the constant as its value wherever a value is taken,
-    as `ParamConstant`'s `lifted: None` reads are, and drop the fold in
-    `Node::new` and the `ParamConstant` arm of HIR's `checked_place`.
-  - Census method and parent breakdown: `R2783-lifted-applications-and-display-bindings-are-plan.md` §Census.
-  - Depends on R2784 (a constant read as its value is typed by its own
-    type, not its operand's core).
+  A borrow, copy, read, or temporary slot over a lifted expression is an
+  implicit operation the seal folds before it pushes the outermost
+  `CheckedOp::ParamConstant`, so the uses sit inside the lift. Upstream's
+  `kgen.param.constant` produces an rvalue, and the consumer's borrow or
+  temporary applies to that result.
+  - MIR compensates: `Node::new` gives a lifted constant's handle the uses
+    and the temporary of the handle under it (`crates/mojito-mir/src/mir/node.rs`).
+  - The thunk `request_applications` lifts returns its operand with those
+    uses applied.
+  - The lever: `Seal::wrap` (`crates/mojito-checked/src/emitted/seal.rs`)
+    pushes the constant under the trailing use operations (`Borrow`,
+    `Copy`, `LoadNoCopy`, `MaterializeTemporary`, `Read`, `Retain`,
+    `Consume`), keeping `ReadReference` and `ParamAssert` under it as part
+    of the value. `Node::new`'s lifted arm then carries nothing.
+  - Readers that assume the constant is outermost (the `applications`
+    lists `Outermost` keeps, `lifted_function`, `value_binder_node`) then
+    meet a use wrapper and look through it with `CheckedTables::core`.
+  - Probe: `assets/ok/ctfe_projection_of_temporary_in_body.mojo`
+    (`W(mk(4), "out").q`); the `emit-mir` sweep stays numbering-only.
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R2827 The check lifts an expression it also compiled to a
@@ -11551,19 +11554,17 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
   `subscript_expr_fwd[n]`, returning `Grid(7)[n + 1]` over a
   `__getitem_param__[i]` that never reads `i`, keeps `n` and makes one
-  instance per `n`, and so does `subscript_div_fwd[n]` over
-  `Grid(5)[10 // n]`.
+  instance per `n`.
   - Since R1551 `n + 1` is `SIMD.__add__`'s inlined body, a region whose
-    result is the argument, and since R1566 `10 // n` is
-    `SIMD.__floordiv__`'s, with its asserts. The forward analysis
-    (`mir::param_uses`) traces neither into the removed binder.
+    result is the argument. The forward analysis (`mir::param_uses`) does
+    not trace it into the removed binder.
   - Upstream folds the `@always_inline("builtin")` dunder into the
-    parameter expression `n + 1`, which forwards as any other, and never
-    emits a parameter argument's operation, so `10 // n` at `n == 0` fails
-    nothing.
+    parameter expression `n + 1`, which forwards as any other.
+  - `Grid(5)[10 // n]` (`subscript_div_fwd`) forwards since R2826: the
+    check lifts `10 // n`, and MIR reads its parameter constant.
   - `forwarded_parameters_leave_the_instance_key` in
-    `tests/compiler_test.rs` expects two instances of each until this
-    lands.
+    `tests/compiler_test.rs` expects two instances of
+    `subscript_expr_fwd` until this lands.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

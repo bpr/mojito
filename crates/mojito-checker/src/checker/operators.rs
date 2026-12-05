@@ -1121,13 +1121,37 @@ impl Checker {
         if runtime && self.reads_run_time_binding(expr) {
             return;
         }
+        // At run time whether the operation folds is a query: a build it
+        // discards leaves no fact behind, a lifted operand among them, as
+        // upstream evaluates nothing at compile time it was not asked to.
+        // A fold it keeps is built again for its facts.
+        let folded = if runtime {
+            self.probe(|| self.folded_simd_operation(expr, operands, folds_to_operand, runtime))
+                .and_then(|_| self.folded_simd_operation(expr, operands, folds_to_operand, runtime))
+        } else {
+            self.folded_simd_operation(expr, operands, folds_to_operand, runtime)
+        };
+        if let Some(value) = folded {
+            self.record_member_value(expr.source_span(), value);
+        }
+    }
+
+    /// The value [`Self::record_folded_simd_operation`] records for `expr`,
+    /// if the operation folds.
+    fn folded_simd_operation(
+        &self,
+        expr: &Expr,
+        operands: &[&Expr],
+        folds_to_operand: bool,
+        runtime: bool,
+    ) -> Option<ParamExpr> {
         let _position = runtime.then(|| self.comptime_position());
         if runtime
             && !operands.iter().all(|operand| {
                 self.compile_dependent_ct_expr(operand).is_ok() || self.applies_builtin(operand)
             })
         {
-            return;
+            return None;
         }
         // An operand may be an application (`SIMD[DType.int32, 4](3)`).
         let _lifting = self.lifting_position();
@@ -1139,12 +1163,12 @@ impl Checker {
                     ty.is_simd() && !mojito_types::types::has_host_scalar_value(ty.kind())
                 })
         };
-        if operands.iter().any(|operand| vector(operand))
-            && let Ok(value) = self.compile_dependent_ct_expr(expr)
-            && (folds_to_operand || !(runtime && matches!(value.kind(), ParamKind::Apply { .. })))
-        {
-            self.record_member_value(expr.source_span(), value);
+        if !operands.iter().any(|operand| vector(operand)) {
+            return None;
         }
+        self.compile_dependent_ct_expr(expr).ok().filter(|value| {
+            folds_to_operand || !(runtime && matches!(value.kind(), ParamKind::Apply { .. }))
+        })
     }
 
     /// The reference `__get_mvalue_as_litref` takes of `value`, a place,

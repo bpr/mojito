@@ -4557,8 +4557,7 @@ fn forwarded_parameters_leave_the_instance_key() {
         ("div_outer", 1),
         ("div_kept", 1),
         ("static_div_fwd", 1),
-        // `10 // n` is an inlined `SIMD.__floordiv__` region (R1618).
-        ("subscript_div_fwd", 2),
+        ("subscript_div_fwd", 1),
         ("dmid", 1),
         ("tmid", 1),
         ("method_fwd", 1),

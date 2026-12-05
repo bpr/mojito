@@ -26,13 +26,16 @@ use mojito_types::param_expr::ParamExpr;
 /// the reference, which a value consumer reads through and a reference
 /// consumer keeps ([`Node::read_reference`]); an assertion ahead of the
 /// operand's op ([`ImplicitOp::ParamAssert`]) is its operand's handle,
-/// which emits it where it lowers its own op ([`Node::assertions`]); the
-/// parameter constant of a lifted expression
-/// ([`CheckedOp::ParamConstant`]'s `lifted`) is the expression's handle
-/// carrying the application, which a compile-time position reads and an
-/// ordinary operand position computes in place
-/// ([`Node::lifted_application`]). An implicit operation's operand carries
-/// the uses and the lift of the operations over it.
+/// which emits it where it lowers its own op ([`Node::assertions`]). An
+/// implicit operation's operand carries the uses of the operations over it.
+///
+/// The parameter constant of a lifted expression
+/// ([`CheckedOp::ParamConstant`]'s `lifted`) is a node of its own, read as
+/// its value wherever one is taken, as upstream reads its
+/// `kgen.param.constant` ([`Node::lifted_application`]). The uses where the
+/// expression's value lies, which the seal stacks under the constant, are
+/// its consumer's, so the constant's handle carries them; the expression
+/// itself is computed only by the function the check lifted it to.
 #[derive(Clone, Copy)]
 pub(super) struct Node<'a> {
     pub(super) hir: &'a HirExpr,
@@ -42,8 +45,6 @@ pub(super) struct Node<'a> {
     reference: Option<&'a RefTy>,
     /// The outermost of the assertions over this node's op.
     asserted: Option<&'a HirExpr>,
-    /// The application of the parameter constant over this node.
-    lifted: Option<&'a ParamExpr>,
     uses: Uses,
 }
 
@@ -54,15 +55,19 @@ impl<'a> Node<'a> {
             .expression(hir.node)
             .expect("a HIR expression names a node of its tables");
         if let CheckedOp::ParamConstant {
-            value,
-            lifted: Some(_),
-            ..
+            lifted: Some(_), ..
         } = &checked.op
             && let Some(operand) = hir.children.first()
         {
+            let held = Self::new(operand, tables);
             return Self {
-                lifted: Some(value),
-                ..Self::new(operand, tables)
+                hir,
+                checked,
+                tables,
+                temporary: held.temporary,
+                reference: None,
+                asserted: None,
+                uses: held.uses,
             };
         }
         if let CheckedOp::Implicit { op, .. } = &checked.op
@@ -109,7 +114,6 @@ impl<'a> Node<'a> {
             temporary: None,
             reference: None,
             asserted: None,
-            lifted: None,
             uses: Uses::default(),
         }
     }
@@ -138,7 +142,6 @@ impl<'a> Node<'a> {
                     op,
                     Self {
                         uses: self.uses.or(operand.uses),
-                        lifted: self.lifted.or(operand.lifted),
                         ..operand
                     },
                 ))
@@ -215,12 +218,17 @@ impl<'a> Node<'a> {
         assertions
     }
 
-    /// The application of the function the check lifted this node's
-    /// expression to: the value of the parameter constant over it
-    /// ([`CheckedOp::ParamConstant`]'s `lifted`), or over a node whose
-    /// implicit operations apply to it.
+    /// The application of the function the check lifted this parameter
+    /// constant's expression to ([`CheckedOp::ParamConstant`]'s `lifted`).
     pub(super) const fn lifted_application(self) -> Option<&'a ParamExpr> {
-        self.lifted
+        match self.op() {
+            CheckedOp::ParamConstant {
+                value,
+                lifted: Some(_),
+                ..
+            } => Some(value),
+            _ => None,
+        }
     }
 
     /// The node this node's implicit operations apply to: itself when it

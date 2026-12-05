@@ -4854,7 +4854,7 @@ impl<'a> Flatten<'a> {
 
     /// [`Self::value_binder_node`] of the expression handle `node`.
     fn node_binder_value(&self, node: Node<'a>) -> Option<ParamExpr> {
-        self.binder_value(node.id(), node.lifted_application())
+        self.value_binder_node(node.id())
     }
 
     /// [`Self::value_binder_node`] of node `id`, which the check lifted as
