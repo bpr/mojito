@@ -47,9 +47,7 @@ struct _dirent_macos(Copyable):
 
 # A directory stream (`opendir`/`readdir`/`closedir`). Upstream's, except
 # that a null `opendir`/`readdir` result is a raw address tested as
-# `Int(p) == 0` where upstream's is an `Optional[Pointer]` (R230), and that
-# each entry is moved into a named `entry` before `ref name` binds its
-# field (R2848).
+# `Int(p) == 0` where upstream's is an `Optional[Pointer]` (R230).
 struct _DirHandle:
     var _handle: Pointer[UInt8, MutUntrackedOrigin]
 
@@ -84,8 +82,7 @@ struct _DirHandle:
             ](self._handle)
             if Int(ep) == 0:
                 break
-            var entry = ep.unsafe_take_pointee()
-            ref name = entry.name
+            ref name = ep.unsafe_take_pointee().name
             var name_ptr = name.unsafe_ptr().unsafe_bitcast[Byte]()
             var name_str = StringSpan(
                 unsafe_from_utf8=Span(
@@ -110,8 +107,7 @@ struct _DirHandle:
             ](self._handle)
             if Int(ep) == 0:
                 break
-            var entry = ep.unsafe_take_pointee()
-            ref name = entry.name
+            ref name = ep.unsafe_take_pointee().name
             var name_ptr = name.unsafe_ptr().unsafe_bitcast[Byte]()
             var name_str = StringSpan(
                 unsafe_from_utf8=Span(

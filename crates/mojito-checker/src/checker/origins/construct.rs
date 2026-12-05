@@ -1546,6 +1546,29 @@ impl Checker {
                                 conflicting_binding(struct_name, slot.name())
                             })?;
                         }
+                        // The actual's closed `mut` binds the struct's
+                        // `mut=` binder the pattern's slot reads, with the
+                        // origin it governs, as upstream unifies the two
+                        // applications (`Span[Byte, Self.origin]` against
+                        // `Span[True, UInt8, o]` binds `Self.mut` to `True`).
+                        (TyArg::Val(_), TyArg::Val(_))
+                            if let (Some(read), Some(mutable)) =
+                                (pattern.as_residual(), actual.as_bool()) =>
+                        {
+                            if let Some(governed) = read
+                                .as_decl_ref()
+                                .and_then(|reference| {
+                                    ParamDecl::governing_origin(params, &reference.id)
+                                })
+                                .filter(|id| bindings.binders.binds(*id))
+                            {
+                                bindings
+                                    .bound
+                                    .mutabilities
+                                    .entry(governed)
+                                    .or_insert_with(|| ParamExpr::of_value(CtValue::Bool(mutable)));
+                            }
+                        }
                         _ => {}
                     }
                 }

@@ -1,11 +1,11 @@
 # PROBE: a struct construction infers its `mut` binder from the origin of a
 # `ref` bound to a temporary's field.
 #
-# The pin prints `2 True`. Mojito infers `mut = False` for `V` while the
-# `Span` argument it builds from is `Span[True, ...]`, and MIR verification
-# fails ("binding of Span[true, UInt8] to a slot of type Span[false,
-# UInt8]"). Upstream's `_DirHandle._list_linux` (`std/os/os.mojo`) has this
-# shape (R2848).
+# The pin prints `2 True`, and so does Mojito: the construction binds
+# `V.mut` from the `Span[True, ...]` argument's `mut` slot, as upstream
+# unifies the two applications, rather than from the temporary's owner.
+# Upstream's `_DirHandle._list_linux` (`std/os/os.mojo`) has this shape
+# (R2848).
 #
 # Observed 2026-12-04 against `Mojo 1.3.0.dev2026111316 (82498b3d)`.
 #

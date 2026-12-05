@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A struct construction now binds its `mut=` binder from the closed `mut`
+  of an argument's struct type whose slot reads that binder, as upstream
+  unifies the two applications: `V(s=Span(unsafe_ptr=p, length=2))` over
+  `s: Span[Byte, Self.origin]` takes `V.mut` from the `Span`'s `True`
+  instead of from the origin's owner, so a `Span` over a `ref` bound to a
+  temporary's field no longer infers `mut = False` and fails MIR
+  verification. The bundled `_DirHandle._list_linux` and `_list_macos`
+  take back upstream's `ref name = ep.unsafe_take_pointee().name` (R2848).
 - A call's actual whose type holds no loan now carries none into its
   callee's transfer effects, as at the pin: `names.append(String(span))`,
   with `span` over a local of an inner scope, no longer keeps that local

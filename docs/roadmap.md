@@ -1323,29 +1323,6 @@ Track: `ownership`.
 
 Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
 
-- [ ] **R2848 A struct construction infers `mut = False` from a `ref`
-  bound to a temporary's field**
-
-  `ref name = make().name`, then `V(s=Span(unsafe_ptr=p, length=2))` over
-  `p = name.unsafe_ptr()...` and `struct V[mut: Bool, //, origin:
-  Origin[mut=mut]]` taking `s: Span[Byte, Self.origin]`, fails MIR
-  verification ("binding of Span[true, UInt8] to a slot of type
-  Span[false, UInt8]"), where the pin prints `2 True`.
-  - A free function's `mut` binder over the same `Span` infers `True`, so
-    the gap is the construction's origin-mutability slot
-    (`slot_mutability`, `checker/origins/construct.rs`), which reads the
-    temporary's owner as immutable.
-  - `var entry = make()` then `ref name = entry.name` runs.
-  - Probe: `conformance/probes/ref_temporary_field_struct_mut_binder.mojo`.
-  - Probe: on landing, `_DirHandle._list_linux` and `_list_macos`
-    (`stdlib/std/os/os.mojo`) take back upstream's `ref name =
-    ep.unsafe_take_pointee().name` (a `StringSpan(unsafe_from_utf8=...)`
-    over it fails the same way), and `assets/ok/os_dir_operations.mojo`
-    keeps its output on both backends.
-  - Found while landing R2839 (2026-12-04).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2845 `match_enum_cases_optional` fails MIR verification after
   `inline-parametric`**
 
