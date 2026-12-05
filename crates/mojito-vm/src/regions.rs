@@ -1,17 +1,35 @@
-//! The region cursor: where a frame executes next inside the `hlcf` and
-//! `lit.try` region ops it is in, and each region op's `interpret` and each
-//! region terminator's transfer, as upstream's interpreter moves a frame's
-//! `pc` with `InterpreterState::transferControlFlowTo` rather than
-//! recursing.
+//! The region cursor both engines step a frame with: where a frame executes
+//! next inside the `hlcf` and `lit.try` region ops it is in, and each region
+//! op's `interpret` and each region terminator's transfer, as upstream's
+//! interpreter moves a frame's `pc` with
+//! `InterpreterState::transferControlFlowTo` rather than recursing. It reads
+//! and binds registers through [`RegisterFile`], so it touches no value.
 //! See `docs/symbol-map.md`.
 
-#[allow(clippy::wildcard_imports, reason = "page of one split module")]
-use super::*;
-use mojito_mir::mir::{LoopLabel, RegionFrame, TryLabel, region_exit};
+use crate::runtime::RuntimeError;
+use mojito_mir::mir::{
+    LoopLabel, MirBlock, MirInstr, MirTerm, Reg, RegionFrame, TryLabel, region_exit,
+};
+
+/// A frame's registers as the cursor reads and binds them: the values a
+/// region transfer carries, and the condition an `if` or elif tests.
+pub trait RegisterFile {
+    /// What one register holds, as a transfer carries it.
+    type Value;
+
+    /// The value register `reg` holds.
+    fn get(&self, reg: Reg) -> Self::Value;
+
+    /// Bind register `reg` to `value`.
+    fn set(&mut self, reg: Reg, value: Self::Value);
+
+    /// Whether the `Bool` register `reg` holds `True`.
+    fn holds_true(&self, reg: Reg) -> bool;
+}
 
 /// Where a frame executes next: upstream's interpreter `pc`, as the path
 /// from the function's block through each region op it is inside.
-pub(super) struct RegionCursor {
+pub struct RegionCursor {
     /// One position per region, the function's block first. Every level
     /// but the innermost is at the region op the next level is a region of.
     levels: Vec<RegionLevel>,
@@ -28,18 +46,18 @@ impl Default for RegionCursor {
 impl RegionCursor {
     /// The block, `root` or one of its regions at any depth, the cursor is
     /// in.
-    pub(super) fn block<'p>(&self, root: &'p MirBlock) -> Result<&'p MirBlock, RuntimeError> {
+    pub fn block<'p>(&self, root: &'p MirBlock) -> Result<&'p MirBlock, RuntimeError> {
         self.region_block(root, self.levels.len() - 1)
     }
 
     /// The index of the instruction the cursor is at in its
     /// [`Self::block`]: the terminator once past its last instruction.
-    pub(super) fn instruction(&self) -> usize {
+    pub fn instruction(&self) -> usize {
         self.levels.last().map_or(0, |level| level.instruction)
     }
 
     /// Step past the instruction the cursor is at.
-    pub(super) fn advance(&mut self) {
+    pub fn advance(&mut self) {
         if let Some(level) = self.levels.last_mut() {
             level.instruction += 1;
         }
@@ -48,10 +66,10 @@ impl RegionCursor {
     /// The `interpret` of the region op `op`: enter the region it runs
     /// first, binding that region's arguments. `false` when `op` is no
     /// `if`, `loop`, `match`, or `try`.
-    pub(super) fn enter(&mut self, op: &MirInstr, regs: &mut [Value]) -> bool {
+    pub fn enter<R: RegisterFile + ?Sized>(&mut self, op: &MirInstr, regs: &mut R) -> bool {
         let region = match op {
             MirInstr::If { cond, elifs, .. } => {
-                if is_true(&regs[cond.0 as usize]) {
+                if regs.holds_true(*cond) {
                     RegionRef::Then
                 } else if elifs.is_empty() {
                     RegionRef::Else
@@ -81,19 +99,19 @@ impl RegionCursor {
     /// The transfer of the terminator `term` the cursor is at in `root`:
     /// into a sibling region, or out to the op it names, binding the values
     /// it carries. A `return` or `raise` comes back for the driver to run.
-    pub(super) fn transfer(
+    pub fn transfer<R: RegisterFile + ?Sized>(
         &mut self,
         root: &MirBlock,
         term: &MirTerm,
-        regs: &mut [Value],
-    ) -> Result<Transfer, RuntimeError> {
+        regs: &mut R,
+    ) -> Result<Transfer<R::Value>, RuntimeError> {
         match term {
             MirTerm::Yield(values) => {
                 let values = read(regs, values);
                 self.complete(root, values, regs)?;
             }
             MirTerm::ElifCond { cond, values } => {
-                let holds = is_true(&regs[cond.0 as usize]);
+                let holds = regs.holds_true(*cond);
                 let values = read(regs, values);
                 self.elif(root, holds, values, regs)?;
             }
@@ -125,8 +143,8 @@ impl RegionCursor {
             MirTerm::ComptimeYield(_)
             | MirTerm::ComptimeBreak(_)
             | MirTerm::ComptimeContinue(_) => {
-                return Err(parametric_instruction(&format!(
-                    "the region terminator `{}`",
+                return Err(RuntimeError::Unsupported(format!(
+                    "concrete MIR carries no the region terminator `{}`",
                     mojito_mir::mir::text::terminator_mnemonic(term)
                 )));
             }
@@ -137,12 +155,12 @@ impl RegionCursor {
     /// `lit.try.raise`: unwind to the body of the `try` labelled `label`
     /// around the cursor and enter its `except` region, `values` defining
     /// its arguments. The raise stored the error into the `try`'s slot.
-    pub(super) fn catch(
+    pub fn catch<R: RegisterFile + ?Sized>(
         &mut self,
         root: &MirBlock,
         label: TryLabel,
-        values: Vec<Value>,
-        regs: &mut [Value],
+        values: Vec<R::Value>,
+        regs: &mut R,
     ) -> Result<(), RuntimeError> {
         let depth = (1..self.levels.len())
             .rev()
@@ -177,13 +195,13 @@ impl RegionCursor {
     /// cursor is inside that it names: resume that op (the next iteration
     /// of a loop, the next case of a `match`) or leave it, binding the
     /// values it carries.
-    fn resolve_leave(
+    fn resolve_leave<R: RegisterFile + ?Sized>(
         &mut self,
         root: &MirBlock,
         frame: RegionFrame,
         resume: bool,
-        values: Vec<Value>,
-        regs: &mut [Value],
+        values: Vec<R::Value>,
+        regs: &mut R,
     ) -> Result<(), RuntimeError> {
         let depth = (1..self.levels.len())
             .rev()
@@ -226,11 +244,11 @@ impl RegionCursor {
     /// `lit.try.yield`: end the innermost `try` part, entering the `try`'s
     /// `else` region from its body when it has one, else leaving the `try`,
     /// `values` defining the `else`'s arguments or the `try`'s results.
-    fn try_yield(
+    fn try_yield<R: RegisterFile + ?Sized>(
         &mut self,
         root: &MirBlock,
-        values: Vec<Value>,
-        regs: &mut [Value],
+        values: Vec<R::Value>,
+        regs: &mut R,
     ) -> Result<(), RuntimeError> {
         let depth = self.levels.len() - 1;
         let MirInstr::Try {
@@ -259,11 +277,11 @@ impl RegionCursor {
 
     /// Leave the innermost region to its op, `values` defining the op's
     /// results: `hlcf.yield`.
-    fn complete(
+    fn complete<R: RegisterFile + ?Sized>(
         &mut self,
         root: &MirBlock,
-        values: Vec<Value>,
-        regs: &mut [Value],
+        values: Vec<R::Value>,
+        regs: &mut R,
     ) -> Result<(), RuntimeError> {
         let depth = self.levels.len() - 1;
         if depth == 0 {
@@ -279,12 +297,12 @@ impl RegionCursor {
     /// End the innermost elif condition region: enter its arm when `holds`,
     /// else the next elif's condition, or the `if`'s else region after the
     /// last, `values` defining that region's arguments.
-    fn elif(
+    fn elif<R: RegisterFile + ?Sized>(
         &mut self,
         root: &MirBlock,
         holds: bool,
-        values: Vec<Value>,
-        regs: &mut [Value],
+        values: Vec<R::Value>,
+        regs: &mut R,
     ) -> Result<(), RuntimeError> {
         let depth = self.levels.len() - 1;
         let RegionRef::ElifCond(index) = self.levels[depth].region else {
@@ -331,14 +349,14 @@ impl RegionCursor {
 }
 
 /// Where a terminator sent control.
-pub(super) enum Transfer {
+pub enum Transfer<V> {
     /// The cursor moved to the terminator's target.
     Moved,
     /// A `return` of the register it names: the driver's to run.
     Return(Option<Reg>),
     /// A `try.raise` to the `try` labelled `label`, with the values it
     /// carries into that `try`'s handler: the driver's to run.
-    TryRaise { label: TryLabel, values: Vec<Value> },
+    TryRaise { label: TryLabel, values: Vec<V> },
     /// A `lit.error_return` of the error the function's error slot holds:
     /// the driver's to run.
     ErrorReturn,
@@ -404,17 +422,14 @@ fn lost_position() -> RuntimeError {
 
 /// The values of `sources`, all read before any is bound, since a
 /// `continue` may permute its loop's own arguments.
-fn read(regs: &[Value], sources: &[Reg]) -> Vec<Value> {
-    sources
-        .iter()
-        .map(|source| regs[source.0 as usize].clone())
-        .collect()
+fn read<R: RegisterFile + ?Sized>(regs: &R, sources: &[Reg]) -> Vec<R::Value> {
+    sources.iter().map(|source| regs.get(*source)).collect()
 }
 
 /// Bind each of `targets` to its value of `values`.
-fn store(regs: &mut [Value], targets: &[Reg], values: Vec<Value>) {
+fn store<R: RegisterFile + ?Sized>(regs: &mut R, targets: &[Reg], values: Vec<R::Value>) {
     for (target, value) in targets.iter().zip(values) {
-        regs[target.0 as usize] = value;
+        regs.set(*target, value);
     }
 }
 

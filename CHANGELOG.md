@@ -2986,6 +2986,16 @@ to evolve under the `0.x` compatibility rules.
 
 ### Added
 
+- `--backend=vm-bytes` selects the byte engine, the first slice of the VM
+  running concrete MIR over an emulated byte address space at the native
+  layout, as upstream's interpreter does (`docs/vm-memory-plan.md`, F1,
+  R2855). It loads each function with its registers' offsets and its
+  calls' callee indices, and runs `call`, scalar `const`, `binary`,
+  `unary`, `pop`, `select`, and the region ops; any other op is an
+  explicit `vm-bytes: <op>` refusal. The region cursor is shared by both
+  engines. `scripts/sweep-vm-bytes` runs every runnable fixture on both
+  engines and counts matches, mismatches, and refusals.
+
 - `std.atomic` is bundled, as at the pin (R2611): `Atomic[T, *, scope]`
   with `load`, `store`, `fetch_add`, `fetch_sub`, `+=`, `-=`,
   `compare_exchange` (strong and weak), `max`, and `min`, `Ordering`, and

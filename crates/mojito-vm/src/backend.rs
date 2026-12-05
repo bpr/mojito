@@ -15,12 +15,16 @@ use crate::runtime::RuntimeError;
 use crate::runtime::Value;
 
 mod vm;
+pub use crate::machine::VmBytesBackend;
 pub use vm::{ConcreteProgram, VmBackend};
 
 /// A statically dispatched execution backend. The frontend hands it concrete
 /// MIR and it executes, capturing output.
 pub enum Backend {
-    Vm(VmBackend),
+    Vm(Box<VmBackend>),
+    /// The byte engine growing beside the VM (`docs/vm-memory-plan.md`),
+    /// which replaces it when it runs everything the VM runs.
+    VmBytes(VmBytesBackend),
 }
 
 impl Backend {
@@ -32,6 +36,7 @@ impl Backend {
     ) -> Result<(), RuntimeError> {
         match self {
             Self::Vm(vm) => vm.run_concrete(program),
+            Self::VmBytes(engine) => engine.run_concrete(program),
         }
     }
 
@@ -39,6 +44,7 @@ impl Backend {
     pub fn output(&self) -> String {
         match self {
             Self::Vm(vm) => vm.output(),
+            Self::VmBytes(engine) => engine.output(),
         }
     }
 
@@ -46,6 +52,7 @@ impl Backend {
     pub fn stderr(&self) -> String {
         match self {
             Self::Vm(vm) => vm.stderr(),
+            Self::VmBytes(engine) => engine.stderr(),
         }
     }
 
@@ -54,20 +61,24 @@ impl Backend {
     pub fn bindings(&self) -> Vec<(String, Value)> {
         match self {
             Self::Vm(vm) => vm.bindings(),
+            Self::VmBytes(_) => Vec::new(),
         }
     }
 }
 
 /// Which backend to execute with (`--backend=…`).
 ///
-/// The register VM is the sole executor today; the other names are recognized
-/// seams for future backends behind the verified-MIR waist and refuse
-/// construction until implemented. Pliron is the prioritized native target,
+/// The register VM is the sole executor today. `VmBytes` selects the byte
+/// engine growing beside it (`docs/vm-memory-plan.md`), which runs only the
+/// ops its slices have landed. The other names are recognized seams for
+/// future backends behind the verified-MIR waist and refuse construction
+/// until implemented. Pliron is the prioritized native target,
 /// then Cranelift; the `Llvm`, `Mlir`, and `Ebpf` seams are recognized names
 /// rather than planned work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackendKind {
     Vm,
+    VmBytes,
     Llvm,
     Mlir,
     Pliron,
@@ -80,6 +91,7 @@ impl BackendKind {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Vm => "vm",
+            Self::VmBytes => "vm-bytes",
             Self::Llvm => "llvm",
             Self::Mlir => "mlir",
             Self::Pliron => "pliron",
@@ -91,13 +103,14 @@ impl BackendKind {
     pub fn parse(s: &str) -> Result<Self, String> {
         match s {
             "vm" => Ok(Self::Vm),
+            "vm-bytes" => Ok(Self::VmBytes),
             "llvm" => Ok(Self::Llvm),
             "mlir" => Ok(Self::Mlir),
             "pliron" => Ok(Self::Pliron),
             "cranelift" => Ok(Self::Cranelift),
             "ebpf" => Ok(Self::Ebpf),
             other => Err(format!(
-                "unknown backend '{other}' (expected: vm, llvm, mlir, pliron, cranelift, ebpf)"
+                "unknown backend '{other}' (expected: vm, vm-bytes, llvm, mlir, pliron, cranelift, ebpf)"
             )),
         }
     }
@@ -116,7 +129,10 @@ impl BackendKind {
         target: Option<mojito_native_core::target::NativeTarget>,
     ) -> Result<Backend, String> {
         match self {
-            Self::Vm => Ok(Backend::Vm(VmBackend::default().with_target(target))),
+            Self::Vm => Ok(Backend::Vm(Box::new(
+                VmBackend::default().with_target(target),
+            ))),
+            Self::VmBytes => Ok(Backend::VmBytes(VmBytesBackend::with_target(target))),
             Self::Llvm | Self::Mlir | Self::Pliron | Self::Cranelift | Self::Ebpf => {
                 Err(format!("backend '{}' is not implemented yet", self.name()))
             }

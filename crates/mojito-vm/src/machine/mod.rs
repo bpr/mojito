@@ -1,0 +1,531 @@
+//! The byte engine: concrete MIR interpreted over an emulated byte address
+//! space at the native data layout, as upstream's elaborator runs a
+//! concrete function on its interpreter (`docs/vm-memory-plan.md`).
+//!
+//! It is built beside the current engine and selected by
+//! `--backend=vm-bytes` until it replaces it. A register holds the bytes of
+//! its MIR type's layout in its frame's register block, and an op reads it
+//! through its static type, never a runtime tag. The engine runs the ops
+//! its slices have landed; any other op is
+//! `RuntimeError::Unsupported("vm-bytes: <op>")` when control reaches it.
+//! See `docs/symbol-map.md`.
+
+mod lanes;
+mod load;
+mod memory;
+
+use crate::regions::{RegionCursor, RegisterFile, Transfer};
+use crate::runtime::RuntimeError;
+use load::{LaneSlot, LoadedFunction, LoadedProgram, Op, Slot};
+use memory::{AddressSpace, AllocationKind};
+use mojito_mir::mir::{ConcreteMir, MirProgram, Reg};
+use mojito_native_core::layout::LayoutCx;
+use mojito_native_core::target::NativeTarget;
+use mojito_types::mlir::{Lane, LaneFault};
+
+/// The byte engine, as a backend.
+#[derive(Default)]
+pub struct VmBytesBackend {
+    output: String,
+    stderr: String,
+    /// The target whose layout every register and allocation takes: the
+    /// compilation's.
+    target: Option<NativeTarget>,
+    memory: AddressSpace,
+    frames: Vec<Frame>,
+}
+
+impl VmBytesBackend {
+    /// The engine laying out for `target`.
+    #[must_use]
+    pub fn with_target(target: Option<NativeTarget>) -> Self {
+        Self {
+            target,
+            ..Self::default()
+        }
+    }
+
+    /// Run concrete MIR: module initialization, then `main()` when present.
+    pub fn run_concrete(&mut self, mir: ConcreteMir) -> Result<(), RuntimeError> {
+        let mir: MirProgram = mir.into_program();
+        let target = self.target.clone().ok_or_else(|| {
+            RuntimeError::Unsupported(
+                "vm-bytes: the engine lays memory out for a native target, which this \
+                 compilation has none of"
+                    .to_string(),
+            )
+        })?;
+        let structs = mojito_mir::mir::struct_field_index(&mir.declarations);
+        let loaded = LoadedProgram::load(
+            &mir,
+            LayoutCx {
+                target: &target,
+                structs: &structs,
+            },
+        );
+        // Each function's code is an allocation, whose address a function
+        // value holds.
+        for _ in &loaded.functions {
+            self.memory.allocate(AllocationKind::Code, 0, 1)?;
+        }
+        for entry in ["__toplevel__", "main"] {
+            if let Some(index) = loaded.index_of(entry) {
+                self.call(&mir, &loaded, index, &[])?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Captured standard output.
+    pub fn output(&self) -> String {
+        self.output.clone()
+    }
+
+    /// Captured standard error.
+    pub fn stderr(&self) -> String {
+        self.stderr.clone()
+    }
+}
+
+impl VmBytesBackend {
+    /// Run the function `index` with the operand bytes `args` to its
+    /// return, for the bytes of its result.
+    fn call(
+        &mut self,
+        mir: &MirProgram,
+        loaded: &LoadedProgram,
+        index: usize,
+        args: &[&[u8]],
+    ) -> Result<Vec<u8>, RuntimeError> {
+        let base = self.frames.len();
+        let frame = self.enter(mir, loaded, index, args, None)?;
+        self.frames.push(frame);
+        let result = self.drive(mir, loaded, base);
+        if result.is_err() {
+            while self.frames.len() > base {
+                if let Some(frame) = self.frames.pop() {
+                    self.release(&frame)?;
+                }
+            }
+        }
+        result
+    }
+
+    /// A frame of the function `index`, each parameter's storage holding
+    /// its operand's bytes.
+    fn enter(
+        &mut self,
+        mir: &MirProgram,
+        loaded: &LoadedProgram,
+        index: usize,
+        args: &[&[u8]],
+        continuation: Option<Continuation>,
+    ) -> Result<Frame, RuntimeError> {
+        let (name, function) = &mir.functions[index];
+        let loaded_function = &loaded.functions[index];
+        if args.len() != function.n_params {
+            return Err(RuntimeError::ArityMismatch {
+                name: name.clone(),
+                expected: function.n_params,
+                got: args.len(),
+            });
+        }
+        let mut variables = vec![0; function.n_vars];
+        for (slot, (arg, layout)) in args.iter().zip(&loaded_function.params).enumerate() {
+            let layout = layout
+                .as_ref()
+                .map_err(|what| RuntimeError::Unsupported(format!("vm-bytes: {what}")))?;
+            if arg.len() as u64 != layout.size {
+                return Err(RuntimeError::Unsupported(format!(
+                    "vm-bytes: a {}-byte operand bound to a {}-byte parameter of `{name}`",
+                    arg.len(),
+                    layout.size
+                )));
+            }
+            let address = self
+                .memory
+                .allocate(AllocationKind::Stack, layout.size, layout.align)?;
+            self.memory.write(address, arg)?;
+            variables[slot] = address;
+        }
+        Ok(Frame {
+            function: index,
+            registers: vec![0; loaded_function.block_size],
+            variables,
+            cursor: RegionCursor::default(),
+            continuation,
+        })
+    }
+
+    /// Step the frame stack until the frame at depth `base` returns, for
+    /// its result's bytes. A region op moves its frame's cursor, and a call
+    /// pushes a child frame, so neither grows the host stack.
+    fn drive(
+        &mut self,
+        mir: &MirProgram,
+        loaded: &LoadedProgram,
+        base: usize,
+    ) -> Result<Vec<u8>, RuntimeError> {
+        'frames: loop {
+            let mut frame = self.frames.pop().ok_or_else(|| {
+                RuntimeError::Unsupported("vm-bytes: frame stack underflow".to_string())
+            })?;
+            let function = &loaded.functions[frame.function];
+            let body = &mir.functions[frame.function].1.body;
+            let block = frame.cursor.block(body)?;
+            let first = function.block_base(block).ok_or_else(|| {
+                RuntimeError::Unsupported("vm-bytes: a block its function did not load".to_string())
+            })?;
+            while let Some(instruction) = block.instrs.get(frame.cursor.instruction()) {
+                let op = &function.ops[first + frame.cursor.instruction()];
+                if matches!(op, Op::Region) {
+                    let mut registers = Registers::of(&mut frame.registers, function);
+                    if frame.cursor.enter(instruction, &mut registers) {
+                        self.frames.push(frame);
+                        continue 'frames;
+                    }
+                }
+                frame.cursor.advance();
+                if let Op::Call {
+                    callee,
+                    args,
+                    dest,
+                    flag,
+                } = op
+                {
+                    let args: Vec<&[u8]> = args
+                        .iter()
+                        .map(|arg| &frame.registers[arg.range()])
+                        .collect();
+                    let child = self.enter(
+                        mir,
+                        loaded,
+                        *callee,
+                        &args,
+                        Some(Continuation {
+                            dest: *dest,
+                            flag: *flag,
+                        }),
+                    )?;
+                    self.frames.push(frame);
+                    self.frames.push(child);
+                    continue 'frames;
+                }
+                execute(op, &mut frame.registers)?;
+            }
+            let mut registers = Registers::of(&mut frame.registers, function);
+            let returned = match frame.cursor.transfer(body, &block.term, &mut registers)? {
+                Transfer::Moved => {
+                    self.frames.push(frame);
+                    continue;
+                }
+                Transfer::Return(reg) => reg.map_or_else(
+                    || Ok(Vec::new()),
+                    |reg| {
+                        function.registers[reg.0 as usize]
+                            .map(|slot| frame.registers[slot.range()].to_vec())
+                            .ok_or_else(|| {
+                                RuntimeError::Unsupported(
+                                    "vm-bytes: return of a value with no native layout".to_string(),
+                                )
+                            })
+                    },
+                )?,
+                Transfer::TryRaise { label, values } => {
+                    let mut registers = Registers::of(&mut frame.registers, function);
+                    frame.cursor.catch(body, label, values, &mut registers)?;
+                    self.frames.push(frame);
+                    continue;
+                }
+                Transfer::ErrorReturn => {
+                    return Err(RuntimeError::Unsupported(
+                        "vm-bytes: lit.error_return".to_string(),
+                    ));
+                }
+            };
+            self.release(&frame)?;
+            if self.frames.len() == base {
+                return Ok(returned);
+            }
+            let continuation = frame.continuation.ok_or_else(|| {
+                RuntimeError::Unsupported("vm-bytes: a callee frame with no caller".to_string())
+            })?;
+            let caller = self.frames.last_mut().ok_or_else(|| {
+                RuntimeError::Unsupported("vm-bytes: a returning frame with no caller".to_string())
+            })?;
+            if let Some(dest) = continuation.dest {
+                if dest.size != returned.len() {
+                    return Err(RuntimeError::Unsupported(format!(
+                        "vm-bytes: a {}-byte result returned to a {}-byte register",
+                        returned.len(),
+                        dest.size
+                    )));
+                }
+                caller.registers[dest.range()].copy_from_slice(&returned);
+            }
+            clear_flag(&mut caller.registers, continuation.flag);
+        }
+    }
+
+    /// Free the stack allocations of `frame`, which is exiting.
+    fn release(&mut self, frame: &Frame) -> Result<(), RuntimeError> {
+        frame
+            .variables
+            .iter()
+            .filter(|address| **address != 0)
+            .try_for_each(|address| self.memory.free(*address, AllocationKind::Stack))
+    }
+}
+
+/// One activation: its register block, the address of each variable slot's
+/// storage (0 where none is allocated), where it executes next, and where
+/// its result goes in its caller.
+struct Frame {
+    function: usize,
+    registers: Vec<u8>,
+    variables: Vec<u64>,
+    cursor: RegionCursor,
+    continuation: Option<Continuation>,
+}
+
+/// Where a callee's result goes in its caller: its call's destination,
+/// and the error flag a raising call clears when it returns.
+struct Continuation {
+    dest: Option<Slot>,
+    flag: Option<Slot>,
+}
+
+/// A frame's register block as the region cursor sees it: the bytes each
+/// register holds.
+struct Registers<'f> {
+    block: &'f mut [u8],
+    slots: &'f [Option<Slot>],
+}
+
+impl<'f> Registers<'f> {
+    /// The register block `block` of a frame of `function`.
+    fn of(block: &'f mut [u8], function: &'f LoadedFunction) -> Self {
+        Self {
+            block,
+            slots: &function.registers,
+        }
+    }
+}
+
+impl RegisterFile for Registers<'_> {
+    type Value = Vec<u8>;
+
+    fn get(&self, reg: Reg) -> Vec<u8> {
+        self.slots[reg.0 as usize].map_or_else(Vec::new, |slot| self.block[slot.range()].to_vec())
+    }
+
+    fn set(&mut self, reg: Reg, value: Vec<u8>) {
+        if let Some(slot) = self.slots[reg.0 as usize] {
+            self.block[slot.range()].copy_from_slice(&value);
+        }
+    }
+
+    fn holds_true(&self, reg: Reg) -> bool {
+        self.slots[reg.0 as usize].is_some_and(|slot| self.block[slot.offset] & 1 == 1)
+    }
+}
+
+/// Run the straight-line op `op` over the register block `registers`.
+fn execute(op: &Op, registers: &mut [u8]) -> Result<(), RuntimeError> {
+    match op {
+        Op::Nothing => {}
+        Op::Region | Op::Call { .. } => {
+            return Err(RuntimeError::Unsupported(
+                "vm-bytes: a region op or call reached the straight-line path".to_string(),
+            ));
+        }
+        Op::Unsupported(what) => return Err(RuntimeError::Unsupported(what.clone())),
+        Op::Const { dest, bytes } => registers[dest.range()].copy_from_slice(bytes),
+        Op::Copy { src, dest } => copy(registers, *src, *dest)?,
+        Op::Select {
+            condition,
+            on_true,
+            on_false,
+            dest,
+        } => {
+            let source = if registers[condition.offset] & 1 == 1 {
+                on_true
+            } else {
+                on_false
+            };
+            copy(registers, *source, *dest)?;
+        }
+        Op::Binary {
+            op,
+            a,
+            b,
+            dest,
+            flag,
+        } => {
+            let undefined = || {
+                RuntimeError::TypeError(format!(
+                    "operator {op:?} is not defined for {} lanes",
+                    a.shape.dtype.name()
+                ))
+            };
+            let width = a.shape.width.max(b.shape.width);
+            let lanes = (0..width)
+                .map(|index| {
+                    mojito_types::mlir::binary_lane(
+                        *op,
+                        a.shape.dtype,
+                        lane_at(registers, *a, index),
+                        lane_at(registers, *b, index),
+                    )
+                    .map_err(|fault| lane_fault(fault, &undefined))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            write_lanes(registers, *dest, &lanes);
+            clear_flag(registers, *flag);
+        }
+        Op::Unary { op, a, dest, flag } => {
+            let undefined = || {
+                RuntimeError::TypeError(format!(
+                    "unary '{op:?}' is not defined for {} lanes",
+                    a.shape.dtype.name()
+                ))
+            };
+            let lanes = (0..a.shape.width)
+                .map(|index| {
+                    mojito_types::mlir::unary_lane(
+                        *op,
+                        a.shape.dtype,
+                        lane_at(registers, *a, index),
+                    )
+                    .map_err(|fault| lane_fault(fault, &undefined))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            write_lanes(registers, *dest, &lanes);
+            clear_flag(registers, *flag);
+        }
+        Op::Pop { op, operands, dest } => {
+            let lanes = pop_lanes(*op, operands, registers)?;
+            write_lanes(registers, *dest, &lanes);
+        }
+    }
+    Ok(())
+}
+
+/// The lanes of the `pop` op `op` over `operands`, each lane by its
+/// dtype's evaluator.
+fn pop_lanes(
+    op: mojito_types::mlir::PopOp,
+    operands: &[LaneSlot],
+    registers: &[u8],
+) -> Result<Vec<Lane>, RuntimeError> {
+    let mismatch = || {
+        RuntimeError::TypeError(format!(
+            "'pop.{}' takes operands of one SIMD type",
+            op.mnemonic()
+        ))
+    };
+    let first = operands.first().ok_or_else(mismatch)?;
+    let dtype = first.shape.dtype;
+    let width = operands
+        .iter()
+        .map(|operand| operand.shape.width)
+        .max()
+        .unwrap_or(1);
+    (0..width)
+        .map(|index| {
+            let lanes: Vec<Lane> = operands
+                .iter()
+                .map(|operand| lane_at(registers, *operand, index))
+                .collect();
+            if dtype.is_float() {
+                let lanes = lanes
+                    .iter()
+                    .map(|lane| match lane {
+                        Lane::Float(value) => Some(*value),
+                        _ => None,
+                    })
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(mismatch)?;
+                mojito_types::mlir::pop_float_lane(op, dtype, &lanes)
+                    .map(Lane::Float)
+                    .ok_or_else(mismatch)
+            } else if dtype == mojito_ast::ast::Dtype::Bool {
+                match lanes.as_slice() {
+                    [Lane::Bool(a), Lane::Bool(b)] => mojito_types::mlir::pop_bool_lane(op, *a, *b)
+                        .map(Lane::Bool)
+                        .ok_or_else(mismatch),
+                    _ => Err(mismatch()),
+                }
+            } else {
+                let lanes = lanes
+                    .iter()
+                    .map(|lane| match lane {
+                        Lane::Int(value) => Some(*value),
+                        _ => None,
+                    })
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(mismatch)?;
+                let lane =
+                    mojito_types::mlir::pop_int_lane(op, dtype, &lanes).ok_or_else(|| {
+                        if matches!(
+                            op,
+                            mojito_types::mlir::PopOp::Div | mojito_types::mlir::PopOp::Rem
+                        ) {
+                            RuntimeError::TypeError(
+                                "integer division or modulo by zero".to_string(),
+                            )
+                        } else {
+                            mismatch()
+                        }
+                    })?;
+                Ok(if op.is_compare() {
+                    Lane::Bool(lane != 0)
+                } else {
+                    Lane::Int(lane)
+                })
+            }
+        })
+        .collect()
+}
+
+/// Lane `index` of the lane register `operand`, a one-lane register's one
+/// lane at every index, as a scalar operand splats.
+fn lane_at(registers: &[u8], operand: LaneSlot, index: usize) -> Lane {
+    let index = if operand.shape.width == 1 { 0 } else { index };
+    operand.shape.lane(&registers[operand.slot.range()], index)
+}
+
+/// Write `lanes` into the lane register `dest`.
+fn write_lanes(registers: &mut [u8], dest: LaneSlot, lanes: &[Lane]) {
+    let bytes = dest.shape.bytes(lanes, dest.slot.size);
+    registers[dest.slot.range()].copy_from_slice(&bytes);
+}
+
+/// Copy register `src`'s bytes into `dest`, which has its layout.
+fn copy(registers: &mut [u8], src: Slot, dest: Slot) -> Result<(), RuntimeError> {
+    if src.size != dest.size {
+        return Err(RuntimeError::Unsupported(format!(
+            "vm-bytes: a copy of {} bytes into a {}-byte register",
+            src.size, dest.size
+        )));
+    }
+    registers.copy_within(src.range(), dest.offset);
+    Ok(())
+}
+
+/// Clear a completed op's error flag, a `Bool` register.
+fn clear_flag(registers: &mut [u8], flag: Option<Slot>) {
+    if let Some(flag) = flag {
+        registers[flag.range()].fill(0);
+    }
+}
+
+/// The trap of a lane evaluator's fault.
+fn lane_fault(fault: LaneFault, undefined: &impl Fn() -> RuntimeError) -> RuntimeError {
+    match fault {
+        LaneFault::ZeroDivisor => {
+            RuntimeError::TypeError("integer division or modulo by zero".to_string())
+        }
+        LaneFault::Undefined => undefined(),
+    }
+}

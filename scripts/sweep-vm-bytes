@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""Run every runnable fixture on both VM engines and compare them.
+
+The byte engine (`--backend=vm-bytes`, `docs/vm-memory-plan.md`) grows
+beside the current VM, which is its oracle until the cut-over. This sweep
+runs each fixture of the runnable outcome folders (`ok`, `runtime_error`,
+`ownership_ok`, `origin_ok`, and their `extensions/` counterparts) with
+`mojito run` on both engines, using a release binary, and compares standard
+output, standard error, and exit status. A fixture is
+
+- `match` when all three agree,
+- `unsupported` when the byte engine refused an op it does not run yet
+  (`unsupported feature: vm-bytes: ...`),
+- `oracle-fails` when the VM itself fails a fixture of an `_ok` folder (a
+  compile error, most often), so neither engine ran it, and
+- `mismatch` otherwise.
+
+Progress is one line rewritten in place: the counts and each engine's total
+wall time. The mismatch list, a histogram of the byte engine's refusals, and
+the full per-fixture results go under `target/probes/vm-bytes-sweep/`. Each
+slice of the plan records the counts this prints in its landed note.
+
+Usage:
+  scripts/sweep-vm-bytes                 # build the release binary, sweep
+  scripts/sweep-vm-bytes --no-build      # use target/release/mojito as built
+  scripts/sweep-vm-bytes --filter list   # only fixtures whose path contains `list`
+  scripts/sweep-vm-bytes --jobs 8        # parallel fixtures (default: CPU count)
+"""
+
+from __future__ import annotations
+
+import argparse
+import collections
+import concurrent.futures
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+BIN = ROOT / "target" / "release" / "mojito"
+OUT = ROOT / "target" / "probes" / "vm-bytes-sweep"
+FOLDERS = ("ok", "runtime_error", "ownership_ok", "origin_ok")
+ENGINES = ("vm", "vm-bytes")
+TIMEOUT = 120
+REFUSAL = "unsupported feature: vm-bytes: "
+
+
+@dataclass
+class Run:
+    code: int
+    stdout: bytes
+    stderr: bytes
+    seconds: float
+
+
+@dataclass
+class Result:
+    fixture: str
+    verdict: str
+    detail: str
+    seconds: dict[str, float]
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--no-build", action="store_true", help="use the release binary as built")
+    p.add_argument("--filter", default="", help="only fixtures whose path contains this")
+    p.add_argument("--jobs", type=int, default=os.cpu_count() or 4)
+    args = p.parse_args()
+
+    if not args.no_build:
+        print("building target/release/mojito ...", end="", flush=True)
+        done = subprocess.run(["cargo", "build", "--release", "--bin", "mojito"], cwd=ROOT,
+                              capture_output=True, text=True)
+        print("\r\033[K", end="")
+        if done.returncode != 0:
+            print(f"sweep-vm-bytes: the release build failed:\n{done.stderr[-4000:]}")
+            return 2
+    if not BIN.exists():
+        print(f"sweep-vm-bytes: {BIN} is missing; run without --no-build")
+        return 2
+
+    fixtures = [path for path in runnable_fixtures() if args.filter in path]
+    OUT.mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, "MOJITO_CACHE_DIR": str(OUT / "cache")}
+    # One run warms the bundled library's package cache, so the parallel
+    # runs below read it instead of each building it.
+    if fixtures:
+        run_engine("vm", fixtures[0], env)
+
+    counts: collections.Counter[str] = collections.Counter()
+    seconds = {engine: 0.0 for engine in ENGINES}
+    results: list[Result] = []
+    began = time.monotonic()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        futures = [pool.submit(compare, fixture, env) for fixture in fixtures]
+        for future in concurrent.futures.as_completed(futures):
+            result = future.result()
+            results.append(result)
+            counts[result.verdict] += 1
+            for engine in ENGINES:
+                seconds[engine] += result.seconds[engine]
+            show_progress(len(results), len(fixtures), counts, seconds, began)
+    print(flush=True)
+
+    results.sort(key=lambda result: result.fixture)
+    write_reports(results)
+    print(f"match {counts['match']}  mismatch {counts['mismatch']}  "
+          f"unsupported {counts['unsupported']}  oracle-fails {counts['oracle-fails']}  "
+          f"of {len(results)}  "
+          f"(vm {seconds['vm']:.1f}s, vm-bytes {seconds['vm-bytes']:.1f}s)")
+    print(f"reports: {OUT.relative_to(ROOT)}/{{mismatches.txt,refusals.tsv,results.tsv}}")
+    return 0
+
+
+def runnable_fixtures() -> list[str]:
+    """Every fixture of the runnable outcome folders, as repository paths."""
+    roots = [ROOT / "assets" / folder for folder in FOLDERS]
+    roots += [ROOT / "assets" / "extensions" / folder for folder in FOLDERS]
+    return sorted(str(path.relative_to(ROOT)) for root in roots if root.is_dir()
+                  for path in root.glob("*.mojo"))
+
+
+def run_engine(engine: str, fixture: str, env: dict[str, str]) -> Run:
+    began = time.monotonic()
+    try:
+        done = subprocess.run([str(BIN), "run", f"--backend={engine}", fixture], cwd=ROOT,
+                              env=env, capture_output=True, stdin=subprocess.DEVNULL,
+                              timeout=TIMEOUT)
+        return Run(done.returncode, done.stdout, done.stderr, time.monotonic() - began)
+    except subprocess.TimeoutExpired:
+        return Run(124, b"", f"timed out after {TIMEOUT}s\n".encode(), time.monotonic() - began)
+
+
+def compare(fixture: str, env: dict[str, str]) -> Result:
+    runs = {engine: run_engine(engine, fixture, env) for engine in ENGINES}
+    old, new = runs["vm"], runs["vm-bytes"]
+    seconds = {engine: run.seconds for engine, run in runs.items()}
+    stderr = new.stderr.decode("utf-8", errors="replace")
+    refusal = stderr.find(REFUSAL)
+    if refusal >= 0:
+        return Result(fixture, "unsupported", stderr[refusal + len(REFUSAL):].splitlines()[0],
+                      seconds)
+    if old.code != 0 and Path(fixture).parent.name.endswith("ok"):
+        first = old.stderr.decode("utf-8", errors="replace").strip().splitlines()
+        return Result(fixture, "oracle-fails", first[-1] if first else "", seconds)
+    differs = [name for name, same in (("status", old.code == new.code),
+                                       ("stdout", old.stdout == new.stdout),
+                                       ("stderr", old.stderr == new.stderr)) if not same]
+    if not differs:
+        return Result(fixture, "match", "", seconds)
+    first = stderr.strip().splitlines()[-1] if stderr.strip() else ""
+    return Result(fixture, "mismatch",
+                  f"{','.join(differs)} differ (vm {old.code}, vm-bytes {new.code}) {first}",
+                  seconds)
+
+
+def show_progress(done: int, total: int, counts: collections.Counter[str],
+                  seconds: dict[str, float], began: float) -> None:
+    line = (f"[{time.monotonic() - began:5.0f}s] {done}/{total}  match {counts['match']}  "
+            f"mismatch {counts['mismatch']}  unsupported {counts['unsupported']}  "
+            f"oracle-fails {counts['oracle-fails']}  "
+            f"vm {seconds['vm']:.0f}s  vm-bytes {seconds['vm-bytes']:.0f}s")
+    width = shutil.get_terminal_size().columns - 1
+    if len(line) > width:
+        line = line[: max(width - 3, 0)] + "..."
+    print(f"\r\033[K{line}", end="", flush=True)
+
+
+def write_reports(results: list[Result]) -> None:
+    """The mismatch list, the refusal histogram by op, and every result."""
+    (OUT / "mismatches.txt").write_text("".join(
+        f"{result.fixture}\t{result.detail}\n" for result in results
+        if result.verdict == "mismatch"))
+    refusals = collections.Counter(refused_op(result.detail) for result in results
+                                   if result.verdict == "unsupported")
+    (OUT / "refusals.tsv").write_text("".join(
+        f"{count}\t{op}\n" for op, count in refusals.most_common()))
+    (OUT / "results.tsv").write_text("".join(
+        f"{result.fixture}\t{result.verdict}\t{result.seconds['vm']:.3f}\t"
+        f"{result.seconds['vm-bytes']:.3f}\t{result.detail}\n" for result in results))
+
+
+def refused_op(detail: str) -> str:
+    """A refusal's op, with a type it names reduced to its head."""
+    return re.sub(r"`([^`\[]*)[^`]*`", r"`\1`", detail)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

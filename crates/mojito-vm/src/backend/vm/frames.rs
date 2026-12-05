@@ -103,7 +103,10 @@ impl VmBackend {
             let block = frame.cursor.block(body)?;
             while let Some(instruction) = block.instrs.get(frame.cursor.instruction()) {
                 self.burn_ctfe()?;
-                if frame.cursor.enter(instruction, &mut frame.registers) {
+                if frame
+                    .cursor
+                    .enter(instruction, frame.registers.as_mut_slice())
+                {
                     self.frames.push(frame);
                     continue 'frames;
                 }
@@ -133,52 +136,53 @@ impl VmBackend {
                 )?;
             }
             self.burn_ctfe()?;
-            let returned = match frame
-                .cursor
-                .transfer(body, &block.term, &mut frame.registers)?
-            {
-                Transfer::Moved => {
-                    self.frames.push(frame);
-                    continue;
-                }
-                Transfer::Return(reg) => {
-                    reg.map_or(Value::None, |reg| frame.registers[reg.0 as usize].clone())
-                }
-                Transfer::TryRaise { label, values } => {
-                    frame
-                        .cursor
-                        .catch(body, label, values, &mut frame.registers)?;
-                    self.frames.push(frame);
-                    continue;
-                }
-                Transfer::ErrorReturn => {
-                    let raised = prog.mir.functions[frame.function]
-                        .1
-                        .error_slot
-                        .and_then(|slot| frame.variables.get_mut(slot as usize))
-                        .map_or_else(
-                            || {
-                                RuntimeError::Unsupported(
-                                    "vm: a raise out of a function with no error slot".to_string(),
-                                )
-                            },
-                            |slot| RuntimeError::Raised(std::mem::replace(slot, Value::Moved)),
-                        );
-                    match raised {
-                        RuntimeError::Raised(error)
-                            if frame.id != target
-                                && frame
-                                    .continuation
-                                    .as_ref()
-                                    .is_some_and(|continuation| continuation.raises.is_some()) =>
-                        {
-                            self.raise_into_caller(prog, frame, error)?;
-                            continue;
-                        }
-                        raised => return Err(raised),
+            let returned =
+                match frame
+                    .cursor
+                    .transfer(body, &block.term, frame.registers.as_mut_slice())?
+                {
+                    Transfer::Moved => {
+                        self.frames.push(frame);
+                        continue;
                     }
-                }
-            };
+                    Transfer::Return(reg) => {
+                        reg.map_or(Value::None, |reg| frame.registers[reg.0 as usize].clone())
+                    }
+                    Transfer::TryRaise { label, values } => {
+                        frame
+                            .cursor
+                            .catch(body, label, values, frame.registers.as_mut_slice())?;
+                        self.frames.push(frame);
+                        continue;
+                    }
+                    Transfer::ErrorReturn => {
+                        let raised = prog.mir.functions[frame.function]
+                            .1
+                            .error_slot
+                            .and_then(|slot| frame.variables.get_mut(slot as usize))
+                            .map_or_else(
+                                || {
+                                    RuntimeError::Unsupported(
+                                        "vm: a raise out of a function with no error slot"
+                                            .to_string(),
+                                    )
+                                },
+                                |slot| RuntimeError::Raised(std::mem::replace(slot, Value::Moved)),
+                            );
+                        match raised {
+                            RuntimeError::Raised(error)
+                                if frame.id != target
+                                    && frame.continuation.as_ref().is_some_and(
+                                        |continuation| continuation.raises.is_some(),
+                                    ) =>
+                            {
+                                self.raise_into_caller(prog, frame, error)?;
+                                continue;
+                            }
+                            raised => return Err(raised),
+                        }
+                    }
+                };
             // A reference returned by projecting through a stored handle (a
             // `ref[origin]` field's element) — or buried inside a returned
             // aggregate's reference fields — is still rooted at this frame;

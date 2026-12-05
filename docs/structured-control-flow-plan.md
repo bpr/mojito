@@ -478,7 +478,7 @@ last producer. Every stage keeps program output unchanged; the
       elaboration counter, count every region.
 13. **VM.** *Landed (R882).* It executes region ops, as upstream's
     interpreter does, and the VM path and CTFE stop lowering.
-    - Each frame holds a `RegionCursor` (`backend/vm/regions.rs`): its
+    - Each frame holds a `RegionCursor` (`regions.rs`): its
       position as a path through the region ops it is inside, which each
       op's entry and each region terminator moves, as
       `transferControlFlowTo` moves the interpreter's `pc`. A call inside

@@ -15,8 +15,7 @@ use mojito_checked::checked::CheckedConst;
 use mojito_common::timing;
 use mojito_hir::hir::VarId;
 use mojito_mir::mir::{
-    ConcreteMir, Const, MirBlock, MirFunction, MirInstr, MirPlace, MirProgram, MirTerm, Proj,
-    Raises, Reg,
+    ConcreteMir, Const, MirBlock, MirFunction, MirInstr, MirPlace, MirProgram, Proj, Raises, Reg,
 };
 use mojito_native_core::target::NativeTarget;
 use mojito_types::ct::CtValue;
@@ -2105,8 +2104,25 @@ mod references;
 
 mod places;
 
-mod regions;
-use regions::{RegionCursor, Transfer};
+use crate::regions::{RegionCursor, RegisterFile, Transfer};
+
+/// The current engine's registers, which the shared cursor reads and binds
+/// as the `Value`s they hold.
+impl RegisterFile for [Value] {
+    type Value = Value;
+
+    fn get(&self, reg: Reg) -> Value {
+        self[reg.0 as usize].clone()
+    }
+
+    fn set(&mut self, reg: Reg, value: Value) {
+        self[reg.0 as usize] = value;
+    }
+
+    fn holds_true(&self, reg: Reg) -> bool {
+        is_true(&self[reg.0 as usize])
+    }
+}
 
 /// The place a synthetic allocation id addresses
 /// ([`VmBackend::place_address`]): its frame, slot, and projection up to
@@ -2184,6 +2200,7 @@ enum Decoded {
 #[cfg(test)]
 mod held_struct_tests {
     use super::*;
+    use mojito_mir::mir::MirTerm;
     use mojito_types::symbol_ref::SymbolRef;
     use mojito_types::types::TyKind;
 

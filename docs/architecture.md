@@ -10250,8 +10250,8 @@ of an owning positional collector last to first. Moved-out fields are skipped so
 catches it. This preserves fields on user-defined typed error structs; string
 raise shorthand is normalized to the builtin `Error` value.
 
-Each frame steps its body with a region cursor (`backend/vm/regions.rs`), the
-VM's `transferControlFlowTo`: the frame's position is a path from its block
+Each frame steps its body with a region cursor (`regions.rs`, shared with the
+byte engine), the VM's `transferControlFlowTo`: the frame's position is a path from its block
 list through each `if`, `loop`, `match`, and `try` it is inside. Entering an op
 pushes a level for the region it runs first and binds that region's
 arguments, and each region terminator (`yield`, `if.elifcond.yield`,

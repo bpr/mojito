@@ -1,6 +1,7 @@
 # The VM Interprets Concrete MIR Over Byte-Addressed Memory: Staged Plan
 
-**Status:** plan recorded 2026-12-05 at `f5c4873b6`. No slice has landed.
+**Status:** plan recorded 2026-12-05 at `f5c4873b6`. F1 has landed
+(R2855); F2 is next.
 The tasks are on [`docs/roadmap.md`](roadmap.md)'s `mojo-shape` track,
 one entry per slice below (R2855–R2864), chained by their Depends bullets.
 R2865 (`pmir`) plans the MIR memory-op lowering this plan leaves out. This
@@ -99,7 +100,7 @@ written in full.
 - **Already shaped for F:**
   - `mojito-vm` depends on `mojito-native-core` and uses `LayoutCx` for
     strides and byte views.
-  - `RegionCursor` (`backend/vm/regions.rs`) moves a frame through its
+  - `RegionCursor` (then `backend/vm/regions.rs`) moves a frame through its
     `hlcf`/`lit.try` regions without touching values.
   - The pure core ops' lane evaluators are shared
     (`mojito_types::mlir::{binary_lane, unary_lane, cast_lane,
@@ -207,6 +208,38 @@ in its landed note.
     time, using the one-line progress display;
   - writes the mismatch list under `target/probes/`.
 
+**Landed (R2855, 2026-12-05).**
+
+- `crates/mojito-vm/src/machine/` holds the engine, `VmBytesBackend`:
+  `memory.rs` the allocation table, `load.rs` the loaded functions,
+  `lanes.rs` the lane codec, and `mod.rs` the frames and driver.
+- The table holds the `Stack` and `Code` kinds. `Heap` joins with F2's
+  `mjrt_alloc`, `Constant` with F5's materializer, and `Comptime` with
+  F7's `store_to_mem`, each with the op that makes one.
+- A frame's parameters are `Stack` allocations holding the call's operand
+  bytes, freed when the frame exits. Each function's code is a zero-sized
+  `Code` allocation.
+- A register whose type `LayoutCx` refuses has no slot, and an op naming
+  one loads as a refusal.
+- `RegionCursor` is `crates/mojito-vm/src/regions.rs`, reading registers
+  through `RegisterFile`: the VM's `[Value]`, the engine's register
+  block.
+- A constant into a zero-sized register (a literal, a `StringLiteral`) is
+  no op, as the type carries its value, and `#interp.uninitmem` leaves
+  its register unwritten. `pop.dtype.to_ui8` and `pop.dtype.from_ui8`
+  copy the one-byte code.
+- `tests/snapshots/mir/vm_bytes_scalar_ops.mir` runs a call, a loop's
+  region transfers, and `binary`, `unary`, and `pop` on both engines
+  (`tests/artifact_exec_test.rs`).
+- The sweep at landing, over 2118 runnable fixtures: 2 match, 0
+  mismatch, 2099 unsupported, and 17 the VM itself fails
+  (`oracle-fails`: 16 compile errors and `union_many_cases.mojo`'s
+  timeout under load). A program's first refusal is almost always a struct
+  constant (2078, 2027 of them the `RawFileDescriptor` that `print`
+  reaches), which F5's materializer runs; the rest are `var.*` (13, F2),
+  `struct.create` (7, F3), and `external_call` (1, F5). The 2 matches
+  print nothing and run only F1's ops.
+
 ### F2. Variables, references, places, and pointers (R2856)
 
 - `var.declare` is a stack allocation. `var.store` and `var.use` are a
@@ -219,6 +252,9 @@ in its landed note.
   the heap through `mjrt_alloc`, `mjrt_free`, `mjrt_pointer_status`, and
   `mjrt_dealloc`.
 - A bitcast is a reinterpretation of bytes, so no view system exists.
+- A call passing an address: a method's receiver, a `mut`, `ref`, or
+  by-address argument, and an initializer's `out self` storage. F1 runs
+  only calls whose operands each pass by value, one per parameter.
 
 ### F3. Aggregates (R2857)
 

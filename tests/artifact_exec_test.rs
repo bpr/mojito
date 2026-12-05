@@ -99,3 +99,42 @@ fn non_vm_backends_refuse_artifact_execution() {
         other => panic!("expected a backend refusal, got {other:?}"),
     }
 }
+
+/// The byte engine runs a call, a loop's region transfers, and `binary`,
+/// `unary`, and `pop` over lanes as the VM does: the artifact sums the
+/// squares below 100 in a callee and divides by the sum less 328350, so
+/// the division traps only when the sum is right.
+#[test]
+fn byte_engine_runs_scalar_ops_as_the_vm_does() {
+    const SCALAR_OPS: &[u8] = include_bytes!("snapshots/mir/vm_bytes_scalar_ops.mir");
+    for backend in [BackendKind::Vm, BackendKind::VmBytes] {
+        match run_artifact(SCALAR_OPS, "vm_bytes_scalar_ops.mir", backend) {
+            Err(ArtifactRunError::Runtime(error)) => assert_eq!(
+                error.to_string(),
+                "Type error: integer division or modulo by zero",
+                "{backend:?}"
+            ),
+            other => panic!("{backend:?}: expected the division trap, got {other:?}"),
+        }
+    }
+    let off_by_one = String::from_utf8_lossy(SCALAR_OPS).replace("int(328350)", "int(328351)");
+    for backend in [BackendKind::Vm, BackendKind::VmBytes] {
+        run_artifact(off_by_one.as_bytes(), "off_by_one.mir", backend)
+            .unwrap_or_else(|error| panic!("{backend:?}: {error:?}"));
+    }
+}
+
+/// An op the byte engine does not run yet is an explicit refusal naming
+/// it, never a guess: `print` reaches ops of later slices.
+#[test]
+fn byte_engine_refuses_an_op_it_does_not_run_yet() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/ok/add.mojo");
+    let compiler = Compiler::new(mojito::LinkOptions::default(), BackendKind::VmBytes);
+    let compiled = compiler.compile_path(&path).expect("compile fixture");
+    match compiler.execute(&compiled) {
+        Err(mojito::CompilerError::Runtime(mojito::runtime::RuntimeError::Unsupported(what))) => {
+            assert!(what.starts_with("vm-bytes: "), "{what}");
+        }
+        other => panic!("expected a vm-bytes refusal, got {other:?}"),
+    }
+}

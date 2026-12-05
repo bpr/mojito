@@ -9575,29 +9575,9 @@ new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
-F's slices, R2855–R2864, build a byte-addressed VM engine beside the
-current one and cut over to it, one entry per slice of
-[`docs/vm-memory-plan.md`](vm-memory-plan.md).
-
-- [ ] **R2855 F1: The VM has no engine over byte-addressed memory to grow
-  F's slices in**
-
-  The VM runs on a dynamically typed `Value`, where upstream's interpreter
-  runs concrete IR over an emulated address space
-  ([`docs/vm-memory-plan.md`](vm-memory-plan.md)).
-  - Add `crates/mojito-vm/src/machine/`: the allocation table
-    (`allocation_id << 32 | byte_offset`, a per-byte init mask, kinds),
-    loaded functions with register offsets and callee indices, and frames.
-  - Move `RegionCursor` to a module both engines share.
-  - Run `call`, scalar `const`, `binary`, `unary`, `pop`, `select`, and
-    returns, with the shared lane evaluators.
-  - Add `BackendKind::VmBytes` (`--backend=vm-bytes`). An op not run yet
-    is `RuntimeError::Unsupported("vm-bytes: <op>")`.
-  - Add `scripts/sweep-vm-bytes`: both engines over every runnable
-    fixture (release binary), with match, mismatch, unsupported, and
-    wall-time counts on one progress line.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
+F's remaining slices, R2856–R2864, grow the byte-addressed VM engine
+(`--backend=vm-bytes`, F1 landed) beside the current one and cut over to
+it, one entry per slice of [`docs/vm-memory-plan.md`](vm-memory-plan.md).
 
 - [ ] **R2856 F2: The byte engine runs no variable, reference, place, or
   pointer op**
@@ -9610,7 +9590,10 @@ current one and cut over to it, one entry per slice of
   - Also `store_to_mem`, `array.gep`, `pointer.convert`, `pointer.bitcast`,
     `pop.offset`, `pop.pointer_to_index`, `atomic`, and the `mjrt_alloc`
     family over the heap.
-  - Depends on R2855.
+  - A call passing an address, which F1 refuses ("vm-bytes: call of
+    `f`, passing ..."): a method's receiver, a `mut`, `ref`, or
+    by-address argument, and an initializer's `out self` storage.
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R2857 F3: The byte engine runs no aggregate op**
