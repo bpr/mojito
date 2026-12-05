@@ -1414,15 +1414,18 @@ fn instruction_value(instruction: &MirInstr) -> String {
             args,
             value,
             call,
-        } => record(
-            tag,
-            &[
+            value_slot,
+        } => {
+            let mut fields = vec![
                 ("receiver", reg_value(*receiver)),
                 ("args", list(args.iter().map(subscript_arg))),
                 ("value", reg_value(*value)),
                 ("call", subscript_call(call)),
-            ],
-        ),
+            ];
+            // The value's position, omitted while it is the last operand.
+            fields.extend(value_slot.map(|slot| ("value_slot", slot.to_string())));
+            record(tag, &fields)
+        }
         MirInstr::Store { place, src } => record(
             tag,
             &[("place", place_value(place)), ("src", reg_value(*src))],

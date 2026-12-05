@@ -1460,6 +1460,7 @@ fn instruction_families_reprint_byte_identically() {
             ],
             value: Reg(2),
             call: Box::new(sample_subscript_call()),
+            value_slot: None,
         },
         MirInstr::Store {
             place: place(0),
@@ -3703,6 +3704,44 @@ fn keyword_only_binders_round_trip() {
     match (parsed.program.functions[0].1.reg_types[&0]).kind() {
         TyKind::GenericFunc(generic) => assert_eq!(generic.decls, decls),
         other => panic!("expected a generic function type, read {other}"),
+    }
+}
+
+/// Schema 1.261 writes an `index.multi_set`'s `value_slot` when an index
+/// follows its value, and a store without it reads as passing its value
+/// last.
+#[test]
+fn store_value_slot_round_trips() {
+    let store = |value_slot| MirInstr::MultiSet {
+        receiver: Reg(0),
+        args: vec![
+            MirSubscriptArg::Index(Reg(1)),
+            MirSubscriptArg::Index(Reg(2)),
+        ],
+        value: Reg(3),
+        call: Box::new(sample_subscript_call()),
+        value_slot,
+    };
+    for value_slot in [Some(1), None] {
+        let program = program_with(vec![(
+            "main".into(),
+            function_with(vec![Ty::int(); 4], vec![store(value_slot)]),
+        )]);
+        assert_reprints(&program);
+        let text = write::program(&program);
+        assert_eq!(
+            text.contains("value_slot: 1"),
+            value_slot.is_some(),
+            "{text}"
+        );
+        let parsed = artifact(text.as_bytes(), "unit.mir".to_string()).expect("parse artifact");
+        assert!(
+            matches!(
+                parsed.program.functions[0].1.body.instrs[0],
+                MirInstr::MultiSet { value_slot: read, .. } if read == value_slot
+            ),
+            "{text}"
+        );
     }
 }
 
@@ -6382,6 +6421,7 @@ fn store_with_fields_text(
                 args: vec![MirSubscriptArg::Index(Reg(1))],
                 value: Reg(2),
                 call: Box::new(call),
+                value_slot: None,
             }],
         ),
     )]);

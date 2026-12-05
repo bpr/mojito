@@ -96,13 +96,16 @@ pub(super) fn verify_subscript_instruction(
             args,
             value,
             call,
+            value_slot,
         } => {
-            // The value is the setter's last operand, after the indexes.
-            let positional_types = args
-                .iter()
-                .map(|argument| subscript_argument_ty(cx.function, argument))
-                .chain(std::iter::once(cx.reg_ty(*value).cloned()))
-                .collect::<Vec<_>>();
+            // The value binds its own slot among the indexes.
+            let positional_types = crate::mir::store_operands(
+                args.iter()
+                    .map(|argument| subscript_argument_ty(cx.function, argument))
+                    .collect(),
+                cx.reg_ty(*value).cloned(),
+                *value_slot,
+            );
             verify_subscript_call(
                 prefix,
                 cx.function,

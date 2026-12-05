@@ -15,8 +15,8 @@ use crate::mir::{
     MirBlock, MirDeclarations, MirFunction, MirFunctionDeclaration, MirInstr, MirSubscriptArg,
     MirSubscriptCall, Reg, SlotParameter, dunder_method_call, instruction_regions,
     instruction_regions_mut, instruction_slots, instruction_subscript_call,
-    instruction_subscript_call_mut, operator_method, retire_parameters, subscript_store_call,
-    table_member,
+    instruction_subscript_call_mut, operator_method, retire_parameters, store_operands,
+    subscript_store_call, table_member,
 };
 use mojito_ast::call::LayoutSlot;
 use mojito_checked::checked::CheckedCallArgumentSource;
@@ -861,8 +861,8 @@ fn drop_removed_operands<'a>(
 /// `dropped`, and give it a receiver no instruction defines
 /// where the setter removed its own; returns whether it lost an operand.
 ///
-/// The value is the setter's last operand, after the indexes, as the call
-/// the store is passes it ([`crate::mir::subscript_store_call`]).
+/// The value binds its own slot among the indexes, as the call the store
+/// is passes it ([`crate::mir::subscript_store_call`]).
 fn keep_store_operands(
     instruction: &mut MirInstr,
     receivers: &mut Receivers<'_>,
@@ -874,20 +874,27 @@ fn keep_store_operands(
         receiver,
         args,
         value,
+        value_slot,
         ..
     } = instruction
     else {
         return false;
     };
-    let positional = removed_argument_operands(declaration, slots, args.len() + 1);
+    let operands = store_operands(
+        args.iter()
+            .map(|MirSubscriptArg::Index(reg)| *reg)
+            .collect(),
+        *value,
+        *value_slot,
+    );
+    let positional = removed_argument_operands(declaration, slots, operands.len());
     let mut changed = !positional.is_empty();
-    for &index in &positional {
-        let reg = match args.get(index) {
-            Some(MirSubscriptArg::Index(reg)) => reg,
-            None => value,
-        };
-        dropped.insert(reg.0);
-    }
+    dropped.extend(
+        positional
+            .iter()
+            .filter_map(|&index| operands.get(index))
+            .map(|reg| reg.0),
+    );
     if declaration.has_receiver && slots.contains(&0) {
         changed = true;
         let fresh = receivers.fresh(*receiver);

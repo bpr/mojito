@@ -25,10 +25,10 @@ which may be generic; it is always elaborated before it runs.
 Every artifact begins with exactly:
 
 ```text
-mojito-mir 1.260
+mojito-mir 1.261
 ```
 
-The writer emits 1.260. The reader accepts 1.0 through 1.260; *Schema 1.0*
+The writer emits 1.261. The reader accepts 1.0 through 1.261; *Schema 1.0*
 below says how a 1.0 artifact is read, and *Binder identity* under *Types*
 how a binder without an identity is.
 
@@ -1640,6 +1640,14 @@ __slice_literal__=None)`, so `CheckedOp::SliceLiteral` keeps only its
 operands and `CheckedSliceLiteral` and `OmittedSliceOperand` are gone. The
 text is unchanged; the package format moves to `mojito-package 323`
 (R2781).
+
+Schema 1.261 adds the optional `index.multi_set` field `value_slot`,
+written last: the position its `value` binds among the store's placed
+operands when an index follows it, as a setter declaring a keyword-only
+index after its value parameter (`__setitem__(mut self, i: Int, v: Int,
+*, off: Key)`) binds `c[1, off=k] = v` as the call
+`c.__setitem__(1, v, k)`. A store without it passes its value after its
+indexes. The package format moves to `mojito-package 334` (R2842).
 
 Schema 1.260 adds the optional binder field `keyword_only: true` to
 `type_param`, `value_param`, and `origin_binder`: a parameter declared

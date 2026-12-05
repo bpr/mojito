@@ -3054,26 +3054,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2842 A store through a `__setitem__` whose value precedes a
-  keyword-only index fails MIR verification**
-
-  `c[1, off=Key(1)] = 9` over the overloads `__setitem__(mut self, k: Key,
-  v: Int)` and `__setitem__(mut self, i: Int, v: Int, *, off: Key)` passes
-  the check and fails with "the stored value binds no last slot", where
-  the pin passes the value as `v=` and stores it.
-  - Cause: the subscript-store placement in `mir/call_defaults.rs`
-    requires a `MultiSet`'s stored value to bind the accessor's last
-    positional slot, but a keyword-only index declared after the value
-    leaves the value in a middle slot.
-  - Upstream binds the new value as one more keyword argument, named by
-    the first setter's last argument, through ordinary call binding, so
-    its slot is wherever that parameter sits.
-  - Probe: the store above, then `print(c[Key(2)])`, prints `9` at the
-    pin; `c[1, off=Key(1)] *= 3` over `x = [1, 2, 3, 4]` prints `9` too.
-  - Found while landing R2829 (2026-12-04).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R1628 A temporary passed to a `mut` parameter is accepted**
 
   Problem: `bump(five())` over `def bump(mut x: Int)` passes the check and

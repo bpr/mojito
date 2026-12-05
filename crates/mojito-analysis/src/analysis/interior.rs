@@ -441,18 +441,18 @@ pub(super) fn interior_reference_uses(
         MirInstr::StoreRef { place, reference } => {
             add_place(&mut uses, place, *reference);
         }
-        MirInstr::MultiSet { value, call, .. } => {
+        MirInstr::MultiSet {
+            value,
+            call,
+            value_slot,
+            ..
+        } => {
             let operands = addresses.operands(instr);
             add_subscript_call_places(
                 &mut uses,
                 call,
                 operands.receiver,
-                &operands
-                    .positional
-                    .iter()
-                    .copied()
-                    .chain(std::iter::once(operands.value))
-                    .collect::<Vec<_>>(),
+                &mojito_mir::mir::store_operands(operands.positional, operands.value, *value_slot),
                 *value,
             );
         }

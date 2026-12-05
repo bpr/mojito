@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A store through an overloaded `__setitem__` whose value precedes a
+  keyword-only index (`c[1, off=Key(1)] = 9` over `__setitem__(mut self,
+  i: Int, v: Int, *, off: Key)` beside `__setitem__(mut self, k: Key, v:
+  Int)`) now stores the value, as at the pin, instead of failing MIR
+  verification with "the stored value binds no last slot": the store's
+  value binds its parameter's slot wherever the setter declares it, which
+  `index.multi_set` records as its `value_slot` (MIR schema 1.261, package
+  format 334) (R2842).
 - An origin binder whose `mut=` names an explicit non-`Bool` parameter
   (`def f[n: Int, o: Origin[mut=n]]`) now reports the `mut` type mismatch,
   as at the pin, instead of its implicit `_mlir_origin` binder's dependence

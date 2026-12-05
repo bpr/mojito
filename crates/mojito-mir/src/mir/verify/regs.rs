@@ -179,6 +179,7 @@ pub fn instruction_operand_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
             args,
             value,
             call,
+            ..
         } => {
             out.push(*receiver);
             for argument in args {

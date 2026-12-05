@@ -1131,15 +1131,12 @@ impl<'i> SubscriptOperands<'i> {
                 args,
                 value,
                 call,
-            } => {
-                let mut operands = index_operands(args);
-                operands.push(*value);
-                Some(Self {
-                    callee: &call.target,
-                    receiver: *receiver,
-                    operands,
-                })
-            }
+                value_slot,
+            } => Some(Self {
+                callee: &call.target,
+                receiver: *receiver,
+                operands: crate::mir::store_operands(index_operands(args), *value, *value_slot),
+            }),
             _ => None,
         }
     }
@@ -1195,13 +1192,17 @@ fn operand_registers_mut(
             receiver,
             args,
             value,
+            value_slot,
             ..
         } => (
             Some(receiver),
-            args.iter_mut()
-                .map(|MirSubscriptArg::Index(register)| register)
-                .chain([value])
-                .collect(),
+            crate::mir::store_operands(
+                args.iter_mut()
+                    .map(|MirSubscriptArg::Index(register)| register)
+                    .collect(),
+                value,
+                *value_slot,
+            ),
         ),
         _ => (None, Vec::new()),
     }

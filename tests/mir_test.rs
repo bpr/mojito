@@ -5948,6 +5948,39 @@ fn lifecycle_bound_copy_passes_its_receiver_by_address() {
 }
 
 #[test]
+fn subscript_store_value_binds_its_slot_before_a_keyword_only_index() {
+    // `c[1, off=Key(1)] = 9` passes its value by the first setter's last
+    // parameter name, `v`, which the selected overload declares before its
+    // keyword-only `off`: the placed store passes `(1, 9, Key(1))`, its
+    // value at operand 1, as upstream's call binds it.
+    let src = "struct Key(Copyable, Movable):\n    var k: Int\n    def __init__(out self, k: Int):\n        self.k = k\n\nstruct C:\n    var n: Int\n    def __init__(out self):\n        self.n = 0\n    def __getitem__(self, k: Key) -> Int:\n        return self.n\n    def __getitem__(self, i: Int, *, off: Key) -> Int:\n        return self.n\n    def __setitem__(mut self, k: Key, v: Int):\n        self.n = v\n    def __setitem__(mut self, i: Int, v: Int, *, off: Key):\n        self.n = i + v + off.k\n\ndef main():\n    var c = C()\n    c[1, off=Key(1)] = 9\n    c[Key(0)] = 4\n";
+    let linked = mojito::link_source(src, Path::new("mir_test.mojo")).expect("link");
+    let checked =
+        mojito::check_program(&mojito::elaborate(linked).expect("elaborate")).expect("check");
+    let mir = mojito::mir::lower_checked_program(&checked);
+    assert!(
+        mir.invariant_errors.is_empty(),
+        "{:?}",
+        mir.invariant_errors
+    );
+    let (_, main) = mir
+        .functions
+        .iter()
+        .find(|(name, _)| name == "main")
+        .expect("main lowered");
+    let slots: Vec<_> = nested_instructions(&main.body)
+        .into_iter()
+        .filter_map(|instruction| match instruction {
+            MirInstr::MultiSet {
+                args, value_slot, ..
+            } => Some((args.len(), *value_slot)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(slots, [(2, Some(1)), (1, None)], "{main:#?}");
+}
+
+#[test]
 fn subscript_passes_by_address_operands_as_references() {
     // A subscript is its accessor's call on the base: a memory-only base,
     // index, or stored value passes as a reference to the caller's storage,

@@ -281,20 +281,21 @@ impl<'f> RegisterEnds<'f> {
                     out,
                 );
             }
-            // The value is the setter's last operand.
+            // The value binds its own slot among the indexes.
             MirInstr::MultiSet {
                 receiver,
                 args,
                 value,
                 call,
+                value_slot,
             } => {
                 let Some(callee) = self.subscript_callee(call, *receiver) else {
                     return;
                 };
-                let mut args = subscript_registers(args);
-                args.push(*value);
-                let mut arg_places = operands.positional;
-                arg_places.push(operands.value);
+                let args =
+                    crate::mir::store_operands(subscript_registers(args), *value, *value_slot);
+                let arg_places =
+                    crate::mir::store_operands(operands.positional, operands.value, *value_slot);
                 CallArguments {
                     args: &args,
                     arg_places,
@@ -1308,6 +1309,7 @@ mod tests {
             args: vec![MirSubscriptArg::Index(Reg(1))],
             value: Reg(2),
             call: Box::new(call),
+            value_slot: None,
         };
         assert_eq!(consumed(&set, &declarations), vec![Reg(1), Reg(2)]);
     }

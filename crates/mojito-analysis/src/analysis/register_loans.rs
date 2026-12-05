@@ -363,7 +363,7 @@ impl<'a> ArgumentPassing<'a> {
                 subscript_indices_loaded(
                     self.declarations,
                     &callee.contract(),
-                    args,
+                    (args, None),
                     &operands.positional,
                     &mut loaded,
                 );
@@ -377,6 +377,7 @@ impl<'a> ArgumentPassing<'a> {
                 receiver,
                 args,
                 call,
+                value_slot,
                 ..
             } => Callee::resolve(
                 self.declarations,
@@ -389,7 +390,7 @@ impl<'a> ArgumentPassing<'a> {
                 subscript_indices_loaded(
                     self.declarations,
                     &callee.contract(),
-                    args,
+                    (args, *value_slot),
                     &operands.positional,
                     &mut loaded,
                 );
@@ -1145,21 +1146,23 @@ fn arguments_by_value(
 }
 
 /// The plain subscript indices `contract` loads by value, each at its
-/// parameter rank after the receiver.
+/// parameter rank after the receiver: an index past a store's
+/// `value_slot` binds the parameter after its position.
 fn subscript_indices_loaded(
     declarations: &MirDeclarations,
     contract: &ParameterContract,
-    args: &[MirSubscriptArg],
+    (args, value_slot): (&[MirSubscriptArg], Option<usize>),
     arg_places: &[Option<&MirPlace>],
     loaded: &mut Vec<(u32, usize)>,
 ) {
     for (index, argument) in args.iter().enumerate() {
         let placed = arg_places.get(index).is_some_and(Option::is_some);
+        let parameter = index + usize::from(value_slot.is_some_and(|slot| index >= slot));
         if let MirSubscriptArg::Index(register) = argument
             && !placed
-            && loads_positional(declarations, contract, index)
+            && loads_positional(declarations, contract, parameter)
         {
-            loaded.push((register.0, index + 1));
+            loaded.push((register.0, parameter + 1));
         }
     }
 }

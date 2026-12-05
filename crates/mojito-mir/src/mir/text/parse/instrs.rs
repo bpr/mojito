@@ -847,6 +847,12 @@ impl Decoder {
                     args,
                     value: self.req(value, fields, "value", Self::reg)?,
                     call: Box::new(call),
+                    // Schema 1.261 places a value an index follows; an
+                    // older store's value is its last operand.
+                    value_slot: self
+                        .field(fields, "value_slot")
+                        .ok()
+                        .and_then(|found| self.uint(found)),
                 })
             }
             "place.store" => Some(MirInstr::Store {

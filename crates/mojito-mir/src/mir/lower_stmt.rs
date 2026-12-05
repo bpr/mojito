@@ -1035,6 +1035,7 @@ impl<'a> Flatten<'a> {
             args: vec![MirSubscriptArg::Index(setter_index)],
             value,
             call: Box::new(setter_call),
+            value_slot: None,
         });
     }
 
@@ -1190,6 +1191,7 @@ impl<'a> Flatten<'a> {
             args: keywords_last(&raw, &setter_operands),
             value,
             call: Box::new(setter_call),
+            value_slot: None,
         });
     }
 
@@ -2015,6 +2017,7 @@ impl<'a> Flatten<'a> {
             args: setter.args,
             value,
             call: Box::new(setter.call),
+            value_slot: None,
         });
     }
 

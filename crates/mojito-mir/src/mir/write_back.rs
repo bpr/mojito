@@ -243,6 +243,7 @@ impl<'a> Flatten<'a> {
             args,
             value,
             call: Box::new(setter_call),
+            value_slot: None,
         });
     }
 }

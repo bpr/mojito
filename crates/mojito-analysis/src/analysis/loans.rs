@@ -425,17 +425,16 @@ pub(super) fn loan_accesses(
         MirInstr::StoreRef { place, reference } => {
             vec![(place.clone(), LoanAccess::Write, span_for(*reference))]
         }
-        // The stored value is the setter's last operand, after the
-        // indexes.
-        MirInstr::MultiSet { call, value, .. } => subscript_accesses(
+        // The stored value binds its own slot among the indexes.
+        MirInstr::MultiSet {
+            call,
+            value,
+            value_slot,
+            ..
+        } => subscript_accesses(
             call,
             operands.receiver,
-            &operands
-                .positional
-                .iter()
-                .copied()
-                .chain(std::iter::once(operands.value))
-                .collect::<Vec<_>>(),
+            &mojito_mir::mir::store_operands(operands.positional, operands.value, *value_slot),
             *value,
         ),
         MirInstr::Index { dest, call, .. } => {

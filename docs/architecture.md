@@ -9352,8 +9352,9 @@ Concrete verification refuses `scalar.cast`, and neither backend runs one.
   accessor's generator without its receiver becomes the `Call` of it
   (`mir::receiverless_subscript_call`), and a store naming a setter's
   reduced generator becomes the `__setitem__` call it is
-  (`mir::subscript_store_call`, the value its last or `value` keyword
-  argument, a built collector its spread operand), which then drops its
+  (`mir::subscript_store_call`, the value at its own slot,
+  `mir::store_operands`, the last unless a keyword-only index follows
+  it, a built collector its spread operand), which then drops its
   operands and receiver as any method call does, becoming the `call` of
   the setter's instance (`Specializer::method_call_as_call`, R1109). `inline-parametric`
   reads an inlined callee's reduced generator through

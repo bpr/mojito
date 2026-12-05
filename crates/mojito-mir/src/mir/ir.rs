@@ -482,7 +482,9 @@ pub fn dunder_method_call(
 ///
 /// The call is `object.__setitem__(indexes..., value)` in the setter's
 /// layout ([`placed_operands`]), its `None` result `dest`, as upstream's
-/// `a[i] = v` is that call: the value binds the setter's last slot. Where
+/// `a[i] = v` is that call: the value binds its own slot
+/// ([`store_operands`]), the setter's last unless a keyword-only index
+/// follows it. Where
 /// the setter, so `declared`, collects its
 /// indexes, each with its place, the collector
 /// the store builds is the operand the call spreads, as a call building
@@ -495,14 +497,22 @@ pub fn subscript_store_call(
     dest: Reg,
     declared: &MirFunctionDeclaration,
 ) -> bool {
-    let MirInstr::MultiSet { args, value, .. } = &*instruction else {
+    let MirInstr::MultiSet {
+        args,
+        value,
+        value_slot,
+        ..
+    } = &*instruction
+    else {
         return false;
     };
-    let operands = args
-        .iter()
-        .map(|MirSubscriptArg::Index(reg)| *reg)
-        .chain(std::iter::once(*value))
-        .collect();
+    let operands = store_operands(
+        args.iter()
+            .map(|MirSubscriptArg::Index(reg)| *reg)
+            .collect(),
+        *value,
+        *value_slot,
+    );
     let Some((positional, spread)) = placed_operands(declared, operands) else {
         return false;
     };
@@ -534,6 +544,17 @@ pub fn subscript_store_call(
         refined_bound: call.refined_bound.map(MirRefinedBound::boxed),
     };
     true
+}
+
+/// A subscript store's operands in its setter's layout.
+///
+/// That is `indexes` with `value` at the position its `value_slot` names
+/// ([`MirInstr::MultiSet`]), after them while it names none, as upstream
+/// binds the value by the name of the parameter it is passed to.
+pub fn store_operands<T>(mut indexes: Vec<T>, value: T, value_slot: Option<usize>) -> Vec<T> {
+    let position = value_slot.map_or(indexes.len(), |slot| slot.min(indexes.len()));
+    indexes.insert(position, value);
+    indexes
 }
 
 /// Rewrite a subscript read `instruction` into the call it is; returns
@@ -934,6 +955,7 @@ pub fn instruction_regs_mut(instruction: &mut MirInstr) -> Vec<&mut Reg> {
             args,
             value,
             call,
+            ..
         } => {
             out.extend([receiver, value]);
             for arg in args {
@@ -2483,14 +2505,21 @@ pub enum MirInstr {
     /// slot of the setter's layout, as `MultiIndex`'s are: upstream's
     /// `a[k=i] = v` is the positional call `a.__setitem__(i, v)`, the value
     /// bound to the parameter `SubscriptDLValue::emitStore` names, the first
-    /// declared setter's last. Until the fill places them, keyword index
-    /// operands follow the positional ones in `args` and the value is the
-    /// contract's last keyword source.
+    /// declared setter's last, through ordinary call binding: its slot is
+    /// wherever the setter declares that parameter, so a keyword-only
+    /// index declared after it follows it (`value_slot`). Until the fill
+    /// places them, keyword index operands follow the positional ones in
+    /// `args` and the value is the contract's last keyword source.
     MultiSet {
         receiver: Reg,
         args: Vec<MirSubscriptArg>,
         value: Reg,
         call: Box<MirSubscriptCall>,
+        /// The position the value binds among the placed operands when an
+        /// index follows it ([`store_operands`]); `None` while it is the
+        /// last.
+        #[serde(default)]
+        value_slot: Option<usize>,
     },
     /// `place = src` — a write through a place (`p.x = e`, `xs[i] = e`, nested).
     Store {

@@ -414,6 +414,11 @@ fn fill_call(
         return instruction;
     };
     let declarations = caller.declarations;
+    // A store's value is its contract's last keyword source, named by the
+    // parameter it binds, as upstream passes it.
+    let stored = matches!(instruction, MirInstr::MultiSet { .. })
+        .then(|| site.kwargs.last().map(|(name, _)| name.clone()))
+        .flatten();
     let location = function
         .spans
         .0
@@ -491,12 +496,8 @@ fn fill_call(
     {
         collect_contract_arguments(call, position, callee, function, site.args[position]);
     }
-    let placed = place_positionally(&mut site, &shape).and_then(|()| match &instruction {
-        MirInstr::MultiSet { value, .. } if site.args.last() != Some(value) => {
-            Err("the stored value binds no last slot".to_string())
-        }
-        _ => Ok(()),
-    });
+    let placed = place_positionally(&mut site, &shape)
+        .and_then(|()| place_stored_value(&mut instruction, stored.as_deref(), &site, &shape));
     if let Err(error) = &placed {
         invariant_errors.push(format!(
             "{}: a call of '{}' does not bind its callee's parameters in order: {error}",
@@ -511,6 +512,36 @@ fn fill_call(
         name_by_position(call, shape.layout);
     }
     instruction
+}
+
+/// Record where the value of `instruction`, a store whose `site` is
+/// placed, sits among its operands: at the slot of the parameter
+/// `stored` names, the setter's last unless a keyword-only index follows
+/// it, or where an earlier fill placed it. An error says the placed
+/// operand there is not the value.
+fn place_stored_value(
+    instruction: &mut MirInstr,
+    stored: Option<&str>,
+    site: &Site,
+    shape: &CallShape<'_>,
+) -> Result<(), String> {
+    let MirInstr::MultiSet {
+        value, value_slot, ..
+    } = instruction
+    else {
+        return Ok(());
+    };
+    let last = site.args.len().checked_sub(1);
+    let position = stored
+        .and_then(|name| shape.param_names.iter().position(|param| param == name))
+        .and_then(|index| shape.layout.position(LayoutSlot::Regular(index)))
+        .or(*value_slot)
+        .or(last);
+    if position.and_then(|position| site.args.get(position)) != Some(value) {
+        return Err("the stored value binds no slot of its own".to_string());
+    }
+    *value_slot = position.filter(|&position| Some(position) != last);
+    Ok(())
 }
 
 /// Name each argument of `call`, a placed subscript's contract, by the
@@ -2012,7 +2043,7 @@ impl Site {
             } => {
                 return Self::of_subscript(
                     *dest,
-                    (*object, args, None),
+                    (*object, subscript_registers(args)),
                     call,
                     record,
                     function,
@@ -2024,10 +2055,14 @@ impl Site {
                 args,
                 value,
                 call,
+                value_slot,
             } => {
                 return Self::of_subscript(
                     *value,
-                    (*receiver, args, Some(*value)),
+                    (
+                        *receiver,
+                        crate::mir::store_operands(subscript_registers(args), *value, *value_slot),
+                    ),
                     call,
                     record,
                     function,
@@ -2060,13 +2095,14 @@ impl Site {
         ))
     }
 
-    /// The subscript `call` over `object` passing `args`, and `value` for a
-    /// store, as its fill binds it, `dest` the register it is located at.
-    /// Its keyword operands, the last `args` and the value, are named by
-    /// the regular parameters the contract binds their keyword sources to.
+    /// The subscript `call` over `object` passing `operands`, a store's
+    /// value among them at its slot, as its fill binds it, `dest` the
+    /// register it is located at. Its keyword operands, the last ones, are
+    /// named by the regular parameters the contract binds their keyword
+    /// sources to.
     fn of_subscript<'a>(
         dest: Reg,
-        (object, args, value): (Reg, &[MirSubscriptArg], Option<Reg>),
+        (object, mut operands): (Reg, Vec<Reg>),
         call: &crate::mir::MirSubscriptCall,
         record: &LoweredCall,
         function: &MirFunction,
@@ -2116,11 +2152,6 @@ impl Site {
             }
         }
         let names = names.into_iter().collect::<Option<Vec<_>>>()?;
-        let mut operands: Vec<Reg> = args
-            .iter()
-            .map(|MirSubscriptArg::Index(register)| *register)
-            .chain(value)
-            .collect();
         let keyword_operands = operands.split_off(operands.len().checked_sub(keywords)?);
         Some((
             Self {
@@ -2171,15 +2202,19 @@ impl Site {
                 *args = self.args.into_iter().map(MirSubscriptArg::Index).collect();
                 name_filled_slots(call, sources);
             }
-            MirInstr::MultiSet { args, call, .. } => {
-                // The value is the last operand ([`fill_call`]).
-                let operands = self.args.len().saturating_sub(1);
-                *args = self
-                    .args
-                    .into_iter()
-                    .take(operands)
-                    .map(MirSubscriptArg::Index)
-                    .collect();
+            MirInstr::MultiSet {
+                args,
+                call,
+                value_slot,
+                ..
+            } => {
+                // The value binds its own slot ([`place_stored_value`]).
+                let mut operands = self.args;
+                let position = value_slot.unwrap_or(operands.len().saturating_sub(1));
+                if position < operands.len() {
+                    operands.remove(position);
+                }
+                *args = operands.into_iter().map(MirSubscriptArg::Index).collect();
                 name_filled_slots(call, sources);
             }
             _ => {}
@@ -3044,6 +3079,13 @@ fn constructed_arguments(constructor: &str, ty: &Ty, declarations: &MirDeclarati
         || arguments.clone(),
         |declaration| ParamDecl::constructor_call_arguments(&declaration.param_decls, arguments),
     )
+}
+
+/// The registers a subscript's bracket operands are, in order.
+fn subscript_registers(args: &[MirSubscriptArg]) -> Vec<Reg> {
+    args.iter()
+        .map(|MirSubscriptArg::Index(register)| *register)
+        .collect()
 }
 
 #[cfg(test)]
