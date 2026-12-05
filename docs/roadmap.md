@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2848**.
+Next free ID: **R2850**.
 
 ## Ordered Work
 
@@ -1322,6 +1322,52 @@ change that needs a new `MJRT_ABI_VERSION`.
 Track: `ownership`.
 
 Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
+
+- [ ] **R2849 A call on an outer value taking a converted view of an
+  inner-scope local keeps that local live past its scope**
+
+  `names.append(String(name_str))` inside an `if`, where `name_str` is a
+  `StringSpan` over the `if`'s own `entry`, fails MIR verification
+  ("drop.var of slot $v1 ('entry') that some path reaching it does not
+  hold"), where the pin prints `1`.
+  - Drop elaboration finds `entry` live after the `if`, as though `names`
+    held a loan on it, and drops it on entry to the `then` arm
+    (`if_entry_drops`, `crates/mojito-analysis/src/analysis/drops.rs`).
+  - The `String` result names no origin, so it should carry no loan:
+    find which loan the `append` call passes to its receiver.
+  - `var s = String(name_str)` then `names.append(s^)` runs, as does
+    `takes(String(name_str))` over a free `def takes(var s: String)`.
+  - Probe: `conformance/probes/append_converted_view_inner_scope.mojo`.
+  - Probe: on landing, `_DirHandle._list_linux` and `_list_macos`
+    (`stdlib/std/os/os.mojo`) take back upstream's
+    `res.append(String(name_str))`, and `assets/ok/os_dir_operations.mojo`
+    keeps its output on both backends.
+  - Found while landing R2839 (2026-12-04).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R2848 A struct construction infers `mut = False` from a `ref`
+  bound to a temporary's field**
+
+  `ref name = make().name`, then `V(s=Span(unsafe_ptr=p, length=2))` over
+  `p = name.unsafe_ptr()...` and `struct V[mut: Bool, //, origin:
+  Origin[mut=mut]]` taking `s: Span[Byte, Self.origin]`, fails MIR
+  verification ("binding of Span[true, UInt8] to a slot of type
+  Span[false, UInt8]"), where the pin prints `2 True`.
+  - A free function's `mut` binder over the same `Span` infers `True`, so
+    the gap is the construction's origin-mutability slot
+    (`slot_mutability`, `checker/origins/construct.rs`), which reads the
+    temporary's owner as immutable.
+  - `var entry = make()` then `ref name = entry.name` runs.
+  - Probe: `conformance/probes/ref_temporary_field_struct_mut_binder.mojo`.
+  - Probe: on landing, `_DirHandle._list_linux` and `_list_macos`
+    (`stdlib/std/os/os.mojo`) take back upstream's `ref name =
+    ep.unsafe_take_pointee().name` (a `StringSpan(unsafe_from_utf8=...)`
+    over it fails the same way), and `assets/ok/os_dir_operations.mojo`
+    keeps its output on both backends.
+  - Found while landing R2839 (2026-12-04).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2845 `match_enum_cases_optional` fails MIR verification after
   `inline-parametric`**
@@ -12436,25 +12482,6 @@ recorded limit, listed in impact order: soundness of the executable oracle
 first, then everyday spellings that reject today, then parity details. A
 residue found inside a task moves to the task that owns its fix.
 
-- [ ] **R2839 `listdir` reads a `struct dirent`'s name at a byte offset,
-  where upstream reads `_dirent_linux.name`**
-
-  The bundled `_DirHandle.list` (`stdlib/std/os/os.mojo`) declares
-  `readdir` as returning a `Pointer[UInt8]` and reads the name at
-  `_DIRENT_NAME_OFFSET` (19). Upstream declares `_dirent_linux` and
-  `_dirent_macos` with an inline `name: Array[c_char, 256]` (or 1024) and
-  reads `ep.unsafe_take_pointee().name`.
-  - `Array` is inline now (R2787), so upstream's structs lay out as glibc's.
-  - Cause: the VM's `readdir` (`libc_readdir`, `vm/libc.rs`) writes a byte
-    image of the entry, which a `Pointer[_dirent_linux]` read cannot see as
-    a struct. It must fill the typed record, as `fill_stat` fills
-    `_c_stat` by field name.
-  - Probe: `assets/ok/os_dir_operations.mojo` must keep its output on both
-    backends with upstream's `_list_linux` body.
-  - Found while landing R2787 (2026-12-04).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R1690 `StringSpan` declares no ordering comparisons**
 
   `StaticString("a") < StaticString("b")` fails to check with "operator
@@ -13086,6 +13113,12 @@ residue found inside a task moves to the task that owns its fix.
     not the alias.
   - `stdlib/std/os/env.mojo` and `stdlib/std/pathlib/path.mojo` name the
     sites.
+  - Probe: `_DirHandle` (`stdlib/std/os/os.mojo`) tests `opendir`'s and
+    `readdir`'s results as `Int(p) == 0`, where upstream's `__guard case
+    .Some(handle)` and `while case .Some(ep)` read an
+    `Optional[Pointer[...]]` return of `external_call`, which the checker
+    rejects ("expected a Pointer"). Upstream's `Optional[Pointer]` is one
+    word through `Pointer`'s niche (`UnsafeSingleNicheable`, R2621).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

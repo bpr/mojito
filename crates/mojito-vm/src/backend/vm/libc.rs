@@ -42,11 +42,14 @@ pub(super) struct HostState {
     strerror_cache: HashMap<i32, u64>,
 }
 
-/// One open directory stream: the entries still to return and the 280-byte
-/// `struct dirent` image allocation `readdir` rewrites for each of them.
+/// One open directory stream: the entries still to return and the
+/// `struct dirent` record `readdir` rewrites for each of them, as glibc's
+/// `DIR` holds one entry buffer. The record is allocated at the pointee
+/// type of the first `readdir`'s declared result (upstream's
+/// `_dirent_linux`), with that type.
 struct DirState {
     pending: VecDeque<DirentImage>,
-    buffer: u64,
+    buffer: Option<(u64, Ty)>,
 }
 
 struct DirentImage {
@@ -80,7 +83,7 @@ const DT_SOCK: u8 = 12;
 /// The glibc `struct dirent` layout the image reproduces: `d_name` starts
 /// at byte 19 and holds at most 255 bytes plus the terminator.
 const DIRENT_NAME_OFFSET: usize = 19;
-const DIRENT_SIZE: i64 = 280;
+const DIRENT_SIZE: usize = 280;
 
 /// A frame id no live frame carries: reference handles resolved under it
 /// always go through the pushed caller mirror.
@@ -193,7 +196,7 @@ impl VmBackend {
             }
             "readdir" => {
                 let handle = pointer_arg(callee, args, 0)?;
-                self.libc_readdir(handle.as_ref())
+                self.libc_readdir(handle.as_ref(), result)
             }
             "closedir" => {
                 let handle = pointer_arg(callee, args, 0)?;
@@ -460,50 +463,75 @@ impl VmBackend {
             });
         }
         let identity = self.heap_alloc(1, 8, None)?;
-        let buffer = self.heap_alloc(DIRENT_SIZE, 8, Some(&byte_ty()))?;
-        let (
-            Value::Pointer { allocation, .. },
-            Value::Pointer {
-                allocation: buffer, ..
-            },
-        ) = (&identity, buffer)
-        else {
+        let Value::Pointer { allocation, .. } = &identity else {
             unreachable!("heap_alloc returns pointers");
         };
-        self.host
-            .dirs
-            .insert(*allocation, DirState { pending, buffer });
+        self.host.dirs.insert(
+            *allocation,
+            DirState {
+                pending,
+                buffer: None,
+            },
+        );
         Ok(identity)
     }
 
-    fn libc_readdir(&mut self, handle: Option<&Value>) -> Result<Value, RuntimeError> {
+    /// `readdir`: the stream's next entry as glibc's `struct dirent` bytes,
+    /// read at `result`'s pointee type (upstream's `_dirent_linux`) into
+    /// the stream's record, as the native call's caller reads glibc's
+    /// buffer through that struct's layout.
+    fn libc_readdir(
+        &mut self,
+        handle: Option<&Value>,
+        result: Option<&Ty>,
+    ) -> Result<Value, RuntimeError> {
         let Some(Value::Pointer { allocation, .. }) = handle else {
             self.set_errno(EBADF)?;
             return Ok(null_pointer());
         };
-        let Some(state) = self.host.dirs.get_mut(allocation) else {
+        let handle = *allocation;
+        let Some(state) = self.host.dirs.get_mut(&handle) else {
             self.set_errno(EBADF)?;
             return Ok(null_pointer());
         };
         let Some(entry) = state.pending.pop_front() else {
             return Ok(null_pointer());
         };
-        let buffer = state.buffer;
-        let name_len = entry.name.len().min(255);
-        let mut image = vec![0u8; DIRENT_NAME_OFFSET + name_len + 1];
-        image[..8].copy_from_slice(&entry.ino.to_le_bytes());
-        // d_off (bytes 8..16) is opaque and stays 0.
-        let reclen = ((DIRENT_NAME_OFFSET + name_len + 1 + 7) & !7) as u16;
-        image[16..18].copy_from_slice(&reclen.to_le_bytes());
-        image[18] = entry.kind;
-        image[DIRENT_NAME_OFFSET..DIRENT_NAME_OFFSET + name_len]
-            .copy_from_slice(&entry.name[..name_len]);
-        let pointer = Value::Pointer {
+        let held = state.buffer.clone();
+        let record = result
+            .and_then(crate::runtime::address_pointee)
+            .ok_or_else(|| {
+                RuntimeError::TypeError("vm: readdir returns no typed pointer".to_string())
+            })?;
+        let stride = usize::try_from(self.layout_size(record)?).unwrap_or(0);
+        if stride == 0 || !DIRENT_SIZE.is_multiple_of(stride) {
+            return Err(RuntimeError::TypeError(format!(
+                "vm: a {DIRENT_SIZE}-byte `struct dirent` is no whole number of `{record}` values"
+            )));
+        }
+        let buffer = match held {
+            Some((buffer, ty)) if ty == *record => buffer,
+            _ => {
+                let Value::Pointer { allocation, .. } =
+                    self.heap_alloc((DIRENT_SIZE / stride) as i64, 8, Some(record))?
+                else {
+                    unreachable!("heap_alloc returns pointers");
+                };
+                if let Some(state) = self.host.dirs.get_mut(&handle) {
+                    state.buffer = Some((allocation, record.clone()));
+                }
+                allocation
+            }
+        };
+        for (index, bytes) in dirent_image(&entry).chunks(stride).enumerate() {
+            let value = self.decode_bytes(bytes, record)?;
+            let (region, slot) = self.heap_index(buffer, 0, index as i64)?;
+            self.heap_store(region, slot, value);
+        }
+        Ok(Value::Pointer {
             allocation: buffer,
             offset: 0,
-        };
-        self.write_bytes(&pointer, &image)?;
-        Ok(pointer)
+        })
     }
 
     fn libc_getcwd(&mut self, buffer: Option<Value>, size: i64) -> Result<Value, RuntimeError> {
@@ -755,6 +783,20 @@ const fn null_pointer() -> Value {
 
 fn os_path(bytes: &[u8]) -> &std::path::Path {
     std::path::Path::new(OsStr::from_bytes(bytes))
+}
+
+/// `entry` as glibc's `struct dirent` bytes: `d_ino`, an opaque zero
+/// `d_off`, `d_reclen`, `d_type`, and the NUL-terminated `d_name`.
+fn dirent_image(entry: &DirentImage) -> [u8; DIRENT_SIZE] {
+    let name_len = entry.name.len().min(255);
+    let mut image = [0u8; DIRENT_SIZE];
+    image[..8].copy_from_slice(&entry.ino.to_le_bytes());
+    let reclen = ((DIRENT_NAME_OFFSET + name_len + 1 + 7) & !7) as u16;
+    image[16..18].copy_from_slice(&reclen.to_le_bytes());
+    image[18] = entry.kind;
+    image[DIRENT_NAME_OFFSET..DIRENT_NAME_OFFSET + name_len]
+        .copy_from_slice(&entry.name[..name_len]);
+    image
 }
 
 fn dirent_kind(kind: std::fs::FileType) -> u8 {

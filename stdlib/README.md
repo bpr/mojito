@@ -301,8 +301,8 @@ point, as upstream's toolchain does.
   elements. `List`'s own `ContiguousSlice` overload returns a `Span` over
   the list's owned elements, as upstream's does.
 - `std/os/` — upstream's `os` package subset: `os.mojo` (`sep`, `SEEK_*`,
-  `listdir` over a private `opendir`/`readdir` stream read as glibc `dirent`
-  bytes, `mkdir`/`makedirs`, `remove`/`unlink`, `rmdir`/`removedirs`, and
+  `listdir` over a private `opendir`/`readdir` stream read through
+  upstream's `_dirent_linux` struct, `mkdir`/`makedirs`, `remove`/`unlink`, `rmdir`/`removedirs`, and
   upstream's no-argument `abort() -> Never`, and
   `abort(message)` — an `external_call` of the runtime's `mjrt_abort`, which
   reports the message and traps, and which the library's own trap sites call

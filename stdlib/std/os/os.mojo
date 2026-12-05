@@ -1,8 +1,11 @@
 """Directory and file operations (`listdir`, `mkdir`, `remove`, ...)."""
 
+from std.collections import Array
 from std.collections.list import List
-from std.ffi import external_call, get_errno
+from std.collections.string.string_span import _unsafe_strlen
+from std.ffi import c_char, external_call, get_errno
 from std.string import String
+from std.sys import CompilationTarget
 from .path import exists, isdir, split
 from .pathlike import PathLike as stdPathLike
 
@@ -12,14 +15,42 @@ comptime SEEK_SET: UInt8 = 0
 comptime SEEK_CUR: UInt8 = 1
 comptime SEEK_END: UInt8 = 2
 
-# glibc's `struct dirent` places `d_name` at byte 19 (`d_ino`, `d_off`,
-# `d_reclen`, `d_type`). Upstream reads the entry through a `_dirent_linux`
-# struct whose `name: Array[c_char, 256]` is inline; here the entry is read
-# as bytes, since the VM's `readdir` writes a byte image (R2839).
-comptime _DIRENT_NAME_OFFSET = 19
+struct _dirent_linux(Copyable):
+    comptime MAX_NAME_SIZE = 256
+    var d_ino: Int64
+    """File serial number."""
+    var d_off: Int64
+    """Seek offset value."""
+    var d_reclen: Int16
+    """Length of the record."""
+    var d_type: Int8
+    """Type of file."""
+    var name: Array[c_char, Self.MAX_NAME_SIZE]
+    """Name of entry."""
 
 
-# A directory stream (`opendir`/`readdir`/`closedir`).
+struct _dirent_macos(Copyable):
+    comptime MAX_NAME_SIZE = 1024
+    var d_ino: Int64
+    """File serial number."""
+    var d_off: Int64
+    """Seek offset value."""
+    var d_reclen: Int16
+    """Length of the record."""
+    var d_namlen: Int16
+    """Length of the name."""
+    var d_type: Int8
+    """Type of file."""
+    var name: Array[c_char, Self.MAX_NAME_SIZE]
+    """Name of entry."""
+
+
+# A directory stream (`opendir`/`readdir`/`closedir`). Upstream's, except
+# that a null `opendir`/`readdir` result is a raw address tested as
+# `Int(p) == 0` where upstream's is an `Optional[Pointer]` (R230), that
+# each entry is moved into a named `entry` before `ref name` binds its
+# field (R2848), and that the name is bound to a `String` before
+# `res.append` takes it (R2849).
 struct _DirHandle:
     var _handle: Pointer[UInt8, MutUntrackedOrigin]
 
@@ -40,17 +71,63 @@ struct _DirHandle:
         var closed = external_call["closedir", Int32](self._handle)
 
     def list(self) -> List[String]:
+        comptime if CompilationTarget.is_linux():
+            return self._list_linux()
+        else:
+            return self._list_macos()
+
+    def _list_linux(self) -> List[String]:
         var res = List[String]()
+
         while True:
-            var ep = external_call["readdir", Pointer[UInt8, MutUntrackedOrigin]](
-                self._handle
-            )
+            var ep = external_call[
+                "readdir", Pointer[_dirent_linux, MutUntrackedOrigin]
+            ](self._handle)
             if Int(ep) == 0:
                 break
-            var name = String(unsafe_from_utf8_ptr=ep.unsafe_offset(_DIRENT_NAME_OFFSET))
-            if name == "." or name == "..":
+            var entry = ep.unsafe_take_pointee()
+            ref name = entry.name
+            var name_ptr = name.unsafe_ptr().unsafe_bitcast[Byte]()
+            var name_str = StringSpan(
+                unsafe_from_utf8=Span(
+                    unsafe_ptr=name_ptr,
+                    length=Int(
+                        _unsafe_strlen(name_ptr, _dirent_linux.MAX_NAME_SIZE)
+                    ),
+                )
+            )
+            if name_str == "." or name_str == "..":
                 continue
-            res.append(name^)
+            var name_string = String(name_str)
+            res.append(name_string^)
+
+        return res^
+
+    def _list_macos(self) -> List[String]:
+        var res = List[String]()
+
+        while True:
+            var ep = external_call[
+                "readdir", Pointer[_dirent_macos, MutUntrackedOrigin]
+            ](self._handle)
+            if Int(ep) == 0:
+                break
+            var entry = ep.unsafe_take_pointee()
+            ref name = entry.name
+            var name_ptr = name.unsafe_ptr().unsafe_bitcast[Byte]()
+            var name_str = StringSpan(
+                unsafe_from_utf8=Span(
+                    unsafe_ptr=name_ptr,
+                    length=Int(
+                        _unsafe_strlen(name_ptr, _dirent_macos.MAX_NAME_SIZE)
+                    ),
+                )
+            )
+            if name_str == "." or name_str == "..":
+                continue
+            var name_string = String(name_str)
+            res.append(name_string^)
+
         return res^
 
 

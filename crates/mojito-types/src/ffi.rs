@@ -211,7 +211,7 @@ pub const CALLEES: &[FfiCallee] = &[
         name: "readdir",
         params: &[CType::VoidPtr],
         variadic_extra: &[],
-        ret: CType::CharPtr,
+        ret: CType::VoidPtr,
         nullable_ret: true,
     },
     FfiCallee {

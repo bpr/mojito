@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- `listdir` now reads each directory entry through upstream's
+  `_dirent_linux` struct and its inline `name` array, as upstream's
+  `_list_linux` does, where it read the name at a byte offset. The VM's
+  `readdir` decodes glibc's `struct dirent` bytes at the declared result's
+  pointee type, and the bundled `std.collections.string.string_span` gains
+  upstream's `_unsafe_strlen` (R2839).
 - A `pop.array` op now takes an element or array operand whose copy or
   destruction runs code as the pin's emitter loads it: a named operand of
   a concrete type is read with no copy, a temporary ends right after its

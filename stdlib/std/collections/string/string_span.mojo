@@ -1,5 +1,6 @@
 # Upstream's `std/collections/string/string_span.mojo` at its own module
-# path, holding `_get_kgen_string` and `get_static_string` verbatim, and
+# path, holding `_get_kgen_string`, `get_static_string`, and
+# `_unsafe_strlen` verbatim, and
 # importing the string iterators from `iterators`, as upstream's does.
 # Upstream's module also declares `StringSpan` itself, which Mojito keeps
 # in `std/string.mojo`, whence this module imports it.
@@ -12,6 +13,7 @@ from std.collections.string.iterators import (
     CodepointsIter,
     GraphemeSliceIter,
 )
+from std.memory.pointer import ImmPointer
 from std.string import StaticString, StringSlice, StringSpan
 
 
@@ -54,3 +56,22 @@ def get_static_string[
         The string value as a StaticString.
     """
     return StaticString(_get_kgen_string[string, *extra]())
+
+
+def _unsafe_strlen(ptr: ImmPointer[Byte, _], max: Int = Int.MAX) -> Int:
+    """Get the length of a null-terminated string from a pointer.
+
+    Args:
+        ptr: The null-terminated pointer to the string.
+        max: The maximum size of the string.
+
+    Returns:
+        The length of the null terminated string without the null terminator.
+
+    Notes:
+        The length does NOT include the null terminator.
+    """
+    var offset = 0
+    while offset < max and ptr[unsafe_offset=offset]:
+        offset += 1
+    return offset
