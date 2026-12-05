@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A method's `ref[o]` result over its `ref[o] self` clause now takes the
+  `mut` the call bound for that clause, as upstream infers `o` from the
+  receiver, instead of its place's owner's: `t[0]` over an immutable
+  `case .Some(t)` binding of a `var` subject's payload no longer forms a
+  mutable reference through a read-only one and fails MIR verification
+  (R2845).
 - A struct construction now binds its `mut=` binder from the closed `mut`
   of an argument's struct type whose slot reads that binder, as upstream
   unifies the two applications: `V(s=Span(unsafe_ptr=p, length=2))` over

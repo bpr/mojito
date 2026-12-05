@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2850**.
+Next free ID: **R2851**.
 
 ## Ordered Work
 
@@ -1323,23 +1323,26 @@ Track: `ownership`.
 
 Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
 
-- [ ] **R2845 `match_enum_cases_optional` fails MIR verification after
-  `inline-parametric`**
+- [ ] **R2850 A copy out of a `List` element's reference of a trivial
+  `Tuple` passes a loaded value to `Tuple.__copyinit__`**
 
-  `assets/extensions/ok/match_enum_cases_optional.mojo` is rejected:
-  "MakeRef destination recovers permission unavailable through its source
-  capability" in `main`, after `inline-parametric` and every later
-  pre-elaboration pass, where it ran when it landed.
-  - The fixture fails at `e2e3c97d2` before R2820's change too, so a
-    recent origin or capability commit regressed it.
-  - Each of `main`'s blocks runs alone. The failure needs several
-    together: lines 50–66 and 75–89 of the fixture, kept under `main`,
-    reproduce it, and any smaller cut of them runs.
-  - Probe: `cargo run -- run
-    assets/extensions/ok/match_enum_cases_optional.mojo`.
-  - Found by `scripts/focused` while landing R2820 (2026-12-04).
+  `var u = l[0]` over `l = [(5, 6)]` fails MIR verification ("argument 0
+  of 'Tuple.__copyinit__' is received by address but passes a Tuple[Int,
+  Int] value"), where the pin prints `5`.
+  - Cause: MIR lowering of the implicit copy out of the element's
+    reference result reads the referent (`ReadRef`) and passes that
+    register to `Tuple.__copyinit__`, whose `copy` is taken by address.
+    The lowered body has the bad call before any pass runs, and the first
+    verification after `canonicalize` reports it.
+  - A `Tuple[Int, String]` element copies, and so does a `ref` bound to a
+    local tuple (`ref r = t; var u = r`): the trivially copyable
+    `Tuple[Int, Int]` behind an element's reference is the shape.
+  - Probe: `var l = [(5, 6)]; var u = l[0]; print(u[0])`.
+  - Probe: `var l = [(5, 6)]; ref r = l[0]; var u = r; print(u[0])`.
+  - Probe: `var o = Optional((5, 6)); if o: var u = o.value(); print(u[0])`.
+  - Found while landing R2845 (2026-12-04).
   - Depends on nothing.
-  - Model: Fable, Not Planned.
+  - Model: Opus, Not Planned.
 
 - [ ] **R2843 `ImmOrigin(o)` over a mutable origin binder fails with
   conflicting `_mlir_origin` bindings**

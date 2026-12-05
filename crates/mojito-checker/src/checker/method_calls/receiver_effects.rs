@@ -529,12 +529,17 @@ impl Checker {
             // `ref[o]` takes `o`'s mutability, whatever the receiver is.
             _ if decided_read_only(&origin) => mojito_types::origin::Mutability::Immutable,
             // `ref[o]` over `o: Origin[mut=m]` has `m`'s mutability: the
-            // receiver instance's `mut` argument, else what the resolved
-            // origin decides (an enclosing binder's `mut`, a place's owner).
+            // receiver instance's `mut` argument, else the `mut` the call
+            // bound for the receiver's own clause when the result borrows
+            // the receiver (`ref[o] self -> ref[o]`, a read-only `ref`
+            // receiver over a mutable owner binding `m = False`), else what
+            // the resolved origin decides (an enclosing binder's `mut`, a
+            // place's owner).
             mojito_types::origin::SigMutability::BoolParam(slot)
                 if let Some(decided) = self
                     .receiver_bool_argument(object, slot)
                     .map(mojito_types::origin::Mutability::of)
+                    .or_else(|| receiver_clause_mutability(&signature.origin, resolved))
                     .or_else(|| self.decided_origin_mutability(&origin)) =>
             {
                 decided
@@ -639,5 +644,25 @@ fn origin_may_name_receiver(
             .iter()
             .any(|member| origin_may_name_receiver(member, resolved)),
         _ => true,
+    }
+}
+
+/// The mutability the call decided for the receiver's `ref` clause when the
+/// returned reference's origin is the receiver's (`ref[o] self -> ref[o]`,
+/// or a projection of it): the result's `mut` is the clause's origin's, as
+/// upstream infers `o`, and its `mut`, from the receiver's own reference.
+fn receiver_clause_mutability(
+    origin: &mojito_types::origin::SigOrigin,
+    resolved: &MethodCallResolution,
+) -> Option<mojito_types::origin::Mutability> {
+    use mojito_types::origin::{Mutability, SigMutability, SigOrigin};
+    match origin {
+        SigOrigin::Self_ => match resolved.self_ref.as_ref()?.mutability {
+            SigMutability::Immutable => Some(Mutability::Immutable),
+            SigMutability::Mutable => Some(Mutability::Mutable),
+            SigMutability::BoolParam(_) | SigMutability::Infer => None,
+        },
+        SigOrigin::Projected(base, _) => receiver_clause_mutability(base, resolved),
+        _ => None,
     }
 }
