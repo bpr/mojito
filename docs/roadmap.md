@@ -1344,24 +1344,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2843 `ImmOrigin(o)` over a mutable origin binder fails with
-  conflicting `_mlir_origin` bindings**
-
-  `comptime c = ImmOrigin(o)` inside `def reads[o: MutOrigin](ref[o] x:
-  Int)` is rejected: "invalid call to 'Origin': arguments bind conflicting
-  origins for parameter '_mlir_origin'". The pin converts the binder and
-  `c.mut` prints `False`.
-  - Probe: `assets/ok/origin_binder_value.mojo`, an `assets/ok` fixture
-    that fails at `fbd0da22a`; it ran when 2b3d3c44c landed it.
-  - The message is the constructor-origin binder's conflict check
-    (`checker/origins/construct.rs`), which both of the 2026-12-04 origin
-    commits (fe4b94c6f, 40acffdf2) touched; the binder's `Origin[mut=True,
-    _mlir_origin=o]` argument and the converted `Origin[mut=False]` slot
-    likely bind `_mlir_origin` to two spellings of one origin.
-  - Found while landing R2813 (2026-12-04).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2840 A signature's associated result over `origin_of` of a
   parameter's field leaves the member's `mut=` unsolved**
 
@@ -2758,6 +2740,9 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     mutability>, _mlir_origin=<the place's origin>]`; it lowers to
     `struct.create` like any `Origin` value.
   - Probe: the line above in `main` over `var x = 1`.
+  - Probe: `comptime e = ImmOrigin(origin_of(x)); print(e.mut)` in `main`
+    over `var x = 1` is "no constructor overload matches"; the pin prints
+    `False`.
   - Probe: declare upstream's second
     `Pointer._get_ref_with_unsafe_interior_origin[name](self, ref base:
     Some[AnyType])` overload verbatim in `std/memory/pointer.mojo`. Its

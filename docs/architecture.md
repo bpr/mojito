@@ -1379,7 +1379,10 @@ origin decides, an `ImmOrigin(o)` argument's `False`) and binds the
 origin binders its bracket left open in `resolve_call_params`'s one solve,
 as a free call's: a method's declared origin binder is numbered past its
 struct's parameters, as its signature names it
-(`classify_param_list_after`); a `ref [o]` contract over the callable's own
+(`classify_param_list_after`), so a construction binds its struct's
+binders against its initializer's declared parameters with the own binders
+still open (`bind_constructor_pointer_params`), never against the solved
+ones, whose caller's origins may carry a struct binder's number; a `ref [o]` contract over the callable's own
 binder names the binder itself, `SigOrigin::Bound(Origin::Param(o))`
 (`lower_ref_sig`), as upstream's contract names its parameter, so the
 bracket's substitution rebinds it and the call's origin solve binds a

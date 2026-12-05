@@ -224,6 +224,22 @@ impl ConstructorOriginBindings {
         substitute_struct_origins(ty, &self.bound)
     }
 
+    /// [`Self::substitute`] together with the origins `own`, the
+    /// initializer's own binders' a call bound, in one substitution, so a
+    /// struct binder's origin naming a caller's binder whose id is an own
+    /// binder's, or the reverse, stays the caller's.
+    pub(in crate::checker) fn substitute_with(
+        &self,
+        ty: &Ty,
+        own: &[(OriginParamId, Origin)],
+    ) -> Ty {
+        let mut bound = self.bound.clone();
+        for (id, origin) in own {
+            bound.origins.entry(*id).or_insert_with(|| origin.clone());
+        }
+        substitute_struct_origins(ty, &bound)
+    }
+
     /// [`Self::substitute`] for a declared result, or a compile-time
     /// parameter's type checked against its argument: a binder this call
     /// bound only through a struct argument's origin tail (`v: View[o]`

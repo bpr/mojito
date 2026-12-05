@@ -2243,11 +2243,7 @@ impl Checker {
             &signature.decls(),
             &tyargs,
         );
-        let resolve = |ty: &Ty| {
-            let expanded = expand_solved_packs(ty, &signature.decls(), &tyargs);
-            let substituted = self.resolve_assoc_ty(&substitute(&expanded, &subst));
-            self.resolve_call_dependent_ty(&substituted, &values)
-        };
+        let resolve = |ty: &Ty| self.instantiated_ty(signature, (&tyargs, &subst, &values), ty);
         // The receiver binds argument 0 exactly: upstream ties each of
         // `Self`'s binders to the annotation's argument by an implicit
         // `identical` clause, so no receiver conversion exists.
@@ -2285,6 +2281,22 @@ impl Checker {
             bracket_origins,
             implicit_origins: super::origins::implicit_ref_origins(&signature.declared),
         })
+    }
+
+    /// `ty`, a type `signature` declares, at its call's solved type and
+    /// value arguments (`tyargs`, `subst`, `values`): its packs expanded,
+    /// its type binders substituted, and its associated members and
+    /// dependent values closed. Its origin binders are left as `ty` names
+    /// them.
+    pub(super) fn instantiated_ty(
+        &self,
+        signature: &MethodSig,
+        (tyargs, subst, values): (&[TyArg], &TySubst, &super::origins::CallValues),
+        ty: &Ty,
+    ) -> Result<Ty, TypeError> {
+        let expanded = expand_solved_packs(ty, &signature.decls(), tyargs);
+        let substituted = self.resolve_assoc_ty(&substitute(&expanded, subst));
+        self.resolve_call_dependent_ty(&substituted, values)
     }
 
     /// `signature` with each own value parameter's type closed under the

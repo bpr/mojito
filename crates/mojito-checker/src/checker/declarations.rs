@@ -4100,8 +4100,10 @@ impl Checker {
                         params,
                         variadic,
                         kw_variadic,
+                        subst,
                         arguments: method_arguments,
                         declared: declared_arguments,
+                        values,
                         attributes: bracket_attributes,
                         origin_bindings: own_bindings,
                         bracket_origins,
@@ -4134,10 +4136,36 @@ impl Checker {
                                 .flat_map(|bound| bound.bound.origins),
                         )
                         .collect();
+                    // The struct's binders bind against the declared
+                    // parameters, the initializer's own binders still open:
+                    // what the call bound those to is the caller's, whose
+                    // binder ids may coincide with the struct's.
+                    let patterns = if super::origins::declared_origin_binders(&sig.declared)
+                        .next()
+                        .is_some()
+                    {
+                        let Ok(patterns) = sig
+                            .params
+                            .iter()
+                            .map(|declared| {
+                                self.instantiated_ty(
+                                    sig,
+                                    (&method_arguments, &subst, &values),
+                                    declared,
+                                )
+                            })
+                            .collect::<Result<Vec<_>, _>>()
+                        else {
+                            continue;
+                        };
+                        patterns
+                    } else {
+                        params.clone()
+                    };
                     let (params, origin_bindings) = match self.bind_constructor_pointer_params(
                         name,
                         sig,
-                        params,
+                        (params, &patterns),
                         bracket.application(&own),
                         args,
                         kwargs,
@@ -6425,14 +6453,19 @@ impl Checker {
     /// Bind a hand-written constructor's struct origin binders named by its
     /// `Pointer[T, Self.o]` parameters from the call's arguments, as the
     /// fieldwise and generic paths do, and those its `out self` refines,
-    /// and substitute the bound provenance into `params` before scoring. The inner `Err` skips the candidate:
+    /// and substitute the bound provenance into `params` before scoring.
+    /// `patterns` are the declared parameters at the call's solved type and
+    /// value arguments, the initializer's own origin binders still open:
+    /// only a binder a pattern names is the struct's, since what the call
+    /// bound an own binder to is the caller's origin, whose binder ids may
+    /// coincide with the struct's. The inner `Err` skips the candidate:
     /// `None` when the call's slots do not fit it, `Some` with the origin
     /// failure to report when no candidate matches.
     fn bind_constructor_pointer_params(
         &self,
         name: &str,
         sig: &MethodSig,
-        params: Vec<Ty>,
+        (params, patterns): (Vec<Ty>, &[Ty]),
         application: super::origins::StructApplication<'_>,
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
@@ -6442,29 +6475,35 @@ impl Checker {
             .get(name)
             .map(|info| info.params.as_slice())
             .unwrap_or_default();
-        // A parameter naming one of the struct's own origin binders: a
-        // pointer or reference over it, or a struct carrying it in its tail.
-        let names_origin_binder = |parameter: &Ty| {
-            mojito_types::types::mentions(parameter, &|candidate| match candidate.kind() {
-                pointer if let Some(reference) = pointer.pointer_lit_ref() => matches!(
-                    reference.origin.uncast().projection_base(),
-                    mojito_types::origin::Origin::Param(_)
-                ),
-                TyKind::Ref(reference) => {
-                    matches!(reference.origin, mojito_types::origin::Origin::Param(_))
-                }
-                struct_ty if let Some((_, arguments)) = struct_ty.as_non_pointer_struct() => {
-                    arguments.iter().any(|argument| {
-                        matches!(
-                            argument,
-                            TyArg::Origin(mojito_types::origin::Origin::Param(_), ..)
-                        )
-                    })
-                }
-                _ => false,
-            })
-        };
-        if !params.iter().any(names_origin_binder)
+        let struct_binder = |id| super::struct_origin_decl(struct_params, id).is_some();
+        let own_binder =
+            |id| super::origins::declared_origin_binders(&sig.declared).any(|own| own == id);
+        // A parameter naming one of the binders `among`: a pointer or
+        // reference over it, or a struct carrying it in its tail.
+        let names_binder =
+            |parameter: &Ty, among: &dyn Fn(mojito_types::origin::OriginParamId) -> bool| {
+                mojito_types::types::mentions(parameter, &|candidate| match candidate.kind() {
+                    pointer if let Some(reference) = pointer.pointer_lit_ref() => matches!(
+                        reference.origin.uncast().projection_base(),
+                        mojito_types::origin::Origin::Param(id) if among(*id)
+                    ),
+                    TyKind::Ref(reference) => {
+                        matches!(reference.origin, mojito_types::origin::Origin::Param(id) if among(id))
+                    }
+                    struct_ty if let Some((_, arguments)) = struct_ty.as_non_pointer_struct() => {
+                        arguments.iter().any(|argument| {
+                            matches!(
+                                argument,
+                                TyArg::Origin(mojito_types::origin::Origin::Param(id), ..)
+                                    if among(*id)
+                            )
+                        })
+                    }
+                    _ => false,
+                })
+            };
+        let names_origin_binder = |parameter: &Ty| names_binder(parameter, &struct_binder);
+        if !patterns.iter().any(names_origin_binder)
             && sig.origin_binders.iter().flatten().count() == 0
         {
             let mut bindings = ConstructorOriginBindings::default();
@@ -6491,7 +6530,7 @@ impl Checker {
         let mut bound_slots: Vec<(usize, &Expr, &Ty)> = Vec::new();
         let mut arg_tys: Vec<Ty> = Vec::new();
         for (index, slot) in matched.slots.iter().enumerate() {
-            let Some(pattern) = params.get(index).filter(|parameter| {
+            let Some(pattern) = patterns.get(index).filter(|parameter| {
                 names_origin_binder(parameter)
                     || matches!(sig.origin_binders.get(index), Some(Some(_)))
             }) else {
@@ -6523,10 +6562,20 @@ impl Checker {
             .own_mutability_values(struct_params, &bindings)
             .into_iter()
             .collect();
+        // The struct's bindings go into a parameter naming the struct's
+        // binders only, together with the own binders' where the pattern
+        // names both, so neither is read as the other's.
         let params = params
             .iter()
-            .map(|parameter| {
-                let parameter = bindings.substitute(parameter);
+            .zip(patterns)
+            .map(|(parameter, pattern)| {
+                let parameter = if !names_binder(pattern, &own_binder) {
+                    bindings.substitute(parameter)
+                } else if names_origin_binder(pattern) {
+                    bindings.substitute_with(pattern, application.own)
+                } else {
+                    parameter.clone()
+                };
                 if values.is_empty() {
                     return Ok(parameter);
                 }
