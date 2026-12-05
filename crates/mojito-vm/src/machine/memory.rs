@@ -199,6 +199,17 @@ impl AddressSpace {
         Ok((allocation.kind, allocation.bytes.len()))
     }
 
+    /// The kind and size of the live allocation `address` points into.
+    pub(super) fn extent(&self, address: u64) -> Result<(AllocationKind, usize), RuntimeError> {
+        let allocation = self.allocation(address)?;
+        if !allocation.live {
+            return Err(RuntimeError::TypeError(
+                "vm: use after Pointer deallocation".to_string(),
+            ));
+        }
+        Ok((allocation.kind, allocation.bytes.len()))
+    }
+
     /// The byte offset of `address`, whose `len` bytes a load may read.
     fn readable(&self, address: u64, len: usize) -> Result<(&Allocation, usize), RuntimeError> {
         let (allocation, start) = self.live(address, len)?;

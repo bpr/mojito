@@ -7182,6 +7182,10 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     struct arm) builds the static form over interned bytes.
   - The fix freezes a String as its fields, an owned buffer as frozen
     pointer memory, so both backends materialize the form it had.
+  - Re-probed with both phases on the byte engine (R2861, 2026-12-05):
+    `3 5 32`, as natively, since the engine's freezer reads a String's
+    bytes back as its text too (`Freezer::freeze`,
+    `crates/mojito-vm/src/machine/comptime.rs`).
   - Found while landing R2603 (2026-11-25).
   - Depends on R2863 (F's re-probe: the byte engine may end it).
   - Model: Fable, Not Planned.
@@ -9575,32 +9579,17 @@ new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
-F's remaining slices, R2861–R2864, grow the byte-addressed VM engine
-(`--backend=vm-bytes`, F1 to F6 landed) beside the current one and cut
+F's remaining slices, R2862–R2864, grow the byte-addressed VM engine
+(`--backend=vm-bytes`, F1 to F7 landed) beside the current one and cut
 over to it, one entry per slice of [`docs/vm-memory-plan.md`](vm-memory-plan.md).
 
-
-- [ ] **R2861 F7: Compile-time evaluation cannot run on the byte engine**
-
-  F7 of [`docs/vm-memory-plan.md`](vm-memory-plan.md).
-  - `call_concrete` thaws its arguments through the materializer and
-    freezes its result from typed bytes.
-  - The attribute table for types with no layout, fuel, and the
-    evaluation-gated behaviors: `is_run_in_comptime_interpreter` answers
-    `False` on the engine today.
-  - Probe: `kgen.source_loc` loads as a refusal; only a compile-time
-    application holds one, its `(line, column, file)` the pin's
-    parameter-context placeholder with an interned `!kgen.string` file.
-  - The elaborator's VM follows `--backend=vm-bytes`.
-  - Acceptance: the sweep matches with both phases on the engine, and
-    `emit-mir` is unchanged across the corpus. Re-probe R2613.
-  - Depends on R2860.
-  - Model: Opus, Not Planned.
 
 - [ ] **R2862 F8: The VM still runs on the dynamically typed `Value`**
 
   F8 of [`docs/vm-memory-plan.md`](vm-memory-plan.md), the cut-over.
-  - The byte engine becomes `VmBackend`, and `--backend=vm-bytes` goes.
+  - The byte engine becomes `VmBackend`, and `--backend=vm-bytes` goes,
+    with the elaborator's per-thread engine choice
+    (`backend::compile_time_backend`).
   - Delete `Value`, `SimdLanes`, `RefProjection`, the old engine's
     `backend/vm/` modules, and `crossing.rs`'s `Value` forms.
   - Tests that asserted on a `Value` read the frozen `CtValue`.

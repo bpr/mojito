@@ -359,3 +359,42 @@ fn byte_engine_reports_an_uncaught_raise_as_the_vm_does() {
         other => panic!("expected a vm-bytes refusal, got {other:?}"),
     }
 }
+
+/// Compile-time evaluation follows the backend: under
+/// `BackendKind::VmBytes` the elaborator runs each application on the byte
+/// engine, thawing its arguments into compile-time memory and freezing its
+/// result from typed bytes, and a run of the program prints what the VM's
+/// does. An evaluation that never ends exhausts the elaborator's fuel on
+/// both engines alike.
+#[test]
+fn byte_engine_runs_compile_time_evaluation_as_the_vm_does() {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/ok/is_run_in_comptime_interpreter.mojo");
+    let source = "def scaled[n: Int]():\n\
+                  \x20   comptime for i in range(n):\n\
+                  \x20       comptime for x in [i * n]:\n\
+                  \x20           print(x)\n\n\
+                  def main():\n    scaled[3]()\n";
+    let spin = "def spin() -> Int:\n    var i = 0\n    while i >= 0:\n        i += 1\n    return i\n\n\
+                def main():\n    comptime n = spin()\n    print(n)\n";
+    let [vm, bytes] = [BackendKind::Vm, BackendKind::VmBytes].map(|backend| {
+        let compiler = Compiler::new(mojito::LinkOptions::default(), backend);
+        let compiled = compiler.compile_path(&path).expect("compile fixture");
+        let fixture = compiler.execute(&compiled).expect("run fixture").output;
+        let compiled = compiler
+            .compile_source(source, Path::new("scaled.mojo"))
+            .expect("compile source");
+        let scaled = compiler.execute(&compiled).expect("run source").output;
+        let spun = compiler
+            .compile_source(spin, Path::new("spin.mojo"))
+            .and_then(|compiled| compiler.execute(&compiled).map(|run| run.output));
+        let error = spun.expect_err("the evaluation never ends").to_string();
+        assert!(
+            error.contains("exceeded the VM CTFE fuel quota"),
+            "{backend:?}: {error}"
+        );
+        (fixture, scaled)
+    });
+    assert_eq!(vm, bytes);
+    assert_eq!(bytes.1, "0\n3\n6\n");
+}

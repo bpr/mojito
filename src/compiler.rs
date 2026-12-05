@@ -56,6 +56,10 @@ pub struct CompiledProgram {
     exports: Vec<String>,
     /// The texts its `kgen.source_loc` sites are placed against.
     sources: Arc<SourceTexts>,
+    /// The backend the compilation selected, whose engine runs the
+    /// elaborator's compile-time evaluation
+    /// ([`crate::backend::Backend::compile_time`]).
+    backend: BackendKind,
 }
 impl CompiledProgram {
     /// The semantically checked program carried by this ownership-verified
@@ -165,12 +169,14 @@ impl CompiledProgram {
                 let mir = self.elaborated_mir();
                 let _elaborate = timing::span("elaborate");
                 let concrete = with_compile_time_defines(&self.defines, || {
-                    crate::native::mono::specialize_importing(
-                        mir,
-                        self.package.as_deref().map(|package| &package.bodies),
-                        &crate::mir::entry_roots(mir),
-                        self.target.as_ref(),
-                    )
+                    crate::backend::with_compile_time_backend(self.backend, || {
+                        crate::native::mono::specialize_importing(
+                            mir,
+                            self.package.as_deref().map(|package| &package.bodies),
+                            &crate::mir::entry_roots(mir),
+                            self.target.as_ref(),
+                        )
+                    })
                 });
                 let concrete = concrete.and_then(|concrete| {
                     concrete.pruned(&self.exports, crate::analysis::eliminate_elaborated_symbols)
@@ -738,6 +744,7 @@ impl Compiler {
             pre_elaboration: self.pre_elaboration(),
             exports: self.exports.clone(),
             sources: Arc::default(),
+            backend: self.backend,
         })
     }
 

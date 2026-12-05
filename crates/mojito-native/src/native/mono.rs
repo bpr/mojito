@@ -43,7 +43,7 @@ use mojito_types::param_expr::{
 use mojito_types::types::{
     ConstraintOperand, GenericConstraint, ParamDecl, SimdDtype, SimdWidth, Ty, TyArg, erase_origins,
 };
-use mojito_vm::backend::{ConcreteProgram, VmBackend};
+use mojito_vm::backend::{Backend, ConcreteProgram};
 
 /// A concrete program and the concrete identity of every requested public
 /// entry.
@@ -369,14 +369,18 @@ pub fn specialize_importing(
     // deeper than the last, and the type walks recurse on that nesting, so
     // the elaborator runs on a stack deep enough to reach the instance
     // budget rather than overflow on the way.
-    // The elaboration reads the caller's compile-time defines on whichever
-    // thread it runs.
+    // The elaboration reads the caller's compile-time defines, and runs
+    // compile-time evaluation on the caller's engine, on whichever thread
+    // it runs.
     let defines = mojito_types::param_expr::fold::compile_time_defines();
+    let backend = mojito_vm::backend::compile_time_backend();
     let elaborate = || {
         mojito_types::param_expr::fold::with_compile_time_defines(&defines, || {
-            Specializer::new(program, target)
-                .importing(package)
-                .run(entries)
+            mojito_vm::backend::with_compile_time_backend(backend, || {
+                Specializer::new(program, target)
+                    .importing(package)
+                    .run(entries)
+            })
         })
     };
     std::thread::scope(|scope| {
@@ -821,8 +825,9 @@ struct Specializer<'a> {
     /// The compile-time execution steps left to this compilation.
     fuel: usize,
     /// The executor of compile-time applications, as upstream's elaborator
-    /// owns its interpreter.
-    vm: VmBackend,
+    /// owns its interpreter: the engine the compilation's backend selects
+    /// ([`Backend::compile_time`]).
+    vm: Backend,
     /// The struct types [`Specializer::discover_structs`] has walked: a type
     /// met again in a later body has nothing left to discover.
     discovered_types: HashSet<Ty>,

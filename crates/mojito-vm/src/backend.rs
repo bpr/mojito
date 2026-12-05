@@ -13,6 +13,8 @@
 
 use crate::runtime::RuntimeError;
 use crate::runtime::Value;
+use mojito_types::ct::CtValue;
+use std::cell::Cell;
 
 mod vm;
 pub use crate::machine::VmBytesBackend;
@@ -28,6 +30,44 @@ pub enum Backend {
 }
 
 impl Backend {
+    /// The engine the elaborator runs compile-time evaluation on under the
+    /// backend `kind`: the byte engine under `--backend=vm-bytes`, and the
+    /// VM under every other, a native backend included, laying values out
+    /// for `target`.
+    #[must_use]
+    pub fn compile_time(
+        kind: BackendKind,
+        target: Option<mojito_native_core::target::NativeTarget>,
+    ) -> Self {
+        match kind {
+            BackendKind::VmBytes => Self::VmBytes(Box::new(VmBytesBackend::with_target(target))),
+            _ => Self::Vm(Box::new(VmBackend::default().with_target(target))),
+        }
+    }
+
+    /// Evaluate the compile-time application of `name` in `program` to
+    /// `args` under `fuel`, as upstream's elaborator runs a concrete
+    /// function on its interpreter: the result frozen at the function's
+    /// result type, and the fuel left.
+    pub fn evaluate(
+        &mut self,
+        program: &ConcreteProgram,
+        name: &str,
+        args: &[CtValue],
+        fuel: usize,
+    ) -> Result<(CtValue, usize), RuntimeError> {
+        match self {
+            Self::Vm(vm) => {
+                let (value, remaining) = vm.call_concrete(program, name, args, fuel)?;
+                Ok((
+                    vm.freeze(program, value, program.result_ty(name))?,
+                    remaining,
+                ))
+            }
+            Self::VmBytes(engine) => engine.evaluate(program, name, args, fuel),
+        }
+    }
+
     /// Run concrete MIR, the elaborator's verified output: the production
     /// execution entry for source programs and artifacts alike.
     pub fn run_concrete(
@@ -140,4 +180,25 @@ impl BackendKind {
             }
         }
     }
+}
+
+/// The backend whose engine this thread's elaborations run compile-time
+/// evaluation on ([`Backend::compile_time`]), until [`with_compile_time_backend`]
+/// sets another.
+#[must_use]
+pub fn compile_time_backend() -> BackendKind {
+    COMPILE_TIME_BACKEND.with(Cell::get)
+}
+
+/// Run `run` with this thread's elaborations evaluating on `kind`'s
+/// compile-time engine, as the compilation selecting `kind` does.
+pub fn with_compile_time_backend<R>(kind: BackendKind, run: impl FnOnce() -> R) -> R {
+    let previous = COMPILE_TIME_BACKEND.with(|backend| backend.replace(kind));
+    let result = run();
+    COMPILE_TIME_BACKEND.with(|backend| backend.set(previous));
+    result
+}
+
+thread_local! {
+    static COMPILE_TIME_BACKEND: Cell<BackendKind> = const { Cell::new(BackendKind::Vm) };
 }

@@ -1,8 +1,8 @@
 # The VM Interprets Concrete MIR Over Byte-Addressed Memory: Staged Plan
 
 **Status:** plan recorded 2026-12-05 at `f5c4873b6`. F1 (R2855), F2
-(R2856), F3 (R2857), F4 (R2858), F5 (R2859), and F6 (R2860) have
-landed; F7 is next.
+(R2856), F3 (R2857), F4 (R2858), F5 (R2859), F6 (R2860), and F7
+(R2861) have landed; F8 is next.
 The tasks are on [`docs/roadmap.md`](roadmap.md)'s `mojo-shape` track,
 one entry per slice below (R2855–R2864), chained by their Depends bullets.
 R2865 (`pmir`) plans the MIR memory-op lowering this plan leaves out. This
@@ -584,6 +584,74 @@ in its landed note.
 - R2613 is re-probed. A `String` frozen from its bytes may now keep the
   pin's representation.
 
+**Landed (R2861, 2026-12-05).**
+
+- `Backend::evaluate` runs a compile-time application on either engine,
+  and `Backend::compile_time` picks the one the elaborator holds from
+  `backend::compile_time_backend`, the per-thread kind `Compiler`
+  installs around elaboration (`with_compile_time_backend`). So
+  `--backend=vm-bytes` runs, and `emit-mir --backend=vm-bytes`
+  elaborates, both phases on the engine.
+- `VmBytesBackend::evaluate` (`machine/comptime.rs`), upstream's
+  `evaluateApplyLike`:
+  - loads the fragment's MIR as the elaborator verified it, once per
+    fragment (`ConcreteProgram::loaded`). The VM's `Prog::new` rewrites
+    a fragment's places (`Proj::Rebind`), so `ConcreteProgram` builds
+    its `Prog` lazily, only for the VM;
+  - thaws each argument through the materializer: a by-value one into
+    its parameter slot, a by-address or `ref` one into fresh `Comptime`
+    memory;
+  - freezes the result from its typed bytes (`Freezer`), a `ref` result
+    as its referent's `StoreToMem`, and a pointer as the slots of the
+    allocation it addresses, `None` where a slot holds no value.
+- The freezer reads what the bytes say, not what the VM's `Value`s
+  carried:
+  - a struct is named by its static type, as upstream types the
+    attribute by the function's result. The VM names it by the
+    instance it built. The two differ only by an erased argument's
+    placeholder, and no swept program's output changes with it;
+  - a pointer into `Comptime` memory is the reference to its pointee,
+    unless it addresses an element of a `!pop.array` the allocation
+    holds, whose elements it walks;
+  - an erased (zero-sized) pointee reads at the type its allocation was
+    made for, recorded when `mjrt_alloc` or `store_to_mem` made it
+    (`record_held`);
+  - a `String` freezes as its text, as on the VM, so R2613 still
+    reproduces (`3 5 32`, as natively);
+  - a `bool` vector reads only its packed bytes.
+- A register of a type with no native layout (`!kgen.target`,
+  `!kgen.deferred`) holds its value in the frame's attribute table
+  (`Op::Attribute`), and a call into one carries it back. Only
+  evaluation holds one; at run time it is a refusal.
+- The elaborator's fuel (`CTFE_FUEL`) burns per frame, op, and block
+  transfer. `gated` answers `is_run_in_comptime_interpreter`
+  (`True` under evaluation) and refuses what the pin's interpreter
+  refuses: atomics, an intrinsic LLVM cannot fold, and a float-to-integer
+  cast out of range. A checked scalar load of a byte holding no value
+  does not trap under evaluation: the interpreter carries poison, which
+  an `out self` initializer of a `bool` vector reads.
+- `kgen.source_loc` loads as the materialized
+  `unknown_source_location()`, the pin's parameter-context placeholder.
+  `literal.materialize` loads as the materialized literal.
+- The materializer writes a `Tuple` at a `!lit.ref.pack` (each element
+  in fresh memory) and at a `VariadicList` (the `Span` over an array of
+  each element's address), which compile-time arguments to a `*xs`
+  collector spell.
+- Census: under a temporary differential (both engines evaluating every
+  application of every fixture's `emit-mir`), no application the VM
+  runs fails on the engine. Every other difference is a struct's name;
+  besides those, `max_or_inf[bool]` and `nan[float64]` freeze as a
+  scalar where the VM keeps a one-lane `Simd`, and a `StringSpan` over a
+  `String` in two `type_error` fixtures holds its whole text where the
+  VM holds its first byte.
+- `emit-mir` is unchanged: it prints the artifact's MIR, which holds no
+  compile-time result.
+- The sweep with both phases on the engine, over 2118 runnable fixtures:
+  2098 match, 0 unsupported, 3 mismatch, and 17 the VM itself fails. The
+  mismatches are F6's three where the engine is right
+  (`parameter_value_consuming_receiver.mojo`,
+  `pointer_to_place_offset_traps.mojo`, `simd_element_list_too_few.mojo`).
+
 ### F8. The cut-over (R2862)
 
 - The engine becomes `VmBackend`, and `BackendKind::VmBytes` goes.
@@ -591,7 +659,9 @@ in its landed note.
   - `Value`, `SimdLanes`, and `RefProjection`;
   - the current engine's `backend/vm/` modules (`references`, `views`,
     `values`, `places`, `adapters`, and the rest);
-  - `crossing.rs`'s `Value` forms.
+  - `crossing.rs`'s `Value` forms;
+  - `Backend::evaluate`'s VM arm and the per-thread engine choice
+    (`backend::compile_time_backend`), as the engine is the one VM.
 - A test that asserted on a `Value` reads the frozen `CtValue` instead.
 - Docs:
   - `docs/architecture.md` Stage 8;

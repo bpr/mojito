@@ -58,7 +58,7 @@ impl<'a> Specializer<'a> {
                 ..Applications::default()
             }),
             fuel: mojito_vm::crossing::CTFE_FUEL,
-            vm: VmBackend::default().with_target(target.cloned()),
+            vm: Backend::compile_time(mojito_vm::backend::compile_time_backend(), target.cloned()),
             discovered_types: HashSet::new(),
             output_functions: Vec::new(),
             output_positions: HashMap::new(),
@@ -1964,7 +1964,7 @@ impl<'a> Specializer<'a> {
         })?;
         let (value, remaining) = self
             .vm
-            .call_concrete(&fragment, &name, &called, self.fuel)
+            .evaluate(&fragment, &name, &called, self.fuel)
             .map_err(|error| match error {
                 // A program abort is the instance's own failure, as upstream
                 // fails the instantiation whose interpretation aborted.
@@ -1981,13 +1981,6 @@ impl<'a> Specializer<'a> {
                 ),
             })?;
         self.fuel = remaining;
-        let frozen = self.vm.freeze(&fragment, value, fragment.result_ty(&name));
-        let value = frozen.map_err(|error| {
-            self.error(
-                Some(template),
-                format!("VM CTFE failed for '{name}': {error}"),
-            )
-        })?;
         // The result is the function's declared one: a literal it returns
         // (`return y` of `comptime y: Int = 5`) is materialized at that type.
         let value = value.clone().materialize_as(&result_ty).unwrap_or(value);

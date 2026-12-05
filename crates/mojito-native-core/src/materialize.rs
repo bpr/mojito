@@ -166,6 +166,63 @@ impl Image {
             (CtValue::Tuple(elements), TyKind::Tuple(types) | TyKind::RuntimePack(types)) => {
                 self.write_fields(cx, elements.iter(), types, offset)
             }
+            // A pack of references, as a call builds the `VariadicPack` it
+            // passes a `*args: *Ts` collector: each element in fresh
+            // compile-time memory, and the pack its addresses.
+            (
+                CtValue::Tuple(elements),
+                TyKind::LitRefPack {
+                    elements: types, ..
+                },
+            ) => {
+                let references: Vec<CtValue> = elements
+                    .iter()
+                    .map(|element| CtValue::StoreToMem(Box::new(element.clone())))
+                    .collect();
+                let pointers: Vec<Ty> = types
+                    .iter()
+                    .map(|element| {
+                        Ty::new(TyKind::KgenPointer {
+                            element: element.clone(),
+                            address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
+                        })
+                    })
+                    .collect();
+                self.write_fields(cx, references.iter(), &pointers, offset)
+            }
+            // The list a call builds for a `*xs` collector: each element in
+            // fresh compile-time memory, the array of their addresses, and
+            // the `Span` over it its one field holds.
+            (CtValue::Tuple(elements), kind @ TyKind::Struct(list, _))
+                if mojito_types::types::variadic_list_element(kind).is_some()
+                    && let Some([span]) = cx.structs.get(list) =>
+            {
+                let TyKind::Struct(span_name, _) = span.kind() else {
+                    return Err(unsupported());
+                };
+                let fields = cx.structs.get(span_name).ok_or_else(unsupported)?;
+                let addresses = CtValue::Pointer {
+                    memory: Some(
+                        elements
+                            .iter()
+                            .map(|element| Some(CtValue::StoreToMem(Box::new(element.clone()))))
+                            .collect(),
+                    ),
+                    offset: 0,
+                };
+                let length = CtValue::Int(elements.len() as i64);
+                let values: Vec<CtValue> = fields
+                    .iter()
+                    .map(|field| {
+                        if field.kind().address_parts().is_some() {
+                            addresses.clone()
+                        } else {
+                            length.clone()
+                        }
+                    })
+                    .collect();
+                self.write_fields(cx, values.iter(), fields, offset)
+            }
             (
                 CtValue::PopArray { elements, .. } | CtValue::Tuple(elements),
                 TyKind::PopArray { element, .. },

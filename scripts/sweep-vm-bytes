@@ -6,7 +6,9 @@ beside the current VM, which is its oracle until the cut-over. This sweep
 runs each fixture of the runnable outcome folders (`ok`, `runtime_error`,
 `ownership_ok`, `origin_ok`, and their `extensions/` counterparts) with
 `mojito run` on both engines, using a release binary, and compares standard
-output, standard error, and exit status. A fixture is
+output, standard error, and exit status. The backend also selects the engine
+the elaborator's compile-time evaluation runs on, so a fixture's two runs
+differ in both phases. A fixture is
 
 - `match` when all three agree,
 - `unsupported` when the byte engine refused an op it does not run yet

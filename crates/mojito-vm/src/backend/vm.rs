@@ -28,25 +28,45 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-/// A verified concrete fragment prepared for compile-time calls, its struct
-/// and signature registries built once for every call into it.
-pub struct ConcreteProgram(Prog);
+/// A verified concrete fragment prepared for compile-time calls.
+///
+/// It holds the fragment's concrete MIR, the VM's struct and signature
+/// registries over it, built the first time the VM runs it, and its
+/// functions as the byte engine loaded them, the first time the engine
+/// runs one.
+pub struct ConcreteProgram {
+    mir: MirProgram,
+    structs: HashSet<String>,
+    prog: std::cell::OnceCell<Prog>,
+    loaded: std::cell::OnceCell<crate::machine::LoadedFragment>,
+}
 
 impl ConcreteProgram {
     /// Prepare `mir`, whose structured control flow the VM runs as it
     /// stands.
     pub fn new(mir: &ConcreteMir) -> Self {
         let mir: MirProgram = (**mir).clone();
-        Self(Prog::new(mir))
+        Self {
+            structs: mir
+                .declarations
+                .structs
+                .iter()
+                .map(|declaration| declaration.name.clone())
+                .collect(),
+            mir,
+            prog: std::cell::OnceCell::new(),
+            loaded: std::cell::OnceCell::new(),
+        }
     }
 
     /// The result type of the function `name`, which a value
     /// [`VmBackend::call_concrete`] returned freezes at: an initializer's
     /// is the struct its `out self` receiver constructs.
     pub fn result_ty(&self, name: &str) -> Option<&Ty> {
-        let index = self.0.index_of(name)?;
-        let function = &self.0.mir.functions[index].1;
-        match self.0.constructed(name, &function.param_types) {
+        let prog = self.prog();
+        let index = prog.index_of(name)?;
+        let function = &prog.mir.functions[index].1;
+        match prog.constructed(name, &function.param_types) {
             Some(_) => function.param_types.first(),
             None => function.ret_ty.as_ref(),
         }
@@ -55,7 +75,26 @@ impl ConcreteProgram {
     /// Whether the fragment declares the struct instance `name`, whose
     /// values it thaws at that declaration's fields.
     pub fn declares_struct(&self, name: &str) -> bool {
-        self.0.structs.contains_key(name)
+        self.structs.contains(name)
+    }
+
+    /// The fragment's concrete MIR, as the elaborator verified it.
+    pub(crate) const fn mir(&self) -> &MirProgram {
+        &self.mir
+    }
+
+    /// The fragment as the VM runs it.
+    fn prog(&self) -> &Prog {
+        self.prog.get_or_init(|| Prog::new(self.mir.clone()))
+    }
+
+    /// The fragment's functions as the byte engine loaded them, loading
+    /// them by `load` the first time.
+    pub(crate) fn loaded(
+        &self,
+        load: impl FnOnce() -> crate::machine::LoadedFragment,
+    ) -> &crate::machine::LoadedFragment {
+        self.loaded.get_or_init(load)
     }
 }
 
@@ -472,7 +511,7 @@ impl VmBackend {
         args: &[CtValue],
         fuel: usize,
     ) -> Result<(Value, usize), RuntimeError> {
-        let prog = &program.0;
+        let prog = program.prog();
         self.configure(prog);
         let index = prog
             .index_of(name)
@@ -532,7 +571,7 @@ impl VmBackend {
         value: Value,
         ty: Option<&Ty>,
     ) -> Result<CtValue, RuntimeError> {
-        self.freeze_value(&program.0, value, ty, &mut HashSet::new())
+        self.freeze_value(program.prog(), value, ty, &mut HashSet::new())
     }
 
     /// Captured standard output.

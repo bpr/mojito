@@ -104,6 +104,10 @@ pub(super) struct LoadedFunction {
     /// register whose type has no native layout, which no op the engine
     /// runs reads or writes.
     pub(super) registers: Vec<Option<Slot>>,
+    /// Whether each register is of a type with no native layout (a
+    /// `!kgen.target`, a `!kgen.deferred`), which the frame's attribute
+    /// table holds, as upstream's interpreter holds an attribute.
+    pub(super) attributes: Vec<bool>,
     /// The register block's size in bytes.
     pub(super) block_size: usize,
     /// Each variable slot's storage layout, or why it has none.
@@ -200,6 +204,10 @@ pub(super) enum Op {
     Nothing,
     /// `#interp.uninitmem`: its register holds no value.
     Uninit { dest: Slot },
+    /// A constant of a type with no native layout, held in the frame's
+    /// attribute table, as upstream's interpreter holds an attribute: legal
+    /// only under compile-time evaluation.
+    Attribute { dest: Reg, value: Box<CtValue> },
     /// A constant's bytes, encoded when loaded.
     Const { dest: Slot, bytes: Box<[u8]> },
     /// A constant the materializer imaged when loaded: its bytes with
@@ -320,6 +328,9 @@ pub(super) enum Op {
         raises: Option<Edge>,
         ends: Option<(VarId, usize)>,
         variant: Option<(Slot, u32)>,
+        /// The result register when it holds an attribute
+        /// ([`LoadedFunction::attributes`]).
+        attribute: Option<Reg>,
     },
     /// `var.declare`: the slot's storage holds no value from here on.
     VarDeclare { var: VarId, size: usize },
@@ -358,8 +369,14 @@ pub(super) enum Op {
     /// `ref.write`: a store through the address the reference holds.
     RefWrite { reference: Slot, value: Slot },
     /// `store_to_mem`: the register's bytes stored into fresh compile-time
-    /// memory, whose address is the result.
-    StoreToMem { src: Slot, align: u64, dest: Slot },
+    /// memory, whose address is the result. `held` is the type stored,
+    /// which a frozen address into the memory reads it at.
+    StoreToMem {
+        src: Slot,
+        align: u64,
+        dest: Slot,
+        held: Option<Ty>,
+    },
     /// `pop.offset` and `array.gep`: an address advanced by `stride` bytes
     /// per element of the signed index `delta`.
     Offset {
@@ -380,10 +397,13 @@ pub(super) enum Op {
         flag_offset: usize,
     },
     /// `mjrt_alloc(size, align)`: a fresh heap allocation's address.
+    /// `element` is the pointee its result is typed at, which a frozen
+    /// pointer into the allocation reads it at.
     Alloc {
         size: LaneSlot,
         align: LaneSlot,
         dest: Slot,
+        element: Option<Ty>,
     },
     /// `mjrt_free(ptr)`: the heap allocation ends.
     Free { pointer: Slot },
@@ -510,14 +530,14 @@ pub(super) struct Loader<'l> {
 impl Loader<'_> {
     fn load(&self) -> LoadedFunction {
         let mut registers = vec![None; self.function.n_regs as usize];
+        let mut attributes = vec![false; self.function.n_regs as usize];
         let mut block_size: usize = 0;
         for (reg, slot) in registers.iter_mut().enumerate() {
-            let Some(layout) = self
-                .function
-                .reg_types
-                .get(&(reg as u32))
-                .and_then(|ty| self.layout.layout_of(ty).ok())
-            else {
+            let Some(ty) = self.function.reg_types.get(&(reg as u32)) else {
+                continue;
+            };
+            let Ok(layout) = self.layout.layout_of(ty) else {
+                attributes[reg] = !mojito_types::types::is_elaborated_symbolic(ty);
                 continue;
             };
             let offset = block_size.next_multiple_of(layout.align as usize);
@@ -540,6 +560,7 @@ impl Loader<'_> {
         let frame = Self::frame_layout(&variables);
         let mut loaded = LoadedFunction {
             registers,
+            attributes,
             block_size,
             variables,
             frame,
@@ -683,6 +704,13 @@ impl Loader<'_> {
                 dest,
                 k: Const::UninitMem,
             } => Op::Uninit { dest: slot(*dest)? },
+            MirInstr::Const {
+                dest,
+                k: Const::Value(value),
+            } if loaded.attributes[dest.0 as usize] => Op::Attribute {
+                dest: *dest,
+                value: Box::new(value.clone()),
+            },
             MirInstr::Const { dest, k } => {
                 let dest_slot = slot(*dest)?;
                 if dest_slot.size == 0 {
@@ -697,6 +725,41 @@ impl Loader<'_> {
                         dest: dest_slot,
                         image: Box::new(self.materialized(k, *dest)?),
                     }
+                }
+            }
+            // Only a compile-time application still holds one: the driver
+            // resolved every run-time op to constants. It answers the pin's
+            // parameter-context placeholder.
+            MirInstr::SourceLoc { dest, .. } => {
+                let ty = self
+                    .reg_type(*dest)
+                    .ok_or_else(|| format!(" into {}", self.described(*dest)))?;
+                let image = mojito_native_core::materialize::materialize(
+                    self.layout,
+                    &mojito_mir::mir::unknown_source_location(),
+                    ty,
+                )
+                .map_err(|error| format!(" into {} ({error})", self.described(*dest)))?;
+                Op::Materialize {
+                    dest: slot(*dest)?,
+                    image: Box::new(image),
+                }
+            }
+            // A literal's value is its register's type, imaged at the
+            // scalar it crosses into.
+            MirInstr::MaterializeLiteral { dest, value, .. } => {
+                let literal = self
+                    .reg_type(*value)
+                    .and_then(crate::crossing::literal_vm_to_ct)
+                    .ok_or_else(|| format!(" of {}", self.described(*value)))?;
+                let ty = self
+                    .reg_type(*dest)
+                    .ok_or_else(|| format!(" into {}", self.described(*dest)))?;
+                let image = mojito_native_core::materialize::materialize(self.layout, &literal, ty)
+                    .map_err(|error| format!(" into {} ({error})", self.described(*dest)))?;
+                Op::Materialize {
+                    dest: slot(*dest)?,
+                    image: Box::new(image),
                 }
             }
             MirInstr::ParamListAddress { dest, values } => {
@@ -828,6 +891,10 @@ impl Loader<'_> {
                         size: lanes(*size)?,
                         align: lanes(*align)?,
                         dest: slot(*dest)?,
+                        element: self
+                            .reg_type(*dest)
+                            .and_then(|ty| ty.kind().address_parts())
+                            .map(|(element, _)| element.clone()),
                     },
                     ("mjrt_free", [pointer]) => Op::Free {
                         pointer: slot(*pointer)?,
@@ -949,6 +1016,7 @@ impl Loader<'_> {
                     src: slot(*src)?,
                     align,
                     dest: slot(*dest)?,
+                    held: self.reg_type(*src).cloned(),
                 }
             }
             MirInstr::PointerConvert { dest, value } | MirInstr::PointerBitcast { dest, value } => {
@@ -1301,6 +1369,7 @@ impl Loader<'_> {
                 raises: None,
                 ends: None,
                 variant,
+                attribute: None,
             }),
             _ => Err(format!(" through `{constructor}`, which is no constructor")),
         }
@@ -1553,8 +1622,11 @@ impl Loader<'_> {
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
-        // A `Never` result is never written: its call does not return.
+        // A `Never` result is never written: its call does not return. An
+        // attribute result is held in the frame's attribute table.
+        let attribute = loaded.attributes[dest.0 as usize].then_some(dest);
         let dest = match self.reg_type(dest) {
+            Some(_) if attribute.is_some() => None,
             Some(ty) if !matches!(ty.kind(), TyKind::Never) => Some(slot(dest)?),
             _ => None,
         };
@@ -1565,6 +1637,7 @@ impl Loader<'_> {
             raises: self.edge(raises, loaded)?,
             ends: None,
             variant: None,
+            attribute,
         })
     }
 
@@ -1602,6 +1675,7 @@ impl Loader<'_> {
                 raises: None,
                 ends: mode.moves().then_some((var, size)),
                 variant: None,
+                attribute: None,
             });
         }
         let dest_ty = self.reg_type(dest);

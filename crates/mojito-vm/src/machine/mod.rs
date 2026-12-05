@@ -11,6 +11,7 @@
 //! See `docs/symbol-map.md`.
 
 mod access;
+mod comptime;
 mod constants;
 mod host;
 mod lanes;
@@ -33,10 +34,13 @@ use mojito_native_core::layout::LayoutCx;
 use mojito_native_core::materialize::{Image, Target};
 use mojito_native_core::rt_abi;
 use mojito_native_core::target::NativeTarget;
+use mojito_types::ct::CtValue;
 use mojito_types::mlir::{Lane, LaneFault};
 use registers::Block;
 use std::collections::HashMap;
 use vector::{lane_at, write_lanes};
+
+pub use comptime::LoadedFragment;
 
 /// The byte engine, as a backend.
 #[derive(Default)]
@@ -58,6 +62,17 @@ pub struct VmBytesBackend {
     texts: HashMap<Vec<u8>, u64>,
     /// The libc callees' descriptors, streams, `errno`, and environment.
     host: host::Host,
+    /// The type each heap and compile-time allocation was made to hold,
+    /// by allocation id: the element its `mjrt_alloc` result points at,
+    /// or the value `store_to_mem` or a compile-time argument stored. A
+    /// frozen pointer reads the allocation at it.
+    held: HashMap<u64, mojito_types::types::Ty>,
+    /// The fuel a compile-time evaluation running on the engine has left,
+    /// `None` at run time.
+    fuel: Option<usize>,
+    /// The attribute the base frame of a compile-time evaluation returned,
+    /// when its result is of a type with no native layout.
+    attribute: Option<CtValue>,
 }
 
 impl VmBytesBackend {
@@ -73,13 +88,7 @@ impl VmBytesBackend {
     /// Run concrete MIR: module initialization, then `main()` when present.
     pub fn run_concrete(&mut self, mir: ConcreteMir) -> Result<(), RuntimeError> {
         let mir: MirProgram = mir.into_program();
-        let target = self.target.clone().ok_or_else(|| {
-            RuntimeError::Unsupported(
-                "vm-bytes: the engine lays memory out for a native target, which this \
-                 compilation has none of"
-                    .to_string(),
-            )
-        })?;
+        let target = self.native_target()?;
         let structs = mojito_mir::mir::struct_field_index(&mir.declarations);
         let loaded = LoadedProgram::load(
             &mir,
@@ -91,12 +100,7 @@ impl VmBytesBackend {
         // Each function's code is an allocation, whose address a function
         // value holds.
         self.functions = loaded.functions.len();
-        for index in 0..self.functions {
-            let code = self.memory.allocate(AllocationKind::Code, 0, 1)?;
-            if index == 0 {
-                self.code = code;
-            }
-        }
+        self.code = self.load_code(self.functions)?;
         for entry in ["__toplevel__", "main"] {
             if let Some(index) = loaded.index_of(entry) {
                 self.call(&mir, &loaded, index, &[])?;
@@ -152,6 +156,7 @@ impl VmBytesBackend {
         args: &[Bound],
         continuation: Option<Continuation>,
     ) -> Result<Frame, RuntimeError> {
+        self.burn()?;
         let (name, function) = &mir.functions[index];
         let loaded_function = &loaded.functions[index];
         if args.len() != function.n_params {
@@ -204,6 +209,7 @@ impl VmBytesBackend {
             records: Vec::new(),
             cursor: RegionCursor::default(),
             continuation,
+            attributes: HashMap::new(),
         })
     }
 
@@ -227,9 +233,11 @@ impl VmBytesBackend {
                 RuntimeError::Unsupported("vm-bytes: a block its function did not load".to_string())
             })?;
             while let Some(instruction) = block.instrs.get(frame.cursor.instruction()) {
+                self.burn()?;
                 let op = &function.ops[first + frame.cursor.instruction()];
                 if matches!(op, Op::Region) {
-                    let mut registers = Registers::of(&mut frame.registers, function);
+                    let mut registers =
+                        Registers::of(&mut frame.registers, &mut frame.attributes, function);
                     if frame.cursor.enter(instruction, &mut registers)? {
                         self.frames.push(frame);
                         continue 'frames;
@@ -243,6 +251,7 @@ impl VmBytesBackend {
                     raises,
                     ends,
                     variant,
+                    attribute,
                 } = op
                 {
                     let args = operands
@@ -262,6 +271,7 @@ impl VmBytesBackend {
                             dest: *dest,
                             raises: raises.map(|edge| frame.raise_edge(edge)),
                             ends: ends.map(|(var, size)| (frame.variables[var as usize], size)),
+                            attribute: *attribute,
                         }),
                     )?;
                     self.frames.push(frame);
@@ -285,25 +295,32 @@ impl VmBytesBackend {
                             dest: *dest,
                             raises: raises.map(|edge| frame.raise_edge(edge)),
                             ends: None,
+                            attribute: None,
                         }),
                     )?;
                     self.frames.push(frame);
                     self.frames.push(child);
                     continue 'frames;
                 }
-                if !poisoned(op, &mut frame.registers)?
+                self.burn()?;
+                if !self.gated(op, &mut frame.registers)?
+                    && !poisoned(op, &mut frame.registers)?
                     && !self.constant(op, &mut frame, loaded)?
                     && !access::access(
                         op,
                         &mut frame.registers,
                         &frame.variables,
                         &mut self.memory,
+                        self.fuel.is_some(),
                     )?
                 {
                     execute(op, &mut frame.registers)?;
                 }
+                self.record_held(op, &frame.registers)?;
             }
-            let mut registers = Registers::of(&mut frame.registers, function);
+            self.burn()?;
+            let mut registers =
+                Registers::of(&mut frame.registers, &mut frame.attributes, function);
             let outcome = match frame.cursor.transfer(body, &block.term, &mut registers)? {
                 Transfer::Moved => {
                     self.frames.push(frame);
@@ -312,6 +329,11 @@ impl VmBytesBackend {
                 // An initializer returns the `out self` storage it wrote.
                 Transfer::Return(_) if let Some((address, size)) = frame.out => {
                     Outcome::Returned(self.memory.read_held(address, size)?)
+                }
+                Transfer::Return(Some(reg)) if function.attributes[reg.0 as usize] => {
+                    Outcome::Attribute(frame.attributes.remove(&reg.0).ok_or_else(|| {
+                        RuntimeError::TypeError(crate::runtime::UNINIT_READ.to_string())
+                    })?)
                 }
                 Transfer::Return(reg) => Outcome::Returned(reg.map_or_else(
                     || Ok(Held::default()),
@@ -326,7 +348,8 @@ impl VmBytesBackend {
                     },
                 )?),
                 Transfer::TryRaise { label, values } => {
-                    let mut registers = Registers::of(&mut frame.registers, function);
+                    let mut registers =
+                        Registers::of(&mut frame.registers, &mut frame.attributes, function);
                     frame.cursor.catch(body, label, values, &mut registers)?;
                     self.frames.push(frame);
                     continue;
@@ -337,6 +360,10 @@ impl VmBytesBackend {
             if self.frames.len() == base {
                 return match outcome {
                     Outcome::Returned(returned) => Ok(returned),
+                    Outcome::Attribute(value) => {
+                        self.attribute = Some(value);
+                        Ok(Held::default())
+                    }
                     Outcome::Raised(error) => Err(self.unhandled(function, &error)),
                 };
             }
@@ -345,6 +372,20 @@ impl VmBytesBackend {
             })?;
             match outcome {
                 Outcome::Returned(returned) => self.returned(&continuation, &returned)?,
+                Outcome::Attribute(value) => {
+                    let dest = continuation.attribute.ok_or_else(|| {
+                        RuntimeError::Unsupported(
+                            "vm-bytes: an attribute returned to a register with a layout"
+                                .to_string(),
+                        )
+                    })?;
+                    let caller = self.caller()?;
+                    caller.attributes.insert(dest.0, value);
+                    clear_flag(
+                        &mut caller.registers,
+                        continuation.raises.map(|edge| edge.flag),
+                    );
+                }
                 Outcome::Raised(error) => match continuation.raises {
                     Some(edge) => self.raised(continuation.dest, edge, &error)?,
                     // A call with no raise edge, which the verifier
@@ -520,6 +561,16 @@ impl VmBytesBackend {
         loaded: &LoadedProgram,
     ) -> Result<bool, RuntimeError> {
         match op {
+            Op::Attribute { dest, value } => {
+                if self.fuel.is_none() {
+                    return Err(RuntimeError::Unsupported(
+                        "vm-bytes: an attribute of a type with no native layout, which only \
+                         compile-time evaluation holds"
+                            .to_string(),
+                    ));
+                }
+                frame.attributes.insert(dest.0, (**value).clone());
+            }
             Op::Materialize { dest, image } => {
                 let held = self.realize(image, loaded)?;
                 frame.registers.put_at(dest.offset, &held);
@@ -749,6 +800,8 @@ struct Frame {
     records: Vec<u64>,
     cursor: RegionCursor,
     continuation: Option<Continuation>,
+    /// The attribute each register of a type with no native layout holds.
+    attributes: HashMap<u32, CtValue>,
 }
 
 impl Frame {
@@ -771,6 +824,8 @@ struct Continuation {
     dest: Option<Slot>,
     raises: Option<Raise>,
     ends: Option<(u64, usize)>,
+    /// The call's result register when it holds an attribute.
+    attribute: Option<Reg>,
 }
 
 /// A call's raise edge in its caller's frame: the `Bool` register a raise
@@ -782,10 +837,11 @@ struct Raise {
     size: usize,
 }
 
-/// How a frame ended: a return of its result's bytes, or a raise of its
-/// error's.
+/// How a frame ended: a return of its result's bytes or of the attribute
+/// it holds, or a raise of its error's.
 enum Outcome {
     Returned(Held),
+    Attribute(CtValue),
     Raised(Held),
 }
 
@@ -793,29 +849,50 @@ enum Outcome {
 /// register holds, with their init mask.
 struct Registers<'f> {
     block: &'f mut Block,
+    attributes: &'f mut HashMap<u32, CtValue>,
     slots: &'f [Option<Slot>],
 }
 
 impl<'f> Registers<'f> {
-    /// The register block `block` of a frame of `function`.
-    fn of(block: &'f mut Block, function: &'f LoadedFunction) -> Self {
+    /// The register block `block` and attribute table `attributes` of a
+    /// frame of `function`.
+    fn of(
+        block: &'f mut Block,
+        attributes: &'f mut HashMap<u32, CtValue>,
+        function: &'f LoadedFunction,
+    ) -> Self {
         Self {
             block,
+            attributes,
             slots: &function.registers,
         }
     }
 }
 
-impl RegisterFile for Registers<'_> {
-    type Value = Held;
+/// What a region transfer carries of one register: its bytes, or the
+/// attribute it holds.
+enum Carried {
+    Bytes(Held),
+    Attribute(Option<CtValue>),
+}
 
-    fn get(&self, reg: Reg) -> Held {
-        self.slots[reg.0 as usize].map_or_else(Held::default, |slot| self.block.held(slot))
+impl RegisterFile for Registers<'_> {
+    type Value = Carried;
+
+    fn get(&self, reg: Reg) -> Carried {
+        match self.slots[reg.0 as usize] {
+            Some(slot) => Carried::Bytes(self.block.held(slot)),
+            None => Carried::Attribute(self.attributes.get(&reg.0).cloned()),
+        }
     }
 
-    fn set(&mut self, reg: Reg, value: Held) {
-        if let Some(slot) = self.slots[reg.0 as usize] {
-            self.block.put_at(slot.offset, &value);
+    fn set(&mut self, reg: Reg, value: Carried) {
+        match (self.slots[reg.0 as usize], value) {
+            (Some(slot), Carried::Bytes(value)) => self.block.put_at(slot.offset, &value),
+            (None, Carried::Attribute(Some(value))) => {
+                self.attributes.insert(reg.0, value);
+            }
+            _ => {}
         }
     }
 

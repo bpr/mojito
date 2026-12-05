@@ -2990,6 +2990,18 @@ to evolve under the `0.x` compatibility rules.
 
 ### Added
 
+- Compile-time evaluation runs on the byte engine under
+  `--backend=vm-bytes`, the seventh slice of `docs/vm-memory-plan.md`
+  (F7, R2861): the elaborator's VM follows the backend switch, a
+  compile-time application's arguments are thawed through the
+  materializer into compile-time memory, and its result is frozen from
+  typed bytes. A register of a type with no native layout
+  (`!kgen.target`, `!kgen.deferred`) holds its value in a per-frame
+  attribute table, fuel bounds the evaluation, atomics and
+  `compile_time_error` intrinsics are refused as the pin's interpreter
+  refuses them, `is_run_in_comptime_interpreter` answers `True`, and
+  `kgen.source_loc` answers the pin's parameter-context placeholder.
+
 - The byte engine (`--backend=vm-bytes`) runs raising code, the sixth
   slice of `docs/vm-memory-plan.md` (F6, R2860). A raising call's
   callee hands its error back along the call's raise edge, so `try`,

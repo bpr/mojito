@@ -17,13 +17,18 @@ use mojito_types::mlir::{AtomicBinOp, AtomicOp, Lane, PopOp};
 
 /// Run the memory op `op` over the register block `registers` of a frame
 /// whose variable slots' storage is at `variables`. `false` when `op` is
-/// no memory op.
+/// no memory op. Under compile-time `evaluating`, a typed scalar load of a
+/// byte holding no value reads it as undefined instead of trapping, as the
+/// pin's interpreter reads its emulated memory and LLVM's load yields
+/// poison (an `out self` vector its initializer fills lane by lane).
 pub(super) fn access(
     op: &Op,
     registers: &mut Block,
     variables: &[u64],
     memory: &mut AddressSpace,
+    evaluating: bool,
 ) -> Result<bool, RuntimeError> {
+    let typed = |checked: &bool| *checked && !evaluating;
     match op {
         Op::VarDeclare { var, size } => {
             if *size > 0 {
@@ -41,7 +46,7 @@ pub(super) fn access(
             variables[*var as usize],
             registers,
             *dest,
-            *checked,
+            typed(checked),
             *ends,
         )?,
         Op::VarAddress { var, dest } => set_address(registers, *dest, variables[*var as usize]),
@@ -52,7 +57,7 @@ pub(super) fn access(
             ends,
         } => {
             let address = place_address(place, registers, variables, memory)?;
-            load(memory, address, registers, *dest, *checked, *ends)?;
+            load(memory, address, registers, *dest, typed(checked), *ends)?;
         }
         Op::PlaceStore { place, src } => {
             let address = place_address(place, registers, variables, memory)?;
@@ -69,13 +74,15 @@ pub(super) fn access(
             checked,
         } => {
             let address = advance(address_in(registers, *reference)?, *offset as i64);
-            load(memory, address, registers, *dest, *checked, false)?;
+            load(memory, address, registers, *dest, typed(checked), false)?;
         }
         Op::RefWrite { reference, value } => {
             let address = address_in(registers, *reference)?;
             store(memory, address, registers, *value)?;
         }
-        Op::StoreToMem { src, align, dest } => {
+        Op::StoreToMem {
+            src, align, dest, ..
+        } => {
             let address = memory.allocate(AllocationKind::Comptime, src.size as u64, *align)?;
             store(memory, address, registers, *src)?;
             set_address(registers, *dest, address);
@@ -108,7 +115,9 @@ pub(super) fn access(
             (*reference, operands),
             (*value, *dest, *flag_offset),
         )?,
-        Op::Alloc { size, align, dest } => {
+        Op::Alloc {
+            size, align, dest, ..
+        } => {
             let count =
                 |operand: LaneSlot| match operand.shape.lane(&registers[operand.slot.range()], 0) {
                     Lane::Int(value) => u64::try_from(value).map_err(|_| {

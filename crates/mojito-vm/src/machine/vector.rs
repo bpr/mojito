@@ -240,12 +240,6 @@ impl Loader<'_> {
 /// Run the lane op `op` over `registers`; `None` when `op` is no lane op.
 pub(super) fn execute(op: &Op, registers: &mut Block) -> Option<Result<(), RuntimeError>> {
     Some(match op {
-        Op::InComptimeInterpreter { dest } => {
-            // No compile-time evaluation runs on this engine, so a frame
-            // runs in the compiled program.
-            registers[dest.range()].fill(0);
-            Ok(())
-        }
         Op::Splat { elements, dest } => splat(registers, elements, *dest),
         Op::Cast { a, dest } => {
             let lanes: Vec<Lane> = (0..dest.shape.width)

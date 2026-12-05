@@ -504,7 +504,9 @@ fn run_program(file: Option<&str>, backend: BackendKind, cli: &CliArgs) -> Resul
 /// `emit-mir`: compile source through ownership analysis and print the exact
 /// post-drop artifact accepted by `exec` and future backends.
 fn stage_emit_mir(file: Option<&str>, cli: &CliArgs) -> ExitCode {
-    let compiler = cli.compiler(BackendKind::Vm);
+    // The backend selects the engine the elaboration's compile-time
+    // evaluation runs on.
+    let compiler = cli.compiler(cli.backend);
     let result = compile_input(&compiler, file)
         .and_then(|compiled| compiled.emit_mir().map_err(|error| error.to_string()));
     match result {
