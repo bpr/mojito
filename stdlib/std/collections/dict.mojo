@@ -55,18 +55,18 @@ struct DictEntry[
 # interior granularity, read-only.
 @fieldwise_init
 struct _DictEntryIter[
-    iterable_mut: Bool, //,
+    mut: Bool, //,
     K: Hashable & Equatable & Movable,
     V: Movable,
     H: Hasher,
-    iterable_origin: Origin[mut=iterable_mut],
+    origin: Origin[mut=mut],
 ](Copyable, Iterator where conforms_to(K, Copyable) and conforms_to(V, Copyable)):
     comptime Element = DictEntry[Self.K, Self.V, Self.H]
     comptime IteratorType[
         view_mut: Bool, //, view_origin: Origin[mut=view_mut]
     ] = Self
 
-    var src: Pointer[List[DictEntry[Self.K, Self.V, Self.H]], Self.iterable_origin]
+    var src: Pointer[List[DictEntry[Self.K, Self.V, Self.H]], Self.origin]
     var index: Int
 
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
@@ -79,7 +79,7 @@ struct _DictEntryIter[
 
     @inline(.always)
     def __next__(mut self) raises StopIteration -> ref[
-        ImmOrigin(Self.iterable_origin._get_owned_interior["element"])
+        ImmOrigin(Self.origin._get_owned_interior["element"])
     ] DictEntry[Self.K, Self.V, Self.H] where conforms_to(
         Self.K, Copyable
     ) and conforms_to(Self.V, Copyable):
@@ -93,17 +93,17 @@ struct _DictEntryIter[
 # iteration delegates entry stepping to the wrapped `_DictEntryIter`.
 @fieldwise_init
 struct _DictKeyIter[
-    iterable_mut: Bool, //,
+    mut: Bool, //,
     K: Hashable & Equatable & Movable,
     V: Movable,
     H: Hasher,
-    iterable_origin: Origin[mut=iterable_mut],
+    origin: Origin[mut=mut],
 ](Copyable, Iterator where conforms_to(K, Copyable) and conforms_to(V, Copyable)):
     comptime Element = Self.K
     comptime IteratorType[
         view_mut: Bool, //, view_origin: Origin[mut=view_mut]
     ] = Self
-    comptime dict_entry_iter = _DictEntryIter[Self.K, Self.V, Self.H, Self.iterable_origin]
+    comptime dict_entry_iter = _DictEntryIter[Self.K, Self.V, Self.H, Self.origin]
 
     var iter: Self.dict_entry_iter
 
@@ -130,18 +130,18 @@ struct _DictKeyIter[
 # references).
 @fieldwise_init
 struct _DictValueIter[
-    iterable_mut: Bool, //,
+    mut: Bool, //,
     K: Hashable & Equatable & Movable,
     V: Movable,
     H: Hasher,
-    iterable_origin: Origin[mut=iterable_mut],
+    origin: Origin[mut=mut],
 ](Copyable, Iterator where conforms_to(K, Copyable) and conforms_to(V, Copyable)):
     comptime Element = Self.V
     comptime IteratorType[
         view_mut: Bool, //, view_origin: Origin[mut=view_mut]
     ] = Self
 
-    var iter: _DictEntryIter[Self.K, Self.V, Self.H, Self.iterable_origin]
+    var iter: _DictEntryIter[Self.K, Self.V, Self.H, Self.origin]
 
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
         return self.copy()

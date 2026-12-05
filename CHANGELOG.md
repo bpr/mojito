@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- An iterator's infer-only parameters now read as members, as at the pin:
+  `xs.__iter__().mut` over a `var xs: List[Int]` prints `True` instead of
+  being rejected with "type '…_ListIter[true, Int]' has no field 'mut'".
+  The bundled borrowed iterators (`_ListIter`, `_ListReversedIter`,
+  `_SpanIter`, `_ArrayIter`, `_SetIter`, `_OptionalIter`, the three dict
+  iterators, `_BytesIter`) name their parameters `mut` and `origin`, as
+  upstream's do (R2853).
 - An explicitly applied struct's or function's display arguments of
   different lengths (`Two[List[Int]]([3, 4], [5])` over
   `struct Two[C: Copyable & Deinitable]` with two `Self.C` fields,

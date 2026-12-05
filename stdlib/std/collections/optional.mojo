@@ -28,11 +28,11 @@ struct EmptyOptionalError[T: AnyType](ImplicitlyCopyable, Movable, Writable):
 
 @fieldwise_init
 struct _OptionalIter[
-    iterable_mut: Bool, //, T: AnyType, iterable_origin: Origin[mut=iterable_mut]
+    mut: Bool, //, T: AnyType, origin: Origin[mut=mut]
 ](Iterator where conforms_to(T, Copyable)):
     comptime Element = Self.T
 
-    var src: Pointer[Optional[Self.T], Self.iterable_origin]
+    var src: Pointer[Optional[Self.T], Self.origin]
     var index: Int
 
     def __len__(self) -> Int:

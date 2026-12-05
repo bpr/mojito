@@ -26,17 +26,17 @@ from std.format.repr import repr
 
 @fieldwise_init
 struct _ArrayIter[
-    iterable_mut: Bool, //,
+    mut: Bool, //,
     T: AnyType,
     length: Int,
-    iterable_origin: Origin[mut=iterable_mut],
+    origin: Origin[mut=mut],
 ](Copyable, Iterator where conforms_to(T, Copyable)):
     comptime Element = Self.T
     comptime IteratorType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
     ] = Self
 
-    var src: Pointer[Array[Self.T, Self.length], Self.iterable_origin]
+    var src: Pointer[Array[Self.T, Self.length], Self.origin]
     var index: Int
 
     def __len__(self) -> Int:
@@ -54,7 +54,7 @@ struct _ArrayIter[
         return self.copy()
 
     def __next__(mut self) raises StopIteration -> ref[
-        Self.iterable_origin
+        Self.origin
     ] Self.T where conforms_to(Self.T, Copyable):
         if self.index >= len(self.src[]):
             raise StopIteration()

@@ -3037,11 +3037,11 @@ struct _FormatCurlyEntry(ImplicitlyCopyable):
 # `bytes()`: the raw UTF-8 bytes of a borrowed view.
 @fieldwise_init
 struct _BytesIter[
-    iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
+    mut: Bool, //, origin: Origin[mut=mut]
 ](Copyable, ImplicitlyCopyable, Iterator, Movable, Sized):
     comptime Element = Byte
 
-    var src: StringSpan[Self.iterable_origin]
+    var src: StringSpan[Self.origin]
     var index: Int
 
     def __iter__(self) -> Self:

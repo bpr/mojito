@@ -31,7 +31,7 @@ point, as upstream's toolchain does.
   upstream Array); `__len__` returns the comptime `length`, while the private
   `_size` field exists so the owned iterator can neutralize the source's
   destructor. Borrowed iteration mirrors `_ListIter` (`_ArrayIter` holds
-  `ref[iterable_origin] Array[T, length]`); owned iteration moves the buffer
+  `ref[origin] Array[T, length]`); owned iteration moves the buffer
   into `_ArrayOwnedIter`, whose methods are where-gated so the `T: AnyType`
   template stays checkable.
 - `std/collections/list.mojo` — a generic, growable `List[T]` backed by a
@@ -39,9 +39,9 @@ point, as upstream's toolchain does.
   `__init__(..., copy:)`, and `__init__(..., deinit move:)`), subscript read/write
   (`__getitem__`/`__setitem__`), `__len__`, and the iterator protocol
   (`__iter__(ref self)` → a borrowing
-  `_ListIter[iterable_mut: Bool, //, T, iterable_origin: Origin[mut=iterable_mut]]`
-  holding `ref[iterable_origin] List[T]`, whose typed-raising `__next__` yields
-  `ref[iterable_origin] T` element references; the iterator's `__len__`
+  `_ListIter[mut: Bool, //, T, origin: Origin[mut=mut]]`, named as at the pin
+  so `it.mut` and `it.origin` read, holding `ref[origin] List[T]`, whose
+  typed-raising `__next__` yields `ref[origin] T` element references; the iterator's `__len__`
   serves `len()` and never drives a loop). Exhaustion raises `StopIteration`. Growth
   reallocs the buffer. `_get_copy(index)` is a library-private, non-overloaded
   value accessor used by nested collection implementations until a

@@ -5,7 +5,8 @@
 # iterable, and one naming a field of its `ref`, `mut`, or read parameter,
 # bind the same way: the field's origin decides the member's `mut=` as its
 # parameter's convention does, and a read parameter's field, immutable
-# already, binds as itself rather than as its `ImmOrigin` cast.
+# already, binds as itself rather than as its `ImmOrigin` cast. The
+# iterator's infer-only `mut` reads as a member, as the pin names it.
 def it_of[C: Iterable](ref items: C) -> C.IteratorType[origin_of(items)]:
     return items.__iter__()
 
@@ -36,6 +37,7 @@ def inner_read[
 def main():
     var xs: List[Int] = [1, 2]
     var it: List[Int].IteratorType[origin_of(xs)] = iter(xs)
+    print(it.mut)
     for x in it:
         print(x)
     var jt: List[Int].IteratorType[origin_of(xs)] = it_of(xs)
@@ -50,3 +52,4 @@ def main():
         print(x)
     for x in inner_read(w):
         print(x)
+    print(inner_read(w).mut)

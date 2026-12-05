@@ -258,14 +258,14 @@ struct Span[mut: Bool, //, T: AnyType, origin: Origin[mut=mut]](
 # (upstream's `IteratorType = Self`), so a stored iterator drives a loop.
 @fieldwise_init
 struct _SpanIter[
-    iterable_mut: Bool, //, T: AnyType, iterable_origin: Origin[mut=iterable_mut]
+    mut: Bool, //, T: AnyType, origin: Origin[mut=mut]
 ](Copyable, Iterator where conforms_to(T, Copyable), Sized):
     comptime Element = Self.T
     comptime IteratorType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
     ] = Self
 
-    var src: Span[Self.T, Self.iterable_origin]
+    var src: Span[Self.T, Self.origin]
     var index: Int
 
     @inline(.always)
@@ -283,7 +283,7 @@ struct _SpanIter[
 
     @inline(.always)
     def __next__(mut self) raises StopIteration -> ref[
-        Self.iterable_origin._get_owned_interior["element"]
+        Self.origin._get_owned_interior["element"]
     ] Self.T where conforms_to(Self.T, Copyable):
         if self.index >= len(self.src):
             raise StopIteration()

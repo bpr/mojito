@@ -8,16 +8,16 @@ from std.format.repr import repr
 
 @fieldwise_init
 struct _SetIter[
-    iterable_mut: Bool, //,
+    mut: Bool, //,
     T: Hashable & Equatable & Movable,
-    iterable_origin: Origin[mut=iterable_mut],
+    origin: Origin[mut=mut],
 ](Copyable, Iterator where conforms_to(T, Copyable)):
     comptime Element = Self.T
     comptime IteratorType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
     ] = Self
 
-    var src: Pointer[List[Self.T], Self.iterable_origin]
+    var src: Pointer[List[Self.T], Self.origin]
     var index: Int
 
     # Optimization hint / compatibility API; exhaustion is StopIteration.
@@ -38,7 +38,7 @@ struct _SetIter[
     # writing through an element reference would corrupt the hash and
     # uniqueness invariants.
     def __next__(mut self) raises StopIteration -> ref[
-        ImmOrigin(Self.iterable_origin._get_owned_interior["element"])
+        ImmOrigin(Self.origin._get_owned_interior["element"])
     ] Self.T where conforms_to(Self.T, Copyable):
         if self.index >= len(self.src[]):
             raise StopIteration()

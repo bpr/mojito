@@ -7186,22 +7186,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on R2863 (F's re-probe: the byte engine may end it).
   - Model: Fable, Not Planned.
 
-- [ ] **R2853 An iterator's `mut` parameter is not readable as a member**
-
-  `var xs: List[Int] = [1]; var it = xs.__iter__(); print(it.mut)` is
-  rejected ("type '…_ListIter[true, Int]' has no field 'mut'"), where the
-  pin prints `True`.
-  - A `Span`'s infer-only `mut` reads (`Span(w.items).mut`), so the gap is
-    in reading `_ListIter`'s infer-only `mut` through an instance.
-  - Probe: the shape above.
-  - Probe: `inner(w).mut` over `def inner[C: Iterable & Copyable &
-    Deinitable](w: Wrap[C]) -> C.IteratorType[origin_of(w.items)]`
-    (`assets/ok/free_iter_associated_result_annotated.mojo`'s
-    `inner_read`), where the pin prints `False`.
-  - Found while landing R2840 (2026-12-05).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 ### Behavioral Divergences From The Pinned Mojo *(recurring — reopens at every nightly re-pin)*
 
 Track: `divergences`.

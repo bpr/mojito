@@ -969,7 +969,7 @@ impl Checker {
         // The receiver type's own origin tail binds the struct's binders
         // directly: a constructed value names the place it borrows, and a
         // receiver typed by the enclosing struct's binder (`self.src` of type
-        // `Span[T, Self.iterable_origin]`) names that binder. An unbound slot,
+        // `Span[T, Self.origin]`) names that binder. An unbound slot,
         // or a call result's not-yet-resolved `origin_of(self)`, falls back to
         // the aggregate's construction-time facts.
         let tail = info.instance_origin_bindings(arguments);
