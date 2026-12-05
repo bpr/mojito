@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A free function's associated result over a field of its `ref` or `mut`
+  parameter (`def inner[C: Iterable & Copyable & Deinitable](ref w:
+  Wrap[C]) -> C.IteratorType[origin_of(w.items)]`) now takes the member's
+  `mut=` from the parameter's convention, as a struct application's origin
+  slot does, and a call binds the field's place, so `inner(w)` is a
+  `List[Int].IteratorType[origin_of(w.items)]` and runs, as at the pin,
+  instead of failing MIR verification with an unsolved parameter (R2840).
 - A construction now binds the struct's own origin binders only where its
   initializer's declared parameters name them, so an initializer binder
   bound to the caller's origin binder is no longer read as the struct

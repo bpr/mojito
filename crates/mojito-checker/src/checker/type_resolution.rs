@@ -1136,7 +1136,9 @@ impl Checker {
     /// upstream's application carries every declared parameter: each
     /// infer-only `mut=` binder takes the mutability slot of the origin
     /// argument it governs ([`Self::origin_mutability_slot`]), as upstream
-    /// infers it with the origin.
+    /// infers it with the origin. `bounds`, beside `explicit`, holds the
+    /// mutability a signature's unbound origin argument still decides
+    /// ([`Self::signature_origin_mutability`]).
     ///
     /// # Errors
     ///
@@ -1147,19 +1149,45 @@ impl Checker {
         name: &str,
         params: &[mojito_ast::ast::TypeParam],
         explicit: Vec<TyArg>,
+        bounds: &[Option<mojito_types::origin::Mutability>],
     ) -> Result<Vec<TyArg>, TypeError> {
         let mut explicit = explicit.into_iter();
-        let slots: Vec<Option<TyArg>> = params
+        let mut bounds = bounds.iter();
+        let (slots, bounds): (Vec<Option<TyArg>>, Vec<Option<_>>) = params
             .iter()
             .map(|param| {
                 if param.infer_only {
-                    None
+                    (None, None)
                 } else {
-                    explicit.next()
+                    (explicit.next(), bounds.next().cloned().flatten())
                 }
             })
-            .collect();
-        self.whole_member_arguments(name, params, slots)
+            .unzip();
+        self.whole_member_arguments(name, params, slots, &bounds)
+    }
+
+    /// The mutability a signature's origin argument naming a place only
+    /// the body resolves (`origin_of(w.items)`) has, which binds its slot
+    /// unbound: its root argument's, as the signature's convention gives
+    /// it (`True` under a `mut w`, `w`'s binder under a `ref w`). `None`
+    /// outside a signature and for any other argument.
+    pub(super) fn signature_origin_mutability(
+        &self,
+        argument: &mojito_ast::ast::ParamArg,
+    ) -> Option<mojito_types::origin::Mutability> {
+        if !self.signature_origin_leniency.get() {
+            return None;
+        }
+        origin_of_root(argument, |expression| {
+            self.origin_projection(expression)
+                .map(|projection| projection.base)
+                .or_else(|| {
+                    self.applied_origin_projection(expression)
+                        .filter(|application| application.follows_operand)
+                        .map(|application| application.operand)
+                })
+        })
+        .and_then(|root| self.argument_mutability(root))
     }
 
     /// `ty` with every associated application's deferred `mut=` arguments,
@@ -1185,6 +1213,7 @@ impl Checker {
                             name,
                             &params,
                             args.iter().cloned().map(Some).collect(),
+                            &[],
                         )
                         .ok()
                     })
@@ -1211,15 +1240,16 @@ impl Checker {
     }
 
     /// `slots`, one per parameter of `params`, with each infer-only `mut=`
-    /// binder's slot the mutability its governed origin argument gives it:
-    /// an open slot always, and a deferred one unless the origin leaves it
-    /// undecided, as a struct instance's deferred `mut=` slot follows its
-    /// rebased origin.
+    /// binder's slot the mutability its governed origin argument gives it,
+    /// or the one `bounds` holds at that argument's index: an open slot
+    /// always, and a deferred one unless the origin leaves it undecided, as
+    /// a struct instance's deferred `mut=` slot follows its rebased origin.
     fn whole_member_arguments(
         &self,
         name: &str,
         params: &[mojito_ast::ast::TypeParam],
         mut slots: Vec<Option<TyArg>>,
+        bounds: &[Option<mojito_types::origin::Mutability>],
     ) -> Result<Vec<TyArg>, TypeError> {
         for (index, param) in params.iter().enumerate() {
             if !param.infer_only {
@@ -1245,10 +1275,12 @@ impl Checker {
             let governed = self
                 .governing_origin_at(params, &param.name)
                 .and_then(|governing| match slots.get(governing)? {
-                    Some(TyArg::Origin(origin, ..)) => Some(origin.clone()),
+                    Some(TyArg::Origin(origin, ..)) => {
+                        Some((origin.clone(), bounds.get(governing).cloned().flatten()))
+                    }
                     _ => None,
                 });
-            let Some(origin) = governed else {
+            let Some((origin, bound)) = governed else {
                 if slots[index].is_some() {
                     continue;
                 }
@@ -1271,8 +1303,8 @@ impl Checker {
                 variadic: false,
                 constraints: Vec::new(),
             };
-            let value = TyArg::expr(self.origin_mutability_slot(&decl, &origin, None));
-            let undecided = self.slot_mutability(&origin, None).is_none();
+            let value = TyArg::expr(self.origin_mutability_slot(&decl, &origin, bound.as_ref()));
+            let undecided = self.slot_mutability(&origin, bound.as_ref()).is_none();
             let slot = &mut slots[index];
             if slot.is_none() || (!undecided && slot.as_ref().is_some_and(TyArg::is_unsolved)) {
                 *slot = Some(value);
@@ -1409,7 +1441,20 @@ impl Checker {
                 _ => self.lower_assoc_application_arg(param, origin, arg),
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let arguments = self.member_application_arguments(name, &params, arguments)?;
+        // A signature's argument left unbound for the call
+        // (`origin_of(w.items)`) still decides the member's `mut=`, as a
+        // struct application's slot does.
+        let bounds: Vec<_> = arguments
+            .iter()
+            .zip(args)
+            .map(|(lowered, arg)| match lowered {
+                TyArg::Origin(mojito_types::origin::Origin::Unbound, ..) => {
+                    self.signature_origin_mutability(arg)
+                }
+                _ => None,
+            })
+            .collect();
+        let arguments = self.member_application_arguments(name, &params, arguments, &bounds)?;
         // A concrete struct base instantiates the member here and now (a conformer
         // spelling `Self.IteratorType[origin_of(self)]` as its own return type):
         // resolve it through the same path as a non-indexed struct-based

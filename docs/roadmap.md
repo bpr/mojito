@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2851**.
+Next free ID: **R2854**.
 
 ## Ordered Work
 
@@ -1340,33 +1340,33 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Probe: `var l = [(5, 6)]; var u = l[0]; print(u[0])`.
   - Probe: `var l = [(5, 6)]; ref r = l[0]; var u = r; print(u[0])`.
   - Probe: `var o = Optional((5, 6)); if o: var u = o.value(); print(u[0])`.
+  - Probe: `assets/ok/iterator_bounds.mojo` fails the same way at an
+    `Optional[Int]` (`'Optional.__copyinit__' is received by address`).
   - Found while landing R2845 (2026-12-04).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2840 A signature's associated result over `origin_of` of a
-  parameter's field leaves the member's `mut=` unsolved**
+- [ ] **R2851 An `ImmOrigin` cast of a read argument's place compares
+  apart from the place itself**
 
-  `def inner[C: Iterable & Copyable & Deinitable](ref w: Wrap[C]) ->
-  C.IteratorType[origin_of(w.items)]` fails MIR verification ("MIR
-  function 'inner' return type value argument `?` holds an unsolved
-  parameter"), where the pin types `inner(w)` as
-  `List[Int].IteratorType[origin_of(w.items)]` and runs it.
-  - The return annotation resolves `origin_of(w.items)` inside the member
-    application as `Origin::Unbound`
-    (`Checker::whole_member_arguments`, `checker/type_resolution.rs`,
-    reached from `resolve_return_annotation`), so the member's
-    `iterable_mut` slot stays unsolved.
-  - `origin_of(items)` over a whole `ref items: C` parameter resolves and
-    runs (`it_of` in the same fixture).
-  - The same happens under `mut w`.
-  - Lever: resolve a parameter field's `origin_of` in a signature's member
-    application to the parameter's origin projection, as a bare
-    parameter's resolves, so the slot's mutability follows it.
-  - Probe: `assets/ok/free_iter_associated_result_annotated.mojo`. It
-    already failed before R2822 landed, with the member binder's own
-    reference where `?` now stands.
-  - Found while landing R2822 (2026-12-04).
+  `def inner[C: Iterable & Copyable & Deinitable](w: Wrap[C]) ->
+  C.IteratorType[origin_of(w.items)]: return w.items.__iter__()` is
+  rejected ("cannot implicitly convert 'C.IteratorType[false,
+  ImmOrigin(origin_of(#342.items)), …]' value to 'C.IteratorType[false,
+  origin_of(#342.items), …]'"), where the pin runs it and `inner(w).mut`
+  prints `False`.
+  - The body's `__iter__` call binds the member's origin as
+    `ImmOrigin(place)` (`bind_member_origin`, `checker/origins/subst.rs`),
+    while the return annotation resolves the place itself.
+  - `Origin::mut_cast` drops a cast only when the origin alone decides its
+    mutability (`static_mutability`); a read argument's place is already
+    immutable, as upstream's read argument origin is, so the cast should
+    canonicalize to the place there too.
+  - A `ref` or `mut` parameter's field runs (R2840,
+    `assets/ok/free_iter_associated_result_annotated.mojo`).
+  - Probe: the shape above, with `var w = Wrap[List[Int]]([3, 4]);
+    for x in inner(w): print(x)` in `main`.
+  - Found while landing R2840 (2026-12-05).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -4775,6 +4775,22 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on R2454.
   - Model: Opus, Not Planned.
 
+- [ ] **R2852 A literal argument of an explicitly applied struct's
+  initializer is inferred apart from the applied parameter**
+
+  `var t = Two[List[Int]]([3, 4], [5])` over `@fieldwise_init struct
+  Two[C: Copyable & Deinitable]` with `var a: Self.C; var b: Self.C` is
+  rejected ("type mismatch for type parameter 'C': expected Array[Int, 2],
+  found Array[Int, 1]"), where the pin types both literals as `List[Int]`
+  and runs it.
+  - Two literals of one length check (`[3, 4], [5, 6]`), so each literal
+    is inferred on its own and unified against the other rather than
+    checked against the bracket's `C = List[Int]`.
+  - Probe: the shape above, with `print(len(t.b))`.
+  - Found while landing R2840 (2026-12-05).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 ### Catch Up To Current Mojo: Compile-Time Parameters, Packs, And Reflection
 
 Track: `comptime`.
@@ -7273,6 +7289,18 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Found while landing R2603 (2026-11-25).
   - Depends on nothing.
   - Model: Fable, Not Planned.
+
+- [ ] **R2853 An iterator's `mut` parameter is not readable as a member**
+
+  `var xs: List[Int] = [1]; var it = xs.__iter__(); print(it.mut)` is
+  rejected ("type '…_ListIter[true, Int]' has no field 'mut'"), where the
+  pin prints `True`.
+  - A `Span`'s infer-only `mut` reads (`Span(w.items).mut`), so the gap is
+    in reading `_ListIter`'s infer-only `mut` through an instance.
+  - Probe: the shape above.
+  - Found while landing R2840 (2026-12-05).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 ### Behavioral Divergences From The Pinned Mojo *(recurring — reopens at every nightly re-pin)*
 

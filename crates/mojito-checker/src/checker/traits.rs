@@ -2357,7 +2357,12 @@ impl Checker {
                     )
                     .collect::<Option<Vec<_>>>()
                     .map(|explicit| {
-                        self.member_application_arguments(member, &parameterized.params, explicit)
+                        self.member_application_arguments(
+                            member,
+                            &parameterized.params,
+                            explicit,
+                            &[],
+                        )
                     })
                     .transpose()?;
                 if let Some(placeholders) = placeholders {

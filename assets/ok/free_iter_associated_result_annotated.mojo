@@ -2,7 +2,9 @@
 # origin at the call, and the member's own `mut=` binder follows it: the pin
 # types `iter(xs)` as `List[Int].IteratorType[origin_of(xs)]`, so a binding
 # annotated with that type accepts it. A user function generic over the
-# iterable, and one naming a field of its parameter, bind the same way.
+# iterable, and one naming a field of its `ref` or `mut` parameter, bind the
+# same way: the field's origin decides the member's `mut=` as its
+# parameter's convention does.
 def it_of[C: Iterable](ref items: C) -> C.IteratorType[origin_of(items)]:
     return items.__iter__()
 
@@ -18,6 +20,12 @@ def inner[
     return w.items.__iter__()
 
 
+def inner_mut[
+    C: Iterable & Copyable & Deinitable
+](mut w: Wrap[C]) -> C.IteratorType[origin_of(w.items)]:
+    return w.items.__iter__()
+
+
 def main():
     var xs: List[Int] = [1, 2]
     var it: List[Int].IteratorType[origin_of(xs)] = iter(xs)
@@ -29,4 +37,7 @@ def main():
     var w = Wrap[List[Int]]([3, 4])
     var kt: List[Int].IteratorType[origin_of(w.items)] = inner(w)
     for x in kt:
+        print(x)
+    var mt: List[Int].IteratorType[origin_of(w.items)] = inner_mut(w)
+    for x in mt:
         print(x)
