@@ -9575,26 +9575,9 @@ new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
-F's remaining slices, R2856–R2864, grow the byte-addressed VM engine
-(`--backend=vm-bytes`, F1 landed) beside the current one and cut over to
-it, one entry per slice of [`docs/vm-memory-plan.md`](vm-memory-plan.md).
-
-- [ ] **R2856 F2: The byte engine runs no variable, reference, place, or
-  pointer op**
-
-  F2 of [`docs/vm-memory-plan.md`](vm-memory-plan.md).
-  - `var.declare` is a stack allocation, `var.store` and `var.use` are a
-    store and a load, and a move-out clears the init bits.
-  - `ref.*` and `place.*` are addresses at the loaded offsets, mirroring
-    Pliron's `place_address`.
-  - Also `store_to_mem`, `array.gep`, `pointer.convert`, `pointer.bitcast`,
-    `pop.offset`, `pop.pointer_to_index`, `atomic`, and the `mjrt_alloc`
-    family over the heap.
-  - A call passing an address, which F1 refuses ("vm-bytes: call of
-    `f`, passing ..."): a method's receiver, a `mut`, `ref`, or
-    by-address argument, and an initializer's `out self` storage.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
+F's remaining slices, R2857–R2864, grow the byte-addressed VM engine
+(`--backend=vm-bytes`, F1 and F2 landed) beside the current one and cut
+over to it, one entry per slice of [`docs/vm-memory-plan.md`](vm-memory-plan.md).
 
 - [ ] **R2857 F3: The byte engine runs no aggregate op**
 

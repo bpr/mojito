@@ -1,7 +1,7 @@
 # The VM Interprets Concrete MIR Over Byte-Addressed Memory: Staged Plan
 
-**Status:** plan recorded 2026-12-05 at `f5c4873b6`. F1 has landed
-(R2855); F2 is next.
+**Status:** plan recorded 2026-12-05 at `f5c4873b6`. F1 (R2855) and F2
+(R2856) have landed; F3 is next.
 The tasks are on [`docs/roadmap.md`](roadmap.md)'s `mojo-shape` track,
 one entry per slice below (R2855–R2864), chained by their Depends bullets.
 R2865 (`pmir`) plans the MIR memory-op lowering this plan leaves out. This
@@ -123,8 +123,9 @@ written in full.
   - a liveness flag.
 
   The kinds are:
-  - `Stack`: one per `var.declare`, upstream's `pop.stack_allocation`,
-    freed when its frame exits;
+  - `Stack`: one per frame, holding its slots' `pop.stack_allocation`s
+    at offsets fixed when the function loads, as a native frame holds
+    them, freed when the frame exits;
   - `Heap`: `mjrt_alloc` and `mjrt_free`;
   - `Constant`: read-only interned literal text and materialized constants;
   - `Comptime`: `store_to_mem`, never freed;
@@ -255,6 +256,58 @@ in its landed note.
 - A call passing an address: a method's receiver, a `mut`, `ref`, or
   by-address argument, and an initializer's `out self` storage. F1 runs
   only calls whose operands each pass by value, one per parameter.
+
+**Landed (R2856, 2026-12-05).**
+
+- `machine/place.rs` loads a place as a base slot (its storage, or the
+  address it stores) and byte steps: field and constant-element offsets
+  from `LayoutCx`, a pointer subscript's load and stride, a pack
+  subscript's bounds guard and stride, and a `Variant` payload's tag
+  guard. The rule is Pliron's `place_address`, the recorded place of a
+  `ref` binding included; loading therefore decodes each region right
+  after its op, in program order, as Pliron lowers it. `machine/access.rs` runs the memory ops over the
+  address space.
+- A frame's variable slots share one `Stack` allocation laid out at load,
+  as a native frame holds its `pop.stack_allocation`s; it is freed when
+  the frame exits. `var.declare` clears its slot's init bits, and a move
+  (`var.use` move or forward, `place.move`) clears them after the load.
+- A call binds each parameter slot by the callee's convention
+  (`load::Binding`): the operand's bytes copied into the slot, the
+  caller's storage a `mut`, `ref`, or by-address operand addresses
+  (`mir::address_parameters`), or an initializer's fresh `out self`
+  storage, whose bytes the call returns. A value register handed to a
+  by-address slot (an owned memory-only operand, as `__moveinit__`'s
+  `deinit take` receives) is copied in, as Pliron passes the register's
+  storage. A `var.use` naming its `__copyinit__` or `__moveinit__` is that
+  call over `out self` and the slot, and a move clears the slot when the
+  call returns. A `Never` result register is never written.
+- A borrowing `var.use` into a reference register is the slot's address;
+  into a register of the slot's own type (a function value) it is a load.
+- `store_to_mem` makes a `Comptime` allocation; `mjrt_alloc` and
+  `mjrt_free` make and end `Heap` ones, a zero-sized one and null freeing
+  nothing. `pointer.convert`, `pointer.bitcast`, and
+  `pop.pointer_to_index` copy the 8-byte address; `pop.offset` and
+  `array.gep` advance it within its allocation's offset word, so an
+  out-of-bounds address traps when accessed. `atomic` runs `load`,
+  `store`, `rmw` (by the lane evaluators), `cmpxchg`, and `fence`.
+- `mjrt_pointer_status` and `mjrt_dealloc` are not run: no library body
+  spells them (the scope rule).
+- A load of a lane or address value checks every byte holds one
+  (`vm: read of uninitialized memory`); an aggregate load copies the
+  bytes, as a register carries no init mask until F3.
+- `tests/snapshots/mir/vm_bytes_memory_ops.mir` runs a `mut` argument, a
+  reference read and write, an offset heap pointer, an initializer's
+  `out self` with field stores, and a read after `mjrt_free` on both
+  engines (`tests/artifact_exec_test.rs`).
+- Over every runnable fixture, no `var.*`, `place.*`, `ref.*`, pointer,
+  `atomic`, or `mjrt_alloc`/`mjrt_free` op, and no direct `call`, loads
+  as a refusal. The sweep at landing, over 2118 runnable fixtures: 3 match, 0
+  mismatch, 2099 unsupported, and 16 the VM itself fails, the first
+  refusals all constants (2077), `struct.create` (10), `array.create`
+  (8), and `field.get` (1). Every program
+  still stops at an op of a later slice before it reaches an F2 op (the
+  `RawFileDescriptor` constant `print` reaches, F5), so F2's ops run at
+  run time only in the snapshot until F5 lands.
 
 ### F3. Aggregates (R2857)
 

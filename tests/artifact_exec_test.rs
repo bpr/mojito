@@ -124,6 +124,42 @@ fn byte_engine_runs_scalar_ops_as_the_vm_does() {
     }
 }
 
+/// Variables, a `mut` argument's address, references, the heap, and an
+/// initializer's `out self` run alike on both engines: `bump` writes
+/// through its caller's slot, the sum is stored through an offset heap
+/// pointer and read back, `Pair.__init__` stores its fields into its
+/// caller's result, and the division traps only when the sum reads 8 and
+/// the field `b` reads 40. Read after `mjrt_free`, the element is a use
+/// after deallocation on both.
+#[test]
+fn byte_engine_runs_memory_ops_as_the_vm_does() {
+    const MEMORY_OPS: &[u8] = include_bytes!("snapshots/mir/vm_bytes_memory_ops.mir");
+    let text = String::from_utf8_lossy(MEMORY_OPS);
+    let off_by_one = text.replace("dest: %r13, value: int(8)", "dest: %r13, value: int(9)");
+    let read = "              ref.read { dest: %r11, reference: %r10 },\n";
+    let free = "              external_call { dest: %r12, symbol: mjrt_free, args: [%r7] },\n";
+    let after_free = text.replace(&format!("{read}{free}"), &format!("{free}{read}"));
+    assert_ne!(after_free, text);
+    for backend in [BackendKind::Vm, BackendKind::VmBytes] {
+        let trap = |source: &str, name: &str| match run_artifact(source.as_bytes(), name, backend) {
+            Err(ArtifactRunError::Runtime(error)) => error.to_string(),
+            other => panic!("{backend:?}: expected a trap, got {other:?}"),
+        };
+        assert_eq!(
+            trap(&text, "vm_bytes_memory_ops.mir"),
+            "Type error: integer division or modulo by zero",
+            "{backend:?}"
+        );
+        run_artifact(off_by_one.as_bytes(), "off_by_one.mir", backend)
+            .unwrap_or_else(|error| panic!("{backend:?}: {error:?}"));
+        let freed = trap(&after_free, "after_free.mir");
+        assert!(
+            freed.contains("use after Pointer deallocation"),
+            "{backend:?}: {freed}"
+        );
+    }
+}
+
 /// An op the byte engine does not run yet is an explicit refusal naming
 /// it, never a guess: `print` reaches ops of later slices.
 #[test]

@@ -10,13 +10,15 @@
 //! `RuntimeError::Unsupported("vm-bytes: <op>")` when control reaches it.
 //! See `docs/symbol-map.md`.
 
+mod access;
 mod lanes;
 mod load;
 mod memory;
+mod place;
 
 use crate::regions::{RegionCursor, RegisterFile, Transfer};
 use crate::runtime::RuntimeError;
-use load::{LaneSlot, LoadedFunction, LoadedProgram, Op, Slot};
+use load::{LaneSlot, LoadedFunction, LoadedProgram, Op, Operand, Slot};
 use memory::{AddressSpace, AllocationKind};
 use mojito_mir::mir::{ConcreteMir, MirProgram, Reg};
 use mojito_native_core::layout::LayoutCx;
@@ -88,14 +90,14 @@ impl VmBytesBackend {
 }
 
 impl VmBytesBackend {
-    /// Run the function `index` with the operand bytes `args` to its
-    /// return, for the bytes of its result.
+    /// Run the function `index` with the operands `args` to its return,
+    /// for the bytes of its result.
     fn call(
         &mut self,
         mir: &MirProgram,
         loaded: &LoadedProgram,
         index: usize,
-        args: &[&[u8]],
+        args: &[Bound],
     ) -> Result<Vec<u8>, RuntimeError> {
         let base = self.frames.len();
         let frame = self.enter(mir, loaded, index, args, None)?;
@@ -111,14 +113,16 @@ impl VmBytesBackend {
         result
     }
 
-    /// A frame of the function `index`, each parameter's storage holding
-    /// its operand's bytes.
+    /// A frame of the function `index`: its stack allocation holding each
+    /// variable slot with storage of its own, a by-value parameter's
+    /// holding its operand's bytes, and each by-address parameter bound to
+    /// the storage its operand addresses.
     fn enter(
         &mut self,
         mir: &MirProgram,
         loaded: &LoadedProgram,
         index: usize,
-        args: &[&[u8]],
+        args: &[Bound],
         continuation: Option<Continuation>,
     ) -> Result<Frame, RuntimeError> {
         let (name, function) = &mir.functions[index];
@@ -130,28 +134,46 @@ impl VmBytesBackend {
                 got: args.len(),
             });
         }
-        let mut variables = vec![0; function.n_vars];
-        for (slot, (arg, layout)) in args.iter().zip(&loaded_function.params).enumerate() {
-            let layout = layout
-                .as_ref()
-                .map_err(|what| RuntimeError::Unsupported(format!("vm-bytes: {what}")))?;
-            if arg.len() as u64 != layout.size {
-                return Err(RuntimeError::Unsupported(format!(
-                    "vm-bytes: a {}-byte operand bound to a {}-byte parameter of `{name}`",
-                    arg.len(),
-                    layout.size
-                )));
+        let layout = &loaded_function.frame;
+        let storage = self
+            .memory
+            .allocate(AllocationKind::Stack, layout.size, layout.align)?;
+        let mut variables: Vec<u64> = layout
+            .offsets
+            .iter()
+            .map(|offset| offset.map_or(0, |offset| storage + offset))
+            .collect();
+        let mut out = None;
+        for (slot, arg) in args.iter().enumerate() {
+            let size = || {
+                loaded_function.variables[slot]
+                    .as_ref()
+                    .map(|layout| layout.size as usize)
+                    .map_err(|what| RuntimeError::Unsupported(format!("vm-bytes: {what}")))
+            };
+            match arg {
+                Bound::Address(address) => variables[slot] = *address,
+                Bound::Out => out = Some((variables[slot], size()?)),
+                Bound::Bytes(bytes) => {
+                    if bytes.len() != size()? {
+                        return Err(RuntimeError::Unsupported(format!(
+                            "vm-bytes: a {}-byte operand bound to a {}-byte parameter of `{name}`",
+                            bytes.len(),
+                            size()?
+                        )));
+                    }
+                    if !bytes.is_empty() {
+                        self.memory.write(variables[slot], bytes)?;
+                    }
+                }
             }
-            let address = self
-                .memory
-                .allocate(AllocationKind::Stack, layout.size, layout.align)?;
-            self.memory.write(address, arg)?;
-            variables[slot] = address;
         }
         Ok(Frame {
             function: index,
             registers: vec![0; loaded_function.block_size],
             variables,
+            storage,
+            out,
             cursor: RegionCursor::default(),
             continuation,
         })
@@ -188,15 +210,16 @@ impl VmBytesBackend {
                 frame.cursor.advance();
                 if let Op::Call {
                     callee,
-                    args,
+                    operands,
                     dest,
                     flag,
+                    ends,
                 } = op
                 {
-                    let args: Vec<&[u8]> = args
+                    let args = operands
                         .iter()
-                        .map(|arg| &frame.registers[arg.range()])
-                        .collect();
+                        .map(|operand| self.bound(*operand, &frame))
+                        .collect::<Result<Vec<_>, _>>()?;
                     let child = self.enter(
                         mir,
                         loaded,
@@ -205,19 +228,26 @@ impl VmBytesBackend {
                         Some(Continuation {
                             dest: *dest,
                             flag: *flag,
+                            ends: ends.map(|(var, size)| (frame.variables[var as usize], size)),
                         }),
                     )?;
                     self.frames.push(frame);
                     self.frames.push(child);
                     continue 'frames;
                 }
-                execute(op, &mut frame.registers)?;
+                if !access::access(op, &mut frame.registers, &frame.variables, &mut self.memory)? {
+                    execute(op, &mut frame.registers)?;
+                }
             }
             let mut registers = Registers::of(&mut frame.registers, function);
             let returned = match frame.cursor.transfer(body, &block.term, &mut registers)? {
                 Transfer::Moved => {
                     self.frames.push(frame);
                     continue;
+                }
+                // An initializer returns the `out self` storage it wrote.
+                Transfer::Return(_) if let Some((address, size)) = frame.out => {
+                    self.memory.read(address, size)?.to_vec()
                 }
                 Transfer::Return(reg) => reg.map_or_else(
                     || Ok(Vec::new()),
@@ -264,35 +294,64 @@ impl VmBytesBackend {
                 caller.registers[dest.range()].copy_from_slice(&returned);
             }
             clear_flag(&mut caller.registers, continuation.flag);
+            if let Some((address, size)) = continuation.ends
+                && size > 0
+            {
+                self.memory.uninit(address, size)?;
+            }
         }
     }
 
-    /// Free the stack allocations of `frame`, which is exiting.
+    /// What the call operand `operand` of a call in `frame` binds.
+    fn bound(&self, operand: Operand, frame: &Frame) -> Result<Bound, RuntimeError> {
+        Ok(match operand {
+            Operand::Value(slot) => Bound::Bytes(frame.registers[slot.range()].to_vec()),
+            Operand::Address(slot) => Bound::Address(access::address_in(&frame.registers, slot)?),
+            Operand::VarValue(var, size) => Bound::Bytes(
+                self.memory
+                    .read(frame.variables[var as usize], size)?
+                    .to_vec(),
+            ),
+            Operand::VarAddress(var) => Bound::Address(frame.variables[var as usize]),
+            Operand::Out => Bound::Out,
+        })
+    }
+
+    /// Free the stack allocation of `frame`, which is exiting.
     fn release(&mut self, frame: &Frame) -> Result<(), RuntimeError> {
-        frame
-            .variables
-            .iter()
-            .filter(|address| **address != 0)
-            .try_for_each(|address| self.memory.free(*address, AllocationKind::Stack))
+        self.memory.free(frame.storage, AllocationKind::Stack)
     }
 }
 
+/// What a call binds a parameter slot to: an operand's bytes, the storage
+/// an address operand designates, or fresh `out self` storage.
+enum Bound {
+    Bytes(Vec<u8>),
+    Address(u64),
+    Out,
+}
+
 /// One activation: its register block, the address of each variable slot's
-/// storage (0 where none is allocated), where it executes next, and where
-/// its result goes in its caller.
+/// storage (0 where it has none), its stack allocation, an initializer's
+/// `out self` storage and size, where it executes next, and where its
+/// result goes in its caller.
 struct Frame {
     function: usize,
     registers: Vec<u8>,
     variables: Vec<u64>,
+    storage: u64,
+    out: Option<(u64, usize)>,
     cursor: RegionCursor,
     continuation: Option<Continuation>,
 }
 
 /// Where a callee's result goes in its caller: its call's destination,
-/// and the error flag a raising call clears when it returns.
+/// the error flag a raising call clears when it returns, and the storage
+/// whose value the call consumed, which holds none once it returns.
 struct Continuation {
     dest: Option<Slot>,
     flag: Option<Slot>,
+    ends: Option<(u64, usize)>,
 }
 
 /// A frame's register block as the region cursor sees it: the bytes each
@@ -406,6 +465,11 @@ fn execute(op: &Op, registers: &mut [u8]) -> Result<(), RuntimeError> {
         Op::Pop { op, operands, dest } => {
             let lanes = pop_lanes(*op, operands, registers)?;
             write_lanes(registers, *dest, &lanes);
+        }
+        _ => {
+            return Err(RuntimeError::Unsupported(
+                "vm-bytes: a memory op reached the register path".to_string(),
+            ));
         }
     }
     Ok(())

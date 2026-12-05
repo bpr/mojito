@@ -1,9 +1,8 @@
 //! The byte engine's emulated address space: upstream's interpreter keeps
 //! one for its loads and stores. The engine's allocations are a frame's
-//! `pop.stack_allocation`s and each function's code; the heap
-//! (`mjrt_alloc`), read-only constants, and compile-time memory
-//! (`store_to_mem`) join as the slices running their ops land
-//! (`docs/vm-memory-plan.md`).
+//! `pop.stack_allocation`s, the heap (`mjrt_alloc`), compile-time memory
+//! (`store_to_mem`), and each function's code; read-only constants join
+//! with the materializer (`docs/vm-memory-plan.md`).
 //!
 //! An address is `allocation_id << 32 | byte_offset`. Id 0 is null, and ids
 //! are never reused, so a stale address always names a dead allocation.
@@ -19,6 +18,10 @@ use crate::runtime::RuntimeError;
 pub(super) enum AllocationKind {
     /// A frame's `pop.stack_allocation`, freed when the frame exits.
     Stack,
+    /// `mjrt_alloc`'s, freed by `mjrt_free`.
+    Heap,
+    /// `store_to_mem`'s, never freed.
+    Comptime,
     /// One per function: a function value holds its address, and its
     /// bytes cannot be read or written.
     Code,
@@ -101,6 +104,61 @@ impl AddressSpace {
         Ok(())
     }
 
+    /// The `len` bytes at `address`, whatever they hold: an aggregate's
+    /// copy, which carries no init mask yet.
+    pub(super) fn read(&self, address: u64, len: usize) -> Result<&[u8], RuntimeError> {
+        let (allocation, start) = self.readable(address, len)?;
+        Ok(&allocation.bytes[start..start + len])
+    }
+
+    /// The `len` bytes at `address`, each of which must hold a value: a
+    /// typed scalar read, which traps on an uninitialized byte.
+    pub(super) fn read_init(&self, address: u64, len: usize) -> Result<&[u8], RuntimeError> {
+        let (allocation, start) = self.readable(address, len)?;
+        if (start..start + len).any(|byte| !allocation.is_init(byte)) {
+            return Err(RuntimeError::TypeError(
+                crate::runtime::UNINIT_READ.to_string(),
+            ));
+        }
+        Ok(&allocation.bytes[start..start + len])
+    }
+
+    /// End the value the `len` bytes at `address` hold: a move-out, or a
+    /// declaration's fresh storage.
+    pub(super) fn uninit(&mut self, address: u64, len: usize) -> Result<(), RuntimeError> {
+        let start = self.writable(address, len)?;
+        let allocation = self.allocation_mut(address)?;
+        (start..start + len).for_each(|byte| allocation.set_init(byte, false));
+        Ok(())
+    }
+
+    /// The kind and size of the live allocation whose base `address` is.
+    pub(super) fn base(&self, address: u64) -> Result<(AllocationKind, usize), RuntimeError> {
+        let allocation = self.allocation(address)?;
+        if offset_of(address) != 0 || !allocation.live {
+            return Err(RuntimeError::TypeError(
+                if allocation.live {
+                    "vm: free requires a live allocation-base pointer"
+                } else {
+                    "vm: double free of Pointer allocation"
+                }
+                .to_string(),
+            ));
+        }
+        Ok((allocation.kind, allocation.bytes.len()))
+    }
+
+    /// The byte offset of `address`, whose `len` bytes a load may read.
+    fn readable(&self, address: u64, len: usize) -> Result<(&Allocation, usize), RuntimeError> {
+        let (allocation, start) = self.live(address, len)?;
+        match allocation.kind {
+            AllocationKind::Code => Err(RuntimeError::TypeError(
+                "vm-bytes: read of a function's code".to_string(),
+            )),
+            _ => Ok((allocation, start)),
+        }
+    }
+
     /// The live allocation `address` points into, with `len` bytes in
     /// bounds from it, and the byte offset.
     fn live(&self, address: u64, len: usize) -> Result<(&Allocation, usize), RuntimeError> {
@@ -129,7 +187,7 @@ impl AddressSpace {
             AllocationKind::Code => Err(RuntimeError::TypeError(
                 "vm-bytes: write to read-only storage".to_string(),
             )),
-            AllocationKind::Stack => Ok(start),
+            AllocationKind::Stack | AllocationKind::Heap | AllocationKind::Comptime => Ok(start),
         }
     }
 
@@ -160,6 +218,10 @@ struct Allocation {
 }
 
 impl Allocation {
+    fn is_init(&self, byte: usize) -> bool {
+        self.init[byte / 64] >> (byte % 64) & 1 == 1
+    }
+
     fn set_init(&mut self, byte: usize, init: bool) {
         let word = &mut self.init[byte / 64];
         if init {
@@ -171,7 +233,7 @@ impl Allocation {
 }
 
 /// The byte offset an address holds, its low word.
-const fn offset_of(address: u64) -> u64 {
+pub(super) const fn offset_of(address: u64) -> u64 {
     address & 0xffff_ffff
 }
 
@@ -200,10 +262,7 @@ mod tests {
         let allocation = space.allocation(address).unwrap();
         let start = offset_of(address) as usize;
         (start..start + len)
-            .map(|byte| {
-                (allocation.init[byte / 64] >> (byte % 64) & 1 == 1)
-                    .then_some(allocation.bytes[byte])
-            })
+            .map(|byte| allocation.is_init(byte).then_some(allocation.bytes[byte]))
             .collect()
     }
 
@@ -229,6 +288,18 @@ mod tests {
             space.allocate(AllocationKind::Stack, 4, 4).unwrap(),
             2 << 32
         );
+    }
+
+    #[test]
+    fn a_typed_read_traps_on_a_byte_holding_no_value() {
+        let mut space = AddressSpace::default();
+        let base = space.allocate(AllocationKind::Heap, 4, 4).unwrap();
+        space.write(base, &[1, 2]).unwrap();
+        assert_eq!(space.read_init(base, 2).unwrap(), &[1, 2]);
+        assert!(trap(space.read_init(base, 3)).contains("uninitialized"));
+        assert_eq!(space.read(base, 4).unwrap(), &[1, 2, 0, 0]);
+        space.uninit(base + 1, 1).unwrap();
+        assert!(trap(space.read_init(base, 2)).contains("uninitialized"));
     }
 
     #[test]

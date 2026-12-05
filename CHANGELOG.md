@@ -2986,6 +2986,17 @@ to evolve under the `0.x` compatibility rules.
 
 ### Added
 
+- The byte engine (`--backend=vm-bytes`) runs variables, places,
+  references, and pointers over its address space, the second slice of
+  `docs/vm-memory-plan.md` (F2, R2856): `var.*`, `place.*`, `ref.*`,
+  `store_to_mem`, `array.gep`, the pointer conversions and `pop` ops,
+  `atomic`, and `mjrt_alloc`/`mjrt_free` on the heap. A call binds each
+  parameter by its convention, passing a `mut`, `ref`, or by-address
+  argument as its caller's storage and an initializer's `out self` as
+  fresh storage it returns. Places take Pliron's byte offsets, a frame's
+  slots share one stack allocation, and a scalar read of an
+  uninitialized byte traps.
+
 - `--backend=vm-bytes` selects the byte engine, the first slice of the VM
   running concrete MIR over an emulated byte address space at the native
   layout, as upstream's interpreter does (`docs/vm-memory-plan.md`, F1,
