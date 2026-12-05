@@ -1323,29 +1323,6 @@ Track: `ownership`.
 
 Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
 
-- [ ] **R2849 A call on an outer value taking a converted view of an
-  inner-scope local keeps that local live past its scope**
-
-  `names.append(String(name_str))` inside an `if`, where `name_str` is a
-  `StringSpan` over the `if`'s own `entry`, fails MIR verification
-  ("drop.var of slot $v1 ('entry') that some path reaching it does not
-  hold"), where the pin prints `1`.
-  - Drop elaboration finds `entry` live after the `if`, as though `names`
-    held a loan on it, and drops it on entry to the `then` arm
-    (`if_entry_drops`, `crates/mojito-analysis/src/analysis/drops.rs`).
-  - The `String` result names no origin, so it should carry no loan:
-    find which loan the `append` call passes to its receiver.
-  - `var s = String(name_str)` then `names.append(s^)` runs, as does
-    `takes(String(name_str))` over a free `def takes(var s: String)`.
-  - Probe: `conformance/probes/append_converted_view_inner_scope.mojo`.
-  - Probe: on landing, `_DirHandle._list_linux` and `_list_macos`
-    (`stdlib/std/os/os.mojo`) take back upstream's
-    `res.append(String(name_str))`, and `assets/ok/os_dir_operations.mojo`
-    keeps its output on both backends.
-  - Found while landing R2839 (2026-12-04).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2848 A struct construction infers `mut = False` from a `ref`
   bound to a temporary's field**
 

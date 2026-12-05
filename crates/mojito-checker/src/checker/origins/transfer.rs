@@ -194,7 +194,7 @@ impl Checker {
                 None => out.local = true,
             }
         }
-        let mut carried = self.aggregate_origins(arg);
+        let mut carried = self.carried_argument_origins(arg);
         if let Some(reference) = self.infer_reference_value(arg)
             && !carried.contains(&reference.origin)
         {
@@ -507,11 +507,12 @@ impl Checker {
                         || reference.as_ref().is_some_and(|reference| {
                             reference.mutability == mojito_types::origin::Mutability::Mutable
                         });
-                    // The caller-side origins of the source ACTUAL EXPRESSION
-                    // — this covers moved temporaries (`RefBox(alias)`),
-                    // whose loans root at the places their construction
-                    // borrowed.
-                    let mut sources = self.aggregate_origins(src_expr);
+                    // The caller-side origins the source ACTUAL's value
+                    // carries — this covers moved temporaries
+                    // (`RefBox(alias)`), whose loans root at the places
+                    // their construction borrowed, while a value whose type
+                    // holds no loan (`String(span)`) carries none.
+                    let mut sources = self.carried_argument_origins(src_expr);
                     // A reference-valued source contributes its referent's
                     // origin; a plain moved value transfers ownership and
                     // adds no loan of its own storage.

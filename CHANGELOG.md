@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A call's actual whose type holds no loan now carries none into its
+  callee's transfer effects, as at the pin: `names.append(String(span))`,
+  with `span` over a local of an inner scope, no longer keeps that local
+  live past its scope and fails MIR verification. The bundled
+  `_DirHandle._list_linux` and `_list_macos` take back upstream's
+  `res.append(String(name_str))` (R2849).
 - `listdir` now reads each directory entry through upstream's
   `_dirent_linux` struct and its inline `name` array, as upstream's
   `_list_linux` does, where it read the name at a byte offset. The VM's
