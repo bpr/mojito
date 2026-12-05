@@ -148,6 +148,24 @@ fn structural_list_mutation_invalidates_an_old_element_generation() {
 }
 
 #[test]
+fn a_view_variable_keeps_the_generation_its_first_initialization_formed() {
+    let reassigned = "def main():\n    var l: List[Int] = [1]\n    var s = l[0:1]\n    l.append(2)\n    s = l[0:2]\n    print(s[1])\n";
+    assert!(matches!(
+        own_linked(reassigned),
+        Err(OwnershipError::InvalidatedInteriorReference { reference, .. }) if reference == "s"
+    ));
+
+    let unmutated = "def main():\n    var l: List[Int] = [1, 2]\n    var s = l[0:1]\n    s = l[0:2]\n    print(s[1])\n";
+    assert!(own_linked(unmutated).is_ok());
+
+    let first_initialized_after = "def main():\n    var l: List[Int] = [1]\n    var u = l[0:1]\n    var s: Span[Int, origin_of(l)._get_owned_interior[\"element\"]]\n    l.append(2)\n    s = l[0:2]\n    print(s[1])\n";
+    assert!(own_linked(first_initialized_after).is_ok());
+
+    let redeclared_in_loop = "def main():\n    var l: List[Int] = [1]\n    for i in range(3):\n        l.append(i)\n        var s = l[0:len(l)]\n        print(s[0])\n";
+    assert!(own_linked(redeclared_in_loop).is_ok());
+}
+
+#[test]
 fn structural_list_mutation_invalidates_a_borrowed_iterator_generation() {
     let source = "def main():\n    var values: List[Int] = [1, 2, 3, 4]\n    for value in values:\n        print(value)\n        if value == 1:\n            values.append(5)\n";
     assert!(matches!(

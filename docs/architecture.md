@@ -5741,7 +5741,11 @@ Upstream checks argument exclusivity at the call, in the checker. The
 interior half of the lifetime scan reads a call's by-address operands, and
 a variadic pack's elements, where the call or the pack consumes them, as
 upstream's call reads its `!lit.ref` operands once every argument is
-evaluated. The body stays
+evaluated. A declared variable (`DeclareVar`, or a `DefVar` with a binding
+type) forms its interior generation at its first initialization and keeps
+it through later stores and moves until it is declared again, as upstream
+forms a `var`'s reference once; a compiler temporary is re-formed by each
+store. The body stays
 structured for drop elaboration and every pass after it, the elaborator
 and the post-elaboration pipeline included; the VM runs it as it stands,
 and Pliron lowers its region ops to LLVM blocks as `LowerControlFlow` does.

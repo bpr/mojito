@@ -26,17 +26,43 @@ pub(super) struct InteriorInvalidationState {
 
 /// Forward may-state for interior origins. `active[reference]` is the set of
 /// generations the reference variable may carry on paths reaching this point.
-/// Invalidations are retained only while their generation remains active; this
-/// preserves path correlation when one branch refreshes a reference after
-/// invalidating it and another branch keeps the old, still-valid reference.
+/// Invalidations are retained only while their generation remains carried
+/// (active or formed); this preserves path correlation when a hidden handle is
+/// refreshed on one branch after an invalidation and another branch keeps the
+/// old, still-valid one.
 /// Mojo interior origins are invalidation generations, not exclusive loans:
 /// ordinary reads and element writes may coexist with references into a
 /// container, while a structural mutation makes every matching old
 /// generation stale.
+///
+/// `formed[var]` is the generation a declared variable's type was bound to
+/// at its first initialization since its declaration (empty while declared
+/// but not yet initialized), as upstream's `TrackedAndInteriorLiveness`
+/// forms a `var`'s reference once: a later assignment, even after the value
+/// was moved out, stores into that same type, so a use after an
+/// invalidation of the formed generation is stale whatever was stored since.
+/// A compiler temporary has no declaration and is re-formed by each store.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct InteriorState {
     active: BTreeMap<VarId, BTreeSet<u32>>,
+    formed: BTreeMap<VarId, BTreeSet<u32>>,
     invalidated: BTreeMap<u32, InteriorInvalidationState>,
+}
+
+impl InteriorState {
+    /// Every reference variable with the generations it carries: those its
+    /// current value may hold and those its declaration formed.
+    fn carried(&self) -> impl Iterator<Item = (VarId, &BTreeSet<u32>)> {
+        self.active
+            .iter()
+            .chain(&self.formed)
+            .map(|(var, generations)| (*var, generations))
+    }
+
+    fn carries(&self, generation: u32) -> bool {
+        self.carried()
+            .any(|(_, generations)| generations.contains(&generation))
+    }
 }
 
 /// Every `EstablishLoans` generation under `block`, at any region depth,
@@ -68,6 +94,9 @@ pub(super) fn join_interior_states(
             .entry(*reference)
             .or_default()
             .extend(generations);
+    }
+    for (var, generations) in &right.formed {
+        left.formed.entry(*var).or_default().extend(generations);
     }
     for (generation, invalidation) in &right.invalidated {
         match left.invalidated.entry(*generation) {
@@ -131,12 +160,33 @@ pub(super) fn transfer_interior_instruction(
                 span_for_reg(f, *dest)
             });
         }
+        // A declaration resets the generation its variable's type forms.
+        MirInstr::DeclareVar { var }
+        | MirInstr::DefVar {
+            var,
+            binding_ty: Some(_),
+            ..
+        } => {
+            let removed = state.formed.insert(*var, BTreeSet::new());
+            forget_uncarried_invalidations(state, removed.unwrap_or_default());
+        }
+        // A declared variable's first initialization forms its generation;
+        // a later store keeps it, beside the stored value's own.
         MirInstr::EstablishLoans {
             reference, marker, ..
         } => {
             remove_active_interior_reference(state, *reference);
-            if generations.contains_key(&marker.0) {
-                state.active.insert(*reference, BTreeSet::from([marker.0]));
+            let fresh = generations.contains_key(&marker.0).then_some(marker.0);
+            let mut active: BTreeSet<u32> = fresh.into_iter().collect();
+            if let Some(formed) = state.formed.get_mut(reference) {
+                if formed.is_empty() {
+                    formed.clone_from(&active);
+                } else {
+                    active.extend(formed.iter().copied());
+                }
+            }
+            if !active.is_empty() {
+                state.active.insert(*reference, active);
             }
         }
         MirInstr::InvalidateInteriors {
@@ -146,8 +196,9 @@ pub(super) fn transfer_interior_instruction(
             marker,
         } => {
             let at = span_for_reg(f, *marker);
-            for (reference, active) in &state.active {
-                let excepted = Some(*reference) == *except;
+            let mut invalidated = Vec::new();
+            for (reference, active) in state.carried() {
+                let excepted = Some(reference) == *except;
                 for generation_id in active {
                     let Some(generation) = generations.get(generation_id) else {
                         continue;
@@ -169,14 +220,17 @@ pub(super) fn transfer_interior_instruction(
                     }) else {
                         continue;
                     };
-                    state.invalidated.entry(*generation_id).or_insert_with(|| {
-                        InteriorInvalidationState {
-                            at: at.clone(),
-                            origin: origin.clone(),
-                            root_moved: false,
-                        }
-                    });
+                    invalidated.push((*generation_id, origin.clone()));
                 }
+            }
+            for (generation_id, origin) in invalidated {
+                state.invalidated.entry(generation_id).or_insert_with(|| {
+                    InteriorInvalidationState {
+                        at: at.clone(),
+                        origin,
+                        root_moved: false,
+                    }
+                });
             }
         }
         _ => {}
@@ -191,41 +245,34 @@ pub(super) fn invalidate_generations_rooted_at(
     generations: &BTreeMap<u32, InteriorGeneration>,
     at: impl Fn() -> mojito_common::token::SourceSpan,
 ) {
-    for active in state.active.values() {
-        for generation_id in active {
-            let Some(generation) = generations.get(generation_id) else {
-                continue;
-            };
-            let Some(origin) = generation.origins.iter().find(|origin| origin.root == root) else {
-                continue;
-            };
-            if !state.invalidated.contains_key(generation_id) {
-                state.invalidated.insert(
-                    *generation_id,
-                    InteriorInvalidationState {
-                        at: at(),
-                        origin: origin.clone(),
-                        root_moved: true,
-                    },
-                );
-            }
-        }
+    let rooted: Vec<_> = state
+        .carried()
+        .flat_map(|(_, carried)| carried)
+        .filter(|generation_id| !state.invalidated.contains_key(generation_id))
+        .filter_map(|generation_id| {
+            let origin = generations
+                .get(generation_id)?
+                .origins
+                .iter()
+                .find(|origin| origin.root == root)?;
+            Some((*generation_id, origin.clone()))
+        })
+        .collect();
+    for (generation_id, origin) in rooted {
+        state
+            .invalidated
+            .entry(generation_id)
+            .or_insert_with(|| InteriorInvalidationState {
+                at: at(),
+                origin,
+                root_moved: true,
+            });
     }
 }
 
 pub(super) fn remove_active_interior_reference(state: &mut InteriorState, reference: VarId) {
-    let Some(removed) = state.active.remove(&reference) else {
-        return;
-    };
-    for generation in removed {
-        if !state
-            .active
-            .values()
-            .any(|active| active.contains(&generation))
-        {
-            state.invalidated.remove(&generation);
-        }
-    }
+    let removed = state.active.remove(&reference).unwrap_or_default();
+    forget_uncarried_invalidations(state, removed);
 }
 
 pub(super) fn check_interior_instruction_uses(
@@ -565,4 +612,14 @@ pub(super) fn interior_origin_display(f: &MirFunction, origin: &MirInteriorOrigi
         }
     }
     display
+}
+
+/// Forget the invalidation of each of `released`'s generations no variable
+/// carries any more.
+fn forget_uncarried_invalidations(state: &mut InteriorState, released: BTreeSet<u32>) {
+    for generation in released {
+        if !state.carries(generation) {
+            state.invalidated.remove(&generation);
+        }
+    }
 }

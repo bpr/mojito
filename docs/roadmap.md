@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R2854**.
+Next free ID: **R2855**.
 
 ## Ordered Work
 
@@ -1422,21 +1422,19 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2841 A view variable reassigned after its interior origin is
-  invalidated is accepted, where the pin rejects its next use**
+- [ ] **R2854 A `copy()` of a loan-carrying list element is rejected
+  after an append to the list, where the pin runs it**
 
-  `var s = l[0:1]`, `l.append(2)`, `s = l[0:2]`, then `print(s[1])` prints
-  `2`, where the pin rejects it ("use of invalidated interior reference
-  'l["element"]'").
-  - A new binding instead (`var t = l[0:2]`, `print(t[1])`) runs at both.
-  - Mojito's interior state (`mojito-analysis/src/analysis/interior.rs`)
-    keys staleness on the `EstablishLoans` generation the variable holds,
-    so the reassignment's fresh generation clears it.
-  - The pin's rule for the variable is not yet derived: work it out from
-    `TrackedAndInteriorLiveness` before changing the state.
-  - Probe: the same with `s = first(l)` over `def first(ref l:
-    List[Int]) -> Span[Int, origin_of(l)._get_owned_interior["element"]]`.
-  - Found while landing R2807 (2026-12-04).
+  `var w = l[0].copy()` over `l: List[Span[Int, origin_of(xs)]]`, then
+  `l.append(Span(xs))` and `print(w[1])`, is rejected ("use of invalidated
+  interior reference 'w' to 'l["element"]~'"), where the pin prints `2`.
+  - `w`'s type names `origin_of(xs)` alone, but the copy's result carries
+    the subtree generation of the receiver's place, so the append stales it.
+  - `assets/ok/loan_carrying_copy_beside_source_append.mojo` (the same
+    through `var v = Span(l)`, `v[0].copy()`) fails this way; it fails 80
+    commits before `704ab4db4` too.
+  - Binding the element without the call (`var w = v[0]`) runs.
+  - Found while landing R2841 (2026-12-05).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

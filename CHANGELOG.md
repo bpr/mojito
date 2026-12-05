@@ -8,6 +8,11 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A view variable reassigned after its list grows (`var s = l[0:1]`,
+  `l.append(2)`, `s = l[0:2]`) now rejects its next use as an invalidated
+  interior reference, as at the pin, instead of running: a declared
+  variable keeps the interior generation its first initialization formed,
+  through reassignments and moves, until it is declared again (R2841).
 - A free function's associated result over a field of its `ref` or `mut`
   parameter (`def inner[C: Iterable & Copyable & Deinitable](ref w:
   Wrap[C]) -> C.IteratorType[origin_of(w.items)]`) now takes the member's
