@@ -32,10 +32,9 @@ use mojito_types::param_expr::ParamExpr;
 /// The parameter constant of a lifted expression
 /// ([`CheckedOp::ParamConstant`]'s `lifted`) is a node of its own, read as
 /// its value wherever one is taken, as upstream reads its
-/// `kgen.param.constant` ([`Node::lifted_application`]). The uses where the
-/// expression's value lies, which the seal stacks under the constant, are
-/// its consumer's, so the constant's handle carries them; the expression
-/// itself is computed only by the function the check lifted it to.
+/// `kgen.param.constant` ([`Node::lifted_application`]): its consumer's
+/// uses sit over it like any operand's, and the expression itself is
+/// computed only by the function the check lifted it to.
 #[derive(Clone, Copy)]
 pub(super) struct Node<'a> {
     pub(super) hir: &'a HirExpr,
@@ -54,22 +53,6 @@ impl<'a> Node<'a> {
         let checked = tables
             .expression(hir.node)
             .expect("a HIR expression names a node of its tables");
-        if let CheckedOp::ParamConstant {
-            lifted: Some(_), ..
-        } = &checked.op
-            && let Some(operand) = hir.children.first()
-        {
-            let held = Self::new(operand, tables);
-            return Self {
-                hir,
-                checked,
-                tables,
-                temporary: held.temporary,
-                reference: None,
-                asserted: None,
-                uses: held.uses,
-            };
-        }
         if let CheckedOp::Implicit { op, .. } = &checked.op
             && let Some(operand) = hir.children.first()
         {

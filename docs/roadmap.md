@@ -9652,32 +9652,6 @@ new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
-- [ ] **R2847 The seal stacks a lifted expression's uses under its
-  parameter constant, where upstream applies them to the constant's
-  result**
-
-  A borrow, copy, read, or temporary slot over a lifted expression is an
-  implicit operation the seal folds before it pushes the outermost
-  `CheckedOp::ParamConstant`, so the uses sit inside the lift. Upstream's
-  `kgen.param.constant` produces an rvalue, and the consumer's borrow or
-  temporary applies to that result.
-  - MIR compensates: `Node::new` gives a lifted constant's handle the uses
-    and the temporary of the handle under it (`crates/mojito-mir/src/mir/node.rs`).
-  - The thunk `request_applications` lifts returns its operand with those
-    uses applied.
-  - The lever: `Seal::wrap` (`crates/mojito-checked/src/emitted/seal.rs`)
-    pushes the constant under the trailing use operations (`Borrow`,
-    `Copy`, `LoadNoCopy`, `MaterializeTemporary`, `Read`, `Retain`,
-    `Consume`), keeping `ReadReference` and `ParamAssert` under it as part
-    of the value. `Node::new`'s lifted arm then carries nothing.
-  - Readers that assume the constant is outermost (the `applications`
-    lists `Outermost` keeps, `lifted_function`, `value_binder_node`) then
-    meet a use wrapper and look through it with `CheckedTables::core`.
-  - Probe: `assets/ok/ctfe_projection_of_temporary_in_body.mojo`
-    (`W(mk(4), "out").q`); the `emit-mir` sweep stays numbering-only.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R867 A conditional's literal arm reaches its carrier
   unmaterialized**
 

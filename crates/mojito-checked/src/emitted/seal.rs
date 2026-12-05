@@ -22,8 +22,8 @@ use crate::checked::{
     CheckedStruct, CheckedStructComptime, CheckedTables, CheckedTarget, CheckedTargetKind,
     CheckedTrait, CheckedTraitComptime, CheckedTraitDefault, CheckedTraitMethod,
     CheckedTupleUnpackElement, ConformanceFacts, DecidedOp, DeclarationSites, DeclaredLeaf,
-    MatchPlan, NodeFacts, NodeMap, Outermost, Signatures, TransferVerdict, apply_spelled,
-    expression_node, implicit_node, implicit_ops, lifted, lifted_node, map_params,
+    ImplicitOp, MatchPlan, NodeFacts, NodeMap, Outermost, Signatures, TransferVerdict,
+    apply_spelled, expression_node, implicit_node, implicit_ops, lifted, lifted_node, map_params,
     parameter_layout, spelled_construction, statement_node, subscript_attribute,
 };
 use mojito_ast::ast::BindingMode;
@@ -351,25 +351,41 @@ impl<'a> Seal<'a> {
     }
 
     /// Node `id` under the implicit operations its `facts` record, one
-    /// node per operation, innermost first, and under the parameter
-    /// constant of the application the check lifted it as, outermost
-    /// because the lifted function returns the outermost value
-    /// ([`implicit_ops`], [`lifted_node`]): the outermost, which the
-    /// parent's operand names.
+    /// node per operation, innermost first ([`implicit_ops`]): the
+    /// outermost, which the parent's operand names. An expression the
+    /// check lifted is the operand of its application's parameter
+    /// constant ([`lifted_node`]), which the trailing consumer uses
+    /// ([`ImplicitOp::is_consumer_use`]) apply to, as upstream's consumer
+    /// borrows or passes the rvalue `kgen.param.constant` produces: the
+    /// lifted function returns the value under them.
     fn wrap(&mut self, id: CheckedNodeId, facts: &NodeFacts) -> CheckedNodeId {
-        let outer = implicit_ops(facts).into_iter().fold(id, |operand, op| {
+        let mut ops = implicit_ops(facts);
+        let uses = facts.lifted_application.as_deref().map(|application| {
+            let kept = ops
+                .iter()
+                .rposition(|op| !op.is_consumer_use())
+                .map_or(0, |last| last + 1);
+            (application.clone(), ops.split_off(kept))
+        });
+        let mut outer = self.implicit(id, ops);
+        if let Some((application, uses)) = uses {
+            let constant = CheckedNodeId(self.nodes.len() as u32);
+            let node = lifted_node(constant, application, &self.nodes[outer.0 as usize]);
+            self.nodes.push(node);
+            outer = self.implicit(constant, uses);
+        }
+        outer
+    }
+
+    /// Node `id` under implicit operations `ops`, one node per operation,
+    /// innermost first: the outermost.
+    fn implicit(&mut self, id: CheckedNodeId, ops: Vec<ImplicitOp>) -> CheckedNodeId {
+        ops.into_iter().fold(id, |operand, op| {
             let wrapper = CheckedNodeId(self.nodes.len() as u32);
             let node = implicit_node(wrapper, op, &self.nodes[operand.0 as usize]);
             self.nodes.push(node);
             wrapper
-        });
-        let Some(application) = facts.lifted_application.as_deref() else {
-            return outer;
-        };
-        let constant = CheckedNodeId(self.nodes.len() as u32);
-        let node = lifted_node(constant, application.clone(), &self.nodes[outer.0 as usize]);
-        self.nodes.push(node);
-        constant
+        })
     }
 
     /// The outermost lifted applications among `candidates`, the emitted

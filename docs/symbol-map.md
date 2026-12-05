@@ -3131,12 +3131,13 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   equal occurrences (`LiftedApplication`), and keeps the application by the
   expression (`lifted_expressions`, a body-carried store) for
   `record_lifted_applications`, which `into_carry` runs to record
-  `NodeFacts::lifted_application`; the seal makes it the outermost
+  `NodeFacts::lifted_application`; the seal makes it a
   `CheckedOp::ParamConstant` over the expression (`lifted_node`, its
-  `lifted` operand), which MIR's `Node::new` makes a handle of its own,
-  carrying the uses the seal stacks under it, read as its value wherever
-  one is taken (`literal_or_name`, `Node::lifted_application`; a raw id
-  resolves through `CheckedTables::unlifted`). A speculative build at run
+  `lifted` operand) under its consumer's uses
+  (`ImplicitOp::is_consumer_use`, `Seal::wrap`), which MIR's `Node::new`
+  reads as any operand's, the constant read as its value wherever one is
+  taken (`literal_or_name`, `Node::lifted_application`; a raw id resolves
+  through `CheckedTables::core` and `CheckedTables::unlifted`). A speculative build at run
   time (`record_folded_builtin_call`, `record_folded_simd_operation`,
   `exact_literal_value`, `ct_expression_rejection`) runs in a
   `Checker::probe`, so a discarded one records no lift. The emitter lists such an expression inside an annotation or

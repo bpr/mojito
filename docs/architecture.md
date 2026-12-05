@@ -1327,8 +1327,9 @@ declares its binders, and reads the expression as that application wherever
 it denotes one (`Flatten::comptime_application`). Every other position
 reads the constant as its value too, lowered as any parameter constant
 is, as the pin reads its `kgen.param.constant`: only the lifted function
-computes the expression, and the constant's node handle carries the uses
-the seal stacks under it (`Node::new`, `Node::lifted_application`). A
+computes the expression, and its consumer's borrow, argument passing, or
+temporary slot applies to the constant's result, which the
+seal stacks them over (`Seal::wrap`, `Node::lifted_application`). A
 lift is therefore recorded only where a compile-time position takes the
 expression: a speculative build at run time — whether a builtin call or a
 SIMD operation folds (`record_folded_builtin_call`,

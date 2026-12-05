@@ -1414,6 +1414,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Changed
 
+- A lifted compile-time expression's consumer uses (a borrow, a call's
+  argument passing, a temporary slot) now apply to its
+  `CheckedOp::ParamConstant`'s result, as upstream's consumer takes the
+  rvalue `kgen.param.constant` produces, rather than sitting inside the
+  lift: the seal stacks them over the constant, and the lifted function
+  returns the expression without them, keeping the copy or uncopied load
+  that yields its owned value. Program output and emitted MIR are
+  unchanged (R2847).
+
 - MIR lowering now reads an implicit operation's call facts (its callee,
   contract, result convention, raised error, subscript accessors,
   reference places, invalidations, transfer verdict, and parameter

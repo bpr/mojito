@@ -3382,8 +3382,8 @@ impl ComptimeThunks {
             },
             Walked::Expression(node) => {
                 // The lifted function returns the value of the constant's
-                // operand, the outermost of the expression's implicit
-                // operations.
+                // operand: the expression under its implicit operations,
+                // but for its consumer's uses over the constant.
                 if let CheckedOp::ParamConstant {
                     value,
                     lifted: Some(operand),
@@ -4840,10 +4840,14 @@ impl<'a> Flatten<'a> {
 
     /// Node `id` over the enclosing value binders, through the shared typed
     /// builder: names resolve here, operator semantics and canonical form
-    /// are [`ParamContext`]'s. A lifted expression's constant is its
-    /// expression, carrying the application.
+    /// are [`ParamContext`]'s. A lifted expression's constant, under its
+    /// consumer's uses, is its expression, carrying the application.
     fn value_binder_node(&self, id: mojito_checked::checked::CheckedNodeId) -> Option<ParamExpr> {
-        match self.checked.expression(id).map(|node| &node.op) {
+        match self
+            .checked
+            .expression(self.checked.core(id))
+            .map(|node| &node.op)
+        {
             Some(CheckedOp::ParamConstant {
                 value,
                 lifted: Some(operand),

@@ -816,6 +816,27 @@ impl ImplicitOp {
                 | Self::ParamAssert { .. }
         )
     }
+
+    /// Whether the operation is its consumer's use of the operand's
+    /// value, which applies to whatever produces that value: a borrow, a
+    /// temporary's slot, or how a call passes an argument. A lifted
+    /// expression's parameter constant sits under these, as upstream's
+    /// consumer borrows or passes the rvalue `kgen.param.constant`
+    /// produces. The other uses ([`Self::is_use`]) are how the value
+    /// itself is produced: a reference result's referent and an assertion
+    /// belong to the operand's own op, and a copy or an uncopied
+    /// compile-time load is how an expression designating a place yields
+    /// the owned value its lifted function returns.
+    pub const fn is_consumer_use(&self) -> bool {
+        matches!(
+            self,
+            Self::Borrow { .. }
+                | Self::MaterializeTemporary(_)
+                | Self::Read { .. }
+                | Self::Retain
+                | Self::Consume { .. }
+        )
+    }
 }
 
 /// The hidden slot a temporary is held in ([`ImplicitOp::MaterializeTemporary`]):
@@ -1725,9 +1746,10 @@ pub enum CheckedOp {
     ///
     /// `lifted` is the expression the check lifted to the function `value`
     /// applies, as upstream's `kgen.param.constant` of a `#pop.apply`: the
-    /// seal makes the constant the outermost op over the expression's
-    /// implicit operations, and the thunk MIR lifts for it returns its
-    /// value. It is the op's one value operand. `None` for a read of a
+    /// seal makes the constant the op over the expression's implicit
+    /// operations but its consumer's uses, which apply to the constant's
+    /// result ([`ImplicitOp::is_consumer_use`]), and the thunk MIR lifts
+    /// for it returns its value. It is the op's one value operand. `None` for a read of a
     /// compile-time value.
     ParamConstant {
         value: mojito_types::param_expr::ParamExpr,
@@ -4882,10 +4904,10 @@ impl CheckedTables {
     }
 
     /// The expression the check lifted when `id` is its parameter
-    /// constant ([`CheckedOp::ParamConstant`]'s `lifted`): `id` itself for
-    /// any other node.
+    /// constant ([`CheckedOp::ParamConstant`]'s `lifted`), or a
+    /// consumer's use of one: `id` itself for any other node.
     pub fn unlifted(&self, id: CheckedNodeId) -> CheckedNodeId {
-        match self.expression(id).map(|node| &node.op) {
+        match self.expression(self.core(id)).map(|node| &node.op) {
             Some(CheckedOp::ParamConstant {
                 lifted: Some(operand),
                 ..

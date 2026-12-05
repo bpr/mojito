@@ -134,9 +134,13 @@ guards (R2723). A compile-time value read at run time (`Ts.length`,
 compile-time binding) is one `CheckedOp::ParamConstant` op, as upstream's
 `kgen.param.constant` is, keeping only the lifted applications its value
 applies (R2782). A compile-time expression the check lifts to a function
-(`h(n)` in `SIMD[DType.int32, h(n)]`, `flag[n > 2]()`) is the operand of an
-outermost `CheckedOp::ParamConstant` whose value applies that function, as
-upstream's `kgen.param.constant` of a `#pop.apply`, and a local display
+(`h(n)` in `SIMD[DType.int32, h(n)]`, `flag[n > 2]()`) is the operand of a
+`CheckedOp::ParamConstant` whose value applies that function, as
+upstream's `kgen.param.constant` of a `#pop.apply`; its consumer's borrow,
+argument passing, or temporary slot applies to the constant's result, as
+upstream's consumer takes that rvalue, so the lifted function returns the
+expression without them, its copy or uncopied load out of a place
+included (R2847); and a local display
 binding's sequence is its alias op's attribute (`CheckedStmtOp::Comptime`'s
 `display`), so no checked node carries an adjustment any more (R2783).
 MIR reads such a constant as its value wherever one is taken — a run-time
