@@ -12016,6 +12016,15 @@ mod pointer_application_tests {
                 AddressSpaceSlot::GENERIC
             )
         );
+        // A place below a `ref[o]` parameter is held at `o`'s binder `mut`.
+        assert!(
+            application(pointer_args(
+                declared_mut(),
+                Origin::Place(place()),
+                generic()
+            ))
+            .is_pointer()
+        );
     }
 
     #[test]
@@ -12050,12 +12059,7 @@ mod pointer_application_tests {
                 Origin::Unbound,
                 generic(),
             )),
-            application(pointer_args(
-                deferred.clone(),
-                Origin::Place(place()),
-                generic(),
-            )),
-            application(pointer_args(deferred, Origin::Unbound, generic())),
+            application(pointer_args(deferred.clone(), Origin::Unbound, generic())),
             application(pointer_args(CtValue::Bool(true), Origin::Static, generic())),
             application(pointer_args(CtValue::Int(1), Origin::Static, generic())),
         ] {
@@ -12186,7 +12190,9 @@ mod numeric_literal_application_tests {
         assert_eq!(applied(name, argument.clone()), four);
         assert!(!coerces(&four, &Ty::int_literal_of(&7.into())));
         assert!(coerces(&four, &Ty::int_literal_of(&4.into())));
-        assert!(coerces(
+        // `IntLiteral` reaches `FloatLiteral` through the declared `@implicit
+        // FloatLiteral.__init__(IntLiteral[_])` call, not a coercion.
+        assert!(!coerces(
             &four,
             &Ty::float_literal_of(&FloatLiteral::from_int(&4.into()))
         ));

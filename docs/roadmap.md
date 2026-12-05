@@ -13410,24 +13410,6 @@ residue found inside a task moves to the task that owns its fix.
 
 Track: `tooling`.
 
-- [ ] **R2846 Three `mojito-types` unit tests fail on master**
-
-  `cargo nextest run -p mojito-types` fails three tests whose
-  expectations predate later type changes; no default-lane check runs
-  this crate's unit tests, so they went stale unnoticed.
-  - `type_section::tests::a_section_holds_each_type_once_and_decodes_it_shared`:
-    the section holds 5 entries where it expects 3 (`Int` is now the
-    `SIMD` struct over its own value arguments).
-  - `types::numeric_literal_application_tests::an_int_literal_application_is_the_literal_type_carrying_its_value`:
-    `coerces(&four, &Ty::float_literal_of(…))` is false.
-  - `types::pointer_application_tests::a_pointer_application_no_pointer_denotes_stays_the_struct`:
-    the application's `Pointer` struct is not the shape it asserts.
-  - Decide per test whether the code or the expectation is wrong, as the
-    pin decides, and fix that one.
-  - Found while landing R2824 (2026-12-04).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R1954 An older artifact's parameterized associated type keeps
   its one-binder pack arguments**
 

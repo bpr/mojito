@@ -236,18 +236,19 @@ mod tests {
 
     #[test]
     fn a_section_holds_each_type_once_and_decodes_it_shared() {
+        let leaf = Ty::new(TyKind::Struct(SymbolRef::new("L"), Vec::new()));
         let element = Ty::new(TyKind::Struct(
             SymbolRef::new("W"),
-            vec![TyArg::Ty(Ty::int())],
+            vec![TyArg::Ty(leaf.clone())],
         ));
         let nested = Ty::new(TyKind::Struct(
             SymbolRef::new("W"),
             vec![TyArg::Ty(element.clone())],
         ));
-        let values = vec![nested.clone(), element, nested, Ty::int()];
+        let values = vec![nested.clone(), element, nested, leaf];
         let (encoded, section) = encoding_types(|| postcard::to_stdvec(&values));
         let encoded = encoded.expect("encodes");
-        // Int, W[Int], W[W[Int]]: one entry each.
+        // L, W[L], W[W[L]]: one entry each.
         assert_eq!(u32::from_le_bytes(section[..4].try_into().unwrap()), 3);
         let length = section.len();
         let section = Arc::new(

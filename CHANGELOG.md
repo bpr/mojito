@@ -8,6 +8,12 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- The `mojito-types` unit tests pass again: three expectations predated
+  later changes that follow the pin, so they now hold that an
+  `IntLiteral` reaches `FloatLiteral` through its declared `@implicit`
+  initializer rather than a coercion, that a place below a `ref[o]`
+  parameter is held by a `Pointer` at `o`'s `mut`, and that the type
+  section's count is independent of `Int`'s `SIMD` representation (R2846).
 - A store through an overloaded `__setitem__` whose value precedes a
   keyword-only index (`c[1, off=Key(1)] = 9` over `__setitem__(mut self,
   i: Int, v: Int, *, off: Key)` beside `__setitem__(mut self, k: Key, v:
