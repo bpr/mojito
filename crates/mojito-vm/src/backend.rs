@@ -24,7 +24,7 @@ pub enum Backend {
     Vm(Box<VmBackend>),
     /// The byte engine growing beside the VM (`docs/vm-memory-plan.md`),
     /// which replaces it when it runs everything the VM runs.
-    VmBytes(VmBytesBackend),
+    VmBytes(Box<VmBytesBackend>),
 }
 
 impl Backend {
@@ -132,7 +132,9 @@ impl BackendKind {
             Self::Vm => Ok(Backend::Vm(Box::new(
                 VmBackend::default().with_target(target),
             ))),
-            Self::VmBytes => Ok(Backend::VmBytes(VmBytesBackend::with_target(target))),
+            Self::VmBytes => Ok(Backend::VmBytes(Box::new(VmBytesBackend::with_target(
+                target,
+            )))),
             Self::Llvm | Self::Mlir | Self::Pliron | Self::Cranelift | Self::Ebpf => {
                 Err(format!("backend '{}' is not implemented yet", self.name()))
             }

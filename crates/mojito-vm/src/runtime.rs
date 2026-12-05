@@ -314,6 +314,17 @@ impl PartialEq for Value {
     }
 }
 
+/// glibc's `strerror` text for `code`: Rust sources its OS error message
+/// from `strerror_r`, so stripping std's ` (os error N)` suffix yields the
+/// same bytes the native executable prints.
+pub fn strerror_text(code: i32) -> String {
+    let text = std::io::Error::from_raw_os_error(code).to_string();
+    match text.rfind(" (os error ") {
+        Some(index) => text[..index].to_string(),
+        None => text,
+    }
+}
+
 /// The display text of a `Float64`: Rust's shortest round-trip `{:?}` (which
 /// keeps a decimal point or exponent and spells infinities `inf`/`-inf`),
 /// with NaN spelled `nan` as Mojo prints it.

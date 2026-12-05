@@ -9575,28 +9575,9 @@ new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
-F's remaining slices, R2859–R2864, grow the byte-addressed VM engine
-(`--backend=vm-bytes`, F1 to F4 landed) beside the current one and cut
+F's remaining slices, R2860–R2864, grow the byte-addressed VM engine
+(`--backend=vm-bytes`, F1 to F5 landed) beside the current one and cut
 over to it, one entry per slice of [`docs/vm-memory-plan.md`](vm-memory-plan.md).
-
-- [ ] **R2859 F5: The byte engine has no strings, constants, function
-  values, or external calls**
-
-  F5 of [`docs/vm-memory-plan.md`](vm-memory-plan.md).
-  - Port Pliron's `store_parameter_value` into one materializer in
-    `mojito-native-core` (a byte image plus relocations), and run every
-    `const` through it.
-  - Intern each literal's text into a constant allocation, and read
-    `pop.string.*` from its `MjStrDesc`.
-  - `closure.make` and `call.indirect` over `{invoke, env}`.
-  - `external_call` over the libc allowlist and `mjrt_*`, with signatures
-    checked against `rt_abi::RT_SYMBOLS`, and stdout and stderr capture.
-  - Probe: `param_list.address` loads as a refusal; its elements are
-    `!kgen.string` images the materializer writes into one constant
-    allocation (`assets/extensions/ok/enum_like_callable_binder_cases.mojo`
-    and 21 more).
-  - Depends on R2858.
-  - Model: Opus, Not Planned.
 
 - [ ] **R2860 F6: The byte engine has no raising path or trap diagnostics**
 
@@ -9606,7 +9587,18 @@ over to it, one entry per slice of [`docs/vm-memory-plan.md`](vm-memory-plan.md)
     and on the parity manifest's `error-differential` and `undefined` rows.
   - Acceptance: no unexplained sweep mismatch across `ok`,
     `runtime_error`, and `ownership_ok`.
-  - Depends on R2859.
+  - Probe: no op loads as a refusal, and a raising function's
+    `lit.error_return` is the one refusal the corpus reaches as it runs
+    (`assets/runtime_error/pliron_raise_error_value.mojo` and every
+    raising fixture).
+  - Probe: the engine reports an uninitialized read where the VM reports a
+    dangling access (`assets/runtime_error/simd_element_list_too_few.mojo`).
+  - Probe: the engine's use-after-free trap lacks the VM's `ReadRef`
+    context (`allocation_use_after_dealloc.mojo`, `pointer_dangling.mojo`,
+    `pointer_use_after_free.mojo` under `assets/runtime_error/`).
+  - Probe: a branch on an undefined `bool` runs the false arm rather than
+    trapping as a use of poison would.
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R2861 F7: Compile-time evaluation cannot run on the byte engine**

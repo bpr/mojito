@@ -2442,7 +2442,14 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   table `target/x86_cpus.rs`, `NativeTarget`,
   `BuildConfig`, `OptLevel`, `EmitKind`), `native/layout.rs` (the layout
   owner — `LayoutCx`, `StructFieldIndex`, `Layout`/`StructLayout`/
-  `VariantLayout`, `compose`), `native/mangle.rs` (injective C-safe `mj_`
+  `VariantLayout`, `compose`), `native/materialize.rs` (the one constant
+  materializer, `mojito-native-core`: `materialize` and
+  `materialize_array` turn a closed `CtValue` at a type into an `Image`,
+  its bytes at the native layout with their init mask, plus
+  `Relocation`s whose `Target` is interned text, a function's code,
+  fresh memory written from a nested image, or compile-time memory;
+  `lane_shape` and `lane_bits` encode lanes; the byte engine realizes
+  images, and Pliron adopts it in R2864), `native/mangle.rs` (injective C-safe `mj_`
   symbol escaping; `exit`/`mjrt_*`/`mjstr.*`/`main` sit outside the mangle
   image), and `native/rt_abi.rs` (the runtime C ABI contract table —
   `MJRT_ABI_VERSION`, the `MjString` form flags and inline constants, trap
@@ -2566,7 +2573,9 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   owns `AddressSpace`, the allocation table (an address is
   `allocation_id << 32 | byte_offset`, id 0 null, ids never reused; each
   allocation its bytes, a per-byte init mask, an `AllocationKind`
-  (`Stack`, `Heap`, `Comptime`, `Code`), and a liveness flag) and `Held`,
+  (`Stack`, `Heap`, `Constant`, `Comptime`, `Code`; `Constant` and `Code`
+  read-only, `AddressSpace::constant` writing a `Constant` once), and a
+  liveness flag) and `Held`,
   a value's bytes with their init mask, which an aggregate load, a store,
   a call operand, a result, and a region transfer carry.
   `machine/registers.rs` owns `Block`, a frame's register block: its bytes
@@ -2596,13 +2605,36 @@ site—must be returned as diagnostics, never encoded with `expect`, `unwrap`, o
   `RegionCursor`, a call a pushed frame bound by its operands), and
   `execute`, which runs `const`, `binary`, `unary`, `pop`, and `select`
   through `mojito_types::mlir`'s lane evaluators, and the aggregate ops
-  over the register block, a scalar part's extraction and a tag's read
-  trapping on a byte holding no value. `machine/vector.rs` decodes
+  over the register block, a tag's read trapping on a byte holding no
+  value. `machine/vector.rs` decodes
   (`Loader::decode_vector`) and runs (`vector::execute`) the lane ops:
   `simd.*` by lane through `splat_lane` and `cast_lane`, `simd.bitcast`
   as a copy of the operand's bits (a `bool` vector packing one bit per
   lane), `llvm.intrinsic` through `llvm_intrinsic::evaluate`,
   `builtin.cast` as a byte copy, and `is_run_in_comptime_interpreter`.
+  `machine/constants.rs` decodes a `const` the lane encoder does not
+  cover through the materializer (`Op::Materialize`, an `Image` whose
+  relocations `VmBytesBackend::realize` resolves when it runs: a text
+  interned once into a `Constant` allocation with a trailing NUL,
+  `VmBytesBackend::intern`; a function's `Code` address; fresh `Heap` or
+  `Comptime` memory), `pop.string.size`/`pop.string.address` as the
+  `MjStrDesc`'s `len`/`data` words, `param_list.address` as
+  `Op::ConstantAddress` (a `Constant` allocation written on first run),
+  and `closure.make` as `Op::MakeClosure` (`{invoke, env}`, `env` a
+  per-frame `Stack` record of one address per captured place, freed with
+  the frame). `call.indirect` is `Op::CallIndirect`, run by
+  `VmBytesBackend::indirect`: the callee is the function whose code
+  `invoke` addresses, bound its `out self`, each `env` address, then each
+  operand. `machine/host.rs` owns `Callee` and `Host`: `external_call`
+  of the libc allowlist and of `mjrt_fmt_f64`/`mjrt_abort`
+  (`Loader::decode_external`, checked against `rt_abi::RT_SYMBOLS` or
+  `ffi::callee`), run over the address space by
+  `VmBytesBackend::external`, descriptors 1 and 2 appending to the
+  captured output. `machine/mod.rs`'s `poisoned` is LLVM's poison rule:
+  an op computing over a register byte that holds no value leaves its
+  result holding none instead of running, while an integer division by
+  one, an access through an undefined address, and an undefined heap or
+  host operand trap; an extraction carries the mask.
 - `backend/vm/references.rs` owns runtime reference handle read/write/projection,
   including `place_handle`, which decides whether a place reaches a
   stored handle at or below its root and must therefore be accessed

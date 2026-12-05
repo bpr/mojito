@@ -7,6 +7,7 @@
 //! runs. An op the engine does not run yet loads as [`Op::Unsupported`],
 //! which traps only when control reaches it.
 
+use super::host::Callee;
 use super::lanes::Shape;
 use super::place::{Place, RefPlaces};
 use mojito_ast::ast::{InfixOp, PrefixOp};
@@ -16,11 +17,12 @@ use mojito_mir::mir::{
     Const, MirBlock, MirFunction, MirInstr, MirPlace, MirProgram, Raises, Reg, UseMode,
 };
 use mojito_native_core::layout::{Layout, LayoutCx};
+use mojito_native_core::materialize::Image;
 use mojito_types::ct::{CtLane, CtValue};
 use mojito_types::llvm_intrinsic::LlvmIntrinsic;
 use mojito_types::mlir::{AtomicOp, Lane, PopOp, SimdReduction};
 use mojito_types::types::{Ty, TyKind};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 /// A concrete program as the engine runs it: each function loaded, by the
@@ -166,6 +168,44 @@ pub(super) enum Op {
     Uninit { dest: Slot },
     /// A constant's bytes, encoded when loaded.
     Const { dest: Slot, bytes: Box<[u8]> },
+    /// A constant the materializer imaged when loaded: its bytes with
+    /// their init mask, each relocation resolved over the address space
+    /// when it runs (interned text, a function's code, fresh memory).
+    Materialize { dest: Slot, image: Box<Image> },
+    /// `param_list.address`: the address of a read-only constant
+    /// allocation of `align` holding the elements' image, written the first
+    /// time the op runs and reused after.
+    ConstantAddress {
+        dest: Slot,
+        image: Box<Image>,
+        align: u64,
+        address: Cell<u64>,
+    },
+    /// `closure.make`: the callable `{invoke, env}`, `invoke` the code of
+    /// `function` and `env` a record of one address per captured place,
+    /// stack storage of the creating frame (null when nothing is
+    /// captured).
+    MakeClosure {
+        dest: Slot,
+        function: usize,
+        captures: Vec<Place>,
+    },
+    /// `call.indirect` through the callable in `callee`: the function its
+    /// `invoke` names, bound its `out self` when it is an initializer, then
+    /// each address its environment holds, then each operand.
+    CallIndirect {
+        callee: Slot,
+        operands: Vec<IndirectOperand>,
+        dest: Option<Slot>,
+        flag: Option<Slot>,
+    },
+    /// `external_call` of a libc allowlist callee or a runtime entry point
+    /// other than the heap's, over its operands' bytes.
+    External {
+        callee: Callee,
+        args: Vec<Slot>,
+        dest: Option<Slot>,
+    },
     /// `binary` over lanes, by [`mojito_types::mlir::binary_lane`].
     Binary {
         op: InfixOp,
@@ -207,13 +247,10 @@ pub(super) enum Op {
     },
     /// A part of a value: `field.get` of a value, `struct.extract`,
     /// `array.get`, and `variant.take`, `src` being the range of the
-    /// operand register the part is at. A scalar result is `checked`:
-    /// each of its bytes must hold a value.
-    Extract {
-        src: Slot,
-        dest: Slot,
-        checked: bool,
-    },
+    /// operand register the part is at. The part's bytes carry their init
+    /// mask, as an extraction of an undefined value is undefined, not a
+    /// trap: an op computing with it traps ([`Op::uses`]).
+    Extract { src: Slot, dest: Slot },
     /// `variant.get`: the payload, `Extract`ed under a guard that the
     /// `Variant` holds alternative `tag`. `names` are the alternatives'
     /// types, which a mismatch names.
@@ -222,7 +259,6 @@ pub(super) enum Op {
         tag: u32,
         payload: Slot,
         dest: Slot,
-        checked: bool,
         names: Box<[String]>,
     },
     /// `variant.is`: whether the `Variant` holds alternative `tag`.
@@ -394,11 +430,24 @@ pub(super) enum Source {
     Bytes(Box<[u8]>),
 }
 
+/// One operand of an indirect call: its register, and whether it holds
+/// an address, which a by-address parameter binds to the storage it
+/// addresses (any other value a by-address parameter binds is copied in).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct IndirectOperand {
+    pub(super) slot: Slot,
+    pub(super) address: bool,
+}
+
 /// One operand of a call, as its parameter slot binds it.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Operand {
     /// The bytes of a register.
     Value(Slot),
+    /// The `size` bytes at the address a reference register holds: a
+    /// reference handed to a by-value aggregate parameter, which Pliron
+    /// passes as the referent's address.
+    Referent(Slot, usize),
     /// The address a reference register holds.
     Address(Slot),
     /// The bytes a variable slot holds, `size` of them.
@@ -411,7 +460,7 @@ pub(super) enum Operand {
 
 /// The loading of one function.
 pub(super) struct Loader<'l> {
-    program: &'l LoadedProgram,
+    pub(super) program: &'l LoadedProgram,
     pub(super) mir: &'l MirProgram,
     pub(super) function: &'l MirFunction,
     pub(super) layout: LayoutCx<'l>,
@@ -523,6 +572,9 @@ impl Loader<'_> {
         {
             return op;
         }
+        if let Some(op) = self.decode_memory(instruction, loaded)? {
+            return Ok(op);
+        }
         let slot = |reg: Reg| {
             loaded
                 .registers
@@ -556,16 +608,50 @@ impl Loader<'_> {
                 let dest_slot = slot(*dest)?;
                 if dest_slot.size == 0 {
                     Op::Nothing
-                } else {
-                    let bytes = self
-                        .const_bytes(k, *dest, dest_slot)
-                        .ok_or_else(|| format!(" into {}", self.described(*dest)))?;
+                } else if let Some(bytes) = self.const_bytes(k, *dest, dest_slot) {
                     Op::Const {
                         dest: dest_slot,
                         bytes,
                     }
+                } else {
+                    Op::Materialize {
+                        dest: dest_slot,
+                        image: Box::new(self.materialized(k, *dest)?),
+                    }
                 }
             }
+            MirInstr::ParamListAddress { dest, values } => {
+                self.decode_param_list_address(*dest, values, slot(*dest)?)?
+            }
+            MirInstr::MakeClosure {
+                dest,
+                function,
+                captures,
+                ..
+            } => self.decode_make_closure(*dest, function, captures, loaded)?,
+            MirInstr::CallIndirect {
+                dest,
+                callee,
+                raises,
+                args,
+                ..
+            } => Op::CallIndirect {
+                callee: slot(*callee)?,
+                operands: args
+                    .iter()
+                    .map(|arg| {
+                        Ok(IndirectOperand {
+                            slot: slot(*arg)?,
+                            address: self.reg_type(*arg).is_some_and(address),
+                        })
+                    })
+                    .collect::<Result<_, String>>()?,
+                dest: match self.reg_type(*dest) {
+                    Some(ty) if !matches!(ty.kind(), TyKind::Never) => Some(slot(*dest)?),
+                    _ => None,
+                },
+                flag: flag(raises)?,
+            },
             MirInstr::BinOp {
                 op,
                 dest,
@@ -623,9 +709,12 @@ impl Loader<'_> {
                 },
                 _ => return Err(" `pop.offset` of no pointer and index".to_string()),
             },
-            MirInstr::Pop { op, .. } if op.is_string_read() => {
-                return Err(format!(" `pop.{}`", op.mnemonic()));
-            }
+            MirInstr::Pop {
+                dest, op, operands, ..
+            } if op.is_string_read() => match operands.as_slice() {
+                [string] => self.decode_string_read(*op, *string, slot(*dest)?, loaded)?,
+                _ => return Err(format!(" `pop.{}` of no one operand", op.mnemonic())),
+            },
             MirInstr::Pop {
                 dest, op, operands, ..
             } => Op::Pop {
@@ -654,6 +743,33 @@ impl Loader<'_> {
                 args,
                 ..
             } => self.decode_call(&func.0, args, *dest, raises.as_ref(), loaded)?,
+            MirInstr::ExternalCall { dest, symbol, args } => {
+                match (symbol.as_str(), args.as_slice()) {
+                    ("mjrt_alloc", [size, align]) => Op::Alloc {
+                        size: lanes(*size)?,
+                        align: lanes(*align)?,
+                        dest: slot(*dest)?,
+                    },
+                    ("mjrt_free", [pointer]) => Op::Free {
+                        pointer: slot(*pointer)?,
+                    },
+                    (symbol, args) => self.decode_external(symbol, args, *dest, loaded)?,
+                }
+            }
+            _ => return Err(String::new()),
+        })
+    }
+
+    /// The variable, place, reference, or pointer op `instruction` is,
+    /// `None` when it is none of them.
+    fn decode_memory(
+        &self,
+        instruction: &MirInstr,
+        loaded: &LoadedFunction,
+    ) -> Result<Option<Op>, String> {
+        let slot =
+            |reg: Reg| register(reg, loaded).ok_or_else(|| format!(" of {}", self.described(reg)));
+        Ok(Some(match instruction {
             MirInstr::DeclareVar { var } => Op::VarDeclare {
                 var: *var,
                 size: variable_size(*var, loaded)?,
@@ -668,7 +784,10 @@ impl Loader<'_> {
                         self.described_var(*var)
                     ));
                 }
-                Op::VarStore { var: *var, src }
+                Op::VarStore {
+                    var: *var,
+                    src: moved(src, self.var_type(*var)),
+                }
             }
             MirInstr::UseVar {
                 dest,
@@ -701,7 +820,10 @@ impl Loader<'_> {
                 let (place, ty) = self.place(place, &loaded.registers)?;
                 let src = slot(*src)?;
                 self.same_size(src, &ty)?;
-                Op::PlaceStore { place, src }
+                Op::PlaceStore {
+                    place,
+                    src: moved(src, Some(&ty)),
+                }
             }
             MirInstr::StoreRef { place, reference } => {
                 let (place, _) = self.place(place, &loaded.registers)?;
@@ -731,12 +853,12 @@ impl Loader<'_> {
             MirInstr::ReadRef { dest, reference } => Op::RefRead {
                 reference: slot(*reference)?,
                 offset: 0,
-                dest: slot(*dest)?,
+                dest: moved(slot(*dest)?, self.reg_type(*dest)),
                 checked: self.reg_type(*dest).is_some_and(scalar),
             },
             MirInstr::WriteRef { reference, value } => Op::RefWrite {
                 reference: slot(*reference)?,
-                value: slot(*value)?,
+                value: moved(slot(*value)?, self.reg_type(*value)),
             },
             MirInstr::StoreToMem { dest, src } => {
                 let align = self
@@ -782,21 +904,8 @@ impl Loader<'_> {
                 operands,
                 ..
             } => self.decode_atomic(*op, *dest, *reference, operands, loaded)?,
-            MirInstr::ExternalCall { dest, symbol, args } => {
-                match (symbol.as_str(), args.as_slice()) {
-                    ("mjrt_alloc", [size, align]) => Op::Alloc {
-                        size: lanes(*size)?,
-                        align: lanes(*align)?,
-                        dest: slot(*dest)?,
-                    },
-                    ("mjrt_free", [pointer]) => Op::Free {
-                        pointer: slot(*pointer)?,
-                    },
-                    (symbol, _) => return Err(format!(" of `{symbol}`")),
-                }
-            }
-            _ => return Err(String::new()),
-        })
+            _ => return Ok(None),
+        }))
     }
 
     /// The aggregate op `instruction` is, `None` when it is no aggregate
@@ -925,11 +1034,8 @@ impl Loader<'_> {
                     index,
                 } => {
                     let (selected, tag, payload_offset) = self.variant_payload(*variant, index)?;
-                    let Op::Extract {
-                        src: payload,
-                        dest,
-                        checked,
-                    } = self.extract(*variant, payload_offset, &selected, *dest, loaded)?
+                    let Op::Extract { src: payload, dest } =
+                        self.extract(*variant, payload_offset, &selected, *dest, loaded)?
                     else {
                         return Err(String::new());
                     };
@@ -938,7 +1044,6 @@ impl Loader<'_> {
                         tag,
                         payload,
                         dest,
-                        checked,
                         names: self
                             .variant_alternatives(*variant)?
                             .iter()
@@ -1008,7 +1113,7 @@ impl Loader<'_> {
             reference: register(base, loaded)
                 .ok_or_else(|| format!(" of {}", self.described(base)))?,
             offset,
-            dest: dest_slot,
+            dest: moved(dest_slot, Some(&field_ty)),
             checked: scalar(&field_ty),
         })
     }
@@ -1150,7 +1255,6 @@ impl Loader<'_> {
                 size: dest_slot.size,
             },
             dest: dest_slot,
-            checked: scalar(ty),
         })
     }
 
@@ -1328,13 +1432,34 @@ impl Loader<'_> {
                 .flatten()
                 .ok_or_else(|| format!(" of `{name}`, passing {}", self.described(reg)))
         };
+        let parameters = &self.mir.functions[callee].1;
+        let parameter_size = |at: usize| {
+            parameters
+                .var_tys
+                .get(&(at as VarId))
+                .and_then(|ty| self.layout.layout_of(ty).ok())
+                .map(|layout| layout.size as usize)
+        };
         let mut args = args.iter();
         let operands = bindings
             .iter()
-            .map(|binding| {
+            .enumerate()
+            .map(|(at, binding)| {
                 Ok(match binding {
                     Binding::Out => Operand::Out,
-                    Binding::Value => Operand::Value(slot(*args.next().unwrap_or(&dest))?),
+                    Binding::Value => {
+                        let arg = *args.next().unwrap_or(&dest);
+                        let operand = slot(arg)?;
+                        match parameter_size(at) {
+                            Some(size)
+                                if size != operand.size
+                                    && self.reg_type(arg).is_some_and(address) =>
+                            {
+                                Operand::Referent(operand, size)
+                            }
+                            _ => Operand::Value(operand),
+                        }
+                    }
                     // A value register bound to a by-address slot (an
                     // owned memory-only operand, a `deinit` one) is copied
                     // into the callee's storage, which then owns it.
@@ -1419,7 +1544,7 @@ impl Loader<'_> {
         }
         Ok(Op::VarLoad {
             var,
-            dest: dest_slot,
+            dest: moved(dest_slot, dest_ty),
             checked: dest_ty.is_some_and(scalar),
             ends: mode.moves(),
         })
@@ -1443,7 +1568,7 @@ impl Loader<'_> {
         self.same_size(dest_slot, ty)?;
         Ok(Op::PlaceLoad {
             place,
-            dest: dest_slot,
+            dest: moved(dest_slot, Some(ty)),
             checked: scalar(ty),
             ends,
         })
@@ -1592,7 +1717,7 @@ impl Loader<'_> {
     }
 
     /// Whether `place` is a whole slot holding an address by declaration.
-    fn holds_reference(&self, place: &MirPlace) -> bool {
+    pub(super) fn holds_reference(&self, place: &MirPlace) -> bool {
         mojito_mir::mir::place_holds_reference(place, self.function.binds_address(place.root))
     }
 
@@ -1688,6 +1813,23 @@ fn variable_size(var: VarId, loaded: &LoadedFunction) -> Result<usize, String> {
         .as_ref()
         .map(|layout| layout.size as usize)
         .map_err(|what| format!(" of {what}"))
+}
+
+/// The bytes of `slot`, a register of `ty`, that a load or store moves: a
+/// `bool` vector's packed lanes, as a native load or store of `<n x i1>`
+/// moves its store size, leaving the rest of its layout's bytes as they
+/// are; every byte of any other value.
+fn moved(slot: Slot, ty: Option<&Ty>) -> Slot {
+    match ty.and_then(Shape::of) {
+        Some(Shape {
+            dtype: mojito_ast::ast::Dtype::Bool,
+            width,
+        }) if width > 1 => Slot {
+            offset: slot.offset,
+            size: width.div_ceil(8).min(slot.size),
+        },
+        _ => slot,
+    }
 }
 
 /// Whether a value of `ty` is read as a scalar, whose every byte must hold

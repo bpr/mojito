@@ -1,7 +1,8 @@
 # The VM Interprets Concrete MIR Over Byte-Addressed Memory: Staged Plan
 
 **Status:** plan recorded 2026-12-05 at `f5c4873b6`. F1 (R2855), F2
-(R2856), F3 (R2857), and F4 (R2858) have landed; F5 is next.
+(R2856), F3 (R2857), F4 (R2858), and F5 (R2859) have landed; F6 is
+next.
 The tasks are on [`docs/roadmap.md`](roadmap.md)'s `mojo-shape` track,
 one entry per slice below (R2855–R2864), chained by their Depends bullets.
 R2865 (`pmir`) plans the MIR memory-op lowering this plan leaves out. This
@@ -429,6 +430,76 @@ in its landed note.
   `_dirent_linux` and `stat` images are written at their library layouts.
 - stdout and stderr are captured as `Backend::output()` and `stderr()`
   return them today.
+
+**Landed (R2859, 2026-12-05).**
+
+- `mojito_native_core::materialize` is the one materializer:
+  `materialize` and `materialize_array` turn a closed `CtValue` at a type
+  into an `Image`, its bytes at the native layout with an init mask
+  (padding and a frozen allocation's unwritten slot hold no value), and
+  `Relocation`s to interned text, a function's code, fresh memory written
+  from a nested image (a frozen pointer's allocation, which the program
+  owns and may free), or compile-time memory (`StoreToMem`). It covers
+  Pliron's `store_parameter_value` shapes: lanes (a `bool` vector packed),
+  `!kgen.dtype`, `!kgen.string` as an `MjStrDesc`, a nominal `String` as
+  its static form (`cap` 0), a bare function as `{invoke, null}`,
+  pointers, `Variant`s, tuples, packs, `!pop.array`s, and structs by
+  their declared fields, a one-field struct holding its field's value. A
+  top-level pointer to frozen bytes addresses them interned, as Pliron's
+  constant global does.
+- The engine's `const` goes through it when the lane encoder does not
+  cover the value (`Op::Materialize`, `machine/constants.rs`); the
+  `Constant` allocation kind is read-only. Each text is interned once
+  with a trailing NUL. `pop.string.size` and `pop.string.address` read a
+  `!kgen.string` register's `len` and `data` words, or a string literal's
+  text from its type.
+- `param_list.address` is a `Constant` allocation of the elements'
+  image, written the first time it runs (`Op::ConstantAddress`).
+- `closure.make` is `{invoke, env}`: `invoke` the function's `Code`
+  address, `env` a `Stack` record of one address per captured place (each
+  taken as `ref.make` takes it), freed with the frame, null when nothing is
+  captured. `call.indirect` calls the function `invoke` addresses, binding
+  its `out self`, then each `env` address, then each operand, as the callee
+  binds them.
+- `external_call` runs the libc allowlist and `mjrt_fmt_f64` and
+  `mjrt_abort` over the address space (`machine/host.rs`), checked when it
+  loads against `rt_abi::RT_SYMBOLS` (each operand's and the result's
+  size) or the allowlist row (arity). Descriptors 1 and 2 append to the
+  captured output and error. `readdir` rewrites one 280-byte
+  `struct dirent` record per stream, and `__xstat`/`__lxstat` write
+  glibc's `struct stat` fields, which `_c_stat` declares in order.
+- Running the corpus showed three rules of earlier slices too strict for
+  native code, each now Pliron's:
+  - An extraction (`field.get` of a value, `struct.extract`,
+    `array.get`, `variant.take`, `variant.get`) carries the init mask
+    instead of trapping (F3's rule), and an op computing over a byte
+    holding no value leaves its result holding none, as LLVM's poison
+    propagates (`poisoned`, `machine/mod.rs`). Optimized MIR computes
+    speculatively: `range`'s `Optional` payload is extracted before the
+    loop tests it, and a raising call's result is added to before the raise
+    is tested. An integer division by an undefined divisor, an access
+    through an undefined address, and an undefined heap or host operand
+    trap, so the F3 snapshot's uninitialized element still traps, at its
+    division.
+  - A load or store of a `bool` vector moves its packed bytes, the store
+    size of `<n x i1>`, leaving the rest of its layout's bytes as they are
+    (`load::moved`; `pointer_byte_view_kept_bytes.mojo`).
+  - A reference handed to a by-value aggregate parameter binds the
+    referent's bytes, as Pliron passes the referent's address
+    (`Operand::Referent`; `nested_operands_type_once.mojo`'s tuple
+    `__deinit__` chain).
+- Two fixtures where the engine is right and the current VM is not:
+  `parameter_value_consuming_receiver.mojo` prints `EBOGUS.` as the pin
+  does, where the VM prints `EBOG` and three NULs; and
+  `assets/runtime_error/pointer_to_place_offset_traps.mojo` reads the
+  neighbouring stack slot, as the pin does, where the VM traps (R2212,
+  re-probed by F9).
+- Over every runnable fixture, no op loads as a refusal. The sweep at
+  landing, over 2118 runnable fixtures: 1947 match; 148 refuse at a raising function's `lit.error_return` (F6);
+  6 mismatch, the two above and four `assets/runtime_error` traps whose
+  category or context differs from the VM's (F6, R2860's probes); and the
+  VM itself fails 17, one of them `union_many_cases.mojo` passing the
+  sweep's 120-second limit under load (70 seconds alone, on each engine).
 
 ### F6. Raising, traps, and diagnostics (R2860)
 

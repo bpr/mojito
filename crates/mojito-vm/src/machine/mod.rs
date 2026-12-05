@@ -11,6 +11,8 @@
 //! See `docs/symbol-map.md`.
 
 mod access;
+mod constants;
+mod host;
 mod lanes;
 mod load;
 mod memory;
@@ -20,13 +22,19 @@ mod vector;
 
 use crate::regions::{RegionCursor, RegisterFile, Transfer};
 use crate::runtime::RuntimeError;
-use load::{LaneSlot, LoadedFunction, LoadedProgram, Op, Operand, Part, Slot, Source};
+use load::{
+    Binding, IndirectOperand, LaneSlot, LoadedFunction, LoadedProgram, Op, Operand, Part, Slot,
+    Source,
+};
 use memory::{AddressSpace, AllocationKind, Held};
+use mojito_ast::ast::InfixOp;
 use mojito_mir::mir::{ConcreteMir, MirProgram, Reg};
 use mojito_native_core::layout::LayoutCx;
+use mojito_native_core::materialize::{Image, Target};
 use mojito_native_core::target::NativeTarget;
 use mojito_types::mlir::{Lane, LaneFault};
 use registers::Block;
+use std::collections::HashMap;
 use vector::{lane_at, write_lanes};
 
 /// The byte engine, as a backend.
@@ -39,6 +47,16 @@ pub struct VmBytesBackend {
     target: Option<NativeTarget>,
     memory: AddressSpace,
     frames: Vec<Frame>,
+    /// The address of the first function's code: function `i`'s code is
+    /// the allocation `i` ids past it.
+    code: u64,
+    /// How many functions the program has, each with its code.
+    functions: usize,
+    /// Each literal text interned so far, by its bytes: the address of its
+    /// read-only constant allocation, which holds a trailing NUL.
+    texts: HashMap<Vec<u8>, u64>,
+    /// The libc callees' descriptors, streams, `errno`, and environment.
+    host: host::Host,
 }
 
 impl VmBytesBackend {
@@ -71,8 +89,12 @@ impl VmBytesBackend {
         );
         // Each function's code is an allocation, whose address a function
         // value holds.
-        for _ in &loaded.functions {
-            self.memory.allocate(AllocationKind::Code, 0, 1)?;
+        self.functions = loaded.functions.len();
+        for index in 0..self.functions {
+            let code = self.memory.allocate(AllocationKind::Code, 0, 1)?;
+            if index == 0 {
+                self.code = code;
+            }
         }
         for entry in ["__toplevel__", "main"] {
             if let Some(index) = loaded.index_of(entry) {
@@ -178,6 +200,7 @@ impl VmBytesBackend {
             variables,
             storage,
             out,
+            records: Vec::new(),
             cursor: RegionCursor::default(),
             continuation,
         })
@@ -244,7 +267,38 @@ impl VmBytesBackend {
                     self.frames.push(child);
                     continue 'frames;
                 }
-                if !access::access(op, &mut frame.registers, &frame.variables, &mut self.memory)? {
+                if let Op::CallIndirect {
+                    callee,
+                    operands,
+                    dest,
+                    flag,
+                } = op
+                {
+                    let (index, args) = self.indirect(loaded, &frame, *callee, operands)?;
+                    let child = self.enter(
+                        mir,
+                        loaded,
+                        index,
+                        &args,
+                        Some(Continuation {
+                            dest: *dest,
+                            flag: *flag,
+                            ends: None,
+                        }),
+                    )?;
+                    self.frames.push(frame);
+                    self.frames.push(child);
+                    continue 'frames;
+                }
+                if !poisoned(op, &mut frame.registers)?
+                    && !self.constant(op, &mut frame, loaded)?
+                    && !access::access(
+                        op,
+                        &mut frame.registers,
+                        &frame.variables,
+                        &mut self.memory,
+                    )?
+                {
                     execute(op, &mut frame.registers)?;
                 }
             }
@@ -315,6 +369,10 @@ impl VmBytesBackend {
     fn bound(&self, operand: Operand, frame: &Frame) -> Result<Bound, RuntimeError> {
         Ok(match operand {
             Operand::Value(slot) => Bound::Bytes(frame.registers.held(slot)),
+            Operand::Referent(slot, size) => Bound::Bytes(
+                self.memory
+                    .read_held(access::address_in(&frame.registers, slot)?, size)?,
+            ),
             Operand::Address(slot) => Bound::Address(access::address_in(&frame.registers, slot)?),
             Operand::VarValue(var, size) => {
                 Bound::Bytes(self.memory.read_held(frame.variables[var as usize], size)?)
@@ -324,9 +382,229 @@ impl VmBytesBackend {
         })
     }
 
-    /// Free the stack allocation of `frame`, which is exiting.
+    /// Free the stack allocations of `frame`, which is exiting: its slots'
+    /// and its closures' environment records.
     fn release(&mut self, frame: &Frame) -> Result<(), RuntimeError> {
+        for record in &frame.records {
+            self.memory.free(*record, AllocationKind::Stack)?;
+        }
         self.memory.free(frame.storage, AllocationKind::Stack)
+    }
+
+    /// Run `op` when it is a constant, a function value, or an external
+    /// call, each of which reaches the address space beyond the frame;
+    /// `false` for any other op.
+    fn constant(
+        &mut self,
+        op: &Op,
+        frame: &mut Frame,
+        loaded: &LoadedProgram,
+    ) -> Result<bool, RuntimeError> {
+        match op {
+            Op::Materialize { dest, image } => {
+                let held = self.realize(image, loaded)?;
+                frame.registers.put_at(dest.offset, &held);
+            }
+            Op::ConstantAddress {
+                dest,
+                image,
+                align,
+                address,
+            } => {
+                if address.get() == 0 {
+                    let held = self.realize(image, loaded)?;
+                    address.set(self.memory.constant(&held, *align)?);
+                }
+                frame
+                    .registers
+                    .write_at(dest.offset, &address.get().to_le_bytes());
+            }
+            Op::MakeClosure {
+                dest,
+                function,
+                captures,
+            } => {
+                let env = if captures.is_empty() {
+                    0
+                } else {
+                    let record = self.memory.allocate(
+                        AllocationKind::Stack,
+                        8 * captures.len() as u64,
+                        8,
+                    )?;
+                    frame.records.push(record);
+                    for (at, place) in captures.iter().enumerate() {
+                        let address = access::place_address(
+                            place,
+                            &frame.registers,
+                            &frame.variables,
+                            &self.memory,
+                        )?;
+                        self.memory
+                            .write(record + 8 * at as u64, &address.to_le_bytes())?;
+                    }
+                    record
+                };
+                let invoke = self.code_address(*function);
+                frame.registers.write_at(dest.offset, &invoke.to_le_bytes());
+                frame
+                    .registers
+                    .write_at(dest.offset + 8, &env.to_le_bytes());
+            }
+            Op::External { callee, args, dest } => {
+                let args: Vec<Vec<u8>> = args
+                    .iter()
+                    .map(|slot| frame.registers[slot.range()].to_vec())
+                    .collect();
+                let result = self.external(*callee, &args)?.to_le_bytes();
+                if let Some(dest) = dest {
+                    let len = dest.size.min(result.len());
+                    frame.registers.write_at(dest.offset, &result[..len]);
+                }
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    /// The function `call.indirect` through the callable in `callee`
+    /// calls, and what binds each of its parameter slots: its `out self`
+    /// when it is an initializer, the address each environment entry
+    /// holds, then each operand, as the callee binds it.
+    fn indirect(
+        &self,
+        loaded: &LoadedProgram,
+        frame: &Frame,
+        callee: Slot,
+        operands: &[IndirectOperand],
+    ) -> Result<(usize, Vec<Bound>), RuntimeError> {
+        if !frame.registers.holds(callee) {
+            return Err(RuntimeError::TypeError(
+                crate::runtime::UNINIT_READ.to_string(),
+            ));
+        }
+        let word = |at: usize| {
+            access::address_in(
+                &frame.registers,
+                Slot {
+                    offset: callee.offset + at,
+                    size: 8,
+                },
+            )
+        };
+        let (invoke, env) = (word(0)?, word(8)?);
+        let index = self.function_at(invoke).ok_or_else(|| {
+            RuntimeError::NotCallable("a function value addressing no function".to_string())
+        })?;
+        let bindings = loaded.bindings(index);
+        let out = usize::from(bindings.first() == Some(&Binding::Out));
+        let captured = bindings
+            .len()
+            .checked_sub(out + operands.len())
+            .ok_or_else(|| RuntimeError::ArityMismatch {
+                name: format!("function value of code {index}"),
+                expected: bindings.len() - out,
+                got: operands.len(),
+            })?;
+        let mut args = Vec::with_capacity(bindings.len());
+        if out == 1 {
+            args.push(Bound::Out);
+        }
+        for (at, binding) in bindings[out..out + captured].iter().enumerate() {
+            let address = u64::from_le_bytes(
+                self.memory
+                    .read_init(env + 8 * at as u64, 8)?
+                    .try_into()
+                    .unwrap_or_default(),
+            );
+            args.push(match binding {
+                Binding::Address => Bound::Address(address),
+                _ => Bound::Bytes(Held::init(address.to_le_bytes().to_vec())),
+            });
+        }
+        for (operand, binding) in operands.iter().zip(&bindings[out + captured..]) {
+            args.push(match binding {
+                Binding::Address if operand.address => {
+                    Bound::Address(access::address_in(&frame.registers, operand.slot)?)
+                }
+                _ => Bound::Bytes(frame.registers.held(operand.slot)),
+            });
+        }
+        Ok((index, args))
+    }
+
+    /// The bytes of `image` with each relocation's address written in:
+    /// interned text, a function's code, or fresh memory written from a
+    /// nested image.
+    fn realize(&mut self, image: &Image, loaded: &LoadedProgram) -> Result<Held, RuntimeError> {
+        let mut held = Held {
+            bytes: image.bytes.clone(),
+            init: image.init.clone(),
+        };
+        for relocation in &image.relocations {
+            let base = match &relocation.target {
+                Target::Text(text) => self.intern(text)?,
+                Target::Function(name) => {
+                    let index = loaded
+                        .index_of(name)
+                        .ok_or_else(|| RuntimeError::NotCallable(name.clone()))?;
+                    self.code_address(index)
+                }
+                Target::Memory { image, align } => {
+                    self.fresh(image, *align, AllocationKind::Heap, loaded)?
+                }
+                Target::Comptime { image, align } => {
+                    self.fresh(image, *align, AllocationKind::Comptime, loaded)?
+                }
+            };
+            let address = access::advance(base, relocation.addend);
+            let at = relocation.offset as usize;
+            held.bytes[at..at + 8].copy_from_slice(&address.to_le_bytes());
+        }
+        Ok(held)
+    }
+
+    /// A fresh allocation of `kind` holding `image`.
+    fn fresh(
+        &mut self,
+        image: &Image,
+        align: u64,
+        kind: AllocationKind,
+        loaded: &LoadedProgram,
+    ) -> Result<u64, RuntimeError> {
+        let held = self.realize(image, loaded)?;
+        let address = self.memory.allocate(kind, held.bytes.len() as u64, align)?;
+        if !held.bytes.is_empty() {
+            self.memory.write_held(address, &held)?;
+        }
+        Ok(address)
+    }
+
+    /// The address of `text`'s read-only constant allocation, which holds
+    /// it and a trailing NUL, interned on first use.
+    fn intern(&mut self, text: &[u8]) -> Result<u64, RuntimeError> {
+        if let Some(address) = self.texts.get(text) {
+            return Ok(*address);
+        }
+        let mut bytes = text.to_vec();
+        bytes.push(0);
+        let address = self.memory.constant(&Held::init(bytes), 1)?;
+        self.texts.insert(text.to_vec(), address);
+        Ok(address)
+    }
+
+    /// The address of function `index`'s code.
+    const fn code_address(&self, index: usize) -> u64 {
+        self.code + ((index as u64) << 32)
+    }
+
+    /// The function whose code `address` is.
+    fn function_at(&self, address: u64) -> Option<usize> {
+        if memory::offset_of(address) != 0 || self.code == 0 {
+            return None;
+        }
+        let index = usize::try_from((address >> 32).checked_sub(self.code >> 32)?).ok()?;
+        (index < self.functions).then_some(index)
     }
 }
 
@@ -340,14 +618,16 @@ enum Bound {
 
 /// One activation: its register block, the address of each variable slot's
 /// storage (0 where it has none), its stack allocation, an initializer's
-/// `out self` storage and size, where it executes next, and where its
-/// result goes in its caller.
+/// `out self` storage and size, its closures' environment records, where
+/// it executes next, and where its result goes in its caller.
 struct Frame {
     function: usize,
     registers: Block,
     variables: Vec<u64>,
     storage: u64,
     out: Option<(u64, usize)>,
+    /// The environment records of the closures the frame made.
+    records: Vec<u64>,
     cursor: RegionCursor,
     continuation: Option<Continuation>,
 }
@@ -426,13 +706,12 @@ fn execute(op: &Op, registers: &mut Block) -> Result<(), RuntimeError> {
             registers.copy_to(*src, dest.offset);
             registers.copy_to(*value, dest.offset + offset);
         }
-        Op::Extract { src, dest, checked } => extract(registers, *src, *dest, *checked)?,
+        Op::Extract { src, dest } => copy(registers, *src, *dest)?,
         Op::VariantGet {
             variant,
             tag,
             payload,
             dest,
-            checked,
             names,
         } => {
             let held = tag_of(registers, *variant)?;
@@ -444,7 +723,7 @@ fn execute(op: &Op, registers: &mut Block) -> Result<(), RuntimeError> {
                     name(*tag)
                 )));
             }
-            extract(registers, *payload, *dest, *checked)?;
+            copy(registers, *payload, *dest)?;
         }
         Op::VariantIs { variant, tag, dest } => {
             let holds = tag_of(registers, *variant)? == *tag;
@@ -622,20 +901,102 @@ fn copy(registers: &mut Block, src: Slot, dest: Slot) -> Result<(), RuntimeError
     Ok(())
 }
 
-/// Copy the part `src` of a register into `dest`, each of whose bytes must
-/// hold a value when the part is a scalar, `checked`.
-fn extract(
-    registers: &mut Block,
-    src: Slot,
-    dest: Slot,
-    checked: bool,
-) -> Result<(), RuntimeError> {
-    if checked && !registers.holds(src) {
-        return Err(RuntimeError::TypeError(
+/// Whether `op` computes over a register holding no value in some byte,
+/// in which case its results now hold none and it must not run, as LLVM's
+/// poison propagates through an operation instead of trapping: optimized
+/// MIR computes speculatively (an `Optional`'s payload selected before the
+/// loop tests it, a raising call's result added to before the raise is
+/// tested). A use whose undefined operand is undefined behavior natively
+/// traps instead: an integer division by an undefined divisor, an access
+/// through an undefined address, and an undefined operand of a heap or
+/// host call. An op that only moves a value (a copy, an extraction, an
+/// assembly, a store, a call's operand) carries its init mask.
+fn poisoned(op: &Op, registers: &mut Block) -> Result<bool, RuntimeError> {
+    let held = |slot: Slot| registers.holds(slot);
+    let lanes = |slots: &[LaneSlot]| slots.iter().all(|lane| held(lane.slot));
+    let trap = || {
+        Err(RuntimeError::TypeError(
             crate::runtime::UNINIT_READ.to_string(),
-        ));
+        ))
+    };
+    let dests: Vec<Slot> = match op {
+        Op::Binary {
+            op: binary,
+            a,
+            b,
+            dest,
+            ..
+        } => {
+            if lanes(&[*a, *b]) {
+                return Ok(false);
+            }
+            let integer = !a.shape.dtype.is_float();
+            if integer
+                && matches!(binary, InfixOp::Div | InfixOp::FloorDiv | InfixOp::Mod)
+                && !held(b.slot)
+            {
+                return trap();
+            }
+            vec![dest.slot]
+        }
+        Op::Pop {
+            op: pop,
+            operands,
+            dest,
+        } => {
+            if lanes(operands) {
+                return Ok(false);
+            }
+            if matches!(
+                pop,
+                mojito_types::mlir::PopOp::Div | mojito_types::mlir::PopOp::Rem
+            ) && operands.get(1).is_some_and(|divisor| !held(divisor.slot))
+            {
+                return trap();
+            }
+            vec![dest.slot]
+        }
+        Op::Unary { a, dest, .. } | Op::Cast { a, dest } if !held(a.slot) => vec![dest.slot],
+        Op::Select {
+            condition, dest, ..
+        } if !held(*condition) => vec![*dest],
+        Op::LaneSelect { mask, dest, .. } if !held(mask.slot) => vec![dest.slot],
+        Op::LaneExtract { index, dest, .. } | Op::LaneInsert { index, dest, .. }
+            if !held(*index) =>
+        {
+            vec![dest.slot]
+        }
+        Op::Reduce { value, dest, .. } if !held(value.slot) => vec![dest.slot],
+        Op::Intrinsic {
+            operands, results, ..
+        } if !lanes(operands) => results.iter().map(|result| result.slot).collect(),
+        Op::Offset {
+            pointer,
+            delta,
+            dest,
+            ..
+        } if !held(*pointer) || !held(*delta) => vec![*dest],
+        Op::RefRead { reference, .. } | Op::RefWrite { reference, .. } if !held(*reference) => {
+            return trap();
+        }
+        Op::Alloc { size, align, .. } if !lanes(&[*size, *align]) => return trap(),
+        Op::Free { pointer } if !held(*pointer) => return trap(),
+        Op::Atomic {
+            reference: Some(reference),
+            ..
+        } if !held(*reference) => return trap(),
+        Op::External { args, .. } if !args.iter().all(|arg| held(*arg)) => return trap(),
+        _ => return Ok(false),
+    };
+    for dest in dests {
+        registers.uninit(dest);
     }
-    copy(registers, src, dest)
+    let flag = match op {
+        Op::Binary { flag, .. } | Op::Unary { flag, .. } => *flag,
+        _ => None,
+    };
+    clear_flag(registers, flag);
+    Ok(true)
 }
 
 /// The alternative the `Variant` register `variant` holds: its `u32` tag,

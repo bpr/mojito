@@ -158,7 +158,7 @@ pub(super) fn address_in(registers: &Block, slot: Slot) -> Result<u64, RuntimeEr
 
 /// The address of `place` in a frame whose variable slots' storage is at
 /// `variables`.
-fn place_address(
+pub(super) fn place_address(
     place: &Place,
     registers: &Block,
     variables: &[u64],
@@ -372,7 +372,7 @@ fn signed(registers: &Block, slot: Slot) -> i64 {
 /// `address` advanced by `bytes` within its allocation's offset word,
 /// which wraps, so an address out of its allocation's bounds traps when
 /// it is accessed, not when it is computed.
-const fn advance(address: u64, bytes: i64) -> u64 {
+pub(super) const fn advance(address: u64, bytes: i64) -> u64 {
     let offset = (address as u32).wrapping_add(bytes as u32);
     (address & !0xffff_ffff) | offset as u64
 }

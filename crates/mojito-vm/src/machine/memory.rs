@@ -1,8 +1,9 @@
 //! The byte engine's emulated address space: upstream's interpreter keeps
 //! one for its loads and stores. The engine's allocations are a frame's
-//! `pop.stack_allocation`s, the heap (`mjrt_alloc`), compile-time memory
-//! (`store_to_mem`), and each function's code; read-only constants join
-//! with the materializer (`docs/vm-memory-plan.md`).
+//! `pop.stack_allocation`s, the heap (`mjrt_alloc`), read-only constants
+//! (interned literal text and materialized constant arrays), compile-time
+//! memory (`store_to_mem`), and each function's code
+//! (`docs/vm-memory-plan.md`).
 //!
 //! An address is `allocation_id << 32 | byte_offset`. Id 0 is null, and ids
 //! are never reused, so a stale address always names a dead allocation.
@@ -20,6 +21,9 @@ pub(super) enum AllocationKind {
     Stack,
     /// `mjrt_alloc`'s, freed by `mjrt_free`.
     Heap,
+    /// Read-only constant data: a literal's interned text, or a constant
+    /// array the materializer wrote. Never freed.
+    Constant,
     /// `store_to_mem`'s, never freed.
     Comptime,
     /// One per function: a function value holds its address, and its
@@ -86,6 +90,18 @@ impl AddressSpace {
             live: true,
         });
         Ok(id << 32)
+    }
+
+    /// A new read-only `Constant` allocation of `align` holding `held`, and
+    /// its base address.
+    pub(super) fn constant(&mut self, held: &Held, align: u64) -> Result<u64, RuntimeError> {
+        let address = self.allocate(AllocationKind::Constant, held.bytes.len() as u64, align)?;
+        let allocation = self.allocation_mut(address)?;
+        allocation.bytes.copy_from_slice(&held.bytes);
+        for (byte, init) in held.init.iter().enumerate() {
+            allocation.set_init(byte, *init);
+        }
+        Ok(address)
     }
 
     /// End the allocation whose base `address` is, of kind `kind`.
@@ -219,7 +235,7 @@ impl AddressSpace {
     fn writable(&self, address: u64, len: usize) -> Result<usize, RuntimeError> {
         let (allocation, start) = self.live(address, len)?;
         match allocation.kind {
-            AllocationKind::Code => Err(RuntimeError::TypeError(
+            AllocationKind::Code | AllocationKind::Constant => Err(RuntimeError::TypeError(
                 "vm-bytes: write to read-only storage".to_string(),
             )),
             AllocationKind::Stack | AllocationKind::Heap | AllocationKind::Comptime => Ok(start),

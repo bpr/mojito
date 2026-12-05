@@ -7,5 +7,6 @@
 //! in the root `native` module.
 
 pub mod layout;
+pub mod materialize;
 pub mod rt_abi;
 pub mod target;

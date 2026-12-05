@@ -249,16 +249,48 @@ fn byte_engine_runs_simd_ops_as_the_vm_does() {
     }
 }
 
+/// Constants, strings, function values, and external calls run alike on
+/// both engines: `print`'s `RawFileDescriptor` constant and its `write`
+/// to the captured standard output, string literals' interned text, a
+/// thin function value and a closure called through `call.indirect`, an
+/// enum's case names through `param_list.address`, and the libc
+/// environment calls.
+#[test]
+fn byte_engine_runs_constants_and_function_values_as_the_vm_does() {
+    for fixture in [
+        "assets/ok/add.mojo",
+        "assets/ok/closures.mojo",
+        "assets/ok/bracket_function_application.mojo",
+        "assets/ok/env_roundtrip.mojo",
+        "assets/extensions/ok/enum_like_callable_binder_cases.mojo",
+    ] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(fixture);
+        let compiled = Compiler::new(mojito::LinkOptions::default(), BackendKind::Vm)
+            .compile_path(&path)
+            .expect("compile fixture");
+        let [vm, bytes] = [BackendKind::Vm, BackendKind::VmBytes].map(|backend| {
+            Compiler::new(mojito::LinkOptions::default(), backend)
+                .execute(&compiled)
+                .unwrap_or_else(|error| panic!("{fixture} on {backend:?}: {error:?}"))
+        });
+        assert!(!vm.output.is_empty(), "{fixture}");
+        assert_eq!(vm.output, bytes.output, "{fixture}");
+        assert_eq!(vm.stderr, bytes.stderr, "{fixture}");
+    }
+}
+
 /// An op the byte engine does not run yet is an explicit refusal naming
-/// it, never a guess: `print` reaches ops of later slices.
+/// it, never a guess: an uncaught raise's `lit.error_return` is a later
+/// slice's.
 #[test]
 fn byte_engine_refuses_an_op_it_does_not_run_yet() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/ok/add.mojo");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("assets/runtime_error/pliron_raise_error_value.mojo");
     let compiler = Compiler::new(mojito::LinkOptions::default(), BackendKind::VmBytes);
     let compiled = compiler.compile_path(&path).expect("compile fixture");
     match compiler.execute(&compiled) {
         Err(mojito::CompilerError::Runtime(mojito::runtime::RuntimeError::Unsupported(what))) => {
-            assert!(what.starts_with("vm-bytes: "), "{what}");
+            assert_eq!(what, "vm-bytes: lit.error_return");
         }
         other => panic!("expected a vm-bytes refusal, got {other:?}"),
     }

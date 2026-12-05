@@ -13,7 +13,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use crate::runtime::{SimdLanes, type_name};
+use crate::runtime::{SimdLanes, strerror_text, type_name};
 use mojito_ast::ast::Dtype;
 use std::collections::VecDeque;
 use std::ffi::OsStr;
@@ -760,17 +760,6 @@ impl VmBackend {
             Ok(()) => Ok(Value::Int(0)),
             Err(error) => self.fail(&error),
         }
-    }
-}
-
-/// glibc's `strerror` text for `code`: Rust sources its OS error message
-/// from `strerror_r`, so stripping std's ` (os error N)` suffix yields the
-/// same bytes the native executable prints.
-pub fn strerror_text(code: i32) -> String {
-    let text = std::io::Error::from_raw_os_error(code).to_string();
-    match text.rfind(" (os error ") {
-        Some(index) => text[..index].to_string(),
-        None => text,
     }
 }
 

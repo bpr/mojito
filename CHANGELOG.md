@@ -2990,6 +2990,19 @@ to evolve under the `0.x` compatibility rules.
 
 ### Added
 
+- The byte engine (`--backend=vm-bytes`) runs constants, strings,
+  function values, and external calls, the fifth slice of
+  `docs/vm-memory-plan.md` (F5, R2859): one materializer in
+  `mojito_native_core::materialize` writes any closed value as bytes at
+  the native layout plus relocations, each literal's text is interned
+  into a read-only constant allocation, `pop.string.*` reads its
+  descriptor, `param_list.address` addresses a constant image,
+  `closure.make` and `call.indirect` run over `{invoke, env}`, and
+  `external_call` runs the libc allowlist and `mjrt_*`, checked against
+  `rt_abi::RT_SYMBOLS`, with stdout and stderr captured. An op over a
+  byte holding no value now leaves its result undefined, as LLVM's poison
+  does, instead of trapping at the extraction.
+
 - The byte engine (`--backend=vm-bytes`) runs SIMD and the remaining
   scalar ops, the fourth slice of `docs/vm-memory-plan.md` (F4, R2858):
   the `simd.*` ops lane by lane through the evaluators the VM shares, a
