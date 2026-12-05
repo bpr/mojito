@@ -1025,6 +1025,15 @@ impl Lower {
                 let value = self.expr(*value);
                 self.push(HirInstr::Eval(value));
             }
+            // `_ = ` of a `pop.array` value op discards an op nothing reads,
+            // which the pin erases with its result: the value is evaluated
+            // for its operands, and nothing is bound.
+            CheckedStmtOp::Assign { name, value, .. }
+                if name == "_" && is_pop_array_value_op(&checked, *value) =>
+            {
+                let value = self.expr(*value);
+                self.push(HirInstr::Eval(value));
+            }
             // `_` discards: each statement binds a fresh unnamed slot.
             CheckedStmtOp::Assign {
                 name,
@@ -2135,6 +2144,22 @@ fn is_pointee_destroy(checked: &CheckedTables, id: CheckedNodeId) -> bool {
             node.op,
             CheckedOp::Address {
                 op: mojito_checked::checked::AddressOp::DestroyOwnedValue { .. },
+                ..
+            }
+        )
+    })
+}
+
+/// Whether the expression `id` is a `pop.array` value op (`repeat`,
+/// `get`, `replace`).
+fn is_pop_array_value_op(checked: &CheckedTables, id: CheckedNodeId) -> bool {
+    checked.expression(id).is_some_and(|node| {
+        matches!(
+            node.op,
+            CheckedOp::Mlir {
+                op: mojito_checked::checked::MlirOpKind::ArrayRepeat
+                    | mojito_checked::checked::MlirOpKind::ArrayGet { .. }
+                    | mojito_checked::checked::MlirOpKind::ArrayReplace { .. },
                 ..
             }
         )

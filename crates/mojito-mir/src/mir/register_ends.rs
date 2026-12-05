@@ -681,8 +681,9 @@ pub enum ArgumentBinding {
 /// Some later operand consumes each, or drop elaboration destroys it: a
 /// call's or a resolved operator's value result, a copy, a slot's copying,
 /// moving, or forwarding use, a moved place, a constructed aggregate,
-/// variant, or closure, a payload taken out of storage or handed back by
-/// a variant's replacement, an iterator's element, a subscript call's
+/// variant, or closure, a `pop.array` op's value (an element `get` reads
+/// out, which the array never destroys), a payload taken out of storage or
+/// handed back by a variant's replacement, an iterator's element, a subscript call's
 /// value result, a constant, a region op's result, and a rebind of an
 /// owned value. A shallow read (`place.load`, `field.get`, `ref.read`) and a
 /// reference are not owned, nor is a callable binder's parameter constant,
@@ -709,6 +710,9 @@ pub fn owned_result_regs(instruction: &MirInstr, out: &mut Vec<Reg>) {
         | MirInstr::MakeStruct { dest, .. }
         | MirInstr::MakeVariant { dest, .. }
         | MirInstr::MakeClosure { dest, .. }
+        | MirInstr::ArrayRepeat { dest, .. }
+        | MirInstr::ArrayGet { dest, .. }
+        | MirInstr::ArrayReplace { dest, .. }
         | MirInstr::PointerStorageTake { dest, .. }
         | MirInstr::VariantTake { dest, .. }
         | MirInstr::Const { dest, .. }

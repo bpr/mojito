@@ -84,6 +84,29 @@ impl<'a> Flatten<'a> {
         }
     }
 
+    /// Lower `node`, a value nothing reads, for its operands' effects alone
+    /// when it is a `pop.array` value op (`repeat`, `get`, `replace`), as
+    /// the pin erases an unused op before its result is destroyed: its
+    /// operands run, each temporary ending at its load, and no result is
+    /// made. Whether `node` is one.
+    pub(in crate::mir) fn discard_pop_array_op(&mut self, node: Node<'a>) -> bool {
+        if !matches!(
+            node.op(),
+            CheckedOp::Mlir {
+                op: MlirOpKind::ArrayRepeat
+                    | MlirOpKind::ArrayGet { .. }
+                    | MlirOpKind::ArrayReplace { .. },
+                ..
+            }
+        ) {
+            return false;
+        }
+        for operand in node.args() {
+            self.pop_array_operand(operand);
+        }
+        true
+    }
+
     /// Lower ``__mlir_op.`lit.ownership.mark_initialized`(__get_mvalue_as_litref(p))``
     /// at `node`, when `initialized`: the place is defined from here, with
     /// nothing written. ``lit.ownership.mark_destroyed`` over the same
@@ -291,22 +314,7 @@ impl<'a> Flatten<'a> {
                     _ => unreachable!("a checked `pop.store` writes through a `!kgen.pointer`"),
                 };
                 let slot = self.temporary_storage(args[0], *value, false, "$store_r");
-                let place = MirPlace::root(slot, self.f.reg_types.get(&value.0).cloned());
-                let slot_handle_ty =
-                    crate::mir::mir_place_handle_ty(&place, false, Some(Mutability::Immutable))
-                        .unwrap_or_else(Ty::error);
-                let slot_handle = self.fresh_typed(location.clone(), Some(slot), slot_handle_ty);
-                self.emit(MirInstr::MakeRef {
-                    dest: slot_handle,
-                    place,
-                });
-                let read_ty = reference(self, slot_handle, element.clone(), Mutability::Immutable);
-                let read_handle = retyped(self, slot_handle, read_ty);
-                let bits = self.fresh_typed(location.clone(), None, element.clone());
-                self.emit(MirInstr::ReadRef {
-                    dest: bits,
-                    reference: read_handle,
-                });
+                let bits = self.slot_bits(slot, element.clone(), location.clone());
                 let handle_ty = reference(self, *pointer, element, Mutability::Mutable);
                 let handle = retyped(self, *pointer, handle_ty);
                 self.emit(MirInstr::WriteRef {
@@ -413,9 +421,23 @@ impl<'a> Flatten<'a> {
     /// Lower the checked `pop.array` op `call` to its `array.repeat`,
     /// `array.get`, `array.replace`, or `array.gep`, its destination typed
     /// by the call's result. A closed index is a value constant; a template's stays a
-    /// parameter constant the elaborator closes.
+    /// parameter constant the elaborator closes. A `get` of a `repeat` is
+    /// the repeated value, as the pin's emitter folds the two as it builds
+    /// them, and every other element or array operand is its loaded bits
+    /// ([`Self::pop_array_operand`]).
     fn lower_pop_array_op(&mut self, call: Node<'a>, op: &MlirOpKind, args: &[Node<'a>]) -> Reg {
-        let operands: Vec<Reg> = args.iter().map(|argument| self.expr(*argument)).collect();
+        if let (MlirOpKind::ArrayGet { .. }, [array]) = (op, args)
+            && let Some(element) = repeated_element(*array)
+        {
+            return self.expr(element);
+        }
+        let operands: Vec<Reg> = args
+            .iter()
+            .map(|argument| match op {
+                MlirOpKind::ArrayGep => self.expr(*argument),
+                _ => self.pop_array_operand(*argument),
+            })
+            .collect();
         let ty = call.ty().expect("a checked `__mlir_op` has a type");
         let dest = self.fresh_typed(call.location(), None, ty);
         let constant = |index: &ParamExpr| match index.as_constant() {
@@ -446,6 +468,61 @@ impl<'a> Flatten<'a> {
             _ => unreachable!("a checked `pop.array` op has its operands"),
         });
         dest
+    }
+
+    /// The bits of `operand`, an element or array operand of a `pop.array`
+    /// op, as the pin's emitter loads an op operand: a place (a name, a
+    /// field chain) is loaded where it lies with no copy, and a temporary
+    /// is held in a slot, loaded, and ended with its load, before the next
+    /// operand runs. An operand of a type parameter is the copy the pin
+    /// makes of it, and one whose type owns nothing is its value.
+    fn pop_array_operand(&mut self, operand: Node<'a>) -> Reg {
+        let Some(ty) = operand.ty().filter(|ty| {
+            crate::mir::calls::owns_droppable_storage(ty)
+                && !matches!(ty.kind(), TyKind::Param { .. } | TyKind::Assoc { .. })
+        }) else {
+            return self.expr(operand);
+        };
+        if let Some(place) = self.pure_field_place(operand) {
+            let dest = self.fresh_typed(operand.location(), Some(place.root), ty);
+            self.emit(MirInstr::LoadPlace { dest, place });
+            return dest;
+        }
+        let value = self.expr(operand);
+        let slot = self.temporary_storage(operand, value, false, "$array_r");
+        self.slot_bits(slot, ty, operand.location())
+    }
+
+    /// The bits of the value `slot` holds, read as `ty` through an
+    /// untracked reference to it, the bitwise copy that yields a value no
+    /// loan ties to the slot, which drop elaboration ends after the read.
+    fn slot_bits(&mut self, slot: VarId, ty: Ty, location: SourceSpan) -> Reg {
+        use mojito_types::origin::{Mutability, Origin, RefTy};
+        let place = MirPlace::root(slot, self.var_types.get(&slot).cloned());
+        let handle_ty = crate::mir::mir_place_handle_ty(&place, false, Some(Mutability::Immutable))
+            .unwrap_or_else(Ty::error);
+        let handle = self.fresh_typed(location.clone(), Some(slot), handle_ty);
+        self.emit(MirInstr::MakeRef {
+            dest: handle,
+            place,
+        });
+        let untracked = Ty::from(TyKind::Ref(RefTy {
+            referent: ty.clone(),
+            origin: Origin::Untracked { mutable: false },
+            mutability: Mutability::Immutable,
+            address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
+        }));
+        let reference = self.fresh_typed(location.clone(), None, untracked);
+        self.emit(MirInstr::PointerConvert {
+            dest: reference,
+            value: handle,
+        });
+        let bits = self.fresh_typed(location, None, ty);
+        self.emit(MirInstr::ReadRef {
+            dest: bits,
+            reference,
+        });
+        bits
     }
 
     /// Lower the checked `pop.simd.shuffle` `call` over its two operands to
@@ -683,6 +760,20 @@ impl<'a> Flatten<'a> {
             _ => unreachable!("the checker admits `{}` with its arity", op.name()),
         });
         dest
+    }
+}
+
+/// The value operand of `array` when it is a checked `pop.array.repeat`.
+fn repeated_element(array: Node<'_>) -> Option<Node<'_>> {
+    match (array.op(), array.args().as_slice()) {
+        (
+            CheckedOp::Mlir {
+                op: MlirOpKind::ArrayRepeat,
+                ..
+            },
+            [element],
+        ) => Some(*element),
+        _ => None,
     }
 }
 

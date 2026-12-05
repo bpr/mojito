@@ -2566,6 +2566,8 @@ pub enum MirInstr {
     /// Element `index` of the `!pop.array` `array`: upstream's
     /// `pop.array.get`. The index is its `index` attribute, a closed `index`
     /// constant, or a template's parameter constant the elaborator closes.
+    /// `dest` is the owned value of the element's bits, as upstream's op
+    /// result is an owned SSA value; the array never destroys its elements.
     ArrayGet {
         dest: Reg,
         array: Reg,

@@ -7784,7 +7784,13 @@ current Mojo:
   the temporary at call setup (`RegisterLoanStep::owns_bits`). A value
   whose type names an origin (`Pointer[Int, origin_of(x)]`, a struct
   parameterized on one) keeps inheriting its provenance instead, so the
-  origin's storage outlives a callee dereferencing it. How long the borrow
+  origin's storage outlives a callee dereferencing it. A register-passable
+  value read through a reference no `ref.make` of the function made (a
+  converted `!kgen.pointer`: `pop.load`'s read, or the slot a `pop.array`
+  operand temporary is held in) is a register load whose bits carry no
+  loan at all, so the read is the storage's last use there
+  (`RegisterLoanStep::loads_bits`): an op operand temporary ends right
+  after its load, before the next operand runs, as at the pin. How long the borrow
   lasts depends on how that instruction receives the register, as the
   callee's declared contract says (`ArgumentPassing`, `register_loans.rs`):
   its declaration's, or for a call through a trait bound in a generic body,

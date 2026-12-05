@@ -816,6 +816,7 @@ assets/ok/mlir_op_pointer_ops_register_passable.mojo	-	ineligible	no-scalar-entr
 assets/ok/mlir_pop_array_generic_element.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/mlir_pop_array_gep.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/mlir_pop_array_lifecycle_element.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/mlir_pop_array_operand_bits.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/mlir_pop_array_ops.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/mlir_pop_max_min_bool_casts.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/mlir_pop_ops.mojo	-	ineligible	no-scalar-entry-shape

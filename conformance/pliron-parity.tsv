@@ -817,6 +817,7 @@ assets/ok/mlir_op_pointer_ops_register_passable.mojo	main	exe-differential	sanit
 assets/ok/mlir_pop_array_generic_element.mojo	main	exe-differential	sanitized
 assets/ok/mlir_pop_array_gep.mojo	main	exe-differential	sanitized
 assets/ok/mlir_pop_array_lifecycle_element.mojo	main	exe-differential	sanitized
+assets/ok/mlir_pop_array_operand_bits.mojo	main	exe-differential	sanitized
 assets/ok/mlir_pop_array_ops.mojo	main	exe-differential	sanitized
 assets/ok/mlir_pop_max_min_bool_casts.mojo	main	exe-differential	sanitized
 assets/ok/mlir_pop_ops.mojo	main	exe-differential	sanitized

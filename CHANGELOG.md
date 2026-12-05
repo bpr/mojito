@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A `pop.array` op now takes an element or array operand whose copy or
+  destruction runs code as the pin's emitter loads it: a named operand of
+  a concrete type is read with no copy, a temporary ends right after its
+  load, an element `get` reads out is destroyed after its reader (passed
+  to a call included), an op nothing reads is erased with its result, and
+  a `get` of a `repeat` is the repeated value. A register-passable value
+  read through a converted pointer (`pop.load`'s read included) now
+  carries no loan of the storage it was loaded from (R2837).
 - Auto-parameterization now reads a package struct's or parametric
   alias's parameters as the check resolved them (its `ParamDecl`s, their
   origin, `mut=`, and raw `_mlir_origin` roles, and the siblings each

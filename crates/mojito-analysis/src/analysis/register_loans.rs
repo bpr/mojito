@@ -645,6 +645,11 @@ struct RegisterLoanStep {
     /// Whether the results are fresh values that inherit only `seeded` and
     /// `origin_operands`' provenance.
     call_result: bool,
+    /// Whether the instruction loads a register-passable value into a
+    /// register through a reference no `ref.make` of the function made, as
+    /// upstream's `pop.load` loads one: the read is a use of what the
+    /// reference lends, and its bits carry no loan of it.
+    loads_bits: bool,
     /// The operands whose types name the result's origin, whose provenance
     /// the result inherits.
     origin_operands: Vec<Reg>,
@@ -864,6 +869,17 @@ impl RegisterLoanStep {
         }
         owners.extend(seeded.iter().copied());
 
+        // A register-passable value read through a reference no `ref.make`
+        // here made (a converted `!kgen.pointer`) is loaded into a register,
+        // its bits a fresh value, as upstream's `pop.load` loads one.
+        let loads_bits = matches!(
+            instruction,
+            MirInstr::ReadRef { dest, reference }
+                if ends.addresses().made(*reference).is_none()
+                    && register_types.get(&dest.0).is_some_and(|ty| {
+                        declarations.register_passable(ty) && named_storage(Some(ty)).is_empty()
+                    })
+        );
         // A call-family result is a fresh independent value — a return runs the
         // copy/move lifecycle out of the callee frame — so operand provenance is
         // consumed at the call (the roots are uses at this exact point) and does
@@ -906,6 +922,7 @@ impl RegisterLoanStep {
             owners,
             seeded,
             call_result,
+            loads_bits,
             origin_operands,
             single_hop,
             owns_bits,
@@ -973,7 +990,7 @@ impl RegisterLoanStep {
             }
             owners
         };
-        let fresh = self.call_result || self.results.is_empty();
+        let fresh = self.call_result || self.loads_bits || self.results.is_empty();
         let inherited = if fresh {
             BTreeSet::new()
         } else {

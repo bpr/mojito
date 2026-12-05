@@ -2741,6 +2741,9 @@ impl<'a> Flatten<'a> {
             self.reference_handle_hir(expression);
             return;
         }
+        if self.discard_pop_array_op(handle) {
+            return;
+        }
         if handle.transfer_operand().is_none()
             || handle.transfer_verdict()
                 == Some(mojito_checked::checked::TransferVerdict::TrivialCopy)

@@ -11781,34 +11781,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Planned.
 
-- [ ] **R2837 A `pop.array` op takes a non-trivial element operand as an
-  owned call value, where the pin's emitter loads its bits**
-
-  Mojito copies a named operand and ends an operand temporary with its
-  statement. The pin loads a named concrete operand's bits with no copy and
-  ends a temporary right after its load. Only a register-passable element
-  whose copy or destruction runs code shows it.
-  - Probe: `var r = R(3)`, then `repeat(r)` into `!pop.array<2, R>`, then
-    `print(r.x)`. Mojito prints `copy 3` and `del 103` before the next
-    line, where the pin prints neither. A `read` parameter `r: R` behaves
-    the same. An operand of an element type parameter is copied at the
-    pin too, as Mojito copies it.
-  - Probe: `replace(R(9), repeat(R(8)))` prints `del 8`, `del 9` after
-    both ops, where the pin prints `new 9`, `del 9`, `new 8`, `del 8`.
-  - Probe: `_ = get(arr)` over an `!pop.array<2, R>` prints `del 7`,
-    where the pin destroys nothing.
-  - Probe: `var b = get(repeat(R(7)))`, then `print(b.x)`, prints `del 7`,
-    `7`, `del 7`, where the pin prints `7`, `del 7`.
-  - The pin fails "operation's operand is unlinked" on several named
-    operand shapes (a `read` parameter repeated, then read with `get`), so
-    a fixture must probe each shape at the pin first.
-  - Lever: `lower_pop_array_op` (`mir/lower_expr/mlir_op.rs`) lowers each
-    operand with `Flatten::expr`, whose name read is a copy-mode
-    `var.use`.
-  - Found while landing R1676 (2026-12-03).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R1694 `CompilationTarget.stdlib_plugin` names `DefaultPlugin`
   directly, where upstream's selects through `_first_conforming_plugin`**
 
