@@ -8,6 +8,11 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- An origin binder whose `mut=` names an explicit non-`Bool` parameter
+  (`def f[n: Int, o: Origin[mut=n]]`) now reports the `mut` type mismatch,
+  as at the pin, instead of its implicit `_mlir_origin` binder's dependence
+  on the explicit `n`: upstream resolves the binder's type before it
+  synthesizes that implicit binder (R2844).
 - A view variable reassigned after its list grows (`var s = l[0:1]`,
   `l.append(2)`, `s = l[0:2]`) now rejects its next use as an invalidated
   interior reference, as at the pin, instead of running: a declared

@@ -1144,7 +1144,9 @@ impl Checker {
                 return Err(TypeError::Redeclaration(tp.name.clone()));
             }
             if let Some(error) = inferred_dependency_error(tp, &tps[index + 1..]) {
-                return Err(error);
+                return Err(self
+                    .unsynthesized_list_error(owner, tps, index, enclosing)
+                    .unwrap_or(error));
             }
             // An origin binder is a value parameter whose type resolves to
             // `std.origin`'s `Origin`, as upstream resolves its annotation,
@@ -1408,6 +1410,47 @@ impl Checker {
         })();
         self.pop_param_scope();
         result
+    }
+
+    /// The error the list `tps` reports, as upstream declares it, before
+    /// implicit binder `tps[index]` reads an explicit sibling: upstream
+    /// synthesizes an implicit binder (`$_mlir_origin_o`) only once the
+    /// type of the binder that introduces it (`o: Origin[mut=m]`) resolves,
+    /// so the list through that binder, every implicit binder it has not
+    /// synthesized left out, reports its own errors (a `mut=` reading an
+    /// `Int`) first. `None` for a binder the list spells, or when that list
+    /// classifies.
+    fn unsynthesized_list_error(
+        &self,
+        owner: &str,
+        tps: &[mojito_ast::ast::TypeParam],
+        index: usize,
+        enclosing: usize,
+    ) -> Option<TypeError> {
+        let tp = &tps[index];
+        if !tp.name.starts_with('$') {
+            return None;
+        }
+        let introducer = tps[index + 1..]
+            .iter()
+            .position(|sibling| type_param_reads(sibling).contains(&tp.name))?;
+        let declared = &tps[..=index + 1 + introducer];
+        let unsynthesized: Vec<&str> = declared
+            .iter()
+            .enumerate()
+            .filter(|(at, binder)| {
+                binder.name.starts_with('$')
+                    && inferred_dependency_error(binder, &declared[at + 1..]).is_some()
+            })
+            .map(|(_, binder)| binder.name.as_str())
+            .collect();
+        let list: Vec<_> = declared
+            .iter()
+            .filter(|binder| !unsynthesized.contains(&binder.name.as_str()))
+            .map(|binder| without_binder_arguments(binder, &unsynthesized))
+            .collect();
+        self.classify_param_list_after(owner, &list, enclosing)
+            .err()
     }
 
     /// The error for a bound composition member that is no trait name,
@@ -8184,6 +8227,28 @@ fn inferred_dependency_error(
     tp: &mojito_ast::ast::TypeParam,
     later: &[mojito_ast::ast::TypeParam],
 ) -> Option<TypeError> {
+    if !tp.infer_only {
+        return None;
+    }
+    let annotation = tp.value_type.as_ref()?;
+    let reads = type_param_reads(tp);
+    let param = later
+        .iter()
+        .filter(|sibling| !sibling.infer_only)
+        .find(|sibling| reads.contains(&sibling.name))?;
+    Some(TypeError::InferredDependsOnExplicit {
+        ty: inferred_type_spelling(annotation),
+        param: param.name.clone(),
+    })
+}
+
+/// The names `tp`'s value-type annotation reads.
+fn type_param_reads(tp: &mojito_ast::ast::TypeParam) -> Vec<String> {
+    tp.value_type.as_ref().map(expr_reads).unwrap_or_default()
+}
+
+/// The names `expr` reads.
+fn expr_reads(expr: &Expr) -> Vec<String> {
     struct Reads(Vec<String>);
     impl mojito_ast::visit::Visitor for Reads {
         fn visit_expr(&mut self, expr: &Expr) {
@@ -8192,20 +8257,50 @@ fn inferred_dependency_error(
             }
         }
     }
-    if !tp.infer_only {
-        return None;
-    }
-    let annotation = tp.value_type.as_ref()?;
     let mut reads = Reads(Vec::new());
-    mojito_ast::visit::walk_expr(&mut reads, annotation);
-    let param = later
-        .iter()
-        .filter(|sibling| !sibling.infer_only)
-        .find(|sibling| reads.0.contains(&sibling.name))?;
-    Some(TypeError::InferredDependsOnExplicit {
-        ty: inferred_type_spelling(annotation),
-        param: param.name.clone(),
-    })
+    mojito_ast::visit::walk_expr(&mut reads, expr);
+    reads.0
+}
+
+/// `tp` with each bracket argument of its value-type application that
+/// reads one of `binders` dropped: `o: Origin[mut=m]` of `o: Origin[mut=m,
+/// _mlir_origin=$_mlir_origin_o]`, as spelled before upstream synthesizes
+/// the implicit binder.
+fn without_binder_arguments(
+    tp: &mojito_ast::ast::TypeParam,
+    binders: &[&str],
+) -> mojito_ast::ast::TypeParam {
+    fn reads_binder(argument: &mojito_ast::ast::ParamArg, binders: &[&str]) -> bool {
+        match argument {
+            mojito_ast::ast::ParamArg::Value(value) => expr_reads(value)
+                .iter()
+                .any(|name| binders.contains(&name.as_str())),
+            mojito_ast::ast::ParamArg::Named { value, .. } => reads_binder(value, binders),
+        }
+    }
+    let mut tp = tp.clone();
+    let stripped = tp.value_type.as_ref().and_then(|annotation| {
+        let (name, args) = annotation.bracket_application()?;
+        let kept: Vec<_> = args
+            .iter()
+            .filter(|argument| !reads_binder(argument, binders))
+            .cloned()
+            .collect();
+        if kept.len() == args.len() {
+            return None;
+        }
+        if kept.is_empty() {
+            return Some(Expr::new(
+                ExprKind::Identifier(name.to_string()),
+                annotation.span,
+            ));
+        }
+        mojito_ast::ast::named_subscript(name, &kept, annotation.span)
+    });
+    if let Some(stripped) = stripped {
+        tp.value_type = Some(stripped);
+    }
+    tp
 }
 
 /// An infer-only parameter's annotation as upstream prints its type in

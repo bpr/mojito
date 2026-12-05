@@ -2792,23 +2792,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2844 A non-`Bool` origin `mut=` binder reports an inferred-
-  parameter dependence instead of the binder's type**
-
-  `def f[n: Int, o: Origin[mut=n]](ref[o] x: Int)` is rejected with
-  "inferred parameter of type 'LITOrigin[n]' cannot depend on
-  non-inferred parameter 'n'", where the pin says "'Origin' parameter
-  'mut' has 'Bool' type, but value has type 'Int'", as the fixture
-  expects.
-  - Probe: `assets/type_error/origin_mutability_rejects_non_bool_binder.mojo`,
-    whose `# expect:` fails at `fbd0da22a`.
-  - The dependence check now runs before the list's classification checks
-    the `mut=` operand's type; the type check must come first, as
-    upstream binds `Origin`'s `mut` where the list is classified.
-  - Found while landing R2813 (2026-12-04).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 ### Catch Up To Current Mojo: Calls, Overloads, Conversions, And Traits
 
 Track: `calls`.
