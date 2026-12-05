@@ -7893,6 +7893,23 @@ fn free_call_associated_result_binds_the_argument_origin() {
 }
 
 #[test]
+fn associated_result_over_a_read_parameter_field_binds_the_place() {
+    // As the pin: a read parameter's field is an `Origin[mut=False]` value
+    // already, so `w.items.__iter__()` binds it as itself, not as its
+    // `ImmOrigin` cast, and returns as the annotation's application.
+    ok_std(
+        "@fieldwise_init\nstruct Wrap[C: Iterable & Copyable & Deinitable](Copyable):\n    var items: Self.C\n\ndef inner[C: Iterable & Copyable & Deinitable](w: Wrap[C]) -> C.IteratorType[origin_of(w.items)]:\n    return w.items.__iter__()\n",
+    );
+    let error = err_std(
+        "@fieldwise_init\nstruct Wrap[C: Iterable & Copyable & Deinitable](Copyable):\n    var items: Self.C\n\ndef inner[C: Iterable & Copyable & Deinitable](w: Wrap[C], v: Wrap[C]) -> C.IteratorType[origin_of(v.items)]:\n    return w.items.__iter__()\n",
+    );
+    assert!(
+        error.to_string().contains("cannot implicitly convert"),
+        "got {error:?}"
+    );
+}
+
+#[test]
 fn a_concrete_associated_result_over_a_parameter_origin_is_rejected() {
     // The member resolves at the declaration, before a call could bind the
     // origin, so the checker names the generic spelling that runs.

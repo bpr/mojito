@@ -38,6 +38,12 @@ pub(in crate::checker) struct OriginBindings {
     /// Whether [`Self::govern`] learned the bound list, so `governing`
     /// names every `mut=` binder the list declares.
     listed: bool,
+    /// The bound binders whose origin is already an `Origin[mut=False]`
+    /// value as its context decides it ([`Self::infer_mutabilities`]): a
+    /// read argument's place, an immutable binder. Such an origin binds a
+    /// `mut=False` binder as itself, with no `ImmOrigin` conversion
+    /// ([`Self::bind_member_origin`]).
+    immutable: std::collections::HashSet<mojito_types::origin::OriginParamId>,
 }
 
 impl OriginBindings {
@@ -52,6 +58,7 @@ impl OriginBindings {
             governing: HashMap::new(),
             read_mutabilities: HashMap::new(),
             listed: false,
+            immutable: std::collections::HashSet::new(),
         }
     }
 
@@ -90,12 +97,19 @@ impl OriginBindings {
     }
 
     /// Decide the `mut` of every bound binder that has none yet
-    /// ([`inferred_mut_argument`]).
+    /// ([`inferred_mut_argument`]), and learn which bound origins are
+    /// already immutable ([`Self::immutable`]) whatever `mut` their binder
+    /// takes.
     pub(in crate::checker) fn infer_mutabilities(
         &mut self,
         binder_mutability: BinderMutability<'_>,
     ) {
         for (id, origin) in &self.origins {
+            if bound_origin_mutability(*id, origin, binder_mutability)
+                == Some(mojito_types::origin::Mutability::Immutable)
+            {
+                self.immutable.insert(*id);
+            }
             if !self.mutabilities.contains_key(id)
                 && let Some(value) = inferred_mut_argument(*id, origin, binder_mutability)
             {
@@ -157,10 +171,13 @@ impl OriginBindings {
 
     /// An associated application's origin argument with what this binds
     /// substituted. A binder bound at `mut=False` (an `ImmOrigin` binder)
-    /// binds as the `ImmOrigin(...)` of its origin, as upstream passes a
-    /// value of the binder's `Origin[mut=False]` type
-    /// (`IteratorType[False, ImmOrigin(l)]`); the member's own `mut=`
-    /// argument beside it ([`Self::bind_mut_argument`]) is its own.
+    /// over an origin not already immutable binds as the `ImmOrigin(...)`
+    /// of its origin, as upstream converts the argument to a value of the
+    /// binder's `Origin[mut=False]` type (`IteratorType[False,
+    /// ImmOrigin(l)]`); an immutable one ([`Self::immutable`], a read
+    /// argument's place) is that type already and binds as itself. The
+    /// member's own `mut=` argument beside it ([`Self::bind_mut_argument`])
+    /// is its own.
     fn bind_member_origin(
         &self,
         origin: &mojito_types::origin::Origin,
@@ -168,7 +185,8 @@ impl OriginBindings {
         use mojito_types::origin::Origin;
         match origin {
             Origin::Param(id) | Origin::Of(id)
-                if self.mutabilities.get(id).and_then(ParamExpr::as_bool) == Some(false) =>
+                if self.mutabilities.get(id).and_then(ParamExpr::as_bool) == Some(false)
+                    && !self.immutable.contains(id) =>
             {
                 self.origins.get(id).map_or_else(
                     || origin.clone(),
@@ -1432,6 +1450,20 @@ fn any_member_origin(ty: &Ty, predicate: &dyn Fn(&mojito_types::origin::Origin) 
     }
 }
 
+/// The mutability the origin bound to binder `id` has as its context
+/// decides it, else as the origin alone does; `None` for an unbound slot.
+fn bound_origin_mutability(
+    id: mojito_types::origin::OriginParamId,
+    origin: &mojito_types::origin::Origin,
+    binder_mutability: BinderMutability<'_>,
+) -> Option<mojito_types::origin::Mutability> {
+    use mojito_types::origin::{Mutability, Origin};
+    if matches!(origin, Origin::Unbound) {
+        return None;
+    }
+    binder_mutability(id, origin).or_else(|| origin.static_mutability().map(Mutability::of))
+}
+
 /// The `mut` an `Origin[mut=m]` binder `id` takes bound to `origin`, as
 /// upstream infers `m` from the bound origin's type: a symbolic cast's
 /// own expression, else `binder_mutability`'s answer (a place below a
@@ -1443,16 +1475,11 @@ fn inferred_mut_argument(
     origin: &mojito_types::origin::Origin,
     binder_mutability: BinderMutability<'_>,
 ) -> Option<ParamExpr> {
-    use mojito_types::origin::{Mutability, Origin};
     let context = mojito_types::param_expr::ParamContext::detached();
-    if matches!(origin, Origin::Unbound) {
-        return None;
-    }
     if let Some(expression) = origin.symbolic_cast_mutability() {
         return Some(context.argument_node(expression.clone()));
     }
-    binder_mutability(id, origin)
-        .or_else(|| origin.static_mutability().map(Mutability::of))
+    bound_origin_mutability(id, origin, binder_mutability)
         .map(|mutability| mutability.mut_argument())
 }
 

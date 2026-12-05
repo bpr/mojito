@@ -1337,30 +1337,6 @@ Track: `ownership`.
 
 Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
 
-- [ ] **R2851 An `ImmOrigin` cast of a read argument's place compares
-  apart from the place itself**
-
-  `def inner[C: Iterable & Copyable & Deinitable](w: Wrap[C]) ->
-  C.IteratorType[origin_of(w.items)]: return w.items.__iter__()` is
-  rejected ("cannot implicitly convert 'C.IteratorType[false,
-  ImmOrigin(origin_of(#342.items)), …]' value to 'C.IteratorType[false,
-  origin_of(#342.items), …]'"), where the pin runs it and `inner(w).mut`
-  prints `False`.
-  - The body's `__iter__` call binds the member's origin as
-    `ImmOrigin(place)` (`bind_member_origin`, `checker/origins/subst.rs`),
-    while the return annotation resolves the place itself.
-  - `Origin::mut_cast` drops a cast only when the origin alone decides its
-    mutability (`static_mutability`); a read argument's place is already
-    immutable, as upstream's read argument origin is, so the cast should
-    canonicalize to the place there too.
-  - A `ref` or `mut` parameter's field runs (R2840,
-    `assets/ok/free_iter_associated_result_annotated.mojo`).
-  - Probe: the shape above, with `var w = Wrap[List[Int]]([3, 4]);
-    for x in inner(w): print(x)` in `main`.
-  - Found while landing R2840 (2026-12-05).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2094 A loan named only inside a type argument does not follow a
   move or copy of its holder**
 
@@ -7250,6 +7226,10 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - A `Span`'s infer-only `mut` reads (`Span(w.items).mut`), so the gap is
     in reading `_ListIter`'s infer-only `mut` through an instance.
   - Probe: the shape above.
+  - Probe: `inner(w).mut` over `def inner[C: Iterable & Copyable &
+    Deinitable](w: Wrap[C]) -> C.IteratorType[origin_of(w.items)]`
+    (`assets/ok/free_iter_associated_result_annotated.mojo`'s
+    `inner_read`), where the pin prints `False`.
   - Found while landing R2840 (2026-12-05).
   - Depends on nothing.
   - Model: Opus, Not Planned.

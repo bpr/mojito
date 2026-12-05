@@ -8,6 +8,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A function returning a member application over a field of its read
+  parameter (`def inner[C: Iterable & Copyable & Deinitable](w: Wrap[C])
+  -> C.IteratorType[origin_of(w.items)]: return w.items.__iter__()`) now
+  runs, as at the pin, instead of rejecting the return with "cannot
+  implicitly convert 'C.IteratorType[false, ImmOrigin(origin_of(…))…]'":
+  a call binds a `mut=False` binder over an origin already immutable (a
+  read argument's place) as that origin, converting to `ImmOrigin(…)` only
+  an origin that is not (R2851).
 - A copy out of a register-passable element's reference
   (`var u = l[0]` over `l = [(5, 6)]`, `ref r = l[0]; var u = r`,
   `o.value()` over an `Optional[Tuple[Int, Int]]`, an `Optional[Int]`
