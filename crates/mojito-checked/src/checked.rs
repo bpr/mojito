@@ -1664,6 +1664,12 @@ pub struct CheckedCallee {
     /// receiver (`s.rstrip()` names `bytes`), empty when the result's
     /// origin is the receiver itself.
     pub view_result: Option<Vec<String>>,
+    /// The method call's result is a value of its receiver's own type (a
+    /// `-> Self` method such as `copy()`), so its type names exactly the
+    /// origins the receiver's value names: the result carries the loans
+    /// the receiver's value holds, and lends no place of the receiver, as
+    /// upstream keeps alive only the storage a value's type names.
+    pub receiver_value_result: bool,
     /// The named owned-interior region of a container the reference the
     /// call returns points into (`xs[i]` into `xs`'s `element`), as the
     /// origin of upstream's `!lit.ref` result. The full stable path is a
@@ -6923,6 +6929,7 @@ fn node_callee(facts: &NodeFacts) -> Option<Box<CheckedCallee>> {
         raise_conversion: facts.raise_conversion.clone(),
         borrowed_arguments: facts.borrowed_arguments.clone(),
         view_result: facts.view_result.clone(),
+        receiver_value_result: facts.receiver_value_result,
         interior_reference: facts.interior_reference.clone(),
         construction: facts.construction.clone(),
     };
@@ -7199,6 +7206,8 @@ node_facts! {
         /// `ImplicitlyCopyable`, rather than consuming the caller's place
         /// ([`ImplicitOp::Copy`]).
         implicitly_copied_consuming_receiver,
+        /// See [`CheckedCallee::receiver_value_result`].
+        receiver_value_result,
         truthiness_condition,
         /// A conditional expression's or `and`/`or`'s result proven
         /// register-passable ([`ResultConvention::Direct`]).

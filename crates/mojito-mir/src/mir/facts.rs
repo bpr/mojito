@@ -433,6 +433,13 @@ impl<'a> Node<'a> {
         self.selected_callee()?.view_result.as_deref()
     }
 
+    /// Whether this method call's result is a value of its receiver's own
+    /// type ([`mojito_checked::checked::CheckedCallee::receiver_value_result`]).
+    pub(super) fn receiver_value_result(self) -> bool {
+        self.selected_callee()
+            .is_some_and(|callee| callee.receiver_value_result)
+    }
+
     /// Whether this call's checked result is a borrowing view of its
     /// arguments ([`Self::view_result`]): the caller-side loans lend the place
     /// arguments to the result, so a read-convention place argument must
@@ -1675,6 +1682,14 @@ impl<'a> Flatten<'a> {
                     && let Some(loans) = self.construction_origin_loans(node)
                 {
                     return loans;
+                }
+                // A value of the receiver's own type (`l[0].copy()`)
+                // carries the loans the receiver's value holds, and lends
+                // no place of the receiver: its type names nothing more.
+                if let Some(object) = method_object
+                    && node.receiver_value_result()
+                {
+                    return self.aggregate_borrows(object);
                 }
                 // A method whose selected contract returns an origin-bearing
                 // pointer (`xs.unsafe_ptr()`) loans that rebased place as a

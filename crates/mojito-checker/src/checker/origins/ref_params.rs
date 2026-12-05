@@ -784,6 +784,14 @@ impl Checker {
                 let view_result = self.has_fact(&expression.source_span(), |facts| {
                     facts.view_result.is_some()
                 });
+                let receiver_value = self.has_fact(&expression.source_span(), |facts| {
+                    facts.receiver_value_result
+                });
+                // A value of the receiver's own type (`l[0].copy()`) names
+                // the origins its receiver's value names, and no more.
+                if receiver_value && let ExprKind::MethodCall { object, .. } = &expression.kind {
+                    return self.aggregate_origins(object);
+                }
                 // A method returning a ref-field struct (a borrowing
                 // view/iterator) carries its receiver's origins, exactly as a
                 // view-typed slice result does, and a named or element

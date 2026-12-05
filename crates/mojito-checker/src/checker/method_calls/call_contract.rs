@@ -412,7 +412,11 @@ impl Checker {
     /// mutation. Capture-carrying calls keep their capture adjustment;
     /// reference results already carry their own loan channel. A
     /// result whose loans arrive only through a type argument
-    /// (`List[Span[Int, o]].pop()`) is an element, not a view.
+    /// (`List[Span[Int, o]].pop()`) is an element, not a view, and one of
+    /// the receiver's own type (`l[0].copy()`, a `-> Self` method) names
+    /// only the origins the receiver's value names: it carries that value's
+    /// loans and lends no receiver place
+    /// ([`mojito_checked::checked::CheckedCallee::receiver_value_result`]).
     fn record_view_result(
         &self,
         site: MethodCallSite<'_>,
@@ -442,6 +446,10 @@ impl Checker {
                 _ => false,
             };
         if !lends_receiver {
+            return;
+        }
+        if return_type == obj_ty {
+            self.record_at(span.clone()).receiver_value_result = true;
             return;
         }
         self.record_at(span.clone())

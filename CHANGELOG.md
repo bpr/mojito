@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A copy of a loan-carrying element (`var w = l[0].copy()` over
+  `l: List[Span[Int, origin_of(xs)]]`, or `v[0].copy()` through
+  `var v = Span(l)`) now runs beside a later `l.append(...)`, as at the
+  pin, instead of rejecting the copy's use as an "invalidated interior
+  reference": a method result of its receiver's own type names only the
+  origins the receiver's value names, so it carries that value's loans
+  rather than borrowing the receiver's place (R2854).
 - A function returning a member application over a field of its read
   parameter (`def inner[C: Iterable & Copyable & Deinitable](w: Wrap[C])
   -> C.IteratorType[origin_of(w.items)]: return w.items.__iter__()`) now
