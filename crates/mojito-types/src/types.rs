@@ -1574,11 +1574,11 @@ impl Ty {
     }
 
     /// The type of variant `rebuilt`, keeping this handle when a rewrite
-    /// left the variant as it was, a value argument's declared type
-    /// included, which argument equality leaves out (R2825).
+    /// left the variant as it was, a decoration equality leaves out
+    /// included ([`Self::carries_decorations`]).
     #[must_use]
     pub fn reusing(&self, rebuilt: TyKind) -> Self {
-        if *self.kind() == rebuilt && !retypes_an_argument(self.kind(), &rebuilt) {
+        if *self.kind() == rebuilt && !redecorates_an_argument(self.kind(), &rebuilt) {
             self.clone()
         } else {
             Self::new(rebuilt)
@@ -5297,6 +5297,20 @@ impl TyArg {
             "an open type list is built by TyArg::type_list"
         );
         Self::held(value)
+    }
+
+    /// A trait-valued binder's argument, the trait or composition `traits`
+    /// at the binder's declared type `AnyTrait[bound]`
+    /// ([`ParamContext::trait_argument`]).
+    pub fn trait_value(traits: Vec<String>, bound: Vec<String>) -> Self {
+        Self::expr(ParamContext::detached().trait_argument(traits, bound))
+    }
+
+    /// The trait argument of a `type_of(AnyType)` slot: a type pack's
+    /// `TypeList` trait, or `VariadicPack`'s `element_trait`
+    /// ([`Self::trait_value`]).
+    pub fn pack_trait(traits: Vec<String>) -> Self {
+        Self::trait_value(traits, vec!["AnyType".to_string()])
     }
 
     /// A value argument holding the parameter expression `expr`; a closed
@@ -9720,9 +9734,6 @@ fn decorated(ty: &Ty) -> bool {
 fn argument_decorated(argument: &TyArg) -> bool {
     match argument {
         TyArg::Ty(ty) => ty.carries_decorations(),
-        // A declared type naming a binder (`4 : T`), which argument
-        // equality leaves out (R2825).
-        TyArg::Val(expr) if expr.as_constant().is_some() && expr.meta().is_symbolic() => true,
         TyArg::Val(_) => match argument.as_residual() {
             Some(expr) => expr.carries_decorations(),
             None => argument.as_value().is_some_and(value_decorated),
@@ -9779,17 +9790,16 @@ impl TyNode {
     }
 }
 
-/// Whether `rebuilt`, equal to `kind`, rewrote the declared type of one of
-/// its arguments: a value argument's own, or one inside an argument type
-/// rebuilt to another node ([`Ty::carries_decorations`]).
-fn retypes_an_argument(kind: &TyKind, rebuilt: &TyKind) -> bool {
+/// Whether `rebuilt`, equal to `kind`, rebuilt one of its argument types to
+/// another node carrying a decoration equality leaves out
+/// ([`Ty::carries_decorations`]).
+fn redecorates_an_argument(kind: &TyKind, rebuilt: &TyKind) -> bool {
     let (before, after) = match (kind, rebuilt) {
         (TyKind::Struct(_, before), TyKind::Struct(_, after)) => (before, after),
         (TyKind::Assoc { args: before, .. }, TyKind::Assoc { args: after, .. }) => (before, after),
         _ => return false,
     };
     before.iter().zip(after).any(|pair| match pair {
-        (TyArg::Val(before), TyArg::Val(after)) => before.meta() != after.meta(),
         (TyArg::Ty(before), TyArg::Ty(after)) => {
             !before.ptr_eq(after) && after.carries_decorations()
         }
@@ -10873,7 +10883,7 @@ fn variadic_pack_over(
             &[
                 ("elt_is_mutable", TyArg::value(CtValue::Bool(mutable))),
                 ("origin", TyArg::origin(origin)),
-                ("element_trait", TyArg::value(CtValue::Trait(traits))),
+                ("element_trait", TyArg::pack_trait(traits)),
                 ("Ts.values", pack),
                 ("is_owned", TyArg::value(CtValue::Bool(is_owned))),
                 ("Ts", TyArg::value(ParamDecl::type_list_value())),
@@ -12221,7 +12231,7 @@ mod type_pack_decl_tests {
         let moved = ParamDecl::push_type_pack(
             &mut decls,
             list,
-            &TyArg::value(CtValue::Trait(vec!["Movable".to_string()])),
+            &TyArg::pack_trait(vec!["Movable".to_string()]),
         );
         assert_eq!(
             moved,
@@ -12263,7 +12273,7 @@ mod type_pack_decl_tests {
             variadic: true,
             constraints: Vec::new(),
         };
-        ParamDecl::push_type_pack(&mut decls, list, &TyArg::value(CtValue::Trait(Vec::new())));
+        ParamDecl::push_type_pack(&mut decls, list, &TyArg::pack_trait(Vec::new()));
         let canonical = vec![TyArg::Ty(Ty::int()), TyArg::Ty(Ty::bool())];
         let declared =
             declared_pack_arguments(LangItem::Tuple.linked(), &decls, &canonical).into_owned();
@@ -12355,7 +12365,7 @@ mod variadic_pack_origin_tests {
             variadic: true,
             constraints: Vec::new(),
         };
-        ParamDecl::push_type_pack(&mut decls, pack, &TyArg::value(CtValue::Trait(Vec::new())));
+        ParamDecl::push_type_pack(&mut decls, pack, &TyArg::pack_trait(Vec::new()));
         decls
     }
 

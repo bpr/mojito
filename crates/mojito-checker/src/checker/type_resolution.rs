@@ -4732,7 +4732,7 @@ impl Checker {
                 Some(value) => {
                     let value = value?;
                     return if self.traits_satisfy(&value.ty, bound) {
-                        Ok(TyArg::value(CtValue::Trait(value.traits)))
+                        Ok(TyArg::trait_value(value.traits, bound.to_vec()))
                     } else {
                         Err(mismatch(TyKind::AnyTrait(value.ty).to_string()))
                     };

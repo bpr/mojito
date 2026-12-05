@@ -2156,8 +2156,10 @@ fn a_value_argument_keeps_a_closed_declared_type() {
         argument.as_expr().map(ParamExpr::meta),
         Some(&any_type_trait())
     );
-    // Arguments still compare by value (R2825).
-    assert_eq!(argument, TyArg::value(writable));
+    // The declared type is part of the argument's identity, as upstream
+    // compares typed attributes.
+    assert_ne!(argument, TyArg::value(writable.clone()));
+    assert_eq!(argument, TyArg::pack_trait(vec!["Writable".to_string()]));
 
     // A rewrite keeps the declared type with the value.
     let pack: Ty = TyKind::Struct(crate::symbol_ref::SymbolRef::new("Pack"), vec![argument]).into();

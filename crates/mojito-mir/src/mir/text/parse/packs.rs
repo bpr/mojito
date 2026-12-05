@@ -150,9 +150,7 @@ impl Decoder {
                         )))
                     })
                     .unwrap_or_else(|| {
-                        TyArg::value(CtValue::Trait(mojito_types::types::trait_set(
-                            bounds.iter().cloned(),
-                        )))
+                        TyArg::pack_trait(mojito_types::types::trait_set(bounds.iter().cloned()))
                     });
                 let list = ParamDecl::Type {
                     id,

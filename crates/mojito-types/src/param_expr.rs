@@ -124,6 +124,19 @@ impl ParamContext {
         Ok(self.make(meta, ParamKind::Constant(value)))
     }
 
+    /// [`Self::elaborated_constant`] typed by `meta`, which the value alone
+    /// may not spell, as [`Self::constant_typed`] types a closed constant.
+    pub fn elaborated_constant_typed(
+        &self,
+        value: CtValue,
+        meta: MetaTy,
+    ) -> Result<ParamExpr, ParamError> {
+        if crate::types::ct_value_is_elaborated_symbolic(&value) {
+            return Err(ParamError::NotConstant(value.to_string()));
+        }
+        Ok(self.make(meta, ParamKind::Constant(value)))
+    }
+
     /// The constant node a value argument holds for `value`, a closed value
     /// or a placeholder: a removed argument's slot (upstream's
     /// `_REMOVED_ARG`), a function symbol whose arguments name a binder
@@ -175,6 +188,18 @@ impl ParamContext {
             return self.value_argument(value);
         }
         self.make(meta, ParamKind::Constant(value))
+    }
+
+    /// The constant a trait-valued binder of declared type
+    /// `AnyTrait[bound]` binds to the trait or composition `traits`: the
+    /// trait converted to the binder's type, as upstream converts a
+    /// parameter's argument to its declared type, so `Writable` bound to
+    /// `element_trait: type_of(AnyType)` is a `type_of(AnyType)` constant.
+    pub fn trait_argument(&self, traits: Vec<String>, bound: Vec<String>) -> ParamExpr {
+        self.typed_value_argument(
+            CtValue::Trait(traits),
+            MetaTy::value(TyKind::AnyTrait(bound).into()),
+        )
     }
 
     /// `expr` with `map` applied to its declared type when it is a leaf
@@ -6189,11 +6214,16 @@ pub struct ParamStats {
     pub contexts: u64,
 }
 
-/// Whether two parameter expressions bind one parameter identity: two
-/// constants by [`identity_eq`], two residuals by their canonical node.
+/// Whether two parameter expressions bind one parameter identity.
+///
+/// Two constants compare by their declared type and then [`identity_eq`],
+/// as upstream compares typed attributes (`#kgen.int<4> : Int` is not
+/// `: IntLiteral`); two residuals by their canonical node.
 pub fn same_parameter(left: &ParamExpr, right: &ParamExpr) -> bool {
     match (left.as_constant(), right.as_constant()) {
-        (Some(left), Some(right)) => identity_eq(left, right),
+        (Some(left_value), Some(right_value)) => {
+            left.meta() == right.meta() && identity_eq(left_value, right_value)
+        }
         (None, None) => left == right,
         _ => false,
     }

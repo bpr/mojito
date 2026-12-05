@@ -8,6 +8,13 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- Two closed parameter arguments now compare by their declared type as
+  well as their value, as the pin compares typed attributes. Every builder
+  of a trait argument types it at its slot: `VariadicPack`'s
+  `element_trait` and a type pack's `TypeList` trait at `type_of(AnyType)`,
+  and a trait-valued binder's argument or solution at the binder's
+  `type_of(…)`. The elaborator binds a binder to the typed argument itself
+  rather than retyping its value (R2825).
 - A substitution now rewrites the declared type of a constant parameter
   argument, and of a binder reference it leaves in place, with the value,
   as upstream's substitution rewrites an attribute's type. A value

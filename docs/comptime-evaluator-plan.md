@@ -539,8 +539,8 @@ stored it, through `ParamExpr::into_held_value`, which D7 deleted
     oracle answers a `ParamExpr`. Output, instance names, and MIR text are
     unchanged; `PACKAGE_FORMAT` 298. A closed argument keeps its closed
     attribute type since R2769, and one naming a binder since R2824,
-    a substitution rewriting it with the value. Equality by the type is
-    R2825's.
+    a substitution rewriting it with the value. Two closed arguments
+    compare by the type, then the value, since R2825.
   - **B's maps (landed, 2026-12-01, R2766).** A solution is one
     `ParamExpr`, as upstream's unifier binds a parameter to one typed
     attribute: the solved maps B kept as `TyArg`, the maps C and E kept

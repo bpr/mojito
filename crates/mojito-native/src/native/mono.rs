@@ -507,8 +507,7 @@ impl Bindings {
         self.values.values_mut().for_each(|binding| {
             if let Some(erased) = binding
                 .as_constant()
-                .map(mojito_types::types::erase_value_origins)
-                .and_then(value_binding)
+                .and_then(|_| expr_binding(&binding.erase_origins()))
             {
                 *binding = erased;
             }
@@ -541,12 +540,27 @@ fn argument_binding(argument: &TyArg) -> Option<ParamExpr> {
 
 /// The attribute a value binder takes of the parameter expression `expr`
 /// an argument holds: a residual itself, a closed value or placeholder its
-/// [`value_binding`].
+/// [`typed_value_binding`] at the argument's declared type.
 fn expr_binding(expr: &ParamExpr) -> Option<ParamExpr> {
     match expr.as_constant() {
         None => Some(expr.clone()),
-        Some(value) => value_binding(value.clone()),
+        Some(value) => typed_value_binding(value.clone(), expr.meta()),
     }
+}
+
+/// The [`value_binding`] of `value` at the declared type `meta` when that
+/// type is closed, as upstream binds a parameter to the typed attribute
+/// itself (`Writable : type_of(AnyType)`).
+fn typed_value_binding(
+    value: CtValue,
+    meta: &mojito_types::param_expr::MetaTy,
+) -> Option<ParamExpr> {
+    if meta.is_symbolic() || matches!(value, CtValue::Type(_)) {
+        return value_binding(value);
+    }
+    ParamContext::detached()
+        .elaborated_constant_typed(value, meta.clone())
+        .ok()
 }
 
 /// Whether `binding` is a removed argument's placeholder

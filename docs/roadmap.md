@@ -9662,34 +9662,6 @@ retained on purpose and re-probed rather than fixed; they are listed in
   - Depends on nothing.
   - Model: Fable, Not Planned.
 
-- [ ] **R2825 Value argument equality ignores the argument's declared
-  type**
-
-  Two value arguments compare equal when their values do
-  (`param_expr::same_parameter`, `TyArg`'s `PartialEq`), whatever types
-  they carry. The pin compares typed attributes, so `#kgen.int<4> : Int`
-  differs from `: IntLiteral`. Mojito cannot compare the type yet, because
-  builders type one slot's argument differently.
-  - `types::variadic_pack_over` types `VariadicPack`'s `element_trait` by
-    the trait itself (`AnyTrait[Writable]`). A spelled `VariadicPack[…]`
-    converts it to the slot's `type_of(AnyType)` (`ParamContext::constant_as`).
-    So does a type pack's `TypeList` trait in `classify_params_in_scope`
-    (`declarations.rs`).
-  - Other builders of `TyArg::value(CtValue::Trait(…))` to type at their
-    slot: `type_resolution.rs`, `traits.rs`, and the MIR text reader's
-    `packs.rs`.
-  - Probe: a temporary `eprintln!` in `same_parameter` when the values
-    match but the types differ. Over the corpus, R2769 counted about 4,300
-    such pairs. Nearly all are a trait at `AnyTrait[AnyType]` against its
-    own trait set (`assets/ok/application_value_pack.mojo` shows them). The
-    rest are function symbols typed by a stale slot type, which is R2824's
-    cause.
-  - Once every builder types at the slot, `same_parameter` compares the
-    type first, as the pin does.
-  - Found while landing R2769 (2026-12-03).
-  - Depends on R2824 (an unsubstituted type would split one argument).
-  - Model: Fable, Not Planned.
-
 - [ ] **R2801 A call through a `ref[o]` argument binds `origin_of(self)`
   as `o`, where the pin binds the distinct `origin_of(o)`**
 

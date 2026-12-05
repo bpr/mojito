@@ -1280,7 +1280,7 @@ impl Checker {
                 .as_ref()
                 .and_then(|(binder, _)| value_scope(&decls).remove(&*binder.name))
                 .map_or_else(
-                    || TyArg::value(CtValue::Trait(self.canonical_trait_set(&trait_bounds))),
+                    || TyArg::pack_trait(self.canonical_trait_set(&trait_bounds)),
                     TyArg::expr,
                 );
             let decl = ParamDecl::Type {
@@ -1388,8 +1388,7 @@ impl Checker {
                         unreachable!("callable type parameter changed classification")
                     };
                     *callable_bound = Some(checked);
-                    let trait_value =
-                        TyArg::value(CtValue::Trait(self.canonical_trait_set(bounds)));
+                    let trait_value = TyArg::pack_trait(self.canonical_trait_set(bounds));
                     if variadic {
                         if index + 1 != decls.len() {
                             return Err(TypeError::Unsupported(format!(
@@ -1745,7 +1744,7 @@ impl Checker {
     /// its implicit list binder and its visible `ParameterList` binder
     /// ([`ParamDecl::push_value_pack`]).
     fn push_value_param(&self, decls: &mut Vec<ParamDecl>, decl: ParamDecl) {
-        let unbounded = TyArg::value(CtValue::Trait(Vec::new()));
+        let unbounded = TyArg::pack_trait(Vec::new());
         self.push_param(decls, decl, &unbounded);
     }
 
@@ -6021,9 +6020,10 @@ impl Checker {
                 TyKind::ParamList(element) => mojito_types::types::trait_type_bound(element)
                     .filter(|available| self.traits_satisfy(available, bound))
                     .and_then(|_| match element.kind() {
-                        TyKind::Trait(traits) => {
-                            Some(ParamExpr::of_value(CtValue::Trait(traits.clone())))
-                        }
+                        TyKind::Trait(traits) => Some(
+                            self.param_context
+                                .trait_argument(traits.clone(), bound.clone()),
+                        ),
                         TyKind::Dependent(forwarded) => {
                             Some(self.param_context.argument_node(forwarded.expr().clone()))
                         }
@@ -6098,7 +6098,7 @@ impl Checker {
                 {
                     solutions
                         .entry(binder.id.clone())
-                        .or_insert_with(|| ParamExpr::of_value(CtValue::Trait(traits)));
+                        .or_insert_with(|| self.param_context.trait_argument(traits, declared));
                 }
             };
             for (expected, actual) in expected.params.iter().zip(&actual.params) {

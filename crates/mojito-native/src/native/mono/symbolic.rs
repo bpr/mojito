@@ -45,8 +45,19 @@ pub(super) fn closed_argument(
     {
         return Ok(folded);
     }
+    // A binder's read closes to the attribute the instance binds, its
+    // declared type kept, as upstream's substitution replaces a
+    // `#kgen.param.decl.ref` with the bound attribute.
+    let value = eval_ct(expr, bindings)?;
+    if let Some(binding) = expr
+        .as_decl_ref()
+        .and_then(|binder| bindings.values.get(binder))
+        .filter(|binding| binding.as_constant() == Some(&value))
+    {
+        return Ok(binding.clone());
+    }
     ParamContext::detached()
-        .elaborated_constant(eval_ct(expr, bindings)?)
+        .elaborated_constant(value)
         .map_err(|error| MonoError {
             kind: MonoErrorKind::Unsupported,
             function: None,
