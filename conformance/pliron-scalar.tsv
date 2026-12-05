@@ -367,6 +367,7 @@ assets/ok/copy_construction_owned_receiver_forwards.mojo	-	ineligible	no-scalar-
 assets/ok/copy_construction_read_argument_lends.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/copy_construction_read_receiver_lends.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/copy_construction_synthesized.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/copy_out_of_trivial_element_ref.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/copy_return.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/copyable.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/copyable_iterator_reference_aggregate.mojo	-	ineligible	no-scalar-entry-shape

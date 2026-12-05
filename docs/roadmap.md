@@ -1337,29 +1337,6 @@ Track: `ownership`.
 
 Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
 
-- [ ] **R2850 A copy out of a `List` element's reference of a trivial
-  `Tuple` passes a loaded value to `Tuple.__copyinit__`**
-
-  `var u = l[0]` over `l = [(5, 6)]` fails MIR verification ("argument 0
-  of 'Tuple.__copyinit__' is received by address but passes a Tuple[Int,
-  Int] value"), where the pin prints `5`.
-  - Cause: MIR lowering of the implicit copy out of the element's
-    reference result reads the referent (`ReadRef`) and passes that
-    register to `Tuple.__copyinit__`, whose `copy` is taken by address.
-    The lowered body has the bad call before any pass runs, and the first
-    verification after `canonicalize` reports it.
-  - A `Tuple[Int, String]` element copies, and so does a `ref` bound to a
-    local tuple (`ref r = t; var u = r`): the trivially copyable
-    `Tuple[Int, Int]` behind an element's reference is the shape.
-  - Probe: `var l = [(5, 6)]; var u = l[0]; print(u[0])`.
-  - Probe: `var l = [(5, 6)]; ref r = l[0]; var u = r; print(u[0])`.
-  - Probe: `var o = Optional((5, 6)); if o: var u = o.value(); print(u[0])`.
-  - Probe: `assets/ok/iterator_bounds.mojo` fails the same way at an
-    `Optional[Int]` (`'Optional.__copyinit__' is received by address`).
-  - Found while landing R2845 (2026-12-04).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2851 An `ImmOrigin` cast of a read argument's place compares
   apart from the place itself**
 

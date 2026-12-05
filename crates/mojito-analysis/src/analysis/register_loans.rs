@@ -647,9 +647,12 @@ struct RegisterLoanStep {
     /// `origin_operands`' provenance.
     call_result: bool,
     /// Whether the instruction loads a register-passable value into a
-    /// register through a reference no `ref.make` of the function made, as
-    /// upstream's `pop.load` loads one: the read is a use of what the
-    /// reference lends, and its bits carry no loan of it.
+    /// register through a reference of the empty origin (a converted
+    /// `!kgen.pointer`), as upstream's `pop.load` loads one: the read is a
+    /// use of what the reference lends, and its bits carry no loan of it.
+    /// A `!lit.ref` naming storage (an element's, a `ref` binding's) is no
+    /// such address: a copy out of it takes the reference, as upstream's
+    /// `__copyinit__` does, so the storage outlives the copy.
     loads_bits: bool,
     /// The operands whose types name the result's origin, whose provenance
     /// the result inherits.
@@ -870,14 +873,17 @@ impl RegisterLoanStep {
         }
         owners.extend(seeded.iter().copied());
 
-        // A register-passable value read through a reference no `ref.make`
-        // here made (a converted `!kgen.pointer`) is loaded into a register,
-        // its bits a fresh value, as upstream's `pop.load` loads one.
+        // A register-passable value read through a reference of the empty
+        // origin (a converted `!kgen.pointer`) is loaded into a register, its
+        // bits a fresh value, as upstream's `pop.load` loads one.
         let loads_bits = matches!(
             instruction,
             MirInstr::ReadRef { dest, reference }
-                if ends.addresses().made(*reference).is_none()
-                    && register_types.get(&dest.0).is_some_and(|ty| {
+                if matches!(
+                    register_types.get(&reference.0).map(Ty::kind),
+                    Some(TyKind::Ref(handle))
+                        if matches!(handle.origin, mojito_types::origin::Origin::Untracked { .. })
+                ) && register_types.get(&dest.0).is_some_and(|ty| {
                         declarations.register_passable(ty) && named_storage(Some(ty)).is_empty()
                     })
         );

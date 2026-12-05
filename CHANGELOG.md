@@ -8,6 +8,15 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A copy out of a register-passable element's reference
+  (`var u = l[0]` over `l = [(5, 6)]`, `ref r = l[0]; var u = r`,
+  `o.value()` over an `Optional[Tuple[Int, Int]]`, an `Optional[Int]`
+  element) now runs, as at the pin, instead of failing MIR verification
+  with "argument 0 of 'Tuple.__copyinit__' is received by address but
+  passes a ... value": drop elaboration treats only a read through a
+  reference of the empty origin (`pop.load`'s) as a register load
+  carrying no loan, so the container outlives the copy that takes its
+  element's reference (R2850).
 - The `mojito-types` unit tests pass again: three expectations predated
   later changes that follow the pin, so they now hold that an
   `IntLiteral` reaches `FloatLiteral` through its declared `@implicit`
